@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 from pydantic import BaseModel, Field
 
 
@@ -88,6 +90,16 @@ class LoginRequest(BaseModel):
     password: str
 
 
+class RequestPasswordResetRequest(BaseModel):
+    email: str = Field(min_length=3)
+
+
+class ResetPasswordRequest(BaseModel):
+    email: str
+    token: str = Field(min_length=20)
+    new_password: str = Field(min_length=8)
+
+
 class AuthTokenResponse(BaseModel):
     access_token: str
     user_id: str
@@ -135,3 +147,32 @@ class HealthStatus(BaseModel):
     qdrant: str
     openai: str
     collection_name: str | None = None
+
+
+# --------------------------------------------------------------------------- #
+# Workspace state
+# --------------------------------------------------------------------------- #
+
+class StateRecord(BaseModel):
+    """A stored workspace record. `revision` 0 means the key has never been
+    written — the client treats that as an empty starting state, not an error."""
+
+    value: Any = None
+    revision: int = 0
+
+
+class StateWriteRequest(BaseModel):
+    value: Any = None
+    # The revision the client last read. The write is rejected if the stored
+    # row has moved on, so a stale tab cannot overwrite newer work.
+    revision: int = Field(default=0, ge=0)
+
+
+class StateWriteResult(BaseModel):
+    revision: int
+    updated: str
+
+
+class DocumentPage(BaseModel):
+    page: int
+    text: str

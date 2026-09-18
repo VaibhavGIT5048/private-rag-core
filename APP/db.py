@@ -45,6 +45,14 @@ CREATE TABLE IF NOT EXISTS otp_codes (
     consumed_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS password_reset_tokens (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id),
+    token_hash TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    consumed_at TEXT
+);
+
 CREATE TABLE IF NOT EXISTS documents (
     id TEXT PRIMARY KEY,
     owner_id TEXT NOT NULL REFERENCES users(id),
@@ -65,9 +73,24 @@ CREATE TABLE IF NOT EXISTS chat_turns (
     created_at TEXT NOT NULL
 );
 
+-- Owner-scoped workspace state, addressed by an opaque key the client chooses
+-- ('catalog', 'chat:<space>:<desk>', 'annotation:<doc>'). `revision` gives the
+-- optimistic-concurrency contract the workspace UI is built against: a write
+-- carrying a stale revision is rejected rather than silently clobbering a
+-- newer one saved from another tab or device.
+CREATE TABLE IF NOT EXISTS user_state (
+    owner_id TEXT NOT NULL REFERENCES users(id),
+    key TEXT NOT NULL,
+    value TEXT NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (owner_id, key)
+);
+
 CREATE INDEX IF NOT EXISTS idx_auth_identities_user ON auth_identities(user_id);
 CREATE INDEX IF NOT EXISTS idx_documents_owner ON documents(owner_id);
 CREATE INDEX IF NOT EXISTS idx_chat_turns_document ON chat_turns(document_id, owner_id);
+CREATE INDEX IF NOT EXISTS idx_password_reset_tokens_user ON password_reset_tokens(user_id);
 """
 
 
@@ -105,6 +128,12 @@ _MIGRATIONS = (
     "ALTER TABLE users ADD COLUMN locked_until TEXT",
     "ALTER TABLE users ADD COLUMN privacy_policy_version TEXT",
     "ALTER TABLE users ADD COLUMN privacy_policy_accepted_at TEXT",
+    # Bumped on every password reset; embedded in freshly-issued JWTs as the
+    # `tv` claim so get_current_user can reject tokens issued before a reset.
+    # A JWT with no `tv` claim at all (issued before this column existed) is
+    # treated as version 0 by the caller — matching this DEFAULT exactly, so
+    # every pre-existing session keeps working until its owner resets.
+    "ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0",
 )
 
 
@@ -276,6 +305,61 @@ def consume_otp(otp_id: str) -> None:
 
 
 # --------------------------------------------------------------------------- #
+# Password reset tokens
+# --------------------------------------------------------------------------- #
+
+def create_password_reset_token(user_id: str, token_hash: str, *, ttl_minutes: int = 10) -> None:
+    expires_at = (datetime.now(timezone.utc) + timedelta(minutes=ttl_minutes)).isoformat()
+    with _connect() as conn:
+        conn.execute(
+            "INSERT INTO password_reset_tokens (id, user_id, token_hash, expires_at, consumed_at) VALUES (?, ?, ?, ?, NULL)",
+            (_new_id(), user_id, token_hash, expires_at),
+        )
+
+
+def reset_password_with_token(user_id: str, token_hash: str, new_password_hash: str) -> bool:
+    """Verifies + consumes a password-reset token and updates the account's
+    password and token_version, all in one transaction.
+
+    The hash match, single-use check, and expiry check are folded into ONE
+    conditional UPDATE rather than a separate SELECT-then-validate step, so
+    there is no window between "checked valid" and "consumed" for a second
+    concurrent request (with the same or a different token for this account)
+    to race through. If that UPDATE affects zero rows, nothing else in this
+    function has written anything yet, so returning False here is safe.
+
+    Every statement below runs inside the same `_connect()` block, which
+    commits once on normal return and rolls back everything on any exception
+    — so a failure partway through (e.g. the final UPDATE raising) leaves the
+    token unconsumed and the password unchanged, rather than burning the
+    token without completing the reset.
+    """
+    now = _now()
+    with _connect() as conn:
+        cur = conn.execute(
+            """
+            UPDATE password_reset_tokens SET consumed_at = ?
+            WHERE user_id = ? AND token_hash = ? AND consumed_at IS NULL AND expires_at > ?
+            """,
+            (now, user_id, token_hash, now),
+        )
+        if cur.rowcount == 0:
+            return False
+
+        # Invalidate every other outstanding token for this account — an old,
+        # unclicked reset email must not still work after this one already did.
+        conn.execute(
+            "UPDATE password_reset_tokens SET consumed_at = ? WHERE user_id = ? AND consumed_at IS NULL",
+            (now, user_id),
+        )
+        conn.execute(
+            "UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE id = ?",
+            (new_password_hash, user_id),
+        )
+    return True
+
+
+# --------------------------------------------------------------------------- #
 # Documents
 # --------------------------------------------------------------------------- #
 
@@ -340,3 +424,63 @@ def list_chat_turns(document_id: str, owner_id: str) -> list[sqlite3.Row]:
             "SELECT * FROM chat_turns WHERE document_id = ? AND owner_id = ? ORDER BY created_at ASC",
             (document_id, owner_id),
         ).fetchall()
+
+
+# --------------------------------------------------------------------------- #
+# Workspace state (organizations, workspaces, folders, chats, annotations)
+# --------------------------------------------------------------------------- #
+
+def read_state(owner_id: str, key: str) -> tuple[str | None, int]:
+    """Return (value, revision). A key that was never written reads as (None, 0),
+    which is what a first-run client expects — absence is not an error."""
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT value, revision FROM user_state WHERE owner_id = ? AND key = ?",
+            (owner_id, key),
+        ).fetchone()
+    return (row["value"], row["revision"]) if row else (None, 0)
+
+
+def write_state(owner_id: str, key: str, value: str, expected_revision: int) -> int | None:
+    """Store `value` only if the row is still at `expected_revision`.
+
+    Returns the new revision, or None when the caller's revision is stale — the
+    whole point of the contract, so a second tab can't overwrite newer work.
+    Insert and update are one transaction, and the UPDATE carries the revision
+    check in its own WHERE clause so the check and the write cannot be split.
+    """
+    now = _now()
+    with _connect() as conn:
+        if expected_revision == 0:
+            # A brand new key. INSERT fails if another writer got there first,
+            # which is itself the conflict signal — no separate existence check.
+            try:
+                conn.execute(
+                    "INSERT INTO user_state (owner_id, key, value, revision, updated_at) VALUES (?, ?, ?, 1, ?)",
+                    (owner_id, key, value, now),
+                )
+                return 1
+            except sqlite3.IntegrityError:
+                return None
+        cursor = conn.execute(
+            "UPDATE user_state SET value = ?, revision = revision + 1, updated_at = ? "
+            "WHERE owner_id = ? AND key = ? AND revision = ?",
+            (value, now, owner_id, key, expected_revision),
+        )
+        return expected_revision + 1 if cursor.rowcount else None
+
+
+def list_state_keys(owner_id: str, prefix: str) -> list[str]:
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT key FROM user_state WHERE owner_id = ? AND key LIKE ? ORDER BY key",
+            (owner_id, prefix.replace("%", "") + "%"),
+        ).fetchall()
+    return [r["key"] for r in rows]
+
+
+def delete_state(owner_id: str, key: str) -> bool:
+    with _connect() as conn:
+        return conn.execute(
+            "DELETE FROM user_state WHERE owner_id = ? AND key = ?", (owner_id, key)
+        ).rowcount > 0

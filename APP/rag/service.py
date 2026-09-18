@@ -413,6 +413,30 @@ class RAGService:
             for row in db.list_documents(owner_id)
         ]
 
+    def get_document_pages(self, document_id: str, owner_id: str) -> list[dict] | None:
+        """Extracted text grouped by page, for the workspace document preview.
+
+        Rebuilt from the retrieval chunks rather than re-parsing the original,
+        so the preview always shows exactly the text answers are grounded in.
+        Returns None when the document doesn't belong to this owner.
+        """
+        if db.get_document(document_id, owner_id) is None:
+            return None
+        try:
+            _, _, chunks = self._load_document_artifacts(document_id, owner_id)
+        except FileNotFoundError:
+            return []
+
+        by_page: dict[int, list[str]] = {}
+        for chunk in chunks:
+            raw_page = (chunk.metadata or {}).get("page", 1)
+            try:
+                page = int(raw_page)
+            except (TypeError, ValueError):
+                page = 1
+            by_page.setdefault(page, []).append(chunk.page_content)
+        return [{"page": p, "text": "\n\n".join(by_page[p])} for p in sorted(by_page)]
+
     def get_chat_history(self, document_id: str, owner_id: str) -> list[ChatTurnSummary]:
         return [
             ChatTurnSummary(
