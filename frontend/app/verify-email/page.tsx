@@ -4,7 +4,7 @@ import type { Metadata } from 'next'
 import { VerifyEmailView } from '@/components/VerifyEmailView'
 
 export const metadata: Metadata = {
-  title: 'Verify email · Grounded RAG',
+  title: 'Verify email · Citely',
   description: 'Enter the six-digit code sent to your email address.',
 }
 

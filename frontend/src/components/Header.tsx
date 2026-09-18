@@ -19,7 +19,7 @@ import { BrandMark } from '@/components/BrandMark'
 const NAV = [
   { href: '/', label: 'Overview' },
   { href: '/home', label: 'Home' },
-  { href: '/workbench', label: 'Workbench' },
+  { href: '/workbench', label: 'Chat' },
 ]
 
 export function Header() {
@@ -60,7 +60,7 @@ export function Header() {
         <Link href="/" className="flex items-center gap-[10px]" style={{ color: 'var(--ink)' }}>
           <BrandMark size={28} />
           <span className="text-[15px] font-extrabold tracking-[-0.02em]">
-            GROUNDED<span style={{ color: 'var(--accent)' }}>·</span>RAG
+            CITELY<span style={{ color: 'var(--accent)' }}>.</span>
           </span>
         </Link>
 
@@ -140,7 +140,7 @@ export function Header() {
           style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}
         >
           <span className="text-[13px] font-extrabold tracking-[0.02em]">
-            Backend connected on {API_BASE_URL} — the workbench is live.
+            Backend connected on {API_BASE_URL} — chat is live.
           </span>
           <Link
             href="/workbench"
@@ -153,7 +153,7 @@ export function Header() {
               animation: 'breathe 3.4s ease-in-out infinite',
             }}
           >
-            Launch workbench →
+            Launch chat →
           </Link>
         </div>
       )}

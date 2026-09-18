@@ -204,6 +204,26 @@ export function resendOtp(email: string) {
   })
 }
 
+export function requestPasswordReset(email: string) {
+  return request<{ detail: string }>(ROUTES.authRequestPasswordReset, {
+    method: 'POST',
+    headers: jsonHeaders,
+    body: JSON.stringify({ email }),
+    timeout: TIMEOUTS.auth,
+    skipAuthRedirect: true,
+  })
+}
+
+export function resetPassword(email: string, token: string, newPassword: string) {
+  return request<{ detail: string }>(ROUTES.authResetPassword, {
+    method: 'POST',
+    headers: jsonHeaders,
+    body: JSON.stringify({ email, token, new_password: newPassword }),
+    timeout: TIMEOUTS.auth,
+    skipAuthRedirect: true,
+  })
+}
+
 export function signInEmail(email: string, password: string) {
   return request<AuthTokenResponse>(ROUTES.authLogin, {
     method: 'POST',

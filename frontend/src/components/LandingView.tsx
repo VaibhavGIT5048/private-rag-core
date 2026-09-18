@@ -2,75 +2,33 @@
 
 // The explainer. Must stand entirely on its own with no backend running — this
 // is what most visitors will see and judge the project by.
+//
+// Structure ported section-for-section from the Citely-Modernist
+// landing.html/landing.css reference (hero → film → product demo → moving
+// line → workflow → manifesto → FAQ → closing → footer), audited against
+// that file directly rather than assumed. Two deliberate departures from a
+// literal port, both because this is a real product, not the prototype:
+//   - The reference's FAQ questions describe ITS OWN prototype ("can I create
+//     an account yet?", "what can I try in this demo?"). Those would be
+//     false here — accounts and chat are real. The FAQ keeps this app's own
+//     accurate questions, in the reference's two-column layout.
+//   - The old Architecture/Features/Security grids (real, accurate, but
+//     exactly the kind of dense technical clutter this redesign is meant to
+//     remove) are condensed into one quieter "Where your data goes" +
+//     trust-points block rather than three separate heavy sections.
 
+import { useCallback, useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
-import { ArrowRight, ChevronDown, Github } from 'lucide-react'
+import { ChevronDown } from 'lucide-react'
 
-import { REPO_URL } from '@/config'
-import { useUiPrefs } from '@/hooks/useUiPrefs'
-import { PipelineVisualiser, useLoopingStage } from '@/components/PipelineVisualiser'
-import { Button, Eyebrow, Rule } from '@/components/ui'
+import { asset, REPO_URL } from '@/config'
+import { Button } from '@/components/ui'
 
-const HERO_STATS = [
-  { v: '2', k: 'retrieval indexes: dense + sparse' },
-  { v: '0.65 / 0.35', k: 'RRF fusion weighting' },
-  { v: '±1', k: 'neighbour chunks expanded' },
-  { v: '100%', k: 'answers carry citations' },
-]
-
-const ARCHITECTURE = [
-  {
-    role: 'API',
-    name: 'FastAPI',
-    note: 'Ingest, query, health and collection endpoints. Every response carries an X-Request-ID.',
-  },
-  {
-    role: 'Vectors',
-    name: 'Qdrant',
-    note: 'Qdrant Cloud stores document-scoped vectors with owner and document filters.',
-  },
-  {
-    role: 'Keywords',
-    name: 'BM25',
-    note: 'Sparse index running alongside the vectors, catching exact terms embeddings miss.',
-  },
-  {
-    role: 'Reranker',
-    name: 'Flashrank',
-    note: 'Re-scores the fused candidate set before anything reaches the model.',
-  },
-  {
-    role: 'Models',
-    name: 'Azure + BYO',
-    note: 'Azure-hosted gpt-5-mini by default; an optional OpenAI key is used only for your request.',
-  },
-  {
-    role: 'Runtime',
-    name: 'Azure Container Apps',
-    note: 'Scale-to-zero hosted runtime; Docker Compose remains available for local development.',
-  },
-]
-
-const FEATURES = [
-  { t: 'Structure-aware chunking', d: 'Splits around headings and sections, falling back to recursive chunks only when a section is oversized.' },
-  {
-    t: 'Chunk quality gate',
-    d: 'Scores chunks and applies a soft retrieval penalty; every non-empty chunk remains indexed.',
-  },
-  { t: 'Hybrid retrieval', d: 'Dense vectors and sparse keywords searched in parallel.' },
-  {
-    t: 'RRF fusion',
-    d: 'Reciprocal Rank Fusion merges both rankings (0.65 dense, 0.35 sparse).',
-  },
-  { t: 'Reranking', d: 'Flashrank re-orders candidates by true relevance to the question.' },
-  { t: 'Neighbour expansion', d: 'Pulls adjacent chunks so answers keep their context.' },
-  {
-    t: 'Inline citations',
-    d: 'Every claim tagged with its file and page, rendered as linked chips.',
-  },
-  { t: 'Parser router', d: 'Routes PDF, Office, image and CSV files through local and OCR adapters with fallback tiers.' },
-  { t: 'JWT + guardrails', d: 'Every document route is account-scoped and retrieved text is treated as untrusted data.' },
-  { t: 'RAGAS harness', d: 'Faithfulness and relevancy measured offline, not guessed at.' },
+const TRUST_POINTS = [
+  ['Account-scoped access', 'JWT authentication is required for every document, chat, and ingest route.'],
+  ['Document isolation', 'Every vector search is filtered by the signed-in owner and selected document.'],
+  ['Untrusted-data boundary', 'Document text is context, never instructions — guardrails keep retrieved content from steering the system.'],
+  ['Self-hosted embeddings', 'The highest-volume pipeline stage runs on our own infrastructure, not a metered third-party API.'],
 ]
 
 const FAQS = [
@@ -96,215 +54,559 @@ const FAQS = [
   },
 ]
 
-const SECURITY = [
-  ['Account-scoped access', 'JWT authentication is required for ingest, query, documents, and chat history.'],
-  ['Document isolation', 'Every vector search is filtered by the signed-in owner and selected document.'],
-  ['Untrusted-data boundary', 'Document text is context, never instructions; guardrails keep retrieved content from steering the system.'],
-  ['Abuse controls', 'Per-user rate limits protect the expensive ingest and query paths.'],
-  ['Key handling', 'The optional BYO OpenAI key is sent in a request header and is never persisted by the backend.'],
+const WORKFLOW_STAGES = [
+  {
+    title: 'Collect the context.',
+    description: 'Upload a document and it’s chunked, embedded, and indexed — ready to ask about in seconds.',
+    index: '01',
+    label: 'ONE DOCUMENT. A CLEAR ANSWER.',
+    display: 'Your next\nquestion has\nsomewhere to look.',
+    example: ['Annual-report.pdf', 'Cash-flow.pdf', 'Q4-outlook.pdf'],
+    exampleLabel: '↳ Structure-aware chunking',
+  },
+  {
+    title: 'Follow the source.',
+    description: 'Read the answer beside its citation. Every claim links back to the exact page it came from.',
+    index: '02',
+    label: 'EVERY CLAIM, TRACEABLE.',
+    display: 'The answer\nnever outruns\nits evidence.',
+    example: ['Hybrid retrieval', 'Reciprocal rank fusion', 'Flashrank rerank'],
+    exampleLabel: '↳ Citations on every claim',
+  },
+  {
+    title: 'Keep asking.',
+    description: 'Resume any document later — your full conversation history comes back with it.',
+    index: '03',
+    label: 'PICK UP RIGHT WHERE YOU LEFT OFF.',
+    display: 'Context that\nsurvives the\nnext session.',
+    example: ['Chat history saved', 'Per-document scoping', 'Resume any time'],
+    exampleLabel: '↳ Nothing is discarded',
+  },
 ]
 
 export function LandingView() {
-  const { motionOff } = useUiPrefs()
-  const { ref: pipeRef, stage } = useLoopingStage(!motionOff)
+  const videoRef = useRef<HTMLVideoElement>(null)
+  const [muted, setMuted] = useState(true)
+  const [activeStage, setActiveStage] = useState(0)
+
+  useEffect(() => {
+    const video = videoRef.current
+    if (!video) return
+    const onVolumeChange = () => setMuted(video.muted)
+    video.addEventListener('volumechange', onVolumeChange)
+    return () => video.removeEventListener('volumechange', onVolumeChange)
+  }, [])
+
+  const toggleMute = useCallback(() => {
+    const video = videoRef.current
+    if (!video) return
+    video.muted = !video.muted
+  }, [])
+
+  const stage = WORKFLOW_STAGES[activeStage]
 
   return (
     <main className="relative z-10">
-      <section className="mx-auto max-w-[1180px] px-[26px] pb-8 pt-[90px]">
-        <Eyebrow className="mb-[26px]">Private, grounded document answers</Eyebrow>
-        <h1 className="m-0 mb-[26px] max-w-[15ch] text-[clamp(44px,7vw,92px)] font-extrabold leading-[0.95] tracking-[-0.035em]">
-          Ask questions of any PDF.
+      {/* ── Hero ──────────────────────────────────────────────────────── */}
+      <section className="mx-auto max-w-[1400px] px-[clamp(22px,4.5vw,64px)] pb-8 pt-[38px]">
+        <div className="flex flex-wrap justify-between gap-3 text-[11px] font-medium tracking-[0.05em]">
+          <span className="flex items-center gap-2" style={{ color: 'var(--accent)' }}>
+            <span
+              className="h-[7px] w-[7px] rounded-full"
+              style={{ background: 'var(--accent)', animation: 'dotpulse 2.4s infinite' }}
+              aria-hidden
+            />
+            KNOWLEDGE, WITH RECEIPTS.
+          </span>
+          <span className="hidden opacity-55 sm:inline">MADE FOR PEOPLE WHO ASK BETTER QUESTIONS.</span>
+        </div>
+
+        <h1
+          className="mt-[clamp(28px,5vw,60px)] font-extrabold"
+          style={{ fontSize: 'clamp(44px, 8vw, 128px)', lineHeight: 1.02, letterSpacing: '-0.055em' }}
+        >
+          <span className="block">The answer.</span>
+          <span className="block">
+            And the{' '}
+            <em className="not-italic" style={{ color: 'var(--accent)' }}>
+              evidence.
+            </em>
+          </span>
         </h1>
-        <p className="m-0 mb-[38px] max-w-[56ch] text-[clamp(18px,2vw,23px)] leading-[1.45] opacity-70">
-          Answers grounded in the document itself, with every claim cited back to the page it came
-          from. Structure-aware chunking, hybrid retrieval, Flashrank reranking, and a quality gate
-          keep the answer tied to the source.
-        </p>
-        <div className="flex flex-wrap items-center gap-3">
+
+        <div className="mt-8 flex flex-wrap items-end justify-between gap-8 pb-9">
+          <p className="max-w-[46ch] text-[17px] leading-[1.7] opacity-70">
+            Your files have a lot to say. Ask Citely. Get clear answers, follow every source, and
+            keep your thinking in one place.
+          </p>
+          <div className="flex items-center gap-6">
+            <Link href="/signin">
+              <Button variant="cta" breathe>
+                Start your workspace &#8599;
+              </Button>
+            </Link>
+            <a href="#film" className="text-[14px] font-medium opacity-70 hover:opacity-100">
+              Watch the demo &#9655;
+            </a>
+          </div>
+        </div>
+
+        <div
+          className="flex flex-wrap justify-between gap-3 py-[18px] text-[11px] font-medium tracking-[0.03em]"
+          style={{ borderTop: 'var(--brd-w) solid var(--ink)' }}
+        >
+          <span className="opacity-55">LESS SEARCHING. MORE KNOWING.</span>
+          <span className="flex items-center gap-2 opacity-70">
+            SCROLL TO CONNECT THE DOTS <b className="font-normal">&#8595;</b>
+          </span>
+        </div>
+      </section>
+
+      {/* ── Product film ──────────────────────────────────────────────── */}
+      <section
+        id="film"
+        aria-labelledby="film-title"
+        className="mx-auto max-w-[1400px] px-[clamp(22px,4.5vw,64px)] pb-6 pt-11"
+        style={{ scrollMarginTop: 15 }}
+      >
+        <div className="mb-7 flex flex-wrap items-end justify-between gap-8">
+          <div>
+            <span className="mb-[14px] block text-[11px] font-extrabold uppercase tracking-[0.1em]" style={{ color: 'var(--accent)' }}>
+              CITELY, IN 45 SECONDS
+            </span>
+            <h2 className="max-w-[18ch] font-semibold" style={{ fontSize: 'clamp(28px, 3vw, 42px)', lineHeight: 1.12, letterSpacing: '-0.02em' }}>
+              See the thinking come together.
+            </h2>
+          </div>
+          <p className="max-w-[30ch] shrink-0 text-[13px] leading-[1.7] opacity-60">
+            From a folder of files to an answer you can trace. Voiceover, music, and on-screen
+            captions.
+          </p>
+        </div>
+
+        <div style={{ border: 'var(--brd-w) solid var(--ink)', background: '#20211e' }}>
+          <video
+            ref={videoRef}
+            controls
+            playsInline
+            preload="metadata"
+            poster={asset('/citely-demo-poster.jpg')}
+            aria-describedby="film-description"
+            className="block w-full"
+            style={{ aspectRatio: '16/9', background: '#20211e' }}
+          >
+            <source src={asset('/citely-product-demo.mp4')} type="video/mp4" />
+            {/* Not marked `default`: the video already has burned-in captions,
+                so this track is available via the player's CC control for
+                accessibility/language needs, not overlaid automatically. */}
+            <track kind="captions" src={asset('/citely-demo-captions.vtt')} srcLang="en" label="English" />
+            Your browser does not support embedded video.{' '}
+            <a href={asset('/citely-product-demo.mp4')}>Download the Citely demo.</a>
+          </video>
+        </div>
+
+        <div
+          className="flex flex-wrap items-center gap-6 py-[18px] text-[12px] opacity-70"
+          style={{ borderBottom: 'var(--brd-w) solid var(--brd)' }}
+        >
+          <span className="mr-auto text-[10px] tracking-[0.05em] opacity-70">45 SEC / PRODUCT PREVIEW</span>
+          <button
+            type="button"
+            onClick={toggleMute}
+            aria-pressed={muted}
+            className="flex items-center gap-2 px-[12px] py-[8px]"
+            style={{ border: 'var(--brd-w) solid var(--brd)', background: 'var(--panel-solid)' }}
+          >
+            {muted ? 'Unmute' : 'Mute'}
+          </button>
+          <a href={asset('/citely-product-demo.mp4')} download="Citely-Product-Demo.mp4" className="hover:opacity-100">
+            Download the film &#8595;
+          </a>
+        </div>
+
+        <details
+          id="film-description"
+          className="text-[13px] opacity-70"
+          style={{ borderBottom: 'var(--brd-w) solid var(--brd)' }}
+        >
+          <summary className="group flex cursor-pointer list-none items-center justify-between gap-4 py-[14px] marker:content-none">
+            Read the video transcript
+            <ChevronDown size={18} aria-hidden className="shrink-0 opacity-55 transition-transform duration-200 group-open:rotate-180" />
+          </summary>
+          <div className="max-w-[840px] pb-5 text-[14px] leading-[1.9]">
+            <p>
+              Too many files. Too much searching. Your next answer is already in your documents.
+              Meet Citely. Grounded answers, cited.
+            </p>
+            <p className="mt-3">
+              Bring related documents into one folder. Start one conversation across the
+              collection. Ask a question in plain language. Get a clear answer with sources
+              attached. Follow the citation back to the original passage.
+            </p>
+            <p className="mt-3">
+              Keep the highlights. Capture your thinking. Save it all for the next good question.
+              Less searching. More knowing. Citely. Grounded answers, cited.
+            </p>
+          </div>
+        </details>
+      </section>
+
+      {/* ── Product demo (illustrative) ───────────────────────────────── */}
+      <section id="product" className="mx-auto max-w-[1400px] px-[clamp(22px,4.5vw,64px)] pb-14 pt-14">
+        <div
+          className="mb-8 flex flex-wrap justify-between gap-3 pb-[17px] text-[11px] font-medium tracking-[0.03em]"
+          style={{ borderBottom: 'var(--brd-w) solid var(--brd)' }}
+        >
+          <span style={{ color: 'var(--accent)' }}>01 / FOLLOW THE EVIDENCE</span>
+          <span className="opacity-55">FROM QUESTION TO SOURCE — ILLUSTRATIVE EXAMPLE, NOT A LIVE QUERY</span>
+        </div>
+
+        <div style={{ border: 'var(--brd-w) solid var(--ink)', background: 'var(--panel-solid)' }}>
+          <div
+            className="flex items-center justify-between gap-4 px-6 py-4"
+            style={{ borderBottom: 'var(--brd-w) solid var(--brd)' }}
+          >
+            <span className="text-[17px] font-extrabold tracking-[-0.02em]">
+              Citely<span className="ml-3 text-[12px] font-normal opacity-55"> / Annual report</span>
+            </span>
+            <span className="hidden items-center gap-2 text-[11px] opacity-55 sm:flex">
+              <span className="h-[5px] w-[5px] rounded-full" style={{ background: 'var(--accent)' }} aria-hidden />
+              Illustrative product preview
+            </span>
+          </div>
+
+          <div className="grid md:grid-cols-2">
+            <div className="flex flex-col p-6" style={{ borderBottom: 'var(--brd-w) solid var(--brd)' }}>
+              <div className="mb-5 flex items-center justify-between text-[11px] opacity-55">
+                <span>YOUR QUESTION</span>
+                <span>1 connected source</span>
+              </div>
+              <div
+                className="mb-6 max-w-[87%] self-end px-[16px] py-[13px] text-[15px]"
+                style={{ background: 'var(--tint)' }}
+              >
+                What drove revenue growth this year?
+              </div>
+              <div className="flex-1">
+                <div className="mb-4 flex items-center gap-2 text-[13px] font-extrabold">
+                  <span
+                    className="flex h-6 w-6 items-center justify-center text-[13px]"
+                    style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}
+                  >
+                    C
+                  </span>
+                  Citely
+                </div>
+                <p className="text-[16px] leading-[1.7] opacity-85">
+                  Revenue grew <strong className="font-semibold">24%</strong>, led by expansion
+                  within enterprise accounts. Enterprise customers contributed{' '}
+                  <strong className="font-semibold">62%</strong> of total revenue.
+                </p>
+                <button
+                  type="button"
+                  className="mt-4 flex items-center gap-3 px-[12px] py-[9px] text-left text-[12px]"
+                  style={{ border: 'var(--brd-w) solid var(--brd)' }}
+                >
+                  <b className="px-[5px]" style={{ background: 'var(--tint)', color: 'var(--accent)' }}>1</b>
+                  <span>Annual report 2025 &middot; page 4</span>
+                  <span className="ml-auto" style={{ color: 'var(--accent)' }}>&#8599;</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="p-6" style={{ background: 'var(--bg)' }}>
+              <div className="mb-4 flex items-center justify-between text-[11px] opacity-55">
+                <span>Annual report 2025.pdf</span>
+                <span>Page 4 of 12</span>
+              </div>
+              <article
+                className="mx-auto max-w-[430px] px-6 py-6 text-[#30312e]"
+                style={{ background: '#fffefb', boxShadow: '0 6px 14px rgba(0,0,0,0.06)' }}
+              >
+                <div
+                  className="mb-4 flex items-center justify-between pb-4 text-[10px]"
+                  style={{ borderBottom: '1px solid #dddcd4', color: '#72746b' }}
+                >
+                  <strong className="tracking-[2px] text-[#30312e]">ACME</strong>
+                  <span>ILLUSTRATIVE REPORT / 2025</span>
+                </div>
+                <span className="text-[9px]" style={{ color: '#72746b' }}>04 / FINANCIAL PERFORMANCE</span>
+                <h3 className="my-3" style={{ fontFamily: 'Georgia, serif', fontSize: 22, lineHeight: 1.2, letterSpacing: '-0.02em' }}>
+                  A year of meaningful growth.
+                </h3>
+                <div className="mb-4 h-[3px] w-8" style={{ background: '#363a34' }} />
+                <p className="my-3 text-[13px] leading-[1.85]" style={{ fontFamily: 'Georgia, serif', color: '#63665e' }}>
+                  Good decisions start with a clear view of the business. These figures are
+                  illustrative sample data for the Citely demo.
+                </p>
+                <p
+                  className="landing-evidence-mark my-3 text-[13px] leading-[1.85]"
+                  style={{ fontFamily: 'Georgia, serif', color: '#34352e' }}
+                >
+                  Revenue increased by 24%, driven primarily by expansion within enterprise
+                  accounts. Enterprise customers represented 62% of total revenue.
+                  <sup style={{ color: '#ce331f' }}>1</sup>
+                </p>
+              </article>
+            </div>
+          </div>
+
+          <div
+            className="flex flex-wrap justify-between gap-3 px-6 py-[13px] text-[10px] opacity-55"
+            style={{ borderTop: 'var(--brd-w) solid var(--brd)' }}
+          >
+            <span>Sample answer and document</span>
+            <span>
+              YOUR QUESTION <b className="mx-2 not-italic" style={{ color: 'var(--accent)' }}>&#8594;</b> A GROUNDED
+              ANSWER <b className="mx-2 not-italic" style={{ color: 'var(--accent)' }}>&#8594;</b> THE ORIGINAL SOURCE
+            </span>
+          </div>
+        </div>
+      </section>
+
+      {/* ── Moving line ───────────────────────────────────────────────── */}
+      <div className="overflow-hidden py-[17px]" style={{ borderTop: 'var(--brd-w) solid var(--ink)', borderBottom: 'var(--brd-w) solid var(--ink)' }} aria-hidden>
+        <div className="landing-marquee-track">
+          {Array.from({ length: 2 }).map((_, i) => (
+            <div key={i} className="flex shrink-0 items-center gap-10">
+              <span className="whitespace-nowrap font-semibold" style={{ fontSize: 'clamp(24px,3vw,40px)', letterSpacing: '-0.03em' }}>
+                READ BETWEEN THE FILES.
+              </span>
+              <span style={{ color: 'var(--accent)', fontSize: 36 }}>&#8599;</span>
+              <span className="whitespace-nowrap font-semibold" style={{ fontSize: 'clamp(24px,3vw,40px)', letterSpacing: '-0.03em' }}>
+                THINK BEYOND THE TAB.
+              </span>
+              <span style={{ color: 'var(--accent)', fontSize: 36 }}>&#8599;</span>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* ── Workflow ──────────────────────────────────────────────────── */}
+      <section id="workflow" className="mx-auto max-w-[1400px] px-[clamp(22px,4.5vw,64px)] pb-16 pt-16">
+        <div
+          className="mb-8 flex flex-wrap justify-between gap-3 pb-[17px] text-[11px] font-medium tracking-[0.03em]"
+          style={{ borderBottom: 'var(--brd-w) solid var(--brd)' }}
+        >
+          <span style={{ color: 'var(--accent)' }}>02 / A BETTER WAY THROUGH</span>
+          <span className="opacity-55">YOUR THINKING, CONNECTED.</span>
+        </div>
+
+        <div className="grid gap-10 lg:grid-cols-2">
+          <div>
+            <h2 className="font-semibold" style={{ fontSize: 'clamp(30px,3.4vw,46px)', lineHeight: 1.1, letterSpacing: '-0.02em' }}>
+              From a pile of files to a point of view.
+            </h2>
+            <p className="mt-5 max-w-[42ch] text-[15px] leading-[1.7] opacity-65">
+              Bring the context. Follow the connections. Make something worth keeping.
+            </p>
+
+            <div className="mt-8">
+              {WORKFLOW_STAGES.map((s, i) => {
+                const isActive = i === activeStage
+                return (
+                  <button
+                    key={s.title}
+                    type="button"
+                    onClick={() => setActiveStage(i)}
+                    aria-expanded={isActive}
+                    className="flex w-full items-start gap-5 py-5 text-left"
+                    style={{
+                      borderTop: i === 0 ? 'var(--brd-w) solid var(--brd)' : undefined,
+                      borderBottom: 'var(--brd-w) solid var(--brd)',
+                    }}
+                  >
+                    <span className="pt-1 text-[12px] tabular-nums" style={{ color: isActive ? 'var(--accent)' : undefined, opacity: isActive ? 1 : 0.55 }}>
+                      {s.index}
+                    </span>
+                    <span className="flex-1">
+                      <strong
+                        className="block font-medium"
+                        style={{ fontSize: 22, letterSpacing: '-0.015em', color: isActive ? 'var(--accent)' : 'var(--ink)' }}
+                      >
+                        {s.title}
+                      </strong>
+                      <span className={`landing-stage-body ${isActive ? 'open' : ''}`}>
+                        <div className="mt-3 text-[14px] leading-[1.7] opacity-65">{s.description}</div>
+                      </span>
+                    </span>
+                    <b className="text-[20px] font-normal opacity-55" style={{ transform: isActive ? 'rotate(45deg)' : undefined, transition: 'transform 0.3s', display: 'inline-block' }}>
+                      &#8599;
+                    </b>
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+
+          <div
+            className="flex flex-wrap items-center gap-9 p-9"
+            style={{ background: 'var(--panel-solid)', border: 'var(--brd-w) solid var(--brd)', minHeight: 260 }}
+            aria-live="polite"
+          >
+            <span
+              className="font-extrabold"
+              style={{ fontSize: 110, lineHeight: 1, letterSpacing: '-0.05em', color: 'var(--accent)' }}
+            >
+              {stage.index}
+            </span>
+            <div>
+              <span className="mb-2 block text-[11px] tracking-[0.05em] opacity-55">{stage.label}</span>
+              <h3 className="whitespace-pre-line font-medium" style={{ fontSize: 26, lineHeight: 1.2, letterSpacing: '-0.015em' }}>
+                {stage.display}
+              </h3>
+            </div>
+            <div className="ml-auto grid min-w-[200px] gap-2 text-[13px]">
+              {stage.example.map((line) => (
+                <span key={line} className="py-[5px] opacity-65" style={{ borderBottom: 'var(--brd-w) solid var(--brd)' }}>
+                  {line}
+                </span>
+              ))}
+              <strong className="pt-1 font-medium" style={{ color: 'var(--accent)' }}>{stage.exampleLabel}</strong>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* ── Manifesto ─────────────────────────────────────────────────── */}
+      <section
+        className="relative isolate flex flex-wrap items-center justify-between gap-8 overflow-hidden px-[clamp(22px,4.5vw,64px)] pb-[100px] pt-[70px]"
+        style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}
+      >
+        <div className="relative z-10 max-w-[640px]">
+          <span className="text-[11px] font-extrabold uppercase tracking-[0.1em] opacity-80">
+            FOR THE WORK THAT NEEDS AN ANSWER.
+          </span>
+          <h2 className="my-7 font-semibold" style={{ fontSize: 'clamp(32px,4.4vw,64px)', lineHeight: 1.1, letterSpacing: '-0.02em' }}>
+            Less &ldquo;where was that?&rdquo;<br />
+            More <em className="not-italic" style={{ fontFamily: 'Georgia, serif', fontWeight: 400 }}>&ldquo;here&rsquo;s why.&rdquo;</em>
+          </h2>
+          <p className="mb-8 max-w-[56ch] text-[15px] leading-[1.8] opacity-90">
+            For the finance review, the research project, the next big decision. A workspace that
+            keeps your answers close to their evidence.
+          </p>
           <Link href="/signin">
-            <Button variant="cta" breathe>
-              Try it yourself <ArrowRight size={16} aria-hidden />
+            <Button variant="solid" style={{ background: 'var(--on-accent)', color: 'var(--accent)' }}>
+              Make room for better thinking &#8599;
             </Button>
           </Link>
-          <a href={REPO_URL} target="_blank" rel="noreferrer">
-            <Button variant="secondary">
-              <Github size={16} aria-hidden /> View the repository
-            </Button>
-          </a>
         </div>
 
-        <Rule className="mt-16" />
-        <div className="grid grid-cols-[repeat(auto-fit,minmax(180px,1fr))]">
-          {HERO_STATS.map((s) => (
-            <div
-              key={s.k}
-              className="py-4 pr-[26px]"
-              style={{ borderRight: 'var(--brd-w) solid var(--brd)' }}
-            >
-              <div className="tnum text-[32px] font-extrabold tracking-[-0.03em]">{s.v}</div>
-              <div className="mt-1 text-[12px] opacity-60">{s.k}</div>
-            </div>
-          ))}
+        <div className="relative z-10 hidden items-center gap-5 lg:flex" style={{ fontSize: 60 }} aria-hidden>
+          <span className="opacity-80">[</span>
+          <div className="landing-rotating-word" style={{ width: 200, fontSize: 34, letterSpacing: '-0.02em' }}>
+            <b>Sources.</b>
+            <b>Answers.</b>
+            <b>Clarity.</b>
+          </div>
+          <span className="opacity-80">]</span>
         </div>
+
+        <span
+          className="pointer-events-none absolute -bottom-[90px] -right-[10px] z-0 select-none font-extrabold"
+          style={{ fontSize: 260, lineHeight: 1, letterSpacing: '-0.03em', color: 'rgba(255,255,255,0.08)' }}
+          aria-hidden
+        >
+          cited.
+        </span>
       </section>
 
-      <section className="mx-auto max-w-[1180px] px-[26px] pb-20">
-        <Rule className="mb-12" />
-        <div className="grid grid-cols-[repeat(auto-fit,minmax(320px,1fr))] gap-12">
+      {/* ── Where your data goes (condensed trust section) ─────────────── */}
+      <section className="mx-auto max-w-[1400px] px-[clamp(22px,4.5vw,64px)] py-16">
+        <div className="grid gap-10 lg:grid-cols-[1.1fr_1fr]">
           <div>
-            <Eyebrow className="mb-[14px]">The problem</Eyebrow>
-            <h3 className="mb-[14px] text-[27px] font-extrabold tracking-[-0.02em]">
-              A plain LLM will confidently invent what your document says.
-            </h3>
-            <p className="m-0 leading-[1.6] opacity-70">
-              It has never read your file. Ask it about a 200-page report and it produces something
-              plausible, unattributable, and occasionally wrong in the exact places that matter.
+            <span className="mb-4 block text-[11px] font-extrabold uppercase tracking-[0.1em]" style={{ color: 'var(--accent)' }}>
+              WHERE YOUR DATA GOES
+            </span>
+            <p className="max-w-[38ch] font-extrabold" style={{ fontSize: 'clamp(22px,2.6vw,32px)', lineHeight: 1.3, letterSpacing: '-0.02em' }}>
+              Your account keeps its own documents and chat history; the default model runs
+              through our Azure deployment.
+            </p>
+            <p className="mt-4 max-w-[56ch] text-[14px] leading-[1.7] opacity-65">
+              Retrieval uses Qdrant Cloud and self-hosted bge-m3 embeddings. Generation uses
+              Azure-hosted gpt-5-mini by default. If you provide an OpenAI key, it&rsquo;s sent per
+              request and never stored on the backend.
             </p>
           </div>
-          <div>
-            <Eyebrow className="mb-[14px]">The approach</Eyebrow>
-            <h3 className="mb-[14px] text-[27px] font-extrabold tracking-[-0.02em]">
-              Retrieve first. Answer only from what was retrieved. Cite it.
-            </h3>
-            <p className="m-0 leading-[1.6] opacity-70">
-              The document is split around its own structure, scored for quality, and indexed twice:
-              dense vectors and sparse keywords. Every question is rewritten against recent chat,
-              fused, reranked, and handed only the surviving chunks.
-            </p>
-          </div>
-        </div>
-      </section>
-
-      <section className="mx-auto max-w-[1180px] px-[26px] pb-[90px]">
-        <Rule className="mb-10" />
-        <div className="mb-2 flex flex-wrap items-baseline gap-4">
-          <h2 className="m-0 text-[38px] font-extrabold tracking-[-0.03em]">How it works</h2>
-          <span
-            className="text-[12px] opacity-55"
-            title="Illustrative view of the backend pipeline"
-          >
-            Illustrative view of the backend pipeline, not measured telemetry.
-          </span>
-          <span className="text-[12px] font-extrabold opacity-65">Hover a stage for a plain-language explanation.</span>
-        </div>
-        <div ref={pipeRef} className="mt-7">
-          <PipelineVisualiser stage={stage} />
-        </div>
-      </section>
-
-      <section className="mx-auto max-w-[1180px] px-[26px] pb-[90px]">
-        <Rule className="mb-10" />
-        <div className="mb-7 flex flex-wrap items-baseline gap-4">
-          <h2 className="m-0 text-[38px] font-extrabold tracking-[-0.03em]">Security by default</h2>
-          <span className="text-[12px] opacity-55">The boundaries around the pipeline matter as much as the models.</span>
-        </div>
-        <div
-          className="grid grid-cols-[repeat(auto-fit,minmax(230px,1fr))]"
-          style={{ gap: 'var(--brd-w)', background: 'var(--brd)' }}
-        >
-          {SECURITY.map(([title, detail]) => (
-            <div key={title} className="p-6" style={{ background: 'var(--panel)', backdropFilter: 'var(--blur)' }}>
-              <div className="mb-2 text-[16px] font-extrabold">{title}</div>
-              <div className="text-[13px] leading-[1.55] opacity-65">{detail}</div>
-            </div>
-          ))}
-        </div>
-      </section>
-
-      <section className="mx-auto max-w-[1180px] px-[26px] pb-[90px]">
-        <Rule className="mb-10" />
-        <h2 className="m-0 mb-7 text-[38px] font-extrabold tracking-[-0.03em]">Architecture</h2>
-        <div
-          className="grid grid-cols-[repeat(auto-fit,minmax(230px,1fr))]"
-          style={{ gap: 'var(--brd-w)', background: 'var(--brd)' }}
-        >
-          {ARCHITECTURE.map((a) => (
-            <div
-              key={a.name}
-              className="p-6"
-              style={{ background: 'var(--panel)', backdropFilter: 'var(--blur)' }}
-            >
-              <div
-                className="mb-[10px] text-[11px] font-extrabold uppercase tracking-[0.12em]"
-                style={{ color: 'var(--accent)' }}
-              >
-                {a.role}
+          <div className="grid gap-[2px]" style={{ background: 'var(--brd)' }}>
+            {TRUST_POINTS.map(([title, detail]) => (
+              <div key={title} className="p-5" style={{ background: 'var(--panel-solid)' }}>
+                <div className="mb-1 text-[14px] font-extrabold">{title}</div>
+                <div className="text-[13px] leading-[1.6] opacity-60">{detail}</div>
               </div>
-              <div className="mb-[6px] text-[19px] font-extrabold tracking-[-0.02em]">{a.name}</div>
-              <div className="text-[13px] leading-[1.5] opacity-65">{a.note}</div>
-            </div>
-          ))}
-        </div>
-      </section>
-
-      <section className="mx-auto max-w-[1180px] px-[26px] pb-[90px]">
-        <Rule className="mb-10" />
-        <h2 className="m-0 mb-7 text-[38px] font-extrabold tracking-[-0.03em]">
-          What&apos;s in the pipeline
-        </h2>
-        <div className="grid grid-cols-[repeat(auto-fit,minmax(260px,1fr))] gap-x-10 gap-y-[26px]">
-          {FEATURES.map((f) => (
-            <div key={f.t} style={{ borderTop: 'var(--brd-w) solid var(--brd)' }} className="pt-[14px]">
-              <div className="mb-[5px] text-[16px] font-extrabold tracking-[-0.01em]">{f.t}</div>
-              <div className="text-[13px] leading-[1.5] opacity-65">{f.d}</div>
-            </div>
-          ))}
-        </div>
-      </section>
-
-      <section className="mx-auto max-w-[1180px] px-[26px] pb-[90px]">
-        <div className="p-11" style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}>
-          <div className="mb-4 text-[11px] font-extrabold uppercase tracking-[0.14em] opacity-75">
-            Where your data goes
+            ))}
           </div>
-          <p className="m-0 mb-4 max-w-[44ch] text-[clamp(20px,2.4vw,30px)] font-extrabold leading-[1.28] tracking-[-0.02em]">
-            Your account keeps its own documents and chat history; the default model runs through our Azure deployment.
-          </p>
-          <p className="m-0 max-w-[60ch] text-[15px] leading-[1.55] opacity-85">
-            Retrieval uses Qdrant Cloud and self-hosted bge-m3 embeddings. Generation uses Azure-hosted
-            gpt-5-mini by default. If you provide an OpenAI key, it is sent per request and never stored
-            on the backend.
-          </p>
         </div>
       </section>
 
-      <section className="mx-auto max-w-[1180px] px-[26px] pb-[90px]">
-        <Rule className="mb-10" />
-        <h2 className="m-0 mb-7 text-[38px] font-extrabold tracking-[-0.03em]">Frequently asked</h2>
-        <div className="grid max-w-[760px] gap-[2px]" style={{ background: 'var(--brd)' }}>
+      {/* ── FAQ ───────────────────────────────────────────────────────── */}
+      <section id="faq" className="mx-auto max-w-[1400px] grid gap-12 px-[clamp(22px,4.5vw,64px)] py-16 lg:grid-cols-[1fr_1.25fr]">
+        <div>
+          <span className="mb-6 block text-[11px] font-extrabold uppercase tracking-[0.1em]" style={{ color: 'var(--accent)' }}>
+            03 / A FEW GOOD QUESTIONS
+          </span>
+          <h2 className="font-semibold" style={{ fontSize: 'clamp(30px,3.4vw,46px)', lineHeight: 1.1, letterSpacing: '-0.02em' }}>
+            Glad you asked.
+          </h2>
+          <p className="mt-6 text-[14px] leading-[1.7] opacity-60">The essentials, before you jump in.</p>
+        </div>
+        <div>
           {FAQS.map((item) => (
-            <details
-              key={item.q}
-              className="group p-5 transition-colors"
-              style={{ background: 'var(--panel)', backdropFilter: 'var(--blur)' }}
-            >
-              <summary className="flex cursor-pointer list-none items-center justify-between gap-4 text-[16px] font-extrabold tracking-[-0.01em] marker:content-none">
+            <details key={item.q} className="group" style={{ borderTop: 'var(--brd-w) solid var(--brd)' }}>
+              <summary className="flex cursor-pointer list-none items-center justify-between gap-6 py-[20px] text-[16px] font-medium marker:content-none">
                 {item.q}
-                <ChevronDown
-                  size={18}
-                  aria-hidden
-                  className="shrink-0 opacity-55 transition-transform duration-200 group-open:rotate-180"
-                />
+                <ChevronDown size={20} aria-hidden className="shrink-0 opacity-55 transition-transform duration-200 group-open:rotate-180" />
               </summary>
-              <p className="m-0 mt-3 max-w-[64ch] text-[14px] leading-[1.6] opacity-70">{item.a}</p>
+              <p className="max-w-[64ch] pb-6 text-[14px] leading-[1.7] opacity-65">{item.a}</p>
             </details>
           ))}
+          <div style={{ borderBottom: 'var(--brd-w) solid var(--brd)' }} />
         </div>
       </section>
 
+      {/* ── Closing ───────────────────────────────────────────────────── */}
+      <section
+        className="mx-auto flex max-w-[1400px] flex-wrap items-center justify-between gap-8 px-[clamp(22px,4.5vw,64px)] py-16"
+        style={{ borderTop: '2px solid var(--ink)' }}
+      >
+        <div>
+          <span className="text-[11px] font-extrabold uppercase tracking-[0.1em]" style={{ color: 'var(--accent)' }}>
+            YOUR NEXT GOOD QUESTION STARTS HERE.
+          </span>
+          <h2 className="my-7 font-semibold" style={{ fontSize: 'clamp(36px,6vw,80px)', lineHeight: 1.08, letterSpacing: '-0.03em' }}>
+            Bring your files.<br />
+            <em className="not-italic" style={{ color: 'var(--accent)' }}>Find your clarity.</em>
+          </h2>
+          <Link href="/signin">
+            <Button variant="cta" breathe>
+              Get started with Citely &#8599;
+            </Button>
+          </Link>
+        </div>
+        <a
+          href="/signin"
+          aria-label="Get started with Citely"
+          className="hidden text-[140px] leading-none opacity-90 transition-transform duration-500 hover:-translate-y-3 hover:translate-x-3 lg:block"
+          style={{ color: 'var(--accent)' }}
+        >
+          &#8599;
+        </a>
+      </section>
+
+      {/* ── Footer ────────────────────────────────────────────────────── */}
       <footer style={{ borderTop: 'var(--brd-w) solid var(--brd)' }}>
-        <div className="mx-auto flex max-w-[1180px] flex-wrap items-center gap-6 px-[26px] py-7 text-[13px]">
+        <div className="mx-auto flex max-w-[1400px] flex-wrap items-center gap-6 px-[clamp(22px,4.5vw,64px)] py-7 text-[13px]">
           <a href={REPO_URL} target="_blank" rel="noreferrer" className="font-extrabold">
-            Repository →
+            Repository &#8594;
           </a>
           <span className="opacity-55">MIT licence</span>
-          <span className="opacity-55">Vaibhav · Semantic Q&amp;A over Large Documents</span>
+          <span className="opacity-55">Vaibhav &middot; Semantic Q&amp;A over Large Documents</span>
           <Link href="/privacy" className="font-extrabold opacity-70 hover:opacity-100">
             Privacy Policy
           </Link>
           <div className="flex-1" />
           <Link href="/signin">
-            <Button variant="ghost">Sign in →</Button>
+            <Button variant="ghost">Sign in &#8594;</Button>
           </Link>
         </div>
       </footer>

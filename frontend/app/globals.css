@@ -4,30 +4,31 @@
 
 /* ─────────────────────────────────────────────────────────────
    Two complete identities, switched by data-theme on <html>.
-   Dark:  dark background, soft radii, aurora on.
-   Light: light background, hard 2px rules, zero radii, no blur.
+   Both are hard-edged Modernist (0 radius, no blur, 2px rules) and
+   share the same red-family accent — only background/ink/panel
+   colors invert between them, matching the approved Citely design.
    ───────────────────────────────────────────────────────────── */
 
 :root,
 :root[data-theme='dark'] {
   --bg: #0a0b0f;
   --ink: #edeef2;
-  --accent: #7c83ff;
-  --accent-hi: #a5aaff;
+  --accent: #ff6248;
+  --accent-hi: #ff9682;
   --on-accent: #07080c;
   --panel: rgba(255, 255, 255, 0.045);
   --panel-solid: #13141b;
   --panel-hi: rgba(255, 255, 255, 0.09);
   --chip-bg: rgba(255, 255, 255, 0.06);
   --brd: rgba(255, 255, 255, 0.14);
-  --brd-w: 1px;
-  --r-sm: 10px;
-  --blur: blur(18px);
+  --brd-w: 2px;
+  --r-sm: 0px;
+  --blur: none;
   --aurora: 0.3;
   --head-bg: rgba(10, 11, 15, 0.72);
   --head-shadow: 0 1px 0 rgba(255, 255, 255, 0.06);
   --shadow: 0 20px 60px rgba(0, 0, 0, 0.6);
-  --warn-bg: rgba(124, 131, 255, 0.14);
+  --warn-bg: rgba(255, 98, 72, 0.14);
   --ok: #22c55e;
   --warn: #f59e0b;
 }
@@ -53,6 +54,13 @@
   --warn-bg: #ffe0d9;
   --ok: #15803d;
   --warn: #b45309;
+}
+
+:root {
+  /* Accent-tinted highlight background — citation chips, active rail rows,
+     the active answer citation, chat bubbles. One shared token instead of
+     repeating color-mix(...) literals per call site. */
+  --tint: color-mix(in srgb, var(--accent) 14%, var(--panel-solid));
 }
 
 html,
@@ -190,6 +198,146 @@ a:hover {
 
 .anim-rise {
   animation: rise 0.3s ease both;
+}
+
+@keyframes bubble-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.chat-bubble {
+  animation: bubble-in 0.22s ease-out both;
+}
+.chat-message-region {
+  background-image: radial-gradient(var(--brd) 0.7px, transparent 0.7px);
+  background-size: 13px 13px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-bubble { animation: none; }
+}
+
+/* Sign-in editorial panel — decorative, mirrors the Citely-Modernist auth
+   reference's evidence block, quote highlight sweep, and drifting giant type. */
+.auth-evidence-lines i {
+  display: block;
+  flex: 1;
+  background: currentColor;
+  opacity: 0.9;
+  transform-origin: left;
+  animation: auth-line-sweep 4s ease-in-out infinite;
+}
+.auth-evidence-lines i:nth-child(2) { animation-delay: 0.2s; }
+.auth-evidence-lines i:nth-child(3) { animation-delay: 0.4s; }
+.auth-evidence-lines i:nth-child(4) { animation-delay: 0.6s; }
+@keyframes auth-line-sweep {
+  0%, 100% { transform: scaleX(0.05); opacity: 0.2; }
+  50% { transform: scaleX(1); opacity: 1; }
+}
+
+.auth-quote-mark {
+  background: linear-gradient(90deg, var(--on-accent) 50%, transparent 50%);
+  background-size: 200% 100%;
+  background-position: 100% 0;
+  padding: 2px 4px;
+  animation: auth-highlight 6s infinite;
+}
+@keyframes auth-highlight {
+  0%, 15% { background-position: 100% 0; color: inherit; }
+  35%, 80% { background-position: 0 0; color: var(--accent); }
+  100% { background-position: 100% 0; color: inherit; }
+}
+
+.auth-running-type {
+  position: absolute;
+  bottom: 30px;
+  left: -40px;
+  font-size: 120px;
+  line-height: 1;
+  letter-spacing: -0.03em;
+  font-weight: 800;
+  white-space: nowrap;
+  z-index: 0;
+  animation: auth-type-drift 24s linear infinite alternate;
+}
+@keyframes auth-type-drift {
+  to { transform: translateX(-180px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .auth-evidence-lines i,
+  .auth-quote-mark,
+  .auth-running-type {
+    animation: none;
+  }
+}
+
+/* Landing page — ported from the Citely-Modernist landing.css reference:
+   the scrolling marquee band, the manifesto's rotating word + watermark,
+   the demo's evidence-passage highlight, and the workflow stage expand. */
+.landing-marquee-track {
+  display: flex;
+  width: max-content;
+  gap: 40px;
+  animation: landing-marquee 26s linear infinite;
+}
+@keyframes landing-marquee {
+  to { transform: translateX(-50%); }
+}
+
+.landing-rotating-word {
+  position: relative;
+  height: 1.3em;
+  overflow: hidden;
+}
+.landing-rotating-word b {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  font-weight: 500;
+  font-style: normal;
+  opacity: 0;
+  animation: landing-word-cycle 9s infinite;
+}
+.landing-rotating-word b:nth-child(2) { animation-delay: 3s; }
+.landing-rotating-word b:nth-child(3) { animation-delay: 6s; }
+@keyframes landing-word-cycle {
+  0%, 3% { opacity: 0; transform: translateY(100%); }
+  8%, 27% { opacity: 1; transform: translateY(0); }
+  33%, 100% { opacity: 0; transform: translateY(-100%); }
+}
+
+.landing-evidence-mark {
+  background: linear-gradient(90deg, #fbe49e 50%, transparent 50%);
+  background-size: 200% 100%;
+  background-position: 100% 0;
+  padding: 2px 4px;
+  margin: 0 -4px;
+  animation: landing-mark-evidence 1.2s 0.4s cubic-bezier(.22,.7,.22,1) forwards;
+}
+@keyframes landing-mark-evidence {
+  to { background-position: 0 0; }
+}
+
+.landing-stage-body {
+  display: grid;
+  grid-template-rows: 0fr;
+  overflow: hidden;
+  opacity: 0;
+  transition: grid-template-rows 0.4s, opacity 0.4s;
+}
+.landing-stage-body > div { min-height: 0; }
+.landing-stage-body.open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .landing-marquee-track,
+  .landing-rotating-word b,
+  .landing-evidence-mark {
+    animation: none;
+  }
+  .landing-evidence-mark { background-position: 0 0; }
 }
 
 /* Answers arrive as Markdown. Before this, the raw string was dumped into a

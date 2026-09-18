@@ -15,7 +15,7 @@ export const PRIVACY_POLICY_SECTIONS: PolicySection[] = [
   {
     heading: 'Overview',
     body: [
-      'Grounded RAG lets you upload documents and ask questions about them, with every answer grounded in and cited back to your own document. This policy explains what data we collect to make that work, who else touches it, and how you can remove it.',
+      'Citely lets you upload documents and ask questions about them, with every answer grounded in and cited back to your own document. This policy explains what data we collect to make that work, who else touches it, and how you can remove it.',
     ],
   },
   {

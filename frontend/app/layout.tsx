@@ -6,7 +6,7 @@ import { Providers } from './providers'
 const fontStack = 'ui-sans-serif, system-ui, sans-serif'
 
 export const metadata: Metadata = {
-  title: 'Grounded RAG — Ask questions of any PDF',
+  title: 'Citely — Grounded answers, cited.',
   description:
     'Private, cited answers over your documents with structure-aware chunking, hybrid retrieval, reranking and JWT-protected chat.',
 }
