@@ -38,3 +38,9 @@ docker/
 # Frontend build artifacts and dependencies are recreated in the Docker build
 frontend/node_modules/
 frontend/.next/
+
+# Authoritative Citely frontend local build/cache files
+Citely-Modernist-Next-Final/node_modules/
+Citely-Modernist-Next-Final/.next/
+Citely-Modernist-Next-Final/out/
+Citely-Modernist-Next-Final/test-results/

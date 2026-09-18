@@ -1,0 +1,58 @@
+import * as api from './services/api';
+import { adapter } from './lib/adapter';
+import { asset, INGEST_DEFAULTS, TIMEOUTS } from './config';
+const pendingFiles = new Map<string, File>();
+import type { DocumentPage, Annotation, AnnotationCreate, Note, NoteRevision } from './types/api';
+import * as ranges from './lib/ranges.mjs';
+const pages = new Map<string, DocumentPage[]>();
+const request = <T>(path:string, method='GET', value?:unknown, signal?:AbortSignal) => api.request<T>(path, {method,headers:api.authHeaders({'Content-Type':'application/json'}),body:value === undefined ? undefined : JSON.stringify(value),timeout:TIMEOUTS.query,signal});
+const statePath = (key:string) => '/state/' + encodeURIComponent(key);
+const bridge = {
+ asset, pages, pendingFiles, ranges, development: process.env.NODE_ENV !== 'production',
+ async init() {
+  const session = await adapter.session();
+  if (!session) { location.replace(asset('/signin/')); throw Error('Please sign in to open your workspace.'); }
+  if (!session.acceptedPrivacyVersion) { location.replace(asset('/home/')); throw Error('Review the privacy policy to continue.'); }
+  void api.warmup();
+  const profile = await bridge.read('profile');
+  const pending = JSON.parse(sessionStorage.getItem('citely.pending-profile') || 'null');
+  if(pending?.email === session.user.email) {
+   await bridge.write('profile',{name:pending.name},profile.revision);
+   sessionStorage.removeItem('citely.pending-profile');
+   return {...session.user,name:pending.name};
+  }
+  return {...session.user,name:profile.value?.name || session.user.email.split('@')[0]};
+ },
+ async logout() { await adapter.signOut(); location.assign(asset('/signin/')); },
+ async read(key:string) { return request<{value:any;revision:number}>(statePath(key)); },
+ async write(key:string,value:unknown,revision:number) { return request<{revision:number;updated:string}>(statePath(key),'PUT',{value,revision}); },
+ documents: api.listDocuments,
+ async loadPages(id:string, signal?:AbortSignal) { pages.set(id,await request<DocumentPage[]>('/documents/'+encodeURIComponent(id)+'/pages','GET',undefined,signal)); return pages.get(id)!; },
+ annotations: (conversation:string) => request<Annotation[]>('/conversations/'+encodeURIComponent(conversation)+'/annotations'),
+ createAnnotation: (conversation:string, value:AnnotationCreate) => request<Annotation>('/conversations/'+encodeURIComponent(conversation)+'/annotations','POST',value),
+ deleteAnnotation: (id:string) => request('/annotations/'+encodeURIComponent(id),'DELETE'),
+ note: (conversation:string) => request<Note>('/conversations/'+encodeURIComponent(conversation)+'/notes'),
+ saveNote: (conversation:string, content:string, expected_revision:number, workspace_id:string) => request<Note>('/conversations/'+encodeURIComponent(conversation)+'/notes','PUT',{content,expected_revision,workspace_id}),
+ noteHistory: (conversation:string) => request<NoteRevision[]>('/conversations/'+encodeURIComponent(conversation)+'/notes/versions'),
+ restoreNote: (conversation:string, revision:number) => request<Note>('/conversations/'+encodeURIComponent(conversation)+'/notes/versions/'+revision+'/restore','POST'),
+ history: api.getChatHistory,
+ async ask(ids:string[],question:string) {
+  if (!ids.length) throw Error('Add a ready document before asking a question.');
+  if (ids.length > 25) throw Error('Folder conversations support up to 25 connected documents.');
+  return api.query(ids[0],question,INGEST_DEFAULTS.topK,undefined,ids.slice(1));
+ },
+ async ingest(file:File,onStatus:(status:string)=>void) {
+  let job = await api.ingestAsync({file,...INGEST_DEFAULTS});
+  const deadline = Date.now()+TIMEOUTS.ingest;
+  while (job.status === 'queued' || job.status === 'running') {
+   onStatus(job.status === 'queued' ? 'Queued' : 'Processing');
+   if (Date.now()>deadline) throw Error('Processing is still running. Refresh to check completed documents.');
+   await new Promise(resolve=>setTimeout(resolve,2000));
+   job = await api.getIngestJob(job.job_id);
+  }
+  if (job.status === 'failed' || !job.result) throw Error(job.error || 'Document processing failed.');
+  return job.result;
+ },
+};
+(window as any).CitelyAPI = bridge;
+window.addEventListener('rag:signed-out',()=>location.replace(asset('/signin/')));

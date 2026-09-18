@@ -1,5 +1,7 @@
 # Citely frontend integration
 
+This report records the initial integration in `7acdbfa`. Dev now builds directly from `Citely-Modernist-Next-Final/`; notes and annotations now use their dedicated APIs. See [the current citation/notes report](CITELY-PRECISE-CITATIONS.md) for updated implementation and test results. The route map and backend capability limitations below still apply.
+
 The deployed frontend now uses `Citely-Modernist-Next-Final` as its visual source. All five supplied stylesheet files plus `public/citely.css` are byte-identical to that package. The static three-panel studio is the authenticated workspace; the reduced React workbench is not routed into the application.
 
 The supplied compiled authentication reference still renders a generic header. The integration follows the explicit requirement and the supplied source components: landing/authentication have their own headers, with no connection indicator or authenticated navigation.

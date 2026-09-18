@@ -1,0 +1,29 @@
+{
+  "name": "citely-modernist-next",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "node scripts/build-studio.mjs --development && next dev",
+    "build": "node scripts/build-studio.mjs && next build",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test tests/ranges.test.mjs",
+    "test:browser": "playwright test"
+  },
+  "dependencies": {
+    "next": "^15.5.23",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.0",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "tailwindcss": "^4.1.0",
+    "@tailwindcss/postcss": "^4.1.0",
+    "esbuild": "^0.25.0",
+    "@playwright/test": "^1.58.0"
+  }
+}

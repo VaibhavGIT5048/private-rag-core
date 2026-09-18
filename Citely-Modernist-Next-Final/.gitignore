@@ -1,0 +1,12 @@
+node_modules/
+.next/
+out/
+.env*
+!.env.example
+tsconfig.tsbuildinfo
+public/studio-api.js
+reference-modernist/
+playwright-report/
+test-results/
+.openai/
+.DS_Store
