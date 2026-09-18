@@ -73,6 +73,55 @@ CREATE TABLE IF NOT EXISTS chat_turns (
     created_at TEXT NOT NULL
 );
 
+-- Saved evidence: a kept citation or a hand-made highlight. Both are the same
+-- shape because they anchor the same way — a quote plus its character range in
+-- the page's extracted text — and the reader treats them identically.
+-- `extraction_version` records which extraction the offsets were measured
+-- against, so a reprocessed document can relocate them by quote instead of
+-- silently highlighting the wrong text.
+CREATE TABLE IF NOT EXISTS annotations (
+    id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL REFERENCES users(id),
+    workspace_id TEXT NOT NULL,
+    conversation_id TEXT NOT NULL,
+    document_id TEXT NOT NULL REFERENCES documents(id),
+    kind TEXT NOT NULL,
+    citation_id TEXT,
+    page_number INTEGER NOT NULL,
+    quote TEXT NOT NULL,
+    page_char_start INTEGER,
+    page_char_end INTEGER,
+    bounding_boxes TEXT,
+    note TEXT,
+    extraction_version TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+-- One note per conversation, stored as an append-only revision history rather
+-- than a single overwritable value, so a second writer cannot silently discard
+-- someone else's edit and an earlier version can be restored.
+CREATE TABLE IF NOT EXISTS notes (
+    id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL REFERENCES users(id),
+    workspace_id TEXT NOT NULL,
+    conversation_id TEXT NOT NULL,
+    current_revision INTEGER NOT NULL DEFAULT 0,
+    updated_by TEXT,
+    updated_at TEXT NOT NULL,
+    UNIQUE (owner_id, conversation_id)
+);
+
+CREATE TABLE IF NOT EXISTS note_revisions (
+    id TEXT PRIMARY KEY,
+    note_id TEXT NOT NULL REFERENCES notes(id),
+    revision INTEGER NOT NULL,
+    content TEXT NOT NULL,
+    created_by TEXT,
+    created_at TEXT NOT NULL,
+    UNIQUE (note_id, revision)
+);
+
 -- Owner-scoped workspace state, addressed by an opaque key the client chooses
 -- ('catalog', 'chat:<space>:<desk>', 'annotation:<doc>'). `revision` gives the
 -- optimistic-concurrency contract the workspace UI is built against: a write
@@ -91,6 +140,9 @@ CREATE INDEX IF NOT EXISTS idx_auth_identities_user ON auth_identities(user_id);
 CREATE INDEX IF NOT EXISTS idx_documents_owner ON documents(owner_id);
 CREATE INDEX IF NOT EXISTS idx_chat_turns_document ON chat_turns(document_id, owner_id);
 CREATE INDEX IF NOT EXISTS idx_password_reset_tokens_user ON password_reset_tokens(user_id);
+CREATE INDEX IF NOT EXISTS idx_annotations_conversation ON annotations(owner_id, conversation_id);
+CREATE INDEX IF NOT EXISTS idx_annotations_document ON annotations(document_id);
+CREATE INDEX IF NOT EXISTS idx_note_revisions_note ON note_revisions(note_id, revision);
 """
 
 
@@ -396,11 +448,17 @@ def get_document(document_id: str, owner_id: str) -> sqlite3.Row | None:
 
 
 def delete_document(document_id: str, owner_id: str) -> bool:
+    # Children first: both tables carry a foreign key to documents(id) and
+    # foreign keys are enforced, so removing the parent while rows still point
+    # at it fails the whole transaction.
     with _connect() as conn:
+        conn.execute("DELETE FROM chat_turns WHERE document_id = ? AND owner_id = ?", (document_id, owner_id))
+        # Highlights anchor into this document's text; keeping them would leave
+        # saved evidence pointing at a document that no longer exists.
+        conn.execute("DELETE FROM annotations WHERE document_id = ? AND owner_id = ?", (document_id, owner_id))
         cur = conn.execute(
             "DELETE FROM documents WHERE id = ? AND owner_id = ?", (document_id, owner_id)
         )
-        conn.execute("DELETE FROM chat_turns WHERE document_id = ? AND owner_id = ?", (document_id, owner_id))
         return cur.rowcount > 0
 
 
@@ -424,6 +482,185 @@ def list_chat_turns(document_id: str, owner_id: str) -> list[sqlite3.Row]:
             "SELECT * FROM chat_turns WHERE document_id = ? AND owner_id = ? ORDER BY created_at ASC",
             (document_id, owner_id),
         ).fetchall()
+
+
+# --------------------------------------------------------------------------- #
+# Annotations — kept citations and manual highlights
+# --------------------------------------------------------------------------- #
+
+def create_annotation(
+    owner_id: str,
+    *,
+    workspace_id: str,
+    conversation_id: str,
+    document_id: str,
+    kind: str,
+    page_number: int,
+    quote: str,
+    citation_id: str | None = None,
+    page_char_start: int | None = None,
+    page_char_end: int | None = None,
+    bounding_boxes: str | None = None,
+    note: str | None = None,
+    extraction_version: str = "",
+) -> sqlite3.Row:
+    annotation_id = _new_id()
+    now = _now()
+    with _connect() as conn:
+        conn.execute(
+            "INSERT INTO annotations (id, owner_id, workspace_id, conversation_id, document_id, kind,"
+            " citation_id, page_number, quote, page_char_start, page_char_end, bounding_boxes, note,"
+            " extraction_version, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (annotation_id, owner_id, workspace_id, conversation_id, document_id, kind,
+             citation_id, page_number, quote, page_char_start, page_char_end, bounding_boxes,
+             note, extraction_version, now, now),
+        )
+        return conn.execute("SELECT * FROM annotations WHERE id = ?", (annotation_id,)).fetchone()
+
+
+def list_annotations(owner_id: str, conversation_id: str) -> list[sqlite3.Row]:
+    with _connect() as conn:
+        return conn.execute(
+            "SELECT * FROM annotations WHERE owner_id = ? AND conversation_id = ?"
+            " ORDER BY document_id, page_number, page_char_start",
+            (owner_id, conversation_id),
+        ).fetchall()
+
+
+def update_annotation(annotation_id: str, owner_id: str, *, note: str | None, quote: str | None) -> sqlite3.Row | None:
+    with _connect() as conn:
+        current = conn.execute(
+            "SELECT * FROM annotations WHERE id = ? AND owner_id = ?", (annotation_id, owner_id)
+        ).fetchone()
+        if current is None:
+            return None
+        conn.execute(
+            "UPDATE annotations SET note = ?, quote = ?, updated_at = ? WHERE id = ? AND owner_id = ?",
+            (note if note is not None else current["note"],
+             quote if quote is not None else current["quote"],
+             _now(), annotation_id, owner_id),
+        )
+        return conn.execute("SELECT * FROM annotations WHERE id = ?", (annotation_id,)).fetchone()
+
+
+def delete_annotation(annotation_id: str, owner_id: str) -> bool:
+    with _connect() as conn:
+        return conn.execute(
+            "DELETE FROM annotations WHERE id = ? AND owner_id = ?", (annotation_id, owner_id)
+        ).rowcount > 0
+
+
+# --------------------------------------------------------------------------- #
+# Notes — revision-tracked, one per conversation
+# --------------------------------------------------------------------------- #
+
+def get_note(owner_id: str, conversation_id: str) -> dict | None:
+    with _connect() as conn:
+        note = conn.execute(
+            "SELECT * FROM notes WHERE owner_id = ? AND conversation_id = ?",
+            (owner_id, conversation_id),
+        ).fetchone()
+        if note is None:
+            return None
+        revision = conn.execute(
+            "SELECT content, created_at FROM note_revisions WHERE note_id = ? AND revision = ?",
+            (note["id"], note["current_revision"]),
+        ).fetchone()
+    return {
+        "conversation_id": conversation_id,
+        "workspace_id": note["workspace_id"],
+        "revision": note["current_revision"],
+        "content": revision["content"] if revision else "",
+        "updated_at": note["updated_at"],
+        "updated_by": note["updated_by"],
+    }
+
+
+def save_note(
+    owner_id: str, conversation_id: str, workspace_id: str, content: str, expected_revision: int
+) -> dict | None:
+    """Append a new revision, but only if the caller saw the current one.
+
+    Returns None when `expected_revision` is stale — the caller turns that into
+    a 409 rather than overwriting an edit it never saw. Creating the note, the
+    revision row and the pointer bump are one transaction, so a failure part
+    way through cannot leave a note pointing at a revision that doesn't exist.
+    """
+    now = _now()
+    with _connect() as conn:
+        note = conn.execute(
+            "SELECT * FROM notes WHERE owner_id = ? AND conversation_id = ?",
+            (owner_id, conversation_id),
+        ).fetchone()
+
+        if note is None:
+            if expected_revision != 0:
+                return None
+            note_id = _new_id()
+            conn.execute(
+                "INSERT INTO notes (id, owner_id, workspace_id, conversation_id, current_revision,"
+                " updated_by, updated_at) VALUES (?, ?, ?, ?, 0, ?, ?)",
+                (note_id, owner_id, workspace_id, conversation_id, owner_id, now),
+            )
+            current_revision = 0
+        else:
+            note_id = note["id"]
+            current_revision = note["current_revision"]
+            if current_revision != expected_revision:
+                return None
+
+        new_revision = current_revision + 1
+        conn.execute(
+            "INSERT INTO note_revisions (id, note_id, revision, content, created_by, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (_new_id(), note_id, new_revision, content, owner_id, now),
+        )
+        # The revision check is in the WHERE clause as well, so two concurrent
+        # writers that both passed the read above cannot both succeed.
+        updated = conn.execute(
+            "UPDATE notes SET current_revision = ?, updated_by = ?, updated_at = ?"
+            " WHERE id = ? AND current_revision = ?",
+            (new_revision, owner_id, now, note_id, current_revision),
+        )
+        if not updated.rowcount:
+            raise sqlite3.IntegrityError("note revision advanced concurrently")
+
+    return {
+        "conversation_id": conversation_id,
+        "workspace_id": workspace_id,
+        "revision": new_revision,
+        "content": content,
+        "updated_at": now,
+        "updated_by": owner_id,
+    }
+
+
+def list_note_revisions(owner_id: str, conversation_id: str) -> list[sqlite3.Row]:
+    with _connect() as conn:
+        return conn.execute(
+            "SELECT r.revision, r.content, r.created_by, r.created_at FROM note_revisions r"
+            " JOIN notes n ON n.id = r.note_id"
+            " WHERE n.owner_id = ? AND n.conversation_id = ? ORDER BY r.revision DESC",
+            (owner_id, conversation_id),
+        ).fetchall()
+
+
+def get_note_revision(owner_id: str, conversation_id: str, revision: int) -> sqlite3.Row | None:
+    with _connect() as conn:
+        return conn.execute(
+            "SELECT r.revision, r.content FROM note_revisions r JOIN notes n ON n.id = r.note_id"
+            " WHERE n.owner_id = ? AND n.conversation_id = ? AND r.revision = ?",
+            (owner_id, conversation_id, revision),
+        ).fetchone()
+
+
+def delete_annotations_for_document(document_id: str, owner_id: str) -> int:
+    with _connect() as conn:
+        return conn.execute(
+            "DELETE FROM annotations WHERE document_id = ? AND owner_id = ?",
+            (document_id, owner_id),
+        ).rowcount
 
 
 # --------------------------------------------------------------------------- #

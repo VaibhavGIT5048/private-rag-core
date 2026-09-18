@@ -47,6 +47,12 @@ from APP.schemas import (
     StateWriteRequest,
     StateWriteResult,
     DocumentPage,
+    Annotation,
+    AnnotationCreate,
+    AnnotationUpdate,
+    Note,
+    NoteRevisionSummary,
+    NoteSaveRequest,
     VerifyOtpRequest,
 )
 
@@ -649,6 +655,143 @@ def create_app() -> FastAPI:
     @app.delete("/state/{key:path}")
     async def delete_state(key: str, current_user=Depends(get_current_user)) -> dict[str, bool]:
         return {"deleted": db.delete_state(current_user["id"], key)}
+
+    # ----------------------------------------------------------------- #
+    # Annotations — kept citations and manual highlights
+    # ----------------------------------------------------------------- #
+
+    def _annotation_from_row(row) -> Annotation:
+        return Annotation(
+            id=row["id"],
+            workspace_id=row["workspace_id"],
+            conversation_id=row["conversation_id"],
+            document_id=row["document_id"],
+            kind=row["kind"],
+            citation_id=row["citation_id"],
+            page_number=row["page_number"],
+            quote=row["quote"],
+            page_char_start=row["page_char_start"],
+            page_char_end=row["page_char_end"],
+            bounding_boxes=json.loads(row["bounding_boxes"]) if row["bounding_boxes"] else None,
+            note=row["note"],
+            extraction_version=row["extraction_version"],
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+        )
+
+    @app.get("/conversations/{conversation_id}/annotations", response_model=list[Annotation])
+    async def list_annotations(conversation_id: str, current_user=Depends(get_current_user)) -> list[Annotation]:
+        return [_annotation_from_row(r) for r in db.list_annotations(current_user["id"], conversation_id)]
+
+    @app.post("/conversations/{conversation_id}/annotations", response_model=Annotation, status_code=201)
+    async def create_annotation(
+        conversation_id: str, payload: AnnotationCreate, current_user=Depends(get_current_user)
+    ) -> Annotation:
+        # The document must be this user's, or one account could anchor
+        # annotations into another's document.
+        if db.get_document(payload.document_id, current_user["id"]) is None:
+            raise HTTPException(status_code=404, detail="Document not found")
+        if (
+            payload.page_char_start is not None
+            and payload.page_char_end is not None
+            and payload.page_char_end <= payload.page_char_start
+        ):
+            raise HTTPException(status_code=422, detail="page_char_end must be greater than page_char_start")
+
+        row = db.create_annotation(
+            current_user["id"],
+            workspace_id=payload.workspace_id,
+            conversation_id=conversation_id,
+            document_id=payload.document_id,
+            kind=payload.kind,
+            page_number=payload.page_number,
+            quote=payload.quote,
+            citation_id=payload.citation_id,
+            page_char_start=payload.page_char_start,
+            page_char_end=payload.page_char_end,
+            bounding_boxes=json.dumps([b.model_dump() for b in payload.bounding_boxes])
+            if payload.bounding_boxes else None,
+            note=payload.note,
+            extraction_version=payload.extraction_version,
+        )
+        return _annotation_from_row(row)
+
+    @app.patch("/annotations/{annotation_id}", response_model=Annotation)
+    async def update_annotation(
+        annotation_id: str, payload: AnnotationUpdate, current_user=Depends(get_current_user)
+    ) -> Annotation:
+        row = db.update_annotation(
+            annotation_id, current_user["id"], note=payload.note, quote=payload.quote
+        )
+        if row is None:
+            raise HTTPException(status_code=404, detail="Annotation not found")
+        return _annotation_from_row(row)
+
+    @app.delete("/annotations/{annotation_id}")
+    async def delete_annotation(annotation_id: str, current_user=Depends(get_current_user)) -> dict[str, bool]:
+        if not db.delete_annotation(annotation_id, current_user["id"]):
+            raise HTTPException(status_code=404, detail="Annotation not found")
+        return {"deleted": True}
+
+    # ----------------------------------------------------------------- #
+    # Notes — revision-tracked per conversation
+    # ----------------------------------------------------------------- #
+
+    @app.get("/conversations/{conversation_id}/notes", response_model=Note)
+    async def read_note(conversation_id: str, current_user=Depends(get_current_user)) -> Note:
+        note = db.get_note(current_user["id"], conversation_id)
+        # Revision 0 with empty content is the honest representation of a note
+        # that has never been written — not an error.
+        return Note(**note) if note else Note(conversation_id=conversation_id, revision=0, content="")
+
+    @app.put("/conversations/{conversation_id}/notes", response_model=Note)
+    async def save_note(
+        conversation_id: str, payload: NoteSaveRequest, current_user=Depends(get_current_user)
+    ) -> Note:
+        saved = db.save_note(
+            current_user["id"], conversation_id, payload.workspace_id,
+            payload.content, payload.expected_revision,
+        )
+        if saved is None:
+            current = db.get_note(current_user["id"], conversation_id)
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "These notes were changed elsewhere "
+                    f"(revision {current['revision'] if current else 0}). "
+                    "Reload to see the current version before saving."
+                ),
+            )
+        return Note(**saved)
+
+    @app.get("/conversations/{conversation_id}/notes/versions", response_model=list[NoteRevisionSummary])
+    async def list_note_versions(conversation_id: str, current_user=Depends(get_current_user)) -> list[NoteRevisionSummary]:
+        return [
+            NoteRevisionSummary(
+                revision=r["revision"], content=r["content"],
+                created_by=r["created_by"], created_at=r["created_at"],
+            )
+            for r in db.list_note_revisions(current_user["id"], conversation_id)
+        ]
+
+    @app.post("/conversations/{conversation_id}/notes/versions/{revision}/restore", response_model=Note)
+    async def restore_note_version(
+        conversation_id: str, revision: int, current_user=Depends(get_current_user)
+    ) -> Note:
+        target = db.get_note_revision(current_user["id"], conversation_id, revision)
+        if target is None:
+            raise HTTPException(status_code=404, detail="That version does not exist")
+        current = db.get_note(current_user["id"], conversation_id)
+        # Restoring appends a new revision rather than rewinding the history,
+        # so nothing that was written is ever lost.
+        saved = db.save_note(
+            current_user["id"], conversation_id,
+            current["workspace_id"] if current else "",
+            target["content"], current["revision"] if current else 0,
+        )
+        if saved is None:
+            raise HTTPException(status_code=409, detail="These notes changed while restoring. Try again.")
+        return Note(**saved)
 
     @app.get("/documents/{document_id}/pages", response_model=list[DocumentPage])
     async def document_pages(request: Request, document_id: str, current_user=Depends(get_current_user)) -> list[DocumentPage]:
