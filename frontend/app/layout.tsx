@@ -1,29 +1,25 @@
-import type { Metadata } from 'next'
-
-import './globals.css'
-import { Providers } from './providers'
-
-const fontStack = 'ui-sans-serif, system-ui, sans-serif'
-
+import type { Metadata } from "next";
+import "./globals.css";
+import { Shell } from "@/components/Shell";
 export const metadata: Metadata = {
-  title: 'Citely — Grounded answers, cited.',
-  description:
-    'Private, cited answers over your documents with structure-aware chunking, hybrid retrieval, reranking and JWT-protected chat.',
-}
-
-export default function RootLayout({ children }: { children: React.ReactNode }) {
+  title: "Citely — Grounded answers, cited.",
+  description: "Your documents. Answers with evidence.",
+};
+const themeScript =
+  "try{document.documentElement.dataset.theme=localStorage.getItem('citely-modernist-mode')||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')}catch(e){document.documentElement.dataset.theme='light'}";
+export default function Layout({ children }: { children: React.ReactNode }) {
   return (
-    // data-theme is set to dark up-front so first paint matches the
-    // default; UiPrefsProvider corrects it from localStorage on mount.
-    <html
-      lang="en"
-      data-theme="dark"
-      data-motion="full"
-      style={{ ['--font-archivo' as never]: fontStack }}
-    >
-      <body className="font-sans antialiased">
-        <Providers>{children}</Providers>
+    <html lang="en" data-theme="light" suppressHydrationWarning>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: themeScript }} />
+        <link
+          rel="stylesheet"
+          href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700;800;900&family=DM+Sans:wght@400;500;600;700&display=swap"
+        />
+      </head>
+      <body>
+        <Shell>{children}</Shell>
       </body>
     </html>
-  )
+  );
 }

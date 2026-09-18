@@ -323,7 +323,27 @@ class RAGService:
             timings[stage] = round((now - started) * 1000, 1)
             started = now
 
-        vectorstore, bm25, chunks = self._load_document_artifacts(request.document_id, owner_id)
+        # A folder conversation retrieves across every document it was given;
+        # a single-document conversation is just the one-element case of that.
+        # The primary document_id always stays first, since it anchors the
+        # stored history and the saved turn.
+        target_ids = [request.document_id]
+        for extra in request.document_ids:
+            if extra not in target_ids:
+                target_ids.append(extra)
+
+        artifacts = []
+        for document_id in target_ids:
+            try:
+                artifacts.append((document_id, *self._load_document_artifacts(document_id, owner_id)))
+            except FileNotFoundError:
+                # One unindexed file in a folder must not fail the whole
+                # conversation — it just contributes nothing to this answer.
+                if document_id == request.document_id and len(target_ids) == 1:
+                    raise
+                logger.warning("query_skipped_unindexed_document", document_id=document_id)
+        if not artifacts:
+            raise FileNotFoundError(f"No index found for document {request.document_id}. Run /ingest first.")
         _mark("load_artifacts_ms")
 
         # Normalise before anything reads the question: NFKC folds homoglyph
@@ -352,17 +372,27 @@ class RAGService:
 
         top_n = getattr(request, "top_k", None) or 5
 
-        results = hybrid_retrieve(
-            query=question,
-            vectorstore=vectorstore,
-            bm25=bm25,
-            chunks=chunks,
-            top_n=top_n,
-        )
+        # Retrieve and expand per document — neighbour expansion is only
+        # meaningful within a document's own chunk sequence — then merge the
+        # scored passages into one ranked set so a single answer is generated
+        # from the best evidence across all of them.
+        expanded = []
+        for document_id, vectorstore, bm25, chunks in artifacts:
+            results = hybrid_retrieve(
+                query=question,
+                vectorstore=vectorstore,
+                bm25=bm25,
+                chunks=chunks,
+                top_n=top_n,
+            )
+            for doc, score in expand_with_neighbors_scored(results=results, chunks=chunks, window=1):
+                doc.metadata["document_id"] = document_id
+                expanded.append((doc, score))
+        if len(artifacts) > 1:
+            # Hybrid scores come from the same fusion on every document, so they
+            # are comparable; the budget still bounds what reaches the prompt.
+            expanded.sort(key=lambda pair: pair[1] or 0, reverse=True)
         _mark("retrieve_ms")
-
-        # (A) expanded docs WITH scores — same set feeds prompt AND sources
-        expanded = expand_with_neighbors_scored(results=results, chunks=chunks, window=1)
 
         context_blob, kept = self._build_context_blob(expanded, MAX_CONTEXT_TOKENS)
         answer, generated_by_model = self._generate_answer(question, context_blob, kept, chat_provider)
@@ -382,6 +412,7 @@ class RAGService:
                 page=doc.metadata.get("page"),
                 score=score,
                 content=doc.page_content,
+                document_id=doc.metadata.get("document_id"),
             )
             for doc, score in kept
         ]

@@ -1,10 +1,10 @@
 import { fileURLToPath } from 'node:url'
 
-const repo = 'Semantic-Question-Answering-over-Large-Documents-using-RAG-LLaMA-3-Ollama'
+
 
 // Pages serves the site from /<repo>/, local dev serves it from /.
 // BASE_PATH can override (e.g. '' when deploying to a custom domain).
-const basePath = process.env.BASE_PATH ?? (process.env.NODE_ENV === 'production' ? `/${repo}` : '')
+const basePath = process.env.BASE_PATH ?? process.env.NEXT_PUBLIC_BASE_PATH ?? ''
 
 /** @type {import('next').NextConfig} */
 export default {

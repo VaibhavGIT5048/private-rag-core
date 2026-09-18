@@ -1,12 +1,15 @@
-import type { Metadata } from 'next'
-
-import { PrivacyPolicyView } from '@/components/PrivacyPolicyView'
-
-export const metadata: Metadata = {
-  title: 'Privacy Policy · Citely',
-  description: 'What Citely collects, how it is used, and how to remove it.',
-}
-
-export default function PrivacyPage() {
-  return <PrivacyPolicyView />
+import { siteConfig } from "@/lib/config";
+export default function Page() {
+  return (
+    <article className="privacy-page">
+      <h1>Privacy policy</h1>
+      <p>Effective date: {siteConfig.privacyEffectiveDate}</p>
+      {siteConfig.privacySections.map((s) => (
+        <section key={s.heading}>
+          <h2>{s.heading}</h2>
+          <p>{s.body}</p>
+        </section>
+      ))}
+    </article>
+  );
 }

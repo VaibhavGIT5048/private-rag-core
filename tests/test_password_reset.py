@@ -5,6 +5,9 @@ establishes the pattern for pointing APP.db at a throwaway SQLite file rather
 than the real data/rag.db.
 """
 
+import os
+from unittest.mock import patch
+
 import tempfile
 import time
 import unittest
@@ -30,6 +33,10 @@ class _FakeRagService:
 
 class PasswordResetTestBase(unittest.TestCase):
     def setUp(self):
+        # Tests must not depend on a developer's .env or a production secret.
+        jwt_env = patch.dict(os.environ, {"JWT_SECRET_KEY": "citely-tests-only-signing-key-never-for-deployment"})
+        jwt_env.start()
+        self.addCleanup(jwt_env.stop)
         self._tmpdir = tempfile.TemporaryDirectory()
         self._original_db_path = db.DB_PATH
         db.DB_PATH = Path(self._tmpdir.name) / "test.db"

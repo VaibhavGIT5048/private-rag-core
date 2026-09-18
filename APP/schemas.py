@@ -11,6 +11,10 @@ class SourceChunk(BaseModel):
     page: int | str | None = None
     score: float | None = None
     content: str
+    # Which document this passage came from. Only a folder-wide answer can mix
+    # documents, but it is always populated so a citation can be resolved to a
+    # file without matching on filename.
+    document_id: str | None = None
 
 
 class IngestResponse(BaseModel):
@@ -49,6 +53,10 @@ class QueryRequest(BaseModel):
     document_id: str
     question: str = Field(min_length=1)
     top_k: int = Field(default=4, ge=1, le=20)
+    # Folder-wide conversations ask across every ready document in a folder.
+    # `document_id` stays the primary document — it anchors stored history and
+    # the saved turn — while retrieval runs over this whole set.
+    document_ids: list[str] = Field(default_factory=list, max_length=25)
 
 
 class QueryResponse(BaseModel):

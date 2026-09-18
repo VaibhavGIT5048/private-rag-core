@@ -79,7 +79,7 @@ function clearSession() {
   }
 }
 
-async function request<T>(path: string, opts: RequestOptions): Promise<T> {
+export async function request<T>(path: string, opts: RequestOptions): Promise<T> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), opts.timeout)
 
@@ -135,7 +135,7 @@ async function request<T>(path: string, opts: RequestOptions): Promise<T> {
 
 /** Bearer token on every authenticated route. Replaces the old X-Api-Key
  *  shared secret, which was a static string rather than real auth. */
-function authHeaders(extra?: Record<string, string>): Record<string, string> {
+export function authHeaders(extra?: Record<string, string>): Record<string, string> {
   const token = getToken()
   return token ? { ...extra, Authorization: `Bearer ${token}` } : { ...extra }
 }
@@ -333,14 +333,14 @@ export function getIngestJob(jobId: string) {
   })
 }
 
-export function query(documentId: string, question: string, topK: number, byoOpenAiKey?: string) {
+export function query(documentId: string, question: string, topK: number, byoOpenAiKey?: string, documentIds: string[] = []) {
   const extra: Record<string, string> = { ...jsonHeaders }
   if (byoOpenAiKey) extra[BYO_OPENAI_KEY_HEADER] = byoOpenAiKey
 
   return request<QueryResponse>(ROUTES.query, {
     method: 'POST',
     headers: authHeaders(extra),
-    body: JSON.stringify({ document_id: documentId, question, top_k: topK }),
+    body: JSON.stringify({ document_id: documentId, question, top_k: topK, document_ids: documentIds }),
     timeout: TIMEOUTS.query,
   })
 }

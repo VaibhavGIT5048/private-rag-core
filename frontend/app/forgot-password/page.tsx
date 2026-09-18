@@ -1,12 +1,9 @@
-import type { Metadata } from 'next'
-
-import { ForgotPasswordView } from '@/components/ForgotPasswordView'
-
-export const metadata: Metadata = {
-  title: 'Reset password · Citely',
-  description: 'Request a link to reset your Citely password.',
-}
-
-export default function ForgotPasswordPage() {
-  return <ForgotPasswordView />
+import { Suspense } from "react";
+import { SignIn, AccountPage } from "@/components/Auth";
+export default function Page() {
+  return (
+    <Suspense fallback={<div className="status-page">Loading…</div>}>
+      <AccountPage kind="forgot" />
+    </Suspense>
+  );
 }

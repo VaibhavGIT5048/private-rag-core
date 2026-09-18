@@ -212,7 +212,9 @@ def create_app() -> FastAPI:
         CORSMiddleware,
         allow_origins=allowed_origins,
         allow_credentials=False,  # no cookies used; wildcard+credentials was invalid anyway
-        allow_methods=["GET", "POST", "DELETE"],
+        # PUT is what the workspace state store writes with; without it the
+        # browser's preflight fails before the request is ever sent.
+        allow_methods=["GET", "POST", "PUT", "DELETE"],
         allow_headers=["Content-Type", "Authorization", "X-Request-ID", "X-OpenAI-Api-Key"],
     )
 

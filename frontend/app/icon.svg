@@ -1,8 +1,1 @@
-<svg width="120" height="120" viewBox="0 0 120 120" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Citely mark">
-  <line x1="24" y1="96" x2="96" y2="96" stroke="#201e1d" stroke-width="4" />
-  <line x1="60" y1="49" x2="60" y2="96" stroke="#201e1d" stroke-width="3" stroke-dasharray="4 5" />
-  <circle cx="60" cy="43" r="24" fill="none" stroke="#ec3013" stroke-width="1.5" stroke-dasharray="3 4" />
-  <circle cx="60" cy="43" r="13" fill="#e0dede" />
-  <rect x="74" y="85" width="22" height="16" fill="#ec3013" />
-  <text x="85" y="97" fill="#f3f2f2" font-size="10" font-weight="800" font-family="ui-sans-serif, system-ui, sans-serif" text-anchor="middle">1</text>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#e42c16"/><path d="M10 8h12v16H10z" fill="white"/><path d="M13 12h6m-6 4h6m-6 4h3" stroke="#e42c16"/></svg>

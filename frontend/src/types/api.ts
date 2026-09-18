@@ -25,6 +25,7 @@ export interface IngestResponse {
 }
 
 export interface SourceChunk {
+  document_id?: string | null
   chunk_id: number | string | null
   source: string
   page: number | string | null
