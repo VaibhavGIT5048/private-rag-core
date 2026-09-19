@@ -22,6 +22,8 @@ parser.add_argument('--env', type=Path)
 parser.add_argument('--offline', action='store_true', help='Local extraction/retrieval only; never call a chat API.')
 parser.add_argument('--local-extraction', action='store_true', help='Extract DOCX locally while testing the configured chat provider; do not send the file to Azure DI.')
 parser.add_argument('--output', type=Path, required=True)
+parser.add_argument('--regression', action='store_true', help='Include technical facts, supported negatives, tables and unsupported-question regressions.')
+parser.add_argument('--normal-quality-only', action='store_true', help='Use deployed quality weighting only.')
 args = parser.parse_args()
 if args.env:
     load_dotenv(args.env)
@@ -78,9 +80,19 @@ with tempfile.TemporaryDirectory(prefix='citely-diagnostic-') as directory:
     report['canonical_phrase_pages'] = [p['page'] for p in pages if 'quality gate' in p['text'].lower()]
     report['phrase_chunks'] = describe([(d, 0) for d in chunks if contains(d)])
     real_penalty = vs.apply_quality_penalty
-    for question in ['Explain the quality gate.', 'How are weak chunks scored and handled?',
-                     'What checks assess chunk quality?', 'What is the lunar cheese budget?']:
-        for neutral in [False, True]:
+    questions = ['Explain the quality gate.', 'How are weak chunks scored and handled?',
+                 'What checks assess chunk quality?', 'What is the lunar cheese budget?']
+    if args.regression:
+        questions += ['Which embedding model is used, and what is its vector dimension?',
+                      'How does hybrid retrieval combine dense and lexical search?',
+                      'Compare the chunking strategies: time, number of chunks, and gate pass rate.',
+                      'What limitations currently prevent horizontal scaling?',
+                      'Which evaluation metrics does RAGAS measure?',
+                      'What is implemented versus planned for PII detection?',
+                      'Which generation model is used?',
+                      'What annual subscription price does the synopsis give for enterprise customers?']
+    for question in questions:
+        for neutral in ([False] if args.normal_quality_only else [False, True]):
             penalty = (lambda chunks, base_scores: list(zip(chunks, base_scores))) if neutral else real_penalty
             with patch.object(vs, 'apply_quality_penalty', penalty):
                 dense = store.similarity_search(question, k=min(50, len(chunks)))

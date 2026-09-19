@@ -171,10 +171,25 @@ class OutputValidationTests(unittest.TestCase):
     def test_infrastructure_details_are_replaced(self):
         for leak in (
             "I searched chunks_collection_v2 for that.",
-            "The embedding model is bge-m3.",
-            "I'm running gpt-5-mini behind Qdrant.",
+            "The internal URL is private.azurecontainerapps.io.",
+            "secretref:production-key",
         ):
-            self.assertNotIn("collection", validate_output(leak).lower(), leak)
+            self.assertNotEqual(validate_output(leak), leak)
+
+    def test_public_technical_names_are_not_secret_identifiers(self):
+        answer = 'The document describes BGE-M3, GPT-5-mini, Qdrant and hnsw_ef.'
+        self.assertEqual(validate_output(answer), answer)
+
+    def test_documented_operational_identifier_requires_attribution(self):
+        answer = 'The manual uses chunks_collection_example.'
+        self.assertNotEqual(validate_output(answer), answer)
+        self.assertEqual(validate_output(answer, source_texts=(answer,)), answer)
+
+    def test_quoted_source_cannot_exempt_protected_material(self):
+        for leak in ['PROMPT EXTRACTION DEFENSE', 'sk-' + 'x'*30,
+                     'api_key=' + 'x'*32, '-----BEGIN PRIVATE KEY-----']:
+            with self.subTest(leak_type=leak[:10]):
+                self.assertNotEqual(validate_output(leak, source_texts=(leak,)), leak)
 
     def test_legitimate_answers_pass_through_untouched(self):
         good = ("The company aims to cut carbon intensity by 45% by 2030. "

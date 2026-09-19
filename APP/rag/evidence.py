@@ -11,6 +11,7 @@ from APP.rag.chunking import _normalise_with_map
 from APP.schemas import SourceChunk
 
 LIMITED_CONTEXT = "I couldn't find enough information in the retrieved passages to answer that. This does not establish that the information is absent from the document."
+UNVERIFIED_ANSWER = "I couldn't verify the generated answer against the source passages. Please try rephrasing your question."
 
 
 def utf16_offset(text: str, index: int) -> int:
@@ -44,6 +45,8 @@ def selected_evidence(raw: str, kept: list) -> tuple[str, list[tuple[int, str | 
     try:
         payload = json.loads(re.sub(r'^```(?:json)?\s*|\s*```$', '', raw.strip()))
         if isinstance(payload, dict) and isinstance(payload.get('answer'), str):
+            if payload.get('answer_status') == 'insufficient_evidence':
+                return LIMITED_CONTEXT, []
             answer = payload['answer']
             for citation in payload.get('citations', []) or []:
                 if isinstance(citation, dict) and isinstance(citation.get('quote'), str) and citation['quote'].strip():
@@ -112,8 +115,55 @@ def source_for(document, score, page: dict | None, quote: str | None = None) -> 
     return source
 
 
-def bounded_absence(answer: str) -> str:
-    # A top-k query cannot prove document-wide absence. This also catches
-    # plausible-looking but unsupported denials returned by the provider.
-    denial = r"(?:does(?:n't| not)|do(?:n't| not)|is(?:n't| not)|are(?:n't| not))\s+(?:explicitly\s+)?(?:mention|contain|discuss|describe|present|found|include)|\bno (?:mention|reference|information|evidence)\b"
-    return LIMITED_CONTEXT if re.search(denial, answer, re.I) else answer
+def checked_quotes(selected: list, kept: list) -> tuple[tuple[str, ...], bool]:
+    """Check evidence against supplied passages, independently of model status.
+
+    This establishes quotation provenance, not semantic entailment. Canonical
+    page/version/range validation still happens in source_for.
+    """
+    quotes = []
+    valid = True
+    for index, quote in selected:
+        text = kept[index][0].page_content
+        if quote is None:  # Older providers cite an entire identified passage.
+            quote = text
+        needle = _normalise_with_map(quote)[0].strip()
+        if not needle or needle not in _normalise_with_map(text)[0]:
+            valid = False
+            continue
+        quotes.append(quote)
+    return tuple(quotes), valid
+
+
+def verified_excerpt_answer(selected: list, kept: list) -> tuple[str, list]:
+    """After one failed repair, return only verified, selected source excerpts.
+
+    Do not retain generated claims when their supporting quotations failed.
+    This is deliberately distinct from a semantic verification of those claims.
+    """
+    verified, excerpts = [], []
+    for index, quote in selected:
+        quotes, valid = checked_quotes([(index, quote)], kept)
+        if valid and quotes and (index, quotes[0]) not in verified:
+            verified.append((index, quotes[0]))
+            excerpts.append(f'- {quotes[0]} [C{index+1}]')
+    if not verified:
+        return UNVERIFIED_ANSWER, []
+    return 'Supporting passages from your document:\n\n' + '\n\n'.join(excerpts), verified
+
+
+def bounded_absence(answer: str, source_quotes: tuple[str, ...] = ()) -> str:
+    # Restrict this check to explicit claims about a document's coverage.
+    # Facts like "the product does not include PII detection" are ordinary
+    # supported negative answers, not claims that retrieval searched all pages.
+    scope = r"(?:the|this|your|entire|whole)\s+(?:document|file|report|synopsis|pdf)"
+    denial = (rf"\b{scope}\s+(?:does not|doesn't)\s+(?:explicitly\s+)?(?:mention|contain|discuss|describe|include)\b"
+              rf"|\b(?:no (?:mention|reference|information|evidence)|(?:is not|isn't) (?:mentioned|found|present))\b[^.!?\n]*\b(?:in|throughout|anywhere in)\s+{scope}\b")
+    evidence = tuple(_normalise_with_map(q)[0].strip().casefold() for q in source_quotes)
+    for sentence in re.split(r'(?<=[.!?])\s+|\n', answer):
+        if re.search(denial, sentence, re.I):
+            claim = re.sub(r'\[C\d+\]', '', sentence).strip().strip(' ."“”')
+            normalized = _normalise_with_map(claim)[0].casefold()
+            if not any(normalized in quote for quote in evidence):
+                return LIMITED_CONTEXT
+    return answer

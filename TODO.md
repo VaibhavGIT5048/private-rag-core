@@ -1,5 +1,17 @@
 # Precise citations, annotations, and notes
 
+## Supported-answer validation follow-up
+
+- [x] Reproduce all four false refusals after generation; identify exact triggering rules.
+- [x] Separate public technical names from protected output; scope absence checks to document-wide claims.
+- [x] Check selected quotations and add one bounded evidence-repair attempt with sanitized reason logging.
+- [x] Add final API/history regression cases for supported negatives, technical facts and protected output.
+- [x] Retest all 12 synopsis questions through Azure: nine generated answers, one verified-excerpt answer, two correct limitations.
+- [x] Pass 175 backend tests and all 19 exact citation clicks in the deployed reader using actual diagnostic responses.
+- [ ] Commit, push and verify the authorized dev deployment.
+
+Details: [supported-answer validation](docs/CITELY-ANSWER-VALIDATION.md).
+
 ## Product reliability investigation — 2026-09-20
 
 - [x] Inventory user work; preserve 117 pending export deletions and untracked `.next/`.
