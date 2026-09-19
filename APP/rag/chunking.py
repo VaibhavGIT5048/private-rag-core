@@ -60,6 +60,8 @@ def chunk_documents(
         chunk.metadata["chunk_id"]   = i
         chunk.metadata["chunk_size"] = len(chunk.page_content)
 
+    assign_page_offsets(build_page_texts(documents), chunks)
+
     sizes = [len(c.page_content) for c in chunks]
     print(f"   Total chunks : {len(chunks)}")
     print(f"   Strategy     : {CHUNKING_STRATEGY}")
@@ -69,6 +71,98 @@ def chunk_documents(
         print(f"   Min size     : {min(sizes)} chars")
         print(f"   Max size     : {max(sizes)} chars")
     return chunks
+
+
+# Bumped whenever extraction or chunking changes in a way that moves character
+# offsets. Saved annotations carry the version they were created against, so a
+# reprocessed document can relocate them by quote instead of silently pointing
+# at the wrong text.
+EXTRACTION_VERSION = "1"
+
+
+def build_page_texts(documents: list[Document]) -> dict[int, str]:
+    """The authoritative extracted text for each page.
+
+    This exact string is what the viewer renders and what every character
+    offset is measured against, so it is built once here and stored verbatim.
+    """
+    pages: dict[int, str] = {}
+    for document in documents:
+        try:
+            page = int(document.metadata.get("page", 1) or 1)
+        except (TypeError, ValueError):
+            page = 1
+        pages[page] = f"{pages[page]}\n{document.page_content}" if page in pages else document.page_content
+    return pages
+
+
+def _normalise_with_map(text: str) -> tuple[str, list[int]]:
+    """Collapse whitespace runs to single spaces, keeping a map back to the
+    original indices. Chunkers re-join lines and strip edges, so a chunk rarely
+    matches its page byte-for-byte — but it always matches once both sides are
+    normalised this way."""
+    out: list[str] = []
+    index_map: list[int] = []
+    previous_space = False
+    for index, character in enumerate(text):
+        if character.isspace():
+            if previous_space:
+                continue
+            out.append(" ")
+            index_map.append(index)
+            previous_space = True
+        else:
+            out.append(character)
+            index_map.append(index)
+            previous_space = False
+    return "".join(out), index_map
+
+
+def assign_page_offsets(page_texts: dict[int, str], chunks: list[Document]) -> None:
+    """Record where each chunk sits inside its page's extracted text.
+
+    Without this a citation can only say "page 4", which forces the reader to
+    highlight the whole page. Chunks are located in order with a per-page
+    cursor so repeated text resolves to the occurrence the chunk actually came
+    from. A chunk that cannot be located leaves its offsets unset rather than
+    guessing — callers must treat that as "exact location unavailable".
+    """
+    normalised: dict[int, tuple[str, list[int]]] = {
+        page: _normalise_with_map(text) for page, text in page_texts.items()
+    }
+    cursors: dict[int, int] = {}
+
+    for chunk in chunks:
+        try:
+            page = int(chunk.metadata.get("page", 1) or 1)
+        except (TypeError, ValueError):
+            page = 1
+
+        chunk.metadata["extraction_version"] = EXTRACTION_VERSION
+        entry = normalised.get(page)
+        if not entry:
+            continue
+
+        haystack, index_map = entry
+        needle, _ = _normalise_with_map(chunk.page_content)
+        needle = needle.strip()
+        if not needle:
+            continue
+
+        cursor = cursors.get(page, 0)
+        found = haystack.find(needle, cursor)
+        if found == -1:
+            found = haystack.find(needle)
+        if found == -1:
+            # Truncated or re-wrapped beyond recognition (a merged section, an
+            # OCR retry). Leave the offsets unset so the reader shows an
+            # honest "location unavailable" instead of the whole page.
+            continue
+
+        end = found + len(needle) - 1
+        chunk.metadata["page_char_start"] = index_map[found]
+        chunk.metadata["page_char_end"] = index_map[end] + 1
+        cursors[page] = found + 1
 
 
 def save_chunks_jsonl(chunks: list[Document], output_path: str) -> None:

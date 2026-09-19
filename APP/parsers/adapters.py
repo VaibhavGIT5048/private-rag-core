@@ -116,9 +116,16 @@ class AzureDocumentIntelligenceParser(DocumentParser):
     name = "azure-document-intelligence"
     extensions = (".pdf", ".docx", ".pptx", ".xlsx", ".png", ".jpg", ".jpeg", ".tiff", ".bmp", ".heif")
 
-    def __init__(self) -> None:
-        self.endpoint = os.getenv("AZURE_DOC_INTEL_ENDPOINT", "").rstrip("/")
-        self.key = os.getenv("AZURE_DOC_INTEL_KEY", "")
+    # Read at call time, not in __init__: these singletons are constructed when
+    # APP.parsers is first imported, which happens before load_dotenv() has run.
+    # Capturing then left Office formats (Azure-only) with no available tier.
+    @property
+    def endpoint(self) -> str:
+        return os.getenv("AZURE_DOC_INTEL_ENDPOINT", "").rstrip("/")
+
+    @property
+    def key(self) -> str:
+        return os.getenv("AZURE_DOC_INTEL_KEY", "")
 
     def is_available(self) -> bool:
         return bool(self.endpoint and self.key)
@@ -166,9 +173,13 @@ class MistralOcrParser(DocumentParser):
     name = "mistral-ocr"
     extensions = (".webp", ".jpg", ".jpeg", ".png", ".pdf")
 
-    def __init__(self) -> None:
-        self.api_key = os.getenv("MISTRAL_API_KEY", "")
-        self.model = os.getenv("MISTRAL_OCR_MODEL", "mistral-ocr-latest")
+    @property
+    def api_key(self) -> str:
+        return os.getenv("MISTRAL_API_KEY", "")
+
+    @property
+    def model(self) -> str:
+        return os.getenv("MISTRAL_OCR_MODEL", "mistral-ocr-latest")
 
     def is_available(self) -> bool:
         return bool(self.api_key)

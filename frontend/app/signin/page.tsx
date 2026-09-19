@@ -1,12 +1,9 @@
-import type { Metadata } from 'next'
-
-import { SignInView } from '@/components/SignInView'
-
-export const metadata: Metadata = {
-  title: 'Sign in · Grounded RAG',
-  description: 'Sign in with GitHub, Google, or email to access your documents.',
-}
-
-export default function SignInPage() {
-  return <SignInView />
+import { Suspense } from "react";
+import { SignIn, AccountPage } from "@/components/Auth";
+export default function Page() {
+  return (
+    <Suspense fallback={<div className="status-page">Loading…</div>}>
+      <SignIn />
+    </Suspense>
+  );
 }

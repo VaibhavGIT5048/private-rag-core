@@ -1,16 +1,9 @@
-import { Suspense } from 'react'
-import type { Metadata } from 'next'
-
-import { AuthCallbackView } from '@/components/AuthCallbackView'
-
-export const metadata: Metadata = {
-  title: 'Signing in · Grounded RAG',
-}
-
-export default function AuthCallbackPage() {
+import { Suspense } from "react";
+import { SignIn, AccountPage } from "@/components/Auth";
+export default function Page() {
   return (
-    <Suspense fallback={null}>
-      <AuthCallbackView />
+    <Suspense fallback={<div className="status-page">Loading…</div>}>
+      <AccountPage kind="callback" />
     </Suspense>
-  )
+  );
 }

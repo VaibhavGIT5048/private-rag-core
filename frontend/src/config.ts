@@ -12,6 +12,14 @@ export const SITE_URL =
 export const REPO_URL =
   'https://github.com/VaibhavGIT5048/private-rag-core'
 
+// GitHub Pages serves this app from a subpath; a plain `<video src="/x.mp4">`
+// or similar literal string is NOT rewritten for that the way next/image is,
+// so any reference to a file under public/ must go through this helper.
+export const BASE_PATH = process.env.NEXT_PUBLIC_BASE_PATH?.replace(/\/+$/, '') ?? ''
+export function asset(path: string): string {
+  return `${BASE_PATH}${path.startsWith('/') ? path : `/${path}`}`
+}
+
 // OAuth client IDs are public by design — they identify the app to the
 // provider and appear in the redirect URL anyway. The *secrets* live only on
 // the backend, which is what performs the code-for-token exchange.
@@ -47,6 +55,8 @@ export const ROUTES = {
   authResendOtp: '/auth/resend-otp',
   authLogin: '/auth/login',
   authAcceptPrivacyPolicy: '/auth/accept-privacy-policy',
+  authRequestPasswordReset: '/auth/request-password-reset',
+  authResetPassword: '/auth/reset-password',
 } as const
 
 // /health is cheap (server-side cached) but crosses the network; ingest runs one

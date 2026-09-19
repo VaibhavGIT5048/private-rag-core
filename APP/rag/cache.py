@@ -49,8 +49,15 @@ _redis_ready = False
 _redis_lock = threading.Lock()
 
 
-def _key(owner_id: str, document_id: str) -> str:
-    return f"doc:{owner_id}:{document_id}"
+# Namespaces let one document keep several independently-cached artifacts on
+# the same two tiers: "doc" is the BM25 index and chunks, "pages" is the
+# extracted page text the viewer and citation offsets are both resolved
+# against. They are invalidated together.
+NAMESPACES = ("doc", "pages")
+
+
+def _key(owner_id: str, document_id: str, namespace: str = "doc") -> str:
+    return f"{namespace}:{owner_id}:{document_id}"
 
 
 def _get_redis():
@@ -94,9 +101,9 @@ def _get_redis():
         return _redis_client
 
 
-def get(owner_id: str, document_id: str) -> Any | None:
+def get(owner_id: str, document_id: str, namespace: str = "doc") -> Any | None:
     """Returns the cached artifacts, or None to load from disk."""
-    key = _key(owner_id, document_id)
+    key = _key(owner_id, document_id, namespace)
 
     with _local_lock:
         if key in _local:
@@ -130,8 +137,8 @@ def get(owner_id: str, document_id: str) -> Any | None:
     return value
 
 
-def put(owner_id: str, document_id: str, value: Any) -> None:
-    key = _key(owner_id, document_id)
+def put(owner_id: str, document_id: str, value: Any, namespace: str = "doc") -> None:
+    key = _key(owner_id, document_id, namespace)
     _put_local(key, value)
 
     client = _get_redis()
@@ -159,17 +166,19 @@ def invalidate(owner_id: str, document_id: str) -> None:
     the same id gets new chunks and a new BM25 index; without this the old ones
     would keep answering questions about content that has changed.
     """
-    key = _key(owner_id, document_id)
-    with _local_lock:
-        _local.pop(key, None)
-
     client = _get_redis()
-    if client is None:
-        return
-    try:
-        client.delete(key)
-    except Exception as exc:
-        logger.warning("doc_cache_redis_delete_failed", error=str(exc))
+    for namespace in NAMESPACES:
+        key = _key(owner_id, document_id, namespace)
+        with _local_lock:
+            _local.pop(key, None)
+        # Redis too: without this a deleted document's text and chunks stay
+        # resident until the TTL expires, which contradicts what deletion
+        # promises the user.
+        if client is not None:
+            try:
+                client.delete(key)
+            except Exception as exc:
+                logger.warning("doc_cache_redis_delete_failed", error=str(exc))
 
 
 def _put_local(key: str, value: Any) -> None:

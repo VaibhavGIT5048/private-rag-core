@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import threading
 import time
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from typing import AsyncIterator
 from uuid import uuid4
 
@@ -37,10 +39,30 @@ from APP.schemas import (
     PrivacyPolicyAcceptanceResponse,
     QueryRequest,
     QueryResponse,
+    RequestPasswordResetRequest,
     ResendOtpRequest,
+    ResetPasswordRequest,
     SignupRequest,
+    StateRecord,
+    StateWriteRequest,
+    StateWriteResult,
+    DocumentPage,
+    Annotation,
+    AnnotationCreate,
+    AnnotationUpdate,
+    Note,
+    NoteRevisionSummary,
+    NoteSaveRequest,
     VerifyOtpRequest,
 )
+
+# A single workspace record (the catalog, or one conversation) is small JSON.
+# The cap stops a runaway client from writing megabytes into a metadata row.
+MAX_STATE_BYTES = 2_000_000
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
 
 # In-memory OTP resend cooldown — Phase 1's stopgap ahead of Phase 2's
 # general slowapi rate limiting; OTP endpoints are a standing abuse target
@@ -48,9 +70,14 @@ from APP.schemas import (
 _otp_last_sent: dict[str, float] = {}
 OTP_RESEND_COOLDOWN_SECONDS = 60
 
+# Same reasoning, same shape, for password-reset requests.
+_reset_last_sent: dict[str, float] = {}
+RESET_RESEND_COOLDOWN_SECONDS = 60
+
 INGEST_RATE_LIMIT = os.getenv("INGEST_RATE_LIMIT", "10/hour")
 QUERY_RATE_LIMIT = os.getenv("QUERY_RATE_LIMIT", "60/hour")
 LOGIN_RATE_LIMIT = os.getenv("LOGIN_RATE_LIMIT", "10/minute")
+PASSWORD_RESET_RATE_LIMIT = os.getenv("PASSWORD_RESET_RATE_LIMIT", "5/minute")
 
 # Opt-in rather than environment-sniffed: there's no reliable signal in this
 # codebase today for "this is the production deployment" (staging and prod
@@ -81,7 +108,7 @@ def _rate_limit_key(request: Request) -> str:
     authorization = request.headers.get("Authorization", "")
     if authorization.startswith("Bearer "):
         try:
-            return auth.decode_access_token(authorization.removeprefix("Bearer ").strip())
+            return auth.decode_access_token(authorization.removeprefix("Bearer ").strip())["sub"]
         except Exception:
             pass
     return get_remote_address(request)
@@ -191,7 +218,9 @@ def create_app() -> FastAPI:
         CORSMiddleware,
         allow_origins=allowed_origins,
         allow_credentials=False,  # no cookies used; wildcard+credentials was invalid anyway
-        allow_methods=["GET", "POST", "DELETE"],
+        # PUT is what the workspace state store writes with; without it the
+        # browser's preflight fails before the request is ever sent.
+        allow_methods=["GET", "POST", "PUT", "DELETE"],
         allow_headers=["Content-Type", "Authorization", "X-Request-ID", "X-OpenAI-Api-Key"],
     )
 
@@ -422,8 +451,8 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=502, detail=f"GitHub sign-in failed: {exc}") from exc
 
         user_id = db.get_or_create_user_for_oauth(result["email"], "github", result["provider_user_id"])
-        token = auth.create_access_token(user_id)
         user = db.get_user_by_id(user_id)
+        token = auth.create_access_token(user_id, user["token_version"])
         return AuthTokenResponse(
             access_token=token, user_id=user_id, email=result["email"],
             privacy_policy_accepted=db.has_accepted_privacy_policy(user, PRIVACY_POLICY_VERSION),
@@ -439,8 +468,8 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=502, detail=f"Google sign-in failed: {exc}") from exc
 
         user_id = db.get_or_create_user_for_oauth(result["email"], "google", result["provider_user_id"])
-        token = auth.create_access_token(user_id)
         user = db.get_user_by_id(user_id)
+        token = auth.create_access_token(user_id, user["token_version"])
         return AuthTokenResponse(
             access_token=token, user_id=user_id, email=result["email"],
             privacy_policy_accepted=db.has_accepted_privacy_policy(user, PRIVACY_POLICY_VERSION),
@@ -481,7 +510,7 @@ def create_app() -> FastAPI:
 
         db.consume_otp(otp["id"])
         db.set_email_verified(user["id"])
-        token = auth.create_access_token(user["id"])
+        token = auth.create_access_token(user["id"], user["token_version"])
         return AuthTokenResponse(
             access_token=token, user_id=user["id"], email=payload.email,
             privacy_policy_accepted=db.has_accepted_privacy_policy(user, PRIVACY_POLICY_VERSION),
@@ -516,11 +545,56 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=403, detail="Email not verified")
 
         db.reset_failed_logins(user["id"])
-        token = auth.create_access_token(user["id"])
+        token = auth.create_access_token(user["id"], user["token_version"])
         return AuthTokenResponse(
             access_token=token, user_id=user["id"], email=payload.email,
             privacy_policy_accepted=db.has_accepted_privacy_policy(user, PRIVACY_POLICY_VERSION),
         )
+
+    def _issue_and_send_reset(user_id: str, email_address: str) -> None:
+        token = auth.generate_reset_token()
+        db.create_password_reset_token(user_id, auth.hash_reset_token(token))
+        otp_email.send_password_reset_email(email_address, token)
+
+    @app.post("/auth/request-password-reset", status_code=202)
+    @limiter.limit(PASSWORD_RESET_RATE_LIMIT)
+    async def request_password_reset(request: Request, payload: RequestPasswordResetRequest) -> dict:
+        last_sent = _reset_last_sent.get(payload.email)
+        if last_sent is not None and (time.monotonic() - last_sent) < RESET_RESEND_COOLDOWN_SECONDS:
+            raise HTTPException(status_code=429, detail="Please wait before requesting another reset email")
+        _reset_last_sent[payload.email] = time.monotonic()
+
+        # Every branch below returns the exact same response. What actually
+        # happens server-side (a real reset link, an "use your provider"
+        # notice, or nothing at all) must never be observable from the API
+        # response itself — only from whichever inbox the requester actually
+        # controls, which an attacker submitting someone else's email does not.
+        user = db.get_user_by_email(payload.email)
+        if user is not None and user["password_hash"]:
+            await asyncio.to_thread(_issue_and_send_reset, user["id"], payload.email)
+        elif user is not None:
+            # OAuth-only account: never issue a token for it, but do let the
+            # legitimate owner know why nothing will arrive from a reset link.
+            await asyncio.to_thread(otp_email.send_oauth_only_reset_notice, payload.email)
+        return {"detail": "If that account exists, a password reset email has been sent"}
+
+    @app.post("/auth/reset-password")
+    async def reset_password(payload: ResetPasswordRequest) -> dict:
+        user = db.get_user_by_email(payload.email)
+        if user is None:
+            raise HTTPException(status_code=400, detail="Invalid or expired reset link")
+
+        token_hash = auth.hash_reset_token(payload.token)
+        ok = await asyncio.to_thread(
+            db.reset_password_with_token, user["id"], token_hash, auth.hash_password(payload.new_password)
+        )
+        if not ok:
+            raise HTTPException(status_code=400, detail="Invalid or expired reset link")
+
+        # No auto-sign-in (OWASP guidance): the frontend sends the user to a
+        # normal /signin with their new password, rather than this response
+        # handing out a token directly.
+        return {"detail": "Password reset. Please sign in with your new password."}
 
     @app.post("/auth/accept-privacy-policy", response_model=PrivacyPolicyAcceptanceResponse)
     async def accept_privacy_policy(current_user=Depends(get_current_user)) -> PrivacyPolicyAcceptanceResponse:
@@ -550,6 +624,213 @@ def create_app() -> FastAPI:
         if not deleted:
             raise HTTPException(status_code=404, detail="Document not found")
         return DeleteDocumentResponse(document_id=document_id, deleted=True)
+
+    @app.delete("/documents/{document_id}/history")
+    async def delete_document_history(document_id: str, current_user=Depends(get_current_user)) -> dict[str, int]:
+        # Clears this document's Q&A log without touching the document, its
+        # index, or its files. Used when a single-document conversation is
+        # deleted: without this, reopening it would reseed the just-deleted
+        # messages from here, since that's exactly what first-open does for a
+        # desk with no saved /state conversation yet.
+        if db.get_document(document_id, current_user["id"]) is None:
+            raise HTTPException(status_code=404, detail="Document not found")
+        return {"deleted": db.delete_chat_turns_for_document(document_id, current_user["id"])}
+
+    # ----------------------------------------------------------------- #
+    # Workspace state — organizations, workspaces, folders, conversations,
+    # notes and annotations. One owner-scoped key/value row per key, with the
+    # revision check the workspace UI is built against.
+    # ----------------------------------------------------------------- #
+
+    @app.get("/state/{key:path}", response_model=StateRecord)
+    async def read_state(key: str, current_user=Depends(get_current_user)) -> StateRecord:
+        raw, revision = db.read_state(current_user["id"], key)
+        return StateRecord(value=json.loads(raw) if raw is not None else None, revision=revision)
+
+    @app.put("/state/{key:path}", response_model=StateWriteResult)
+    async def write_state(
+        key: str, payload: StateWriteRequest, current_user=Depends(get_current_user)
+    ) -> StateWriteResult:
+        serialized = json.dumps(payload.value, separators=(",", ":"))
+        if len(serialized) > MAX_STATE_BYTES:
+            raise HTTPException(status_code=413, detail="This workspace record is too large to save.")
+        revision = db.write_state(current_user["id"], key, serialized, payload.revision)
+        if revision is None:
+            _, current = db.read_state(current_user["id"], key)
+            raise HTTPException(
+                status_code=409,
+                detail=f"A newer version was saved elsewhere (revision {current}). Reload to continue.",
+            )
+        return StateWriteResult(revision=revision, updated=_utc_now_iso())
+
+    @app.delete("/state/{key:path}")
+    async def delete_state(key: str, current_user=Depends(get_current_user)) -> dict[str, bool]:
+        return {"deleted": db.delete_state(current_user["id"], key)}
+
+    # ----------------------------------------------------------------- #
+    # Annotations — kept citations and manual highlights
+    # ----------------------------------------------------------------- #
+
+    def _annotation_from_row(row) -> Annotation:
+        return Annotation(
+            id=row["id"],
+            workspace_id=row["workspace_id"],
+            conversation_id=row["conversation_id"],
+            document_id=row["document_id"],
+            kind=row["kind"],
+            citation_id=row["citation_id"],
+            page_number=row["page_number"],
+            quote=row["quote"],
+            page_char_start=row["page_char_start"],
+            page_char_end=row["page_char_end"],
+            bounding_boxes=json.loads(row["bounding_boxes"]) if row["bounding_boxes"] else None,
+            note=row["note"],
+            extraction_version=row["extraction_version"],
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+        )
+
+    @app.get("/conversations/{conversation_id}/annotations", response_model=list[Annotation])
+    async def list_annotations(conversation_id: str, current_user=Depends(get_current_user)) -> list[Annotation]:
+        return [_annotation_from_row(r) for r in db.list_annotations(current_user["id"], conversation_id)]
+
+    @app.post("/conversations/{conversation_id}/annotations", response_model=Annotation, status_code=201)
+    async def create_annotation(
+        conversation_id: str, payload: AnnotationCreate, current_user=Depends(get_current_user)
+    ) -> Annotation:
+        # The document must be this user's, or one account could anchor
+        # annotations into another's document.
+        if db.get_document(payload.document_id, current_user["id"]) is None:
+            raise HTTPException(status_code=404, detail="Document not found")
+        if (
+            payload.page_char_start is not None
+            and payload.page_char_end is not None
+            and payload.page_char_end <= payload.page_char_start
+        ):
+            raise HTTPException(status_code=422, detail="page_char_end must be greater than page_char_start")
+
+        row = db.create_annotation(
+            current_user["id"],
+            workspace_id=payload.workspace_id,
+            conversation_id=conversation_id,
+            document_id=payload.document_id,
+            kind=payload.kind,
+            page_number=payload.page_number,
+            quote=payload.quote,
+            citation_id=payload.citation_id,
+            page_char_start=payload.page_char_start,
+            page_char_end=payload.page_char_end,
+            bounding_boxes=json.dumps([b.model_dump() for b in payload.bounding_boxes])
+            if payload.bounding_boxes else None,
+            note=payload.note,
+            extraction_version=payload.extraction_version,
+        )
+        return _annotation_from_row(row)
+
+    @app.patch("/annotations/{annotation_id}", response_model=Annotation)
+    async def update_annotation(
+        annotation_id: str, payload: AnnotationUpdate, current_user=Depends(get_current_user)
+    ) -> Annotation:
+        row = db.update_annotation(
+            annotation_id, current_user["id"], note=payload.note, quote=payload.quote
+        )
+        if row is None:
+            raise HTTPException(status_code=404, detail="Annotation not found")
+        return _annotation_from_row(row)
+
+    @app.delete("/annotations/{annotation_id}")
+    async def delete_annotation(annotation_id: str, current_user=Depends(get_current_user)) -> dict[str, bool]:
+        if not db.delete_annotation(annotation_id, current_user["id"]):
+            raise HTTPException(status_code=404, detail="Annotation not found")
+        return {"deleted": True}
+
+    @app.delete("/conversations/{conversation_id}/annotations")
+    async def delete_conversation_annotations(
+        conversation_id: str, current_user=Depends(get_current_user)
+    ) -> dict[str, int]:
+        # Scoped to this conversation only — a document referenced by other
+        # conversations keeps the annotations those made against it.
+        return {"deleted": db.delete_annotations_for_conversation(conversation_id, current_user["id"])}
+
+    # ----------------------------------------------------------------- #
+    # Notes — revision-tracked per conversation
+    # ----------------------------------------------------------------- #
+
+    @app.get("/conversations/{conversation_id}/notes", response_model=Note)
+    async def read_note(conversation_id: str, current_user=Depends(get_current_user)) -> Note:
+        note = db.get_note(current_user["id"], conversation_id)
+        # Revision 0 with empty content is the honest representation of a note
+        # that has never been written — not an error.
+        return Note(**note) if note else Note(conversation_id=conversation_id, revision=0, content="")
+
+    @app.put("/conversations/{conversation_id}/notes", response_model=Note)
+    async def save_note(
+        conversation_id: str, payload: NoteSaveRequest, current_user=Depends(get_current_user)
+    ) -> Note:
+        saved = db.save_note(
+            current_user["id"], conversation_id, payload.workspace_id,
+            payload.content, payload.expected_revision,
+        )
+        if saved is None:
+            current = db.get_note(current_user["id"], conversation_id)
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "These notes were changed elsewhere "
+                    f"(revision {current['revision'] if current else 0}). "
+                    "Reload to see the current version before saving."
+                ),
+            )
+        return Note(**saved)
+
+    @app.delete("/conversations/{conversation_id}/notes")
+    async def delete_note(conversation_id: str, current_user=Depends(get_current_user)) -> dict[str, bool]:
+        # Notes are one-per-conversation (unique on owner_id+conversation_id),
+        # so deleting them is unambiguous and never touches another
+        # conversation's notes, even one against the same document.
+        return {"deleted": db.delete_note(current_user["id"], conversation_id)}
+
+    @app.get("/conversations/{conversation_id}/notes/versions", response_model=list[NoteRevisionSummary])
+    async def list_note_versions(conversation_id: str, current_user=Depends(get_current_user)) -> list[NoteRevisionSummary]:
+        return [
+            NoteRevisionSummary(
+                revision=r["revision"], content=r["content"],
+                created_by=r["created_by"], created_at=r["created_at"],
+            )
+            for r in db.list_note_revisions(current_user["id"], conversation_id)
+        ]
+
+    @app.post("/conversations/{conversation_id}/notes/versions/{revision}/restore", response_model=Note)
+    async def restore_note_version(
+        conversation_id: str, revision: int, current_user=Depends(get_current_user)
+    ) -> Note:
+        target = db.get_note_revision(current_user["id"], conversation_id, revision)
+        if target is None:
+            raise HTTPException(status_code=404, detail="That version does not exist")
+        current = db.get_note(current_user["id"], conversation_id)
+        # Restoring appends a new revision rather than rewinding the history,
+        # so nothing that was written is ever lost.
+        saved = db.save_note(
+            current_user["id"], conversation_id,
+            current["workspace_id"] if current else "",
+            target["content"], current["revision"] if current else 0,
+        )
+        if saved is None:
+            raise HTTPException(status_code=409, detail="These notes changed while restoring. Try again.")
+        return Note(**saved)
+
+    @app.get("/documents/{document_id}/pages", response_model=list[DocumentPage])
+    async def document_pages(request: Request, document_id: str, current_user=Depends(get_current_user)) -> list[DocumentPage]:
+        """Real extracted text, grouped by page, for the workspace preview.
+
+        Reconstructed from the chunks already stored for retrieval, so it needs
+        no new storage and always matches what answers are actually grounded in.
+        """
+        service = get_service(request)
+        pages = service.get_document_pages(document_id, current_user["id"])
+        if pages is None:
+            raise HTTPException(status_code=404, detail="Document not found")
+        return [DocumentPage(**p) for p in pages]
 
     return app
 

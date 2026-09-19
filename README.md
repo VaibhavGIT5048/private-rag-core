@@ -1,7 +1,7 @@
 <div align="center">
 
-<h1>📘 Grounded RAG</h1>
-<h3>A production, multi-tenant Retrieval-Augmented Generation platform</h3>
+<h1>📘 Citely</h1>
+<h3>Grounded answers, cited.</h3>
 
 <p>
   <img src="https://img.shields.io/badge/Python-3.11-blue?style=for-the-badge&logo=python&logoColor=white"/>
@@ -31,7 +31,7 @@
 
 ## 🌟 What this is
 
-Grounded RAG is a hosted, multi-tenant document Q&A platform, not a local script. A signed-in user uploads a PDF, Word file, spreadsheet, or scanned image, and can then ask natural-language questions about it. The model is only ever shown text retrieved from that user's own document — it is instructed to refuse when the document doesn't support an answer, and every claim in a response is traceable to its source.
+Citely is a hosted, multi-tenant document Q&A platform, not a local script. A signed-in user uploads a PDF, Word file, spreadsheet, or scanned image, and can then ask natural-language questions about it. The model is only ever shown text retrieved from that user's own document — it is instructed to refuse when the document doesn't support an answer, and every claim in a response is traceable to its source.
 
 - 🔒 **Real accounts, mandatory login** — GitHub OAuth, Google OAuth, or email + OTP. No anonymous ingest or query path.
 - 🧠 **Self-hosted embeddings by default** — bge-m3 runs in-process in the backend container, so the highest-volume pipeline stage (reading every word of every document) is structurally free and never leaves the infrastructure.

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any, Literal
+
 from pydantic import BaseModel, Field
 
 
@@ -9,6 +11,28 @@ class SourceChunk(BaseModel):
     page: int | str | None = None
     score: float | None = None
     content: str
+    # Which document this passage came from. Only a folder-wide answer can mix
+    # documents, but it is always populated so a citation can be resolved to a
+    # file without matching on filename.
+    document_id: str | None = None
+
+    # Stable identity for this citation, so the reader can anchor, scroll to
+    # and save it without relying on its position in the list.
+    citation_id: str | None = None
+
+    # Where the passage sits inside the page's extracted text, as returned by
+    # /documents/{id}/pages. Both None means the exact location could not be
+    # resolved — the reader must say so rather than highlight the whole page.
+    page_char_start: int | None = None
+    page_char_end: int | None = None
+
+    # The supporting text itself. Kept separate from `content` so that merging
+    # overlapping passages can widen the quote without losing the raw chunk.
+    quote: str | None = None
+
+    # Which extraction produced these offsets. A saved annotation carrying an
+    # older version must be relocated by quote rather than trusted blindly.
+    extraction_version: str | None = None
 
 
 class IngestResponse(BaseModel):
@@ -47,6 +71,10 @@ class QueryRequest(BaseModel):
     document_id: str
     question: str = Field(min_length=1)
     top_k: int = Field(default=4, ge=1, le=20)
+    # Folder-wide conversations ask across every ready document in a folder.
+    # `document_id` stays the primary document — it anchors stored history and
+    # the saved turn — while retrieval runs over this whole set.
+    document_ids: list[str] = Field(default_factory=list, max_length=25)
 
 
 class QueryResponse(BaseModel):
@@ -86,6 +114,16 @@ class ResendOtpRequest(BaseModel):
 class LoginRequest(BaseModel):
     email: str
     password: str
+
+
+class RequestPasswordResetRequest(BaseModel):
+    email: str = Field(min_length=3)
+
+
+class ResetPasswordRequest(BaseModel):
+    email: str
+    token: str = Field(min_length=20)
+    new_password: str = Field(min_length=8)
 
 
 class AuthTokenResponse(BaseModel):
@@ -135,3 +173,110 @@ class HealthStatus(BaseModel):
     qdrant: str
     openai: str
     collection_name: str | None = None
+
+
+# --------------------------------------------------------------------------- #
+# Workspace state
+# --------------------------------------------------------------------------- #
+
+class StateRecord(BaseModel):
+    """A stored workspace record. `revision` 0 means the key has never been
+    written — the client treats that as an empty starting state, not an error."""
+
+    value: Any = None
+    revision: int = 0
+
+
+class StateWriteRequest(BaseModel):
+    value: Any = None
+    # The revision the client last read. The write is rejected if the stored
+    # row has moved on, so a stale tab cannot overwrite newer work.
+    revision: int = Field(default=0, ge=0)
+
+
+class StateWriteResult(BaseModel):
+    revision: int
+    updated: str
+
+
+class DocumentPage(BaseModel):
+    page: int
+    text: str
+    # Empty for documents ingested before page text was stored: their offsets
+    # cannot be trusted, so citations against them must degrade honestly.
+    extraction_version: str = ""
+
+
+# --------------------------------------------------------------------------- #
+# Annotations and notes
+# --------------------------------------------------------------------------- #
+
+class BoundingBox(BaseModel):
+    page_number: int
+    x: float
+    y: float
+    width: float
+    height: float
+
+
+class AnnotationCreate(BaseModel):
+    document_id: str
+    workspace_id: str = ""
+    # "citation" is a kept answer passage; "manual-highlight" is a selection
+    # the reader made themselves. Same anchoring, different provenance.
+    kind: Literal["citation", "manual-highlight"]
+    page_number: int = Field(ge=1)
+    quote: str = Field(min_length=1, max_length=20_000)
+    citation_id: str | None = None
+    page_char_start: int | None = Field(default=None, ge=0)
+    page_char_end: int | None = Field(default=None, ge=0)
+    bounding_boxes: list[BoundingBox] | None = None
+    note: str | None = None
+    extraction_version: str = ""
+
+
+class AnnotationUpdate(BaseModel):
+    note: str | None = None
+    quote: str | None = Field(default=None, min_length=1, max_length=20_000)
+
+
+class Annotation(BaseModel):
+    id: str
+    workspace_id: str
+    conversation_id: str
+    document_id: str
+    kind: str
+    citation_id: str | None = None
+    page_number: int
+    quote: str
+    page_char_start: int | None = None
+    page_char_end: int | None = None
+    bounding_boxes: list[BoundingBox] | None = None
+    note: str | None = None
+    extraction_version: str = ""
+    created_at: str
+    updated_at: str
+
+
+class NoteSaveRequest(BaseModel):
+    content: str = Field(max_length=500_000)
+    # The revision the client last read. A mismatch is a 409, never a silent
+    # overwrite of someone else's edit.
+    expected_revision: int = Field(default=0, ge=0)
+    workspace_id: str = ""
+
+
+class Note(BaseModel):
+    conversation_id: str
+    workspace_id: str = ""
+    revision: int
+    content: str
+    updated_at: str | None = None
+    updated_by: str | None = None
+
+
+class NoteRevisionSummary(BaseModel):
+    revision: int
+    content: str
+    created_by: str | None = None
+    created_at: str

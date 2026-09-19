@@ -164,19 +164,39 @@ def is_otp_expired(expires_at_iso: str) -> bool:
 
 
 # --------------------------------------------------------------------------- #
+# Password reset tokens — a link-click credential, not a typed code, so a
+# separate generator from the OTP one above: longer, URL-safe, and delivered
+# only inside an emailed link.
+# --------------------------------------------------------------------------- #
+
+def generate_reset_token() -> str:
+    return secrets.token_urlsafe(32)
+
+
+def hash_reset_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+# --------------------------------------------------------------------------- #
 # JWT
 # --------------------------------------------------------------------------- #
 
-def create_access_token(user_id: str) -> str:
+def create_access_token(user_id: str, token_version: int = 0) -> str:
+    """`tv` records the account's token_version at issuance. A password reset
+    increments the stored value, so every token issued before that reset
+    stops matching and get_current_user rejects it — real session
+    invalidation despite JWTs being otherwise stateless.
+    """
     now = datetime.now(timezone.utc)
-    payload = {"sub": user_id, "iat": now, "exp": now + timedelta(days=JWT_EXPIRY_DAYS)}
+    payload = {"sub": user_id, "tv": token_version, "iat": now, "exp": now + timedelta(days=JWT_EXPIRY_DAYS)}
     return jwt.encode(payload, _jwt_secret(), algorithm=JWT_ALGORITHM)
 
 
-def decode_access_token(token: str) -> str:
-    """Returns the user id encoded in the token, or raises jwt exceptions on failure."""
-    payload = jwt.decode(token, _jwt_secret(), algorithms=[JWT_ALGORITHM])
-    return payload["sub"]
+def decode_access_token(token: str) -> dict:
+    """Returns the full decoded payload (not just the user id), so callers can
+    also check the `tv` claim. Raises jwt exceptions on failure.
+    """
+    return jwt.decode(token, _jwt_secret(), algorithms=[JWT_ALGORITHM])
 
 
 # auto_error=False so a missing/!Bearer header falls through to the explicit
@@ -198,12 +218,19 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials | None = De
 
     token = (credentials.credentials or "").strip()
     try:
-        user_id = decode_access_token(token)
+        payload = decode_access_token(token)
     except jwt.PyJWTError:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
 
-    user = db.get_user_by_id(user_id)
+    user = db.get_user_by_id(payload["sub"])
     if user is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")
+
+    # A token with no `tv` claim (issued before token_version existed) is
+    # treated as version 0, matching that column's default — so this only
+    # ever rejects a token issued *before* an account's most recent password
+    # reset, never every pre-existing session on an unrelated deploy.
+    if payload.get("tv", 0) != user["token_version"]:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session no longer valid — please sign in again")
 
     return user

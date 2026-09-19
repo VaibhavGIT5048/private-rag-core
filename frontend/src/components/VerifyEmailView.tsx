@@ -11,7 +11,7 @@ import { useAuth } from '@/hooks/useAuth'
 import { useToast } from '@/hooks/useToast'
 import { formatApiError } from '@/lib/apiError'
 import { ApiError, resendOtp, verifyOtp } from '@/services/api'
-import { Button, Eyebrow, Panel, PanelHeader, Spinner } from '@/components/ui'
+import { Button, Panel, PanelHeader, Spinner } from '@/components/ui'
 
 // Matches the backend's own 60s cooldown, so the button is disabled for
 // exactly as long as a resend would be silently swallowed anyway.
@@ -73,15 +73,14 @@ export function VerifyEmailView() {
   }, [cooldown, email, flash])
 
   return (
-    <main className="mx-auto w-full max-w-[520px] px-6 py-16">
-      <Eyebrow>Verify email</Eyebrow>
-      <h1
-        className="mt-3 text-[38px] font-extrabold leading-[1.05] tracking-[-0.03em]"
-        style={{ color: 'var(--ink)' }}
-      >
+    <main className="mx-auto w-full max-w-[420px] px-6 py-16">
+      <span className="mb-3 block text-[10px] font-extrabold uppercase tracking-[0.12em]" style={{ color: 'var(--accent)' }}>
+        VERIFY IT&rsquo;S YOU.
+      </span>
+      <h1 className="font-semibold" style={{ fontSize: 32, lineHeight: 1.12, letterSpacing: '-0.02em', color: 'var(--ink)' }}>
         Enter your code.
       </h1>
-      <p className="mt-3 text-[15px] leading-[1.6] opacity-70">
+      <p className="mt-3 text-[14px] leading-[1.65] opacity-70">
         We sent a six-digit code to {email ? <strong>{email}</strong> : 'your email address'}. It
         expires in 10 minutes.
       </p>

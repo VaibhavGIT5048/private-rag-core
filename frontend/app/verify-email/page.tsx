@@ -1,18 +1,9 @@
-import { Suspense } from 'react'
-import type { Metadata } from 'next'
-
-import { VerifyEmailView } from '@/components/VerifyEmailView'
-
-export const metadata: Metadata = {
-  title: 'Verify email · Grounded RAG',
-  description: 'Enter the six-digit code sent to your email address.',
-}
-
-export default function VerifyEmailPage() {
-  // useSearchParams needs a Suspense boundary in a statically exported app.
+import { Suspense } from "react";
+import { SignIn, AccountPage } from "@/components/Auth";
+export default function Page() {
   return (
-    <Suspense fallback={null}>
-      <VerifyEmailView />
+    <Suspense fallback={<div className="status-page">Loading…</div>}>
+      <AccountPage kind="verify" />
     </Suspense>
-  )
+  );
 }

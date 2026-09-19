@@ -43,7 +43,7 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: frontend
+        working-directory: Citely-Modernist-Next-Final
     steps:
       - uses: actions/checkout@v4
 
@@ -51,9 +51,11 @@ jobs:
         with:
           node-version: 20
           cache: npm
-          cache-dependency-path: frontend/package-lock.json
+          cache-dependency-path: Citely-Modernist-Next-Final/package-lock.json
 
       - run: npm ci
+
+      - run: npm test
 
       - name: Typecheck
         run: npm run typecheck
@@ -62,8 +64,14 @@ jobs:
         # Proves the export actually succeeds before we try to deploy it.
         run: npm run build
         env:
-          NEXT_PUBLIC_API_BASE_URL: http://localhost:8000
-          BASE_PATH: ''
+          NEXT_PUBLIC_API_BASE_URL: http://127.0.0.1:8000
+          BASE_PATH: /private-rag-core/dev
+
+      - name: Install browser for citation tests
+        run: npx playwright install --with-deps chromium
+
+      - name: Citation and notes browser tests
+        run: npm run test:browser
 
   docker-build:
     name: Docker image builds
