@@ -16,6 +16,7 @@
 
 Investigation and limitations: [reliability report](docs/CITELY-RELIABILITY-REPORT.md).
 Cleanup proposal: [118-entry audit](docs/CITELY-CLEANUP-AUDIT.md). No cleanup performed.
+Concurrent update: separate commit `df21a28` accepted the old export deletions while this investigation ran. Its changes were preserved by a normal merge; the original checkout is now clean at that commit.
 
 Current investigation source: `c9c4147` (develop), tree-identical to `01072e4` (main).
 Live dev JS hash matches that source. Staging backend: `85a2497`, revision `rag-api-staging--0000028`.

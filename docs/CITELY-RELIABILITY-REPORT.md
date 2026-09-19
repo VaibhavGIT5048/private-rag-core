@@ -4,7 +4,7 @@ The finalized frontend remains `Citely-Modernist-Next-Final/`. Its workspace, ch
 
 ## Baseline and confirmed causes
 
-The isolated fix branch starts at `origin/develop c9c4147`, whose tree matched `origin/main 01072e4`. The original dirty checkout remains on local `develop 5ef1909`; its 117 deleted export files and untracked `.next/trace` were preserved. See the [complete cleanup inventory](CITELY-CLEANUP-AUDIT.md).
+The isolated fix branch starts at `origin/develop c9c4147`, whose tree matched `origin/main 01072e4`. The original checkout initially had 117 deleted export files and untracked `.next/trace` on local `develop 5ef1909`; these were preserved throughout the investigation. Before the fix push, develop independently advanced to `df21a28`, accepting those deletions and tracking the trace. The original checkout became clean at that commit. The fix branch incorporated this concurrent update with a normal merge. See the [complete cleanup inventory](CITELY-CLEANUP-AUDIT.md).
 
 Before editing, the live `/dev` studio JS hash matched the finalized source. Pages run `35468523164` had succeeded. The staging API ran image `85a2497863b3f1919bae2828957b55774d1cc994`, Azure revision `rag-api-staging--0000028`; its APP tree matched develop. The dev bundle targeted the staging API. CORS preflight from `https://citelyapp.tech` succeeded. No service worker was found; JS used a 600-second cache lifetime. Routing, the custom domain, CORS and stale frontend assets were not demonstrated causes. No domain configuration was changed.
 

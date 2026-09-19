@@ -1,6 +1,8 @@
 # Repository cleanup audit — 2026-09-20
 
-No cleanup deletions, branch removals, tag removals, resets, force pushes or history rewrites were performed.
+No cleanup deletions, branch removals, tag removals, resets, force pushes or history rewrites were performed by this investigation.
+
+**Concurrent update:** Before the product-fix push, develop independently advanced to `df21a28`, which committed the 117 export deletions and the previously untracked `.next/trace`. The original checkout was then clean at that commit. The fix branch incorporated it with a normal merge; it was not reverted or rewritten. The table below records the earlier inventory and advisory risk assessment, not a claim that those files remain pending now. The committed trace is still a generated-artifact cleanup candidate; no further cleanup was performed.
 
 ## Baseline and user work
 
@@ -39,4 +41,4 @@ Git blob identities were compared with files outside the deleted group, in addit
 | Integration docs, requirements and committed screenshots | Design and migration evidence | Referenced by README and reports; user expressly preserves approved design | **KEEP** | Medium: loss of review context | Review references before any later consolidation |
 | Branches, tags and shared commits | Repository history and deployment reference points | `git branch -a -vv`, graph and tag inventory | **NEEDS DECISION** for any graph/remote cleanup | High; unrelated to 118 worktree entries | Explicit owner approval, reachability/PR/deployment review; no shared-history rewrite |
 
-The tracked deletion groups total 117 files: 56 + 11 + 6 + 4 + 5 + 9 + 12 + 13 + 1. None of the proposed cleanup actions were staged or accepted. Historical files remain recoverable from existing commits; their deletions remain the user's pending work.
+The tracked deletion groups total 117 files: 56 + 11 + 6 + 4 + 5 + 9 + 12 + 13 + 1. None were staged by this investigation. Historical files remain recoverable from existing commits; the separate `df21a28` update accepted their deletions while this work was in progress.
