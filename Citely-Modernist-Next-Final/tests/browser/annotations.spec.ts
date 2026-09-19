@@ -83,6 +83,9 @@ test('existing real-ingest response renders exactly 0–327 and 328–528 with t
 });
 test('page and notes loading errors can be retried independently',async({page})=>{
  const {state}=await setup(page);state.failPages=true;state.failNotes=true;await page.reload();await expect(page.locator('[data-retry-page]')).toBeVisible();await expect(page.locator('#retry-notes')).toBeVisible();await expect(page.locator('#notes-editor')).toBeDisabled();
+ // The initial reader placeholder also has Retry before its first request.
+ // Wait for the actual failure before making the fixture healthy.
+ await expect(page.locator('[data-retry-page]').locator('..')).toContainText('Page loading failed');
  state.failPages=false;state.failNotes=false;await page.locator('[data-retry-page]').click();await expect(page.locator('[data-page-text]')).toHaveText(text);await page.locator('#retry-notes').click();await expect(page.locator('#notes-editor')).toBeEnabled();
 });
 test('409 can explicitly reload the saved version without writing over it',async({page})=>{
