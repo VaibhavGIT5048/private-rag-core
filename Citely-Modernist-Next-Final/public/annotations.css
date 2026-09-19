@@ -8,5 +8,7 @@
 .citation-links button small { display: block; }
 .notes-label:has(#notes-history) { display:flex; align-items:center; justify-content:space-between; }
 #modal textarea[readonly] { min-height: 130px; white-space: pre-wrap; }
+.upload-announcement { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.status small { display: block; white-space: normal; }
 .citation-links button { flex-wrap: wrap; }
 .citation-preview { display: block; flex-basis: 100%; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

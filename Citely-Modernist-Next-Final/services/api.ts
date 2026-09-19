@@ -85,6 +85,7 @@ export async function request<T>(path: string, opts: RequestOptions): Promise<T>
 
   // Respect an externally supplied signal (component unmount) as well as the timeout.
   const onExternalAbort = () => controller.abort()
+  if (opts.signal?.aborted) controller.abort()
   opts.signal?.addEventListener('abort', onExternalAbort)
 
   let response: Response
@@ -317,19 +318,21 @@ export function ingest(params: IngestParams) {
 
 /** Returns a job id immediately. Preferred for large files: a synchronous
  *  ingest is bounded by the hosting platform's request timeout, this isn't. */
-export function ingestAsync(params: IngestParams) {
+export function ingestAsync(params: IngestParams, signal?: AbortSignal) {
   return request<IngestJobStatus>(ROUTES.ingestAsync, {
     method: 'POST',
     body: ingestForm(params),
     headers: authHeaders(),
     timeout: TIMEOUTS.auth,
+    signal,
   })
 }
 
-export function getIngestJob(jobId: string) {
+export function getIngestJob(jobId: string, signal?: AbortSignal) {
   return request<IngestJobStatus>(ROUTES.ingestJob(jobId), {
     headers: authHeaders(),
     timeout: TIMEOUTS.health,
+    signal,
   })
 }
 

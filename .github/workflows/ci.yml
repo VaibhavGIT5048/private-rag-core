@@ -65,7 +65,7 @@ jobs:
         run: npm run build
         env:
           NEXT_PUBLIC_API_BASE_URL: http://127.0.0.1:8000
-          BASE_PATH: /private-rag-core/dev
+          BASE_PATH: /dev
 
       - name: Install browser for citation tests
         run: npx playwright install --with-deps chromium

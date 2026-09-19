@@ -4,6 +4,7 @@ import { asset, INGEST_DEFAULTS, TIMEOUTS } from './config';
 const pendingFiles = new Map<string, File>();
 import type { DocumentPage, Annotation, AnnotationCreate, Note, NoteRevision } from './types/api';
 import * as ranges from './lib/ranges.mjs';
+import {pollUpload} from './lib/upload-poll.mjs';
 const pages = new Map<string, DocumentPage[]>();
 const request = <T>(path:string, method='GET', value?:unknown, signal?:AbortSignal) => api.request<T>(path, {method,headers:api.authHeaders({'Content-Type':'application/json'}),body:value === undefined ? undefined : JSON.stringify(value),timeout:TIMEOUTS.query,signal});
 const statePath = (key:string) => '/state/' + encodeURIComponent(key);
@@ -57,18 +58,8 @@ const bridge = {
   if (ids.length > 25) throw Error('Folder conversations support up to 25 connected documents.');
   return api.query(ids[0],question,INGEST_DEFAULTS.topK,undefined,ids.slice(1));
  },
- async ingest(file:File,onStatus:(status:string)=>void) {
-  let job = await api.ingestAsync({file,...INGEST_DEFAULTS});
-  const deadline = Date.now()+TIMEOUTS.ingest;
-  while (job.status === 'queued' || job.status === 'running') {
-   onStatus(job.status === 'queued' ? 'Queued' : 'Processing');
-   if (Date.now()>deadline) throw Error('Processing is still running. Refresh to check completed documents.');
-   await new Promise(resolve=>setTimeout(resolve,2000));
-   job = await api.getIngestJob(job.job_id);
-  }
-  if (job.status === 'failed' || !job.result) throw Error(job.error || 'Document processing failed.');
-  return job.result;
- },
+ startUpload: (file:File,signal?:AbortSignal) => api.ingestAsync({file,...INGEST_DEFAULTS},signal),
+ pollUpload: (job:any,options:any) => pollUpload(job,api.getIngestJob,{timeout:TIMEOUTS.ingest,...options}),
 };
 (window as any).CitelyAPI = bridge;
 window.addEventListener('rag:signed-out',()=>location.replace(asset('/signin/')));
