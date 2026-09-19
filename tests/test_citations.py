@@ -63,7 +63,7 @@ class PageOffsetTests(unittest.TestCase):
         assign_page_offsets(self.pages, [c])
         self.assertIsNone(c.metadata.get("page_char_start"))
         self.assertIsNone(c.metadata.get("page_char_end"))
-        self.assertEqual(c.metadata["extraction_version"], EXTRACTION_VERSION)
+        self.assertTrue(c.metadata["extraction_version"].startswith(EXTRACTION_VERSION + ':'))
 
     def test_repeated_text_resolves_in_document_order(self):
         pages = build_page_texts([chunk("Alpha repeated. Beta. Alpha repeated.")])
@@ -86,8 +86,8 @@ class CitationMergeTests(unittest.TestCase):
             source("a", 0, 100, 0.9), source("b", 10, 105, 0.8), source("c", 5, 95, 0.5),
         ])
         self.assertEqual(len(merged), 1)
-        # The union, so the highlight covers all the supporting text once.
-        self.assertEqual((merged[0].page_char_start, merged[0].page_char_end), (0, 105))
+        # Keep a real passage; never grow chained unions beyond its quote.
+        self.assertEqual((merged[0].page_char_start, merged[0].page_char_end), (0, 100))
         self.assertEqual(merged[0].score, 0.9)
 
     def test_separate_passages_stay_separate(self):

@@ -33,6 +33,9 @@ class SourceChunk(BaseModel):
     # Which extraction produced these offsets. A saved annotation carrying an
     # older version must be relocated by quote rather than trusted blindly.
     extraction_version: str | None = None
+    # Legacy persisted sources omit this field and used Python code points.
+    offset_unit: Literal["codepoint", "utf16"] = "codepoint"
+    evidence_role: Literal["cited", "legacy-context"] = "legacy-context"
 
 
 class IngestResponse(BaseModel):

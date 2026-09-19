@@ -22,6 +22,7 @@ from slowapi.util import get_remote_address
 from APP import auth, db, jobs
 from APP.auth import email as otp_email
 from APP.rag.service import RAGService
+from APP.rag.evidence import codepoint_offset
 from APP.rag.vector_store import warm_reranker
 from APP.auth import get_current_user
 from APP.jobs import job_store
@@ -696,7 +697,7 @@ def create_app() -> FastAPI:
 
     @app.post("/conversations/{conversation_id}/annotations", response_model=Annotation, status_code=201)
     async def create_annotation(
-        conversation_id: str, payload: AnnotationCreate, current_user=Depends(get_current_user)
+        conversation_id: str, payload: AnnotationCreate, request: Request, current_user=Depends(get_current_user)
     ) -> Annotation:
         # The document must be this user's, or one account could anchor
         # annotations into another's document.
@@ -708,6 +709,18 @@ def create_app() -> FastAPI:
             and payload.page_char_end <= payload.page_char_start
         ):
             raise HTTPException(status_code=422, detail="page_char_end must be greater than page_char_start")
+
+        if (payload.page_char_start is None) != (payload.page_char_end is None):
+            raise HTTPException(status_code=422, detail="Both range offsets are required")
+        if payload.page_char_start is not None:
+            pages = get_service(request).get_document_pages(payload.document_id, current_user['id']) or []
+            page = next((p for p in pages if p['page'] == payload.page_number), None)
+            if not page or not payload.extraction_version or payload.extraction_version != page['extraction_version']:
+                raise HTTPException(status_code=409, detail="The document extraction changed. Reload its page before saving the highlight.")
+            start = codepoint_offset(page['text'], payload.page_char_start)
+            end = codepoint_offset(page['text'], payload.page_char_end)
+            if start is None or end is None or page['text'][start:end] != payload.quote:
+                raise HTTPException(status_code=422, detail="Highlight range and quote must match the exact page text (UTF-16 offsets)")
 
         row = db.create_annotation(
             current_user["id"],

@@ -216,9 +216,10 @@ class ContentFilterFallbackTests(unittest.TestCase):
             "What was revenue growth?", "context blob", self.kept, self._FilteredProvider(),
         )
         self.assertFalse(generated_by_model, "a filtered response must not be marked model-generated")
-        self.assertTrue(answer.startswith("Relevant passages from the document:"))
+        import json
+        self.assertTrue(json.loads(answer)['answer'].startswith("Relevant passages from the document:"))
         self.assertIn("Revenue rose 12% in Q3.", answer)
-        self.assertIn("[Source: report.pdf | Page: 4]", answer)
+        self.assertIn("[C1]", answer)
 
     def test_normal_generation_is_returned_untouched(self):
         answer, generated_by_model = self.service._generate_answer(

@@ -194,7 +194,7 @@ def flashrank_rerank(query: str, candidates: list[Document], k: int = 5) -> list
     return top_docs or candidates[:k]
 
 
-TOKEN_PATTERN = re.compile(r"[a-z0-9]+(?:'[a-z0-9]+)?")
+TOKEN_PATTERN = re.compile(r"[^\W_]+(?:'[^\W_]+)?", re.UNICODE)
 
 
 def tokenize_for_bm25(text: str) -> list[str]:
@@ -370,8 +370,8 @@ def load_document_index(document_id: str, owner_id: str, embeddings=None, client
 def apply_quality_penalty(chunks, base_scores):
     penalised = []
     for chunk, score in zip(chunks, base_scores):
-        gate = chunk.metadata.get("passed_gate", False)
-        weight = 1.0 if gate else 0.7
+        # An absent legacy score is unknown, not a failed quality check.
+        weight = 0.7 if chunk.metadata.get("passed_gate") is False else 1.0
         penalised.append((chunk, score * weight))
     return sorted(penalised, key=lambda x: x[1], reverse=True)
 
@@ -426,13 +426,10 @@ def hybrid_retrieve(
     )
 
     reranked_docs = flashrank_rerank(query, [doc for doc, _ in penalised[:candidate_k]], k=top_n)
-    reranked_set = {doc.metadata.get("chunk_id"): doc for doc in reranked_docs}
-    if reranked_set:
-        return [
-            (reranked_set.get(doc.metadata.get("chunk_id"), doc), score)
-            for doc, score in penalised
-            if doc.metadata.get("chunk_id") in reranked_set
-        ][:top_n]
+    if reranked_docs:
+        # Preserve the ranker's ORDER, not merely its selected membership.
+        scores = {doc.metadata.get("chunk_id"): score for doc, score in penalised}
+        return [(doc, scores[doc.metadata.get("chunk_id")]) for doc in reranked_docs][:top_n]
     return penalised[:top_n]
 
 
@@ -485,13 +482,19 @@ def expand_with_neighbors_scored(
     seen: set = set()
     expanded: list[tuple[Document, float]] = []
 
+    # Direct evidence wins the context budget before optional neighbours.
+    for doc, score in results:
+        cid = doc.metadata.get("chunk_id")
+        if cid is not None and cid not in seen:
+            expanded.append((doc, score))
+            seen.add(cid)
     for doc, score in results:
         cid = doc.metadata.get("chunk_id")
         if cid is None:
             continue
         for neighbor_id in range(cid - window, cid + window + 1):
             if neighbor_id in id_to_doc and neighbor_id not in seen:
-                expanded.append((id_to_doc[neighbor_id], score))
+                expanded.append((id_to_doc[neighbor_id], score * 0.5))
                 seen.add(neighbor_id)
 
     return expanded
