@@ -6,6 +6,7 @@ import json
 import sys
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from fastapi.testclient import TestClient
@@ -14,7 +15,7 @@ from APP.auth import get_current_user
 from APP.main import app
 
 fixture = json.loads((Path(__file__).parent / 'fixtures/real-ingest.json').read_text())
-with tempfile.TemporaryDirectory() as directory, patch.object(db, 'DB_PATH', Path(directory) / 'test.db'):
+with tempfile.TemporaryDirectory() as directory, patch.object(db, 'DB_PATH', Path(directory) / 'test.db'), patch.object(app.state, 'rag_service', SimpleNamespace(get_document_pages=lambda *_: fixture['pages']), create=True):
     db.init_db()
     owner = db.create_user('citely-persistence-test@example.com', email_verified=True)
     document = db.create_document(owner, fixture['filename'], pages=1)

@@ -25,6 +25,8 @@ export interface IngestResponse {
 }
 
 export interface SourceChunk {
+  offset_unit?: 'utf16' | 'codepoint'
+  evidence_role?: 'cited' | 'legacy-context'
   citation_id?: string | null
   page_char_start?: number | null
   page_char_end?: number | null
