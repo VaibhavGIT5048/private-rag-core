@@ -1,5 +1,26 @@
 # Precise citations, annotations, and notes
 
+## Product reliability investigation — 2026-09-20
+
+- [x] Inventory user work; preserve 117 pending export deletions and untracked `.next/`.
+- [x] Confirm active source and live assets, dev API, CORS, branch/deployment versions.
+- [x] Create isolated `fix/citely-product-reliability` worktree from current `origin/develop`.
+- [x] Reproduce citation/persistence defects and deployed upload DOM replacement independently; original live denial remains unreproduced.
+- [x] Trace actual synopsis, compare current/neutral weighting, and run user-approved Azure generation (8 final comparisons).
+- [x] Fix demonstrated retrieval/citation defects and unrelated-topic answer generation; add regression coverage.
+- [x] Fix manual selection/version/persistence defects and test against actual API storage.
+- [x] Update upload status incrementally with cancellable polling and regression coverage.
+- [x] Pass 158 backend, 24 frontend unit, 26 browser checks, typecheck and production build; capture screenshots.
+- [x] Complete deletion/cleanup inventory; preserve unrelated work; make focused code commits.
+- [ ] Push authorized develop update and verify Pages/staging deployment.
+
+Investigation and limitations: [reliability report](docs/CITELY-RELIABILITY-REPORT.md).
+Cleanup proposal: [118-entry audit](docs/CITELY-CLEANUP-AUDIT.md). No cleanup performed.
+
+Current investigation source: `c9c4147` (develop), tree-identical to `01072e4` (main).
+Live dev JS hash matches that source. Staging backend: `85a2497`, revision `rag-api-staging--0000028`.
+Historical checklist below is retained as recorded; its test counts and pending deployment status are not the current status.
+
 Authoritative source: `Citely-Modernist-Next-Final/`. Backend baseline: `06f1124` on `develop`.
 
 ## Task 1 — Citation renderer and persisted annotations
