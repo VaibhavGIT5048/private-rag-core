@@ -62,7 +62,7 @@ jobs:
           node-version: 20
 
       - name: Build prod bundle (from main)
-        working-directory: prod-src/frontend
+        working-directory: prod-src/Citely-Modernist-Next-Final
         env:
           NEXT_PUBLIC_API_BASE_URL: ${{ vars.PROD_API_BASE_URL || vars.NEXT_PUBLIC_API_BASE_URL }}
           NEXT_PUBLIC_SITE_URL: https://citelyapp.tech
@@ -95,7 +95,7 @@ jobs:
       - name: Assemble the Pages site
         run: |
           mkdir -p site
-          cp -r prod-src/frontend/out/. site/
+          cp -r prod-src/Citely-Modernist-Next-Final/out/. site/
           mkdir -p site/dev
           cp -r dev-src/Citely-Modernist-Next-Final/out/. site/dev/
           # .nojekyll stops Pages' Jekyll pass from dropping _next/ — the
