@@ -103,3 +103,15 @@ Upload jobs use the existing backend's in-memory job store. Browser polling can 
 - This report and the cleanup proposal are a separate documentation commit; `git log` records its hash.
 
 Deployment verification is recorded in the follow-up status section after the authorized develop push. No original-worktree cleanup changes are included in these commits.
+
+## Deployment verification
+
+The authorized push succeeded at `16e4e1c` after incorporating concurrent cleanup `df21a28` with merge `671e581`. [Pages run 35472938914](https://github.com/VaibhavGIT5048/private-rag-core/actions/runs/35472938914) succeeded. The live preview is [citelyapp.tech/dev](https://citelyapp.tech/dev/).
+
+The deployed `/dev/citely.js` SHA-256 exactly matches committed source: `ab94cb604054dad889dbaa51a4dae50c5c6a2b247c7f86c787ff7233a0c3b228`. All **21 citation/notes browser checks passed against the live frontend (12.5s)**, with disposable intercepted API responses. The live upload probe returned `browserNavigations: 0`, `rootReplacements: 0`, `sameWorkspaceNode: true`, compared with 0 / 3 / false before the fix. These read-only live UI checks do not claim real-account backend mutations.
+
+[Full CI run 35472938910](https://github.com/VaibhavGIT5048/private-rag-core/actions/runs/35472938910) succeeded: 158 backend tests (10.807s), 24 frontend unit tests, 21 browser tests (13.0s), five explicitly skipped opt-in integrated cases, typecheck, static export and Docker build. The five integrated cases passed locally as part of the 26-test real API/browser run documented above.
+
+[Azure staging run 35472938913](https://github.com/VaibhavGIT5048/private-rag-core/actions/runs/35472938913) succeeded. The deployed image is `ghcr.io/vaibhavgit5048/private-rag-core-api:16e4e1c860a4c56d85a450574a8d4f1370e59b1b`. Revision `rag-api-staging--0000029` was independently verified **Healthy**, and public OpenAPI now exposes `SourceChunk.offset_unit` (`codepoint`, `utf16`) and `evidence_role` (`cited`, `legacy-context`). Verification waited for the actual new revision: the workflow initially reported success while the previous revision still answered health checks. No production API deployment was triggered.
+
+The final follow-up changes only this report and the todo status; it does not change the verified runtime code. The original local develop checkout is fast-forwarded only after confirming it is clean. No remaining uncommitted product fixes or cleanup operations are left by this investigation.

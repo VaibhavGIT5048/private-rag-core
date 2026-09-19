@@ -12,7 +12,7 @@
 - [x] Update upload status incrementally with cancellable polling and regression coverage.
 - [x] Pass 158 backend, 24 frontend unit, 26 browser checks, typecheck and production build; capture screenshots.
 - [x] Complete deletion/cleanup inventory; preserve unrelated work; make focused code commits.
-- [ ] Push authorized develop update and verify Pages/staging deployment.
+- [x] Push authorized develop update; CI, Pages and Azure staging succeeded. Live frontend tests passed and healthy revision `rag-api-staging--0000029` serves the new API schema.
 
 Investigation and limitations: [reliability report](docs/CITELY-RELIABILITY-REPORT.md).
 Cleanup proposal: [118-entry audit](docs/CITELY-CLEANUP-AUDIT.md). No cleanup performed.
