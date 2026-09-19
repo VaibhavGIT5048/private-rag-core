@@ -62,4 +62,12 @@ The first command sends retrieved text to the configured provider; run it only w
 
 Query timing logs include `validation_reason`. Repair attempts log the reason and attempt number; provider failures log only the exception type. Source passages, rejected generated text, credentials and full prompts are not added to these logs. A repair adds at most one provider request; no unbounded retry loop was added.
 
-Deployment verification follows after the authorized develop push.
+## Verified dev deployment
+
+- Backend implementation: `81fbd5b4f13fd89d17ff81cf4adbd85411fc5ca1`.
+- Browser-test timing fix: `9674cbb07cc08798025761e0eff02a19b134bf98`. The test now waits for the actual page-request failure before making its fixture healthy; 20 consecutive local runs passed. No product styling or behavior changed.
+- [CI at 9674cbb](https://github.com/VaibhavGIT5048/private-rag-core/actions/runs/35475163793) passed: 175 backend tests, 24 frontend unit tests, 21 browser tests, typecheck, production build and Docker builds. Five browser tests requiring a separate real API fixture were skipped in CI.
+- [Azure deployment](https://github.com/VaibhavGIT5048/private-rag-core/actions/runs/35474914506) succeeded. Azure reports `rag-api-staging--0000030` as both latest and latest-ready, with health `Healthy`, serving the immutable image tagged with the full backend implementation SHA above. The public health endpoint returned API OK, Qdrant up and OpenAI up.
+- [Pages deployment](https://github.com/VaibhavGIT5048/private-rag-core/actions/runs/35475163791) succeeded. Preview: https://citelyapp.tech/dev/.
+
+Ask the question again to exercise the corrected generation path; existing saved replies retain their original text. The real-provider synopsis checks described above used the implementation locally, while the deployed revision was verified through Azure image/readiness and public health checks; no authenticated live-account query was fabricated.

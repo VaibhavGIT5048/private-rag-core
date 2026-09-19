@@ -8,7 +8,8 @@
 - [x] Add final API/history regression cases for supported negatives, technical facts and protected output.
 - [x] Retest all 12 synopsis questions through Azure: nine generated answers, one verified-excerpt answer, two correct limitations.
 - [x] Pass 175 backend tests and all 19 exact citation clicks in the deployed reader using actual diagnostic responses.
-- [ ] Commit, push and verify the authorized dev deployment.
+- [x] Commit, push and verify the authorized dev deployment: backend `81fbd5b`, healthy revision `rag-api-staging--0000030`; CI and Pages passed at `9674cbb`.
+- [x] Stabilize the browser retry test by waiting for the actual failed request; 20 consecutive runs passed.
 
 Details: [supported-answer validation](docs/CITELY-ANSWER-VALIDATION.md).
 
