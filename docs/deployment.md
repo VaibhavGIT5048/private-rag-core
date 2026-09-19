@@ -2,18 +2,23 @@
 
 | | dev (review) | prod (live) |
 |---|---|---|
-| **Frontend** | `https://<owner>.github.io/private-rag-core/dev/` | `https://<owner>.github.io/private-rag-core/` |
+| **Frontend** | `https://citelyapp.tech/dev/` | `https://citelyapp.tech/` |
 | **Backend** | `rag-api-staging` (Azure Container Apps) | `rag-api` (Azure Container Apps) |
 | **Built from** | `develop` | `main` |
 
-Frontend is on **GitHub Pages**; backend is on **Azure Container Apps**.
+Frontend is on **GitHub Pages**, served from the custom domain `citelyapp.tech`
+(repo Settings → Pages → Custom domain); backend is on **Azure Container Apps**.
+DNS lives at Name.com — 4 apex A-records to GitHub's Pages IPs, plus a `www`
+CNAME to `<owner>.github.io.` (kept for anyone who types `www.`; GitHub
+redirects it to the apex).
 
 ## How the two frontend URLs work
 
 GitHub Pages publishes exactly **one artifact per repository**, so both
 environments are produced in a single workflow run: it checks out `main` and
-`develop` separately, builds each with its own `BASE_PATH`
-(`/private-rag-core` and `/private-rag-core/dev`), and publishes them together.
+`develop` separately, builds each with its own `BASE_PATH` (empty for prod —
+the custom domain puts it at the site root — and `/dev` for dev), and
+publishes them together.
 
 The consequence to understand: a push to `develop` *does* republish prod — but
 it rebuilds prod **from `main`**, so live content only changes when `main`
@@ -53,17 +58,22 @@ Build and deployment → Source), not "Deploy from a branch".
 ## 2. Backend CORS — do this before testing sign-in
 
 The browser calls the API from the Pages origin. Both environments share the
-*same* origin (`https://<owner>.github.io`) because they differ only by path,
-and CORS is origin-based — paths are not part of an origin. So each backend
-allows that one origin:
+*same* origin (`https://citelyapp.tech`) because they differ only by path, and
+CORS is origin-based — paths are not part of an origin. So each backend allows
+that one origin (the old `github.io` origin is kept temporarily too, since it
+still 301-redirects there and some cached links/bookmarks will hit it first):
 
 ```bash
 az containerapp update -n rag-api-staging -g rag-api-rg \
-  --set-env-vars CORS_ALLOWED_ORIGINS="https://<owner>.github.io,http://localhost:3000"
+  --set-env-vars CORS_ALLOWED_ORIGINS="https://vaibhavgit5048.github.io,http://localhost:3000,https://citelyapp.tech,http://citelyapp.tech"
 
 az containerapp update -n rag-api -g rag-api-rg \
-  --set-env-vars CORS_ALLOWED_ORIGINS="https://<owner>.github.io"
+  --set-env-vars CORS_ALLOWED_ORIGINS="https://vaibhavgit5048.github.io,https://citelyapp.tech,http://citelyapp.tech"
 ```
+
+The `http://citelyapp.tech` entry is temporary: GitHub hasn't issued the
+domain's HTTPS certificate yet, so the site briefly serves over plain HTTP.
+Remove it once "Enforce HTTPS" is on in Settings → Pages.
 
 Note this means CORS alone cannot keep the dev site off the prod API — the
 separation comes from each build being compiled with its own
@@ -77,8 +87,8 @@ Providers only redirect to **registered** URLs. Because dev and prod are
 different *paths* on the same host, they need different callback URLs:
 
 ```
-prod  https://<owner>.github.io/private-rag-core/auth/callback/
-dev   https://<owner>.github.io/private-rag-core/dev/auth/callback/
+prod  https://citelyapp.tech/auth/callback/
+dev   https://citelyapp.tech/dev/auth/callback/
 ```
 
 A mismatch fails at the provider's consent screen with
@@ -89,8 +99,8 @@ A mismatch fails at the provider's consent screen with
 
 | App | Homepage | Authorization callback URL |
 |---|---|---|
-| prod | `https://<owner>.github.io/private-rag-core/` | `https://<owner>.github.io/private-rag-core/auth/callback/` |
-| dev | `https://<owner>.github.io/private-rag-core/dev/` | `https://<owner>.github.io/private-rag-core/dev/auth/callback/` |
+| prod | `https://citelyapp.tech/` | `https://citelyapp.tech/auth/callback/` |
+| dev | `https://citelyapp.tech/dev/` | `https://citelyapp.tech/dev/auth/callback/` |
 
 Local development also uses the **dev** app, and GitHub permits only one
 callback per app — so swap in `http://localhost:3000/auth/callback/` while
@@ -101,8 +111,8 @@ working locally, or register a third app for it.
 Authorised redirect URIs):
 
 ```
-https://<owner>.github.io/private-rag-core/auth/callback/
-https://<owner>.github.io/private-rag-core/dev/auth/callback/
+https://citelyapp.tech/auth/callback/
+https://citelyapp.tech/dev/auth/callback/
 http://localhost:3000/auth/callback/
 ```
 

@@ -1,8 +1,8 @@
 name: Deploy frontend to GitHub Pages
 
-# Two environments, one Pages site:
-#   prod (live)  https://<owner>.github.io/private-rag-core/       <- built from main
-#   dev  (review) https://<owner>.github.io/private-rag-core/dev/  <- built from develop
+# Two environments, one Pages site, served from our own custom domain:
+#   prod (live)  https://citelyapp.tech/       <- built from main
+#   dev  (review) https://citelyapp.tech/dev/  <- built from develop
 #
 # GitHub Pages publishes exactly ONE artifact per repository, so both
 # environments have to be produced in the same run — you cannot update one
@@ -18,6 +18,10 @@ name: Deploy frontend to GitHub Pages
 # Each environment points at its own backend (Azure Container Apps):
 #   dev  -> rag-api-staging     prod -> rag-api
 # See docs/deployment.md.
+#
+# The custom domain (repo Settings -> Pages -> citelyapp.tech) puts prod at
+# the site ROOT, not under /private-rag-core/ anymore — hence BASE_PATH is
+# empty for prod below and just /dev for dev, not /private-rag-core/dev.
 
 on:
   push:
@@ -36,9 +40,6 @@ permissions:
 concurrency:
   group: pages
   cancel-in-progress: true
-
-env:
-  PAGES_BASE: /private-rag-core
 
 jobs:
   build:
@@ -64,8 +65,8 @@ jobs:
         working-directory: prod-src/frontend
         env:
           NEXT_PUBLIC_API_BASE_URL: ${{ vars.PROD_API_BASE_URL || vars.NEXT_PUBLIC_API_BASE_URL }}
-          NEXT_PUBLIC_SITE_URL: https://${{ github.repository_owner }}.github.io/private-rag-core
-          BASE_PATH: /private-rag-core
+          NEXT_PUBLIC_SITE_URL: https://citelyapp.tech
+          BASE_PATH: ''
           # GitHub OAuth Apps allow exactly one callback URL each, which is why
           # there are separate PROD/DEV apps — so unlike the API URL, this is
           # NOT the same value in both builds.
@@ -81,10 +82,10 @@ jobs:
         working-directory: dev-src/Citely-Modernist-Next-Final
         env:
           NEXT_PUBLIC_API_BASE_URL: ${{ vars.DEV_API_BASE_URL }}
-          NEXT_PUBLIC_SITE_URL: https://${{ github.repository_owner }}.github.io/private-rag-core/dev
+          NEXT_PUBLIC_SITE_URL: https://citelyapp.tech/dev
           # Nested base path is what gives dev its own URL under the same
           # Pages site; every asset URL depends on this being right.
-          BASE_PATH: /private-rag-core/dev
+          BASE_PATH: /dev
           NEXT_PUBLIC_GITHUB_CLIENT_ID: ${{ vars.DEV_GITHUB_CLIENT_ID }}
           NEXT_PUBLIC_GOOGLE_CLIENT_ID: ${{ vars.GOOGLE_CLIENT_ID }}
         run: |
@@ -121,12 +122,19 @@ jobs:
 
       - name: Smoke test both environments
         # A green deploy step doesn't prove either URL actually serves.
+        #
+        # Plain HTTP, not HTTPS: right after the custom domain is first
+        # configured, GitHub hasn't issued its Let's Encrypt cert yet, and
+        # https_enforced is off until it has — an HTTPS probe here would fail
+        # on the handshake, not on anything this deploy actually broke. Once
+        # the cert is confirmed (see docs/deployment.md), flip this to https
+        # and enable "Enforce HTTPS" in Settings -> Pages.
         run: |
-          BASE="https://${{ github.repository_owner }}.github.io/private-rag-core"
+          BASE="http://citelyapp.tech"
           for url in "$BASE/" "$BASE/dev/"; do
             ok=""
             for i in $(seq 1 20); do
-              CODE=$(curl -s -o /dev/null -w "%{http_code}" --max-time 20 "$url" || echo "000")
+              CODE=$(curl -sL -o /dev/null -w "%{http_code}" --max-time 20 "$url" || echo "000")
               if [ "$CODE" = "200" ]; then echo "OK  $url (attempt $i)"; ok=1; break; fi
               sleep 10
             done
