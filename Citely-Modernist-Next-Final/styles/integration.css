@@ -37,7 +37,7 @@ select {
   top: var(--dimension-10px);
 }
 .connectivity {
-  font-size: var(--dimension-11px);
+  font-size: 0.875rem;
   color: var(--muted);
   white-space: nowrap;
 }
@@ -46,7 +46,7 @@ select {
   min-width: var(--dimension-40px);
 }
 .repo-link {
-  font-size: var(--dimension-12px);
+  font-size: 0.875rem;
   white-space: nowrap;
 }
 .nav-actions {
@@ -82,14 +82,14 @@ select {
 }
 .forgot {
   display: block;
-  font-size: var(--dimension-12px);
+  font-size: 0.875rem;
   color: var(--red);
   text-align: right;
   margin: var(--dimension--5px) 0 var(--dimension-18px);
 }
 .switch-mode {
   display: block;
-  font-size: var(--dimension-13px);
+  font-size: 0.875rem;
   margin-top: var(--dimension-22px);
   text-decoration: underline;
   text-underline-offset: var(--dimension-4px);
@@ -225,7 +225,7 @@ select {
   font-size: var(--dimension-15px);
 }
 .app-design .file-name small {
-  font-size: var(--dimension-12px);
+  font-size: 0.875rem;
 }
 .app-design .view-switch button {
   min-width: var(--dimension-38px);
@@ -271,7 +271,7 @@ select {
   text-overflow: ellipsis;
   white-space: nowrap;
   flex: 1;
-  font-size: var(--dimension-13px);
+  font-size: 0.875rem;
 }
 .app-design .converted-panes {
   display: grid !important;
@@ -313,7 +313,7 @@ select {
   display: flex;
   justify-content: space-between;
   gap: var(--dimension-12px);
-  font-size: var(--dimension-12px);
+  font-size: 0.875rem;
   margin-bottom: var(--dimension-12px);
 }
 .source-card.focused {
@@ -324,7 +324,7 @@ select {
   display: flex;
   align-items: center;
   gap: var(--dimension-10px);
-  font-size: var(--dimension-12px);
+  font-size: 0.875rem;
   margin: var(--dimension-10px) 0;
 }
 .score meter {
@@ -334,7 +334,7 @@ select {
 .source-notice {
   padding: var(--dimension-14px) var(--dimension-20px);
   border-top: var(--dimension-1px) solid var(--line);
-  font-size: var(--dimension-12px);
+  font-size: 0.875rem;
 }
 .app-design .pane-heading {
   min-height: var(--dimension-60px);
@@ -385,13 +385,13 @@ select {
   border: var(--dimension-1px) solid var(--line);
   color: var(--accent);
   background: var(--tint);
-  font-size: var(--dimension-12px);
+  font-size: 0.875rem;
 }
 .inline-citation[aria-pressed="true"] {
   outline: var(--dimension-2px) solid var(--accent);
 }
 .chat-options {
-  font-size: var(--dimension-12px);
+  font-size: 0.875rem;
   margin-bottom: var(--dimension-10px);
 }
 .chat-options summary {
@@ -423,7 +423,7 @@ select {
   color: var(--on-accent);
 }
 .pipeline {
-  font-size: var(--dimension-12px);
+  font-size: 0.875rem;
   padding: var(--dimension-8px) var(--dimension-24px);
   border-top: var(--dimension-1px) solid var(--line);
   background: var(--surface);
@@ -478,7 +478,7 @@ select {
   font-weight: 600;
 }
 .dropzone small {
-  font-size: var(--dimension-12px);
+  font-size: 0.875rem;
 }
 .dropzone input {
   max-width: var(--dimension-100pct);
@@ -557,14 +557,14 @@ select {
     gap: var(--dimension-8px);
   }
   .app-design .file-name strong {
-    font-size: var(--dimension-13px);
+    font-size: 0.875rem;
     white-space: normal;
   }
   .app-design .file-name small {
-    font-size: var(--dimension-10px);
+    font-size: 0.875rem;
   }
   .app-design .file-row .button {
-    font-size: var(--dimension-12px);
+    font-size: 0.875rem;
     padding: var(--dimension-7px);
   }
   .app-design .file-symbol {
@@ -583,7 +583,7 @@ select {
   }
   .desk-header > .document-id {
     max-width: var(--dimension-110px);
-    font-size: var(--dimension-11px);
+    font-size: 0.875rem;
   }
   .mobile-panes {
     display: flex;

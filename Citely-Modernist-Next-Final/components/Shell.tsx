@@ -142,16 +142,6 @@ export function Shell({ children }: { children: ReactNode }) {
           >
             {theme === "light" ? "☼" : "☾"}
           </button>
-          {siteConfig.repositoryUrl && (
-            <a
-              className="repo-link"
-              href={siteConfig.repositoryUrl}
-              target="_blank"
-              rel="noreferrer"
-            >
-              GitHub ↗
-            </a>
-          )}
           {session ? (
             <button onClick={signOut}>Sign out</button>
           ) : (

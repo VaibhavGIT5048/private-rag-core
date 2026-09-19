@@ -92,7 +92,7 @@ button {
   line-height: 1;
 }
 .wordmark-dot {
-  font-size: var(--dimension-11px);
+  font-size: 0.875rem;
   align-self: flex-start;
   padding-top: var(--dimension-2px);
   margin-left: var(--dimension--7px);
@@ -129,7 +129,7 @@ button {
 }
 .site-header nav a,
 .login-link {
-  font-size: var(--dimension-14px);
+  font-size: 1rem;
   font-weight: 500;
 }
 .site-header nav a {
@@ -192,7 +192,7 @@ button {
   min-height: var(--dimension-44px);
   padding: var(--dimension-10px) var(--dimension-17px);
   gap: var(--dimension-25px);
-  font-size: var(--dimension-14px);
+  font-size: 1rem;
 }
 .btn.light {
   background: var(--source-color-5);
@@ -218,7 +218,7 @@ button {
   display: inline-flex;
   align-items: center;
   gap: var(--dimension-25px);
-  font-size: var(--dimension-14px);
+  font-size: 1rem;
   font-weight: 500;
   padding: var(--dimension-10px) 0;
   border-bottom: var(--dimension-1px) solid var(--line);
@@ -250,7 +250,7 @@ button {
   display: flex;
   justify-content: space-between;
   gap: var(--dimension-20px);
-  font-size: var(--dimension-11px);
+  font-size: 0.875rem;
   letter-spacing: var(--dimension-1-1px);
   font-weight: 500;
 }
@@ -392,14 +392,14 @@ button {
   letter-spacing: var(--dimension---6px);
 }
 .mini-brand > span {
-  font-size: var(--dimension-12px);
+  font-size: 0.875rem;
   font-weight: 400;
   color: var(--muted);
   letter-spacing: 0;
   margin-left: var(--dimension-15px);
 }
 .demo-status {
-  font-size: var(--dimension-11px);
+  font-size: 0.875rem;
   color: var(--muted);
   display: flex;
   align-items: center;
@@ -410,7 +410,7 @@ button {
   height: var(--dimension-5px);
 }
 .demo-chrome > a {
-  font-size: var(--dimension-12px);
+  font-size: 0.875rem;
   border-bottom: var(--dimension-1px) solid var(--line);
   padding-bottom: var(--dimension-3px);
 }
@@ -429,12 +429,12 @@ button {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: var(--dimension-11px);
+  font-size: 0.875rem;
   color: var(--muted);
   margin-bottom: var(--dimension-23px);
 }
 .tiny-label {
-  font-size: var(--dimension-11px);
+  font-size: 0.875rem;
   letter-spacing: var(--dimension-1-3px);
   font-weight: 500;
   display: block;
@@ -457,7 +457,7 @@ button {
   display: flex;
   align-items: center;
   gap: var(--dimension-7px);
-  font-size: var(--dimension-13px);
+  font-size: 0.875rem;
   font-weight: 600;
   margin-bottom: var(--dimension-17px);
 }
@@ -486,7 +486,7 @@ button {
   align-items: center;
   padding: var(--dimension-9px) var(--dimension-12px);
   border: var(--dimension-1px) solid var(--line);
-  font-size: var(--dimension-12px);
+  font-size: 0.875rem;
   margin-top: var(--dimension-19px);
   background: var(--bg);
   text-align: left;
@@ -510,7 +510,7 @@ button {
   margin-top: var(--dimension-30px);
 }
 .demo-prompts button {
-  font-size: var(--dimension-12px);
+  font-size: 0.875rem;
   border: var(--dimension-1px) solid var(--line);
   padding: var(--dimension-7px) var(--dimension-10px);
   position: relative;
@@ -538,7 +538,7 @@ button {
   align-items: center;
   justify-content: space-between;
   margin-top: var(--dimension-12px);
-  font-size: var(--dimension-12px);
+  font-size: 0.875rem;
   color: var(--muted);
   gap: var(--dimension-15px);
 }
@@ -561,7 +561,7 @@ button {
   align-items: center;
   justify-content: space-between;
   gap: var(--dimension-10px);
-  font-size: var(--dimension-11px);
+  font-size: 0.875rem;
   height: var(--dimension-45px);
   color: var(--muted);
 }
@@ -592,7 +592,7 @@ button {
   margin-bottom: var(--dimension-22px);
 }
 .paper-top strong {
-  font-size: var(--dimension-12px);
+  font-size: 0.875rem;
   letter-spacing: var(--dimension-3px);
 }
 .paper-top > span {
@@ -659,7 +659,7 @@ button {
   justify-content: center;
   align-items: center;
   gap: var(--dimension-7px);
-  font-size: var(--dimension-10px);
+  font-size: 0.875rem;
   color: var(--muted);
   padding-top: var(--dimension-15px);
 }
@@ -674,7 +674,7 @@ button {
   gap: var(--dimension-15px);
   border-top: var(--dimension-1px) solid var(--line);
   padding: var(--dimension-12px) var(--dimension-25px);
-  font-size: var(--dimension-10px);
+  font-size: 0.875rem;
   color: var(--muted);
   letter-spacing: var(--dimension--3px);
 }
@@ -752,7 +752,7 @@ button {
   flex: 1;
 }
 .stage-number {
-  font-size: var(--dimension-12px);
+  font-size: 0.875rem;
   color: var(--muted);
   padding-top: var(--dimension-6px);
 }
@@ -827,7 +827,7 @@ button {
   min-width: var(--dimension-235px);
   display: grid;
   gap: var(--dimension-8px);
-  font-size: var(--dimension-13px);
+  font-size: 0.875rem;
 }
 .workflow-example span {
   display: block;
@@ -1028,7 +1028,7 @@ button {
   letter-spacing: 0;
 }
 .site-footer > span {
-  font-size: var(--dimension-10px);
+  font-size: 0.875rem;
   letter-spacing: var(--dimension-1px);
   color: var(--muted);
 }
@@ -1036,11 +1036,11 @@ button {
   display: flex;
   gap: var(--dimension-25px);
   margin-left: auto;
-  font-size: var(--dimension-13px);
+  font-size: 0.875rem;
 }
 .site-footer small {
   flex: 0 0 var(--dimension-100pct);
-  font-size: var(--dimension-11px);
+  font-size: 0.875rem;
   color: var(--muted);
   margin-top: var(--dimension-5px);
 }
@@ -1251,20 +1251,20 @@ button {
     width: var(--dimension-28px);
   }
   .btn.small {
-    font-size: var(--dimension-12px);
+    font-size: 0.875rem;
     gap: var(--dimension-12px);
     padding: var(--dimension-9px) var(--dimension-11px);
     min-height: var(--dimension-40px);
   }
   .login-link {
-    font-size: var(--dimension-13px);
+    font-size: 0.875rem;
   }
   .hero-topline > span:last-child,
   .section-label > span:last-child {
     display: none;
   }
   .hero-topline {
-    font-size: var(--dimension-10px);
+    font-size: 0.875rem;
   }
   .hero-heading {
     padding-top: var(--dimension-38px);
@@ -1301,13 +1301,13 @@ button {
     margin-top: var(--dimension-28px);
   }
   .hero-ctas .btn {
-    font-size: var(--dimension-13px);
+    font-size: 0.875rem;
     gap: var(--dimension-20px);
     min-height: var(--dimension-51px);
     padding: var(--dimension-12px) var(--dimension-15px);
   }
   .hero-ctas .text-link {
-    font-size: var(--dimension-12px);
+    font-size: 0.875rem;
     gap: var(--dimension-12px);
   }
   .hero-divider {
@@ -1325,7 +1325,7 @@ button {
     padding-bottom: var(--dimension-42px);
   }
   .section-label {
-    font-size: var(--dimension-10px);
+    font-size: 0.875rem;
     margin-bottom: var(--dimension-22px);
   }
   .demo-chrome {
@@ -1336,14 +1336,14 @@ button {
     font-size: var(--dimension-16px);
   }
   .mini-brand > span {
-    font-size: var(--dimension-10px);
+    font-size: 0.875rem;
     margin-left: var(--dimension-6px);
   }
   .demo-status {
     display: none;
   }
   .demo-chrome > a {
-    font-size: var(--dimension-10px);
+    font-size: 0.875rem;
   }
   .demo-body {
     grid-template-columns: 1fr;
@@ -1354,10 +1354,10 @@ button {
     border-bottom: var(--dimension-1px) solid var(--line);
   }
   .demo-chat-heading {
-    font-size: var(--dimension-10px);
+    font-size: 0.875rem;
   }
   .demo-question {
-    font-size: var(--dimension-14px);
+    font-size: 1rem;
     padding: var(--dimension-12px) var(--dimension-14px);
     max-width: var(--dimension-95pct);
     margin-bottom: var(--dimension-22px);
@@ -1381,10 +1381,10 @@ button {
     font-size: var(--dimension-28px);
   }
   .sample-paper p {
-    font-size: var(--dimension-12px);
+    font-size: 0.875rem;
   }
   .document-toolbar {
-    font-size: var(--dimension-10px);
+    font-size: 0.875rem;
   }
   .demo-footer {
     padding: var(--dimension-10px) var(--dimension-14px);
@@ -1443,7 +1443,7 @@ button {
     width: var(--dimension-100pct);
     margin: 0;
     min-width: 0;
-    font-size: var(--dimension-13px);
+    font-size: 0.875rem;
   }
   .manifesto {
     padding-top: var(--dimension-55px);
@@ -1457,7 +1457,7 @@ button {
     font-size: var(--dimension-15px);
   }
   .manifesto .btn {
-    font-size: var(--dimension-13px);
+    font-size: 0.875rem;
     gap: var(--dimension-25px);
     padding: var(--dimension-14px) var(--dimension-18px);
     min-height: var(--dimension-51px);
@@ -1481,7 +1481,7 @@ button {
     padding: var(--dimension-20px) 0;
   }
   .faq-list details p {
-    font-size: var(--dimension-14px);
+    font-size: 1rem;
   }
   .closing {
     padding-top: var(--dimension-40px);
@@ -1499,7 +1499,7 @@ button {
     display: none;
   }
   .closing .btn {
-    font-size: var(--dimension-14px);
+    font-size: 1rem;
     min-height: var(--dimension-52px);
   }
   .site-footer {
@@ -1650,7 +1650,7 @@ button {
   max-width: var(--dimension-660px);
 }
 .film-heading p {
-  font-size: var(--dimension-14px);
+  font-size: 1rem;
   line-height: 1.8;
   color: var(--muted);
   flex-shrink: 0;
@@ -1680,11 +1680,11 @@ button {
   gap: var(--dimension-25px);
   padding: var(--dimension-19px) 0;
   color: var(--muted);
-  font-size: var(--dimension-12px);
+  font-size: 0.875rem;
   border-bottom: var(--dimension-1px) solid var(--line);
 }
 .film-foot > span {
-  font-size: var(--dimension-10px);
+  font-size: 0.875rem;
   letter-spacing: var(--dimension-1px);
   margin-right: auto;
 }
@@ -1692,7 +1692,7 @@ button {
   color: var(--red);
 }
 .film-transcript {
-  font-size: var(--dimension-13px);
+  font-size: 0.875rem;
   color: var(--muted);
   border-bottom: var(--dimension-1px) solid var(--line);
 }
@@ -1715,7 +1715,7 @@ button {
 .film-transcript > div {
   max-width: var(--dimension-840px);
   padding: 0 0 var(--dimension-20px);
-  font-size: var(--dimension-14px);
+  font-size: 1rem;
   line-height: 1.9;
 }
 .film-transcript p + p {
@@ -1735,13 +1735,13 @@ button {
     letter-spacing: var(--dimension--1px);
   }
   .film-heading p {
-    font-size: var(--dimension-13px);
+    font-size: 0.875rem;
     margin-top: var(--dimension-17px);
   }
   .film-foot {
     gap: var(--dimension-15px);
     flex-wrap: wrap;
-    font-size: var(--dimension-12px);
+    font-size: 0.875rem;
   }
   .film-foot > span {
     flex: 0 0 var(--dimension-100pct);
@@ -1759,7 +1759,7 @@ button {
   padding: var(--dimension-8px) var(--dimension-12px);
   border: var(--dimension-1px) solid var(--line);
   background: var(--paper);
-  font-size: var(--dimension-13px);
+  font-size: 0.875rem;
   white-space: nowrap;
 }
 .film-audio svg {

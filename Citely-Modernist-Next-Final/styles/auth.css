@@ -28,7 +28,7 @@
   z-index: 1;
 }
 .auth-story > .tiny-label {
-  font-size: var(--dimension-10px);
+  font-size: 0.875rem;
   margin-bottom: var(--dimension-30px);
 }
 .auth-story h1 {
@@ -60,7 +60,7 @@
   position: relative;
 }
 .auth-evidence > span {
-  font-size: var(--dimension-10px);
+  font-size: 0.875rem;
   letter-spacing: var(--dimension-1-5px);
   display: flex;
   justify-content: space-between;
@@ -118,13 +118,13 @@
   justify-content: space-between;
   align-items: center;
   gap: var(--dimension-25px);
-  font-size: var(--dimension-10px);
+  font-size: 0.875rem;
   letter-spacing: var(--dimension--5px);
   position: relative;
   z-index: 1;
 }
 .auth-editorial-foot a {
-  font-size: var(--dimension-11px);
+  font-size: 0.875rem;
   letter-spacing: 0;
 }
 .auth-running-type {
@@ -153,7 +153,7 @@
   gap: var(--dimension-20px);
 }
 .back-link {
-  font-size: var(--dimension-12px);
+  font-size: 0.875rem;
   color: var(--muted);
 }
 .auth-form-wrap {
@@ -170,7 +170,7 @@
   gap: var(--dimension-26px);
 }
 .auth-tabs a {
-  font-size: var(--dimension-14px);
+  font-size: 1rem;
   padding: var(--dimension-8px) 0;
   color: var(--muted);
   border-bottom: var(--dimension-2px) solid transparent;
@@ -180,7 +180,7 @@
   border-color: var(--red);
 }
 .form-eyebrow {
-  font-size: var(--dimension-10px);
+  font-size: 0.875rem;
   color: var(--red);
   letter-spacing: var(--dimension-1-2px);
   margin-bottom: var(--dimension-12px);
@@ -192,7 +192,7 @@
   font-weight: 600;
 }
 .auth-subtitle {
-  font-size: var(--dimension-14px);
+  font-size: 1.125rem;
   line-height: 1.65;
   color: var(--muted);
   margin: var(--dimension-13px) 0 var(--dimension-25px);
@@ -209,7 +209,7 @@
   align-items: center;
   justify-content: center;
   gap: var(--dimension-12px);
-  font-size: var(--dimension-14px);
+  font-size: 1rem;
   font-weight: 500;
   transition:
     background 0.2s,
@@ -229,7 +229,7 @@
   align-items: center;
   gap: var(--dimension-15px);
   color: var(--muted);
-  font-size: var(--dimension-11px);
+  font-size: 0.875rem;
   margin: var(--dimension-23px) 0;
 }
 .auth-divider:before,
@@ -244,7 +244,7 @@
 }
 .field label {
   display: block;
-  font-size: var(--dimension-13px);
+  font-size: 0.875rem;
   font-weight: 500;
   margin-bottom: var(--dimension-7px);
 }
@@ -257,7 +257,7 @@
   background: var(--paper);
   color: var(--ink);
   border-radius: 0;
-  font-size: var(--dimension-14px);
+  font-size: 1rem;
   transition:
     border-color 0.2s,
     box-shadow 0.2s;
@@ -278,7 +278,7 @@
   gap: var(--dimension-15px);
 }
 .field-label a {
-  font-size: var(--dimension-12px);
+  font-size: 0.875rem;
   color: var(--red);
   margin-bottom: var(--dimension-7px);
 }
@@ -303,7 +303,7 @@
   color: var(--muted);
 }
 .field-hint {
-  font-size: var(--dimension-11px);
+  font-size: 0.875rem;
   color: var(--muted);
   display: block;
   margin-top: var(--dimension-7px);
@@ -315,7 +315,7 @@
   margin-top: var(--dimension-3px);
 }
 .submit-button #submit-label {
-  font-size: var(--dimension-14px);
+  font-size: 1rem;
   transform: none;
 }
 .prototype-note {
@@ -330,13 +330,13 @@
   font-weight: 600;
 }
 .prototype-note p {
-  font-size: var(--dimension-11px);
+  font-size: 0.875rem;
   line-height: 1.7;
   color: var(--muted);
   margin-top: var(--dimension-5px);
 }
 .skip-demo {
-  font-size: var(--dimension-12px);
+  font-size: 0.875rem;
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -351,14 +351,14 @@
   display: flex;
   justify-content: space-between;
   gap: var(--dimension-15px);
-  font-size: var(--dimension-10px);
+  font-size: 0.875rem;
   color: var(--muted);
 }
 .auth-result {
   border-left: var(--dimension-3px) solid var(--red);
   padding: var(--dimension-13px) var(--dimension-16px);
   background: var(--tint);
-  font-size: var(--dimension-13px);
+  font-size: 0.875rem;
   margin-top: var(--dimension-20px);
   animation: answer-arrive 0.3s;
 }
@@ -406,14 +406,14 @@
 }
 .dialog-return {
   display: block;
-  font-size: var(--dimension-13px);
+  font-size: 0.875rem;
   margin: var(--dimension-20px) auto 0;
   text-decoration: underline;
   text-underline-offset: var(--dimension-4px);
 }
 #provider-dialog > .tiny-label {
   color: var(--red);
-  font-size: var(--dimension-10px);
+  font-size: 0.875rem;
 }
 #provider-dialog h2 {
   font-size: var(--dimension-30px);
@@ -422,13 +422,13 @@
   margin: var(--dimension-17px) 0;
 }
 #provider-dialog p {
-  font-size: var(--dimension-14px);
+  font-size: 1rem;
   line-height: 1.8;
   color: var(--muted);
   margin-bottom: var(--dimension-25px);
 }
 #provider-dialog .btn {
-  font-size: var(--dimension-13px);
+  font-size: 0.875rem;
   min-height: var(--dimension-48px);
   gap: var(--dimension-15px);
   padding: var(--dimension-12px) var(--dimension-16px);
@@ -510,11 +510,11 @@
     font-size: var(--dimension-32px);
   }
   .auth-subtitle {
-    font-size: var(--dimension-14px);
+    font-size: 1.125rem;
     margin-bottom: var(--dimension-23px);
   }
   .auth-foot {
-    font-size: var(--dimension-10px);
+    font-size: 0.875rem;
   }
   .provider,
   .field input {
@@ -522,16 +522,16 @@
     font-size: var(--dimension-16px);
   }
   .field label {
-    font-size: var(--dimension-14px);
+    font-size: 1rem;
   }
   .prototype-note p {
-    font-size: var(--dimension-12px);
+    font-size: 0.875rem;
   }
   .skip-demo {
-    font-size: var(--dimension-13px);
+    font-size: 0.875rem;
   }
   .back-link {
-    font-size: var(--dimension-13px);
+    font-size: 0.875rem;
   }
   #provider-dialog {
     padding: var(--dimension-35px) var(--dimension-24px);

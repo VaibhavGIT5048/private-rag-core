@@ -69,6 +69,14 @@ class AnnotationStoreTests(unittest.TestCase):
         db.delete_document(self.document, self.owner)
         self.assertEqual(db.list_annotations(self.owner, "conv-1"), [])
 
+    def test_deleting_a_conversation_leaves_other_conversations_on_the_same_document_alone(self):
+        self.annotate(conversation_id="conv-1")
+        self.annotate(conversation_id="conv-2")
+        removed = db.delete_annotations_for_conversation("conv-1", self.owner)
+        self.assertEqual(removed, 1)
+        self.assertEqual(db.list_annotations(self.owner, "conv-1"), [])
+        self.assertEqual(len(db.list_annotations(self.owner, "conv-2")), 1)
+
 
 class NoteRevisionTests(unittest.TestCase):
     def setUp(self):
@@ -117,6 +125,49 @@ class NoteRevisionTests(unittest.TestCase):
 
     def test_missing_note_reads_as_empty_revision_zero(self):
         self.assertIsNone(db.get_note(self.owner, "never-written"))
+
+    def test_deleting_a_note_removes_its_full_history(self):
+        db.save_note(self.owner, "conv-1", "ws-1", "one", 0)
+        db.save_note(self.owner, "conv-1", "ws-1", "two", 1)
+        self.assertTrue(db.delete_note(self.owner, "conv-1"))
+        self.assertIsNone(db.get_note(self.owner, "conv-1"))
+        self.assertEqual(db.list_note_revisions(self.owner, "conv-1"), [])
+
+    def test_deleting_a_note_that_never_existed_reports_false(self):
+        self.assertFalse(db.delete_note(self.owner, "never-written"))
+
+    def test_recreating_a_deleted_note_starts_at_revision_one_again(self):
+        db.save_note(self.owner, "conv-1", "ws-1", "one", 0)
+        db.delete_note(self.owner, "conv-1")
+        saved = db.save_note(self.owner, "conv-1", "ws-1", "fresh start", 0)
+        self.assertEqual(saved["revision"], 1)
+
+
+class ChatHistoryDeletionTests(unittest.TestCase):
+    def setUp(self):
+        self._dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._dir.cleanup)
+        patcher = patch.object(db, "DB_PATH", Path(self._dir.name) / "test.db")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        db.init_db()
+        self.owner = db.create_user("owner@example.com")
+        self.document = db.create_document(self.owner, "report.pdf", pages=4)
+        db.create_chat_turn(self.document, self.owner, "q1", "a1", "[]")
+        db.create_chat_turn(self.document, self.owner, "q2", "a2", "[]")
+
+    def test_clearing_history_does_not_delete_the_document(self):
+        removed = db.delete_chat_turns_for_document(self.document, self.owner)
+        self.assertEqual(removed, 2)
+        self.assertEqual(db.list_chat_turns(self.document, self.owner), [])
+        # The document itself, and therefore its index, is untouched.
+        self.assertIsNotNone(db.get_document(self.document, self.owner))
+
+    def test_another_owner_cannot_clear_someone_elses_history(self):
+        other = db.create_user("other@example.com")
+        removed = db.delete_chat_turns_for_document(self.document, other)
+        self.assertEqual(removed, 0)
+        self.assertEqual(len(db.list_chat_turns(self.document, self.owner)), 2)
 
 
 if __name__ == "__main__":

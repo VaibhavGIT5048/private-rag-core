@@ -507,10 +507,6 @@ export function Footer() {
       <span>GROUNDED ANSWERS, CITED.</span>
       <div>
         <Link href="/privacy">Privacy</Link>
-        <Link href="/signin">Log in</Link>
-        {siteConfig.repositoryUrl && (
-          <a href={siteConfig.repositoryUrl}>GitHub ↗</a>
-        )}
       </div>
       <small>{siteConfig.licenseText}</small>
     </footer>

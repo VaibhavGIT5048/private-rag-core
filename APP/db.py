@@ -663,6 +663,46 @@ def delete_annotations_for_document(document_id: str, owner_id: str) -> int:
         ).rowcount
 
 
+def delete_annotations_for_conversation(conversation_id: str, owner_id: str) -> int:
+    """Removes only this conversation's own annotations. A document referenced
+    by several conversations keeps the annotations those other conversations
+    made against it — annotations belong to the conversation that created
+    them, not to the document as a whole."""
+    with _connect() as conn:
+        return conn.execute(
+            "DELETE FROM annotations WHERE conversation_id = ? AND owner_id = ?",
+            (conversation_id, owner_id),
+        ).rowcount
+
+
+def delete_note(owner_id: str, conversation_id: str) -> bool:
+    """Deletes a conversation's note and its full revision history together,
+    in one transaction — a note row without its revisions (or vice versa)
+    would be a half-deleted state no code path expects to read back."""
+    with _connect() as conn:
+        note = conn.execute(
+            "SELECT id FROM notes WHERE owner_id = ? AND conversation_id = ?",
+            (owner_id, conversation_id),
+        ).fetchone()
+        if note is None:
+            return False
+        conn.execute("DELETE FROM note_revisions WHERE note_id = ?", (note["id"],))
+        conn.execute("DELETE FROM notes WHERE id = ?", (note["id"],))
+        return True
+
+
+def delete_chat_turns_for_document(document_id: str, owner_id: str) -> int:
+    """Clears a document's stored Q&A history without touching the document,
+    its index, or its files — used when a conversation is deleted, so a
+    single-document desk doesn't reseed the just-deleted messages from this
+    table the next time it's opened."""
+    with _connect() as conn:
+        return conn.execute(
+            "DELETE FROM chat_turns WHERE document_id = ? AND owner_id = ?",
+            (document_id, owner_id),
+        ).rowcount
+
+
 # --------------------------------------------------------------------------- #
 # Workspace state (organizations, workspaces, folders, chats, annotations)
 # --------------------------------------------------------------------------- #

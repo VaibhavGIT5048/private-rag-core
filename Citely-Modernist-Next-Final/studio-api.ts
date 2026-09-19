@@ -27,15 +27,31 @@ const bridge = {
  async read(key:string) { return request<{value:any;revision:number}>(statePath(key)); },
  async write(key:string,value:unknown,revision:number) { return request<{revision:number;updated:string}>(statePath(key),'PUT',{value,revision}); },
  documents: api.listDocuments,
+ deleteDocument: api.deleteDocument,
  async loadPages(id:string, signal?:AbortSignal) { pages.set(id,await request<DocumentPage[]>('/documents/'+encodeURIComponent(id)+'/pages','GET',undefined,signal)); return pages.get(id)!; },
  annotations: (conversation:string) => request<Annotation[]>('/conversations/'+encodeURIComponent(conversation)+'/annotations'),
  createAnnotation: (conversation:string, value:AnnotationCreate) => request<Annotation>('/conversations/'+encodeURIComponent(conversation)+'/annotations','POST',value),
  deleteAnnotation: (id:string) => request('/annotations/'+encodeURIComponent(id),'DELETE'),
+ deleteConversationAnnotations: (conversation:string) => request('/conversations/'+encodeURIComponent(conversation)+'/annotations','DELETE'),
  note: (conversation:string) => request<Note>('/conversations/'+encodeURIComponent(conversation)+'/notes'),
  saveNote: (conversation:string, content:string, expected_revision:number, workspace_id:string) => request<Note>('/conversations/'+encodeURIComponent(conversation)+'/notes','PUT',{content,expected_revision,workspace_id}),
+ deleteNote: (conversation:string) => request('/conversations/'+encodeURIComponent(conversation)+'/notes','DELETE'),
  noteHistory: (conversation:string) => request<NoteRevision[]>('/conversations/'+encodeURIComponent(conversation)+'/notes/versions'),
  restoreNote: (conversation:string, revision:number) => request<Note>('/conversations/'+encodeURIComponent(conversation)+'/notes/versions/'+revision+'/restore','POST'),
  history: api.getChatHistory,
+ deleteHistory: (id:string) => request('/documents/'+encodeURIComponent(id)+'/history','DELETE'),
+ async deleteConversation(spaceId:string, deskId:string, deskType:'file'|'folder') {
+  // Order matters only in that each step is independently safe to retry: if
+  // one fails partway, re-running this deletes what's left rather than
+  // erroring on an already-gone row.
+  await Promise.all([
+   bridge.deleteState('chat:'+spaceId+':'+deskId),
+   bridge.deleteNote(spaceId+':'+deskId),
+   bridge.deleteConversationAnnotations(spaceId+':'+deskId),
+   deskType==='file' ? bridge.deleteHistory(deskId) : Promise.resolve(),
+  ]);
+ },
+ deleteState: (key:string) => request(statePath(key),'DELETE'),
  async ask(ids:string[],question:string) {
   if (!ids.length) throw Error('Add a ready document before asking a question.');
   if (ids.length > 25) throw Error('Folder conversations support up to 25 connected documents.');

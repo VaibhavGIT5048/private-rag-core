@@ -625,6 +625,17 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=404, detail="Document not found")
         return DeleteDocumentResponse(document_id=document_id, deleted=True)
 
+    @app.delete("/documents/{document_id}/history")
+    async def delete_document_history(document_id: str, current_user=Depends(get_current_user)) -> dict[str, int]:
+        # Clears this document's Q&A log without touching the document, its
+        # index, or its files. Used when a single-document conversation is
+        # deleted: without this, reopening it would reseed the just-deleted
+        # messages from here, since that's exactly what first-open does for a
+        # desk with no saved /state conversation yet.
+        if db.get_document(document_id, current_user["id"]) is None:
+            raise HTTPException(status_code=404, detail="Document not found")
+        return {"deleted": db.delete_chat_turns_for_document(document_id, current_user["id"])}
+
     # ----------------------------------------------------------------- #
     # Workspace state — organizations, workspaces, folders, conversations,
     # notes and annotations. One owner-scoped key/value row per key, with the
@@ -733,6 +744,14 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=404, detail="Annotation not found")
         return {"deleted": True}
 
+    @app.delete("/conversations/{conversation_id}/annotations")
+    async def delete_conversation_annotations(
+        conversation_id: str, current_user=Depends(get_current_user)
+    ) -> dict[str, int]:
+        # Scoped to this conversation only — a document referenced by other
+        # conversations keeps the annotations those made against it.
+        return {"deleted": db.delete_annotations_for_conversation(conversation_id, current_user["id"])}
+
     # ----------------------------------------------------------------- #
     # Notes — revision-tracked per conversation
     # ----------------------------------------------------------------- #
@@ -763,6 +782,13 @@ def create_app() -> FastAPI:
                 ),
             )
         return Note(**saved)
+
+    @app.delete("/conversations/{conversation_id}/notes")
+    async def delete_note(conversation_id: str, current_user=Depends(get_current_user)) -> dict[str, bool]:
+        # Notes are one-per-conversation (unique on owner_id+conversation_id),
+        # so deleting them is unambiguous and never touches another
+        # conversation's notes, even one against the same document.
+        return {"deleted": db.delete_note(current_user["id"], conversation_id)}
 
     @app.get("/conversations/{conversation_id}/notes/versions", response_model=list[NoteRevisionSummary])
     async def list_note_versions(conversation_id: str, current_user=Depends(get_current_user)) -> list[NoteRevisionSummary]:
