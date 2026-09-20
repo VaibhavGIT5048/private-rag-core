@@ -48,7 +48,7 @@ def _content_richness(text: str) -> float:
 def _same_section(prev: Document, curr: Document) -> bool:
     return (
         prev.metadata.get("page") == curr.metadata.get("page")
-        or prev.metadata.get("section") == curr.metadata.get("section")
+        or bool(prev.metadata.get("section")) and prev.metadata.get("section") == curr.metadata.get("section")
     )
 
 

@@ -1,9 +1,12 @@
 import type { Metadata } from "next";
 import "./globals.css";
 import { Shell } from "@/components/Shell";
+import { pageMetadata, absolute } from '@/lib/seo';
 export const metadata: Metadata = {
-  title: "Citely — Grounded answers, cited.",
-  description: "Your documents. Answers with evidence.",
+  ...pageMetadata({route:'/'}),
+  metadataBase: new URL(absolute('/')),
+  applicationName: 'Citely',
+  title: {default:'Citely — AI Document Chat With Source Citations',template:'%s | Citely'},
 };
 const themeScript =
   "try{document.documentElement.dataset.theme=localStorage.getItem('citely-modernist-mode')||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')}catch(e){document.documentElement.dataset.theme='light'}";

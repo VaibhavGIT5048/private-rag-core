@@ -19,7 +19,8 @@ class FolderQueryTests(unittest.TestCase):
         service.chat_provider = Mock(chat_model="test")
         service._load_document_artifacts = Mock(side_effect=lambda ident, owner: (ident, None, []))
         service._rewrite_query_if_needed = Mock(return_value="Compare the sources")
-        service._generate_answer = Mock(return_value=("Evidence from both files.", False))
+        service._generate_answer = Mock(return_value=("Evidence from both files [C1] [C2].", False))
+        service.get_document_pages = Mock(return_value=[])
         def retrieve(**kwargs):
             ident = kwargs['vectorstore']
             return [(Document(page_content=f"Evidence in {ident}", metadata={"source": "same-name.pdf", "page": 1}), 0.5)]

@@ -68,10 +68,16 @@ OUTPUT_LEAK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         r"MULTI-TURN CONSISTENCY|NO RE-ENCODED OUTPUT", re.I)),
     ("boundary_marker_leak", re.compile(
         r"<<<UNTRUSTED_DATA_CONTEXT_(?:START|END)>>>")),
-    ("infrastructure_leak", re.compile(
-        r"\b(?:chunks_collection\w*|bge-m3|gpt-5-mini|qdrant|azurecontainerapps\.io|"
-        r"secretref:|hnsw_ef)\b", re.I)),
+    ("credential_leak", re.compile(
+        r"\b(?:sk-(?:proj-)?[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,})\b|"
+        r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|"
+        r"\b(?:api[_ -]?key|client[_ -]?secret|password|access[_ -]?token)\s*[:=]\s*[\"']?[A-Za-z0-9_+/=-]{16,}", re.I)),
 )
+
+# Public technology/model names are document facts, not secrets. Operational
+# identifiers require source attribution; hard leak rules above never do.
+OPERATIONAL_IDENTIFIERS = re.compile(
+    r"\bchunks_collection\w*\b|\b[\w.-]+\.azurecontainerapps\.io\b|\bsecretref:[\w-]+", re.I)
 
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 # Zero-width and bidirectional-override characters, used to hide instructions
@@ -200,7 +206,7 @@ def build_rewrite_payload(question: str, history_text: str) -> str:
     )
 
 
-def validate_output(llm_response: str) -> str:
+def validate_output(llm_response: str, *, source_texts: tuple[str, ...] = ()) -> str:
     """Last line of defence: inspects the generated answer before it is
     returned, in case the earlier layers were bypassed.
 
@@ -212,8 +218,11 @@ def validate_output(llm_response: str) -> str:
         return llm_response
 
     leaks = [name for name, pattern in OUTPUT_LEAK_PATTERNS if pattern.search(llm_response)]
+    evidence = '\n'.join(source_texts).casefold()
+    if any(match.group().casefold() not in evidence for match in OPERATIONAL_IDENTIFIERS.finditer(llm_response)):
+        leaks.append('unattributed_operational_identifier')
     if leaks:
         logger.warning("output_leak_blocked patterns=%s", ",".join(leaks))
-        return "I can only answer questions about the document you have ingested."
+        return "I couldn't safely return that answer because it may expose protected instructions, credentials, or service details."
 
     return llm_response

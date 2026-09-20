@@ -7,3 +7,5 @@ export default function Page() {
     </Suspense>
   );
 }
+import { pageMetadata } from '@/lib/seo';
+export const metadata = pageMetadata({route:'/signin/',title:'Sign in | Citely',privatePage:true});

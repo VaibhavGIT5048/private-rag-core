@@ -4,8 +4,17 @@ export function validRange(text, start, end) {
     && start >= 0 && end > start && end <= text.length;
 }
 export function locatable(page, item) {
+  item=browserCitation(page,item);
   return !!page && !!page.extraction_version && item.extraction_version === page.extraction_version
-    && validRange(page.text, item.page_char_start, item.page_char_end);
+    && validRange(page.text, item.page_char_start, item.page_char_end)
+    && (!item.quote || page.text.slice(item.page_char_start,item.page_char_end).replace(/\s+/g,' ').trim() === item.quote.replace(/\s+/g,' ').trim());
+}
+/** Old backend citations used code points; DOM selections already use UTF-16. */
+export function browserCitation(page, item) {
+  if (!page || item.offset_unit !== 'codepoint') return item;
+  const points = Array.from(page.text), start=item.page_char_start, end=item.page_char_end;
+  if (!Number.isInteger(start)||!Number.isInteger(end)||start<0||end<=start||end>points.length) return {...item,page_char_start:null,page_char_end:null};
+  return {...item,page_char_start:points.slice(0,start).join('').length,page_char_end:points.slice(0,end).join('').length,offset_unit:'utf16'};
 }
 export function uniqueCitations(citations) {
   const seen = new Set();
@@ -26,7 +35,7 @@ export function segmentRanges(text, citations = [], annotations = []) {
 const escape = value => String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 export function renderRanges(page, citations, annotations, activeId) {
   const assigned=new Set();
-  return segmentRanges(page.text,citations.filter(c=>locatable(page,c)),annotations.filter(a=>locatable(page,a))).map(s=>{
+  return segmentRanges(page.text,citations.map(c=>browserCitation(page,c)).filter(c=>locatable(page,c)),annotations.filter(a=>locatable(page,a))).map(s=>{
     if(!s.citationIds.length && !s.annotationIds.length)return escape(s.text);
     const active=s.citationIds.includes(activeId);
     const target=active && !assigned.has(activeId) ? ` id="citation-${escape(encodeURIComponent(activeId))}" tabindex="-1"` : '';
@@ -53,7 +62,7 @@ export function annotationKey(a) {
 export function paintRanges(container, page, citations, annotations, activeId) {
   const fragment=container.ownerDocument.createDocumentFragment();
   let focused=false;
-  for(const s of segmentRanges(page.text,citations.filter(c=>locatable(page,c)),annotations.filter(a=>locatable(page,a)))) {
+  for(const s of segmentRanges(page.text,citations.map(c=>browserCitation(page,c)).filter(c=>locatable(page,c)),annotations.filter(a=>locatable(page,a)))) {
     if(!s.citationIds.length&&!s.annotationIds.length){fragment.append(container.ownerDocument.createTextNode(s.text));continue;}
     const mark=container.ownerDocument.createElement('mark'),active=s.citationIds.includes(activeId);
     mark.className=[s.citationIds.length?'citation-range':'',active?'current-citation':'',s.annotationIds.length?'permanent-mark':''].filter(Boolean).join(' ');

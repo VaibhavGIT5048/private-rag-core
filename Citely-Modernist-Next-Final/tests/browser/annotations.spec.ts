@@ -1,7 +1,7 @@
 import {test,expect,Page} from '@playwright/test';
 import realIngest from '../fixtures/real-ingest.json';
 const text=('Revenue grew through enterprise expansion. Operating cash flow supported product development.\n').repeat(8)+'End of page.';
-const range=(id:string,start:number|null,end:number|null,extra={})=>({citation_id:id,document_id:'doc1',page:1,page_char_start:start,page_char_end:end,quote:start===null||end===null?null:text.slice(start,end),content:'Evidence',extraction_version:'v1',...extra});
+const range=(id:string,start:number|null,end:number|null,extra={})=>({citation_id:id,document_id:'doc1',evidence_role:'cited',page:1,page_char_start:start,page_char_end:end,quote:start===null||end===null?null:text.slice(start,end),content:'Evidence',extraction_version:'v1',...extra});
 async function setup(page:Page,sources=[range('first',0,327),range('second',328,528)],pageText=text){
  const state:any={annotations:[],note:{content:'',revision:0,conversation_id:'org:doc1',workspace_id:'org'},versions:[],writes:[],creates:0,failAnnotation:false,failDelete:false,failPages:false,failNotes:false};
  const docs=[{id:'doc1',filename:'Citation acceptance.txt',pages:2,ingested_at:'2026-09-19'},{id:'doc2',filename:'Second source.txt',pages:2,ingested_at:'2026-09-19'}];
@@ -73,15 +73,19 @@ test('failed annotation create and delete preserve recoverable UI state',async({
 });
 
 test('existing real-ingest response renders exactly 0–327 and 328–528 with the original page string',async({page})=>{
- await setup(page,realIngest.sources.map(s=>({...s,document_id:'doc1'})),realIngest.pages[0].text);
+ await setup(page,realIngest.sources.map(s=>({...s,document_id:'doc1',evidence_role:'legacy-context'})),realIngest.pages[0].text);
  await expect(page.locator('[data-citation]')).toHaveCount(2);
- expect(await page.locator('.citation-range').allTextContents()).toEqual([realIngest.pages[0].text.slice(0,327),realIngest.pages[0].text.slice(328,528)]);
+ await expect(page.locator('.citation-range')).toHaveCount(0);
+ await page.locator('[data-citation]').first().click();expect(await page.locator('.current-citation').textContent()).toBe(realIngest.pages[0].text.slice(0,327));
  expect(await page.locator('[data-page-text]').textContent()).toBe(realIngest.pages[0].text);
- await page.locator('[data-citation]').last().click();await page.locator('#keep-citations').click();await expect(page.locator('.highlight-card')).toHaveCount(2);
+ await page.locator('[data-citation]').last().click();expect(await page.locator('.current-citation').textContent()).toBe(realIngest.pages[0].text.slice(328,528));await page.locator('#keep-citations').click();await expect(page.locator('.highlight-card')).toHaveCount(2);
  await page.screenshot({path:'test-results/real-ingest-precise.png',fullPage:true});await page.reload();await expect(page.locator('.highlight-card')).toHaveCount(2);
 });
 test('page and notes loading errors can be retried independently',async({page})=>{
  const {state}=await setup(page);state.failPages=true;state.failNotes=true;await page.reload();await expect(page.locator('[data-retry-page]')).toBeVisible();await expect(page.locator('#retry-notes')).toBeVisible();await expect(page.locator('#notes-editor')).toBeDisabled();
+ // The initial reader placeholder also has Retry before its first request.
+ // Wait for the actual failure before making the fixture healthy.
+ await expect(page.locator('[data-retry-page]').locator('..')).toContainText('Page loading failed');
  state.failPages=false;state.failNotes=false;await page.locator('[data-retry-page]').click();await expect(page.locator('[data-page-text]')).toHaveText(text);await page.locator('#retry-notes').click();await expect(page.locator('#notes-editor')).toBeEnabled();
 });
 test('409 can explicitly reload the saved version without writing over it',async({page})=>{
@@ -93,6 +97,31 @@ test('notes failure keeps the unsaved editor text',async({page})=>{
 
 test('page DOM preserves exact whitespace, CRLF and literal markup',async({page})=>{
  const raw='  Alpha\r\n<b>not HTML</b>\u0000 omega  ';
- await setup(page,[range('exact',2,7)],raw);
+ await setup(page,[range('exact',2,7,{quote:raw.slice(2,7)})],raw);
  expect(await page.locator('[data-page-text]').textContent()).toBe(raw);expect(await page.locator('.citation-range').textContent()).toBe(raw.slice(2,7));await expect(page.locator('[data-page-text] b')).toHaveCount(0);
+});
+
+test('legacy codepoint Unicode citation saves the exact UTF-16 quote',async({page})=>{
+ const raw='😀 intro\nPrecise supporting text. Fin.';
+ const points=Array.from(raw),start=points.join('').indexOf('Precise')-1,end=start+24;
+ const quote=points.slice(start,end).join('');
+ const {state}=await setup(page,[range('unicode',start,end,{quote,offset_unit:'codepoint'})],raw);
+ await page.locator('[data-citation]').click();await expect(page.locator('.current-citation')).toHaveText(quote);
+ await page.locator('#keep-citations').click();expect(state.annotations[0].page_char_start).toBe(start+1);expect(state.annotations[0].quote).toBe(quote);
+ await page.reload();await expect(page.locator('.permanent-mark')).toHaveText(quote);
+});
+
+test('late page load cannot activate a previously clicked citation',async({page})=>{
+ await setup(page,[range('one',10,25),range('two',50,70,{document_id:'doc2'})]);
+ await page.evaluate(()=>(window as any).CitelyAPI.pages.delete('doc2'));
+ let calls=0;await page.route('**/documents/doc2/pages',async route=>{calls++;await new Promise(r=>setTimeout(r,400));await route.fulfill({json:[{page:1,text,extraction_version:'v1'}]});});
+ await page.locator('[data-citation="two"]').click();await page.locator('[data-citation="two"]').click();await page.locator('[data-citation="one"]').click();await page.waitForTimeout(500);
+ expect(calls).toBe(1);await expect(page.locator('[data-citation="one"]')).toHaveAttribute('aria-pressed','true');await expect(page.locator('[data-page-text]')).toHaveAttribute('data-document-id','doc1');
+});
+
+test('select first then Highlighter preserves selection until acknowledgement',async({page})=>{
+ const {state}=await setup(page,[]);
+ await page.evaluate(()=>{const node=document.querySelector('[data-page-text]')!.firstChild!;const range=document.createRange();range.setStart(node,5);range.setEnd(node,27);const selection=getSelection()!;selection.removeAllRanges();selection.addRange(range)});
+ await page.locator('#highlight-tool').click();await expect(page.locator('#highlight-hint')).toHaveText('Highlight saved.');expect(state.annotations[0].quote).toBe(text.slice(5,27));
+ await page.reload();await expect(page.locator('.permanent-mark')).toHaveText(text.slice(5,27));
 });

@@ -170,13 +170,19 @@ def invalidate(owner_id: str, document_id: str) -> None:
     for namespace in NAMESPACES:
         key = _key(owner_id, document_id, namespace)
         with _local_lock:
-            _local.pop(key, None)
+            for cached_key in list(_local):
+                if cached_key == key or cached_key.startswith(key + ':'):
+                    _local.pop(cached_key, None)
         # Redis too: without this a deleted document's text and chunks stay
         # resident until the TTL expires, which contradicts what deletion
         # promises the user.
         if client is not None:
             try:
                 client.delete(key)
+                # Retrieval keys include an index-file generation stamp.
+                # Delete every generation while retaining other owners/docs.
+                for versioned_key in client.scan_iter(match=key + ':*', count=100):
+                    client.delete(versioned_key)
             except Exception as exc:
                 logger.warning("doc_cache_redis_delete_failed", error=str(exc))
 

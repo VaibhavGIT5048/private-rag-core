@@ -1,5 +1,6 @@
 import os
 import json
+import hashlib
 from langchain_core.documents import Document
 from pathlib import Path
 
@@ -80,6 +81,11 @@ def chunk_documents(
 EXTRACTION_VERSION = "1"
 
 
+def extraction_version(page_texts: dict[int, str]) -> str:
+    digest = hashlib.sha256(json.dumps(page_texts, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:20]
+    return f"{EXTRACTION_VERSION}:{digest}"
+
+
 def build_page_texts(documents: list[Document]) -> dict[int, str]:
     """The authoritative extracted text for each page.
 
@@ -131,6 +137,7 @@ def assign_page_offsets(page_texts: dict[int, str], chunks: list[Document]) -> N
         page: _normalise_with_map(text) for page, text in page_texts.items()
     }
     cursors: dict[int, int] = {}
+    version = extraction_version(page_texts)
 
     for chunk in chunks:
         try:
@@ -138,7 +145,7 @@ def assign_page_offsets(page_texts: dict[int, str], chunks: list[Document]) -> N
         except (TypeError, ValueError):
             page = 1
 
-        chunk.metadata["extraction_version"] = EXTRACTION_VERSION
+        chunk.metadata["extraction_version"] = version
         entry = normalised.get(page)
         if not entry:
             continue
@@ -152,7 +159,9 @@ def assign_page_offsets(page_texts: dict[int, str], chunks: list[Document]) -> N
         cursor = cursors.get(page, 0)
         found = haystack.find(needle, cursor)
         if found == -1:
-            found = haystack.find(needle)
+            candidate = haystack.find(needle)
+            if candidate >= 0 and haystack.find(needle, candidate + 1) == -1:
+                found = candidate
         if found == -1:
             # Truncated or re-wrapped beyond recognition (a merged section, an
             # OCR retry). Leave the offsets unset so the reader shows an

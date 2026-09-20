@@ -164,6 +164,9 @@ def _merge_small_sections(sections: list[Document]) -> list[Document]:
     carry: Document | None = None
 
     for section in sections:
+        if carry is not None and carry.metadata.get("page") != section.metadata.get("page"):
+            merged.append(carry)
+            carry = None
         if carry is not None:
             section = Document(
                 page_content=f"{carry.page_content}\n{section.page_content}".strip(),
@@ -179,7 +182,7 @@ def _merge_small_sections(sections: list[Document]) -> list[Document]:
         merged.append(section)
 
     if carry is not None:
-        if merged:
+        if merged and merged[-1].metadata.get("page") == carry.metadata.get("page"):
             tail = merged[-1]
             merged[-1] = Document(
                 page_content=f"{tail.page_content}\n{carry.page_content}".strip(),
