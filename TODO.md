@@ -1,5 +1,20 @@
 # Precise citations, annotations, and notes
 
+## SEO / AEO / GEO foundation — local review only
+
+- [x] Create `feat/citely-seo-aeo-geo-foundation` from `develop`; audit production without changing it.
+- [x] Add normalized deployment configuration, metadata, static robots/sitemap, JSON-LD and a reproducible static PNG.
+- [x] Add four public content pages, shared FAQ, beta eyebrow and footer links; preserve workspace behavior.
+- [x] Keep privacy noindex and outside the sitemap because policy approval is unconfirmed; omit lastmod.
+- [x] Build four fresh artifacts: explicit production/dev and missing-variable production/dev.
+- [x] Pass backend, frontend, browser, artifact and no-JavaScript checks; capture both themes at three widths.
+- [x] Run local Lighthouse and attempt external code-input validators; record results and limitations in the report.
+- [x] Prepare analytics documentation and an unapplied deployment patch; inventory the full promotion scope.
+- [ ] Owner release review: complete develop-to-main diff, policy approval, video publication evidence, analytics decisions and any deferred validation.
+- [ ] Push / merge / deploy / DNS / indexing — intentionally not authorized for this task.
+
+Report: [SEO implementation report](docs/seo-implementation-report.md).
+
 ## Supported-answer validation follow-up
 
 - [x] Reproduce all four false refusals after generation; identify exact triggering rules.

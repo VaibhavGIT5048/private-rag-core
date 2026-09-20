@@ -1,0 +1,12 @@
+diff --git a/.github/workflows/deploy-frontend.yml b/.github/workflows/deploy-frontend.yml
+--- a/.github/workflows/deploy-frontend.yml
++++ b/.github/workflows/deploy-frontend.yml
+@@ -29,7 +29,7 @@
+ 
+ on:
+   push:
+-    branches: [develop]
++    branches: [main, develop]
+     paths:
+       - 'frontend/**'
+       - 'Citely-Modernist-Next-Final/**'
