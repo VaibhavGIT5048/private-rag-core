@@ -2,6 +2,9 @@
 
 ## SEO / AEO / GEO foundation — local review only
 
+- [x] Unify homepage, privacy and four information-page headers; remove their connection indicator, share the SVG theme button and add accessible top-level Learn navigation.
+- [x] Verify header/theme/menu behavior on all six pages at 1440, 768, 390 and 320px; pass 25 browser tests and retain footer links.
+
 - [x] Create `feat/citely-seo-aeo-geo-foundation` from `develop`; audit production without changing it.
 - [x] Add normalized deployment configuration, metadata, static robots/sitemap, JSON-LD and a reproducible static PNG.
 - [x] Add four public content pages, shared FAQ, beta eyebrow and footer links; preserve workspace behavior.

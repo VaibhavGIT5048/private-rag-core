@@ -1,5 +1,15 @@
 # Citely technical SEO / AEO / GEO foundation
 
+## Header follow-up — current local revision
+
+The homepage, Privacy, How it works, Document chat, Source citations and About now share `MarketingHeader` and the homepage's SVG `ThemeButton`. The information pages no longer inherit the workspace connection indicator or its text moon/sun icon. Product, How it works and Questions retain their homepage anchors. A native Learn disclosure adds the four information pages to top navigation; Privacy remains in the footer.
+
+At narrow widths the main navigation occupies a second header row so theme, login and signup controls remain usable without horizontal overflow. The disclosure supports keyboard activation, Escape with focus return, outside-click dismissal and closing after navigation. This follow-up changes the earlier footer-only navigation decision; no workspace/auth behavior was changed.
+
+Validation: 28 unit tests, typecheck, four fresh builds, 25 browser tests passed (five API-fixture tests still skipped), 26 production/dev metadata-page checks, 30 screenshots and eight no-JavaScript content checks. The four new browser tests exercise all six public pages at 1440/768/390/320px, including theme persistence across reload, single-header rendering, no connection indicator, SVG control, keyboard dismissal and navigation.
+
+Latest artifacts: `/var/folders/xh/gvmxqb794rx506jkcf5qzjhh0000gn/T/citely-seo-preview-Y6BLTu/`. Updated screenshots: `/tmp/citely-header-previews/`. Local previews: http://127.0.0.1:4176/ and http://127.0.0.1:4175/dev/ while their servers are running. Earlier Lighthouse and external-validator results below predate this header follow-up and were not rerun for it. No push or deployment was performed.
+
 ## 1. Outcome and review boundary
 
 Implemented locally on `feat/citely-seo-aeo-geo-foundation`, based on develop `68448821c2995ab5ecc183be23e84856d3287b40`. Implementation commit: `db622fe42d5349d9abc381cc9e184daf0ec0fb4c`. The authoritative app is `Citely-Modernist-Next-Final/`.

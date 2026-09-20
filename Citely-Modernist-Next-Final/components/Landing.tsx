@@ -2,7 +2,7 @@
 import { useEffect } from "react";
 import { asset } from "@/lib/config";
 import { Film, ProductDemo, Workflow, FAQ, Footer } from "./Marketing";
-import { Logo, ThemeButton } from "./Shell";
+import { MarketingHeader } from "./Shell";
 export default function Landing() {
   useEffect(() => {
     const observer = new IntersectionObserver(
@@ -24,21 +24,7 @@ export default function Landing() {
   }, []);
   return (
     <>
-      <header className="site-header">
-        <Logo />
-        <nav aria-label="Main navigation">
-          <a href="#product">Product</a>
-          <a href="#workflow">How it works</a>
-          <a href="#faq">Questions</a>
-        </nav>
-        <div className="nav-actions">
-          <ThemeButton />
-          <a className="login-link" href={asset("/signin?mode=signin")}>Log in</a>
-          <a className="btn primary small" href={asset("/signin?mode=signup")}>
-            Get started <span>↗</span>
-          </a>
-        </div>
-      </header>
+      <MarketingHeader />
       <section className="hero" id="top">
         <div className="hero-topline">
           <span>
