@@ -1,5 +1,15 @@
 # Citely technical SEO / AEO / GEO foundation
 
+## Product screenshot follow-up
+
+How it works now shows the file library and a selected citation; Document chat shows a conversation beside its source; Source citations shows the precise selected passage; About shows the source, conversation and working notes. Eight 1600×1000 JPEG assets provide four scenes in both themes (about 1.3 MiB total). Pages display only the matching theme, reserve image dimensions, lazy-load screenshots, provide descriptive alt text and link to the full-size image.
+
+Screenshots are captures of the actual local frontend with fictional community-garden documents and sample API responses. Captions identify sample documents. No private synopsis, actual account, external model call or real user history was used or published. The capture script is `scripts/capture-product-screenshots.mjs`; its network interception serves sample responses and prevents external account requests.
+
+Screenshot additions do not change product behavior or the homepage. The existing card remains a static PNG; these screenshots are separate JPEG assets. They are local review work and have not been pushed or deployed.
+
+Validation for this follow-up: 28 unit tests, typecheck and all four isolated builds passed. The artifact/browser inspection passed 26 metadata-page checks, 30 page previews and eight no-JavaScript checks. Visible screenshots were checked for matching theme, successful 1600×1000 image loading, descriptive alt text and matching full-size links at desktop, tablet and mobile widths. Preview assets are in `/tmp/citely-product-page-previews/`; fresh exports are in `/var/folders/xh/gvmxqb794rx506jkcf5qzjhh0000gn/T/citely-seo-preview-Px2Rlh/`.
+
 ## Header follow-up — current local revision
 
 The homepage, Privacy, How it works, Document chat, Source citations and About now share `MarketingHeader` and the homepage's SVG `ThemeButton`. The information pages no longer inherit the workspace connection indicator or its text moon/sun icon. Product, How it works and Questions retain their homepage anchors. A native Learn disclosure adds the four information pages to top navigation; Privacy remains in the footer.

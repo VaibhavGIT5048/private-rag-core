@@ -82,6 +82,16 @@ try {
       assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),`${route} overflow ${width}`);
       // Exercise the actual marketing theme control, not the workspace's data-mode attribute.
       const toggle=page.locator('button.mode-switch').first();await toggle.click();await toggle.click();
+      for(const screenshot of await page.locator('.product-screenshot > a:visible').all()) {
+        const img=screenshot.locator('img');
+        await img.scrollIntoViewIfNeeded();
+        await img.evaluate(async el => {if(!el.complete)await new Promise((resolve,reject)=>{el.addEventListener('load',resolve,{once:true});el.addEventListener('error',reject,{once:true});});});
+        assert.ok(await img.evaluate(el=>el.naturalWidth===1600 && el.naturalHeight===1000));
+        assert.ok((await img.getAttribute('src')).endsWith(`-${theme}.jpg`));
+        assert.equal(await screenshot.getAttribute('href'),await img.getAttribute('src'));
+        assert.ok((await img.getAttribute('alt')).length>20);
+      }
+      await page.evaluate(()=>scrollTo(0,0));
       const file=`${route==='/'?'home':route.split('/').filter(Boolean).join('-')}-${label}-${theme}.png`;
       await page.screenshot({path:path.join(evidence,file),fullPage:true});results.screenshots.push(file);
       if(route==='/'&&baseline){

@@ -2,6 +2,8 @@
 
 ## SEO / AEO / GEO foundation — local review only
 
+- [x] Add product screenshots to How it works, Document chat, Source citations and About, using fictional sample data and theme-matched images with full-size links.
+
 - [x] Unify homepage, privacy and four information-page headers; remove their connection indicator, share the SVG theme button and add accessible top-level Learn navigation.
 - [x] Verify header/theme/menu behavior on all six pages at 1440, 768, 390 and 320px; pass 25 browser tests and retain footer links.
 
