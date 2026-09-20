@@ -2,6 +2,8 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { asset, siteConfig } from "@/lib/config";
+import { FAQ_CONTENT } from '@/lib/faq';
+import { PRODUCT_DEFINITION } from '@/lib/seo-data.mjs';
 export const MARKETING_EXAMPLES = [
   {
     label: "Revenue growth",
@@ -130,20 +132,6 @@ export const WORKFLOW_STAGES = [
     ),
     items: ["Return to Home", "Find your document", "Resume its conversation"],
     end: "↳ Ready for the next question",
-  },
-];
-export const FAQ_CONTENT = [
-  {
-    q: "What can I do with Citely?",
-    a: "Upload a document, ask questions, and inspect source excerpts alongside the answers.",
-  },
-  {
-    q: "Where do I start?",
-    a: "Sign in, open Home, and choose Ingest a document.",
-  },
-  {
-    q: "How do citations work?",
-    a: "Select a citation in an answer to inspect its source excerpt and page reference.",
   },
 ];
 export function Film() {
@@ -408,6 +396,7 @@ export function Workflow() {
             <br />
             Make something worth keeping.
           </p>
+          <p>{PRODUCT_DEFINITION}</p>
           <a className="text-link" href={asset("/studio.html")}>
             Take it for a spin <span>↗</span>
           </a>
@@ -505,8 +494,12 @@ export function Footer() {
         Citely<sup>1</sup>
       </Link>
       <span>GROUNDED ANSWERS, CITED.</span>
-      <div>
+      <div style={{flexWrap:'wrap'}}>
         <Link href="/privacy">Privacy</Link>
+        <Link href="/how-it-works/">How it works</Link>
+        <Link href="/features/document-chat/">Document chat</Link>
+        <Link href="/features/source-citations/">Source citations</Link>
+        <Link href="/about/">About</Link>
       </div>
       <small>{siteConfig.licenseText}</small>
     </footer>

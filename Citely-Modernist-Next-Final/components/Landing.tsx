@@ -42,7 +42,7 @@ export default function Landing() {
       <section className="hero" id="top">
         <div className="hero-topline">
           <span>
-            <i></i> KNOWLEDGE, WITH RECEIPTS.
+            <i></i> BETA · KNOWLEDGE, WITH RECEIPTS.
           </span>
           <span>MADE FOR PEOPLE WHO ASK BETTER QUESTIONS.</span>
         </div>
