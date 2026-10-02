@@ -82,8 +82,9 @@ jobs:
         working-directory: dev-src/Citely-Modernist-Next-Final
         env:
           NEXT_PUBLIC_API_BASE_URL: ${{ vars.DEV_API_BASE_URL }}
-          # Dev only: render .docx originals. The production build leaves it unset.
+          # Dev only: render .docx and .xlsx originals. The production build leaves them unset.
           NEXT_PUBLIC_VIEWER_DOCX: 'true'
+          NEXT_PUBLIC_VIEWER_XLSX: 'true'
           NEXT_PUBLIC_SITE_URL: https://citelyapp.tech/dev
           # Nested base path is what gives dev its own URL under the same
           # Pages site; every asset URL depends on this being right.

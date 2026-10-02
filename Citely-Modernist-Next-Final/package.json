@@ -10,12 +10,14 @@
     "test:browser": "playwright test"
   },
   "dependencies": {
+    "ag-grid-community": "36.2.0",
     "docx-preview": "0.4.1",
     "next": "^15.5.23",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "react-markdown": "^10.1.0",
-    "remark-gfm": "^4.0.1"
+    "remark-gfm": "^4.0.1",
+    "xlsx": "file:vendor/xlsx-0.20.3.tgz"
   },
   "devDependencies": {
     "@playwright/test": "^1.58.0",

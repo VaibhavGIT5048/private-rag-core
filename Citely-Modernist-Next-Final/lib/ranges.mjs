@@ -56,7 +56,7 @@ export function rangeToPageOffsets(container, range) {
   return {start,end,quote};
 }
 export function annotationKey(a) {
-  return JSON.stringify([a.document_id,a.page_number,a.page_char_start,a.page_char_end,a.extraction_version]);
+  return JSON.stringify([a.document_id,a.page_number,a.page_char_start,a.page_char_end,a.extraction_version,a.anchor?.range??null]);
 }
 /** Use text nodes, not HTML parsing: CRLF, nulls and literal markup stay exact. */
 export function paintRanges(container, page, citations, annotations, activeId) {

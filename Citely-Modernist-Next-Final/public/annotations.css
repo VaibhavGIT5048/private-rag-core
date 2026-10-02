@@ -25,3 +25,32 @@
 .status small { display: block; white-space: normal; }
 .citation-links button { flex-wrap: wrap; }
 .citation-preview { display: block; flex-basis: 100%; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Spreadsheet originals: tabs above a grid that fills the pane. Pages stay
+   white "paper" in both themes, like document originals. */
+.original-paper.original-sheet { height: 100%; min-height: 360px; }
+.original-sheet .original-host { height: 100%; }
+.original-xlsx { display: flex; flex-direction: column; height: 100%; background: #fff; color: #1f2328; box-shadow: 0 1px 3px rgba(0,0,0,.18); color-scheme: light; }
+.original-xlsx .xl-tabs { display: flex; gap: 2px; overflow-x: auto; padding: 6px 6px 0; border-bottom: 1px solid #d9dce1; background: #f3f4f6; flex: none; }
+.original-xlsx .xl-tabs button { border: 1px solid transparent; border-bottom: none; background: transparent; padding: 5px 12px; font: inherit; font-size: .8125rem; color: #4b5563; border-radius: 4px 4px 0 0; white-space: nowrap; cursor: pointer; }
+.original-xlsx .xl-tabs button[aria-selected=true] { background: #fff; border-color: #d9dce1; color: #111827; font-weight: 600; margin-bottom: -1px; }
+.original-xlsx .xl-tabs button:focus-visible { outline: 2px solid #4e89e8; outline-offset: -2px; }
+.original-xlsx .xl-frame { position: relative; flex: 1; min-height: 0; }
+.original-xlsx .xl-grid { position: absolute; inset: 0; }
+.original-xlsx .ag-cell { user-select: none; }
+.original-xlsx .xl-rownum { color: #6b7280; background: #f3f4f6; text-align: right; }
+.original-xlsx .xl-number { text-align: right; }
+.original-xlsx .xl-uncalculated { color: #6b7280; }
+.original-xlsx .xl-error { color: #b42318; }
+/* Cells under a merge are never painted over it, and never take clicks. */
+.original-xlsx .xl-covered { visibility: hidden; pointer-events: none; }
+.original-xlsx .xl-merge { background: #fff; z-index: 1; }
+.original-xlsx .ag-cell.citation-range, .original-xlsx .xl-merge-box.citation-range { background: #e8f0ff; }
+.original-xlsx .ag-cell.permanent-mark, .original-xlsx .xl-merge-box.permanent-mark { background: #ffe8a1; }
+.original-xlsx .ag-cell.current-citation, .original-xlsx .xl-merge-box.current-citation { outline: 2px solid #4e89e8; outline-offset: -2px; }
+.original-xlsx .ag-cell.xl-selected, .original-xlsx .xl-merge-box.xl-selected { box-shadow: inset 0 0 0 9999px rgba(78,137,232,.16); }
+.original-xlsx .xl-overlay { position: absolute; overflow: hidden; pointer-events: none; z-index: 2; }
+.original-xlsx .xl-overlay-layer { position: absolute; top: 0; left: 0; }
+.original-xlsx .xl-merge-box { position: absolute; background: #fff; border: 1px solid #e5e7eb; pointer-events: auto; overflow: hidden; }
+.original-xlsx .xl-merge-box span { display: block; padding: 3px 6px; font-size: .8125rem; }
+.original-xlsx .ag-row.xl-row-span { z-index: 2; }
