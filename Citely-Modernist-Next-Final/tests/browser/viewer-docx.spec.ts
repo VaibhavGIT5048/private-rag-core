@@ -131,18 +131,13 @@ test('if the original cannot be loaded, the extracted text is shown instead', as
   expect(errors).toEqual([]);
 });
 
-test('an older document offers its original; a mismatched file needs confirmation and never moves highlights', async ({page}) => {
+test('a document uploaded before originals were kept shows its text, with no prompt to upload again', async ({page}) => {
   const state = await setup(page, {hasOriginal: false});
   await page.goto('studio.html?desk=doc1&space=org');
-  await expect(page.locator('.original-notice')).toContainText('Add the original .docx');
-  await expect(page.locator('[data-page-text]')).toBeVisible();
-  page.once('dialog', d => d.accept());
-  await page.locator('[data-attach-original]').setInputFiles({name: 'Alpha report.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: DOCX});
-  await expect(page.locator('.original-docx section.docx').first()).toBeVisible();
-  expect(state.attachCalls).toEqual(['check', 'confirm']);
-  // Attached despite a mismatch: the old highlights stay in the text view only.
-  await expect(marks(page, 'citation-range')).toHaveCount(0);
-  await expect(page.locator('#highlight-hint')).toContainText('not shown on this original');
+  await expect(page.locator('[data-page-text]')).toContainText('CITATION_TARGET_A');
+  await expect(page.locator('text=Add original')).toHaveCount(0);
+  await expect(page.locator('input[type=file][accept=".docx"]')).toHaveCount(0);
+  expect(state.fileRequests).toBe(0);
 });
 
 test('dark mode keeps document pages readable as paper, and zoom scales the original', async ({page}) => {

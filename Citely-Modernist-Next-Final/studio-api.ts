@@ -39,7 +39,6 @@ const bridge = {
  viewers: { docx: process.env.NEXT_PUBLIC_VIEWER_DOCX === 'true' },
  loadViewer: (kind: 'docx') => (viewerModules[kind] ||= import(/* webpackIgnore: true */ asset(`/viewers/${kind}.js`))),
  originalFile: (id: string, signal?: AbortSignal) => api.fetchOriginal(id, signal),
- attachOriginal: (id: string, file: File, confirm: boolean) => trackWrite(api.attachOriginal(id, file, confirm)),
  inflightWrites: () => inflightWrites,
  async init() {
   const session = await adapter.session();

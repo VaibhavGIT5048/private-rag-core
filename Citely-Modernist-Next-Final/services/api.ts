@@ -319,26 +319,6 @@ export async function fetchOriginal(documentId: string, signal?: AbortSignal): P
   }
 }
 
-export type AttachResult = { attached: boolean; compatible: boolean; stored_version?: string; uploaded_version?: string; detail?: string }
-
-/** Re-attach the original of a document ingested before originals were kept.
- *  A mismatch comes back as {attached:false} (HTTP 409), never as an error. */
-export async function attachOriginal(documentId: string, file: File, confirm: boolean): Promise<AttachResult> {
-  const form = new FormData()
-  form.append('file', file)
-  form.append('confirm', confirm ? 'true' : 'false')
-  try {
-    return await request<AttachResult>(`/documents/${encodeURIComponent(documentId)}/original`, {
-      method: 'POST', body: form, headers: authHeaders(), timeout: TIMEOUTS.ingest,
-    })
-  } catch (e) {
-    if (e instanceof ApiError && e.status === 409 && !/already has/.test(e.detail)) {
-      return { attached: false, compatible: false, detail: e.detail }
-    }
-    throw e
-  }
-}
-
 export function listDocuments(signal?: AbortSignal) {
   return request<DocumentSummary[]>(ROUTES.documents, {
     headers: authHeaders(),
