@@ -232,7 +232,7 @@ test('a click inside a merge selects the whole merge; keyboard selection extends
   await page.keyboard.press('Shift+ArrowRight');
   await expect(grid(page).locator('.ag-cell.xl-selected')).toHaveCount(8);
   await page.keyboard.press('Enter');
-  await expect.poll(() => state.annotations.length).toBe(3);
+  await expect(page.locator('.highlight-card')).toHaveCount(3);
   expect(state.annotations[2].anchor.range).toBe('A2:B5');
   await page.keyboard.press('ArrowDown');                                   // a plain move collapses the selection
   await expect(grid(page).locator('.ag-cell.xl-selected')).toHaveCount(1);
@@ -262,3 +262,20 @@ test('dark mode keeps the sheet white; zoom scales rows', async ({page}) => {
   await expect.poll(async () => (await cell(page, 1, 0).boundingBox())!.height).toBeGreaterThan(before!.height * 1.15);
 });
 
+
+test('moving on while a highlight is saving keeps the new selection', async ({page}) => {
+  const state = await setup(page);
+  await page.route(/127\.0\.0\.1:8000\/conversations\/.*\/annotations/, async route => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    await new Promise(r => setTimeout(r, 700));                              // a slow save
+    return route.fallback();
+  });
+  await open(page, 'doc2');
+  await tab(page, 'Formulas').click();
+  await page.locator('#highlight-tool').click();
+  await cell(page, 1, 0).click();                                           // saves A2 (slowly)
+  await page.keyboard.press('ArrowDown');                                   // reader moves on to A3 at once
+  await expect(page.locator('.highlight-card')).toHaveCount(1);
+  expect(state.annotations[0].anchor.range).toBe('A2');
+  await expect(grid(page).locator('.ag-cell.xl-selected')).toHaveCount(1);  // A3 is still selected
+});

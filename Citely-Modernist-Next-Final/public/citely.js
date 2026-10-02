@@ -423,7 +423,7 @@ async function captureCellHighlight(id,root,anchor){
  if(!page?.extraction_version){notifyStatus('This sheet is still loading. Select the cells again in a moment.');return}
  if(!anchor.quote){notifyStatus('Select cells that contain values to highlight them.');return}
  annotationBusy=true;notifyStatus('Saving highlight…');
- try{await addHighlight({document_id:id,workspace_id:currentSpace,kind:'manual-highlight',page_number:anchor.sheet_index+1,quote:anchor.quote.slice(0,20000),extraction_version:page.extraction_version,anchor:{format:'xlsx',sheet_name:anchor.sheet_name,sheet_index:anchor.sheet_index,range:anchor.range}});viewerModule(id)?.clearSelection(root);annotationBusy=false;notifyStatus('Highlight saved.');render()}
+ try{await addHighlight({document_id:id,workspace_id:currentSpace,kind:'manual-highlight',page_number:anchor.sheet_index+1,quote:anchor.quote.slice(0,20000),extraction_version:page.extraction_version,anchor:{format:'xlsx',sheet_name:anchor.sheet_name,sheet_index:anchor.sheet_index,range:anchor.range}});viewerModule(id)?.clearSelection(root,anchor.range);annotationBusy=false;notifyStatus('Highlight saved.');render()}
  catch(e){notifyStatus('Highlight not saved: '+e.message+' Select the cells again to retry.')}
  finally{annotationBusy=false}
 }

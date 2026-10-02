@@ -66,6 +66,7 @@ type State = {
   sel: { anchor: Cell; focus: Cell } | null; dragging: boolean; scroll: { top: number; left: number };
   pending: Cell | null;    // a cell to bring into view once the grid has laid out
   pressed: Cell | null;    // cell of the last mouse press; the grid focuses it a moment later
+  requested: string[];     // focus moves we asked the grid for; their events arrive later, in any order
   ready: boolean;          // the current grid has rendered rows (and so has a scroll height)
   onMouseUp: () => void;
 };
@@ -290,11 +291,13 @@ function mountGrid(root: HTMLElement, st: State) {
       if (e.rowIndex == null || !e.column || typeof e.column === 'string') return;
       const c = cellOf(e.column.getColId());
       if (c === null) return;
-      const pressed = st.pressed;
+      const pressed = st.pressed, key = e.rowIndex + ',' + c, mine = st.requested.indexOf(key);
       st.pressed = null;
+      if (mine >= 0) { st.requested.splice(mine, 1); return; }
       if (st.dragging || (pressed && pressed.r === e.rowIndex && pressed.c === c)) return;
       if (st.sel && st.sel.focus.r === e.rowIndex && st.sel.focus.c === c) return;
-      if (!shiftMove) { st.sel = { anchor: { r: e.rowIndex, c }, focus: { r: e.rowIndex, c } }; repaint(st); }
+      st.sel = { anchor: { r: e.rowIndex, c }, focus: { r: e.rowIndex, c } };
+      repaint(st);
     },
     onBodyScroll: e => { st.scroll = { top: e.top, left: e.left }; placeOverlay(st); },
     onGridSizeChanged: () => { placeOverlay(st); applyReveal(st); },
@@ -314,11 +317,11 @@ function mountGrid(root: HTMLElement, st: State) {
         const range = sheet.range!, f = from.focus;
         const focus = { r: Math.max(0, Math.min(range.e.r, f.r + step[0])), c: Math.max(0, Math.min(range.e.c, f.c + step[1])) };
         st.sel = { anchor: from.anchor, focus };
-        shiftMove = true;
+        st.requested.push(focus.r + ',' + focus.c);
+        if (st.requested.length > 50) st.requested.shift();
         p.api.ensureIndexVisible(focus.r);
         p.api.ensureColumnVisible('c' + focus.c);
         p.api.setFocusedCell(focus.r, 'c' + focus.c);
-        shiftMove = false;
         repaint(st);
         return true;
       },
@@ -340,7 +343,6 @@ function applyReveal(st: State) {
   placeOverlay(st);
 }
 
-let shiftMove = false;
 const cellOf = (colId: string) => (/^c\d+$/.test(colId) ? Number(colId.slice(1)) : null);
 
 /** The grid's focused cell; it keeps this even while DOM focus is elsewhere. */
@@ -385,7 +387,7 @@ export async function render(data: ArrayBuffer): Promise<HTMLElement> {
   const first = Math.max(0, sheets.findIndex(s => s.range));
   const st: State = {
     sheets, current: first, zoom: 1, api: null, host, tabs, overlay, layer, targets: [], hits: new Map(),
-    sel: null, dragging: false, scroll: { top: 0, left: 0 }, pending: null, ready: false, pressed: null,
+    sel: null, dragging: false, scroll: { top: 0, left: 0 }, pending: null, ready: false, pressed: null, requested: [],
     onMouseUp: () => { if (!st.dragging) return; st.dragging = false; const a = anchorOf(st); if (a) emit(root, 'viewer-select', a); },
   };
   states.set(root, st);
@@ -480,9 +482,12 @@ export function restoreFocus(root: HTMLElement) {
 
 export const selection = (root: HTMLElement) => { const st = states.get(root); return st ? anchorOf(st) : null; };
 
-export function clearSelection(root: HTMLElement) {
+/** Clears the selection — only if it is still `range`, when given: the reader
+ *  may have moved on while that selection was being saved. */
+export function clearSelection(root: HTMLElement, range?: string) {
   const st = states.get(root);
   if (!st || !st.sel) return;
+  if (range && anchorOf(st)?.range !== range) return;
   st.sel = null;
   repaint(st);
 }
