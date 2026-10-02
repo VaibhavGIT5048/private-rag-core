@@ -97,6 +97,10 @@ export interface DocumentSummary {
   ingested_at: string
   pages: number | null
   indexed_chunks: number | null
+  /** A retained original exists (absent on backends before originals). */
+  has_original?: boolean
+  /** The original reproduces the stored extraction, so offsets describe it. */
+  original_compatible?: boolean | null
 }
 
 export interface ChatTurnSummary {

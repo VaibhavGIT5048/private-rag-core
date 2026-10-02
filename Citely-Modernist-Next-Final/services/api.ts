@@ -293,6 +293,52 @@ export function acceptPrivacyPolicy() {
 // Documents
 // ---------------------------------------------------------------------------
 
+/** The retained original file's bytes (owner only). 404 when the document
+ *  has no original, so callers fall back to the extracted text. */
+export async function fetchOriginal(documentId: string, signal?: AbortSignal): Promise<ArrayBuffer> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), TIMEOUTS.query)
+  const onAbort = () => controller.abort()
+  signal?.addEventListener('abort', onAbort)
+  try {
+    const response = await fetch(`${API_BASE_URL}/documents/${encodeURIComponent(documentId)}/file`, {
+      headers: authHeaders(), signal: controller.signal,
+    })
+    if (!response.ok) {
+      if (response.status === 401) clearSession()
+      throw new ApiError(response.status, response.status === 404 ? 'Original file not available' : `HTTP ${response.status}`, response.headers.get('X-Request-ID'))
+    }
+    return await response.arrayBuffer()
+  } catch (err) {
+    if (err instanceof ApiError) throw err
+    if (signal?.aborted) throw new ApiError(null, CANCELLED, null)
+    throw new ApiError(null, 'The original file could not be downloaded.', null)
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', onAbort)
+  }
+}
+
+export type AttachResult = { attached: boolean; compatible: boolean; stored_version?: string; uploaded_version?: string; detail?: string }
+
+/** Re-attach the original of a document ingested before originals were kept.
+ *  A mismatch comes back as {attached:false} (HTTP 409), never as an error. */
+export async function attachOriginal(documentId: string, file: File, confirm: boolean): Promise<AttachResult> {
+  const form = new FormData()
+  form.append('file', file)
+  form.append('confirm', confirm ? 'true' : 'false')
+  try {
+    return await request<AttachResult>(`/documents/${encodeURIComponent(documentId)}/original`, {
+      method: 'POST', body: form, headers: authHeaders(), timeout: TIMEOUTS.ingest,
+    })
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 409 && !/already has/.test(e.detail)) {
+      return { attached: false, compatible: false, detail: e.detail }
+    }
+    throw e
+  }
+}
+
 export function listDocuments(signal?: AbortSignal) {
   return request<DocumentSummary[]>(ROUTES.documents, {
     headers: authHeaders(),

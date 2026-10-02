@@ -12,6 +12,7 @@ const pages = new Map<string, DocumentPage[]>();
 // bookkeeping for the view that started it, so it must not outlive that view.
 // Reads are not counted — their continuations check they are still current.
 let inflightWrites = 0;
+const viewerModules: Record<string, Promise<any>> = {};
 const trackWrite = <T>(p: Promise<T>): Promise<T> => { inflightWrites++; return p.finally(() => { inflightWrites--; }); };
 const send = <T>(path:string, method:string, value:unknown, signal?:AbortSignal) => api.request<T>(path, {method,headers:api.authHeaders({'Content-Type':'application/json'}),body:value === undefined ? undefined : JSON.stringify(value),timeout:TIMEOUTS.query,signal});
 /** Reads are retried after a transient failure (no response, 502/503/504),
@@ -34,6 +35,11 @@ const setBootStatus = (text: string) => { const el = document.querySelector('#ro
 const statePath = (key:string) => '/state/' + encodeURIComponent(key);
 const bridge = {
  asset, pages, pendingFiles, ranges, development: process.env.NODE_ENV !== 'production',
+ // Formats rendered from the original file. Off unless enabled at build time.
+ viewers: { docx: process.env.NEXT_PUBLIC_VIEWER_DOCX === 'true' },
+ loadViewer: (kind: 'docx') => (viewerModules[kind] ||= import(/* webpackIgnore: true */ asset(`/viewers/${kind}.js`))),
+ originalFile: (id: string, signal?: AbortSignal) => api.fetchOriginal(id, signal),
+ attachOriginal: (id: string, file: File, confirm: boolean) => trackWrite(api.attachOriginal(id, file, confirm)),
  inflightWrites: () => inflightWrites,
  async init() {
   const session = await adapter.session();

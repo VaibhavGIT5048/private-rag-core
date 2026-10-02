@@ -1,9 +1,26 @@
 /* Exact inline anchors reuse the approved blue/yellow reader palette. */
 .paper .page-text { white-space: pre-wrap; overflow-wrap: anywhere; }
-.paper .citation-range { background: #e8f0ff; color: inherit; }
-.paper .current-citation { outline: 2px solid #4e89e8; outline-offset: 1px; }
-.paper .citation-range.permanent-mark { background: #ffe8a1; }
-.paper .current-citation.permanent-mark { background: #e8f0ff; box-shadow: 0 2px 0 #eacb6d; }
+.paper .citation-range, .original-paper .citation-range { background: #e8f0ff; color: inherit; }
+.paper .current-citation, .original-paper .current-citation { outline: 2px solid #4e89e8; outline-offset: 1px; }
+.paper .citation-range.permanent-mark, .original-paper .citation-range.permanent-mark { background: #ffe8a1; }
+.paper .current-citation.permanent-mark, .original-paper .current-citation.permanent-mark { background: #e8f0ff; box-shadow: 0 2px 0 #eacb6d; }
+.original-paper .permanent-mark { background: #ffe8a1; color: inherit; box-shadow: 0 2px 0 #eacb6d; }
+
+/* Originals rendered as documents. Pages keep the document's own colours
+   (white paper, its fonts) in both themes rather than being inverted. */
+.original-paper { zoom: var(--zoom, 1); min-height: 100%; }
+.original-paper .docx-wrapper { background: transparent; padding: 12px 0 24px; }
+.original-paper section.docx { box-shadow: 0 1px 3px rgba(0,0,0,.18); margin-bottom: 16px; color: #000; }
+/* Citely's own `p { color: var(--muted) }` must not reach into a document:
+   it greyed every paragraph (2.4:1 contrast on white in dark mode). This reset
+   is deliberately weaker than docx-preview's `.docx p.docx_*` style rules, so
+   colours the document itself specifies still win. */
+.original-docx p, .original-docx li, .original-docx td, .original-docx th { color: inherit; }
+.original-status { padding: 32px 16px; text-align: center; }
+.original-notice { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between;
+  max-width: 760px; margin: 0 auto 12px; padding: 10px 14px; border: 1px solid var(--line); border-radius: var(--radius);
+  background: var(--surface); font-size: .875rem; color: var(--muted); }
+.original-notice label { cursor: pointer; }
 .citation-links button[aria-pressed="true"] { border-color: #4e89e8; font-weight: 700; }
 .citation-links button small { display: block; }
 .notes-label:has(#notes-history) { display:flex; align-items:center; justify-content:space-between; }
