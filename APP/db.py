@@ -217,6 +217,9 @@ _MIGRATIONS = (
     # this exact file; different means it was attached on explicit confirmation
     # and old anchors must never be remapped onto it.
     "ALTER TABLE documents ADD COLUMN original_extraction_version TEXT",
+    # JSON anchor of a highlight made in a format-native viewer (spreadsheet
+    # cells). NULL for every existing annotation, which keeps page offsets.
+    "ALTER TABLE annotations ADD COLUMN anchor TEXT",
 )
 
 
@@ -545,6 +548,7 @@ def create_annotation(
     bounding_boxes: str | None = None,
     note: str | None = None,
     extraction_version: str = "",
+    anchor: str | None = None,
 ) -> sqlite3.Row:
     annotation_id = _new_id()
     now = _now()
@@ -552,11 +556,11 @@ def create_annotation(
         conn.execute(
             "INSERT INTO annotations (id, owner_id, workspace_id, conversation_id, document_id, kind,"
             " citation_id, page_number, quote, page_char_start, page_char_end, bounding_boxes, note,"
-            " extraction_version, created_at, updated_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " extraction_version, anchor, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (annotation_id, owner_id, workspace_id, conversation_id, document_id, kind,
              citation_id, page_number, quote, page_char_start, page_char_end, bounding_boxes,
-             note, extraction_version, now, now),
+             note, extraction_version, anchor, now, now),
         )
         return conn.execute("SELECT * FROM annotations WHERE id = ?", (annotation_id,)).fetchone()
 

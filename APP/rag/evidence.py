@@ -38,6 +38,44 @@ def unique_quote_range(text: str, quote: str) -> tuple[int, int] | None:
     return offsets[start], offsets[start + len(needle) - 1] + 1
 
 
+def _bounding_range(ranges: list[str]) -> str:
+    from openpyxl.utils.cell import get_column_letter, range_boundaries
+
+    boxes = [range_boundaries(r) for r in ranges]
+    start = f"{get_column_letter(min(b[0] for b in boxes))}{min(b[1] for b in boxes)}"
+    end = f"{get_column_letter(max(b[2] for b in boxes))}{max(b[3] for b in boxes)}"
+    return start if start == end else f"{start}:{end}"
+
+
+def native_anchor_for(meta: dict, text: str, quote: str | None) -> dict | None:
+    """The chunk's native anchor, narrowed to the units the quote covers.
+
+    A spreadsheet chunk spans several rows; a quote naming one value should
+    light up that cell, not the whole block. Narrowing only happens when the
+    quote is found exactly once in the chunk; otherwise the whole chunk's
+    anchor is returned, which is still correct, just less precise.
+    """
+    anchor = meta.get("native_anchor")
+    if not anchor:
+        return None
+    anchor = dict(anchor)
+    spans = meta.get("anchor_spans") or []
+    found = unique_quote_range(text, quote) if quote and spans else None
+    if not found:
+        return anchor
+    start, end = found
+    hits = [ref for s, e, ref in spans if s < end and e > start]
+    if not hits:
+        return anchor
+    if anchor.get("format") == "xlsx":
+        cells = list(dict.fromkeys(ref["range"] for ref in hits))
+        anchor["range"] = _bounding_range(cells)
+        anchor["cells"] = cells
+    elif len({tuple(sorted(ref.items())) for ref in hits}) == 1:
+        anchor.update(hits[0])
+    return anchor
+
+
 def selected_evidence(raw: str, kept: list) -> tuple[str, list[tuple[int, str | None]]]:
     """Never mistake the context inventory for evidence cited by the answer."""
     quotes = {}
@@ -109,6 +147,7 @@ def source_for(document, score, page: dict | None, quote: str | None = None) -> 
                 source.page_char_end = utf16_offset(text, end)
                 source.quote = text[start:end]
                 source.extraction_version = page['extraction_version']
+    source.anchor = native_anchor_for(meta, document.page_content, quote)
     identity = [source.document_id, source.page, source.extraction_version,
                 source.page_char_start, source.page_char_end, source.quote]
     source.citation_id = str(uuid5(NAMESPACE_URL, json.dumps(identity, ensure_ascii=False)))

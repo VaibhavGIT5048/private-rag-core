@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class SourceChunk(BaseModel):
@@ -36,6 +36,11 @@ class SourceChunk(BaseModel):
     # Legacy persisted sources omit this field and used Python code points.
     offset_unit: Literal["codepoint", "utf16"] = "codepoint"
     evidence_role: Literal["cited", "legacy-context"] = "legacy-context"
+    # Where the passage sits in the original file, for documents parsed
+    # natively: {"format": "xlsx", "sheet_name", "sheet_index", "range",
+    # "cells"} or {"format": "pptx", "slide_index", "shape_id", "row", "col"}.
+    # None for everything else, which keeps page offsets only.
+    anchor: dict[str, Any] | None = None
 
 
 class IngestResponse(BaseModel):
@@ -247,6 +252,15 @@ class BoundingBox(BaseModel):
     height: float
 
 
+class XlsxAnchor(BaseModel):
+    """A highlight made in the spreadsheet viewer: cells, not characters."""
+    model_config = ConfigDict(extra="forbid")
+    format: Literal["xlsx"]
+    sheet_name: str = Field(min_length=1, max_length=255)
+    sheet_index: int = Field(ge=0, le=10_000)
+    range: str = Field(pattern=r"^[A-Z]{1,3}[1-9][0-9]{0,6}(:[A-Z]{1,3}[1-9][0-9]{0,6})?$")
+
+
 class AnnotationCreate(BaseModel):
     document_id: str
     workspace_id: str = ""
@@ -261,6 +275,9 @@ class AnnotationCreate(BaseModel):
     bounding_boxes: list[BoundingBox] | None = None
     note: str | None = None
     extraction_version: str = ""
+    # Where the highlight sits in the original file, for viewers that address
+    # their own units (spreadsheet cells). Optional; text highlights omit it.
+    anchor: XlsxAnchor | None = None
 
 
 class AnnotationUpdate(BaseModel):
@@ -282,6 +299,7 @@ class Annotation(BaseModel):
     bounding_boxes: list[BoundingBox] | None = None
     note: str | None = None
     extraction_version: str = ""
+    anchor: dict[str, Any] | None = None
     created_at: str
     updated_at: str
 

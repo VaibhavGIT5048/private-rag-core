@@ -761,6 +761,7 @@ def create_app() -> FastAPI:
             bounding_boxes=json.loads(row["bounding_boxes"]) if row["bounding_boxes"] else None,
             note=row["note"],
             extraction_version=row["extraction_version"],
+            anchor=json.loads(row["anchor"]) if row["anchor"] else None,
             created_at=row["created_at"],
             updated_at=row["updated_at"],
         )
@@ -796,6 +797,16 @@ def create_app() -> FastAPI:
             if start is None or end is None or page['text'][start:end] != payload.quote:
                 raise HTTPException(status_code=422, detail="Highlight range and quote must match the exact page text (UTF-16 offsets)")
 
+        if payload.anchor is not None:
+            # A cell highlight is only meaningful against the extraction it was
+            # made on, and its sheet is the page the extracted text keeps.
+            if payload.page_number != payload.anchor.sheet_index + 1:
+                raise HTTPException(status_code=422, detail="page_number must be the anchor's sheet position + 1")
+            pages = get_service(request).get_document_pages(payload.document_id, current_user['id']) or []
+            page = next((p for p in pages if p['page'] == payload.page_number), None)
+            if not page or not payload.extraction_version or payload.extraction_version != page['extraction_version']:
+                raise HTTPException(status_code=409, detail="The document extraction changed. Reload it before saving the highlight.")
+
         row = db.create_annotation(
             current_user["id"],
             workspace_id=payload.workspace_id,
@@ -811,6 +822,7 @@ def create_app() -> FastAPI:
             if payload.bounding_boxes else None,
             note=payload.note,
             extraction_version=payload.extraction_version,
+            anchor=payload.anchor.model_dump_json() if payload.anchor else None,
         )
         return _annotation_from_row(row)
 

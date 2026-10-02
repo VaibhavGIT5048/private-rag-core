@@ -21,7 +21,8 @@ from qdrant_client import models as qdrant_models
 from APP import db
 from APP.rag import cache as doc_cache
 from APP.rag import originals
-from APP.rag.chunking import EXTRACTION_VERSION, build_page_texts, chunk_documents, save_chunks_jsonl, extraction_version
+from APP.rag.chunking import (EXTRACTION_VERSION, build_page_texts, chunk_documents, finalize_native_chunks,
+                              save_chunks_jsonl, extraction_version)
 from APP.rag.generator import SYSTEM_PROMPT
 from APP.rag.evidence import selected_evidence, source_for, bounded_absence, checked_quotes, verified_excerpt_answer, LIMITED_CONTEXT
 from APP.parsers import parse_document
@@ -213,7 +214,13 @@ class RAGService:
         if not docs:
             raise ValueError(f"No text could be extracted from {filename}")
 
-        chunks = chunk_documents(docs, chunk_size=chunk_size, chunk_overlap=chunk_overlap)
+        if docs and all(d.metadata.get("native_chunk") for d in docs):
+            # A native parse (spreadsheet cells, slide shapes) is already cut on
+            # its own structure and each chunk carries its anchor; re-splitting
+            # it would cut cells apart and orphan the anchors.
+            chunks = finalize_native_chunks(docs)
+        else:
+            chunks = chunk_documents(docs, chunk_size=chunk_size, chunk_overlap=chunk_overlap)
         _write_debug_jsonl(save_chunks_jsonl, chunks, "data/chunks/chunks.jsonl")
         _mark("chunk_ms")
 
@@ -242,8 +249,8 @@ class RAGService:
         # artifact exists. Any failure from here on removes everything this
         # ingest created — previously a failure after this point left a row
         # with no chunks behind.
-        document_id = db.create_document(owner_id, filename, pages=len(docs), status="ingesting")
         page_texts = build_page_texts(docs)
+        document_id = db.create_document(owner_id, filename, pages=len(page_texts), status="ingesting")
         reservation_id: str | None = None
         original: dict[str, Any] = {"original_path": None, "original_bytes": None,
                                     "original_sha256": None, "original_extraction_version": None}
@@ -284,7 +291,7 @@ class RAGService:
             document_id=document_id,
             filename=filename,
             parser_used=parser_used,
-            pages=len(docs),
+            pages=len(page_texts),
             chunks=len(chunks),
             indexed_chunks=len(retrieval_chunks),
             **timings,
@@ -297,7 +304,7 @@ class RAGService:
             filename=filename,
             file_type=Path(filename).suffix.lstrip(".").lower() or "unknown",
             pdfs=1 if Path(filename).suffix.lower() == ".pdf" else None,
-            pages=len(docs),
+            pages=len(page_texts),
             chunks=len(chunks),
             passed_chunks=len(passed_chunks),
             penalised_chunks=len(chunks) - len(passed_chunks),

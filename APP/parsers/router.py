@@ -24,6 +24,7 @@ from APP.parsers.adapters import (
     MistralOcrParser,
 )
 from APP.parsers.base import DocumentParser, ParseResult, is_extraction_acceptable
+from APP.parsers.xlsx_native import LocalXlsxParser
 
 logger = logging.getLogger("rag_api.parsers")
 
@@ -32,6 +33,7 @@ _local_text = LocalTextParser()
 _local_csv = LocalCsvParser()
 _azure_di = AzureDocumentIntelligenceParser()
 _mistral = MistralOcrParser()
+_local_xlsx = LocalXlsxParser()   # only when NATIVE_CHUNKS_XLSX is on
 
 # Extension -> ordered tiers. First that is available AND returns acceptable
 # output wins; otherwise the next is tried.
@@ -45,7 +47,7 @@ ROUTING: dict[str, tuple[DocumentParser, ...]] = {
     ".csv":   (_local_csv,),          # never leaves the process, by design
     ".docx":  (_azure_di,),
     ".pptx":  (_azure_di,),
-    ".xlsx":  (_azure_di,),
+    ".xlsx":  (_local_xlsx, _azure_di),
     ".png":   (_azure_di, _mistral),
     ".jpg":   (_mistral, _azure_di),
     ".jpeg":  (_mistral, _azure_di),
@@ -91,7 +93,9 @@ def parse_document(raw_bytes: bytes, filename: str, extension: str | None = None
             logger.warning("parser_failed parser=%s error=%s", parser.name, exc)
             continue
 
-        if is_extraction_acceptable(documents):
+        # A structured parser's output is complete by construction; the
+        # density check exists to catch failed OCR, not small spreadsheets.
+        if documents and getattr(parser, "structured", False) or is_extraction_acceptable(documents):
             # Keyed on how many tiers were actually *attempted*, not on the
             # position in the table: a tier skipped for missing credentials was
             # never tried, so counting it would report a fallback (and imply a

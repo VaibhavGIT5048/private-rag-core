@@ -46,8 +46,11 @@ class RoutingTableTests(unittest.TestCase):
         self.assertEqual([p.name for p in ROUTING[".webp"]], ["mistral-ocr"])
 
     def test_office_formats_route_to_document_intelligence(self):
-        for ext in (".docx", ".pptx", ".xlsx"):
+        for ext in (".docx", ".pptx"):
             self.assertEqual(ROUTING[ext][0].name, "azure-document-intelligence", ext)
+        # .xlsx tries the native parse first — skipped unless NATIVE_CHUNKS_XLSX
+        # is on — and keeps Document Intelligence as its fallback.
+        self.assertEqual([p.name for p in ROUTING[".xlsx"]], ["local-xlsx", "azure-document-intelligence"])
 
     def test_supported_extensions_matches_routing(self):
         self.assertEqual(set(SUPPORTED_EXTENSIONS), set(ROUTING))
