@@ -1,0 +1,130 @@
+import {test, expect} from '@playwright/test';
+import {mockApi, signedIn, markDocument, isSameDocument} from './mock-api';
+
+const deskName = (page: any) => page.locator('.desk-identity strong');
+const openDoc = (page: any, id: string) => page.locator(`button.file-name[data-open="${id}"]`).click();
+
+test.beforeEach(async ({page}) => { await signedIn(page); });
+
+test('home ↔ conversations swap in place, with browser back/forward and no reload or leaked state', async ({page}) => {
+  const errors: string[] = []; page.on('pageerror', e => errors.push(e.message));
+  await mockApi(page);
+  await page.goto('studio.html?space=org');
+  await expect(page.locator('#file-search')).toBeVisible();
+  await markDocument(page);
+
+  await openDoc(page, 'doc1');
+  await expect(deskName(page)).toHaveText('Alpha report.txt');
+  await expect(page.locator('#notes-editor')).toHaveValue('Notes for ALPHA');
+  expect(new URL(page.url()).searchParams.get('desk')).toBe('doc1');
+
+  await page.locator('.desk-back-home').click();
+  await expect(page.locator('#file-search')).toBeVisible();
+  expect(new URL(page.url()).searchParams.get('desk')).toBeNull();
+
+  await openDoc(page, 'doc2');
+  await expect(deskName(page)).toHaveText('Beta report.txt');
+  await expect(page.locator('#notes-editor')).toHaveValue('Notes for BETA');   // never ALPHA's notes
+
+  for (let round = 0; round < 10; round++) {
+    await page.goBack();  await expect(page.locator('#file-search')).toBeVisible();
+    await page.goBack();  await expect(deskName(page)).toHaveText('Alpha report.txt');
+    await expect(page.locator('#notes-editor')).toHaveValue('Notes for ALPHA');
+    await page.goForward(); await expect(page.locator('#file-search')).toBeVisible();
+    await page.goForward(); await expect(deskName(page)).toHaveText('Beta report.txt');
+    await expect(page.locator('#notes-editor')).toHaveValue('Notes for BETA');
+  }
+  expect(await isSameDocument(page)).toBe(true);   // 40 transitions, zero page loads
+  expect(errors).toEqual([]);
+});
+
+test('refreshing a conversation URL still opens that conversation', async ({page}) => {
+  await mockApi(page);
+  await page.goto('studio.html?space=org');
+  await openDoc(page, 'doc2');
+  await expect(deskName(page)).toHaveText('Beta report.txt');
+  await page.reload();
+  await expect(deskName(page)).toHaveText('Beta report.txt');
+  await expect(page.locator('#notes-editor')).toHaveValue('Notes for BETA');
+});
+
+test('leaving while an answer is in flight reloads cleanly and never writes into another conversation', async ({page}) => {
+  const api = await mockApi(page, {queryDelayMs: 2500});
+  await page.goto('studio.html?space=org');
+  await openDoc(page, 'doc1');
+  await expect(page.locator('#notes-editor')).toBeEnabled();
+  await markDocument(page);
+
+  await page.locator('#message-input').fill('Question asked in ALPHA');
+  await page.getByRole('button', {name: 'Send message', exact: true}).click();
+  await expect.poll(() => api.log.some(r => r.path === '/query')).toBe(true);
+
+  page.once('dialog', d => d.accept());           // the unsent turn makes the desk dirty
+  await page.locator('.desk-back-home').click();
+  await expect(page.locator('#file-search')).toBeVisible();
+  expect(await isSameDocument(page)).toBe(false);  // fell back to a full reload
+
+  await openDoc(page, 'doc2');
+  await expect(deskName(page)).toHaveText('Beta report.txt');
+  await page.waitForTimeout(3500);                 // well past the delayed answer
+
+  // Nothing from ALPHA — neither the question nor its late answer — may reach
+  // BETA's stored conversation or its screen.
+  const leaked = (text: string) => text.includes('ALPHA') || text.includes('ANSWER FOR doc1');
+  const intoBeta = api.log.filter(r => r.method === 'PUT' && r.path === '/state/chat:org:doc2');
+  expect(intoBeta.filter(r => leaked(JSON.stringify(r.body)))).toEqual([]);
+  expect(leaked(JSON.stringify(api.records.get('chat:org:doc2')?.value ?? null))).toBe(false);
+  await expect(page.locator('#messages')).not.toContainText('ANSWER FOR doc1');
+});
+
+test('unsaved notes: leaving asks first, and staying keeps the conversation', async ({page}) => {
+  await mockApi(page);
+  await page.goto('studio.html?space=org');
+  await openDoc(page, 'doc1');
+  await expect(page.locator('#notes-editor')).toBeEnabled();
+  await page.locator('#notes-editor').fill('An unsaved thought');
+  await page.locator('#notes-editor').dispatchEvent('input');
+
+  page.once('dialog', d => { expect(d.type()).toBe('confirm'); d.dismiss(); });
+  await page.locator('.desk-back-home').click();
+  await expect(deskName(page)).toHaveText('Alpha report.txt');
+  await expect(page.locator('#notes-editor')).toHaveValue('An unsaved thought');
+  expect(new URL(page.url()).searchParams.get('desk')).toBe('doc1');
+
+  page.once('dialog', d => d.accept());
+  await page.locator('.desk-back-home').click();
+  await expect(page.locator('#file-search')).toBeVisible();
+});
+
+test('browser Back with unsaved notes, dismissed, restores the conversation URL', async ({page}) => {
+  await mockApi(page);
+  await page.goto('studio.html?space=org');
+  await openDoc(page, 'doc1');
+  await expect(page.locator('#notes-editor')).toBeEnabled();
+  await page.locator('#notes-editor').fill('Keep me');
+  await page.locator('#notes-editor').dispatchEvent('input');
+  page.once('dialog', d => d.dismiss());
+  await page.goBack();
+  await expect(deskName(page)).toHaveText('Alpha report.txt');
+  await expect.poll(() => new URL(page.url()).searchParams.get('desk')).toBe('doc1');
+  await expect(page.locator('#notes-editor')).toHaveValue('Keep me');
+});
+
+test('boot survives one transient 503 on every read', async ({page}) => {
+  const errors: string[] = []; page.on('pageerror', e => errors.push(e.message));
+  const api = await mockApi(page, {failOnce: ['/state/catalog', '/documents', '/state/chat:org:doc1', '/conversations/org:doc1/notes', '/conversations/org:doc1/annotations', '/documents/doc1/pages']});
+  await page.goto('studio.html?desk=doc1&space=org');
+  await expect(deskName(page)).toHaveText('Alpha report.txt');
+  await expect(page.locator('#notes-editor')).toHaveValue('Notes for ALPHA');
+  await expect(page.locator('[data-page-text]')).toHaveText('Page text of doc1.');
+  await expect(page.locator('.boot')).toHaveCount(0);
+  expect(api.log.filter(r => r.method === 'GET' && r.path === '/state/catalog').length).toBe(2);   // failed once, retried once
+  expect(errors).toEqual([]);
+});
+
+test('cold start: the workspace says it is waking up, then opens', async ({page}) => {
+  await mockApi(page, {readySequence: [503, 503, 503, 200]});
+  await page.goto('studio.html?space=org');
+  await expect(page.locator('.boot span')).toHaveText(/Waking up the server/);
+  await expect(page.locator('#file-search')).toBeVisible({timeout: 15000});
+});

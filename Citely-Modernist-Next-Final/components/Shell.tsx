@@ -136,8 +136,7 @@ export function Shell({ children }: { children: ReactNode }) {
     let active = true;
     const check = () =>
       adapter
-        .connectivity()
-        .then((s) => {
+        .connectivity((s) => {
           if (active) setConnection(s);
         })
         .catch(() => {

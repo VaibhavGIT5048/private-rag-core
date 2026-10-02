@@ -1,14 +1,26 @@
 // Mirrors the FastAPI response models exactly. Fields the backend declares as
 // nullable are nullable here too — the UI must guard them.
 
-export type SubsystemState = 'up' | 'down'
+export type SubsystemState = 'starting' | 'unknown' | 'up' | 'down'
 
+export interface DependencyState {
+  state: SubsystemState
+  checked_at: string | null
+  age_s: number | null
+}
+
+/** /health is liveness: `status` is "ok" whenever the process answers.
+ *  Dependency readiness is `readiness` (and the separate /ready endpoint).
+ *  The readiness fields are absent on backends deployed before they existed. */
 export interface HealthStatus {
   status: 'ok' | 'degraded'
   service: string
   qdrant: SubsystemState
   openai: SubsystemState
   collection_name: string | null
+  ready?: boolean
+  readiness?: 'ready' | 'starting' | 'degraded'
+  dependencies?: Record<string, DependencyState>
 }
 
 export interface IngestResponse {

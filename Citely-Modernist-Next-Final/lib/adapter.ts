@@ -2,7 +2,9 @@ import * as api from '@/services/api';
 import { AUTH_CALLBACK_URL, GITHUB_CLIENT_ID, GOOGLE_CLIENT_ID, STORAGE_KEYS } from '@/config';
 import { siteConfig } from './config';
 import type { AuthTokenResponse } from '@/types/api';
+import { ensureAwake, markServerReady } from './wake';
 export type Session = { user: { id: string; email: string }; acceptedPrivacyVersion?: string };
+export type Connectivity = 'online' | 'waking' | 'degraded' | 'offline';
 export async function session(): Promise<Session | null> {
  try {
   const token = api.getToken();
@@ -19,7 +21,22 @@ function store(payload: AuthTokenResponse): Session {
 }
 export const adapter = {
  session,
- connectivity: async () => { await api.getHealth(); return 'online' as const; },
+ /** Reports `online | waking | degraded | offline` through `report`, which may
+  *  be called twice: "waking" straight away, then the outcome of the wake. */
+ connectivity: async (report: (state: Connectivity) => void) => {
+  try {
+   const health = await api.getHealth();
+   if (health.readiness === 'degraded') return report('degraded');
+   if (health.readiness === 'starting') report('waking');
+   else { markServerReady(); return report('online'); }
+  } catch {
+   // No answer within the warm budget: a scale-to-zero replica is most likely
+   // starting. Say so, and only call it offline once a bounded wake gives up.
+   report('waking');
+  }
+  try { await ensureAwake(); report('online'); }
+  catch { report('offline'); }
+ },
  signIn: async (email: string, password: string) => store(await api.signInEmail(email,password)),
  signUp: async (email: string, password: string, fullName: string) => { await api.signUpEmail(email,password); sessionStorage.setItem("citely.pending-profile",JSON.stringify({email,name:fullName.trim()})); },
  signOut: async () => { localStorage.removeItem(STORAGE_KEYS.jwt); localStorage.removeItem(STORAGE_KEYS.user); window.dispatchEvent(new Event('rag:signed-out')); },

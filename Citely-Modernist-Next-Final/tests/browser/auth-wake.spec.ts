@@ -1,0 +1,64 @@
+import {test, expect} from '@playwright/test';
+import {mockApi} from './mock-api';
+
+const fillLogin = async (page: any) => {
+  await page.locator('#email').fill('person@example.com');
+  await page.locator('#password').fill('Correct-horse-1');
+};
+
+test('login waits for a waking server, says so, and submits exactly once despite repeated presses', async ({page}) => {
+  const api = await mockApi(page, {readySequence: [503, 503, 503, 200]});
+  await page.goto('signin/?mode=signin');
+  await fillLogin(page);
+  // Three submits in quick succession, before React can disable the form.
+  await page.evaluate(() => { const f = document.querySelector('form')!; for (let i = 0; i < 3; i++) f.requestSubmit(); });
+  await expect(page.locator('[role=status].auth-result')).toContainText('Waking up the server');
+  await page.waitForURL(/\/home\/?/, {timeout: 15000});
+  const logins = api.log.filter(r => r.path === '/auth/login');
+  expect(logins.length).toBe(1);
+  const lastNotReady = Math.max(...api.log.filter(r => r.path === '/ready').map(r => r.t));
+  expect(logins[0].t).toBeGreaterThanOrEqual(lastNotReady);   // never sent before ready
+});
+
+test('login is retried once after a transient failure and succeeds', async ({page}) => {
+  const api = await mockApi(page, {loginFailures: 1});
+  await page.goto('signin/?mode=signin');
+  await fillLogin(page);
+  await page.locator('button.submit-button').click();
+  await page.waitForURL(/\/home\/?/, {timeout: 15000});
+  expect(api.log.filter(r => r.path === '/auth/login').length).toBe(2);
+});
+
+test('a wrong password is not retried', async ({page}) => {
+  await mockApi(page);
+  let attempts = 0;
+  await page.route(/127\.0\.0\.1:8000\/auth\/login/, r => { attempts++; return r.fulfill({status: 401, json: {detail: 'Incorrect email or password'}}); });
+  await page.goto('signin/?mode=signin');
+  await fillLogin(page);
+  await page.locator('button.submit-button').click();
+  await expect(page.locator('[role=alert].auth-result')).toHaveText('Incorrect email or password');
+  await page.waitForTimeout(500);
+  expect(attempts).toBe(1);
+});
+
+test('sign-up is never repeated automatically after a transient failure', async ({page}) => {
+  const api = await mockApi(page, {signupStatus: 503});
+  await page.goto('signin/?mode=signup');
+  await page.locator('#full-name').fill('Person');
+  await page.locator('#email').fill('new@example.com');
+  await page.locator('#password').fill('Correct-horse-1');
+  await page.locator('button.submit-button').click();
+  await expect(page.locator('[role=alert].auth-result')).toContainText('It is ready now — please try again');
+  expect(api.log.filter(r => r.path === '/auth/signup').length).toBe(1);
+});
+
+test('OAuth callback exchanges the single-use code only after the server is ready, exactly once', async ({page}) => {
+  const api = await mockApi(page, {readySequence: [503, 503, 200]});
+  await page.addInitScript(() => sessionStorage.setItem('rag.oauthState', 'google:abc'));
+  await page.goto('auth/callback/?code=one-time-code&state=google:abc');
+  await page.waitForURL(/\/home\/?/, {timeout: 15000});
+  const exchanges = api.log.filter(r => r.path === '/auth/google/callback');
+  expect(exchanges.length).toBe(1);
+  const readyOk = api.log.filter(r => r.path === '/ready').at(-1)!.t;
+  expect(exchanges[0].t).toBeGreaterThanOrEqual(readyOk);
+});

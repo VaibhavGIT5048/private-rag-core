@@ -42,7 +42,22 @@ export class ApiError extends Error {
   get isRateLimited() {
     return this.status === 429
   }
+
+  /** The caller cancelled (navigation, unmount) — not a failure to report. */
+  get isCancelled() {
+    return this.status === null && this.detail === CANCELLED
+  }
+
+  /** Worth waiting for the server and trying again: no response at all
+   *  (network error or timeout) or a gateway/availability status while a
+   *  replica starts. A 4xx is a real answer and is never "transient". */
+  get isTransient() {
+    if (this.isCancelled) return false
+    return this.status === null || this.status === 502 || this.status === 503 || this.status === 504
+  }
 }
+
+const CANCELLED = 'Request cancelled'
 
 interface RequestOptions {
   method?: string
@@ -98,6 +113,9 @@ export async function request<T>(path: string, opts: RequestOptions): Promise<T>
     })
   } catch (err) {
     const aborted = err instanceof DOMException && err.name === 'AbortError'
+    // An abort is either our timeout or the caller cancelling; only the
+    // former is a timeout worth reporting.
+    if (aborted && opts.signal?.aborted) throw new ApiError(null, CANCELLED, null)
     throw new ApiError(
       null,
       aborted
@@ -154,6 +172,12 @@ export function getHealth(signal?: AbortSignal, cold = false) {
     timeout: cold ? TIMEOUTS.healthCold : TIMEOUTS.health,
     signal,
   })
+}
+
+/** Dependency readiness. 200 = ready; the backend answers 503 (same body)
+ *  while starting or degraded, which `request` surfaces as an ApiError. */
+export function getReady(signal?: AbortSignal, timeout: number = TIMEOUTS.health) {
+  return request<HealthStatus>(ROUTES.ready, { timeout, signal })
 }
 
 /** Fired when the app mounts, to absorb a scale-to-zero cold start during the

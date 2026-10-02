@@ -77,6 +77,11 @@ export const TIMEOUTS = {
   auth: 75_000,
   query: 120_000,
   ingest: 600_000,
+  // Total time we'll wait for a scale-to-zero backend to become ready before
+  // giving up. Must exceed the measured cold start (2 min 16 s on dev, mostly
+  // pulling the image to a fresh node). Individual requests keep their own
+  // timeouts above; this bounds the wait for the server, not each request.
+  wake: Number(process.env.NEXT_PUBLIC_WAKE_BUDGET_MS) || 180_000,
 } as const
 
 export const POLL_MS = {

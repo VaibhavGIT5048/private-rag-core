@@ -31,7 +31,7 @@ const fs=require('fs'),path=require('path'),assert=require('assert');
       else if(pathname.startsWith('/state/'))data=route.request().method()==='PUT'?{revision:1}:{value:null,revision:0};
       else if(pathname.endsWith('/notes'))data={content:'',revision:0};
       else if(pathname.endsWith('/annotations'))data=[];
-      else if(['/health','/warmup'].includes(pathname))data={status:'ok'};
+      else if(['/health','/ready','/warmup'].includes(pathname))data={status:'ok',ready:true,readiness:'ready'};
       else throw Error('Unexpected API route '+pathname);
       await route.fulfill({json:data});
     });

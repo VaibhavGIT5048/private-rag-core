@@ -170,12 +170,29 @@ class DeleteDocumentResponse(BaseModel):
     deleted: bool
 
 
+DependencyStateName = Literal["starting", "unknown", "up", "down"]
+
+
+class DependencyState(BaseModel):
+    state: DependencyStateName
+    # When the background probe last finished, and how long ago. Both None
+    # while the first probe is still running ("starting").
+    checked_at: str | None = None
+    age_s: float | None = None
+
+
 class HealthStatus(BaseModel):
+    # Process liveness: "ok" whenever this process can answer at all. It no
+    # longer reflects dependencies — `readiness` and /ready do.
     status: str
     service: str
+    # Kept for existing consumers; mirror dependencies[...].state.
     qdrant: str
     openai: str
     collection_name: str | None = None
+    ready: bool = False
+    readiness: Literal["ready", "starting", "degraded"] = "starting"
+    dependencies: dict[str, DependencyState] = Field(default_factory=dict)
 
 
 # --------------------------------------------------------------------------- #

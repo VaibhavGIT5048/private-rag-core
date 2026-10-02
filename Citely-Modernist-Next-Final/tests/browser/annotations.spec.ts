@@ -9,7 +9,7 @@ async function setup(page:Page,sources=[range('first',0,327),range('second',328,
  await page.addInitScript(()=>{localStorage.setItem('rag.jwt','e30.'+btoa(JSON.stringify({exp:9999999999}))+'.test');localStorage.setItem('rag.user',JSON.stringify({id:'test-owner',email:'test@example.com',privacyPolicyAccepted:true}));});
  await page.route(/(127\.0\.0\.1:8000|rag-api-staging\.)/,async route=>{
   const req=route.request(),path=decodeURIComponent(new URL(req.url()).pathname);let data:any={},status=200;
-  if(path==='/health')data={status:'ok'};
+  if(path==='/health'||path==='/ready')data={status:'ok',ready:true,readiness:'ready'};
   else if(path==='/warmup')data={status:'ok'};
   else if(path==='/documents')data=docs;
   else if(path.endsWith('/pages')){if(state.failPages){status=503;data={detail:'Page loading failed'}}else data=[1,2].map(page=>({page,text:pageText,extraction_version:sources[0]?.extraction_version==='1'?'1':'v1'}));}
@@ -107,7 +107,9 @@ test('legacy codepoint Unicode citation saves the exact UTF-16 quote',async({pag
  const quote=points.slice(start,end).join('');
  const {state}=await setup(page,[range('unicode',start,end,{quote,offset_unit:'codepoint'})],raw);
  await page.locator('[data-citation]').click();await expect(page.locator('.current-citation')).toHaveText(quote);
- await page.locator('#keep-citations').click();expect(state.annotations[0].page_char_start).toBe(start+1);expect(state.annotations[0].quote).toBe(quote);
+ // Wait for the save to land before inspecting it: the click only starts an
+ // async POST, so reading the mock synchronously raced the request.
+ await page.locator('#keep-citations').click();await expect(page.locator('.highlight-card')).toHaveCount(1);expect(state.annotations[0].page_char_start).toBe(start+1);expect(state.annotations[0].quote).toBe(quote);
  await page.reload();await expect(page.locator('.permanent-mark')).toHaveText(quote);
 });
 

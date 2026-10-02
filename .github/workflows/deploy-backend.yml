@@ -160,20 +160,28 @@ jobs:
         # healthy — a green deploy step alone doesn't prove the app works.
         run: |
           URL="${{ steps.url.outputs.app_url }}"
-          echo "Waiting for $URL/health ..."
+          # /health is liveness only (the process answers); /ready is the
+          # dependency gate (Qdrant + chat model probed and fresh). A deploy
+          # passes only when both succeed — the same guarantee the old
+          # "status":"ok" check gave, now without an LLM call per request.
+          echo "Waiting for $URL/health (liveness) ..."
+          LIVE=""
           for i in $(seq 1 30); do
             CODE=$(curl -s -o /tmp/health.json -w "%{http_code}" --max-time 30 "$URL/health" || echo "000")
-            if [ "$CODE" = "200" ]; then
-              echo "Healthy after ${i} attempt(s):"
-              cat /tmp/health.json
-              # status can be "degraded" (HTTP 200) if a dependency is down —
-              # treat that as a failed deploy, not a success.
-              grep -q '"status":"ok"' /tmp/health.json || {
-                echo "::error::Backend responded but is degraded"; exit 1; }
-              exit 0
-            fi
-            echo "  attempt $i: HTTP $CODE (cold start can take ~60s)"
+            if [ "$CODE" = "200" ]; then LIVE=1; echo "Live after ${i} attempt(s)"; break; fi
+            echo "  attempt $i: HTTP $CODE (cold start can take a few minutes)"
             sleep 10
           done
-          echo "::error::Health check never returned 200"
+          [ -n "$LIVE" ] || { echo "::error::Liveness check never returned 200"; exit 1; }
+          echo "Waiting for $URL/ready (dependencies) ..."
+          for i in $(seq 1 18); do
+            CODE=$(curl -s -o /tmp/ready.json -w "%{http_code}" --max-time 30 "$URL/ready" || echo "000")
+            if [ "$CODE" = "200" ]; then
+              echo "Ready after ${i} attempt(s):"; cat /tmp/ready.json; exit 0
+            fi
+            echo "  attempt $i: HTTP $CODE"; cat /tmp/ready.json 2>/dev/null; echo
+            sleep 10
+          done
+          echo "::error::Backend is live but dependencies never became ready"
+          cat /tmp/ready.json 2>/dev/null
           exit 1

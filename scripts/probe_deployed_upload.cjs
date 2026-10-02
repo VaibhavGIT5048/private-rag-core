@@ -11,7 +11,7 @@ const {chromium}=require('../Citely-Modernist-Next-Final/node_modules/playwright
   else if(path==='/documents')data=completed?[{id:'disposable-doc',filename:'disposable-status.txt',pages:1,ingested_at:'2026-09-20'}]:[];
   else if(path==='/ingest/async')data={job_id:'disposable-job',status:'queued'};
   else if(path.includes('/ingest/jobs/')){polls++;completed=true;data={job_id:'disposable-job',status:'succeeded',result:{document_id:'disposable-doc',pages:1}};}
-  else if(!['/health','/warmup'].includes(path))throw Error('Unexpected API path '+path);
+  else if(!['/health','/ready','/warmup'].includes(path))throw Error('Unexpected API path '+path);
   await route.fulfill({json:data});
  });
  await page.goto('https://citelyapp.tech/dev/studio.html');await page.locator('#file-search').waitFor();
