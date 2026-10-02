@@ -54,3 +54,14 @@
 .original-xlsx .xl-merge-box { position: absolute; background: #fff; border: 1px solid #e5e7eb; pointer-events: auto; overflow: hidden; }
 .original-xlsx .xl-merge-box span { display: block; padding: 3px 6px; font-size: .8125rem; }
 .original-xlsx .ag-row.xl-row-span { z-index: 2; }
+
+/* Slide originals: the deck scrolls in its own container; highlights are
+   overlays over exactly the cited characters. */
+.original-paper.original-slides { height: 100%; min-height: 360px; }
+.original-slides .original-host { height: 100%; }
+.original-pptx { position: relative; height: 100%; overflow: auto; overscroll-behavior: contain; color-scheme: light; }
+.original-pptx .pp-overlays { position: absolute; top: 0; left: 0; width: 0; height: 0; pointer-events: none; z-index: 5; }
+.original-pptx .pp-mark { position: absolute; pointer-events: none; border-radius: 2px; mix-blend-mode: multiply; }
+.original-pptx .pp-mark.citation-range { background: rgba(78,137,232,.28); }
+.original-pptx .pp-mark.permanent-mark { background: rgba(255,214,90,.55); }
+.original-pptx .pp-mark.current-citation { outline: 2px solid #4e89e8; outline-offset: 1px; }

@@ -825,7 +825,7 @@ def create_app() -> FastAPI:
             if payload.bounding_boxes else None,
             note=payload.note,
             extraction_version=payload.extraction_version,
-            anchor=payload.anchor.model_dump_json() if payload.anchor else None,
+            anchor=payload.anchor.model_dump_json(exclude_none=True) if payload.anchor else None,
         )
         return _annotation_from_row(row)
 

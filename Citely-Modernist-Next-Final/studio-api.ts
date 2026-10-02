@@ -36,8 +36,8 @@ const statePath = (key:string) => '/state/' + encodeURIComponent(key);
 const bridge = {
  asset, pages, pendingFiles, ranges, development: process.env.NODE_ENV !== 'production',
  // Formats rendered from the original file. Off unless enabled at build time.
- viewers: { docx: process.env.NEXT_PUBLIC_VIEWER_DOCX === 'true', xlsx: process.env.NEXT_PUBLIC_VIEWER_XLSX === 'true' },
- loadViewer: (kind: 'docx' | 'xlsx') => (viewerModules[kind] ||= import(/* webpackIgnore: true */ asset(`/viewers/${kind}.js`))),
+ viewers: { docx: process.env.NEXT_PUBLIC_VIEWER_DOCX === 'true', xlsx: process.env.NEXT_PUBLIC_VIEWER_XLSX === 'true', pptx: process.env.NEXT_PUBLIC_VIEWER_PPTX === 'true' },
+ loadViewer: (kind: 'docx' | 'xlsx' | 'pptx') => (viewerModules[kind] ||= import(/* webpackIgnore: true */ asset(`/viewers/${kind}.js`))),
  originalFile: (id: string, signal?: AbortSignal) => api.fetchOriginal(id, signal),
  inflightWrites: () => inflightWrites,
  async init() {

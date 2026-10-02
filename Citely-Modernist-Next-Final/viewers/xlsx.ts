@@ -191,7 +191,7 @@ function drawTabs(root: HTMLElement, st: State) {
     b.dataset.sheetIndex = String(sheet.index);
     b.setAttribute('aria-selected', String(sheet.index === st.current));
     b.tabIndex = sheet.index === st.current ? 0 : -1;
-    b.addEventListener('click', () => { showSheet(root, sheet.index); emit(root, 'viewer-sheet', { index: sheet.index }); });
+    b.addEventListener('click', () => { showSheet(root, sheet.index); emit(root, 'viewer-page', { index: sheet.index }); });
     return b;
   }));
 }
@@ -445,7 +445,7 @@ export function reveal(root: HTMLElement, target: Target) {
   const st = states.get(root);
   const sheet = st && resolveSheet(st, target), range = decodeRange(target.range);
   if (!st || !sheet || !range) return false;
-  if (st.current !== sheet.index) { showSheet(root, sheet.index); emit(root, 'viewer-sheet', { index: sheet.index }); }
+  if (st.current !== sheet.index) { showSheet(root, sheet.index); emit(root, 'viewer-page', { index: sheet.index }); }
   const first = target.cells?.length ? decodeRange(target.cells[0])!.s : range.s;
   st.pending = sheet.idx.ownerOf(first.r, first.c);
   applyReveal(st);

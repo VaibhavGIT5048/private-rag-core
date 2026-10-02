@@ -270,8 +270,10 @@ class PptxAnchor(BaseModel):
     row: int | None = Field(default=None, ge=0)
     col: int | None = Field(default=None, ge=0)
     quote: str = Field(min_length=1, max_length=20_000)
-    # Which occurrence of the quote inside that shape or cell (0 = first).
+    # Which occurrence of the quote inside that shape or cell (0 = first), or —
+    # for a kept citation — where the quote starts in that shape's text.
     occurrence: int = Field(default=0, ge=0)
+    offset: int | None = Field(default=None, ge=0)
 
 
 class AnnotationCreate(BaseModel):

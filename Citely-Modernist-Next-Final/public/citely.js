@@ -106,29 +106,34 @@ function overviewHTML(){return `<div class="overview-content"><section class="ov
 function teamHTML(){return `<div class="library-content"><div class="library-title"><div><span class="eyebrow">SHARED THINKING</span><h1>Better, together.</h1><p>Your connected conversations in one place.</p></div></div><div class="team-introduction"><div class="avatars">${directory.slice(0,3).map(u=>`<span>${esc(initials(u.name))}</span>`).join('')}</div><div><h2>Bring people into the conversation.</h2><p>Open a file or folder chat, then choose Collaborate in the top toolbar.</p></div></div><div class="team-conversations">${space().folders.map(f=>`<button data-open="${f.id}"><span class="file-symbol folder">${ico('folder')}</span><strong>${esc(f.name)}</strong><span>Open shared workspace ↗</span></button>`).join('')}${space().docs.filter(d=>!d.folder).map(d=>`<button data-open="${d.id}"><span class="file-symbol">${ico('file')}</span><strong>${esc(d.name)}</strong><span>Open conversation ↗</span></button>`).join('')}</div><p class="fine-print">Team invitations and shared-user permissions are not supported by the current backend.</p></div>`}
 function workKey(){return 'chat:'+currentSpace+':'+desk.id}
 function deskHTML(){return `<div class="desk-shell"><header class="desk-header"><a class="desk-back-home" href="${window.CitelyAPI.asset('/studio.html')}?space=${encodeURIComponent(currentSpace)}" aria-label="Back to Home" title="Back to Home">${ico('back')}<span>Back to Home</span></a><div class="desk-identity"><small>${esc(space().name)} / ${desk.type==='folder'?'Folder conversation':'Document conversation'}</small><strong>${esc(desk.name)}</strong></div><div class="desk-actions"><span class="save-state" id="save-state" role="status" aria-live="polite">${busy?'Saving…':dirty?'Unsaved changes':'All changes saved'}</span><button class="button primary" id="save-changes" aria-label="Save changes" ${busy?'disabled':''}>${ico('save')}<span>${busy?'Saving…':'Save changes'}</span></button><div class="wide-actions"><button class="button" data-collaborate>${ico('team')}Collaborate</button><button class="button" data-export>${ico('download')}Export</button><button class="button" data-share>${ico('share')}Share</button><button class="button destructive" data-delete-conversation aria-label="Delete this conversation">${ico('trash')}Delete</button></div><button class="button compact-more" data-more>${ico('more')}More</button>${modeButton()}</div></header><div class="desk-mobile-tabs"><button data-pane="chat" class="${mobilePane==='chat'?'active':''}">${ico('chat')}Chat</button><button data-pane="document" class="${mobilePane==='document'?'active':''}">${ico('file')}Document</button><button data-pane="notes" class="${mobilePane==='notes'?'active':''}">${ico('note')}Notes</button></div><div class="desk-panes" data-pane="${mobilePane}"><section class="conversation-pane"><div class="pane-heading"><div><span class="eyebrow">01 / CONVERSATION</span><h2>${desk.type==='folder'?'Ask the collection':'Ask this document'}</h2></div><span class="avatars small" title="${work.members.map(u=>esc(u.name)).join(', ')}">${work.members.map(u=>`<span>${esc(initials(u.name))}</span>`).join('')}</span></div><div class="message-region"><div class="messages" id="messages" role="log" aria-label="Chat messages" aria-live="polite"><div class="conversation-date">${scopeDocs().length} ${scopeDocs().length===1?'source':'sources'} · Grounded answers</div>${work.messages.map(messageHTML).join('')}</div><button class="new-messages" id="new-messages" ${unreadMessages?'':'hidden'}>↓ New messages</button></div><form id="chat-form" class="composer"><div class="prompt-suggestions"><button type="button" data-prompt="Summarize the key financial takeaways.">Key takeaways</button><button type="button" data-prompt="What are the main risks?">Main risks</button></div><div class="composer-box"><textarea id="message-input" aria-label="Message Citely" placeholder="Ask a question about ${desk.type==='folder'?'these files':'this document'}…" rows="2">${esc(draft)}</textarea><div><span>${ico(desk.type==='folder'?'folder':'file')}${scopeDocs().length} ${scopeDocs().length===1?'source':'sources'} connected</span><button aria-label="Send message" type="submit">↑</button></div></div><small>Enter to send · Shift + Enter for a new line</small></form></section><section class="document-pane"><div class="source-strip"><div class="source-strip-label"><strong>Sources <small>${scopeDocs().length}</small></strong><div class="source-filter"><button data-source-filter="cited" class="${docFilter==='cited'?'active':''}" ${!tempCitations.length?'disabled':''}>Cited</button><button data-source-filter="all" class="${docFilter==='all'?'active':''}">All files</button></div></div><div class="source-tabs">${sourceTabs()}</div></div><div class="preview-toolbar"><div class="zoom-control"><button data-zoom="-10" aria-label="Zoom out">−</button><button id="zoom-reset" title="Fit to width">${zoom}%</button><button data-zoom="10" aria-label="Zoom in">+</button></div><div class="orientation-control"><button data-layout="portrait" class="${!landscape?'active':''}">Portrait</button><button data-layout="landscape" class="${landscape?'active':''}">Landscape</button></div><div class="page-control"><button data-page="-1" aria-label="Previous page">‹</button><span>${currentPage} / ${activeDoc()?.pages||1}</span><button data-page="1" aria-label="Next page">›</button></div></div><div class="paper-viewport" id="paper-viewport">${paperHTML()}</div><div class="preview-foot"><span><i class="citation-dot"></i> Blue: current citation</span><span><i class="saved-dot"></i> Yellow: saved highlight</span></div></section><aside class="notes-pane"><div class="pane-heading"><div><span class="eyebrow">03 / YOUR THINKING</span><h2>Notes & highlights</h2></div><button class="icon-button" data-share-notes aria-label="Share notes">${ico('share')}</button></div><div class="notes-tools"><button id="highlight-tool" class="${highlightTool?'active':''}">${ico('highlighter')}Highlighter</button><button id="keep-citations" ${!tempCitations.length||annotationBusy||!annotationsReady?'disabled':''}>${ico('plus')}${annotationBusy?'Saving…':'Keep citations'}</button></div><div class="highlight-hint" id="highlight-hint" role="status">${statusMessage?esc(statusMessage):highlightTool?(viewerKind(activeDoc())==='xlsx'?'Select cells in the sheet to add a highlight.':'Select text in the preview to add a highlight.'):'Keep a cited passage, or select text with the highlighter.'}</div><div class="notes-label"><label for="notes-editor">Working notes</label> <button class="text-button" id="notes-history">History</button></div><div class="notes-label" role="status">${notesReady?'Revision '+noteBase.revision:esc(noteError||'Loading notes…')}${noteError?'<button class="text-button" id="retry-notes">Retry</button>':''}</div><textarea id="notes-editor" ${!notesReady?'disabled':''} placeholder="What matters? Capture your thinking here…">${esc(work.notes)}</textarea><div class="saved-highlights"><div class="highlights-heading"><strong>Highlights</strong><span>${savedAnnotations.length}</span></div><div id="highlight-list">${highlightsHTML()}</div></div><footer class="notes-footer"><button class="text-button" data-share-notes>Share notes ↗</button><span>Save changes to keep your edits.</span></footer></aside></div></div>`}
-function messageHTML(m,i){return `<article class="message ${m.role==='assistant'?'assistant':m.name===directory[0].name?'own':'peer'}"><div class="message-meta"><strong>${m.role==='assistant'?'<span class="tiny-brand">≡</span> ':''}${esc(m.name)}</strong><time>${esc(m.time)}</time></div><div class="message-body">${esc(m.text).replace(/\n/g,'<br>')}</div>${m.citations?.length?`<div class="citation-links">${m.citations.some(c=>c.evidence_role==='legacy-context')?'<small>Retrieved sources for this older answer; passage usage was not recorded.</small>':''}${m.citations.map((c,j)=>`<button data-citation="${esc(c.citation_id)}" data-turn="${esc(m.id)}" aria-pressed="${activeMessageId===m.id&&activeCitationId===c.citation_id}" title="${esc(doc(c.docId)?.name||'Source')}"><b>${j+1}</b>${esc((doc(c.docId)?.name||'Source').replace('.pdf',''))} · ${c.anchor?.format==='xlsx'?esc(c.anchor.sheet_name+' '+c.anchor.range):'p.'+c.page}${c.quote?`<small class="citation-preview">${esc(c.quote.replace(/\s+/g,' ').slice(0,110))}</small>`:''}${citationUnavailable(c)?'<small>Precise passage location unavailable.</small>':''}</button>`).join('')}</div>`:''}${m.role==='assistant'?`<div class="message-tools"><span>Grounded answer</span><button data-note-answer="${i}" ${!notesReady?'disabled':''}>Add to notes ↗</button></div>`:''}</article>`}
+function messageHTML(m,i){return `<article class="message ${m.role==='assistant'?'assistant':m.name===directory[0].name?'own':'peer'}"><div class="message-meta"><strong>${m.role==='assistant'?'<span class="tiny-brand">≡</span> ':''}${esc(m.name)}</strong><time>${esc(m.time)}</time></div><div class="message-body">${esc(m.text).replace(/\n/g,'<br>')}</div>${m.citations?.length?`<div class="citation-links">${m.citations.some(c=>c.evidence_role==='legacy-context')?'<small>Retrieved sources for this older answer; passage usage was not recorded.</small>':''}${m.citations.map((c,j)=>`<button data-citation="${esc(c.citation_id)}" data-turn="${esc(m.id)}" aria-pressed="${activeMessageId===m.id&&activeCitationId===c.citation_id}" title="${esc(doc(c.docId)?.name||'Source')}"><b>${j+1}</b>${esc((doc(c.docId)?.name||'Source').replace('.pdf',''))} · ${anchorLabel(c.anchor)||'p.'+c.page}${c.quote?`<small class="citation-preview">${esc(c.quote.replace(/\s+/g,' ').slice(0,110))}</small>`:''}${citationUnavailable(c)?'<small>Precise passage location unavailable.</small>':''}</button>`).join('')}</div>`:''}${m.role==='assistant'?`<div class="message-tools"><span>Grounded answer</span><button data-note-answer="${i}" ${!notesReady?'disabled':''}>Add to notes ↗</button></div>`:''}</article>`}
 
+// "Regions A3:F3" or "Slide 4" reads better than a page number.
+function anchorLabel(a){return a?.format==='xlsx'?esc(a.sheet_name+' '+a.range):a?.format==='pptx'?'Slide '+(a.slide_index+1):''}
 function sourceTabs(){let ds=[...new Map([...scopeDocs(),...tempCitations.map(c=>doc(c.docId)).filter(Boolean)].map(d=>[d.id,d])).values()];if(docFilter==='cited'&&tempCitations.length)ds=ds.filter(d=>tempCitations.some(c=>c.docId===d.id));return ds.map(d=>`<button data-source="${d.id}" class="${activeDocId===d.id?'active':''}">${ico('file')}<span>${esc(d.name)}</span>${tempCitations.some(c=>c.docId===d.id)?'<b>↗</b>':''}</button>`).join('')}
 // Which viewer a file's original would open in, if that viewer is enabled.
 function viewerFor(d){
  const v=window.CitelyAPI.viewers||{},name=d?.name||'';
- return v.docx&&/\.docx$/i.test(name)?'docx':v.xlsx&&/\.xlsx$/i.test(name)?'xlsx':null;
+ return v.docx&&/\.docx$/i.test(name)?'docx':v.xlsx&&/\.xlsx$/i.test(name)?'xlsx':v.pptx&&/\.pptx$/i.test(name)?'pptx':null;
 }
 function viewerKind(d){
  if(!d||viewerFailed.has(d.id)||!originalInfo.get(d.id)?.has)return null;
  return viewerFor(d);
 }
 const viewerModule=id=>viewerModules[viewerKinds.get(id)];
+// Spreadsheets and decks address their own units (cells, shapes) and scroll
+// themselves; documents are text ranges inside the paper.
+const pagedViewer=kind=>kind==='xlsx'||kind==='pptx';
 function paperHTML(){
  const d=activeDoc();if(!d)return '<div class="empty"><h3>No source files yet.</h3><p>Add ready files to this folder to begin.</p></div>';
  const kind=viewerKind(d);
- // A spreadsheet scales itself (CSS zoom would skew the grid's geometry).
- if(kind)return `<div class="original-paper${kind==='xlsx'?' original-sheet':''}" id="paper"${kind==='xlsx'?'':` style="--zoom:${zoom/100}"`}><div class="original-host" data-original-host data-viewer-kind="${kind}" data-document-id="${esc(d.id)}">${viewerRoots.has(d.id)?'':'<p role="status" class="original-status">Opening the original document…</p>'}</div></div>`;
+ // Spreadsheets and decks scale themselves (CSS zoom would skew their geometry).
+ if(kind)return `<div class="original-paper${kind==='xlsx'?' original-sheet':kind==='pptx'?' original-slides':''}" id="paper"${pagedViewer(kind)?'':` style="--zoom:${zoom/100}"`}><div class="original-host" data-original-host data-viewer-kind="${kind}" data-document-id="${esc(d.id)}">${viewerRoots.has(d.id)?'':'<p role="status" class="original-status">Opening the original document…</p>'}</div></div>`;
  const page=pageFor(d.id,currentPage);
  let text=page?`<p class="page-text" data-page-text data-document-id="${esc(d.id)}" data-page-number="${currentPage}"></p>`:`<p role="status">${pageLoading.has(d.id)?'Loading page text…':esc(pageErrors.get(d.id)||'Page text unavailable.')} ${pageLoading.has(d.id)?'':`<button class="text-button" data-retry-page="${esc(d.id)}">Retry</button>`}</p>`;
  return `<article class="paper ${landscape?'landscape':''} ${highlightTool?'highlight-enabled':''}" id="paper" style="--zoom:${zoom/100}"><header class="paper-brand"><strong>Citely</strong><span>${esc(d.name.replace('.pdf','').toUpperCase())}</span></header><div class="paper-kicker">${String(currentPage).padStart(2,'0')} / EXTRACTED DOCUMENT TEXT</div><h1>${esc(d.name)}</h1><div class="paper-rule"></div><h3>Extracted document text</h3>${text}<div class="paper-foot"><span>EXTRACTED SOURCE TEXT</span><b>${currentPage}</b></div></article>`;
 }
-function highlightsHTML(){if(!annotationsReady)return `<p role="status" class="empty-highlights">${esc(annotationError||'Loading annotations…')}${annotationError?'<button class="text-button" id="retry-annotations">Retry</button>':''}</p>`;return savedAnnotations.length?savedAnnotations.map(a=>`<div class="highlight-card"><button data-annotation="${esc(a.id)}"><small>${esc(doc(a.document_id)?.name||'Document')} · ${a.anchor?.format==='xlsx'?esc(a.anchor.sheet_name+' '+a.anchor.range):'p.'+a.page_number}</small><q>${esc(a.quote)}</q>${annotationUnavailable(a)?'<small>Highlight belongs to an older extraction or has no precise location.</small>':''}</button><button class="remove-highlight" data-delete-annotation="${esc(a.id)}" aria-label="Delete highlight from ${esc(doc(a.document_id)?.name||'document')}, page ${a.page_number}" ${annotationBusy?'disabled':''}>×</button></div>`).join(''):'<p class="empty-highlights">A good passage is worth keeping.<br>Your highlights will appear here.</p>'}
+function highlightsHTML(){if(!annotationsReady)return `<p role="status" class="empty-highlights">${esc(annotationError||'Loading annotations…')}${annotationError?'<button class="text-button" id="retry-annotations">Retry</button>':''}</p>`;return savedAnnotations.length?savedAnnotations.map(a=>`<div class="highlight-card"><button data-annotation="${esc(a.id)}"><small>${esc(doc(a.document_id)?.name||'Document')} · ${anchorLabel(a.anchor)||'p.'+a.page_number}</small><q>${esc(a.quote)}</q>${annotationUnavailable(a)?'<small>Highlight belongs to an older extraction or has no precise location.</small>':''}</button><button class="remove-highlight" data-delete-annotation="${esc(a.id)}" aria-label="Delete highlight from ${esc(doc(a.document_id)?.name||'document')}, page ${a.page_number}" ${annotationBusy?'disabled':''}>×</button></div>`).join(''):'<p class="empty-highlights">A good passage is worth keeping.<br>Your highlights will appear here.</p>'}
 
 function markDirty(){editRevision++;dirty=true;const s=$('#save-state');if(s)s.textContent='Unsaved changes'}
 async function saveChanges(){
@@ -210,9 +215,16 @@ async function showCitation(turnId,citationId){
 function updatePreviewSettings(){if(!activeDoc())return;annotationRecords[activeDocId]={...annotations(activeDocId),layout:landscape?'landscape':'portrait',zoom};dirtyAnn.add(activeDocId);markDirty();render()}
 async function addHighlight(value){if(savedAnnotations.some(a=>R.annotationKey(a)===R.annotationKey(value)))return false;const a=await window.CitelyAPI.createAnnotation(conversationId(),value);if(!savedAnnotations.some(x=>x.id===a.id))savedAnnotations.push(a);return true}
 
+// The part of a citation's anchor an annotation stores; a slide citation must
+// be narrowed to one shape or cell (it then has a quote) to be kept as one.
+function keptAnchor(a){
+ if(a?.format==='xlsx')return {format:'xlsx',sheet_name:a.sheet_name,sheet_index:a.sheet_index,range:a.range};
+ if(a?.format==='pptx'&&a.quote)return {format:'pptx',slide_index:a.slide_index,shape_id:a.shape_id,row:a.row??null,col:a.col??null,quote:a.quote,...(Number.isInteger(a.offset)?{offset:a.offset}:{})};
+ return null;
+}
 async function keepCitations(){
  if(annotationBusy||!annotationsReady)return;annotationBusy=true;render();let added=0,existing=0,skipped=0,failed=0;
- try{for(const original of tempCitations){const page=pageFor(original.docId,original.page),c=R.browserCitation(page,original);if(!R.locatable(page,c)){warnCitation(c);skipped++;continue}try{const made=await addHighlight({document_id:c.docId,workspace_id:currentSpace,kind:'citation',citation_id:c.citation_id,page_number:c.page,quote:page.text.slice(c.page_char_start,c.page_char_end),page_char_start:c.page_char_start,page_char_end:c.page_char_end,extraction_version:page.extraction_version,...(c.anchor?.format==='xlsx'?{anchor:{format:'xlsx',sheet_name:c.anchor.sheet_name,sheet_index:c.anchor.sheet_index,range:c.anchor.range}}:{})});made?added++:existing++}catch(e){failed++;annotationError=e.message}}
+ try{for(const original of tempCitations){const page=pageFor(original.docId,original.page),c=R.browserCitation(page,original);if(!R.locatable(page,c)){warnCitation(c);skipped++;continue}try{const made=await addHighlight({document_id:c.docId,workspace_id:currentSpace,kind:'citation',citation_id:c.citation_id,page_number:c.page,quote:page.text.slice(c.page_char_start,c.page_char_end),page_char_start:c.page_char_start,page_char_end:c.page_char_end,extraction_version:page.extraction_version,...(keptAnchor(c.anchor)?{anchor:keptAnchor(c.anchor)}:{})});made?added++:existing++}catch(e){failed++;annotationError=e.message}}
  notifyStatus(`${added} citations saved${existing?'; '+existing+' already saved':''}${skipped?'; '+skipped+' unavailable (no precise range)':''}${failed?'; '+failed+' failed: '+annotationError:''}.`);
  }finally{annotationBusy=false;render()}
 }
@@ -349,7 +361,7 @@ function mountOriginal(){
  const id=host.dataset.documentId,kind=host.dataset.viewerKind,root=viewerRoots.get(id);
  if(root){
   if(root.parentNode!==host){host.replaceChildren(root);viewerModule(id)?.attached?.(root)}
-  if(kind==='xlsx')viewerModule(id).setZoom(root,zoom/100);
+  if(pagedViewer(kind))viewerModule(id).setZoom(root,zoom/100);
   paintOriginal(id);scrollOriginalToPage(id,root);return;
  }
  if(viewerLoads.has(id))return;
@@ -359,28 +371,29 @@ function mountOriginal(){
    const [mod,data]=await Promise.all([window.CitelyAPI.loadViewer(kind),window.CitelyAPI.originalFile(id)]);
    viewerModules[kind]=mod;viewerKinds.set(id,kind);
    const made=await mod.render(data);viewerRoots.set(id,made);
-   if(kind==='xlsx')bindSheetViewer(id,made);
+   if(pagedViewer(kind))bindPagedViewer(id,made);
    // Keep a few rendered originals for quick switching; drop the oldest.
    while(viewerRoots.size>3){const oldest=viewerRoots.keys().next().value;viewerModule(oldest)?.destroy?.(viewerRoots.get(oldest));viewerRoots.delete(oldest);viewerPage.delete(oldest);viewerRevealed.delete(oldest)}
   }catch(e){if(!e?.isCancelled){viewerFailed.add(id);if(epoch===deskEpoch)notifyStatus('The original could not be displayed, so the extracted text is shown.')}}
   finally{viewerLoads.delete(id);if(epoch===deskEpoch)render()}
  })());
 }
-// The spreadsheet viewer reports sheet changes and finished cell selections.
-function bindSheetViewer(id,root){
- root.addEventListener('viewer-sheet',e=>{if(activeDoc()?.id!==id)return;currentPage=e.detail.index+1;viewerPage.set(id,currentPage);const label=$('.page-control span');if(label)label.textContent=`${currentPage} / ${activeDoc()?.pages||1}`});
+// Paged viewers report page (sheet/slide) changes; the spreadsheet viewer
+// also reports finished cell selections.
+function bindPagedViewer(id,root){
+ root.addEventListener('viewer-page',e=>{if(activeDoc()?.id!==id)return;currentPage=e.detail.index+1;viewerPage.set(id,currentPage);const label=$('.page-control span');if(label)label.textContent=`${currentPage} / ${activeDoc()?.pages||1}`});
  root.addEventListener('viewer-select',e=>{if(highlightTool&&e.detail)void captureCellHighlight(id,root,e.detail)});
 }
-// A cell anchor counts only against the extraction it was made on.
-function sheetTarget(id,item){
- const a=item.anchor;if(!a||a.format!=='xlsx')return null;
+// A cell or shape anchor counts only against the extraction it was made on.
+function anchorTarget(id,item){
+ const a=item.anchor;if(!a||a.format!==viewerKinds.get(id))return null;
  const page=pageFor(id,item.page??item.page_number);
  if(!page?.extraction_version||item.extraction_version!==page.extraction_version)return null;
- return {sheet_name:a.sheet_name,sheet_index:a.sheet_index,range:a.range,cells:a.cells};
+ return {...a};
 }
-function paintSheet(id,root,mod){
+function paintPaged(id,root,mod){
  const targets=[],actives=[];let activeMissing=false;
- const add=(item,classes,active)=>{const t=sheetTarget(id,item);if(!t){if(active)activeMissing=true;return}targets.push({...t,classes,active});actives.push(active)};
+ const add=(item,classes,active)=>{const t=anchorTarget(id,item);if(!t){if(active)activeMissing=true;return}targets.push({...t,classes,active});actives.push(active)};
  for(const c of tempCitations.filter(c=>c.docId===id&&(c.evidence_role==='cited'||c.citation_id===activeCitationId))){const active=c.citation_id===activeCitationId;add(c,active?['citation-range','current-citation']:['citation-range'],active)}
  for(const a of savedAnnotations.filter(a=>a.document_id===id)){const active=activeCitationId==='saved:'+a.id;add(a,active?['permanent-mark','current-citation']:['permanent-mark'],active)}
  const placed=mod.setTargets(root,targets);
@@ -389,7 +402,18 @@ function paintSheet(id,root,mod){
  // reader's own scrolling is never undone.
  const active=targets.find((t,i)=>t.active&&placed[i]),key=activeCitationId+'|'+activeMessageId;
  if(active&&viewerRevealed.get(id)!==key){viewerRevealed.set(id,key);mod.reveal(root,active)}
- if(activeMissing)setHint('This citation has no cell location in this spreadsheet, so it cannot be highlighted here.');
+ if(activeMissing)setHint(viewerKinds.get(id)==='pptx'?'This citation could not be placed on the slide, so it cannot be highlighted here.':'This citation has no cell location in this spreadsheet, so it cannot be highlighted here.');
+}
+async function captureSlideHighlight(id,range,selection){
+ const root=viewerRoots.get(id),mod=viewerModule(id);if(!root||!mod)return;
+ if(!originalInfo.get(id)?.compatible){notifyStatus('Highlights can only be saved in the extracted text for this document.');return}
+ const {anchor,error}=mod.selectionAnchor(root,range);if(error){notifyStatus(error);return}
+ const page=pageFor(id,anchor.slide_index+1);
+ if(!page?.extraction_version){notifyStatus('This slide is still loading. Select the passage again in a moment.');return}
+ annotationBusy=true;notifyStatus('Saving highlight…');
+ try{await addHighlight({document_id:id,workspace_id:currentSpace,kind:'manual-highlight',page_number:anchor.slide_index+1,quote:anchor.quote,extraction_version:page.extraction_version,anchor});selection.removeAllRanges();annotationBusy=false;notifyStatus('Highlight saved.');render()}
+ catch(e){notifyStatus('Highlight not saved: '+e.message+' Select the passage again to retry.')}
+ finally{annotationBusy=false}
 }
 async function captureCellHighlight(id,root,anchor){
  if(annotationBusy){notifyStatus('Still saving the previous highlight. Select the cells again in a moment.');return}
@@ -405,9 +429,9 @@ async function captureCellHighlight(id,root,anchor){
 }
 function paintOriginal(id){
  const root=viewerRoots.get(id),mod=viewerModule(id);if(!root||!mod)return;
- if(viewerKinds.get(id)==='xlsx'){
+ if(pagedViewer(viewerKinds.get(id))){
   if(!originalInfo.get(id)?.compatible){mod.setTargets(root,[]);setHint('Highlights from the extracted text are not shown on this original because it differs from it.');return}
-  return paintSheet(id,root,mod);
+  return paintPaged(id,root,mod);
  }
  mod.clearMarks(root);
  // An original attached despite not matching the stored extraction: its
@@ -433,11 +457,14 @@ function scrollOriginalToPage(id,root){
  if(viewerPage.get(id)===currentPage)return;viewerPage.set(id,currentPage);
  const mod=viewerModule(id);
  if(viewerKinds.get(id)==='xlsx'){mod.showSheet(root,currentPage-1);return}
+ if(viewerKinds.get(id)==='pptx'){mod.showSlide(root,currentPage-1);return}
  const pages=mod?.pages?.(root)||[];pages[currentPage-1]?.scrollIntoView({block:'start'});
 }
 async function captureOriginalHighlight(id,range,selection){
- // Spreadsheet highlights come from cell selection (viewer-select), not text.
+ // Spreadsheet highlights come from cell selection (viewer-select), not text;
+ // a slide selection becomes a shape anchor.
  if(viewerKinds.get(id)==='xlsx')return;
+ if(viewerKinds.get(id)==='pptx')return captureSlideHighlight(id,range,selection);
  const root=viewerRoots.get(id),mod=viewerModule(id);if(!root||!mod)return;
  if(!originalInfo.get(id)?.compatible){notifyStatus('Highlights can only be saved in the extracted text for this document.');return}
  const anchor=mod.selectionAnchor(root,mod.collectText(root),range);
@@ -454,7 +481,7 @@ async function captureOriginalHighlight(id,range,selection){
 function pageFor(id,page){return pageCache.get(id)?.find(p=>p.page===page)}
 function notifyStatus(message){statusMessage=message;toast(message);const hint=$('#highlight-hint');if(hint)hint.textContent=message}
 function warnCitation(c){if(!window.CitelyAPI.development||warnedCitations.has(c.citation_id))return;warnedCitations.add(c.citation_id);console.warn('Unlocatable citation',{citation_id:c.citation_id,page_char_start:c.page_char_start,page_char_end:c.page_char_end})}
-function citationUnavailable(c){const page=pageFor(c.docId,c.page);if(c.anchor?.format==='xlsx'&&viewerKind(doc(c.docId))==='xlsx')return !!page&&page.extraction_version!==c.extraction_version;if(!page)return !Number.isInteger(c.page_char_start)||!Number.isInteger(c.page_char_end);const missing=!R.locatable(page,c);if(missing)warnCitation(c);return missing}
+function citationUnavailable(c){const page=pageFor(c.docId,c.page);if(c.anchor?.format&&viewerKind(doc(c.docId))===c.anchor.format)return !!page&&page.extraction_version!==c.extraction_version;if(!page)return !Number.isInteger(c.page_char_start)||!Number.isInteger(c.page_char_end);const missing=!R.locatable(page,c);if(missing)warnCitation(c);return missing}
 function annotationUnavailable(a){const page=pageFor(a.document_id,a.page_number);if(a.anchor)return !!page&&page.extraction_version!==a.extraction_version;return page&&!R.locatable(page,a)}
 function loadPageText(id){
  if(pageRequests.has(id))return pageRequests.get(id);

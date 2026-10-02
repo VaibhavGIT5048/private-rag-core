@@ -54,11 +54,16 @@ export interface SourceChunk {
   content: string
   /** Where the passage sits in the original file, for natively parsed
    *  spreadsheets: sheet + A1 range, narrowed to the cited cells. */
-  anchor?: CellAnchor | null
+  anchor?: CellAnchor | SlideAnchor | null
 }
 
 export interface CellAnchor {
   format: 'xlsx'; sheet_name: string; sheet_index: number; range: string; cells?: string[]
+}
+/** A shape (or table cell/row) on a slide, with the cited characters when narrowed to one shape or cell. */
+export interface SlideAnchor {
+  format: 'pptx'; slide_index: number; shape_id: number; row?: number | null; col?: number | null;
+  cells?: [number, number][]; quote?: string; offset?: number; occurrence?: number
 }
 
 export interface QueryResponse {
@@ -141,7 +146,7 @@ export interface AnnotationCreate {
   page_number: number; quote: string; citation_id?: string | null;
   page_char_start?: number | null; page_char_end?: number | null; extraction_version: string;
   /** A highlight made in the spreadsheet viewer: cells rather than characters. */
-  anchor?: Omit<CellAnchor, 'cells'> | null;
+  anchor?: Omit<CellAnchor, 'cells'> | Omit<SlideAnchor, 'cells'> | null;
 }
 export interface Annotation extends AnnotationCreate {
   id: string; conversation_id: string; created_at: string; updated_at: string;
