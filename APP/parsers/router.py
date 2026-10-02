@@ -24,6 +24,7 @@ from APP.parsers.adapters import (
     MistralOcrParser,
 )
 from APP.parsers.base import DocumentParser, ParseResult, is_extraction_acceptable
+from APP.parsers.pptx_native import LocalPptxParser
 from APP.parsers.xlsx_native import LocalXlsxParser
 
 logger = logging.getLogger("rag_api.parsers")
@@ -34,6 +35,7 @@ _local_csv = LocalCsvParser()
 _azure_di = AzureDocumentIntelligenceParser()
 _mistral = MistralOcrParser()
 _local_xlsx = LocalXlsxParser()   # only when NATIVE_CHUNKS_XLSX is on
+_local_pptx = LocalPptxParser()   # only when NATIVE_CHUNKS_PPTX is on
 
 # Extension -> ordered tiers. First that is available AND returns acceptable
 # output wins; otherwise the next is tried.
@@ -46,7 +48,7 @@ ROUTING: dict[str, tuple[DocumentParser, ...]] = {
     ".log":   (_local_text,),
     ".csv":   (_local_csv,),          # never leaves the process, by design
     ".docx":  (_azure_di,),
-    ".pptx":  (_azure_di,),
+    ".pptx":  (_local_pptx, _azure_di),
     ".xlsx":  (_local_xlsx, _azure_di),
     ".png":   (_azure_di, _mistral),
     ".jpg":   (_mistral, _azure_di),

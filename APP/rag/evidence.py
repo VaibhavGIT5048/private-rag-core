@@ -64,15 +64,24 @@ def native_anchor_for(meta: dict, text: str, quote: str | None) -> dict | None:
     if not found:
         return anchor
     start, end = found
-    hits = [ref for s, e, ref in spans if s < end and e > start]
+    hits = [(s, e, ref) for s, e, ref in spans if s < end and e > start]
     if not hits:
         return anchor
     if anchor.get("format") == "xlsx":
-        cells = list(dict.fromkeys(ref["range"] for ref in hits))
+        cells = list(dict.fromkeys(ref["range"] for _, _, ref in hits))
         anchor["range"] = _bounding_range(cells)
         anchor["cells"] = cells
-    elif len({tuple(sorted(ref.items())) for ref in hits}) == 1:
-        anchor.update(hits[0])
+    elif len(hits) == 1:
+        # One shape or one table cell: keep exactly the cited characters of
+        # it, and where they start in that shape's own text.
+        s, e, ref = hits[0]
+        a, b = max(s, start), min(e, end)
+        if "col" in ref:
+            anchor["col"] = ref["col"]
+        anchor["quote"] = text[a:b]
+        anchor["offset"] = ref.get("node_offset", 0) + (a - s)
+    else:
+        anchor["cells"] = [[ref["row"], ref["col"]] for _, _, ref in hits if "col" in ref]
     return anchor
 
 

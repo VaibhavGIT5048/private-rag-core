@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -261,6 +261,19 @@ class XlsxAnchor(BaseModel):
     range: str = Field(pattern=r"^[A-Z]{1,3}[1-9][0-9]{0,6}(:[A-Z]{1,3}[1-9][0-9]{0,6})?$")
 
 
+class PptxAnchor(BaseModel):
+    """A highlight made on a slide: characters inside one shape or table cell."""
+    model_config = ConfigDict(extra="forbid")
+    format: Literal["pptx"]
+    slide_index: int = Field(ge=0, le=10_000)
+    shape_id: int = Field(ge=0)
+    row: int | None = Field(default=None, ge=0)
+    col: int | None = Field(default=None, ge=0)
+    quote: str = Field(min_length=1, max_length=20_000)
+    # Which occurrence of the quote inside that shape or cell (0 = first).
+    occurrence: int = Field(default=0, ge=0)
+
+
 class AnnotationCreate(BaseModel):
     document_id: str
     workspace_id: str = ""
@@ -277,7 +290,7 @@ class AnnotationCreate(BaseModel):
     extraction_version: str = ""
     # Where the highlight sits in the original file, for viewers that address
     # their own units (spreadsheet cells). Optional; text highlights omit it.
-    anchor: XlsxAnchor | None = None
+    anchor: Annotated[XlsxAnchor | PptxAnchor, Field(discriminator="format")] | None = None
 
 
 class AnnotationUpdate(BaseModel):

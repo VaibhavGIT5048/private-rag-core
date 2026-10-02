@@ -798,10 +798,13 @@ def create_app() -> FastAPI:
                 raise HTTPException(status_code=422, detail="Highlight range and quote must match the exact page text (UTF-16 offsets)")
 
         if payload.anchor is not None:
-            # A cell highlight is only meaningful against the extraction it was
-            # made on, and its sheet is the page the extracted text keeps.
-            if payload.page_number != payload.anchor.sheet_index + 1:
-                raise HTTPException(status_code=422, detail="page_number must be the anchor's sheet position + 1")
+            # A cell or slide highlight is only meaningful against the extraction
+            # it was made on, and its sheet or slide is the page the text keeps.
+            position = payload.anchor.sheet_index if payload.anchor.format == "xlsx" else payload.anchor.slide_index
+            if payload.page_number != position + 1:
+                raise HTTPException(status_code=422, detail="page_number must be the anchor's sheet or slide position + 1")
+            if payload.anchor.format == "pptx" and (payload.anchor.row is None) != (payload.anchor.col is None):
+                raise HTTPException(status_code=422, detail="A table cell needs both row and col")
             pages = get_service(request).get_document_pages(payload.document_id, current_user['id']) or []
             page = next((p for p in pages if p['page'] == payload.page_number), None)
             if not page or not payload.extraction_version or payload.extraction_version != page['extraction_version']:
