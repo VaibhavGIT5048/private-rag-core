@@ -56,18 +56,18 @@ async function boot(){try{const user=await window.CitelyAPI.init();directory=[{i
 async function loadDesk(){
  // Opening another conversation while this one is still loading must not let
  // this load finish into it: every continuation checks it is still current.
- const target=deskId;
+ const epoch=deskEpoch,stale=()=>epoch!==deskEpoch;
  const f=space().folders.find(f=>f.id===deskId),d=doc(deskId);
  if(!f&&!d){deskId=null;history.replaceState(null,'',window.CitelyAPI.asset('/studio.html'));toast('This item is no longer available.');return}
  desk={type:f?'folder':'file',id:deskId,name:f?.name||d.name};
- const record=await readRecord(workKey());if(deskId!==target)return;work=record;
- if(!work){work=newWork();if(desk.type==='file'){const history=await window.CitelyAPI.history(desk.id);if(deskId!==target)return;work.messages=history.flatMap(t=>[{id:t.id+'-question',role:'user',name:directory[0].name,text:t.question,time:new Date(t.created_at).toLocaleTimeString(),citations:[]},{id:t.id,role:'assistant',name:'Citely',text:t.answer,time:new Date(t.created_at).toLocaleTimeString(),citations:mapCitations(t.sources,desk.id)}]);}}
+ const record=await readRecord(workKey());if(stale())return;work=record;
+ if(!work){work=newWork();if(desk.type==='file'){const history=await window.CitelyAPI.history(desk.id);if(stale())return;work.messages=history.flatMap(t=>[{id:t.id+'-question',role:'user',name:directory[0].name,text:t.question,time:new Date(t.created_at).toLocaleTimeString(),citations:[]},{id:t.id,role:'assistant',name:'Citely',text:t.answer,time:new Date(t.created_at).toLocaleTimeString(),citations:mapCitations(t.sources,desk.id)}]);}}
  work.notes ||= '';work.messages.forEach(m=>{m.id ||= uid();m.citations=mapCitations(m.citations||[],desk.id)});
  chatBase=JSON.stringify(chatSnapshot());annotationRecords={};
  const last=work.messages.filter(m=>m.role==='assistant').at(-1);tempCitations=last?.citations||[];activeMessageId=last?.id||null;
  activeDocId=tempCitations[0]?.docId||scopeDocs()[0]?.id;currentPage=tempCitations[0]?.page||1;setActiveView();docFilter=tempCitations.length?'cited':'all';
  render();
- await Promise.allSettled([loadNotes(),loadAnnotations(),...[...new Set([...scopeDocs().map(d=>d.id),...tempCitations.map(c=>c.docId)])].map(async id=>{const d={id};try{annotationRecords[d.id]=await readRecord('view:'+d.id)||{layout:'portrait',zoom:100}}catch(e){notifyStatus(e.message)}await loadPageText(d.id)})]);if(deskId!==target)return;setActiveView();render();
+ await Promise.allSettled([loadNotes(),loadAnnotations(),...[...new Set([...scopeDocs().map(d=>d.id),...tempCitations.map(c=>c.docId)])].map(async id=>{const d={id};try{const view=await readRecord('view:'+d.id);if(stale())return;annotationRecords[d.id]=view||{layout:'portrait',zoom:100}}catch(e){if(!stale())notifyStatus(e.message)}await loadPageText(d.id)})]);if(stale())return;setActiveView();render();
 }
 function setActiveView(){const a=annotations(activeDocId);landscape=a.layout==='landscape';zoom=a.zoom||100;currentPage=Math.min(currentPage,activeDoc()?.pages||1)}
 function modeButton(){return `<button class="icon-button appearance" data-mode title="Switch to ${dark?'light':'dark'} mode" aria-label="Switch to ${dark?'light':'dark'} mode">${ico('sun')}</button>`}
@@ -115,10 +115,14 @@ function bindFileItems(){$$('[data-folder]').forEach(b=>b.onclick=()=>{folderId=
 // late response can land in another view. Otherwise it falls back to a full
 // reload — exactly the old behaviour — so data integrity never depends on it.
 let leavingConfirmed=false;
+// Incremented whenever the conversation view is torn down. A read that
+// resolves after its view is gone sees a different epoch and does nothing.
+let deskEpoch=0;
 const studioUrl=q=>window.CitelyAPI.asset('/studio.html')+q;
 const deskUrl=id=>studioUrl('?desk='+encodeURIComponent(id)+'&space='+encodeURIComponent(currentSpace));
-function deskIdle(){return window.CitelyAPI.inflight()===0&&!busy&&!annotationBusy}
+function deskIdle(){return window.CitelyAPI.inflightWrites()===0&&!busy&&!annotationBusy}
 function resetDeskState(){
+ deskEpoch++;
  savedAnnotations=[];annotationsReady=false;annotationError='';annotationBusy=false;
  noteBase={revision:0,content:''};notesReady=false;noteError='';activeCitationId=null;activeMessageId=null;
  statusMessage='';citationNavigation++;chatBase='';warnedCitations.clear();
@@ -312,16 +316,16 @@ function loadPageText(id){
  pageRequests.set(id,pending);return pending;
 }
 async function loadAnnotations(){
- annotationsReady=false;annotationError='';render();
- try{savedAnnotations=await window.CitelyAPI.annotations(conversationId());annotationsReady=true}catch(e){annotationError=e.message}finally{render()}
+ const epoch=deskEpoch;annotationsReady=false;annotationError='';render();
+ try{const list=await window.CitelyAPI.annotations(conversationId());if(epoch!==deskEpoch)return;savedAnnotations=list;annotationsReady=true}catch(e){if(epoch===deskEpoch)annotationError=e.message}finally{if(epoch===deskEpoch)render()}
 }
 async function loadNotes(){
- notesReady=false;noteError='';render();
- try{const latest=await window.CitelyAPI.note(conversationId());noteBase=latest;
+ const epoch=deskEpoch;notesReady=false;noteError='';render();
+ try{const latest=await window.CitelyAPI.note(conversationId());if(epoch!==deskEpoch)return;noteBase=latest;
  // Preserve legacy notes as a visible, unsaved draft until the user explicitly saves them.
  if(latest.revision||!work.notes)work.notes=latest.content;else dirty=true;
  notesReady=true;
- }catch(e){noteError=e.message}finally{render()}
+ }catch(e){if(epoch===deskEpoch)noteError=e.message}finally{if(epoch===deskEpoch)render()}
 }
 async function deleteHighlight(id){
  if(annotationBusy)return;annotationBusy=true;render();
@@ -331,14 +335,16 @@ async function openAnnotation(id){
  const a=savedAnnotations.find(a=>a.id===id);if(!a)return;
  activeDocId=a.document_id;currentPage=a.page_number;docFilter='all';mobilePane='document';activeMessageId=null;activeCitationId='saved:'+a.id;
  tempCitations=[{...a,docId:a.document_id,page:a.page_number,citation_id:activeCitationId}];setActiveView();currentPage=a.page_number;render();
+ const epoch=deskEpoch;
  if(!pageCache.has(a.document_id))await loadPageText(a.document_id);
+ if(epoch!==deskEpoch)return;
  if(!R.locatable(pageFor(a.document_id,a.page_number),a)){notifyStatus('This highlight belongs to an older extraction or its precise passage location is unavailable.');render();return}
  render();requestAnimationFrame(()=>{const target=document.getElementById('citation-'+encodeURIComponent(activeCitationId));target?.scrollIntoView({block:'center'});target?.focus({preventScroll:true})});
 }
 async function copyNote(text,selector){try{await navigator.clipboard.writeText(text);toast('Copied.')}catch{const el=$(selector);el.focus();el.select();toast('Select and copy this text.')}}
 async function noteConflict(){
- let latest;
- try{latest=await window.CitelyAPI.note(conversationId())}catch(e){modal('Notes conflict',`<p role="alert">Your unsaved text is preserved. The latest revision could not be loaded: ${esc(e.message)}</p><button class="button" id="retry-conflict">Retry</button>`);$('#retry-conflict').onclick=noteConflict;return}
+ let latest;const epoch=deskEpoch;
+ try{latest=await window.CitelyAPI.note(conversationId());if(epoch!==deskEpoch)return}catch(e){if(epoch!==deskEpoch)return;modal('Notes conflict',`<p role="alert">Your unsaved text is preserved. The latest revision could not be loaded: ${esc(e.message)}</p><button class="button" id="retry-conflict">Retry</button>`);$('#retry-conflict').onclick=noteConflict;return}
  const local=work.notes;
  modal('Notes conflict',`<p role="alert">409 Conflict: a newer note revision was saved elsewhere. Your unsaved text is preserved.</p><label class="field">Your unsaved version<textarea id="conflict-local" readonly>${esc(local)}</textarea></label><button class="text-button" id="copy-local">Copy your version</button><label class="field">Latest saved version · revision ${latest.revision}<textarea id="conflict-server" readonly>${esc(latest.content)}</textarea></label><button class="text-button" id="copy-server">Copy saved version</button><div class="inline-actions"><button class="button" id="use-server">Reload latest saved version</button><button class="button primary" id="save-local-revision">Save my version as a new revision</button></div><p id="conflict-status" role="status"></p>`);
  $('#copy-local').onclick=()=>copyNote(local,'#conflict-local');$('#copy-server').onclick=()=>copyNote(latest.content,'#conflict-server');
@@ -346,11 +352,11 @@ async function noteConflict(){
  $('#save-local-revision').onclick=async()=>{const button=$('#save-local-revision');button.disabled=true;$('#conflict-status').textContent='Saving a new revision…';try{const saved=await window.CitelyAPI.saveNote(conversationId(),local,latest.revision,currentSpace);noteBase=saved;if(work.notes===local)work.notes=saved.content;dirty=work.notes!==noteBase.content||dirtyAnn.size>0||JSON.stringify(chatSnapshot())!==chatBase;$('#modal').close();notifyStatus('Saved revision '+saved.revision);render()}catch(e){if(e.status===409)await noteConflict();else{$('#conflict-status').textContent=e.message;button.disabled=false}}};
 }
 async function noteHistory(){
- modal('Note history','<p role="status">Loading note history…</p>');
- try{const versions=await window.CitelyAPI.noteHistory(conversationId());
+ const epoch=deskEpoch;modal('Note history','<p role="status">Loading note history…</p>');
+ try{const versions=await window.CitelyAPI.noteHistory(conversationId());if(epoch!==deskEpoch)return;
  modal('Note history',`<p class="modal-description">Restoring appends a new revision. Earlier versions remain available.</p><div class="action-menu">${versions.sort((a,b)=>b.revision-a.revision).map(v=>`<button data-note-revision="${v.revision}">Revision ${v.revision} · ${esc(new Date(v.created_at).toLocaleString())}${v.created_by?' · '+esc(v.created_by):''}</button>`).join('')||'<p>No saved revisions yet.</p>'}</div>`);
  $$('[data-note-revision]').forEach(b=>b.onclick=()=>previewNoteRevision(versions.find(v=>v.revision===Number(b.dataset.noteRevision))));
- }catch(e){modal('Note history',`<p role="alert">${esc(e.message)}</p><button class="button" id="retry-history">Retry</button>`);$('#retry-history').onclick=noteHistory}
+ }catch(e){if(epoch!==deskEpoch)return;modal('Note history',`<p role="alert">${esc(e.message)}</p><button class="button" id="retry-history">Retry</button>`);$('#retry-history').onclick=noteHistory}
 }
 function previewNoteRevision(version){
  const unsaved=work.notes!==noteBase.content;

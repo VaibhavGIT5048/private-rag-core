@@ -103,6 +103,8 @@ jobs:
           context: .
           file: docker/Dockerfile.api
           push: true
+          build-args: |
+            GIT_SHA=${{ github.sha }}
           # The immutable :sha tag is what actually gets deployed, so a rollback
           # is just re-pointing the app at an older sha.
           tags: |
@@ -164,15 +166,19 @@ jobs:
           # dependency gate (Qdrant + chat model probed and fresh). A deploy
           # passes only when both succeed — the same guarantee the old
           # "status":"ok" check gave, now without an LLM call per request.
-          echo "Waiting for $URL/health (liveness) ..."
+          # The previous revision keeps answering while the new one pulls its
+          # image (163 s measured), so liveness alone proved nothing: wait until
+          # /health reports this exact commit.
+          echo "Waiting for $URL/health to report ${{ github.sha }} ..."
           LIVE=""
-          for i in $(seq 1 30); do
+          for i in $(seq 1 42); do
             CODE=$(curl -s -o /tmp/health.json -w "%{http_code}" --max-time 30 "$URL/health" || echo "000")
-            if [ "$CODE" = "200" ]; then LIVE=1; echo "Live after ${i} attempt(s)"; break; fi
-            echo "  attempt $i: HTTP $CODE (cold start can take a few minutes)"
+            if [ "$CODE" = "200" ] && grep -q '"version":"${{ github.sha }}"' /tmp/health.json; then
+              LIVE=1; echo "New revision live after ${i} attempt(s)"; break; fi
+            echo "  attempt $i: HTTP $CODE $(grep -o '"version":"[^"]*"' /tmp/health.json 2>/dev/null)"
             sleep 10
           done
-          [ -n "$LIVE" ] || { echo "::error::Liveness check never returned 200"; exit 1; }
+          [ -n "$LIVE" ] || { echo "::error::The new revision never started answering"; exit 1; }
           echo "Waiting for $URL/ready (dependencies) ..."
           for i in $(seq 1 18); do
             CODE=$(curl -s -o /tmp/ready.json -w "%{http_code}" --max-time 30 "$URL/ready" || echo "000")

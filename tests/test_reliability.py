@@ -95,6 +95,12 @@ class HealthEndpointTests(unittest.TestCase):
         self.assertEqual(body["readiness"], "starting")
         self.assertFalse(body["ready"])
 
+    def test_health_reports_the_build_it_is_running(self):
+        # Lets a deploy prove the new revision, not the previous one, answers.
+        app.state.dependency_monitor = DependencyMonitor(60)
+        with mock.patch.dict("os.environ", {"GIT_SHA": "abc123"}):
+            self.assertEqual(self.client.get("/health").json()["version"], "abc123")
+
     def test_ready_is_503_until_dependencies_are_up(self):
         m = DependencyMonitor(60)
         app.state.dependency_monitor = m

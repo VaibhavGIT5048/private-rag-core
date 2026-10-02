@@ -193,6 +193,8 @@ class HealthStatus(BaseModel):
     ready: bool = False
     readiness: Literal["ready", "starting", "degraded"] = "starting"
     dependencies: dict[str, DependencyState] = Field(default_factory=dict)
+    # Commit the running image was built from ("unknown" outside a CI build).
+    version: str = "unknown"
 
 
 # --------------------------------------------------------------------------- #

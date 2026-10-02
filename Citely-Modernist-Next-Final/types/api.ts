@@ -21,6 +21,7 @@ export interface HealthStatus {
   ready?: boolean
   readiness?: 'ready' | 'starting' | 'degraded'
   dependencies?: Record<string, DependencyState>
+  version?: string
 }
 
 export interface IngestResponse {

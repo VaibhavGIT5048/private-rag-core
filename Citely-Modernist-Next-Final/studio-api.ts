@@ -7,11 +7,12 @@ import * as ranges from './lib/ranges.mjs';
 import {pollUpload} from './lib/upload-poll.mjs';
 import { ensureAwake, markServerReady, markServerUnknown, WAKING_MESSAGE } from './lib/wake';
 const pages = new Map<string, DocumentPage[]>();
-// Requests currently in flight through this bridge. The workspace only swaps
-// views in-page when this is zero, so a response can never arrive after the
-// view it belongs to has been replaced.
-let inflight = 0;
-const track = <T>(p: Promise<T>): Promise<T> => { inflight++; return p.finally(() => { inflight--; }); };
+// Writes (and answers being generated) currently in flight. The workspace only
+// swaps views in-page when this is zero: a write's continuation updates local
+// bookkeeping for the view that started it, so it must not outlive that view.
+// Reads are not counted — their continuations check they are still current.
+let inflightWrites = 0;
+const trackWrite = <T>(p: Promise<T>): Promise<T> => { inflightWrites++; return p.finally(() => { inflightWrites--; }); };
 const send = <T>(path:string, method:string, value:unknown, signal?:AbortSignal) => api.request<T>(path, {method,headers:api.authHeaders({'Content-Type':'application/json'}),body:value === undefined ? undefined : JSON.stringify(value),timeout:TIMEOUTS.query,signal});
 /** Reads are retried after a transient failure (no response, 502/503/504),
  *  waiting for the server to report ready in between. Writes are never retried
@@ -28,12 +29,12 @@ async function retryRead<T>(run: () => Promise<T>, signal?: AbortSignal): Promis
   }
 }
 const request = <T>(path:string, method='GET', value?:unknown, signal?:AbortSignal): Promise<T> =>
-  track(method === 'GET' ? retryRead(() => send<T>(path, method, value, signal), signal) : send<T>(path, method, value, signal));
+  method === 'GET' ? retryRead(() => send<T>(path, method, value, signal), signal) : trackWrite(send<T>(path, method, value, signal));
 const setBootStatus = (text: string) => { const el = document.querySelector('#root .boot span'); if (el) el.textContent = text; };
 const statePath = (key:string) => '/state/' + encodeURIComponent(key);
 const bridge = {
  asset, pages, pendingFiles, ranges, development: process.env.NODE_ENV !== 'production',
- inflight: () => inflight,
+ inflightWrites: () => inflightWrites,
  async init() {
   const session = await adapter.session();
   if (!session) { location.replace(asset('/signin/')); throw Error('Please sign in to open your workspace.'); }
@@ -53,7 +54,7 @@ const bridge = {
  async logout() { await adapter.signOut(); location.assign(asset('/signin/')); },
  async read(key:string) { return request<{value:any;revision:number}>(statePath(key)); },
  async write(key:string,value:unknown,revision:number) { return request<{revision:number;updated:string}>(statePath(key),'PUT',{value,revision}); },
- documents: () => track(retryRead(() => api.listDocuments())),
+ documents: () => retryRead(() => api.listDocuments()),
  deleteDocument: api.deleteDocument,
  async loadPages(id:string, signal?:AbortSignal) { pages.set(id,await request<DocumentPage[]>('/documents/'+encodeURIComponent(id)+'/pages','GET',undefined,signal)); return pages.get(id)!; },
  annotations: (conversation:string) => request<Annotation[]>('/conversations/'+encodeURIComponent(conversation)+'/annotations'),
@@ -65,7 +66,7 @@ const bridge = {
  deleteNote: (conversation:string) => request('/conversations/'+encodeURIComponent(conversation)+'/notes','DELETE'),
  noteHistory: (conversation:string) => request<NoteRevision[]>('/conversations/'+encodeURIComponent(conversation)+'/notes/versions'),
  restoreNote: (conversation:string, revision:number) => request<Note>('/conversations/'+encodeURIComponent(conversation)+'/notes/versions/'+revision+'/restore','POST'),
- history: (id:string) => track(retryRead(() => api.getChatHistory(id))),
+ history: (id:string) => retryRead(() => api.getChatHistory(id)),
  deleteHistory: (id:string) => request('/documents/'+encodeURIComponent(id)+'/history','DELETE'),
  async deleteConversation(spaceId:string, deskId:string, deskType:'file'|'folder') {
   // Order matters only in that each step is independently safe to retry: if
@@ -82,7 +83,7 @@ const bridge = {
  async ask(ids:string[],question:string) {
   if (!ids.length) throw Error('Add a ready document before asking a question.');
   if (ids.length > 25) throw Error('Folder conversations support up to 25 connected documents.');
-  return track(api.query(ids[0],question,INGEST_DEFAULTS.topK,undefined,ids.slice(1)));
+  return trackWrite(api.query(ids[0],question,INGEST_DEFAULTS.topK,undefined,ids.slice(1)));
  },
  startUpload: (file:File,signal?:AbortSignal) => api.ingestAsync({file,...INGEST_DEFAULTS},signal),
  pollUpload: (job:any,options:any) => pollUpload(job,api.getIngestJob,{timeout:TIMEOUTS.ingest,...options}),

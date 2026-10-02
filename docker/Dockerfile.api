@@ -110,6 +110,12 @@ COPY --chown=appuser:appuser APP/ ./APP/
 # to a minimal prompt and build_rag_payload cannot find its template.
 COPY --chown=appuser:appuser prompts/ ./prompts/
 
+# Which commit this image was built from, reported by /health so a deploy can
+# prove the new revision — not the previous one — is answering. Declared last
+# so it never invalidates the cached dependency and model layers above.
+ARG GIT_SHA=unknown
+ENV GIT_SHA=$GIT_SHA
+
 # Expose port and run application
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
