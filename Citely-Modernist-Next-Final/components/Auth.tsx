@@ -5,7 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import Editorial from "./Editorial";
 import { adapter } from "@/lib/adapter";
 import { ApiError } from "@/services/api";
-import { ensureAwake, markServerUnknown, WAKING_MESSAGE, WakeCancelledError } from "@/lib/wake";
+import { ensureAwake, markServerUnknown, wakingMessage, WakeCancelledError } from "@/lib/wake";
 import { ThemeButton, useSession } from "./Shell";
 
 const RETRY_AFTER_WAKE =
@@ -41,9 +41,17 @@ function useWake() {
 }
 
 function WakingStatus({ waking }: { waking: boolean }) {
+  const [elapsed, setElapsed] = useState(0);
+  useEffect(() => {
+    if (!waking) return;
+    const started = Date.now();
+    setElapsed(0);
+    const id = setInterval(() => setElapsed(Date.now() - started), 1000);
+    return () => clearInterval(id);
+  }, [waking]);
   return waking ? (
     <div className="auth-result" role="status">
-      {WAKING_MESSAGE}
+      {wakingMessage(elapsed)}
     </div>
   ) : null;
 }

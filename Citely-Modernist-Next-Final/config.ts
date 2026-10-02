@@ -77,11 +77,13 @@ export const TIMEOUTS = {
   auth: 75_000,
   query: 120_000,
   ingest: 600_000,
-  // Total time we'll wait for a scale-to-zero backend to become ready before
-  // giving up. Must exceed the measured cold start (136 s and 163 s observed
-  // on dev, mostly pulling the image to a fresh node). Individual requests keep their own
-  // timeouts above; this bounds the wait for the server, not each request.
-  wake: Number(process.env.NEXT_PUBLIC_WAKE_BUDGET_MS) || 240_000,
+  // Total time we'll wait for a scale-to-zero backend to answer before giving
+  // up. Over 21 dev cold starts, scale-up to container start took 126–184 s
+  // (pulling the 1.9 GB image to a fresh node), before the platform's own
+  // activation delay and ~12 s of boot — 240 s was too tight. Individual
+  // requests keep their own timeouts above; this bounds the wait for the
+  // server, not each request.
+  wake: Number(process.env.NEXT_PUBLIC_WAKE_BUDGET_MS) || 420_000,
 } as const
 
 export const POLL_MS = {

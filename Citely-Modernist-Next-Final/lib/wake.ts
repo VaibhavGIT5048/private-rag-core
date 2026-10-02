@@ -31,4 +31,12 @@ export function ensureAwake(
 export const markServerReady = waker.markReady;
 export const markServerUnknown = waker.markUnknown;
 
-export const WAKING_MESSAGE = 'Waking up the server — this can take up to a few minutes.';
+export const WAKING_MESSAGE = 'Waking up the server — this usually takes 2–4 minutes.';
+
+/** The waking message with how long the wait has run, so a long cold start
+ *  visibly progresses instead of looking frozen. */
+export function wakingMessage(elapsedMs: number): string {
+  const s = Math.max(0, Math.floor(elapsedMs / 1000));
+  if (s < 5) return WAKING_MESSAGE;
+  return `${WAKING_MESSAGE} ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')} so far.`;
+}

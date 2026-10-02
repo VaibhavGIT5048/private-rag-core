@@ -145,11 +145,13 @@ test('boot survives one transient 503 on every read', async ({page}) => {
   expect(errors).toEqual([]);
 });
 
-test('cold start: the workspace says it is waking up, then opens', async ({page}) => {
-  await mockApi(page, {readySequence: [503, 503, 503, 200]});
+test('cold start: the workspace says it is waking up, counts the wait, then opens', async ({page}) => {
+  // Six failed probes span ~12 s of backoff, long enough for the counter to show.
+  await mockApi(page, {readySequence: [503, 503, 503, 503, 503, 503, 200]});
   await page.goto('studio.html?space=org');
   await expect(page.locator('.boot span')).toHaveText(/Waking up the server/);
-  await expect(page.locator('#file-search')).toBeVisible({timeout: 15000});
+  await expect(page.locator('.boot span')).toHaveText(/0:\d\d so far\./, {timeout: 10000});
+  await expect(page.locator('#file-search')).toBeVisible({timeout: 20000});
 });
 
 test('typing while the workspace re-renders in the background loses no keystrokes', async ({page}) => {

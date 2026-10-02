@@ -5,7 +5,7 @@ const pendingFiles = new Map<string, File>();
 import type { DocumentPage, Annotation, AnnotationCreate, Note, NoteRevision } from './types/api';
 import * as ranges from './lib/ranges.mjs';
 import {pollUpload} from './lib/upload-poll.mjs';
-import { ensureAwake, markServerReady, markServerUnknown, WAKING_MESSAGE } from './lib/wake';
+import { ensureAwake, markServerReady, markServerUnknown, wakingMessage } from './lib/wake';
 const pages = new Map<string, DocumentPage[]>();
 // Writes (and answers being generated) currently in flight. The workspace only
 // swaps views in-page when this is zero: a write's continuation updates local
@@ -46,7 +46,15 @@ const bridge = {
   if (!session.acceptedPrivacyVersion) { location.replace(asset('/home/')); throw Error('Review the privacy policy to continue.'); }
   // Wait for a scale-to-zero backend before the first read, instead of letting
   // that read time out mid-wake. Bounded; a timeout reaches boot()'s Retry.
-  await ensureAwake({ onState: s => { if (s === 'waking') setBootStatus(WAKING_MESSAGE); } });
+  let ticker: ReturnType<typeof setInterval> | undefined;
+  try {
+   await ensureAwake({ onState: s => {
+    if (s !== 'waking' || ticker) return;
+    const started = Date.now();
+    setBootStatus(wakingMessage(0));
+    ticker = setInterval(() => setBootStatus(wakingMessage(Date.now() - started)), 1000);
+   } });
+  } finally { clearInterval(ticker); }
   const profile = await bridge.read('profile');
   const pending = JSON.parse(sessionStorage.getItem('citely.pending-profile') || 'null');
   if(pending?.email === session.user.email) {
