@@ -5,17 +5,15 @@ import { createWaker, WakeCancelledError, WakeTimeoutError } from './wake-core.m
 export { WakeCancelledError, WakeTimeoutError };
 export type WakeState = 'waking' | 'ready';
 
+// "Awake" means the server answers at all. Signing in and opening the
+// workspace need nothing more; waiting for every dependency (the AI service
+// included) blocked sign-in for the whole budget whenever a dependency check
+// was slow after a cold start.
 async function probe(timeoutMs: number): Promise<{ ready: boolean }> {
   try {
-    await api.getReady(undefined, timeoutMs);
+    await api.getLive(timeoutMs);
     return { ready: true };
-  } catch (e) {
-    // A backend deployed before /ready existed answers 404. During that
-    // window, a live /health is the best readiness signal available.
-    if (e instanceof api.ApiError && e.status === 404) {
-      await api.getHealth(undefined, true);
-      return { ready: true };
-    }
+  } catch {
     return { ready: false };
   }
 }

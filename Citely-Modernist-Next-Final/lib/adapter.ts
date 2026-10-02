@@ -26,9 +26,8 @@ export const adapter = {
  connectivity: async (report: (state: Connectivity) => void) => {
   try {
    const health = await api.getHealth();
-   if (health.readiness === 'degraded') return report('degraded');
-   if (health.readiness === 'starting') report('waking');
-   else { markServerReady(); return report('online'); }
+   markServerReady();
+   return report(health.readiness === 'degraded' ? 'degraded' : 'online');
   } catch {
    // No answer within the warm budget: a scale-to-zero replica is most likely
    // starting. Say so, and only call it offline once a bounded wake gives up.

@@ -174,10 +174,10 @@ export function getHealth(signal?: AbortSignal, cold = false) {
   })
 }
 
-/** Dependency readiness. 200 = ready; the backend answers 503 (same body)
- *  while starting or degraded, which `request` surfaces as an ApiError. */
-export function getReady(signal?: AbortSignal, timeout: number = TIMEOUTS.health) {
-  return request<HealthStatus>(ROUTES.ready, { timeout, signal })
+/** Liveness with a caller-chosen budget: answers as soon as the server
+ *  process is up, whatever the state of its dependencies. */
+export function getLive(timeout: number, signal?: AbortSignal) {
+  return request<HealthStatus>(ROUTES.health, { timeout, signal })
 }
 
 /** Fired when the app mounts, to absorb a scale-to-zero cold start during the

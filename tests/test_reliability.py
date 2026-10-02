@@ -58,6 +58,17 @@ class DependencyMonitorTests(unittest.TestCase):
         self.assertEqual(snap["dependencies"]["qdrant"]["state"], "down")
         self.assertEqual(snap["dependencies"]["openai"]["state"], "up")
 
+    def test_a_hanging_probe_is_down_within_the_timeout(self):
+        hang = threading.Event()
+        m = DependencyMonitor(60, probes={"qdrant": lambda s: True, "openai": lambda s: hang.wait(30)}, probe_timeout=0.3)
+        started = time.monotonic()
+        m.check_once(object())
+        hang.set()
+        self.assertLess(time.monotonic() - started, 2.0)
+        snap = m.snapshot()
+        self.assertEqual(snap["dependencies"]["openai"]["state"], "down")
+        self.assertEqual(snap["dependencies"]["qdrant"]["state"], "up")
+
     def test_stale_result_degrades_to_unknown(self):
         m = DependencyMonitor(1)
         m.check_once(_Service())

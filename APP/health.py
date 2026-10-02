@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as ProbeTimeout
 from datetime import datetime, timezone
 from time import monotonic
 from typing import Any, Callable
@@ -30,6 +31,10 @@ logger = logging.getLogger("rag_api.health")
 
 DEPENDENCIES = ("qdrant", "openai")
 STALE_FACTOR = 2.0
+# A probe that has not answered within this long counts as "down". Without it
+# a hung chat completion (the client's own timeout is 10 minutes) kept every
+# dependency "starting", and /ready said not-ready for as long as it hung.
+PROBE_TIMEOUT_SECONDS = 10.0
 
 
 def _probe_qdrant(service: Any) -> bool:
@@ -45,8 +50,11 @@ _PROBES: dict[str, Callable[[Any], bool]] = {"qdrant": _probe_qdrant, "openai": 
 
 
 class DependencyMonitor:
-    def __init__(self, interval_seconds: float, probes: dict[str, Callable[[Any], bool]] | None = None):
+    def __init__(self, interval_seconds: float, probes: dict[str, Callable[[Any], bool]] | None = None,
+                 probe_timeout: float = PROBE_TIMEOUT_SECONDS):
         self.interval = max(1.0, float(interval_seconds))
+        self.probe_timeout = probe_timeout
+        self._pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="dependency-probe")
         self._probes = probes or _PROBES
         self._lock = threading.Lock()
         self._results: dict[str, dict[str, Any]] = {
@@ -58,7 +66,10 @@ class DependencyMonitor:
     def check_once(self, service: Any) -> None:
         for name, probe in self._probes.items():
             try:
-                state = "up" if probe(service) else "down"
+                state = "up" if self._pool.submit(probe, service).result(timeout=self.probe_timeout) else "down"
+            except ProbeTimeout:
+                logger.warning("dependency_probe_timed_out", extra={"dependency": name})
+                state = "down"
             except Exception:  # noqa: BLE001 — any failure means the dependency is unusable
                 logger.warning("dependency_probe_failed", extra={"dependency": name}, exc_info=True)
                 state = "down"

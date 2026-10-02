@@ -4,7 +4,7 @@ import {Page} from '@playwright/test';
  *  Records every request, can fail any path once, delay any path, and script
  *  /ready as a sequence of status codes to simulate a cold start. */
 export type MockOptions = {
-  readySequence?: number[];          // status per /ready call; last value repeats
+  readySequence?: number[];          // status per /health (and /ready) call; last value repeats
   failOnce?: string[];               // path prefixes answering 503 the first time
   delayMs?: Record<string, number>;  // path prefix -> artificial latency
   queryDelayMs?: number;
@@ -25,7 +25,7 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
     ['org:doc1', {content: 'Notes for ALPHA', revision: 1}],
     ['org:doc2', {content: 'Notes for BETA', revision: 1}],
   ]);
-  const log: {method: string; path: string; body?: any; t: number}[] = [];
+  const log: {method: string; path: string; body?: any; t: number; status?: number}[] = [];
   const failed = new Set<string>();
   let readyCalls = 0, loginCalls = 0;
   const t0 = Date.now();
@@ -41,11 +41,11 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
 
     let status = 200, data: any = {};
     const seq = opts.readySequence || [200];
-    const readyNow = () => seq[Math.min(readyCalls, seq.length - 1)] === 200;
-    if (path === '/health') data = {status: 'ok', ready: readyNow(), readiness: readyNow() ? 'ready' : 'starting'};
-    else if (path === '/ready') {
+    // A cold replica does not answer at all; the platform returns 503 until it does.
+    if (path === '/health' || path === '/ready') {
       status = seq[Math.min(readyCalls++, seq.length - 1)];
-      data = {status: 'ok', ready: status === 200, readiness: status === 200 ? 'ready' : 'starting'};
+      log[log.length - 1].status = status;
+      data = status === 200 ? {status: 'ok', ready: true, readiness: 'ready'} : {detail: 'Service unavailable'};
     }
     else if (path === '/warmup') data = {status: 'warming'};
     else if (path === '/auth/login') {

@@ -16,7 +16,7 @@ test('login waits for a waking server, says so, and submits exactly once despite
   await page.waitForURL(/\/home\/?/, {timeout: 15000});
   const logins = api.log.filter(r => r.path === '/auth/login');
   expect(logins.length).toBe(1);
-  const lastNotReady = Math.max(...api.log.filter(r => r.path === '/ready').map(r => r.t));
+  const lastNotReady = Math.max(...api.log.filter(r => r.path === '/health' && r.status === 503).map(r => r.t));
   expect(logins[0].t).toBeGreaterThanOrEqual(lastNotReady);   // never sent before ready
 });
 
@@ -59,6 +59,20 @@ test('OAuth callback exchanges the single-use code only after the server is read
   await page.waitForURL(/\/home\/?/, {timeout: 15000});
   const exchanges = api.log.filter(r => r.path === '/auth/google/callback');
   expect(exchanges.length).toBe(1);
-  const readyOk = api.log.filter(r => r.path === '/ready').at(-1)!.t;
+  const readyOk = api.log.find(r => r.path === '/health' && r.status === 200)!.t;
   expect(exchanges[0].t).toBeGreaterThanOrEqual(readyOk);
+});
+
+test('sign-in does not wait for dependencies once the server answers', async ({page}) => {
+  // The process is up (/health 200) but readiness is not: sign-in must go ahead.
+  const api = await mockApi(page);
+  // As the real backend answers while a dependency check is still pending.
+  const notReady = {status: 'ok', ready: false, readiness: 'starting'};
+  await page.route(/127\.0\.0\.1:8000\/health/, r => r.fulfill({status: 200, json: notReady}));
+  await page.route(/127\.0\.0\.1:8000\/ready/, r => r.fulfill({status: 503, json: notReady}));
+  await page.goto('signin/?mode=signin');
+  await fillLogin(page);
+  await page.locator('button.submit-button').click();
+  await page.waitForURL(/\/home\/?/, {timeout: 10000});
+  expect(api.log.filter(r => r.path === '/auth/login').length).toBe(1);
 });
