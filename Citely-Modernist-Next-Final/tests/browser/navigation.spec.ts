@@ -105,13 +105,13 @@ test('unsaved notes: leaving asks first, and staying keeps the conversation', as
   await page.goto('studio.html?space=org');
   await openDoc(page, 'doc1');
   await expect(page.locator('#notes-editor')).toBeEnabled();
-  await page.locator('#notes-editor').fill('An unsaved thought');
-  await page.locator('#notes-editor').dispatchEvent('input');
+  await page.locator('#notes-editor').click();
+  await page.keyboard.type('An unsaved thought');
 
   page.once('dialog', d => { expect(d.type()).toBe('confirm'); d.dismiss(); });
   await page.locator('.desk-back-home').click();
   await expect(deskName(page)).toHaveText('Alpha report.txt');
-  await expect(page.locator('#notes-editor')).toHaveValue('An unsaved thought');
+  await expect(page.locator('#notes-editor')).toHaveValue('Notes for ALPHAAn unsaved thought');
   expect(new URL(page.url()).searchParams.get('desk')).toBe('doc1');
 
   page.once('dialog', d => d.accept());
@@ -124,13 +124,13 @@ test('browser Back with unsaved notes, dismissed, restores the conversation URL'
   await page.goto('studio.html?space=org');
   await openDoc(page, 'doc1');
   await expect(page.locator('#notes-editor')).toBeEnabled();
-  await page.locator('#notes-editor').fill('Keep me');
-  await page.locator('#notes-editor').dispatchEvent('input');
+  await page.locator('#notes-editor').click();
+  await page.keyboard.type('Keep me');
   page.once('dialog', d => d.dismiss());
   await page.goBack();
   await expect(deskName(page)).toHaveText('Alpha report.txt');
   await expect.poll(() => new URL(page.url()).searchParams.get('desk')).toBe('doc1');
-  await expect(page.locator('#notes-editor')).toHaveValue('Keep me');
+  await expect(page.locator('#notes-editor')).toHaveValue('Notes for ALPHAKeep me');
 });
 
 test('boot survives one transient 503 on every read', async ({page}) => {
@@ -150,4 +150,21 @@ test('cold start: the workspace says it is waking up, then opens', async ({page}
   await page.goto('studio.html?space=org');
   await expect(page.locator('.boot span')).toHaveText(/Waking up the server/);
   await expect(page.locator('#file-search')).toBeVisible({timeout: 15000});
+});
+
+test('typing while the workspace re-renders in the background loses no keystrokes', async ({page}) => {
+  // Annotations and page text arrive slowly, re-rendering the workspace while
+  // the reader is already typing in the notes and the question box.
+  await mockApi(page, {delayMs: {'/conversations/org:doc1/annotations': 900, '/documents/doc1/pages': 1300, '/state/view:doc1': 600}});
+  await page.goto('studio.html?space=org');
+  await openDoc(page, 'doc1');
+  await expect(page.locator('#notes-editor')).toBeEnabled();
+  await page.locator('#notes-editor').click();
+  await page.keyboard.press('End');
+  await page.keyboard.type(' — typed during loading, every character', {delay: 40});
+  await page.locator('#message-input').click();
+  await page.keyboard.type('A question typed while things load', {delay: 30});
+  await page.waitForTimeout(1500);                                   // all slow loads have landed
+  await expect(page.locator('#notes-editor')).toHaveValue('Notes for ALPHA — typed during loading, every character');
+  await expect(page.locator('#message-input')).toHaveValue('A question typed while things load');
 });

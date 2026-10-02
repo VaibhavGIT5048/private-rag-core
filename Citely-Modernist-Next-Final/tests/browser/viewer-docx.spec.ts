@@ -14,9 +14,9 @@ const QB = 'CITATION_TARGET_B: enterprise revenue 62%';          // inside a tab
 const QC = 'CITATION_TARGET_C: principal planning risks are slower cycles.';
 const cite = (id: string, q: string) => ({citation_id: id, document_id: 'doc1', evidence_role: 'cited', page: 1, content: q, extraction_version: 'v1', ...span(q)});
 
-type Opts = {hasOriginal?: boolean; compatible?: boolean; fileStatus?: number; pagesText?: string; attachFlow?: boolean};
+type Opts = {hasOriginal?: boolean; compatible?: boolean; fileStatus?: number; pagesText?: string; attachFlow?: boolean; uploadLater?: boolean};
 async function setup(page: Page, o: Opts = {}) {
-  const state: any = {annotations: [] as any[], attachCalls: [] as string[], fileRequests: 0, viewerRequests: 0, hasOriginal: o.hasOriginal ?? true, compatible: o.compatible ?? true};
+  const state: any = {uploaded: !o.uploadLater, annotations: [] as any[], attachCalls: [] as string[], fileRequests: 0, viewerRequests: 0, hasOriginal: o.hasOriginal ?? true, compatible: o.compatible ?? true};
   page.on('request', r => { if (r.url().includes('/viewers/docx.js')) state.viewerRequests++; });
   await signedIn(page);
   await page.route(/127\.0\.0\.1:8000/, async route => {
@@ -24,6 +24,9 @@ async function setup(page: Page, o: Opts = {}) {
     const json = (data: any, status = 200) => route.fulfill({status, contentType: 'application/json', body: JSON.stringify(data)});
     if (p === '/health' || p === '/ready') return json({status: 'ok', ready: true, readiness: 'ready'});
     if (p === '/warmup') return json({status: 'warm'});
+    if (p === '/ingest/async') return json({job_id: 'j1', status: 'queued', filename: 'Alpha report.docx', created_at: 0, updated_at: 0}, 202);
+    if (p === '/ingest/jobs/j1') { state.uploaded = true; return json({job_id: 'j1', status: 'succeeded', filename: 'Alpha report.docx', result: {document_id: 'doc1', pages: 1}, created_at: 0, updated_at: 0}); }
+    if (p === '/documents' && !state.uploaded) return json([{id: 'doc2', filename: 'Notes.txt', pages: 1, ingested_at: '2026-10-01', has_original: true, original_compatible: true}]);
     if (p === '/documents') return json([{id: 'doc1', filename: 'Alpha report.docx', pages: 1, ingested_at: '2026-10-01', has_original: state.hasOriginal, original_compatible: state.hasOriginal ? state.compatible : null},
                                          {id: 'doc2', filename: 'Notes.txt', pages: 1, ingested_at: '2026-10-01', has_original: true, original_compatible: true}]);
     if (p === '/documents/doc1/file') { state.fileRequests++; return o.fileStatus ? json({detail: 'nope'}, o.fileStatus) : route.fulfill({status: 200, contentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', body: DOCX}); }
@@ -39,7 +42,7 @@ async function setup(page: Page, o: Opts = {}) {
     if (p.startsWith('/state/catalog')) {
       if (m === 'PUT') return json({revision: 2, updated: 'now'});
       return json({value: {orgs: [{id: 'personal', name: 'Personal', spaces: [{id: 'org', name: 'My workspace', folders: [], docs: [
-        {id: 'doc1', name: 'Alpha report.docx', status: 'Ready', folder: null, pages: 1}, {id: 'doc2', name: 'Notes.txt', status: 'Ready', folder: null, pages: 1}]}]}]}, revision: 1});
+        ...(state.uploaded ? [{id: 'doc1', name: 'Alpha report.docx', status: 'Ready', folder: null, pages: 1}] : []), {id: 'doc2', name: 'Notes.txt', status: 'Ready', folder: null, pages: 1}]}]}]}, revision: 1});
     }
     if (p.startsWith('/state/')) return json(m === 'PUT' ? {revision: 1, updated: 'now'} : {value: null, revision: 0});
     if (p.endsWith('/annotations')) {
@@ -159,4 +162,19 @@ test('dark mode keeps document pages readable as paper, and zoom scales the orig
   const after = await page.locator('.original-paper').evaluate(e => getComputedStyle(e).getPropertyValue('--zoom').trim());
   expect(Number(after)).toBeGreaterThan(Number(before));
   await expect(marks(page, 'citation-range')).toHaveCount(3);              // highlights survive zoom and re-render
+});
+
+test('a .docx uploaded during the session opens as a document without a reload', async ({page}) => {
+  // Reproduces the live failure: original-file info used to arrive only at boot.
+  await setup(page, {uploadLater: true});
+  await page.goto('studio.html?space=org');
+  await expect(page.locator('#file-search')).toBeVisible();
+  await page.evaluate(() => { (window as any).__sameDocument = true; });
+  await page.locator('[data-upload]').first().click();
+  await page.locator('#upload-input').setInputFiles({name: 'Alpha report.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: DOCX});
+  const row = page.locator('[data-file-id]').filter({hasText: 'Alpha report.docx'});
+  await expect(row.locator('.status')).toHaveText('Ready', {timeout: 15000});
+  await row.locator('button.file-name').click();
+  await expect(page.locator('.original-docx section.docx').first()).toBeVisible();
+  expect(await page.evaluate(() => (window as any).__sameDocument)).toBe(true);
 });
