@@ -14,7 +14,7 @@ const QB = 'CITATION_TARGET_B: enterprise revenue 62%';          // inside a tab
 const QC = 'CITATION_TARGET_C: principal planning risks are slower cycles.';
 const cite = (id: string, q: string) => ({citation_id: id, document_id: 'doc1', evidence_role: 'cited', page: 1, content: q, extraction_version: 'v1', ...span(q)});
 
-type Opts = {hasOriginal?: boolean; compatible?: boolean; fileStatus?: number; pagesText?: string; attachFlow?: boolean; uploadLater?: boolean};
+type Opts = {hasOriginal?: boolean; compatible?: boolean; fileStatus?: number; pagesText?: string; attachFlow?: boolean; uploadLater?: boolean; folder?: boolean};
 async function setup(page: Page, o: Opts = {}) {
   const state: any = {uploaded: !o.uploadLater, annotations: [] as any[], attachCalls: [] as string[], fileRequests: 0, viewerRequests: 0, hasOriginal: o.hasOriginal ?? true, compatible: o.compatible ?? true};
   page.on('request', r => { if (r.url().includes('/viewers/docx.js')) state.viewerRequests++; });
@@ -42,7 +42,8 @@ async function setup(page: Page, o: Opts = {}) {
     if (p.startsWith('/state/catalog')) {
       if (m === 'PUT') return json({revision: 2, updated: 'now'});
       return json({value: {orgs: [{id: 'personal', name: 'Personal', spaces: [{id: 'org', name: 'My workspace', folders: [], docs: [
-        ...(state.uploaded ? [{id: 'doc1', name: 'Alpha report.docx', status: 'Ready', folder: null, pages: 1}] : []), {id: 'doc2', name: 'Notes.txt', status: 'Ready', folder: null, pages: 1}]}]}]}, revision: 1});
+        ...(state.uploaded ? [{id: 'doc1', name: 'Alpha report.docx', status: 'Ready', folder: o.folder ? 'f1' : null, pages: 1}] : []), {id: 'doc2', name: 'Notes.txt', status: 'Ready', folder: o.folder ? 'f1' : null, pages: 1}],
+        ...(o.folder ? {folders: [{id: 'f1', name: 'Mixed folder'}]} : {})}]}]}, revision: 1});
     }
     if (p.startsWith('/state/')) return json(m === 'PUT' ? {revision: 1, updated: 'now'} : {value: null, revision: 0});
     if (p.endsWith('/annotations')) {
@@ -177,4 +178,21 @@ test('a .docx uploaded during the session opens as a document without a reload',
   await row.locator('button.file-name').click();
   await expect(page.locator('.original-docx section.docx').first()).toBeVisible();
   expect(await page.evaluate(() => (window as any).__sameDocument)).toBe(true);
+});
+
+test('in a folder of mixed file types, each source tab shows its own original or text', async ({page}) => {
+  const errors: string[] = []; page.on('pageerror', e => errors.push(e.message));
+  const state = await setup(page, {folder: true});
+  await page.goto('studio.html?desk=f1&space=org');
+  await expect(page.locator('.desk-identity strong')).toHaveText('Mixed folder');
+  const tabs = page.locator('.source-tabs button, .source-tabs [data-source]');
+  await expect(tabs).toHaveCount(2);
+  await tabs.filter({hasText: 'Alpha report.docx'}).click();
+  await expect(page.locator('.original-docx section.docx').first()).toBeVisible();     // .docx: from its stored original
+  await tabs.filter({hasText: 'Notes.txt'}).click();
+  await expect(page.locator('[data-page-text]')).toHaveText('Plain notes text.');     // .txt: extracted text
+  await tabs.filter({hasText: 'Alpha report.docx'}).click();
+  await expect(page.locator('.original-docx section.docx').first()).toBeVisible();     // back again, no re-download
+  expect(state.fileRequests).toBe(1);
+  expect(errors).toEqual([]);
 });
