@@ -155,6 +155,12 @@ class DocumentSummary(BaseModel):
     pages: int | None = None
     chunks: int | None = None
     indexed_chunks: int | None = None
+    # A retained original exists (GET /documents/{id}/file). False for every
+    # document ingested before originals were kept.
+    has_original: bool = False
+    # The original reproduces the stored extraction exactly, so existing
+    # offsets and annotations describe it. None when there is no original.
+    original_compatible: bool | None = None
 
 
 class ChatTurnSummary(BaseModel):

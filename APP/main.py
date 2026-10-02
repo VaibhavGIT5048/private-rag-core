@@ -15,13 +15,16 @@ import structlog
 import uvicorn
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 
 from APP import auth, db, jobs
 from APP.health import DependencyMonitor
+from APP.rag import originals
+import shutil
+import tempfile
 from APP.auth import email as otp_email
 from APP.rag.service import RAGService
 from APP.rag.evidence import codepoint_offset
@@ -98,6 +101,17 @@ MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", str(50 * 1024 * 1024)))
 # already accepted an older version — db.has_accepted_privacy_policy compares
 # against this exact string, not just "accepted at all".
 PRIVACY_POLICY_VERSION = os.getenv("PRIVACY_POLICY_VERSION", "1.0")
+
+
+def _checked_upload_size(file: UploadFile) -> None:
+    """Rejects an oversized upload using the size the server already knows,
+    before reading it into memory. The upload itself is spooled to disk."""
+    size = file.size
+    if size is not None and size > MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"File exceeds the {MAX_UPLOAD_BYTES // (1024 * 1024)}MB upload limit",
+        )
 
 
 def _rate_limit_key(request: Request) -> str:
@@ -367,6 +381,7 @@ def create_app() -> FastAPI:
         current_user=Depends(get_current_user),
     ) -> IngestResponse:
         service = get_service(request)
+        _checked_upload_size(file)
         payload = file.file.read()
         if not payload:
             raise HTTPException(status_code=400, detail="Uploaded file is empty")
@@ -385,6 +400,8 @@ def create_app() -> FastAPI:
                 chunk_overlap=chunk_overlap,
                 quality_threshold=quality_threshold,
             )
+        except db.StorageQuotaExceeded as exc:
+            raise HTTPException(status_code=413, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except RuntimeError as exc:
@@ -413,22 +430,36 @@ def create_app() -> FastAPI:
         timeout at all.
         """
         service = get_service(request)
-        payload = file.file.read()
-        if not payload:
-            raise HTTPException(status_code=400, detail="Uploaded file is empty")
-        if len(payload) > MAX_UPLOAD_BYTES:
-            raise HTTPException(
-                status_code=413,
-                detail=f"File exceeds the {MAX_UPLOAD_BYTES // (1024 * 1024)}MB upload limit",
-            )
+        _checked_upload_size(file)
+        # A queued job waits for a worker as a temp file on the container's own
+        # disk (not the SMB share), so a burst of uploads doesn't hold every
+        # payload in memory at once. It is read only when the job starts.
+        spool = tempfile.NamedTemporaryFile(prefix="citely-upload-", delete=False)
+        try:
+            with spool:
+                shutil.copyfileobj(file.file, spool, length=1024 * 1024)
+            size = os.path.getsize(spool.name)
+            if size == 0:
+                raise HTTPException(status_code=400, detail="Uploaded file is empty")
+            if size > MAX_UPLOAD_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"File exceeds the {MAX_UPLOAD_BYTES // (1024 * 1024)}MB upload limit",
+                )
+        except BaseException:
+            os.unlink(spool.name)
+            raise
 
         owner_id = current_user["id"]
         filename = file.filename or "upload"
         job = job_store.create(owner_id, filename)
+        spool_path = spool.name
 
         def _run() -> None:
             job_store.mark(job.id, jobs.RUNNING)
             try:
+                with open(spool_path, "rb") as fh:
+                    payload = fh.read()
                 result = service.ingest(
                     owner_id=owner_id,
                     filename=filename,
@@ -441,6 +472,11 @@ def create_app() -> FastAPI:
             except Exception as exc:  # noqa: BLE001 — surfaced via job.error
                 logger.exception("ingest_job_failed", job_id=job.id)
                 job_store.mark(job.id, jobs.FAILED, error=str(exc))
+            finally:
+                try:
+                    os.unlink(spool_path)
+                except FileNotFoundError:
+                    pass
 
         # Queued on a bounded pool: the response returns immediately, but at most
         # INGEST_CONCURRENCY documents are parsed/embedded at once, so a burst of
@@ -869,6 +905,59 @@ def create_app() -> FastAPI:
         if saved is None:
             raise HTTPException(status_code=409, detail="These notes changed while restoring. Try again.")
         return Note(**saved)
+
+    @app.get("/documents/{document_id}/file")
+    def document_file(request: Request, document_id: str, current_user=Depends(get_current_user)):
+        """The retained original, for its owner only. 404 alike for a missing
+        document, someone else's, one still processing, or one ingested before
+        originals were kept — never revealing which."""
+        found = get_service(request).get_original(document_id, current_user["id"])
+        if found is None:
+            raise HTTPException(status_code=404, detail="Original file not available")
+        path, filename = found
+        return FileResponse(
+            path,
+            media_type=originals.content_type_for(str(path)),
+            filename=filename,
+            content_disposition_type="attachment",
+            headers={"Cache-Control": "private, no-store"},
+        )
+
+    @app.post("/documents/{document_id}/original")
+    def attach_document_original(
+        request: Request,
+        document_id: str,
+        file: UploadFile = File(...),
+        confirm: bool = Form(False),
+        current_user=Depends(get_current_user),
+    ) -> dict:
+        """Re-upload the original of a document ingested before originals were
+        kept. 409 (nothing changed) when it doesn't reproduce the stored
+        extraction, unless `confirm` is set."""
+        if not originals.ORIGINALS_ENABLED:
+            raise HTTPException(status_code=404, detail="Not available")
+        _checked_upload_size(file)
+        payload = file.file.read()
+        if not payload:
+            raise HTTPException(status_code=400, detail="Uploaded file is empty")
+        try:
+            result = get_service(request).attach_original(
+                document_id, current_user["id"], file.filename or "upload", payload, confirm=confirm
+            )
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="Document not found") from exc
+        except FileExistsError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except db.StorageQuotaExceeded as exc:
+            raise HTTPException(status_code=413, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not result["attached"]:
+            return JSONResponse(status_code=409, content={
+                "detail": "This file does not match the document as it was originally processed.",
+                **result,
+            })
+        return result
 
     @app.get("/documents/{document_id}/pages", response_model=list[DocumentPage])
     def document_pages(request: Request, document_id: str, current_user=Depends(get_current_user)) -> list[DocumentPage]:

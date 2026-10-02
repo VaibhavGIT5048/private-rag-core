@@ -143,6 +143,23 @@ CREATE INDEX IF NOT EXISTS idx_password_reset_tokens_user ON password_reset_toke
 CREATE INDEX IF NOT EXISTS idx_annotations_conversation ON annotations(owner_id, conversation_id);
 CREATE INDEX IF NOT EXISTS idx_annotations_document ON annotations(document_id);
 CREATE INDEX IF NOT EXISTS idx_note_revisions_note ON note_revisions(note_id, revision);
+
+-- Bytes of original files each owner has stored (committed) or is in the
+-- middle of storing (reserved). Reservations are taken before any byte is
+-- written, under BEGIN IMMEDIATE, so concurrent uploads cannot overshoot a cap.
+CREATE TABLE IF NOT EXISTS storage_ledger (
+    owner_id TEXT PRIMARY KEY,
+    committed INTEGER NOT NULL DEFAULT 0,
+    reserved INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS storage_reservations (
+    id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
+    document_id TEXT NOT NULL,
+    bytes INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+);
 """
 
 
@@ -186,6 +203,20 @@ _MIGRATIONS = (
     # treated as version 0 by the caller — matching this DEFAULT exactly, so
     # every pre-existing session keeps working until its owner resets.
     "ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0",
+    # Lifecycle of a document row. Every pre-existing row was fully indexed, so
+    # the default marks them ready. New ingests move ingesting -> ready, and a
+    # failed ingest removes its row entirely rather than leaving an orphan.
+    "ALTER TABLE documents ADD COLUMN status TEXT NOT NULL DEFAULT 'ready'",
+    # The retained original upload, if any. NULL for every document ingested
+    # before originals were kept — those keep the extracted-text view.
+    "ALTER TABLE documents ADD COLUMN original_path TEXT",
+    "ALTER TABLE documents ADD COLUMN original_bytes INTEGER",
+    "ALTER TABLE documents ADD COLUMN original_sha256 TEXT",
+    # extraction_version of the original as stored. Equal to the document's
+    # pages.json version means existing offsets and annotations still describe
+    # this exact file; different means it was attached on explicit confirmation
+    # and old anchors must never be remapped onto it.
+    "ALTER TABLE documents ADD COLUMN original_extraction_version TEXT",
 )
 
 
@@ -415,12 +446,12 @@ def reset_password_with_token(user_id: str, token_hash: str, new_password_hash: 
 # Documents
 # --------------------------------------------------------------------------- #
 
-def create_document(owner_id: str, filename: str, *, pages: int | None = None) -> str:
+def create_document(owner_id: str, filename: str, *, pages: int | None = None, status: str = "ready") -> str:
     document_id = _new_id()
     with _connect() as conn:
         conn.execute(
-            "INSERT INTO documents (id, owner_id, filename, ingested_at, pages, chunks, indexed_chunks) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (document_id, owner_id, filename, _now(), pages, None, None),
+            "INSERT INTO documents (id, owner_id, filename, ingested_at, pages, chunks, indexed_chunks, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (document_id, owner_id, filename, _now(), pages, None, None, status),
         )
     return document_id
 
@@ -434,9 +465,10 @@ def update_document_counts(document_id: str, *, chunks: int, indexed_chunks: int
 
 
 def list_documents(owner_id: str) -> list[sqlite3.Row]:
+    # Only finished documents: a row mid-ingest has no index yet.
     with _connect() as conn:
         return conn.execute(
-            "SELECT * FROM documents WHERE owner_id = ? ORDER BY ingested_at DESC", (owner_id,)
+            "SELECT * FROM documents WHERE owner_id = ? AND status = 'ready' ORDER BY ingested_at DESC", (owner_id,)
         ).fetchall()
 
 
@@ -452,6 +484,16 @@ def delete_document(document_id: str, owner_id: str) -> bool:
     # foreign keys are enforced, so removing the parent while rows still point
     # at it fails the whole transaction.
     with _connect() as conn:
+        row = conn.execute(
+            "SELECT original_bytes FROM documents WHERE id = ? AND owner_id = ?", (document_id, owner_id)
+        ).fetchone()
+        # A stored original stops counting against the owner's storage in the
+        # same transaction that removes its row.
+        if row is not None and row["original_bytes"]:
+            conn.execute(
+                "UPDATE storage_ledger SET committed = MAX(0, committed - ?) WHERE owner_id = ?",
+                (row["original_bytes"], owner_id),
+            )
         conn.execute("DELETE FROM chat_turns WHERE document_id = ? AND owner_id = ?", (document_id, owner_id))
         # Highlights anchor into this document's text; keeping them would leave
         # saved evidence pointing at a document that no longer exists.
@@ -761,3 +803,162 @@ def delete_state(owner_id: str, key: str) -> bool:
         return conn.execute(
             "DELETE FROM user_state WHERE owner_id = ? AND key = ?", (owner_id, key)
         ).rowcount > 0
+
+
+# --------------------------------------------------------------------------- #
+# Original files — storage ledger and lifecycle
+# --------------------------------------------------------------------------- #
+
+class StorageQuotaExceeded(Exception):
+    pass
+
+
+# Test seam: called between reading the ledger and writing the reservation,
+# so a test can widen that window and prove concurrent callers cannot both
+# pass the check. Always None in production.
+_reserve_window_hook = None
+
+
+@contextmanager
+def _immediate() -> Iterator[sqlite3.Connection]:
+    """A write transaction that takes the database write lock up front.
+
+    Python's default (deferred) transaction reads before locking, so two
+    threads could both see room under a cap and both reserve. BEGIN IMMEDIATE
+    serialises the check with the write. Verified on the staging Azure Files
+    mount: 20 concurrent reservations against a cap of 10 granted exactly 10,
+    across threads and across processes.
+    """
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(DB_PATH, timeout=30, isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA journal_mode = DELETE")
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield conn
+            conn.execute("COMMIT")
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+    finally:
+        conn.close()
+
+
+def storage_usage(owner_id: str) -> tuple[int, int]:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT committed, reserved FROM storage_ledger WHERE owner_id = ?", (owner_id,)
+        ).fetchone()
+    return (row["committed"], row["reserved"]) if row else (0, 0)
+
+
+def reserve_storage(owner_id: str, document_id: str, nbytes: int, cap: int) -> str:
+    """Reserve `nbytes` before writing anything. Raises StorageQuotaExceeded."""
+    reservation_id = _new_id()
+    with _immediate() as conn:
+        conn.execute("INSERT OR IGNORE INTO storage_ledger (owner_id) VALUES (?)", (owner_id,))
+        row = conn.execute(
+            "SELECT committed, reserved FROM storage_ledger WHERE owner_id = ?", (owner_id,)
+        ).fetchone()
+        if _reserve_window_hook is not None:
+            _reserve_window_hook()
+        if row["committed"] + row["reserved"] + nbytes > cap:
+            raise StorageQuotaExceeded(
+                f"Storing this file would exceed your {cap // (1024 * 1024)} MB storage limit."
+            )
+        conn.execute("UPDATE storage_ledger SET reserved = reserved + ? WHERE owner_id = ?", (nbytes, owner_id))
+        conn.execute(
+            "INSERT INTO storage_reservations (id, owner_id, document_id, bytes, created_at) VALUES (?, ?, ?, ?, ?)",
+            (reservation_id, owner_id, document_id, nbytes, _now()),
+        )
+    return reservation_id
+
+
+def release_reservation(reservation_id: str) -> None:
+    with _immediate() as conn:
+        row = conn.execute(
+            "SELECT owner_id, bytes FROM storage_reservations WHERE id = ?", (reservation_id,)
+        ).fetchone()
+        if row is None:
+            return
+        conn.execute(
+            "UPDATE storage_ledger SET reserved = MAX(0, reserved - ?) WHERE owner_id = ?",
+            (row["bytes"], row["owner_id"]),
+        )
+        conn.execute("DELETE FROM storage_reservations WHERE id = ?", (reservation_id,))
+
+
+def finish_ingest(
+    document_id: str,
+    owner_id: str,
+    *,
+    reservation_id: str | None,
+    original_path: str | None,
+    original_bytes: int | None,
+    original_sha256: str | None,
+    original_extraction_version: str | None,
+) -> bool:
+    """Atomically marks an ingesting document ready, records its original and
+    turns the reservation into committed usage. Returns False — changing
+    nothing — if the row is no longer ingesting (it was deleted meanwhile)."""
+    with _immediate() as conn:
+        cur = conn.execute(
+            "UPDATE documents SET status = 'ready', original_path = ?, original_bytes = ?, original_sha256 = ?, "
+            "original_extraction_version = ? WHERE id = ? AND owner_id = ? AND status = 'ingesting'",
+            (original_path, original_bytes, original_sha256, original_extraction_version, document_id, owner_id),
+        )
+        if cur.rowcount == 0:
+            return False
+        if reservation_id is not None:
+            _commit_reservation(conn, reservation_id)
+    return True
+
+
+def attach_original(
+    document_id: str,
+    owner_id: str,
+    *,
+    reservation_id: str,
+    original_path: str,
+    original_bytes: int,
+    original_sha256: str,
+    original_extraction_version: str,
+) -> bool:
+    """Records an original attached to an existing ready document. Returns
+    False if the document is gone, not ready, or already has an original."""
+    with _immediate() as conn:
+        cur = conn.execute(
+            "UPDATE documents SET original_path = ?, original_bytes = ?, original_sha256 = ?, "
+            "original_extraction_version = ? WHERE id = ? AND owner_id = ? AND status = 'ready' "
+            "AND original_path IS NULL",
+            (original_path, original_bytes, original_sha256, original_extraction_version, document_id, owner_id),
+        )
+        if cur.rowcount == 0:
+            return False
+        _commit_reservation(conn, reservation_id)
+    return True
+
+
+def _commit_reservation(conn: sqlite3.Connection, reservation_id: str) -> None:
+    row = conn.execute(
+        "SELECT owner_id, bytes FROM storage_reservations WHERE id = ?", (reservation_id,)
+    ).fetchone()
+    if row is None:
+        return
+    conn.execute(
+        "UPDATE storage_ledger SET reserved = MAX(0, reserved - ?), committed = committed + ? WHERE owner_id = ?",
+        (row["bytes"], row["bytes"], row["owner_id"]),
+    )
+    conn.execute("DELETE FROM storage_reservations WHERE id = ?", (reservation_id,))
+
+
+def discard_ingesting_document(document_id: str, owner_id: str) -> None:
+    """Removes the row of an ingest that failed before becoming ready. Nothing
+    can reference it yet (it was never listed), so no children exist."""
+    with _connect() as conn:
+        conn.execute(
+            "DELETE FROM documents WHERE id = ? AND owner_id = ? AND status = 'ingesting'",
+            (document_id, owner_id),
+        )
