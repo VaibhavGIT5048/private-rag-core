@@ -269,7 +269,7 @@ input,textarea,select{color:var(--ink)}
 .paper p{font:1.125rem/1.85 Georgia,serif;color:#555e68;margin:14px 0;padding:3px 4px;border-left:2px solid transparent;transition:background .3s}
 .paper .paper-rule{height:3px;width:40px;background:#27323e;margin-bottom:15px}
 .paper .cited-passage{background:#e8f0ff;border-left-color:#4e89e8;animation:citation-arrive .7s ease-out}
-.paper .permanent-mark{background:#ffe8a1;color:inherit;box-shadow:0 2px 0 #eacb6d;padding:1px 0}
+.paper .permanent-mark{background:rgba(255,213,0,.28);color:inherit}
 .paper-foot{display:flex;justify-content:space-between;font:0.875rem 'DM Sans',sans-serif;letter-spacing:.6px;color:#8a9098;border-top:1px solid #d8dce1;padding-top:13px;margin-top:32px}
 .paper-foot b{font-size:0.5625rem;font-weight:400}
 .paper.highlight-enabled p{cursor:crosshair}

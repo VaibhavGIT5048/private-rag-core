@@ -2,6 +2,7 @@ import {test, expect, Page} from '@playwright/test';
 import {readFileSync} from 'node:fs';
 import path from 'node:path';
 import {signedIn} from './mock-api';
+import {expectFlashThenGone, expectNoBorders} from './highlight-style';
 
 // The real synthetic .docx and the text Azure Document Intelligence actually
 // extracted from it — what a deployed document's pages.json contains.
@@ -190,4 +191,36 @@ test('in a folder of mixed file types, each source tab shows its own original or
   await expect(page.locator('.original-docx section.docx').first()).toBeVisible();     // back again, no re-download
   expect(state.fileRequests).toBe(1);
   expect(errors).toEqual([]);
+});
+
+test('document highlights: a citation flashes then fades; saved text is light yellow with readable text', async ({page}) => {
+  const state = await setup(page);
+  await page.goto('studio.html?desk=doc1&space=org');
+  await expect(page.locator('.original-docx section.docx').first()).toBeVisible();
+  await page.locator('#highlight-tool').click();
+  expect(await selectInOriginal(page, 'Unicode: café')).toBe(true);
+  await expect(page.locator('#highlight-hint')).toHaveText('Highlight saved.');
+  await page.locator('[data-citation="a"]').last().click();
+  await expectFlashThenGone(page.locator('.original-docx mark.current-citation'));
+  await expectNoBorders(page, '.original-docx mark[data-viewer-mark]');
+  const saved = marks(page, 'permanent-mark').first();
+  await expect(saved).toHaveCSS('background-color', 'rgba(255, 213, 0, 0.28)');
+  // Contrast of the text against the highlight over white paper.
+  const ratio = await saved.evaluate(e => {
+    const rgb = (s: string) => s.match(/[\d.]+/g)!.map(Number);
+    const [r, g, b, a = 1] = rgb(getComputedStyle(e).backgroundColor), bg = [r, g, b].map(c => c * a + 255 * (1 - a));
+    const lum = (c: number[]) => { const [R, G, B] = c.map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * R + 0.7152 * G + 0.0722 * B; };
+    const fg = rgb(getComputedStyle(e).color).slice(0, 3), [L1, L2] = [lum(bg), lum(fg)].sort((x, y) => y - x);
+    return (L1 + 0.05) / (L2 + 0.05);
+  });
+  expect(ratio).toBeGreaterThanOrEqual(4.5);
+  expect(state.annotations).toHaveLength(1);
+});
+
+test('extracted text: a citation flashes then fades, and saved highlights keep no underline', async ({page}) => {
+  await setup(page, {hasOriginal: false});
+  await page.goto('studio.html?desk=doc1&space=org');
+  await page.locator('[data-citation="a"]').last().click();
+  await expectFlashThenGone(page.locator('[data-page-text] mark.current-citation'));
+  await expectNoBorders(page, '[data-page-text] mark');
 });

@@ -12,6 +12,7 @@ import {
   PptxViewer, parseZip, buildPresentation, buildTextIndex, RECOMMENDED_ZIP_LIMITS,
   type TextIndexEntry, type PresentationData,
 } from '@aiden0z/pptx-renderer';
+import { mergeLineRects } from '../lib/rects.mjs';
 
 export type Target = {
   slide_index: number; shape_id: number; row?: number | null; col?: number | null; cells?: [number, number][];
@@ -157,13 +158,15 @@ function paint(st: State) {
     if (!identityOk(st, t) || !slideEl(st, t.slide_index)) continue;   // unmounted slides paint when they mount
     const els = elementsOf(st, t);
     if (!els) continue;
-    let rects: DOMRect[] = [];
+    let rects: { left: number; top: number; width: number; height: number }[] = [];
     if (t.quote && els.length === 1) {
       const entry = entryFor(st, t)!;
       const occurrence = t.offset != null ? occurrenceAt(entry.text, t.quote, t.offset) : t.occurrence ?? 0;
       const range = quoteRange(els[0], t.quote, occurrence);
       if (!range) continue;
-      rects = [...range.getClientRects()].filter(r => r.width > 0 && r.height > 0);
+      // One box per line: the renderer's nested spans would otherwise give
+      // overlapping boxes that stack into a dark band.
+      rects = mergeLineRects([...range.getClientRects()]);
     } else rects = els.map(el => el.getBoundingClientRect());
     for (const r of rects) {
       const mark = document.createElement('div');

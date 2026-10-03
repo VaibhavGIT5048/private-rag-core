@@ -2,6 +2,7 @@ import {test, expect, Page} from '@playwright/test';
 import {readFileSync} from 'node:fs';
 import path from 'node:path';
 import {signedIn} from './mock-api';
+import {expectFlashThenGone, expectNoBorders} from './highlight-style';
 
 // Real decks: atlas_board_update.pptx (the regression deck: bullets, a table,
 // two text boxes on one slide), adversarial.pptx (one sentence repeated on
@@ -232,4 +233,38 @@ test('highlights stay on their characters after zooming', async ({page}) => {
   await expect(current(page).first()).toBeInViewport();                          // zooming keeps the citation in view
   const hits = await under(page, '.original-pptx .pp-mark.current-citation');
   expect(hits.every(h => h.slide === '6' && /Lost-time|injuries|million|hours|worked|0\.8/.test(h.text))).toBe(true);
+});
+
+test('slide highlights: a citation flashes then fades, overlays never stack, no borders', async ({page}) => {
+  const state = await setup(page);
+  state.annotations.push({id: 'h1', document_id: 'doc1', kind: 'manual-highlight', page_number: 2, quote: 'Rotterdam cross-dock', extraction_version: 'v1',
+    anchor: {format: 'pptx', slide_index: 1, shape_id: 3, row: null, col: null, quote: 'Rotterdam cross-dock', occurrence: 0}, conversation_id: 'x', created_at: 'n', updated_at: 'n'});
+  await open(page, 'doc1');
+  await page.locator('[data-citation="p02"]').last().click();
+  const mark = current(page).first();
+  await expect(mark).toBeInViewport();
+  await expectFlashThenGone(mark);
+  await expectNoBorders(page, '.original-pptx .pp-mark');
+  // One box per line: no point on the slide is covered by two overlays of the same passage.
+  const overlaps = await page.evaluate(() => {
+    const boxes = [...document.querySelectorAll<HTMLElement>('.original-pptx .pp-mark.citation-range')].map(m => m.getBoundingClientRect());
+    let n = 0;
+    for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) {
+      const a = boxes[i], b = boxes[j];
+      if (Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1) n++;
+    }
+    return n;
+  });
+  expect(overlaps).toBe(0);
+  const saved = deck(page).locator('.pp-mark.permanent-mark').first();
+  await expect(saved).toHaveCSS('background-color', 'rgba(255, 213, 0, 0.28)');
+});
+
+test('opening a slide citation does not claim its location is unavailable', async ({page}) => {
+  await setup(page);
+  await open(page, 'doc1');
+  await page.locator('[data-citation="p01"]').last().click();
+  await expect(current(page).first()).toBeInViewport();
+  await expect(page.locator('#toast')).not.toHaveText('Precise passage location unavailable.');
+  await expect(page.locator('#highlight-hint')).not.toContainText('unavailable');
 });

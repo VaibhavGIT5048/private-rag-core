@@ -2,6 +2,7 @@ import {test, expect, Page} from '@playwright/test';
 import {readFileSync} from 'node:fs';
 import path from 'node:path';
 import {signedIn} from './mock-api';
+import {expectFlashThenGone, expectNoBorders} from './highlight-style';
 
 // Real workbooks: sample.xlsx (date, 120-column and 5,000-row sheets, a
 // chart), merge_formula_cached.xlsx (six merges, formulas with saved results),
@@ -278,4 +279,18 @@ test('moving on while a highlight is saving keeps the new selection', async ({pa
   await expect(page.locator('.highlight-card')).toHaveCount(1);
   expect(state.annotations[0].anchor.range).toBe('A2');
   await expect(grid(page).locator('.ag-cell.xl-selected')).toHaveCount(1);  // A3 is still selected
+});
+
+test('cell highlights: a citation flashes then fades; saved cells are light yellow; no borders', async ({page}) => {
+  const state = await setup(page);
+  state.annotations.push({id: 'h1', document_id: 'doc1', kind: 'manual-highlight', page_number: 1, quote: 'Revenue', extraction_version: 'v1',
+    anchor: {format: 'xlsx', sheet_name: 'Summary', sheet_index: 0, range: 'A2'}, conversation_id: 'x', created_at: 'n', updated_at: 'n'});
+  await open(page, 'doc1');
+  await page.locator('[data-citation="number"]').last().click();
+  await expect(current(page)).toHaveCount(1);
+  await expectFlashThenGone(current(page));
+  await expectNoBorders(page, '.original-xlsx .ag-cell.current-citation, .original-xlsx .ag-cell.permanent-mark', '.original-xlsx .ag-row[row-index="5"] .ag-cell[col-id="c0"]');
+  await expect(cell(page, 1, 0)).toHaveCSS('background-color', 'rgb(255, 243, 184)');
+  // Other cited cells are not painted blue at all.
+  await expect(cell(page, 4, 1)).not.toHaveCSS('background-color', 'rgb(232, 240, 255)');
 });
