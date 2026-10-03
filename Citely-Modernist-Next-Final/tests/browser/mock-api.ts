@@ -15,6 +15,7 @@ export type MockOptions = {
    *  'lost'  — reached the server (a job exists) but the response was lost. */
   uploadAttempts?: ('abort' | '503' | 'lost')[];
   catalogPutDelayMs?: number;        // slow catalog saves (e.g. a waking server)
+  catalogPutLostOnce?: boolean;      // the first catalog save is stored, but its response is lost
 };
 
 export async function mockApi(page: Page, opts: MockOptions = {}) {
@@ -65,6 +66,12 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
       return route.fulfill({status: 200, json: {job_id: job.id, status: 'succeeded', filename: job.filename, result: {document_id: job.doc, pages: 1}, created_at: 0, updated_at: 0}});
     }
     if (path === '/state/catalog' && method === 'PUT' && opts.catalogPutDelayMs) await new Promise(r => setTimeout(r, opts.catalogPutDelayMs));
+    if (path === '/state/catalog' && method === 'PUT' && opts.catalogPutLostOnce && !failed.has('lost-catalog')) {
+      failed.add('lost-catalog');
+      const rec = records.get('catalog')!;
+      if (body.revision === rec.revision) records.set('catalog', {value: body.value, revision: rec.revision + 1});
+      return route.abort('timedout');
+    }
 
     let status = 200, data: any = {};
     const seq = opts.readySequence || [200];
