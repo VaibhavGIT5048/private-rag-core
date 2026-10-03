@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { Brand, BrandIcon } from "./Brand";
 import { asset, siteConfig } from "@/lib/config";
 import { FAQ_CONTENT } from '@/lib/faq';
 import { PRODUCT_DEFINITION } from '@/lib/seo-data.mjs';
@@ -264,7 +265,7 @@ export function ProductDemo() {
     >
       <div className="demo-chrome">
         <span className="mini-brand">
-          Citely<span> / Finance report</span>
+          <Brand /><span> / Finance report</span>
         </span>
         <div className="demo-status">
           <i />
@@ -281,7 +282,7 @@ export function ProductDemo() {
           <div className="demo-question">{e.question}</div>
           <div className="demo-answer changing" key={index}>
             <span className="answer-author">
-              <span className="mini-icon">≡</span> Citely
+              <BrandIcon /> Citely
             </span>
             <p>{e.answer}</p>
             <button
@@ -490,8 +491,8 @@ export function FAQ() {
 export function Footer() {
   return (
     <footer className="site-footer">
-      <Link className="wordmark" href="/">
-        Citely<sup>1</sup>
+      <Link className="wordmark" href="/" aria-label="Citely home">
+        <Brand decorative />
       </Link>
       <span>GROUNDED ANSWERS, CITED.</span>
       <div style={{flexWrap:'wrap'}}>

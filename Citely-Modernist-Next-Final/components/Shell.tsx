@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import Link from "next/link";
+import { Brand } from "./Brand";
 import { usePathname, useRouter } from "next/navigation";
 import { adapter, type Session } from "@/lib/adapter";
 import { siteConfig } from "@/lib/config";
@@ -26,10 +27,7 @@ export const useSession = () => useContext(Context);
 export function Logo() {
   return (
     <Link className="wordmark" href="/" aria-label="Citely home">
-      <span className="brand-symbol">
-        ≡<sup>1</sup>
-      </span>
-      Citely
+      <Brand decorative />
     </Link>
   );
 }
