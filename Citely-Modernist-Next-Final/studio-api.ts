@@ -5,6 +5,7 @@ const pendingFiles = new Map<string, File>();
 import type { DocumentPage, Annotation, AnnotationCreate, Note, NoteRevision } from './types/api';
 import * as ranges from './lib/ranges.mjs';
 import {pollUpload} from './lib/upload-poll.mjs';
+import {startUpload as startUploadSafely} from './lib/upload-start.mjs';
 import { ensureAwake, markServerReady, markServerUnknown, wakingMessage } from './lib/wake';
 const pages = new Map<string, DocumentPage[]>();
 // Writes (and answers being generated) currently in flight. The workspace only
@@ -98,7 +99,10 @@ const bridge = {
   if (ids.length > 25) throw Error('Folder conversations support up to 25 connected documents.');
   return trackWrite(api.query(ids[0],question,INGEST_DEFAULTS.topK,undefined,ids.slice(1)));
  },
- startUpload: (file:File,signal?:AbortSignal) => api.ingestAsync({file,...INGEST_DEFAULTS},signal),
+ startUpload: (file:File,signal?:AbortSignal,clientUploadId?:string,onWait?:(text:string)=>void) => trackWrite(startUploadSafely(
+  s => api.ingestAsync({file,...INGEST_DEFAULTS,clientUploadId},s),
+  {signal,onWait,isTransient:(e:unknown) => { const t = e instanceof api.ApiError && e.isTransient; if (t) markServerUnknown(); return t; },
+   awake:({signal}:{signal?:AbortSignal}) => ensureAwake({signal})})),
  pollUpload: (job:any,options:any) => pollUpload(job,api.getIngestJob,{timeout:TIMEOUTS.ingest,...options}),
 };
 (window as any).CitelyAPI = bridge;

@@ -78,6 +78,9 @@ export interface IngestParams {
   chunkSize: number
   chunkOverlap: number
   qualityThreshold: number
+  /** The client's id for this upload; a resend with the same id is answered
+   *  with the job already created, never a second ingest. */
+  clientUploadId?: string
 }
 
 /** Connectivity state derived from polling /health. */

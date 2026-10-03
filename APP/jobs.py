@@ -38,6 +38,9 @@ class Job:
     id: str
     owner_id: str
     filename: str
+    # The client's own id for this upload, so a retried request (the first one
+    # timed out, but may have arrived) finds this job instead of ingesting twice.
+    client_key: str | None = None
     status: str = QUEUED
     result: dict[str, Any] | None = None
     error: str | None = None
@@ -59,14 +62,27 @@ class Job:
 class JobStore:
     def __init__(self) -> None:
         self._jobs: dict[str, Job] = {}
+        self._by_key: dict[tuple[str, str], str] = {}
         self._lock = threading.Lock()
 
     def create(self, owner_id: str, filename: str) -> Job:
-        job = Job(id=str(uuid4()), owner_id=owner_id, filename=filename)
+        return self.create_once(owner_id, filename, None)[0]
+
+    def create_once(self, owner_id: str, filename: str, client_key: str | None) -> tuple[Job, bool]:
+        """Returns (job, created). With a client_key already seen for this owner,
+        returns that job instead — unless it failed, in which case a retry is a
+        genuine new attempt."""
         with self._lock:
+            if client_key:
+                existing = self._jobs.get(self._by_key.get((owner_id, client_key), ""))
+                if existing is not None and existing.status != FAILED:
+                    return existing, False
+            job = Job(id=str(uuid4()), owner_id=owner_id, filename=filename, client_key=client_key)
             self._jobs[job.id] = job
+            if client_key:
+                self._by_key[(owner_id, client_key)] = job.id
             self._evict_locked()
-        return job
+        return job, True
 
     def get(self, job_id: str, owner_id: str) -> Job | None:
         """Owner-scoped on purpose: a job id must not be a capability that
@@ -97,7 +113,7 @@ class JobStore:
             if j.status in TERMINAL and (now - j.updated_at) > RETENTION_SECONDS
         ]
         for jid in stale:
-            del self._jobs[jid]
+            self._forget_locked(jid)
 
         # Hard cap as a backstop if retention alone isn't keeping up: drop the
         # oldest terminal jobs first, never anything still in flight.
@@ -107,7 +123,12 @@ class JobStore:
                 key=lambda j: j.updated_at,
             )
             for job in finished[: len(self._jobs) - MAX_JOBS]:
-                self._jobs.pop(job.id, None)
+                self._forget_locked(job.id)
+
+    def _forget_locked(self, job_id: str) -> None:
+        job = self._jobs.pop(job_id, None)
+        if job is not None and job.client_key and self._by_key.get((job.owner_id, job.client_key)) == job_id:
+            del self._by_key[(job.owner_id, job.client_key)]
 
 
 job_store = JobStore()

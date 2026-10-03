@@ -417,6 +417,7 @@ def create_app() -> FastAPI:
         chunk_size: int = Form(1000),
         chunk_overlap: int = Form(150),
         quality_threshold: float = Form(4.0),
+        client_upload_id: str | None = Form(None, max_length=100),
         current_user=Depends(get_current_user),
     ) -> IngestJobStatus:
         """Non-blocking ingest: returns a job id immediately, poll
@@ -452,8 +453,12 @@ def create_app() -> FastAPI:
 
         owner_id = current_user["id"]
         filename = file.filename or "upload"
-        job = job_store.create(owner_id, filename)
+        job, created = job_store.create_once(owner_id, filename, client_upload_id)
         spool_path = spool.name
+        if not created:
+            # A retry of an upload that already arrived: report that job, ingest nothing.
+            os.unlink(spool_path)
+            return IngestJobStatus(**job.to_dict())
 
         def _run() -> None:
             job_store.mark(job.id, jobs.RUNNING)

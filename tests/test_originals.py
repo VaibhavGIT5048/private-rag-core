@@ -307,6 +307,30 @@ class OriginalRouteTests(OriginalsTestCase):
         after = set(glob.glob(os.path.join(tempfile.gettempdir(), "citely-upload-*")))
         self.assertEqual(after - before, set(), "upload spool file left behind")
 
+    def _wait_for(self, job_id):
+        for _ in range(100):
+            status = self.client.get(f"/ingest/jobs/{job_id}").json()["status"]
+            if status in ("succeeded", "failed"):
+                return status
+            threading.Event().wait(0.05)
+        return status
+
+    def test_a_retried_upload_with_the_same_client_id_is_ingested_once(self):
+        before = set(glob.glob(os.path.join(tempfile.gettempdir(), "citely-upload-*")))
+        body = os.urandom(2000)
+        send = lambda key: self.client.post("/ingest/async", data={"client_upload_id": key},
+                                            files={"file": ("report.docx", body, DOCX)})
+        first, again = send("row-1"), send("row-1")           # the first "timed out"; the client retried
+        self.assertEqual((first.status_code, again.status_code), (202, 202))
+        self.assertEqual(first.json()["job_id"], again.json()["job_id"])
+        self.assertEqual(self._wait_for(first.json()["job_id"]), "succeeded")
+        other = send("row-2")                                   # a different upload is its own job
+        self.assertNotEqual(other.json()["job_id"], first.json()["job_id"])
+        self._wait_for(other.json()["job_id"])
+        self.assertEqual(len(db.list_documents(self.owner)), 2)
+        after = set(glob.glob(os.path.join(tempfile.gettempdir(), "citely-upload-*")))
+        self.assertEqual(after - before, set(), "duplicate upload's spool file left behind")
+
     def test_oversized_upload_rejected(self):
         with mock.patch("APP.main.MAX_UPLOAD_BYTES", 1000):
             r = self.client.post("/ingest/async", files={"file": ("report.docx", os.urandom(5000), DOCX)})

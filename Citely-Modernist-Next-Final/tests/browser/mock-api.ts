@@ -10,6 +10,11 @@ export type MockOptions = {
   queryDelayMs?: number;
   loginFailures?: number;            // leading /auth/login calls answering 503
   signupStatus?: number;
+  /** What happens to each POST /ingest/async attempt, in order (then success):
+   *  'abort' — never reached the server; '503' — answered unavailable;
+   *  'lost'  — reached the server (a job exists) but the response was lost. */
+  uploadAttempts?: ('abort' | '503' | 'lost')[];
+  catalogPutDelayMs?: number;        // slow catalog saves (e.g. a waking server)
 };
 
 export async function mockApi(page: Page, opts: MockOptions = {}) {
@@ -27,7 +32,9 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
   ]);
   const log: {method: string; path: string; body?: any; t: number; status?: number}[] = [];
   const failed = new Set<string>();
-  let readyCalls = 0, loginCalls = 0;
+  let readyCalls = 0, loginCalls = 0, uploadCalls = 0;
+  const jobs = new Map<string, {id: string; filename: string; doc: string}>();   // by client_upload_id
+  const ingested: string[] = [];
   const t0 = Date.now();
 
   await page.route(/(127\.0\.0\.1:8000|rag-api-staging\.)/, async route => {
@@ -38,6 +45,26 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
     if (delay) await new Promise(r => setTimeout(r, delay));
     const failPrefix = (opts.failOnce || []).find(p => path.startsWith(p) && !failed.has(p));
     if (failPrefix && method === 'GET') { failed.add(failPrefix); return route.fulfill({status: 503, json: {detail: 'Temporarily unavailable'}}); }
+
+    if (path === '/ingest/async' && method === 'POST') {
+      const form = req.postData() || '';
+      const key = /name="client_upload_id"\r\n\r\n([^\r]*)/.exec(form)?.[1] || 'none-' + uploadCalls;
+      const filename = /filename="([^"]*)"/.exec(form)?.[1] || 'upload';
+      const outcome = (opts.uploadAttempts || [])[uploadCalls++];
+      if (outcome === 'abort') return route.abort('failed');
+      if (outcome === '503') return route.fulfill({status: 503, json: {detail: 'Service unavailable'}});
+      let job = jobs.get(key);
+      if (!job) { job = {id: 'job-' + key, filename, doc: 'up-' + key}; jobs.set(key, job); ingested.push(filename); }
+      if (outcome === 'lost') return route.abort('timedout');
+      return route.fulfill({status: 202, json: {job_id: job.id, status: 'queued', filename, created_at: 0, updated_at: 0}});
+    }
+    if (path.startsWith('/ingest/jobs/')) {
+      const job = [...jobs.values()].find(j => j.id === path.slice('/ingest/jobs/'.length));
+      if (!job) return route.fulfill({status: 404, json: {detail: 'Job not found'}});
+      if (!docs.some(d => d.id === job.doc)) docs.push({id: job.doc, filename: job.filename, pages: 1, ingested_at: '2026-10-04'});
+      return route.fulfill({status: 200, json: {job_id: job.id, status: 'succeeded', filename: job.filename, result: {document_id: job.doc, pages: 1}, created_at: 0, updated_at: 0}});
+    }
+    if (path === '/state/catalog' && method === 'PUT' && opts.catalogPutDelayMs) await new Promise(r => setTimeout(r, opts.catalogPutDelayMs));
 
     let status = 200, data: any = {};
     const seq = opts.readySequence || [200];
@@ -81,7 +108,7 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
     else { status = 404; data = {detail: 'Unexpected mock path ' + path}; }
     await route.fulfill({status, contentType: 'application/json', body: JSON.stringify(data)});
   });
-  return {log, records, notes};
+  return {log, records, notes, ingested};
 }
 
 export async function signedIn(page: Page) {

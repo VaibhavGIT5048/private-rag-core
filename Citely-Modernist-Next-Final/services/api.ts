@@ -347,8 +347,9 @@ export function deleteDocument(documentId: string) {
 // Ingest + query
 // ---------------------------------------------------------------------------
 
-function ingestForm({ file, chunkSize, chunkOverlap, qualityThreshold }: IngestParams) {
+function ingestForm({ file, chunkSize, chunkOverlap, qualityThreshold, clientUploadId }: IngestParams) {
   const form = new FormData()
+  if (clientUploadId) form.append('client_upload_id', clientUploadId)
   form.append('file', file)
   form.append('chunk_size', String(chunkSize))
   form.append('chunk_overlap', String(chunkOverlap))
@@ -373,7 +374,7 @@ export function ingestAsync(params: IngestParams, signal?: AbortSignal) {
     method: 'POST',
     body: ingestForm(params),
     headers: authHeaders(),
-    timeout: TIMEOUTS.auth,
+    timeout: TIMEOUTS.upload,
     signal,
   })
 }

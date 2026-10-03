@@ -76,6 +76,10 @@ export const TIMEOUTS = {
   // then report a timeout right as the backend was about to answer.
   auth: 75_000,
   query: 120_000,
+  // Sending a file to /ingest/async (which answers as soon as the file has
+  // arrived). Sized for a 50 MB upload on a slow connection; the server is
+  // already awake by then, so this is transfer time, not a cold start.
+  upload: 300_000,
   ingest: 600_000,
   // Total time we'll wait for a scale-to-zero backend to answer before giving
   // up. Over 21 dev cold starts, scale-up to container start took 126–184 s
