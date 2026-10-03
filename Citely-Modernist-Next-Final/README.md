@@ -40,6 +40,5 @@ Regeneration commands (after `npm ci`):
 - `node scripts/build-og-image.mjs` retains the social card composition and replaces its logo.
 - `PREVIEW_URL=http://127.0.0.1:4175/dev/ node scripts/capture-product-screenshots.mjs` captures the real app with fictional sample data.
 - `node scripts/build-demo-poster.mjs` regenerates the existing title-card composition.
-- `node scripts/build-brand-demo.mjs` requires `ffmpeg`; rebuilds the 45-second film from those captures, preserving the existing narration/music and caption timing. It does not alter old video frames.
 
 `tests/browser/branding.spec.ts` verifies light/dark and editorial variants, pre-hydration visibility, base-path asset URLs, mobile layout, workspace theme switching and assistant marks. No deployment workflow changes are required: merge branding into `develop` only; the existing Pages workflow continues to build production from `main`.
