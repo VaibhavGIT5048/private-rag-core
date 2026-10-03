@@ -2,6 +2,7 @@
 // request has an AbortController timeout, and every failure surfaces the
 // FastAPI `detail` string plus the X-Request-ID for debuggability.
 
+import { clearSnapshots } from '@/lib/snapshot.mjs'
 import { API_BASE_URL, BYO_OPENAI_KEY_HEADER, ROUTES, STORAGE_KEYS, TIMEOUTS } from '@/config'
 import type {
   AuthTokenResponse,
@@ -86,6 +87,7 @@ function clearSession() {
   try {
     localStorage.removeItem(STORAGE_KEYS.jwt)
     localStorage.removeItem(STORAGE_KEYS.user)
+    clearSnapshots()
   } catch {
     /* private browsing */
   }

@@ -7,6 +7,7 @@ import * as ranges from './lib/ranges.mjs';
 import {pollUpload} from './lib/upload-poll.mjs';
 import {startUpload as startUploadSafely} from './lib/upload-start.mjs';
 import {whilePresent} from './lib/presence.mjs';
+import {loadSnapshot, saveSnapshot} from './lib/snapshot.mjs';
 import { ensureAwake, markServerReady, markServerUnknown, wakingMessage } from './lib/wake';
 const pages = new Map<string, DocumentPage[]>();
 // Writes (and answers being generated) currently in flight. The workspace only
@@ -42,6 +43,11 @@ const bridge = {
  loadViewer: (kind: 'docx' | 'xlsx' | 'pptx') => (viewerModules[kind] ||= import(/* webpackIgnore: true */ asset(`/viewers/${kind}.js`))),
  originalFile: (id: string, signal?: AbortSignal) => api.fetchOriginal(id, signal),
  inflightWrites: () => inflightWrites,
+ /** The signed-in user from this device's session, without asking the
+  *  server — null when signed out or the privacy policy is not accepted. */
+ async sessionUser() { const s = await adapter.session(); return s?.acceptedPrivacyVersion ? s.user : null; },
+ snapshot: { load: loadSnapshot, save: saveSnapshot },
+ wakingMessage,
  async init() {
   const session = await adapter.session();
   if (!session) { location.replace(asset('/signin/')); throw Error('Please sign in to open your workspace.'); }
