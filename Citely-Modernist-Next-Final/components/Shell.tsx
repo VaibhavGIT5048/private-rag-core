@@ -11,6 +11,8 @@ import Link from "next/link";
 import { Brand } from "./Brand";
 import { usePathname, useRouter } from "next/navigation";
 import { adapter, type Session } from "@/lib/adapter";
+import { whilePresent } from "@/lib/presence.mjs";
+import { STORAGE_KEYS } from "@/config";
 import { siteConfig } from "@/lib/config";
 const Context = createContext<{
   session: Session | null;
@@ -140,11 +142,20 @@ export function Shell({ children }: { children: ReactNode }) {
         .catch(() => {
           if (active) setConnection("offline");
         });
-    check();
-    const timer = setInterval(check, 30000);
+    // Checking also keeps the backend awake, so it happens only while someone
+    // is here (tab visible, input in the last 20 minutes) — a forgotten tab
+    // no longer keeps the server running. On marketing pages a visitor who
+    // isn't signed in must do something first, so crawlers never wake it.
+    let signedIn = false;
+    try { signedIn = !!localStorage.getItem(STORAGE_KEYS.jwt); } catch { /* storage blocked */ }
+    const presence = whilePresent({
+      run: check,
+      intervalMs: 60_000,
+      waitForInput: !signedIn && (path === "/" || marketingPage),
+    });
     return () => {
       active = false;
-      clearInterval(timer);
+      presence.stop();
     };
   }, []);
   const toggle = () => {

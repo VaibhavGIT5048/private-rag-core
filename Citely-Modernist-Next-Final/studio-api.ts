@@ -6,6 +6,7 @@ import type { DocumentPage, Annotation, AnnotationCreate, Note, NoteRevision } f
 import * as ranges from './lib/ranges.mjs';
 import {pollUpload} from './lib/upload-poll.mjs';
 import {startUpload as startUploadSafely} from './lib/upload-start.mjs';
+import {whilePresent} from './lib/presence.mjs';
 import { ensureAwake, markServerReady, markServerUnknown, wakingMessage } from './lib/wake';
 const pages = new Map<string, DocumentPage[]>();
 // Writes (and answers being generated) currently in flight. The workspace only
@@ -45,6 +46,10 @@ const bridge = {
   const session = await adapter.session();
   if (!session) { location.replace(asset('/signin/')); throw Error('Please sign in to open your workspace.'); }
   if (!session.acceptedPrivacyVersion) { location.replace(asset('/home/')); throw Error('Review the privacy policy to continue.'); }
+  // Keep the backend awake while the workspace is in use: it scales to zero
+  // ~5 minutes after its last request, and reading or writing notes sends
+  // none. A light check every 3 minutes, only while someone is here.
+  whilePresent({ run: () => { api.getHealth().then(() => markServerReady(), () => {}); } });
   // Wait for a scale-to-zero backend before the first read, instead of letting
   // that read time out mid-wake. Bounded; a timeout reaches boot()'s Retry.
   let ticker: ReturnType<typeof setInterval> | undefined;
