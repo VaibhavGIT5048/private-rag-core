@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
+import { BrandIcon } from "./Brand";
 import { useRouter, useSearchParams } from "next/navigation";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -480,7 +481,7 @@ function Chat({ id }: { id: string }) {
                   <article className="message assistant">
                     <div className="message-meta">
                       <strong>
-                        <span className="tiny-brand">≡</span> Citely
+                        <BrandIcon /> Citely
                       </strong>
                       {t.createdAt && (
                         <time dateTime={t.createdAt}>
