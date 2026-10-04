@@ -10,7 +10,6 @@ test('landing demo notice explains the boundary before opening the tour', async 
   const continueLink=dialog.getByRole('link',{name:'Continue to full demo →'});
   await expect(continueLink).toHaveAttribute('href','/dev/demo.html');
   await expect(continueLink).not.toHaveAttribute('target','_blank');
-  await page.screenshot({path:'/private/tmp/citely-demo-disclaimer.png',fullPage:false});
 });
 
 test('documentation is navigable and theme-aware on mobile', async ({page}) => {
