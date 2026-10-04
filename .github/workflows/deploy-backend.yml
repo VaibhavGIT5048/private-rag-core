@@ -142,7 +142,8 @@ jobs:
             az containerapp update \
               --name ${{ needs.resolve.outputs.app_name }} \
               --resource-group ${{ env.RESOURCE_GROUP }} \
-              --image ${{ env.IMAGE }}:${{ github.sha }}
+              --image ${{ env.IMAGE }}:${{ github.sha }} \
+              --set-env-vars ORIGINALS_ENABLED=true NATIVE_CHUNKS_XLSX=true NATIVE_CHUNKS_PPTX=true
 
       - name: Get app URL
         id: url
