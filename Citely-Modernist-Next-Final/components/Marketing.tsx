@@ -1,85 +1,10 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { Brand, BrandIcon } from "./Brand";
+import { Brand } from "./Brand";
 import { asset, siteConfig } from "@/lib/config";
 import { FAQ_CONTENT } from '@/lib/faq';
 import { PRODUCT_DEFINITION } from '@/lib/seo-data.mjs';
-export const MARKETING_EXAMPLES = [
-  {
-    label: "Revenue growth",
-    question: "What drove revenue growth this year?",
-    answer: (
-      <>
-        Revenue grew <strong>24%</strong>, led by expansion within enterprise
-        accounts. Enterprise customers contributed <strong>62%</strong> of total
-        revenue.
-      </>
-    ),
-    file: "Annual report 2025",
-    title: (
-      <>
-        A year of
-        <br />
-        meaningful growth.
-      </>
-    ),
-    section: "04 / FINANCIAL PERFORMANCE",
-    passage:
-      "Revenue increased by 24%, driven primarily by expansion within enterprise accounts. Enterprise customers represented 62% of total revenue.",
-    context:
-      "Net revenue retention reached 118%, reflecting deeper adoption and sustained customer engagement.",
-  },
-  {
-    label: "Cash position",
-    question: "How strong is our cash position?",
-    answer: (
-      <>
-        Operating cash flow reached <strong>$8.4 million</strong>, up from $6.1
-        million. The closing cash balance of <strong>$14.2 million</strong>{" "}
-        provides room for planned investments.
-      </>
-    ),
-    file: "Cash flow statement",
-    title: (
-      <>
-        Room for
-        <br />
-        the next chapter.
-      </>
-    ),
-    section: "04 / CASH FLOW STATEMENT",
-    passage:
-      "Operating cash flow was $8.4 million, compared with $6.1 million in the previous year. The closing cash balance was $14.2 million.",
-    context:
-      "Improved collections supported the increase. Investing activities used $2.1 million, principally for infrastructure and product development.",
-  },
-  {
-    label: "Key risks",
-    question: "What are the risks to watch?",
-    answer: (
-      <>
-        The outlook identifies{" "}
-        <strong>slower enterprise purchase cycles</strong> and{" "}
-        <strong>rising infrastructure costs</strong> as the main planning risks
-        for Q4.
-      </>
-    ),
-    file: "Q4 financial outlook",
-    title: (
-      <>
-        A clear view
-        <br />
-        of what’s ahead.
-      </>
-    ),
-    section: "04 / FINANCIAL OUTLOOK",
-    passage:
-      "The principal planning risks are slower enterprise purchase cycles and increased infrastructure costs.",
-    context:
-      "Investment will prioritize customer retention, platform reliability, and carefully sequenced product expansion.",
-  },
-];
 export const WORKFLOW_STAGES = [
   {
     name: "Collect the context.",
@@ -138,6 +63,16 @@ export const WORKFLOW_STAGES = [
 export function Film() {
   const video = useRef<HTMLVideoElement>(null);
   const [muted, setMuted] = useState(false);
+  useEffect(() => {
+    const player = video.current;
+    if (!player) return;
+    // Initialize once; later native volume changes and the Mute button stay
+    // under the visitor's control, including on pause/resume and loops.
+    player.defaultMuted = false;
+    player.muted = false;
+    player.volume = 1;
+    setMuted(false);
+  }, []);
   const sync = () => {
     const v = video.current;
     if (v) setMuted(v.muted || v.volume === 0);
@@ -146,7 +81,7 @@ export function Film() {
     <section className="film-section" id="film" aria-labelledby="film-title">
       <div className="film-heading reveal">
         <div>
-          <span className="tiny-label">CITELY, IN 45 SECONDS</span>
+          <span className="tiny-label">CITELY, IN 82 SECONDS</span>
           <h2 id="film-title">See the thinking come together.</h2>
         </div>
         <p id="film-description">
@@ -157,8 +92,10 @@ export function Film() {
       </div>
       <div className="film-player reveal">
         <video
+          key="receipts-82s-manual-sound"
           ref={video}
           controls
+          loop
           playsInline
           preload="metadata"
           poster={asset("/citely-demo-poster.jpg")}
@@ -168,6 +105,7 @@ export function Film() {
         >
           <source src={asset("/citely-product-demo.mp4")} type="video/mp4" />
           <track
+            default
             kind="captions"
             src={asset("/citely-captions.vtt")}
             srcLang="en"
@@ -177,7 +115,7 @@ export function Film() {
         </video>
       </div>
       <div className="film-foot">
-        <span>45 SEC / PRODUCT PREVIEW</span>
+        <span>82 SEC / PRODUCT PREVIEW</span>
         <button
           className="film-audio"
           aria-pressed={muted}
@@ -197,185 +135,27 @@ export function Film() {
         <a href={asset("/citely-product-demo.mp4")} download>
           Download the film ↓
         </a>
-        <a href={asset("/studio.html")}>Try the workspace yourself ↗</a>
+        <a href={asset("/try-demo/")}>Request demo access ↗</a>
       </div>
       <details className="film-transcript">
         <summary>
           Read the video transcript <span>+</span>
         </summary>
         <div>
-          <p>
-            Too many files. Too much searching. Your next answer is already in
-            your documents. Meet Citely. Grounded answers, cited.
-          </p>
-          <p>
-            Bring related documents into one folder. Start one conversation
-            across the collection. Ask a question in plain language. Get a clear
-            answer with sources attached. Follow the citation back to the
-            original passage.
-          </p>
-          <p>
-            Keep the highlights. Capture your thinking. Save it all for the next
-            good question. Less searching. More knowing. Citely. Grounded
-            answers, cited.
-          </p>
+          <p>Your files have a lot to say. Meet Citely, knowledge with receipts.</p>
+          <p>Ask anything about your documents. Every answer comes with its sources.
+            Click a citation and see the exact passage it came from.</p>
+          <p>And every citation opens inside the original file. Word, Excel,
+            PowerPoint, or PDF. The source is right there.</p>
+          <p>Bring related files together and ask across all of them.
+            Highlight what matters. Save your thinking for the next good question.</p>
+          <p>Less searching, more knowing. Citely, grounded answers, cited.</p>
         </div>
       </details>
     </section>
   );
 }
-export function ProductDemo() {
-  const [index, setIndex] = useState(0),
-    [pause, setPause] = useState(false),
-    [pulse, setPulse] = useState(0);
-  const card = useRef<HTMLDivElement>(null);
-  const [visible, setVisible] = useState(false);
-  useEffect(() => {
-    const observer = new IntersectionObserver(
-      (e) => setVisible(e[0].isIntersecting),
-      { threshold: 0.15 },
-    );
-    if (card.current) observer.observe(card.current);
-    return () => observer.disconnect();
-  }, []);
-  useEffect(() => {
-    if (
-      pause ||
-      !visible ||
-      matchMedia("(prefers-reduced-motion: reduce)").matches
-    )
-      return;
-    const t = setInterval(() => {
-      if (!document.hidden)
-        setIndex((i) => (i + 1) % MARKETING_EXAMPLES.length);
-    }, 8000);
-    return () => clearInterval(t);
-  }, [pause, visible]);
-  const e = MARKETING_EXAMPLES[index];
-  return (
-    <div
-      ref={card}
-      className="live-demo reveal"
-      onMouseEnter={() => setPause(true)}
-      onMouseLeave={() => setPause(false)}
-      onFocus={() => setPause(true)}
-      onBlur={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget)) setPause(false);
-      }}
-    >
-      <div className="demo-chrome">
-        <span className="mini-brand">
-          <Brand /><span> / Finance report</span>
-        </span>
-        <div className="demo-status">
-          <i />
-          Interactive product preview
-        </div>
-        <a href={asset("/studio.html")}>Open workspace ↗</a>
-      </div>
-      <div className="demo-body">
-        <div className="demo-chat">
-          <div className="demo-chat-heading">
-            <span className="tiny-label">YOUR QUESTION</span>
-            <span>3 connected sources</span>
-          </div>
-          <div className="demo-question">{e.question}</div>
-          <div className="demo-answer changing" key={index}>
-            <span className="answer-author">
-              <BrandIcon /> Citely
-            </span>
-            <p>{e.answer}</p>
-            <button
-              className="citation-chip"
-              onClick={() => {
-                setPulse((p) => p + 1);
-                document
-                  .getElementById("sample-paper")
-                  ?.scrollIntoView({
-                    block: "nearest",
-                    behavior: matchMedia("(prefers-reduced-motion: reduce)")
-                      .matches
-                      ? "auto"
-                      : "smooth",
-                  });
-              }}
-            >
-              <b>1</b>
-              <span>{e.file} · page 4</span>
-              <span>↗</span>
-            </button>
-          </div>
-          <div
-            className="demo-prompts"
-            role="group"
-            aria-label="Example questions"
-          >
-            {MARKETING_EXAMPLES.map((x, i) => (
-              <button
-                key={x.label}
-                className={i === index ? "active" : ""}
-                aria-pressed={i === index}
-                onClick={() => setIndex(i)}
-              >
-                {x.label}
-              </button>
-            ))}
-          </div>
-          <div className="demo-composer">
-            <span>Ask a question. See where it leads.</span>
-            <a href={asset("/studio.html")} aria-label="Try asking a question">
-              ↑
-            </a>
-          </div>
-        </div>
-        <div className="demo-document">
-          <div className="document-toolbar">
-            <span>{e.file}.pdf</span>
-            <span>
-              100% <b>− &nbsp; +</b>
-            </span>
-          </div>
-          <article
-            id="sample-paper"
-            key={index + "-" + pulse}
-            className={"sample-paper " + (pulse ? "pulse" : "")}
-          >
-            <div className="paper-top">
-              <strong>ACME</strong>
-              <span>ILLUSTRATIVE REPORT / 2025</span>
-            </div>
-            <span className="tiny-label">{e.section}</span>
-            <h2>{e.title}</h2>
-            <div className="paper-rule" />
-            <p>
-              Good decisions start with a clear view of the business. These
-              figures are illustrative sample data for the Citely demo.
-            </p>
-            <p className="evidence-passage">
-              {e.passage}
-              <sup>1</sup>
-            </p>
-            <p>{e.context}</p>
-            <div className="paper-bottom">
-              <span>SOURCE, NOT GUESSWORK.</span>
-              <span>04</span>
-            </div>
-          </article>
-          <div className="source-footnote">
-            <span className="source-dot" />
-            Click a citation. Go straight to the evidence.
-          </div>
-        </div>
-      </div>
-      <div className="demo-footer">
-        <span>Sample answers and documents</span>
-        <span>
-          YOUR QUESTION <b>→</b> A GROUNDED ANSWER <b>→</b> THE ORIGINAL SOURCE
-        </span>
-      </div>
-    </div>
-  );
-}
+export { ProductDemo } from "./ProductDemo";
 export function Workflow() {
   const [activeStage, setActiveStage] = useState(0);
   const s = WORKFLOW_STAGES[activeStage];
@@ -398,7 +178,7 @@ export function Workflow() {
             Make something worth keeping.
           </p>
           <p>{PRODUCT_DEFINITION}</p>
-          <a className="text-link" href={asset("/studio.html")}>
+          <a className="text-link" href="#product">
             Take it for a spin <span>↗</span>
           </a>
         </div>

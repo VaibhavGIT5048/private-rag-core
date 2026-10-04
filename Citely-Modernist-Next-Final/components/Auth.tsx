@@ -139,15 +139,13 @@ export function SignIn() {
   const query = useSearchParams(),
     router = useRouter();
   const { setSession } = useSession();
-  const [mode, setMode] = useState<"signin" | "signup">(
-      query.get("mode") === "signup" ? "signup" : "signin",
-    ),
-    [email, setEmail] = useState(""),
-    [fullName, setFullName] = useState(""),
+  const [email, setEmail] = useState(""),
     [password, setPassword] = useState(""),
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
-  const signup = mode === "signup";
+  useEffect(() => {
+    if (query.get("mode") === "signup") router.replace("/try-demo/");
+  }, [query, router]);
   const wake = useWake();
   // `busy` disables the form only after React re-renders; a second Enter
   // press can land before that. The ref blocks it synchronously.
@@ -160,33 +158,19 @@ export function SignIn() {
     setError("");
     try {
       await wake.wait();
-      if (signup) {
-        try {
-          await adapter.signUp(email, password, fullName);
-        } catch (err) {
-          // Never repeated automatically: a second attempt would send another
-          // verification email. Wait for the server, then let the user decide.
-          if (!isTransient(err)) throw err;
-          markServerUnknown();
-          await wake.wait();
-          throw Error(RETRY_AFTER_WAKE);
-        }
-        router.push("/verify-email?email=" + encodeURIComponent(email));
-      } else {
-        let session;
-        try {
-          session = await adapter.signIn(email, password);
-        } catch (err) {
-          // Logging in again has no side effect, so one retry after the
-          // server is confirmed ready is safe.
-          if (!isTransient(err)) throw err;
-          markServerUnknown();
-          await wake.wait();
-          session = await adapter.signIn(email, password);
-        }
-        setSession(session);
-        router.push("/home");
+      let session;
+      try {
+        session = await adapter.signIn(email, password);
+      } catch (err) {
+        // Logging in again has no side effect, so one retry after the
+        // server is confirmed ready is safe.
+        if (!isTransient(err)) throw err;
+        markServerUnknown();
+        await wake.wait();
+        session = await adapter.signIn(email, password);
       }
+      setSession(session);
+      router.push("/home");
     } catch (err) {
       if (!isCancelled(err)) setError((err as Error).message);
     } finally {
@@ -224,33 +208,14 @@ export function SignIn() {
             <ThemeButton />
           </div>
           <div className="auth-form-wrap">
-            <div className="auth-tabs" role="tablist" aria-label="Account mode">
-              {(["signup", "signin"] as const).map((m) => (
-                <button
-                  key={m}
-                  role="tab"
-                  className={mode === m ? "active" : ""}
-                  aria-selected={mode === m}
-                  disabled={busy}
-                  onClick={() => {
-                    setMode(m);
-                    setError("");
-                  }}
-                >
-                  {m === "signup" ? "Sign up" : "Log in"}
-                </button>
-              ))}
-            </div>
             <span className="tiny-label form-eyebrow">
-              YOUR SPACE TO THINK.
+              EXISTING MEMBERS.
             </span>
             <h2>
-              {signup ? "Make yourself at home." : "Back to better thinking."}
+              Back to better thinking.
             </h2>
             <p className="auth-subtitle">
-              {signup
-                ? "One place for your files, questions, and next big idea."
-                : "Your sources, notes, and next question are waiting."}
+              Sign in to your existing Citely account. New access is by approval.
             </p>
             <div className="provider-buttons">
               <button
@@ -294,57 +259,27 @@ export function SignIn() {
             </div>
             <form onSubmit={submit}>
               <fieldset disabled={busy}>
-                {signup && (
-                  <div className="field">
-                    <label htmlFor="full-name">Full name</label>
-                    <input
-                      id="full-name"
-                      value={fullName}
-                      onChange={(e) => setFullName(e.target.value)}
-                      required
-                      autoComplete="name"
-                      placeholder="Your name"
-                      maxLength={100}
-                    />
-                  </div>
-                )}
                 <EmailField value={email} onChange={setEmail} />
                 <PasswordField
                   value={password}
                   onChange={setPassword}
-                  confirm={signup}
                 />
-                {!signup && (
-                  <Link className="forgot" href="/forgot-password">
-                    Forgot password?
-                  </Link>
-                )}
+                <Link className="forgot" href="/forgot-password">
+                  Forgot password?
+                </Link>
                 <button className="btn primary submit-button" type="submit">
                   {busy
                     ? wake.waking
                       ? "Waking up the server…"
                       : "Please wait…"
-                    : signup
-                      ? "Create account"
-                      : "Log in"}
+                    : "Log in"}
                   <span>↗</span>
                 </button>
               </fieldset>
             </form>
             <WakingStatus waking={wake.waking} />
             <ErrorMessage error={error} />
-            <button
-              className="switch-mode"
-              disabled={busy}
-              onClick={() => {
-                setMode(signup ? "signin" : "signup");
-                setError("");
-              }}
-            >
-              {signup
-                ? "Already have an account? Log in"
-                : "New here? Create an account"}
-            </button>
+            <Link className="switch-mode" href="/try-demo/">New here? Request demo access ↗</Link>
           </div>
           <footer className="auth-foot">
             <span>Citely · Grounded answers, cited.</span>

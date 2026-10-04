@@ -1,0 +1,7 @@
+/* Only the sample-mode banner and viewport accounting; product layout is shared. */
+.demo-bar{height:42px;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:0 20px;border-bottom:1px solid var(--line);background:var(--surface);font-size:12px;position:relative;z-index:5}
+.demo-bar b{color:var(--accent);font-weight:600}.demo-bar nav{display:flex;gap:18px;white-space:nowrap}.demo-bar button{padding:6px 0;font-size:12px}
+body.library-files #root,body.desk-body #root{height:calc(100dvh - 42px)}
+#root,.library-shell{min-height:calc(100dvh - 42px)}
+.demo-upload-list{display:grid;gap:12px;margin-top:20px}.demo-upload-list button{justify-content:space-between;padding:18px}
+@media(max-width:600px){.demo-bar{padding:0 12px}.demo-bar-detail{display:none}.demo-bar nav{gap:12px}}

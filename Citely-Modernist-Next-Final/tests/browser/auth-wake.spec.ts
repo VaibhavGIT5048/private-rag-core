@@ -41,15 +41,12 @@ test('a wrong password is not retried', async ({page}) => {
   expect(attempts).toBe(1);
 });
 
-test('sign-up is never repeated automatically after a transient failure', async ({page}) => {
-  const api = await mockApi(page, {signupStatus: 503});
+test('legacy sign-up links lead to demo requests without creating an account', async ({page}) => {
+  const api = await mockApi(page);
   await page.goto('signin/?mode=signup');
-  await page.locator('#full-name').fill('Person');
-  await page.locator('#email').fill('new@example.com');
-  await page.locator('#password').fill('Correct-horse-1');
-  await page.locator('button.submit-button').click();
-  await expect(page.locator('[role=alert].auth-result')).toContainText('It is ready now — please try again');
-  expect(api.log.filter(r => r.path === '/auth/signup').length).toBe(1);
+  await expect(page).toHaveURL(/\/try-demo\//);
+  await expect(page.getByRole('heading', {name: 'Try Citely.'})).toBeVisible();
+  expect(api.log.filter(r => r.path === '/auth/signup').length).toBe(0);
 });
 
 test('OAuth callback exchanges the single-use code only after the server is ready, exactly once', async ({page}) => {

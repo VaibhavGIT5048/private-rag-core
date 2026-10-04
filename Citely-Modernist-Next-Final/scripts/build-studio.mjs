@@ -14,3 +14,9 @@ await build({entryPoints:['studio-api.ts'],outfile:'public/studio-api.js',bundle
 // Document viewers: separate ES modules loaded on demand by the bridge, so the
 // workspace bundle above never carries a renderer it is not using.
 await build({entryPoints:['viewers/docx.ts','viewers/xlsx.ts','viewers/pptx.ts'],outdir:'public/viewers',bundle:true,splitting:true,format:'esm',platform:'browser',target:'es2020',minify:true,define});
+
+// The public demo shares the renderer, but never bundles the real API bridge.
+await build({entryPoints:['studio-demo.ts'],outfile:'public/studio-demo.js',bundle:true,format:'iife',platform:'browser',target:'es2020'});
+const {readFile,writeFile}=await import('node:fs/promises');
+// Use the product CSS without its remote font request in the isolated demo.
+await writeFile('public/demo-citely.css',(await readFile('public/citely.css','utf8')).replace(/^@import[^\n]*\n/,''));
