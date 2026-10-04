@@ -5,8 +5,12 @@ out/
 !.env.example
 tsconfig.tsbuildinfo
 public/studio-api.js
+public/viewers/
 reference-modernist/
 playwright-report/
 test-results/
 .openai/
 .DS_Store
+
+public/studio-demo.js
+public/demo-citely.css

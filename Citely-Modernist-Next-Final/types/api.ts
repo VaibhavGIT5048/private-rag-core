@@ -1,14 +1,27 @@
 // Mirrors the FastAPI response models exactly. Fields the backend declares as
 // nullable are nullable here too — the UI must guard them.
 
-export type SubsystemState = 'up' | 'down'
+export type SubsystemState = 'starting' | 'unknown' | 'up' | 'down'
 
+export interface DependencyState {
+  state: SubsystemState
+  checked_at: string | null
+  age_s: number | null
+}
+
+/** /health is liveness: `status` is "ok" whenever the process answers.
+ *  Dependency readiness is `readiness` (and the separate /ready endpoint).
+ *  The readiness fields are absent on backends deployed before they existed. */
 export interface HealthStatus {
   status: 'ok' | 'degraded'
   service: string
   qdrant: SubsystemState
   openai: SubsystemState
   collection_name: string | null
+  ready?: boolean
+  readiness?: 'ready' | 'starting' | 'degraded'
+  dependencies?: Record<string, DependencyState>
+  version?: string
 }
 
 export interface IngestResponse {
@@ -39,6 +52,18 @@ export interface SourceChunk {
   /** Reciprocal Rank Fusion score — NOT a 0–1 similarity. Values are small (~0.04). */
   score: number | null
   content: string
+  /** Where the passage sits in the original file, for natively parsed
+   *  spreadsheets: sheet + A1 range, narrowed to the cited cells. */
+  anchor?: CellAnchor | SlideAnchor | null
+}
+
+export interface CellAnchor {
+  format: 'xlsx'; sheet_name: string; sheet_index: number; range: string; cells?: string[]
+}
+/** A shape (or table cell/row) on a slide, with the cited characters when narrowed to one shape or cell. */
+export interface SlideAnchor {
+  format: 'pptx'; slide_index: number; shape_id: number; row?: number | null; col?: number | null;
+  cells?: [number, number][]; quote?: string; offset?: number; occurrence?: number
 }
 
 export interface QueryResponse {
@@ -53,6 +78,9 @@ export interface IngestParams {
   chunkSize: number
   chunkOverlap: number
   qualityThreshold: number
+  /** The client's id for this upload; a resend with the same id is answered
+   *  with the job already created, never a second ingest. */
+  clientUploadId?: string
 }
 
 /** Connectivity state derived from polling /health. */
@@ -84,6 +112,10 @@ export interface DocumentSummary {
   ingested_at: string
   pages: number | null
   indexed_chunks: number | null
+  /** A retained original exists (absent on backends before originals). */
+  has_original?: boolean
+  /** The original reproduces the stored extraction, so offsets describe it. */
+  original_compatible?: boolean | null
 }
 
 export interface ChatTurnSummary {
@@ -116,6 +148,8 @@ export interface AnnotationCreate {
   document_id: string; workspace_id: string; kind: 'citation' | 'manual-highlight';
   page_number: number; quote: string; citation_id?: string | null;
   page_char_start?: number | null; page_char_end?: number | null; extraction_version: string;
+  /** A highlight made in the spreadsheet viewer: cells rather than characters. */
+  anchor?: Omit<CellAnchor, 'cells'> | Omit<SlideAnchor, 'cells'> | null;
 }
 export interface Annotation extends AnnotationCreate {
   id: string; conversation_id: string; created_at: string; updated_at: string;

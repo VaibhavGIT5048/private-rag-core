@@ -20,7 +20,9 @@ from qdrant_client import models as qdrant_models
 
 from APP import db
 from APP.rag import cache as doc_cache
-from APP.rag.chunking import EXTRACTION_VERSION, build_page_texts, chunk_documents, save_chunks_jsonl, extraction_version
+from APP.rag import originals
+from APP.rag.chunking import (EXTRACTION_VERSION, build_page_texts, chunk_documents, finalize_native_chunks,
+                              save_chunks_jsonl, extraction_version)
 from APP.rag.generator import SYSTEM_PROMPT
 from APP.rag.evidence import selected_evidence, source_for, bounded_absence, checked_quotes, verified_excerpt_answer, LIMITED_CONTEXT
 from APP.parsers import parse_document
@@ -197,14 +199,29 @@ class RAGService:
             timings[stage] = round((now - started) * 1000, 1)
             started = now
 
+        # Fail fast, before paying for parsing and embedding, when the original
+        # clearly cannot be stored. The binding check is the reservation below.
+        if originals.ORIGINALS_ENABLED:
+            committed, reserved = db.storage_usage(owner_id)
+            if committed + reserved + len(raw_bytes) > originals.ORIGINALS_MAX_BYTES_PER_OWNER:
+                raise db.StorageQuotaExceeded(
+                    f"Storing this file would exceed your "
+                    f"{originals.ORIGINALS_MAX_BYTES_PER_OWNER // (1024 * 1024)} MB storage limit."
+                )
+
         docs, parser_used = self._load_upload_to_docs(filename, raw_bytes)
         _mark("parse_ms")
         if not docs:
             raise ValueError(f"No text could be extracted from {filename}")
 
-        chunks = chunk_documents(docs, chunk_size=chunk_size, chunk_overlap=chunk_overlap)
-        Path("data/chunks").mkdir(parents=True, exist_ok=True)
-        save_chunks_jsonl(chunks, "data/chunks/chunks.jsonl")
+        if docs and all(d.metadata.get("native_chunk") for d in docs):
+            # A native parse (spreadsheet cells, slide shapes) is already cut on
+            # its own structure and each chunk carries its anchor; re-splitting
+            # it would cut cells apart and orphan the anchors.
+            chunks = finalize_native_chunks(docs)
+        else:
+            chunks = chunk_documents(docs, chunk_size=chunk_size, chunk_overlap=chunk_overlap)
+        _write_debug_jsonl(save_chunks_jsonl, chunks, "data/chunks/chunks.jsonl")
         _mark("chunk_ms")
 
         # Compute every chunk's embedding once, up front — feeds both the
@@ -214,7 +231,7 @@ class RAGService:
         _mark("embed_ms")
 
         processed_chunks = apply_quality_gate(chunks, threshold_score=quality_threshold, vectors=vectors)
-        save_processed_jsonl(processed_chunks, "data/chunks/chunks_processed.jsonl")
+        _write_debug_jsonl(save_processed_jsonl, processed_chunks, "data/chunks/chunks_processed.jsonl")
         passed_chunks = [c for c in processed_chunks if c.metadata.get("passed_gate") is True]
         _mark("quality_gate_ms")
 
@@ -228,29 +245,53 @@ class RAGService:
         if not retrieval_chunks:
             raise RuntimeError("No retrievable chunks were produced. Inspect document extraction quality.")
 
-        document_id = db.create_document(owner_id, filename, pages=len(docs))
-        # The exact text every character offset is measured against, stored
-        # beside the index on the same share. The viewer renders this verbatim,
-        # so a citation's offsets always line up with what the reader sees.
-        self._save_page_texts(owner_id, document_id, build_page_texts(docs))
-        build_hybrid_indices(
-            retrieval_chunks, document_id=document_id, owner_id=owner_id,
-            vectors=retrieval_vectors, embeddings=self.embedding_provider, client=self.qdrant,
-        )
-        _mark("index_ms")
-        # Each ingest mints a fresh document_id, so nothing stale can be keyed
-        # here today. Kept so the cache stays correct if ingest ever reuses an
-        # id — re-indexing under a cached key is exactly how a cache starts
-        # answering from content the document no longer contains.
-        doc_cache.invalidate(owner_id, document_id)
-        db.update_document_counts(document_id, chunks=len(retrieval_chunks), indexed_chunks=len(retrieval_chunks))
+        # The row is created "ingesting" and only becomes visible once every
+        # artifact exists. Any failure from here on removes everything this
+        # ingest created — previously a failure after this point left a row
+        # with no chunks behind.
+        page_texts = build_page_texts(docs)
+        document_id = db.create_document(owner_id, filename, pages=len(page_texts), status="ingesting")
+        reservation_id: str | None = None
+        original: dict[str, Any] = {"original_path": None, "original_bytes": None,
+                                    "original_sha256": None, "original_extraction_version": None}
+        try:
+            if originals.ORIGINALS_ENABLED:
+                reservation_id = db.reserve_storage(
+                    owner_id, document_id, len(raw_bytes), originals.ORIGINALS_MAX_BYTES_PER_OWNER
+                )
+                path = originals.write_atomic(
+                    document_index_dir(owner_id, document_id), originals.extension_of(filename), raw_bytes
+                )
+                original = {"original_path": str(path), "original_bytes": len(raw_bytes),
+                            "original_sha256": originals.sha256_hex(raw_bytes),
+                            "original_extraction_version": extraction_version(page_texts)}
+            # The exact text every character offset is measured against, stored
+            # beside the index on the same share. The viewer renders this verbatim,
+            # so a citation's offsets always line up with what the reader sees.
+            self._save_page_texts(owner_id, document_id, page_texts)
+            build_hybrid_indices(
+                retrieval_chunks, document_id=document_id, owner_id=owner_id,
+                vectors=retrieval_vectors, embeddings=self.embedding_provider, client=self.qdrant,
+            )
+            _mark("index_ms")
+            # Each ingest mints a fresh document_id, so nothing stale can be keyed
+            # here today. Kept so the cache stays correct if ingest ever reuses an
+            # id — re-indexing under a cached key is exactly how a cache starts
+            # answering from content the document no longer contains.
+            doc_cache.invalidate(owner_id, document_id)
+            db.update_document_counts(document_id, chunks=len(retrieval_chunks), indexed_chunks=len(retrieval_chunks))
+            if not db.finish_ingest(document_id, owner_id, reservation_id=reservation_id, **original):
+                raise RuntimeError("This document was deleted while it was being processed.")
+        except BaseException:
+            self._discard_failed_ingest(document_id, owner_id, reservation_id)
+            raise
 
         logger.info(
             "ingest_timings",
             document_id=document_id,
             filename=filename,
             parser_used=parser_used,
-            pages=len(docs),
+            pages=len(page_texts),
             chunks=len(chunks),
             indexed_chunks=len(retrieval_chunks),
             **timings,
@@ -263,7 +304,7 @@ class RAGService:
             filename=filename,
             file_type=Path(filename).suffix.lstrip(".").lower() or "unknown",
             pdfs=1 if Path(filename).suffix.lower() == ".pdf" else None,
-            pages=len(docs),
+            pages=len(page_texts),
             chunks=len(chunks),
             passed_chunks=len(passed_chunks),
             penalised_chunks=len(chunks) - len(passed_chunks),
@@ -543,6 +584,8 @@ class RAGService:
             DocumentSummary(
                 id=row["id"], filename=row["filename"], ingested_at=row["ingested_at"],
                 pages=row["pages"], chunks=row["chunks"], indexed_chunks=row["indexed_chunks"],
+                has_original=bool(row["original_path"]),
+                original_compatible=self._original_compatible(owner_id, row) if row["original_path"] else None,
             )
             for row in db.list_documents(owner_id)
         ]
@@ -643,8 +686,94 @@ class RAGService:
             # returns True for a row matching this owner), so no re-check
             # is needed before purging the rest of this document's data.
             self._purge_vectors(document_id, owner_id)
-            shutil.rmtree(document_index_dir(owner_id, document_id), ignore_errors=True)
+            # Retried and logged if anything is left — never silently ignored.
+            originals.remove_tree(document_index_dir(owner_id, document_id))
         return deleted
+
+    def _discard_failed_ingest(self, document_id: str, owner_id: str, reservation_id: str | None) -> None:
+        # Best effort at every step: one failed cleanup must not stop the rest.
+        for step in (
+            lambda: reservation_id and db.release_reservation(reservation_id),
+            lambda: self._purge_vectors(document_id, owner_id),
+            lambda: originals.remove_tree(document_index_dir(owner_id, document_id)),
+            lambda: doc_cache.invalidate(owner_id, document_id),
+            lambda: db.discard_ingesting_document(document_id, owner_id),
+        ):
+            try:
+                step()
+            except Exception:
+                logger.exception("ingest_cleanup_step_failed", document_id=document_id)
+
+    # ------------------------------------------------------------------ #
+    # Retained originals
+    # ------------------------------------------------------------------ #
+
+    def _original_compatible(self, owner_id: str, row) -> bool:
+        stored = (self._load_page_texts(owner_id, row["id"]) or {}).get("extraction_version")
+        return bool(stored) and row["original_extraction_version"] == stored
+
+    def get_original(self, document_id: str, owner_id: str) -> tuple[Path, str] | None:
+        """Path and display filename of a ready document's original, or None."""
+        row = db.get_document(document_id, owner_id)
+        if row is None or row["status"] != "ready" or not row["original_path"]:
+            return None
+        path = Path(row["original_path"])
+        base = document_index_dir(owner_id, document_id).resolve()
+        # The stored path is ours, but never serve anything outside this
+        # document's own directory regardless of what the row says.
+        try:
+            path.resolve().relative_to(base)
+        except ValueError:
+            return None
+        return (path, row["filename"]) if path.is_file() else None
+
+    def attach_original(
+        self, document_id: str, owner_id: str, filename: str, raw_bytes: bytes, *, confirm: bool
+    ) -> dict[str, Any]:
+        """Attaches a re-uploaded original to an existing document.
+
+        Compatible only if re-extracting the upload reproduces the exact
+        extraction_version stored with the document — then every stored offset
+        and annotation still describes this file. Otherwise nothing changes
+        unless the caller confirms, and even then the old extraction and all
+        annotations stay exactly as they are; the mismatch is recorded so old
+        anchors are never remapped onto the new file.
+        """
+        row = db.get_document(document_id, owner_id)
+        if row is None or row["status"] != "ready":
+            raise FileNotFoundError("Document not found")
+        if row["original_path"]:
+            raise FileExistsError("This document already has its original file.")
+        if Path(filename).suffix.lower() != Path(row["filename"]).suffix.lower():
+            raise ValueError("The uploaded file must be the same type as the original document.")
+
+        stored = (self._load_page_texts(owner_id, document_id) or {}).get("extraction_version") or "legacy"
+        docs, _ = self._load_upload_to_docs(filename, raw_bytes)
+        uploaded = extraction_version(build_page_texts(docs))
+        compatible = stored.startswith(f"{EXTRACTION_VERSION}:") and uploaded == stored
+        result = {"compatible": compatible, "stored_version": stored, "uploaded_version": uploaded, "attached": False}
+        if not compatible and not confirm:
+            return result
+
+        reservation_id = db.reserve_storage(owner_id, document_id, len(raw_bytes), originals.ORIGINALS_MAX_BYTES_PER_OWNER)
+        path: Path | None = None
+        try:
+            path = originals.write_atomic(
+                document_index_dir(owner_id, document_id), originals.extension_of(filename), raw_bytes
+            )
+            if not db.attach_original(
+                document_id, owner_id, reservation_id=reservation_id, original_path=str(path),
+                original_bytes=len(raw_bytes), original_sha256=originals.sha256_hex(raw_bytes),
+                original_extraction_version=uploaded,
+            ):
+                raise FileExistsError("This document changed while the file was being attached.")
+        except BaseException:
+            db.release_reservation(reservation_id)
+            if path is not None:
+                path.unlink(missing_ok=True)
+            raise
+        result["attached"] = True
+        return result
 
     def _purge_vectors(self, document_id: str, owner_id: str) -> None:
         try:
@@ -807,3 +936,18 @@ class RAGService:
         except ContentFilterError:
             logger.warning("azure_content_filter_using_extractive_grounded_answer")
             return self._extractive_answer(kept), False
+
+
+def _write_debug_jsonl(save, items: list, path: str) -> None:
+    """Debug snapshot of the latest ingest's chunks, read by
+    eval/ragas_evaluation.py. Every ingest overwrites it, so concurrent ingests
+    used to interleave into a corrupt file; writing to a temp file and
+    replacing makes the latest complete snapshot win instead."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(f".{target.name}.{uuid4().hex}.tmp")
+    try:
+        save(items, str(tmp))
+        os.replace(tmp, target)
+    finally:
+        tmp.unlink(missing_ok=True)

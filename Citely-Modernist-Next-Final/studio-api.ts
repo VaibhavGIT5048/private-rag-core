@@ -5,16 +5,68 @@ const pendingFiles = new Map<string, File>();
 import type { DocumentPage, Annotation, AnnotationCreate, Note, NoteRevision } from './types/api';
 import * as ranges from './lib/ranges.mjs';
 import {pollUpload} from './lib/upload-poll.mjs';
+import {startUpload as startUploadSafely} from './lib/upload-start.mjs';
+import {whilePresent} from './lib/presence.mjs';
+import {loadSnapshot, saveSnapshot} from './lib/snapshot.mjs';
+import { ensureAwake, markServerReady, markServerUnknown, wakingMessage } from './lib/wake';
 const pages = new Map<string, DocumentPage[]>();
-const request = <T>(path:string, method='GET', value?:unknown, signal?:AbortSignal) => api.request<T>(path, {method,headers:api.authHeaders({'Content-Type':'application/json'}),body:value === undefined ? undefined : JSON.stringify(value),timeout:TIMEOUTS.query,signal});
+// Writes (and answers being generated) currently in flight. The workspace only
+// swaps views in-page when this is zero: a write's continuation updates local
+// bookkeeping for the view that started it, so it must not outlive that view.
+// Reads are not counted — their continuations check they are still current.
+let inflightWrites = 0;
+const viewerModules: Record<string, Promise<any>> = {};
+const trackWrite = <T>(p: Promise<T>): Promise<T> => { inflightWrites++; return p.finally(() => { inflightWrites--; }); };
+const send = <T>(path:string, method:string, value:unknown, signal?:AbortSignal) => api.request<T>(path, {method,headers:api.authHeaders({'Content-Type':'application/json'}),body:value === undefined ? undefined : JSON.stringify(value),timeout:TIMEOUTS.query,signal});
+/** Reads are retried after a transient failure (no response, 502/503/504),
+ *  waiting for the server to report ready in between. Writes are never retried
+ *  here: they are revision-checked, and an ambiguous failure is reconciled by
+ *  re-reading (the existing 409 path), not by sending the write again. */
+async function retryRead<T>(run: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try { const value = await run(); markServerReady(); return value; }
+    catch (e) {
+      if (!(e instanceof api.ApiError) || !e.isTransient || attempt >= 2) throw e;
+      markServerUnknown();
+      await ensureAwake({ signal });
+    }
+  }
+}
+const request = <T>(path:string, method='GET', value?:unknown, signal?:AbortSignal): Promise<T> =>
+  method === 'GET' ? retryRead(() => send<T>(path, method, value, signal), signal) : trackWrite(send<T>(path, method, value, signal));
+const setBootStatus = (text: string) => { const el = document.querySelector('#root .boot span'); if (el) el.textContent = text; };
 const statePath = (key:string) => '/state/' + encodeURIComponent(key);
 const bridge = {
  asset, pages, pendingFiles, ranges, development: process.env.NODE_ENV !== 'production',
+ // Formats rendered from the original file. Off unless enabled at build time.
+ viewers: { docx: process.env.NEXT_PUBLIC_VIEWER_DOCX === 'true', xlsx: process.env.NEXT_PUBLIC_VIEWER_XLSX === 'true', pptx: process.env.NEXT_PUBLIC_VIEWER_PPTX === 'true' },
+ loadViewer: (kind: 'docx' | 'xlsx' | 'pptx') => (viewerModules[kind] ||= import(/* webpackIgnore: true */ asset(`/viewers/${kind}.js`))),
+ originalFile: (id: string, signal?: AbortSignal) => api.fetchOriginal(id, signal),
+ inflightWrites: () => inflightWrites,
+ /** The signed-in user from this device's session, without asking the
+  *  server — null when signed out or the privacy policy is not accepted. */
+ async sessionUser() { const s = await adapter.session(); return s?.acceptedPrivacyVersion ? s.user : null; },
+ snapshot: { load: loadSnapshot, save: saveSnapshot },
+ wakingMessage,
  async init() {
   const session = await adapter.session();
   if (!session) { location.replace(asset('/signin/')); throw Error('Please sign in to open your workspace.'); }
   if (!session.acceptedPrivacyVersion) { location.replace(asset('/home/')); throw Error('Review the privacy policy to continue.'); }
-  void api.warmup();
+  // Keep the backend awake while the workspace is in use: it scales to zero
+  // ~5 minutes after its last request, and reading or writing notes sends
+  // none. A light check every 3 minutes, only while someone is here.
+  whilePresent({ run: () => { api.getHealth().then(() => markServerReady(), () => {}); } });
+  // Wait for a scale-to-zero backend before the first read, instead of letting
+  // that read time out mid-wake. Bounded; a timeout reaches boot()'s Retry.
+  let ticker: ReturnType<typeof setInterval> | undefined;
+  try {
+   await ensureAwake({ onState: s => {
+    if (s !== 'waking' || ticker) return;
+    const started = Date.now();
+    setBootStatus(wakingMessage(0));
+    ticker = setInterval(() => setBootStatus(wakingMessage(Date.now() - started)), 1000);
+   } });
+  } finally { clearInterval(ticker); }
   const profile = await bridge.read('profile');
   const pending = JSON.parse(sessionStorage.getItem('citely.pending-profile') || 'null');
   if(pending?.email === session.user.email) {
@@ -27,7 +79,7 @@ const bridge = {
  async logout() { await adapter.signOut(); location.assign(asset('/signin/')); },
  async read(key:string) { return request<{value:any;revision:number}>(statePath(key)); },
  async write(key:string,value:unknown,revision:number) { return request<{revision:number;updated:string}>(statePath(key),'PUT',{value,revision}); },
- documents: api.listDocuments,
+ documents: () => retryRead(() => api.listDocuments()),
  deleteDocument: api.deleteDocument,
  async loadPages(id:string, signal?:AbortSignal) { pages.set(id,await request<DocumentPage[]>('/documents/'+encodeURIComponent(id)+'/pages','GET',undefined,signal)); return pages.get(id)!; },
  annotations: (conversation:string) => request<Annotation[]>('/conversations/'+encodeURIComponent(conversation)+'/annotations'),
@@ -39,7 +91,7 @@ const bridge = {
  deleteNote: (conversation:string) => request('/conversations/'+encodeURIComponent(conversation)+'/notes','DELETE'),
  noteHistory: (conversation:string) => request<NoteRevision[]>('/conversations/'+encodeURIComponent(conversation)+'/notes/versions'),
  restoreNote: (conversation:string, revision:number) => request<Note>('/conversations/'+encodeURIComponent(conversation)+'/notes/versions/'+revision+'/restore','POST'),
- history: api.getChatHistory,
+ history: (id:string) => retryRead(() => api.getChatHistory(id)),
  deleteHistory: (id:string) => request('/documents/'+encodeURIComponent(id)+'/history','DELETE'),
  async deleteConversation(spaceId:string, deskId:string, deskType:'file'|'folder') {
   // Order matters only in that each step is independently safe to retry: if
@@ -56,9 +108,12 @@ const bridge = {
  async ask(ids:string[],question:string) {
   if (!ids.length) throw Error('Add a ready document before asking a question.');
   if (ids.length > 25) throw Error('Folder conversations support up to 25 connected documents.');
-  return api.query(ids[0],question,INGEST_DEFAULTS.topK,undefined,ids.slice(1));
+  return trackWrite(api.query(ids[0],question,INGEST_DEFAULTS.topK,undefined,ids.slice(1)));
  },
- startUpload: (file:File,signal?:AbortSignal) => api.ingestAsync({file,...INGEST_DEFAULTS},signal),
+ startUpload: (file:File,signal?:AbortSignal,clientUploadId?:string,onWait?:(text:string)=>void) => trackWrite(startUploadSafely(
+  s => api.ingestAsync({file,...INGEST_DEFAULTS,clientUploadId},s),
+  {signal,onWait,isTransient:(e:unknown) => { const t = e instanceof api.ApiError && e.isTransient; if (t) markServerUnknown(); return t; },
+   awake:({signal}:{signal?:AbortSignal}) => ensureAwake({signal})})),
  pollUpload: (job:any,options:any) => pollUpload(job,api.getIngestJob,{timeout:TIMEOUTS.ingest,...options}),
 };
 (window as any).CitelyAPI = bridge;

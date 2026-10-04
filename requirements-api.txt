@@ -23,6 +23,12 @@ httpx
 sentence-transformers
 slowapi
 azure-ai-documentintelligence
+# Native .xlsx pass (NATIVE_CHUNKS_XLSX). Pinned: citation anchors depend on
+# its cell addressing matching SheetJS in the viewer — see tests/test_xlsx_native.py.
+openpyxl==3.1.5
+# Native .pptx pass (NATIVE_CHUNKS_PPTX). Pinned for the same reason: shape ids
+# and text must match the slide renderer — see tests/test_pptx_native.py.
+python-pptx==1.0.2
 # Optional cache tier in front of the per-query BM25 read off Azure Files.
 # The app runs fine without REDIS_URL set — see APP/rag/cache.py.
 redis

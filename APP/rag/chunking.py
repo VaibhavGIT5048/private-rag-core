@@ -74,6 +74,17 @@ def chunk_documents(
     return chunks
 
 
+def finalize_native_chunks(documents: list[Document]) -> list[Document]:
+    """Chunks a native parser produced directly: numbered and located in their
+    pages exactly as chunk_documents would, but never re-split."""
+    chunks = [Document(page_content=d.page_content, metadata=dict(d.metadata)) for d in documents]
+    for i, chunk in enumerate(chunks):
+        chunk.metadata["chunk_id"] = i
+        chunk.metadata["chunk_size"] = len(chunk.page_content)
+    assign_page_offsets(build_page_texts(documents), chunks)
+    return chunks
+
+
 # Bumped whenever extraction or chunking changes in a way that moves character
 # offsets. Saved annotations carry the version they were created against, so a
 # reprocessed document can relocate them by quote instead of silently pointing

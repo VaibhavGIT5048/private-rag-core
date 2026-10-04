@@ -1,10 +1,60 @@
 "use client";
-import { useEffect, useState, useRef, type FormEvent } from "react";
+import { useCallback, useEffect, useState, useRef, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import Editorial from "./Editorial";
 import { adapter } from "@/lib/adapter";
+import { ApiError } from "@/services/api";
+import { ensureAwake, markServerUnknown, wakingMessage, WakeCancelledError } from "@/lib/wake";
 import { ThemeButton, useSession } from "./Shell";
+
+const RETRY_AFTER_WAKE =
+  "The server took too long to respond. It is ready now — please try again.";
+const isTransient = (e: unknown) => e instanceof ApiError && e.isTransient;
+const isCancelled = (e: unknown) =>
+  e instanceof WakeCancelledError || (e instanceof ApiError && e.isCancelled);
+
+/** Starts waking the backend when the page opens, so it is usually ready by
+ *  the time the form is submitted. `wait()` resolves once it is ready. */
+function useWake() {
+  const [waking, setWaking] = useState(false);
+  const ctrl = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const c = new AbortController();
+    ctrl.current = c;
+    ensureAwake({ signal: c.signal, onState: (s) => setWaking(s === "waking") })
+      .catch(() => {})
+      .finally(() => {
+        if (!c.signal.aborted) setWaking(false);
+      });
+    return () => c.abort();
+  }, []);
+  const wait = useCallback(async () => {
+    const c = ctrl.current;
+    try {
+      await ensureAwake({ signal: c?.signal, onState: (s) => setWaking(s === "waking") });
+    } finally {
+      if (!c?.signal.aborted) setWaking(false);
+    }
+  }, []);
+  return { waking, wait };
+}
+
+function WakingStatus({ waking }: { waking: boolean }) {
+  const [elapsed, setElapsed] = useState(0);
+  useEffect(() => {
+    if (!waking) return;
+    const started = Date.now();
+    setElapsed(0);
+    const id = setInterval(() => setElapsed(Date.now() - started), 1000);
+    return () => clearInterval(id);
+  }, [waking]);
+  return waking ? (
+    <div className="auth-result" role="status">
+      {wakingMessage(elapsed)}
+    </div>
+  ) : null;
+}
 export function PasswordField({
   label = "Password",
   value,
@@ -89,44 +139,62 @@ export function SignIn() {
   const query = useSearchParams(),
     router = useRouter();
   const { setSession } = useSession();
-  const [mode, setMode] = useState<"signin" | "signup">(
-      query.get("mode") === "signup" ? "signup" : "signin",
-    ),
-    [email, setEmail] = useState(""),
-    [fullName, setFullName] = useState(""),
+  const [email, setEmail] = useState(""),
     [password, setPassword] = useState(""),
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
-  const signup = mode === "signup";
+  useEffect(() => {
+    if (query.get("mode") === "signup") router.replace("/try-demo/");
+  }, [query, router]);
+  const wake = useWake();
+  // `busy` disables the form only after React re-renders; a second Enter
+  // press can land before that. The ref blocks it synchronously.
+  const inFlight = useRef(false);
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if (inFlight.current) return;
+    inFlight.current = true;
     setBusy(true);
     setError("");
     try {
-      if (signup) {
-        await adapter.signUp(email, password, fullName);
-        router.push("/verify-email?email=" + encodeURIComponent(email));
-      } else {
-        setSession(await adapter.signIn(email, password));
-        router.push("/home");
+      await wake.wait();
+      let session;
+      try {
+        session = await adapter.signIn(email, password);
+      } catch (err) {
+        // Logging in again has no side effect, so one retry after the
+        // server is confirmed ready is safe.
+        if (!isTransient(err)) throw err;
+        markServerUnknown();
+        await wake.wait();
+        session = await adapter.signIn(email, password);
       }
-    } catch (e) {
-      setError((e as Error).message);
+      setSession(session);
+      router.push("/home");
+    } catch (err) {
+      if (!isCancelled(err)) setError((err as Error).message);
     } finally {
+      inFlight.current = false;
       setBusy(false);
     }
   };
   const oauth = async (provider: "google" | "github") => {
+    if (inFlight.current) return;
+    inFlight.current = true;
     setBusy(true);
     setError("");
     try {
+      // The provider hands back a single-use code. It must be exchanged
+      // against a server that is already up: a timeout there cannot be retried.
+      await wake.wait();
       const url = await adapter.oauthStart(provider);
       const target = new URL(url, window.location.origin);
       if (!["http:", "https:"].includes(target.protocol))
         throw Error("Invalid authentication redirect.");
       window.location.assign(target.href);
-    } catch (e) {
-      setError((e as Error).message);
+    } catch (err) {
+      if (!isCancelled(err)) setError((err as Error).message);
+      inFlight.current = false;
       setBusy(false);
     }
   };
@@ -140,33 +208,14 @@ export function SignIn() {
             <ThemeButton />
           </div>
           <div className="auth-form-wrap">
-            <div className="auth-tabs" role="tablist" aria-label="Account mode">
-              {(["signup", "signin"] as const).map((m) => (
-                <button
-                  key={m}
-                  role="tab"
-                  className={mode === m ? "active" : ""}
-                  aria-selected={mode === m}
-                  disabled={busy}
-                  onClick={() => {
-                    setMode(m);
-                    setError("");
-                  }}
-                >
-                  {m === "signup" ? "Sign up" : "Log in"}
-                </button>
-              ))}
-            </div>
             <span className="tiny-label form-eyebrow">
-              YOUR SPACE TO THINK.
+              EXISTING MEMBERS.
             </span>
             <h2>
-              {signup ? "Make yourself at home." : "Back to better thinking."}
+              Back to better thinking.
             </h2>
             <p className="auth-subtitle">
-              {signup
-                ? "One place for your files, questions, and next big idea."
-                : "Your sources, notes, and next question are waiting."}
+              Sign in to your existing Citely account. New access is by approval.
             </p>
             <div className="provider-buttons">
               <button
@@ -210,50 +259,27 @@ export function SignIn() {
             </div>
             <form onSubmit={submit}>
               <fieldset disabled={busy}>
-                {signup && (
-                  <div className="field">
-                    <label htmlFor="full-name">Full name</label>
-                    <input
-                      id="full-name"
-                      value={fullName}
-                      onChange={(e) => setFullName(e.target.value)}
-                      required
-                      autoComplete="name"
-                      placeholder="Your name"
-                      maxLength={100}
-                    />
-                  </div>
-                )}
                 <EmailField value={email} onChange={setEmail} />
                 <PasswordField
                   value={password}
                   onChange={setPassword}
-                  confirm={signup}
                 />
-                {!signup && (
-                  <Link className="forgot" href="/forgot-password">
-                    Forgot password?
-                  </Link>
-                )}
+                <Link className="forgot" href="/forgot-password">
+                  Forgot password?
+                </Link>
                 <button className="btn primary submit-button" type="submit">
-                  {busy ? "Please wait…" : signup ? "Create account" : "Log in"}
+                  {busy
+                    ? wake.waking
+                      ? "Waking up the server…"
+                      : "Please wait…"
+                    : "Log in"}
                   <span>↗</span>
                 </button>
               </fieldset>
             </form>
+            <WakingStatus waking={wake.waking} />
             <ErrorMessage error={error} />
-            <button
-              className="switch-mode"
-              disabled={busy}
-              onClick={() => {
-                setMode(signup ? "signin" : "signup");
-                setError("");
-              }}
-            >
-              {signup
-                ? "Already have an account? Log in"
-                : "New here? Create an account"}
-            </button>
+            <Link className="switch-mode" href="/try-demo/">New here? Request demo access ↗</Link>
           </div>
           <footer className="auth-foot">
             <span>Citely · Grounded answers, cited.</span>
@@ -282,6 +308,8 @@ export function AccountPage({
     [cooldown, setCooldown] = useState(kind === "verify" ? 60 : 0);
   const token = query.get("token");
   const started = useRef(false);
+  const wake = useWake();
+  const inFlight = useRef(false);
   useEffect(() => {
     if (cooldown <= 0) return;
     const t = setTimeout(() => setCooldown((c) => Math.max(0, c - 1)), 1000);
@@ -290,19 +318,50 @@ export function AccountPage({
   useEffect(() => {
     if (kind !== "callback" || started.current) return;
     started.current = true;
-    adapter
-      .oauthCallback(new URLSearchParams(query.toString()))
+    // Deliberately not cancelled on cleanup: the provider's code is single-use,
+    // so this exchange must run to completion exactly once. Waiting for the
+    // server first means it is never spent against a backend that is starting.
+    const params = new URLSearchParams(query.toString());
+    ensureAwake()
+      .then(() => adapter.oauthCallback(params))
       .then((s) => {
         setSession(s);
         router.replace("/home");
       })
       .catch((e) => setError(e.message));
   }, [kind, query, router, setSession]);
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
+  /** Runs an action that must not be repeated automatically (it sends an
+   *  email, consumes a code or a reset token). On a transient failure it waits
+   *  until the server is ready and asks the user to resubmit. */
+  const once = async (action: () => Promise<void>) => {
+    if (inFlight.current) return;
+    inFlight.current = true;
     setBusy(true);
     setError("");
     try {
+      await wake.wait();
+      try {
+        await action();
+      } catch (err) {
+        if (!isTransient(err)) throw err;
+        markServerUnknown();
+        await wake.wait();
+        throw Error(RETRY_AFTER_WAKE);
+      }
+    } catch (err) {
+      if (!isCancelled(err)) setError((err as Error).message);
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+  };
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (kind === "reset" && password !== confirm) {
+      setError("Passwords do not match.");
+      return;
+    }
+    return once(async () => {
       if (kind === "verify") {
         setSession(await adapter.verifyEmail(email, code));
         router.push("/home");
@@ -312,32 +371,21 @@ export function AccountPage({
         setSent(true);
       }
       if (kind === "reset") {
-        if (password !== confirm) throw Error("Passwords do not match.");
         await adapter.resetPassword(email, token!, password);
         router.push("/signin");
       }
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
+    });
   };
-  const resend = async () => {
-    setBusy(true);
-    setError("");
-    try {
+  const resend = () =>
+    once(async () => {
       await adapter.resendCode(email);
       setCooldown(60);
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   if (kind === "callback")
     return (
       <section className="account-simple" role="status">
         <h1>{error ? "Could not sign you in." : "Signing you in…"}</h1>
+        {!error && <WakingStatus waking={wake.waking} />}
         <ErrorMessage error={error} />
         {error && <Link href="/signin">Back to sign in</Link>}
       </section>
@@ -419,7 +467,9 @@ export function AccountPage({
             )}
             <button type="submit" className="btn primary submit-button">
               {busy
-                ? "Please wait…"
+                ? wake.waking
+                  ? "Waking up the server…"
+                  : "Please wait…"
                 : kind === "verify"
                   ? "Verify and continue"
                   : kind === "forgot"
@@ -439,6 +489,7 @@ export function AccountPage({
           {cooldown ? "Resend in " + cooldown + "s" : "Resend code"}
         </button>
       )}
+      <WakingStatus waking={wake.waking} />
       <ErrorMessage error={error} />
       <Link className="switch-mode" href="/signin">
         Back to sign in

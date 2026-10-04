@@ -26,8 +26,18 @@ test('invalid and conflicting deployment settings fail explicitly',()=>{
   ]) assert.throws(()=>deployment(env),JSON.stringify(env));
 });
 test('sitemap allowlist excludes privacy and all private routes',()=>{
-  assert.deepEqual(PUBLIC_ROUTES,['/','/how-it-works/','/features/document-chat/','/features/source-citations/','/about/']);
-  for(const route of PUBLIC_ROUTES) assert.ok(readFileSync(new URL(`../app${route}page.tsx`,import.meta.url),'utf8'));
+  const documentationRoutes=['/documentation/','/documentation/architecture/','/documentation/ingestion-pipeline/','/documentation/retrieval/','/documentation/answer-generation/','/documentation/source-viewers/','/documentation/citations-annotations/','/documentation/security-privacy/','/documentation/interactive-demo/'];
+  assert.deepEqual(PUBLIC_ROUTES,['/','/how-it-works/','/features/document-chat/','/features/source-citations/','/about/',...documentationRoutes]);
+  for(const route of PUBLIC_ROUTES.filter(route=>!route.startsWith('/documentation/'))) assert.ok(readFileSync(new URL(`../app${route}page.tsx`,import.meta.url),'utf8'));
+  assert.match(readFileSync(new URL('../app/documentation/[slug]/page.tsx',import.meta.url),'utf8'),/generateStaticParams/);
+  assert.ok(!PUBLIC_ROUTES.some(route=>['/privacy/','/signin/','/home/','/workbench/'].includes(route)));
+});
+test('public demo entry requires an explicit synthetic-data notice',()=>{
+  const demo=readFileSync(new URL('../components/ProductDemo.tsx',import.meta.url),'utf8');
+  assert.match(demo,/synthetic documents/);
+  assert.match(demo,/does not upload your files/);
+  assert.match(demo,/Continue to full demo/);
+  assert.doesNotMatch(demo,/<iframe/);
 });
 test('FAQ schema has the same questions and answers as the shared visible data',()=>{
   const src=readFileSync(new URL('../lib/faq.ts',import.meta.url),'utf8');

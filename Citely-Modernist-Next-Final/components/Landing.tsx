@@ -53,8 +53,8 @@ export default function Landing() {
               place.
             </p>
             <div className="hero-ctas">
-              <a className="btn primary" href={asset("/signin")}>
-                Start your workspace <span>↗</span>
+              <a className="btn primary" href={asset("/try-demo/")}>
+                Try demo <span>↗</span>
               </a>
               <a className="text-link" href="#film">
                 Watch the demo <span>▷</span>
@@ -102,8 +102,8 @@ export default function Landing() {
             For the finance review, the research project, the next big decision.
             <br />A workspace that keeps your answers close to their evidence.
           </p>
-          <a className="btn light" href={asset("/signin")}>
-            Make room for better thinking <span>↗</span>
+          <a className="btn light" href={asset("/try-demo/")}>
+            Request demo access <span>↗</span>
           </a>
         </div>
         <div className="manifesto-side" aria-hidden="true">
@@ -130,14 +130,14 @@ export default function Landing() {
             <br />
             <em>Find your clarity.</em>
           </h2>
-          <a className="btn primary" href={asset("/signin")}>
-            Get started with Citely <span>↗</span>
+          <a className="btn primary" href={asset("/try-demo/")}>
+            Try demo <span>↗</span>
           </a>
         </div>
         <a
           className="closing-arrow"
-          href={asset("/signin")}
-          aria-label="Get started with Citely"
+          href={asset("/try-demo/")}
+          aria-label="Try demo"
         >
           ↗
         </a>

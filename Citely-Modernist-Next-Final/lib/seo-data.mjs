@@ -6,7 +6,7 @@ export const PRODUCT_DEFINITION = 'Citely is an AI document chat workspace that 
 export const TAGLINE = 'Grounded answers, cited.';
 export const STATUS = 'Currently in beta testing and refinement.';
 // Approval of the policy has not been established. Keep it accessible but unindexed.
-export const PUBLIC_ROUTES = ['/', '/how-it-works/', '/features/document-chat/', '/features/source-citations/', '/about/'];
+export const PUBLIC_ROUTES = ['/', '/how-it-works/', '/features/document-chat/', '/features/source-citations/', '/about/', '/documentation/', '/documentation/architecture/', '/documentation/ingestion-pipeline/', '/documentation/retrieval/', '/documentation/answer-generation/', '/documentation/source-viewers/', '/documentation/citations-annotations/', '/documentation/security-privacy/', '/documentation/interactive-demo/'];
 export function absoluteFor(site, route) {
   if (!route.startsWith('/') || route.startsWith('//') || /[?#\\]/.test(route) || route.split('/').includes('..')) throw new Error('Expected a site-relative route');
   return site + route;

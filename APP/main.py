@@ -5,6 +5,7 @@ import json
 import os
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import AsyncIterator
@@ -14,12 +15,17 @@ import structlog
 import uvicorn
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 
 from APP import auth, db, jobs
+from APP.health import DependencyMonitor
+from APP.demo_access import DemoRequest, require_approved_access, deliver_demo_request
+from APP.rag import originals
+import shutil
+import tempfile
 from APP.auth import email as otp_email
 from APP.rag.service import RAGService
 from APP.rag.evidence import codepoint_offset
@@ -98,6 +104,17 @@ MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", str(50 * 1024 * 1024)))
 PRIVACY_POLICY_VERSION = os.getenv("PRIVACY_POLICY_VERSION", "1.0")
 
 
+def _checked_upload_size(file: UploadFile) -> None:
+    """Rejects an oversized upload using the size the server already knows,
+    before reading it into memory. The upload itself is spooled to disk."""
+    size = file.size
+    if size is not None and size > MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"File exceeds the {MAX_UPLOAD_BYTES // (1024 * 1024)}MB upload limit",
+        )
+
+
 def _rate_limit_key(request: Request) -> str:
     """Keys rate limits by the authenticated user, not IP — login is
     mandatory, so every request that reaches these routes has one. Decodes
@@ -136,6 +153,12 @@ logger = structlog.get_logger("rag_api")
 # start their own model load.
 _warmup_lock = threading.Lock()
 
+# At most this many documents are parsed and embedded at once. Each ingest is
+# CPU- and memory-heavy (local parsing, embedding batches) and the replica has
+# 2 vCPUs, so an unbounded burst of uploads slowed every other request.
+INGEST_CONCURRENCY = max(1, int(os.getenv("INGEST_CONCURRENCY", "2")))
+_ingest_pool = ThreadPoolExecutor(max_workers=INGEST_CONCURRENCY, thread_name_prefix="ingest")
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -143,6 +166,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     service = RAGService()
     app.state.rag_service = service
     app.state.collection_exists = service.collection_exists()
+    # Dependency probes run on their own thread from the start, so the first
+    # /ready after a cold start reflects a real check rather than a guess.
+    app.state.dependency_monitor = DependencyMonitor(service.settings.chat_health_ttl)
+    app.state.dependency_monitor.start(lambda: app.state.rag_service)
     logger.info(
         "startup_complete",
         collection_name=service.settings.qdrant_collection,
@@ -151,6 +178,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        app.state.dependency_monitor.stop()
         logger.info("shutdown_complete")
 
 
@@ -256,10 +284,34 @@ def create_app() -> FastAPI:
             request.app.state.collection_exists = service.collection_exists()
         return service
 
+    def _health_snapshot(request: Request) -> HealthStatus:
+        # Reads cached probe results only — never calls a dependency, so this
+        # answers instantly even while Qdrant or the chat model is slow.
+        monitor = getattr(request.app.state, "dependency_monitor", None)
+        if monitor is None:
+            # No lifespan (e.g. a bare TestClient): nothing has been probed.
+            monitor = DependencyMonitor(60)
+        snap = monitor.snapshot()
+        deps = snap["dependencies"]
+        service = getattr(request.app.state, "rag_service", None)
+        settings = getattr(service, "settings", None)
+        return HealthStatus(
+            status="ok",
+            service="rag-api",
+            qdrant=deps.get("qdrant", {}).get("state", "unknown"),
+            openai=deps.get("openai", {}).get("state", "unknown"),
+            collection_name=getattr(settings, "qdrant_collection", None),
+            ready=snap["readiness"] == "ready",
+            readiness=snap["readiness"],
+            dependencies=deps,
+            version=os.getenv("GIT_SHA", "unknown"),
+        )
+
     @app.get("/health", response_model=HealthStatus)
     async def health(request: Request) -> HealthStatus:
-        service = get_service(request)
-        return service.health()
+        """Liveness: 200 whenever the process can answer. Dependency state is
+        included for display, but never checked here."""
+        return _health_snapshot(request)
 
     @app.post("/warmup", status_code=202)
     async def warmup(request: Request) -> dict:
@@ -310,16 +362,18 @@ def create_app() -> FastAPI:
         return {"status": "warming"}
 
     @app.get("/ready", response_model=HealthStatus)
-    async def ready(request: Request) -> HealthStatus:
-        service = get_service(request)
-        status = service.health()
-        if status.qdrant != "up" or status.openai != "up":
-            raise HTTPException(status_code=503, detail=status.model_dump())
+    async def ready(request: Request):
+        """Readiness: 200 only when every dependency's latest probe is "up" and
+        fresh. 503 while starting, degraded, or stale, with the same body so the
+        caller can show why."""
+        status = _health_snapshot(request)
+        if not status.ready:
+            return JSONResponse(status_code=503, content=status.model_dump())
         return status
 
     @app.post("/ingest", response_model=IngestResponse)
     @limiter.limit(INGEST_RATE_LIMIT)
-    async def ingest(
+    def ingest(
         request: Request,
         file: UploadFile = File(...),
         chunk_size: int = Form(1000),
@@ -328,7 +382,8 @@ def create_app() -> FastAPI:
         current_user=Depends(get_current_user),
     ) -> IngestResponse:
         service = get_service(request)
-        payload = await file.read()
+        _checked_upload_size(file)
+        payload = file.file.read()
         if not payload:
             raise HTTPException(status_code=400, detail="Uploaded file is empty")
         if len(payload) > MAX_UPLOAD_BYTES:
@@ -338,8 +393,7 @@ def create_app() -> FastAPI:
             )
 
         try:
-            response = await asyncio.to_thread(
-                service.ingest,
+            response = service.ingest(
                 owner_id=current_user["id"],
                 filename=file.filename or "upload",
                 raw_bytes=payload,
@@ -347,6 +401,8 @@ def create_app() -> FastAPI:
                 chunk_overlap=chunk_overlap,
                 quality_threshold=quality_threshold,
             )
+        except db.StorageQuotaExceeded as exc:
+            raise HTTPException(status_code=413, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except RuntimeError as exc:
@@ -356,12 +412,13 @@ def create_app() -> FastAPI:
 
     @app.post("/ingest/async", response_model=IngestJobStatus, status_code=202)
     @limiter.limit(INGEST_RATE_LIMIT)
-    async def ingest_async(
+    def ingest_async(
         request: Request,
         file: UploadFile = File(...),
         chunk_size: int = Form(1000),
         chunk_overlap: int = Form(150),
         quality_threshold: float = Form(4.0),
+        client_upload_id: str | None = Form(None, max_length=100),
         current_user=Depends(get_current_user),
     ) -> IngestJobStatus:
         """Non-blocking ingest: returns a job id immediately, poll
@@ -375,22 +432,40 @@ def create_app() -> FastAPI:
         timeout at all.
         """
         service = get_service(request)
-        payload = await file.read()
-        if not payload:
-            raise HTTPException(status_code=400, detail="Uploaded file is empty")
-        if len(payload) > MAX_UPLOAD_BYTES:
-            raise HTTPException(
-                status_code=413,
-                detail=f"File exceeds the {MAX_UPLOAD_BYTES // (1024 * 1024)}MB upload limit",
-            )
+        _checked_upload_size(file)
+        # A queued job waits for a worker as a temp file on the container's own
+        # disk (not the SMB share), so a burst of uploads doesn't hold every
+        # payload in memory at once. It is read only when the job starts.
+        spool = tempfile.NamedTemporaryFile(prefix="citely-upload-", delete=False)
+        try:
+            with spool:
+                shutil.copyfileobj(file.file, spool, length=1024 * 1024)
+            size = os.path.getsize(spool.name)
+            if size == 0:
+                raise HTTPException(status_code=400, detail="Uploaded file is empty")
+            if size > MAX_UPLOAD_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"File exceeds the {MAX_UPLOAD_BYTES // (1024 * 1024)}MB upload limit",
+                )
+        except BaseException:
+            os.unlink(spool.name)
+            raise
 
         owner_id = current_user["id"]
         filename = file.filename or "upload"
-        job = job_store.create(owner_id, filename)
+        job, created = job_store.create_once(owner_id, filename, client_upload_id)
+        spool_path = spool.name
+        if not created:
+            # A retry of an upload that already arrived: report that job, ingest nothing.
+            os.unlink(spool_path)
+            return IngestJobStatus(**job.to_dict())
 
         def _run() -> None:
             job_store.mark(job.id, jobs.RUNNING)
             try:
+                with open(spool_path, "rb") as fh:
+                    payload = fh.read()
                 result = service.ingest(
                     owner_id=owner_id,
                     filename=filename,
@@ -403,14 +478,21 @@ def create_app() -> FastAPI:
             except Exception as exc:  # noqa: BLE001 — surfaced via job.error
                 logger.exception("ingest_job_failed", job_id=job.id)
                 job_store.mark(job.id, jobs.FAILED, error=str(exc))
+            finally:
+                try:
+                    os.unlink(spool_path)
+                except FileNotFoundError:
+                    pass
 
-        # Fire-and-forget on a worker thread. Not awaited: the whole point is
-        # that the response returns before the work finishes.
-        asyncio.create_task(asyncio.to_thread(_run))
+        # Queued on a bounded pool: the response returns immediately, but at most
+        # INGEST_CONCURRENCY documents are parsed/embedded at once, so a burst of
+        # uploads can't starve request handling on this small single replica.
+        # Jobs waiting for a worker stay "queued" until _run marks them running.
+        _ingest_pool.submit(_run)
         return IngestJobStatus(**job.to_dict())
 
     @app.get("/ingest/jobs/{job_id}", response_model=IngestJobStatus)
-    async def ingest_job_status(job_id: str, current_user=Depends(get_current_user)) -> IngestJobStatus:
+    def ingest_job_status(job_id: str, current_user=Depends(get_current_user)) -> IngestJobStatus:
         job = job_store.get(job_id, current_user["id"])
         if job is None:
             # Same 404 whether the job never existed or belongs to someone
@@ -442,15 +524,22 @@ def create_app() -> FastAPI:
     # first place.
     # ----------------------------------------------------------------- #
 
+    @app.post("/demo-requests", status_code=202)
+    @limiter.limit("3/hour")
+    def demo_request(request: Request, payload: DemoRequest) -> dict:
+        deliver_demo_request(payload)
+        return {"detail": "Demo request sent for review"}
+
     @app.post("/auth/github/callback", response_model=AuthTokenResponse)
-    async def github_callback(payload: OAuthCallbackRequest) -> AuthTokenResponse:
+    def github_callback(payload: OAuthCallbackRequest) -> AuthTokenResponse:
         try:
-            result = await asyncio.to_thread(auth.exchange_github_code, payload.code)
+            result = auth.exchange_github_code(payload.code)
         except auth.OAuthError as exc:
             raise HTTPException(status_code=401, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"GitHub sign-in failed: {exc}") from exc
 
+        require_approved_access(result["email"], "github", result["provider_user_id"])
         user_id = db.get_or_create_user_for_oauth(result["email"], "github", result["provider_user_id"])
         user = db.get_user_by_id(user_id)
         token = auth.create_access_token(user_id, user["token_version"])
@@ -460,14 +549,15 @@ def create_app() -> FastAPI:
         )
 
     @app.post("/auth/google/callback", response_model=AuthTokenResponse)
-    async def google_callback(payload: GoogleOAuthCallbackRequest) -> AuthTokenResponse:
+    def google_callback(payload: GoogleOAuthCallbackRequest) -> AuthTokenResponse:
         try:
-            result = await asyncio.to_thread(auth.exchange_google_code, payload.code, payload.redirect_uri)
+            result = auth.exchange_google_code(payload.code, payload.redirect_uri)
         except auth.OAuthError as exc:
             raise HTTPException(status_code=401, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"Google sign-in failed: {exc}") from exc
 
+        require_approved_access(result["email"], "google", result["provider_user_id"])
         user_id = db.get_or_create_user_for_oauth(result["email"], "google", result["provider_user_id"])
         user = db.get_user_by_id(user_id)
         token = auth.create_access_token(user_id, user["token_version"])
@@ -483,7 +573,8 @@ def create_app() -> FastAPI:
         _otp_last_sent[email_address] = time.monotonic()
 
     @app.post("/auth/signup", status_code=201)
-    async def signup(payload: SignupRequest) -> dict:
+    def signup(payload: SignupRequest) -> dict:
+        require_approved_access(payload.email)
         existing = db.get_user_by_email(payload.email)
         if existing is not None and existing["email_verified"]:
             # Same response as a genuine signup — do not let this endpoint be
@@ -496,11 +587,11 @@ def create_app() -> FastAPI:
         else:
             user_id = existing["id"]  # unverified retry — reuse the row, issue a fresh code
 
-        await asyncio.to_thread(_issue_and_send_otp, user_id, payload.email)
+        _issue_and_send_otp(user_id, payload.email)
         return {"detail": "Verification code sent"}
 
     @app.post("/auth/verify-otp", response_model=AuthTokenResponse)
-    async def verify_otp(payload: VerifyOtpRequest) -> AuthTokenResponse:
+    def verify_otp(payload: VerifyOtpRequest) -> AuthTokenResponse:
         user = db.get_user_by_email(payload.email)
         if user is None:
             raise HTTPException(status_code=400, detail="Invalid code")
@@ -518,21 +609,21 @@ def create_app() -> FastAPI:
         )
 
     @app.post("/auth/resend-otp", status_code=202)
-    async def resend_otp(payload: ResendOtpRequest) -> dict:
+    def resend_otp(payload: ResendOtpRequest) -> dict:
         last_sent = _otp_last_sent.get(payload.email)
         if last_sent is not None and (time.monotonic() - last_sent) < OTP_RESEND_COOLDOWN_SECONDS:
             raise HTTPException(status_code=429, detail="Please wait before requesting another code")
 
         user = db.get_user_by_email(payload.email)
         if user is not None and not user["email_verified"]:
-            await asyncio.to_thread(_issue_and_send_otp, user["id"], payload.email)
+            _issue_and_send_otp(user["id"], payload.email)
         # Same response whether or not the account exists/is already
         # verified — do not let this endpoint be used to enumerate emails.
         return {"detail": "If that account needs verification, a new code has been sent"}
 
     @app.post("/auth/login", response_model=AuthTokenResponse)
     @limiter.limit(LOGIN_RATE_LIMIT)
-    async def login(request: Request, payload: LoginRequest) -> AuthTokenResponse:
+    def login(request: Request, payload: LoginRequest) -> AuthTokenResponse:
         user = db.get_user_by_email(payload.email)
         if user is not None and db.is_locked(user):
             raise HTTPException(
@@ -559,7 +650,7 @@ def create_app() -> FastAPI:
 
     @app.post("/auth/request-password-reset", status_code=202)
     @limiter.limit(PASSWORD_RESET_RATE_LIMIT)
-    async def request_password_reset(request: Request, payload: RequestPasswordResetRequest) -> dict:
+    def request_password_reset(request: Request, payload: RequestPasswordResetRequest) -> dict:
         last_sent = _reset_last_sent.get(payload.email)
         if last_sent is not None and (time.monotonic() - last_sent) < RESET_RESEND_COOLDOWN_SECONDS:
             raise HTTPException(status_code=429, detail="Please wait before requesting another reset email")
@@ -572,23 +663,21 @@ def create_app() -> FastAPI:
         # controls, which an attacker submitting someone else's email does not.
         user = db.get_user_by_email(payload.email)
         if user is not None and user["password_hash"]:
-            await asyncio.to_thread(_issue_and_send_reset, user["id"], payload.email)
+            _issue_and_send_reset(user["id"], payload.email)
         elif user is not None:
             # OAuth-only account: never issue a token for it, but do let the
             # legitimate owner know why nothing will arrive from a reset link.
-            await asyncio.to_thread(otp_email.send_oauth_only_reset_notice, payload.email)
+            otp_email.send_oauth_only_reset_notice(payload.email)
         return {"detail": "If that account exists, a password reset email has been sent"}
 
     @app.post("/auth/reset-password")
-    async def reset_password(payload: ResetPasswordRequest) -> dict:
+    def reset_password(payload: ResetPasswordRequest) -> dict:
         user = db.get_user_by_email(payload.email)
         if user is None:
             raise HTTPException(status_code=400, detail="Invalid or expired reset link")
 
         token_hash = auth.hash_reset_token(payload.token)
-        ok = await asyncio.to_thread(
-            db.reset_password_with_token, user["id"], token_hash, auth.hash_password(payload.new_password)
-        )
+        ok = db.reset_password_with_token(user["id"], token_hash, auth.hash_password(payload.new_password))
         if not ok:
             raise HTTPException(status_code=400, detail="Invalid or expired reset link")
 
@@ -598,7 +687,7 @@ def create_app() -> FastAPI:
         return {"detail": "Password reset. Please sign in with your new password."}
 
     @app.post("/auth/accept-privacy-policy", response_model=PrivacyPolicyAcceptanceResponse)
-    async def accept_privacy_policy(current_user=Depends(get_current_user)) -> PrivacyPolicyAcceptanceResponse:
+    def accept_privacy_policy(current_user=Depends(get_current_user)) -> PrivacyPolicyAcceptanceResponse:
         db.record_privacy_policy_acceptance(current_user["id"], PRIVACY_POLICY_VERSION)
         return PrivacyPolicyAcceptanceResponse(
             detail="Privacy policy acceptance recorded", privacy_policy_version=PRIVACY_POLICY_VERSION
@@ -609,17 +698,17 @@ def create_app() -> FastAPI:
     # ----------------------------------------------------------------- #
 
     @app.get("/documents", response_model=list[DocumentSummary])
-    async def list_documents(request: Request, current_user=Depends(get_current_user)) -> list[DocumentSummary]:
+    def list_documents(request: Request, current_user=Depends(get_current_user)) -> list[DocumentSummary]:
         service = get_service(request)
         return service.list_documents(current_user["id"])
 
     @app.get("/documents/{document_id}/history", response_model=list[ChatTurnSummary])
-    async def document_history(request: Request, document_id: str, current_user=Depends(get_current_user)) -> list[ChatTurnSummary]:
+    def document_history(request: Request, document_id: str, current_user=Depends(get_current_user)) -> list[ChatTurnSummary]:
         service = get_service(request)
         return service.get_chat_history(document_id, current_user["id"])
 
     @app.delete("/documents/{document_id}", response_model=DeleteDocumentResponse)
-    async def delete_document(request: Request, document_id: str, current_user=Depends(get_current_user)) -> DeleteDocumentResponse:
+    def delete_document(request: Request, document_id: str, current_user=Depends(get_current_user)) -> DeleteDocumentResponse:
         service = get_service(request)
         deleted = service.remove_document(document_id, current_user["id"])
         if not deleted:
@@ -627,7 +716,7 @@ def create_app() -> FastAPI:
         return DeleteDocumentResponse(document_id=document_id, deleted=True)
 
     @app.delete("/documents/{document_id}/history")
-    async def delete_document_history(document_id: str, current_user=Depends(get_current_user)) -> dict[str, int]:
+    def delete_document_history(document_id: str, current_user=Depends(get_current_user)) -> dict[str, int]:
         # Clears this document's Q&A log without touching the document, its
         # index, or its files. Used when a single-document conversation is
         # deleted: without this, reopening it would reseed the just-deleted
@@ -644,12 +733,12 @@ def create_app() -> FastAPI:
     # ----------------------------------------------------------------- #
 
     @app.get("/state/{key:path}", response_model=StateRecord)
-    async def read_state(key: str, current_user=Depends(get_current_user)) -> StateRecord:
+    def read_state(key: str, current_user=Depends(get_current_user)) -> StateRecord:
         raw, revision = db.read_state(current_user["id"], key)
         return StateRecord(value=json.loads(raw) if raw is not None else None, revision=revision)
 
     @app.put("/state/{key:path}", response_model=StateWriteResult)
-    async def write_state(
+    def write_state(
         key: str, payload: StateWriteRequest, current_user=Depends(get_current_user)
     ) -> StateWriteResult:
         serialized = json.dumps(payload.value, separators=(",", ":"))
@@ -665,7 +754,7 @@ def create_app() -> FastAPI:
         return StateWriteResult(revision=revision, updated=_utc_now_iso())
 
     @app.delete("/state/{key:path}")
-    async def delete_state(key: str, current_user=Depends(get_current_user)) -> dict[str, bool]:
+    def delete_state(key: str, current_user=Depends(get_current_user)) -> dict[str, bool]:
         return {"deleted": db.delete_state(current_user["id"], key)}
 
     # ----------------------------------------------------------------- #
@@ -687,16 +776,17 @@ def create_app() -> FastAPI:
             bounding_boxes=json.loads(row["bounding_boxes"]) if row["bounding_boxes"] else None,
             note=row["note"],
             extraction_version=row["extraction_version"],
+            anchor=json.loads(row["anchor"]) if row["anchor"] else None,
             created_at=row["created_at"],
             updated_at=row["updated_at"],
         )
 
     @app.get("/conversations/{conversation_id}/annotations", response_model=list[Annotation])
-    async def list_annotations(conversation_id: str, current_user=Depends(get_current_user)) -> list[Annotation]:
+    def list_annotations(conversation_id: str, current_user=Depends(get_current_user)) -> list[Annotation]:
         return [_annotation_from_row(r) for r in db.list_annotations(current_user["id"], conversation_id)]
 
     @app.post("/conversations/{conversation_id}/annotations", response_model=Annotation, status_code=201)
-    async def create_annotation(
+    def create_annotation(
         conversation_id: str, payload: AnnotationCreate, request: Request, current_user=Depends(get_current_user)
     ) -> Annotation:
         # The document must be this user's, or one account could anchor
@@ -722,6 +812,19 @@ def create_app() -> FastAPI:
             if start is None or end is None or page['text'][start:end] != payload.quote:
                 raise HTTPException(status_code=422, detail="Highlight range and quote must match the exact page text (UTF-16 offsets)")
 
+        if payload.anchor is not None:
+            # A cell or slide highlight is only meaningful against the extraction
+            # it was made on, and its sheet or slide is the page the text keeps.
+            position = payload.anchor.sheet_index if payload.anchor.format == "xlsx" else payload.anchor.slide_index
+            if payload.page_number != position + 1:
+                raise HTTPException(status_code=422, detail="page_number must be the anchor's sheet or slide position + 1")
+            if payload.anchor.format == "pptx" and (payload.anchor.row is None) != (payload.anchor.col is None):
+                raise HTTPException(status_code=422, detail="A table cell needs both row and col")
+            pages = get_service(request).get_document_pages(payload.document_id, current_user['id']) or []
+            page = next((p for p in pages if p['page'] == payload.page_number), None)
+            if not page or not payload.extraction_version or payload.extraction_version != page['extraction_version']:
+                raise HTTPException(status_code=409, detail="The document extraction changed. Reload it before saving the highlight.")
+
         row = db.create_annotation(
             current_user["id"],
             workspace_id=payload.workspace_id,
@@ -737,11 +840,12 @@ def create_app() -> FastAPI:
             if payload.bounding_boxes else None,
             note=payload.note,
             extraction_version=payload.extraction_version,
+            anchor=payload.anchor.model_dump_json(exclude_none=True) if payload.anchor else None,
         )
         return _annotation_from_row(row)
 
     @app.patch("/annotations/{annotation_id}", response_model=Annotation)
-    async def update_annotation(
+    def update_annotation(
         annotation_id: str, payload: AnnotationUpdate, current_user=Depends(get_current_user)
     ) -> Annotation:
         row = db.update_annotation(
@@ -752,13 +856,13 @@ def create_app() -> FastAPI:
         return _annotation_from_row(row)
 
     @app.delete("/annotations/{annotation_id}")
-    async def delete_annotation(annotation_id: str, current_user=Depends(get_current_user)) -> dict[str, bool]:
+    def delete_annotation(annotation_id: str, current_user=Depends(get_current_user)) -> dict[str, bool]:
         if not db.delete_annotation(annotation_id, current_user["id"]):
             raise HTTPException(status_code=404, detail="Annotation not found")
         return {"deleted": True}
 
     @app.delete("/conversations/{conversation_id}/annotations")
-    async def delete_conversation_annotations(
+    def delete_conversation_annotations(
         conversation_id: str, current_user=Depends(get_current_user)
     ) -> dict[str, int]:
         # Scoped to this conversation only — a document referenced by other
@@ -770,14 +874,14 @@ def create_app() -> FastAPI:
     # ----------------------------------------------------------------- #
 
     @app.get("/conversations/{conversation_id}/notes", response_model=Note)
-    async def read_note(conversation_id: str, current_user=Depends(get_current_user)) -> Note:
+    def read_note(conversation_id: str, current_user=Depends(get_current_user)) -> Note:
         note = db.get_note(current_user["id"], conversation_id)
         # Revision 0 with empty content is the honest representation of a note
         # that has never been written — not an error.
         return Note(**note) if note else Note(conversation_id=conversation_id, revision=0, content="")
 
     @app.put("/conversations/{conversation_id}/notes", response_model=Note)
-    async def save_note(
+    def save_note(
         conversation_id: str, payload: NoteSaveRequest, current_user=Depends(get_current_user)
     ) -> Note:
         saved = db.save_note(
@@ -797,14 +901,14 @@ def create_app() -> FastAPI:
         return Note(**saved)
 
     @app.delete("/conversations/{conversation_id}/notes")
-    async def delete_note(conversation_id: str, current_user=Depends(get_current_user)) -> dict[str, bool]:
+    def delete_note(conversation_id: str, current_user=Depends(get_current_user)) -> dict[str, bool]:
         # Notes are one-per-conversation (unique on owner_id+conversation_id),
         # so deleting them is unambiguous and never touches another
         # conversation's notes, even one against the same document.
         return {"deleted": db.delete_note(current_user["id"], conversation_id)}
 
     @app.get("/conversations/{conversation_id}/notes/versions", response_model=list[NoteRevisionSummary])
-    async def list_note_versions(conversation_id: str, current_user=Depends(get_current_user)) -> list[NoteRevisionSummary]:
+    def list_note_versions(conversation_id: str, current_user=Depends(get_current_user)) -> list[NoteRevisionSummary]:
         return [
             NoteRevisionSummary(
                 revision=r["revision"], content=r["content"],
@@ -814,7 +918,7 @@ def create_app() -> FastAPI:
         ]
 
     @app.post("/conversations/{conversation_id}/notes/versions/{revision}/restore", response_model=Note)
-    async def restore_note_version(
+    def restore_note_version(
         conversation_id: str, revision: int, current_user=Depends(get_current_user)
     ) -> Note:
         target = db.get_note_revision(current_user["id"], conversation_id, revision)
@@ -832,8 +936,61 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=409, detail="These notes changed while restoring. Try again.")
         return Note(**saved)
 
+    @app.get("/documents/{document_id}/file")
+    def document_file(request: Request, document_id: str, current_user=Depends(get_current_user)):
+        """The retained original, for its owner only. 404 alike for a missing
+        document, someone else's, one still processing, or one ingested before
+        originals were kept — never revealing which."""
+        found = get_service(request).get_original(document_id, current_user["id"])
+        if found is None:
+            raise HTTPException(status_code=404, detail="Original file not available")
+        path, filename = found
+        return FileResponse(
+            path,
+            media_type=originals.content_type_for(str(path)),
+            filename=filename,
+            content_disposition_type="attachment",
+            headers={"Cache-Control": "private, no-store"},
+        )
+
+    @app.post("/documents/{document_id}/original")
+    def attach_document_original(
+        request: Request,
+        document_id: str,
+        file: UploadFile = File(...),
+        confirm: bool = Form(False),
+        current_user=Depends(get_current_user),
+    ) -> dict:
+        """Re-upload the original of a document ingested before originals were
+        kept. 409 (nothing changed) when it doesn't reproduce the stored
+        extraction, unless `confirm` is set."""
+        if not originals.ORIGINALS_ENABLED:
+            raise HTTPException(status_code=404, detail="Not available")
+        _checked_upload_size(file)
+        payload = file.file.read()
+        if not payload:
+            raise HTTPException(status_code=400, detail="Uploaded file is empty")
+        try:
+            result = get_service(request).attach_original(
+                document_id, current_user["id"], file.filename or "upload", payload, confirm=confirm
+            )
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="Document not found") from exc
+        except FileExistsError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except db.StorageQuotaExceeded as exc:
+            raise HTTPException(status_code=413, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not result["attached"]:
+            return JSONResponse(status_code=409, content={
+                "detail": "This file does not match the document as it was originally processed.",
+                **result,
+            })
+        return result
+
     @app.get("/documents/{document_id}/pages", response_model=list[DocumentPage])
-    async def document_pages(request: Request, document_id: str, current_user=Depends(get_current_user)) -> list[DocumentPage]:
+    def document_pages(request: Request, document_id: str, current_user=Depends(get_current_user)) -> list[DocumentPage]:
         """Real extracted text, grouped by page, for the workspace preview.
 
         Reconstructed from the chunks already stored for retrieval, so it needs

@@ -207,11 +207,16 @@ def decode_access_token(token: str) -> dict:
 _bearer_scheme = HTTPBearer(auto_error=False)
 
 
-async def get_current_user(credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme)):
+def get_current_user(credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme)):
     """FastAPI dependency replacing the old require_api_key check everywhere.
 
     Every route that used to depend on require_api_key now depends on this
     instead — mandatory login supersedes the shared-secret deterrent.
+
+    Plain `def`, not `async def`: it reads the user row from SQLite on the SMB
+    mount. As a coroutine that read ran on the event loop, so every
+    authenticated request briefly froze every other request in the process.
+    FastAPI runs sync dependencies in its threadpool instead.
     """
     if credentials is None or (credentials.scheme or "").lower() != "bearer":
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing or malformed Authorization header")

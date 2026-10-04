@@ -80,5 +80,23 @@ class JobStoreTests(unittest.TestCase):
         self.assertLessEqual(len(self.store._jobs), jobs.MAX_JOBS + 1)
 
 
+    def test_client_key_returns_the_same_job_until_it_fails(self):
+        first, created = self.store.create_once("owner-1", "a.pdf", "row-1")
+        again, created_again = self.store.create_once("owner-1", "a.pdf", "row-1")
+        self.assertTrue(created)
+        self.assertFalse(created_again)
+        self.assertIs(again, first)
+        self.store.mark(first.id, jobs.FAILED, error="boom")
+        retry, created_retry = self.store.create_once("owner-1", "a.pdf", "row-1")
+        self.assertTrue(created_retry)                         # a failed job is retried for real
+        self.assertNotEqual(retry.id, first.id)
+
+    def test_client_keys_are_scoped_to_their_owner(self):
+        mine, _ = self.store.create_once("owner-1", "a.pdf", "row-1")
+        theirs, created = self.store.create_once("owner-2", "a.pdf", "row-1")
+        self.assertTrue(created)
+        self.assertNotEqual(mine.id, theirs.id)
+
+
 if __name__ == "__main__":
     unittest.main()

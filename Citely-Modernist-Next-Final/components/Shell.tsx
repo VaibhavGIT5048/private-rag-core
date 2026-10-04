@@ -8,8 +8,10 @@ import {
   type ReactNode,
 } from "react";
 import Link from "next/link";
+import { Brand } from "./Brand";
 import { usePathname, useRouter } from "next/navigation";
 import { adapter, type Session } from "@/lib/adapter";
+import { whilePresent } from "@/lib/presence.mjs";
 import { siteConfig } from "@/lib/config";
 const Context = createContext<{
   session: Session | null;
@@ -26,10 +28,7 @@ export const useSession = () => useContext(Context);
 export function Logo() {
   return (
     <Link className="wordmark" href="/" aria-label="Citely home">
-      <span className="brand-symbol">
-        ≡<sup>1</sup>
-      </span>
-      Citely
+      <Brand decorative />
     </Link>
   );
 }
@@ -104,14 +103,14 @@ export function MarketingHeader() {
             <Link href="/how-it-works/">How Citely works</Link>
             <Link href="/features/document-chat/">Document chat</Link>
             <Link href="/features/source-citations/">Source citations</Link>
+            <Link href="/documentation/">Documentation</Link>
             <Link href="/about/">About Citely</Link>
           </div>
         </details>
       </nav>
       <div className="nav-actions">
         <ThemeButton />
-        <Link className="login-link" href="/signin?mode=signin">Log in</Link>
-        <Link className="btn primary small" href="/signin?mode=signup">Get started <span>↗</span></Link>
+        <Link className="btn primary small" href="/try-demo/">Try demo <span>↗</span></Link>
       </div>
     </header>
   );
@@ -123,33 +122,40 @@ export function Shell({ children }: { children: ReactNode }) {
     [theme, setTheme] = useState("light"),
     [error, setError] = useState("");
   const path = usePathname();
-  const marketingPage = ['/privacy', '/how-it-works', '/features/document-chat', '/features/source-citations', '/about'].includes(path.replace(/\/$/, ''));
+  const normalizedPath = path.replace(/\/$/, '');
+  const marketingPage = ['/try-demo', '/privacy', '/how-it-works', '/features/document-chat', '/features/source-citations', '/about'].includes(normalizedPath) || normalizedPath === '/documentation' || normalizedPath.startsWith('/documentation/');
+  const publicPage = path === "/" || marketingPage;
   const hasOwnHeader = path === "/" || ["/signin", "/verify-email", "/forgot-password", "/reset-password", "/auth/callback", "/home", "/workbench"].includes(path.replace(/\/$/, ""));
   const router = useRouter();
   useEffect(() => {
     setTheme(document.documentElement.dataset.theme || "light");
-    adapter
-      .session()
-      .then(setSession)
-      .catch(() => setSession(null))
-      .finally(() => setLoading(false));
+    // Public sample interactions never hydrate a real account or wake the API.
+    // Keep protected routes loading until their own session read completes.
+    setLoading(true);
+    if (publicPage) return;
     let active = true;
+    adapter.session()
+      .then(value => { if (active) setSession(value); })
+      .catch(() => { if (active) setSession(null); })
+      .finally(() => { if (active) setLoading(false); });
     const check = () =>
       adapter
-        .connectivity()
-        .then((s) => {
+        .connectivity((s) => {
           if (active) setConnection(s);
         })
         .catch(() => {
           if (active) setConnection("offline");
         });
-    check();
-    const timer = setInterval(check, 30000);
+    const presence = whilePresent({
+      run: check,
+      intervalMs: 60_000,
+      waitForInput: false,
+    });
     return () => {
       active = false;
-      clearInterval(timer);
+      presence.stop();
     };
-  }, []);
+  }, [publicPage]);
   const toggle = () => {
     const t = theme === "light" ? "dark" : "light";
     setTheme(t);
@@ -194,14 +200,10 @@ export function Shell({ children }: { children: ReactNode }) {
           </button>
           {session ? (
             <button onClick={signOut}>Sign out</button>
-          ) : (
-            <Link className="login-link" href="/signin">
-              Log in
-            </Link>
-          )}
+          ) : null}
           {!session && (
-            <Link className="btn primary small" href="/signin?mode=signup">
-              Get started <span>↗</span>
+            <Link className="btn primary small" href="/try-demo/">
+              Try demo <span>↗</span>
             </Link>
           )}
         </div>
@@ -211,7 +213,7 @@ export function Shell({ children }: { children: ReactNode }) {
         {children}
       </main>
       {session &&
-        path !== "/privacy" &&
+        !publicPage &&
         session.acceptedPrivacyVersion !== siteConfig.privacyVersion && (
           <Consent onSignOut={signOut} />
         )}

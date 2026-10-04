@@ -1,11 +1,13 @@
 import type { Metadata } from "next";
 import "./globals.css";
 import { Shell } from "@/components/Shell";
+import { asset } from "@/lib/config";
 import { pageMetadata, absolute } from '@/lib/seo';
 export const metadata: Metadata = {
   ...pageMetadata({route:'/'}),
   metadataBase: new URL(absolute('/')),
   applicationName: 'Citely',
+  manifest: asset('/manifest.webmanifest'),
   title: {default:'Citely — AI Document Chat With Source Citations',template:'%s | Citely'},
 };
 const themeScript =
@@ -14,6 +16,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en" data-theme="light" suppressHydrationWarning>
       <head>
+        <link rel="stylesheet" href={asset("/branding.css")} />
         <script dangerouslySetInnerHTML={{ __html: themeScript }} />
         <link
           rel="stylesheet"

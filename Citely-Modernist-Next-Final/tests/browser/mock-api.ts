@@ -1,0 +1,132 @@
+import {Page} from '@playwright/test';
+
+/** A stateful, in-browser mock of the backend for reliability tests.
+ *  Records every request, can fail any path once, delay any path, and script
+ *  /ready as a sequence of status codes to simulate a cold start. */
+export type MockOptions = {
+  readySequence?: number[];          // status per /health (and /ready) call; last value repeats
+  failOnce?: string[];               // path prefixes answering 503 the first time
+  delayMs?: Record<string, number>;  // path prefix -> artificial latency
+  queryDelayMs?: number;
+  loginFailures?: number;            // leading /auth/login calls answering 503
+  signupStatus?: number;
+  /** What happens to each POST /ingest/async attempt, in order (then success):
+   *  'abort' — never reached the server; '503' — answered unavailable;
+   *  'lost'  — reached the server (a job exists) but the response was lost. */
+  uploadAttempts?: ('abort' | '503' | 'lost')[];
+  catalogPutDelayMs?: number;        // slow catalog saves (e.g. a waking server)
+  catalogPutLostOnce?: boolean;      // the first catalog save is stored, but its response is lost
+};
+
+export async function mockApi(page: Page, opts: MockOptions = {}) {
+  const docs = [
+    {id: 'doc1', filename: 'Alpha report.txt', pages: 1, ingested_at: '2026-10-01'},
+    {id: 'doc2', filename: 'Beta report.txt', pages: 1, ingested_at: '2026-10-01'},
+  ];
+  const records = new Map<string, {value: any; revision: number}>([
+    ['catalog', {value: {orgs: [{id: 'personal', name: 'Personal', spaces: [{id: 'org', name: 'My workspace', folders: [],
+      docs: docs.map(d => ({...d, name: d.filename, status: 'Ready', folder: null}))}]}]}, revision: 1}],
+  ]);
+  const notes = new Map<string, {content: string; revision: number}>([
+    ['org:doc1', {content: 'Notes for ALPHA', revision: 1}],
+    ['org:doc2', {content: 'Notes for BETA', revision: 1}],
+  ]);
+  const log: {method: string; path: string; body?: any; t: number; status?: number}[] = [];
+  const failed = new Set<string>();
+  let readyCalls = 0, loginCalls = 0, uploadCalls = 0;
+  const jobs = new Map<string, {id: string; filename: string; doc: string}>();   // by client_upload_id
+  const ingested: string[] = [];
+  const t0 = Date.now();
+
+  await page.route(/(127\.0\.0\.1:8000|rag-api-staging\.)/, async route => {
+    const req = route.request(), path = decodeURIComponent(new URL(req.url()).pathname), method = req.method();
+    let body: any; try { body = req.postDataJSON(); } catch { body = undefined; }
+    log.push({method, path, body, t: Date.now() - t0});
+    const delay = Object.entries(opts.delayMs || {}).find(([p]) => path.startsWith(p))?.[1];
+    if (delay) await new Promise(r => setTimeout(r, delay));
+    const failPrefix = (opts.failOnce || []).find(p => path.startsWith(p) && !failed.has(p));
+    if (failPrefix && method === 'GET') { failed.add(failPrefix); return route.fulfill({status: 503, json: {detail: 'Temporarily unavailable'}}); }
+
+    if (path === '/ingest/async' && method === 'POST') {
+      const form = req.postData() || '';
+      const key = /name="client_upload_id"\r\n\r\n([^\r]*)/.exec(form)?.[1] || 'none-' + uploadCalls;
+      const filename = /filename="([^"]*)"/.exec(form)?.[1] || 'upload';
+      const outcome = (opts.uploadAttempts || [])[uploadCalls++];
+      if (outcome === 'abort') return route.abort('failed');
+      if (outcome === '503') return route.fulfill({status: 503, json: {detail: 'Service unavailable'}});
+      let job = jobs.get(key);
+      if (!job) { job = {id: 'job-' + key, filename, doc: 'up-' + key}; jobs.set(key, job); ingested.push(filename); }
+      if (outcome === 'lost') return route.abort('timedout');
+      return route.fulfill({status: 202, json: {job_id: job.id, status: 'queued', filename, created_at: 0, updated_at: 0}});
+    }
+    if (path.startsWith('/ingest/jobs/')) {
+      const job = [...jobs.values()].find(j => j.id === path.slice('/ingest/jobs/'.length));
+      if (!job) return route.fulfill({status: 404, json: {detail: 'Job not found'}});
+      if (!docs.some(d => d.id === job.doc)) docs.push({id: job.doc, filename: job.filename, pages: 1, ingested_at: '2026-10-04'});
+      return route.fulfill({status: 200, json: {job_id: job.id, status: 'succeeded', filename: job.filename, result: {document_id: job.doc, pages: 1}, created_at: 0, updated_at: 0}});
+    }
+    if (path === '/state/catalog' && method === 'PUT' && opts.catalogPutDelayMs) await new Promise(r => setTimeout(r, opts.catalogPutDelayMs));
+    if (path === '/state/catalog' && method === 'PUT' && opts.catalogPutLostOnce && !failed.has('lost-catalog')) {
+      failed.add('lost-catalog');
+      const rec = records.get('catalog')!;
+      if (body.revision === rec.revision) records.set('catalog', {value: body.value, revision: rec.revision + 1});
+      return route.abort('timedout');
+    }
+
+    let status = 200, data: any = {};
+    const seq = opts.readySequence || [200];
+    // A cold replica does not answer at all; the platform returns 503 until it does.
+    if (path === '/health' || path === '/ready') {
+      status = seq[Math.min(readyCalls++, seq.length - 1)];
+      log[log.length - 1].status = status;
+      data = status === 200 ? {status: 'ok', ready: true, readiness: 'ready'} : {detail: 'Service unavailable'};
+    }
+    else if (path === '/warmup') data = {status: 'warming'};
+    else if (path === '/auth/login') {
+      loginCalls++;
+      if (loginCalls <= (opts.loginFailures || 0)) { status = 503; data = {detail: 'Service unavailable'}; }
+      else data = {access_token: 'e30.' + Buffer.from(JSON.stringify({exp: 9999999999})).toString('base64') + '.t', user_id: 'u1', email: body?.email, privacy_policy_accepted: true};
+    }
+    else if (path === '/auth/signup') { status = opts.signupStatus || 201; data = status < 300 ? {detail: 'Verification code sent'} : {detail: 'Service unavailable'}; }
+    else if (path === '/auth/google/callback' || path === '/auth/github/callback')
+      data = {access_token: 'e30.' + Buffer.from(JSON.stringify({exp: 9999999999})).toString('base64') + '.t', user_id: 'u1', email: 'oauth@example.com', privacy_policy_accepted: true};
+    else if (path === '/documents') data = docs;
+    else if (path.endsWith('/pages')) { const id = path.split('/')[2]; data = [{page: 1, text: `Page text of ${id}.`, extraction_version: 'v1'}]; }
+    else if (path.endsWith('/history')) data = [];
+    else if (path.startsWith('/state/')) {
+      const key = path.slice(7), rec = records.get(key) || {value: null, revision: 0};
+      if (method === 'PUT') {
+        if (body.revision !== rec.revision) { status = 409; data = {detail: 'conflict'}; }
+        else { records.set(key, {value: body.value, revision: rec.revision + 1}); data = {revision: rec.revision + 1, updated: 'now'}; }
+      } else if (method === 'DELETE') { records.delete(key); data = {deleted: true}; }
+      else data = rec;
+    }
+    else if (path.endsWith('/annotations')) data = [];
+    else if (path.endsWith('/notes/versions')) data = [];
+    else if (path.endsWith('/notes')) {
+      const conv = path.split('/')[2];
+      if (method === 'PUT') { const n = notes.get(conv) || {content: '', revision: 0}; notes.set(conv, {content: body.content, revision: n.revision + 1}); data = {conversation_id: conv, ...notes.get(conv)}; }
+      else data = {conversation_id: conv, workspace_id: 'org', ...(notes.get(conv) || {content: '', revision: 0})};
+    }
+    else if (path === '/query') {
+      if (opts.queryDelayMs) await new Promise(r => setTimeout(r, opts.queryDelayMs));
+      data = {request_id: 'q', answer: 'ANSWER FOR ' + body.document_id, sources: [], model: 'm', collection_name: 'c'};
+    }
+    else { status = 404; data = {detail: 'Unexpected mock path ' + path}; }
+    await route.fulfill({status, contentType: 'application/json', body: JSON.stringify(data)});
+  });
+  return {log, records, notes, ingested};
+}
+
+export async function signedIn(page: Page) {
+  await page.addInitScript(() => {
+    localStorage.setItem('rag.jwt', 'e30.' + btoa(JSON.stringify({exp: 9999999999})) + '.test');
+    localStorage.setItem('rag.user', JSON.stringify({id: 'test-owner', email: 'test@example.com', privacyPolicyAccepted: true}));
+  });
+}
+
+/** Survives in-page navigation, vanishes on a real page load. */
+export async function markDocument(page: Page) {
+  await page.evaluate(() => { (window as any).__sameDocument = true; });
+}
+export const isSameDocument = (page: Page) => page.evaluate(() => (window as any).__sameDocument === true);

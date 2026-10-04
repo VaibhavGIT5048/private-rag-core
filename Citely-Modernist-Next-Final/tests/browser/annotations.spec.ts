@@ -9,7 +9,7 @@ async function setup(page:Page,sources=[range('first',0,327),range('second',328,
  await page.addInitScript(()=>{localStorage.setItem('rag.jwt','e30.'+btoa(JSON.stringify({exp:9999999999}))+'.test');localStorage.setItem('rag.user',JSON.stringify({id:'test-owner',email:'test@example.com',privacyPolicyAccepted:true}));});
  await page.route(/(127\.0\.0\.1:8000|rag-api-staging\.)/,async route=>{
   const req=route.request(),path=decodeURIComponent(new URL(req.url()).pathname);let data:any={},status=200;
-  if(path==='/health')data={status:'ok'};
+  if(path==='/health'||path==='/ready')data={status:'ok',ready:true,readiness:'ready'};
   else if(path==='/warmup')data={status:'ok'};
   else if(path==='/documents')data=docs;
   else if(path.endsWith('/pages')){if(state.failPages){status=503;data={detail:'Page loading failed'}}else data=[1,2].map(page=>({page,text:pageText,extraction_version:sources[0]?.extraction_version==='1'?'1':'v1'}));}
@@ -65,8 +65,8 @@ test('409 preserves local text without retry, compares versions and deliberately
 test('restore requires explicit confirmation before discarding dirty notes',async({page})=>{
  const {state}=await setup(page);state.versions=[{revision:1,content:'Earlier text',created_at:'2026-09-19'}];await page.locator('#notes-editor').fill('Unsaved');await page.locator('#notes-history').click();await page.locator('[data-note-revision="1"]').click();await expect(page.locator('#restore-revision')).toBeDisabled();await page.locator('#confirm-restore').check();await page.locator('#restore-revision').click();await expect(page.locator('#notes-editor')).toHaveValue('Earlier text');
 });
-for(const mode of ['light','dark'])test(`${mode} shows separate blue citations and yellow saved highlights`,async({page})=>{
- await page.emulateMedia({colorScheme:mode as 'light'|'dark'});await setup(page);await page.locator('#keep-citations').click();await expect(page.locator('.highlight-card')).toHaveCount(2);await page.locator('[data-citation="second"]').click();const colors=await page.evaluate(()=>({active:getComputedStyle(document.querySelector('.current-citation')!).backgroundColor,saved:getComputedStyle(document.querySelector('.permanent-mark:not(.current-citation)')!).backgroundColor}));expect(colors).toEqual({active:'rgb(232, 240, 255)',saved:'rgb(255, 232, 161)'});await page.screenshot({path:`test-results/precise-${mode}.png`,fullPage:true});
+for(const mode of ['light','dark'])test(`${mode} shows the opened citation in blue and saved highlights in light yellow`,async({page})=>{
+ await page.emulateMedia({colorScheme:mode as 'light'|'dark'});await setup(page);await page.locator('#keep-citations').click();await expect(page.locator('.highlight-card')).toHaveCount(2);await page.locator('[data-citation="second"]').click();const colors=await page.evaluate(()=>({flash:getComputedStyle(document.querySelector('.current-citation')!).boxShadow,saved:getComputedStyle(document.querySelector('.permanent-mark:not(.current-citation)')!).backgroundColor}));expect(colors.flash).toMatch(/rgba\(78, 137, 232, 0\.28\)/);expect(colors.saved).toBe('rgba(255, 213, 0, 0.28)');await page.screenshot({path:`test-results/precise-${mode}.png`,fullPage:true});
 });
 test('failed annotation create and delete preserve recoverable UI state',async({page})=>{
  const {state}=await setup(page);state.failAnnotation=true;await page.locator('#keep-citations').click();await expect(page.locator('#highlight-hint')).toContainText('failed');await expect(page.locator('.highlight-card')).toHaveCount(0);state.failAnnotation=false;await page.locator('#keep-citations').click();await expect(page.locator('.highlight-card')).toHaveCount(2);state.failDelete=true;await page.locator('[data-delete-annotation]').first().click();await expect(page.locator('#highlight-hint')).toContainText('not deleted');await expect(page.locator('.highlight-card')).toHaveCount(2);
@@ -107,7 +107,9 @@ test('legacy codepoint Unicode citation saves the exact UTF-16 quote',async({pag
  const quote=points.slice(start,end).join('');
  const {state}=await setup(page,[range('unicode',start,end,{quote,offset_unit:'codepoint'})],raw);
  await page.locator('[data-citation]').click();await expect(page.locator('.current-citation')).toHaveText(quote);
- await page.locator('#keep-citations').click();expect(state.annotations[0].page_char_start).toBe(start+1);expect(state.annotations[0].quote).toBe(quote);
+ // Wait for the save to land before inspecting it: the click only starts an
+ // async POST, so reading the mock synchronously raced the request.
+ await page.locator('#keep-citations').click();await expect(page.locator('.highlight-card')).toHaveCount(1);expect(state.annotations[0].page_char_start).toBe(start+1);expect(state.annotations[0].quote).toBe(quote);
  await page.reload();await expect(page.locator('.permanent-mark')).toHaveText(quote);
 });
 

@@ -2,6 +2,7 @@
 // request has an AbortController timeout, and every failure surfaces the
 // FastAPI `detail` string plus the X-Request-ID for debuggability.
 
+import { clearSnapshots } from '@/lib/snapshot.mjs'
 import { API_BASE_URL, BYO_OPENAI_KEY_HEADER, ROUTES, STORAGE_KEYS, TIMEOUTS } from '@/config'
 import type {
   AuthTokenResponse,
@@ -42,7 +43,22 @@ export class ApiError extends Error {
   get isRateLimited() {
     return this.status === 429
   }
+
+  /** The caller cancelled (navigation, unmount) — not a failure to report. */
+  get isCancelled() {
+    return this.status === null && this.detail === CANCELLED
+  }
+
+  /** Worth waiting for the server and trying again: no response at all
+   *  (network error or timeout) or a gateway/availability status while a
+   *  replica starts. A 4xx is a real answer and is never "transient". */
+  get isTransient() {
+    if (this.isCancelled) return false
+    return this.status === null || this.status === 502 || this.status === 503 || this.status === 504
+  }
 }
+
+const CANCELLED = 'Request cancelled'
 
 interface RequestOptions {
   method?: string
@@ -71,6 +87,7 @@ function clearSession() {
   try {
     localStorage.removeItem(STORAGE_KEYS.jwt)
     localStorage.removeItem(STORAGE_KEYS.user)
+    clearSnapshots()
   } catch {
     /* private browsing */
   }
@@ -98,6 +115,9 @@ export async function request<T>(path: string, opts: RequestOptions): Promise<T>
     })
   } catch (err) {
     const aborted = err instanceof DOMException && err.name === 'AbortError'
+    // An abort is either our timeout or the caller cancelling; only the
+    // former is a timeout worth reporting.
+    if (aborted && opts.signal?.aborted) throw new ApiError(null, CANCELLED, null)
     throw new ApiError(
       null,
       aborted
@@ -154,6 +174,12 @@ export function getHealth(signal?: AbortSignal, cold = false) {
     timeout: cold ? TIMEOUTS.healthCold : TIMEOUTS.health,
     signal,
   })
+}
+
+/** Liveness with a caller-chosen budget: answers as soon as the server
+ *  process is up, whatever the state of its dependencies. */
+export function getLive(timeout: number, signal?: AbortSignal) {
+  return request<HealthStatus>(ROUTES.health, { timeout, signal })
 }
 
 /** Fired when the app mounts, to absorb a scale-to-zero cold start during the
@@ -269,6 +295,32 @@ export function acceptPrivacyPolicy() {
 // Documents
 // ---------------------------------------------------------------------------
 
+/** The retained original file's bytes (owner only). 404 when the document
+ *  has no original, so callers fall back to the extracted text. */
+export async function fetchOriginal(documentId: string, signal?: AbortSignal): Promise<ArrayBuffer> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), TIMEOUTS.query)
+  const onAbort = () => controller.abort()
+  signal?.addEventListener('abort', onAbort)
+  try {
+    const response = await fetch(`${API_BASE_URL}/documents/${encodeURIComponent(documentId)}/file`, {
+      headers: authHeaders(), signal: controller.signal,
+    })
+    if (!response.ok) {
+      if (response.status === 401) clearSession()
+      throw new ApiError(response.status, response.status === 404 ? 'Original file not available' : `HTTP ${response.status}`, response.headers.get('X-Request-ID'))
+    }
+    return await response.arrayBuffer()
+  } catch (err) {
+    if (err instanceof ApiError) throw err
+    if (signal?.aborted) throw new ApiError(null, CANCELLED, null)
+    throw new ApiError(null, 'The original file could not be downloaded.', null)
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', onAbort)
+  }
+}
+
 export function listDocuments(signal?: AbortSignal) {
   return request<DocumentSummary[]>(ROUTES.documents, {
     headers: authHeaders(),
@@ -297,8 +349,9 @@ export function deleteDocument(documentId: string) {
 // Ingest + query
 // ---------------------------------------------------------------------------
 
-function ingestForm({ file, chunkSize, chunkOverlap, qualityThreshold }: IngestParams) {
+function ingestForm({ file, chunkSize, chunkOverlap, qualityThreshold, clientUploadId }: IngestParams) {
   const form = new FormData()
+  if (clientUploadId) form.append('client_upload_id', clientUploadId)
   form.append('file', file)
   form.append('chunk_size', String(chunkSize))
   form.append('chunk_overlap', String(chunkOverlap))
@@ -323,7 +376,7 @@ export function ingestAsync(params: IngestParams, signal?: AbortSignal) {
     method: 'POST',
     body: ingestForm(params),
     headers: authHeaders(),
-    timeout: TIMEOUTS.auth,
+    timeout: TIMEOUTS.upload,
     signal,
   })
 }

@@ -76,7 +76,18 @@ export const TIMEOUTS = {
   // then report a timeout right as the backend was about to answer.
   auth: 75_000,
   query: 120_000,
+  // Sending a file to /ingest/async (which answers as soon as the file has
+  // arrived). Sized for a 50 MB upload on a slow connection; the server is
+  // already awake by then, so this is transfer time, not a cold start.
+  upload: 300_000,
   ingest: 600_000,
+  // Total time we'll wait for a scale-to-zero backend to answer before giving
+  // up. Over 21 dev cold starts, scale-up to container start took 126–184 s
+  // (pulling the 1.9 GB image to a fresh node), before the platform's own
+  // activation delay and ~12 s of boot — 240 s was too tight. Individual
+  // requests keep their own timeouts above; this bounds the wait for the
+  // server, not each request.
+  wake: Number(process.env.NEXT_PUBLIC_WAKE_BUDGET_MS) || 420_000,
 } as const
 
 export const POLL_MS = {
