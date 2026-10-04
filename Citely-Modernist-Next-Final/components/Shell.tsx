@@ -12,7 +12,6 @@ import { Brand } from "./Brand";
 import { usePathname, useRouter } from "next/navigation";
 import { adapter, type Session } from "@/lib/adapter";
 import { whilePresent } from "@/lib/presence.mjs";
-import { STORAGE_KEYS } from "@/config";
 import { siteConfig } from "@/lib/config";
 const Context = createContext<{
   session: Session | null;
@@ -110,8 +109,7 @@ export function MarketingHeader() {
       </nav>
       <div className="nav-actions">
         <ThemeButton />
-        <Link className="login-link" href="/signin?mode=signin">Log in</Link>
-        <Link className="btn primary small" href="/signin?mode=signup">Get started <span>↗</span></Link>
+        <Link className="btn primary small" href="/try-demo/">Try demo <span>↗</span></Link>
       </div>
     </header>
   );
@@ -123,17 +121,21 @@ export function Shell({ children }: { children: ReactNode }) {
     [theme, setTheme] = useState("light"),
     [error, setError] = useState("");
   const path = usePathname();
-  const marketingPage = ['/privacy', '/how-it-works', '/features/document-chat', '/features/source-citations', '/about'].includes(path.replace(/\/$/, ''));
+  const marketingPage = ['/try-demo', '/privacy', '/how-it-works', '/features/document-chat', '/features/source-citations', '/about'].includes(path.replace(/\/$/, ''));
+  const publicPage = path === "/" || marketingPage;
   const hasOwnHeader = path === "/" || ["/signin", "/verify-email", "/forgot-password", "/reset-password", "/auth/callback", "/home", "/workbench"].includes(path.replace(/\/$/, ""));
   const router = useRouter();
   useEffect(() => {
     setTheme(document.documentElement.dataset.theme || "light");
-    adapter
-      .session()
-      .then(setSession)
-      .catch(() => setSession(null))
-      .finally(() => setLoading(false));
+    // Public sample interactions never hydrate a real account or wake the API.
+    // Keep protected routes loading until their own session read completes.
+    setLoading(true);
+    if (publicPage) return;
     let active = true;
+    adapter.session()
+      .then(value => { if (active) setSession(value); })
+      .catch(() => { if (active) setSession(null); })
+      .finally(() => { if (active) setLoading(false); });
     const check = () =>
       adapter
         .connectivity((s) => {
@@ -142,22 +144,16 @@ export function Shell({ children }: { children: ReactNode }) {
         .catch(() => {
           if (active) setConnection("offline");
         });
-    // Checking also keeps the backend awake, so it happens only while someone
-    // is here (tab visible, input in the last 20 minutes) — a forgotten tab
-    // no longer keeps the server running. On marketing pages a visitor who
-    // isn't signed in must do something first, so crawlers never wake it.
-    let signedIn = false;
-    try { signedIn = !!localStorage.getItem(STORAGE_KEYS.jwt); } catch { /* storage blocked */ }
     const presence = whilePresent({
       run: check,
       intervalMs: 60_000,
-      waitForInput: !signedIn && (path === "/" || marketingPage),
+      waitForInput: false,
     });
     return () => {
       active = false;
       presence.stop();
     };
-  }, []);
+  }, [publicPage]);
   const toggle = () => {
     const t = theme === "light" ? "dark" : "light";
     setTheme(t);
@@ -202,14 +198,10 @@ export function Shell({ children }: { children: ReactNode }) {
           </button>
           {session ? (
             <button onClick={signOut}>Sign out</button>
-          ) : (
-            <Link className="login-link" href="/signin">
-              Log in
-            </Link>
-          )}
+          ) : null}
           {!session && (
-            <Link className="btn primary small" href="/signin?mode=signup">
-              Get started <span>↗</span>
+            <Link className="btn primary small" href="/try-demo/">
+              Try demo <span>↗</span>
             </Link>
           )}
         </div>
@@ -219,7 +211,7 @@ export function Shell({ children }: { children: ReactNode }) {
         {children}
       </main>
       {session &&
-        path !== "/privacy" &&
+        !publicPage &&
         session.acceptedPrivacyVersion !== siteConfig.privacyVersion && (
           <Consent onSignOut={signOut} />
         )}

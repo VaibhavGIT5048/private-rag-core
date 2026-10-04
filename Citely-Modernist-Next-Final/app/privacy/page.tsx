@@ -54,7 +54,7 @@ export default function PrivacyPage() {
         .citely-policy{--p-bg:#f3f2ed;--p-text:#20211e;--p-muted:#595b53;--p-line:#cbcbbf;--p-accent:#b9311e;--p-soft:#e8e7de;background:var(--p-bg);color:var(--p-text);font-family:var(--font-dm-sans),'DM Sans',Arial,sans-serif;min-height:100vh;font-size:1rem;line-height:1.7;background-image:linear-gradient(to right,transparent calc(100% - 1px),#8888880b 1px);background-size:120px 100%}
         :global(html[data-theme="dark"]) .citely-policy,:global(body[data-mode="dark"]) .citely-policy{--p-bg:#1e1f1c;--p-text:#f2f1e9;--p-muted:#bdbeb3;--p-line:#45473e;--p-accent:#ff6249;--p-soft:#292b25}
         @media(prefers-color-scheme:dark){:global(html:not([data-theme])) .citely-policy{--p-bg:#1e1f1c;--p-text:#f2f1e9;--p-muted:#bdbeb3;--p-line:#45473e;--p-accent:#ff6249;--p-soft:#292b25}}
-        .policy-inner{max-width:1280px;margin:auto;padding:0 clamp(20px,5vw,72px)}
+        .policy-inner{max-width:var(--site-width,1280px);margin:auto;padding:0 var(--site-gutter,32px)}
         .policy-topline{display:flex;align-items:center;justify-content:space-between;gap:24px;padding:28px 0;border-bottom:1px solid var(--p-line)}
         .policy-topline>span,.policy-eyebrow,.policy-number,.policy-meta div>span,.policy-end>span,.policy-footer>span{font-size:.875rem;letter-spacing:.075em;font-weight:600}
         .policy-topline>span{color:var(--p-muted)}
@@ -63,7 +63,7 @@ export default function PrivacyPage() {
         .citely-policy :global(a:focus-visible),button:focus-visible,section:focus-visible{outline:3px solid var(--p-accent);outline-offset:5px}
         .policy-hero{padding-top:54px}
         .policy-eyebrow{color:var(--p-accent);margin:0 0 22px}
-        h1{font-family:var(--font-archivo),Archivo,Arial,sans-serif;font-size:clamp(3rem,7.5vw,6.75rem);line-height:1.02;letter-spacing:-.055em;font-weight:800;margin:0;overflow-wrap:break-word}
+        h1{font-family:var(--font-archivo),Archivo,Arial,sans-serif;font-size:clamp(2.25rem,4.5vw,4rem);line-height:1.02;letter-spacing:-.055em;font-weight:800;margin:0;overflow-wrap:break-word}
         h1 em{color:var(--p-accent);font-style:normal}
         .policy-intro{max-width:52ch;font-size:1.25rem;color:var(--p-muted);margin:28px 0 40px;line-height:1.6}
         .policy-meta{display:flex;flex-wrap:wrap;align-items:center;gap:24px 40px;border-top:6px solid var(--p-accent);border-bottom:1px solid var(--p-line);padding:24px 0}

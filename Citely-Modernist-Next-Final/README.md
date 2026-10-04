@@ -42,3 +42,17 @@ Regeneration commands (after `npm ci`):
 - `node scripts/build-demo-poster.mjs` regenerates the existing title-card composition.
 
 `tests/browser/branding.spec.ts` verifies light/dark and editorial variants, pre-hydration visibility, base-path asset URLs, mobile layout, workspace theme switching and assistant marks. No deployment workflow changes are required: merge branding into `develop` only; the existing Pages workflow continues to build production from `main`.
+
+## Public interactive demo
+
+`public/demo.html` runs the same `public/citely.js` application with an isolated
+`studio-demo.ts` bridge instead of the authenticated `studio-api.ts` bridge.
+It uses the existing original-file viewers with fictional bundled DOCX, XLSX
+and PPTX assets. Questions, uploads and persistence are simulated locally;
+no API or model calls are made. Account/sharing actions explain their limits.
+The homepage embeds this app and links to its full-size view.
+
+Normal builds generate `public/studio-demo.js` and `public/demo-citely.css`;
+do not edit those artifacts. The latter is the product stylesheet with its
+external font import omitted. See [demo review](../docs/sample-demo-review.md)
+for scope, checks and fixture regeneration details.

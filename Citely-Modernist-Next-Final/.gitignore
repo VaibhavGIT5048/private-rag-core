@@ -11,3 +11,6 @@ playwright-report/
 test-results/
 .openai/
 .DS_Store
+
+public/studio-demo.js
+public/demo-citely.css

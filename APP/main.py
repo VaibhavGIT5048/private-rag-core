@@ -22,6 +22,7 @@ from slowapi.util import get_remote_address
 
 from APP import auth, db, jobs
 from APP.health import DependencyMonitor
+from APP.demo_access import DemoRequest, require_approved_access, deliver_demo_request
 from APP.rag import originals
 import shutil
 import tempfile
@@ -523,6 +524,12 @@ def create_app() -> FastAPI:
     # first place.
     # ----------------------------------------------------------------- #
 
+    @app.post("/demo-requests", status_code=202)
+    @limiter.limit("3/hour")
+    def demo_request(request: Request, payload: DemoRequest) -> dict:
+        deliver_demo_request(payload)
+        return {"detail": "Demo request sent for review"}
+
     @app.post("/auth/github/callback", response_model=AuthTokenResponse)
     def github_callback(payload: OAuthCallbackRequest) -> AuthTokenResponse:
         try:
@@ -532,6 +539,7 @@ def create_app() -> FastAPI:
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"GitHub sign-in failed: {exc}") from exc
 
+        require_approved_access(result["email"], "github", result["provider_user_id"])
         user_id = db.get_or_create_user_for_oauth(result["email"], "github", result["provider_user_id"])
         user = db.get_user_by_id(user_id)
         token = auth.create_access_token(user_id, user["token_version"])
@@ -549,6 +557,7 @@ def create_app() -> FastAPI:
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"Google sign-in failed: {exc}") from exc
 
+        require_approved_access(result["email"], "google", result["provider_user_id"])
         user_id = db.get_or_create_user_for_oauth(result["email"], "google", result["provider_user_id"])
         user = db.get_user_by_id(user_id)
         token = auth.create_access_token(user_id, user["token_version"])
@@ -565,6 +574,7 @@ def create_app() -> FastAPI:
 
     @app.post("/auth/signup", status_code=201)
     def signup(payload: SignupRequest) -> dict:
+        require_approved_access(payload.email)
         existing = db.get_user_by_email(payload.email)
         if existing is not None and existing["email_verified"]:
             # Same response as a genuine signup — do not let this endpoint be

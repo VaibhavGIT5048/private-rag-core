@@ -50,12 +50,13 @@ test('a hidden workspace tab sends nothing, however long it stays open', async (
   await expect.poll(() => healthCalls(api)).toBeGreaterThan(start);
 });
 
-test('a signed-out visit to the homepage wakes nothing until a person does something', async ({page}) => {
+test('public sample interactions never wake the backend', async ({page}) => {
   await page.clock.install();
   const api = await mockApi(page);
   await page.goto('');
   await pass(page, 5);
   expect(api.log.filter((r: any) => ['/health', '/ready', '/warmup'].includes(r.path))).toEqual([]);
   await nudge(page);
-  await expect.poll(() => healthCalls(api)).toBeGreaterThan(0);
+  await pass(page, 30);
+  expect(healthCalls(api)).toBe(0);
 });
