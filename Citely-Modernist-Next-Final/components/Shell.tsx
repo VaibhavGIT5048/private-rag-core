@@ -103,6 +103,7 @@ export function MarketingHeader() {
             <Link href="/how-it-works/">How Citely works</Link>
             <Link href="/features/document-chat/">Document chat</Link>
             <Link href="/features/source-citations/">Source citations</Link>
+            <Link href="/documentation/">Documentation</Link>
             <Link href="/about/">About Citely</Link>
           </div>
         </details>
@@ -121,7 +122,8 @@ export function Shell({ children }: { children: ReactNode }) {
     [theme, setTheme] = useState("light"),
     [error, setError] = useState("");
   const path = usePathname();
-  const marketingPage = ['/try-demo', '/privacy', '/how-it-works', '/features/document-chat', '/features/source-citations', '/about'].includes(path.replace(/\/$/, ''));
+  const normalizedPath = path.replace(/\/$/, '');
+  const marketingPage = ['/try-demo', '/privacy', '/how-it-works', '/features/document-chat', '/features/source-citations', '/about'].includes(normalizedPath) || normalizedPath === '/documentation' || normalizedPath.startsWith('/documentation/');
   const publicPage = path === "/" || marketingPage;
   const hasOwnHeader = path === "/" || ["/signin", "/verify-email", "/forgot-password", "/reset-password", "/auth/callback", "/home", "/workbench"].includes(path.replace(/\/$/, ""));
   const router = useRouter();

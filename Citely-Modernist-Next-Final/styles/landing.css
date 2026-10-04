@@ -1044,6 +1044,7 @@ button {
   color: var(--muted);
   margin-top: var(--dimension-5px);
 }
+.site-footer .social-link{display:inline-flex;align-items:center;gap:6px}.site-footer .social-link svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.7}.site-footer .social-link i{font-style:normal;color:var(--red)}
 .js-ready .reveal {
   opacity: 0;
   transform: translateY(var(--dimension-35px));

@@ -1,0 +1,52 @@
+import { expect, test } from '@playwright/test';
+
+test('landing demo notice explains the boundary before opening the tour', async ({page}) => {
+  await page.goto('');
+  await page.getByTestId('sample-demo').scrollIntoViewIfNeeded();
+  await page.getByRole('button',{name:'Open full demo ↗'}).click();
+  const dialog=page.getByRole('dialog');
+  await expect(dialog).toContainText('synthetic documents');
+  await expect(dialog).toContainText('does not upload your files');
+  const continueLink=dialog.getByRole('link',{name:'Continue to full demo →'});
+  await expect(continueLink).toHaveAttribute('href','/dev/demo.html');
+  await expect(continueLink).not.toHaveAttribute('target','_blank');
+});
+
+test('documentation is navigable and theme-aware on mobile', async ({page}) => {
+  await page.setViewportSize({width:390,height:844});
+  await page.goto('documentation/');
+  await expect(page.getByRole('heading',{name:'Understand the product. Follow the evidence.'})).toBeVisible();
+  await expect(page.locator('.poster-card')).toHaveCount(16);
+  await expect(page.locator('.poster-card img').first()).toHaveAttribute('src',/Citely-D1-Intro\.png$/);
+  await expect(page.locator('.poster-card img').last()).toHaveAttribute('src',/Citely-D6-3-Takeaway\.png$/);
+  await page.getByRole('link',{name:'Document ingestion pipeline'}).first().click();
+  await expect(page).toHaveURL(/documentation\/ingestion-pipeline\/$/);
+  await expect(page.getByRole('heading',{name:'Document ingestion pipeline'})).toBeVisible();
+  await page.getByRole('button',{name:'Switch to dark mode'}).click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme','dark');
+  await expect(page.locator('.docs-nav')).toBeVisible();
+});
+
+test('documentation routes and external social links are public', async ({page}) => {
+  await page.goto('documentation/citations-annotations/');
+  await expect(page.getByRole('heading',{name:'Citations, highlights and notes'})).toBeVisible();
+  await expect(page.getByRole('link',{name:'Instagram ↗'})).toHaveAttribute('href','https://www.instagram.com/citelyapp.tech/');
+  await expect(page.getByRole('link',{name:'Citely on X (Twitter)'})).toHaveAttribute('href','https://x.com/VaibhavGupy8xg/status/2106721932070850725?s=20');
+});
+
+test('all supplied posters load at their full uncropped ratio',async({page})=>{
+  await page.goto('documentation/');
+  const posters=page.locator('.poster-card img');
+  await expect(posters).toHaveCount(16);
+  for(let index=0;index<16;index++){
+    const poster=posters.nth(index);
+    await poster.scrollIntoViewIfNeeded();
+    await expect.poll(()=>poster.evaluate((image:HTMLImageElement)=>({natural:[image.naturalWidth,image.naturalHeight],fit:getComputedStyle(image).objectFit,ratio:Math.round(image.getBoundingClientRect().width/image.getBoundingClientRect().height*100)}))).toEqual({natural:[1080,1350],fit:'contain',ratio:80});
+  }
+});
+
+test('full demo provides a same-tab route back to Citely',async({page})=>{
+  await page.goto('demo.html');
+  await expect(page.getByRole('link',{name:'Back to Citely'})).toHaveAttribute('href','/dev/');
+  await expect(page.getByRole('link',{name:'Back to Citely'})).toHaveAttribute('target','_top');
+});

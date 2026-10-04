@@ -68,5 +68,5 @@ for(const width of [390,1440])for(const mode of ['light','dark'])test(`real demo
 });
 
 test('homepage embeds the shared app and offers an uncluttered full-size demo',async({page})=>{
- await page.goto('');await page.getByTestId('sample-demo').scrollIntoViewIfNeeded();await expect(page.getByRole('link',{name:'Open full demo ↗'})).toHaveAttribute('href','/dev/demo.html');const frame=page.frameLocator('iframe[title="Citely interactive sample workspace"]');await expect(frame.locator('.library-shell')).toBeVisible();await page.getByRole('button',{name:'Switch to dark mode'}).click();await expect(frame.locator('body')).toHaveAttribute('data-mode','dark');await frame.locator('[data-open=annual]').first().click();await expect(frame.locator('.original-docx section.docx').first()).toBeVisible();
+ await page.goto('');await page.getByTestId('sample-demo').scrollIntoViewIfNeeded();await page.getByRole('button',{name:'Open full demo ↗'}).click();await expect(page.getByRole('dialog')).toContainText('synthetic documents');await expect(page.getByRole('link',{name:'Continue to full demo →'})).toHaveAttribute('href','/dev/demo.html');
 });

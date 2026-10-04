@@ -1,5 +1,5 @@
 .demo-request { padding: 38px clamp(22px,5vw,80px) 80px; }
-.demo-request-grid { display:grid; grid-template-columns:1.15fr 1fr; gap:clamp(40px,7vw,110px); max-width:1280px; margin:64px auto 0; }
+.demo-request-grid { display:grid; grid-template-columns:1.15fr 1fr; gap:clamp(40px,7vw,110px); width:100%; margin:64px 0 0; }
 .demo-request-story h1 { font-size:clamp(48px,5.4vw,80px); line-height:1.04; letter-spacing:-.045em; margin:22px 0 28px; }
 .demo-request-story h1 em { font-family:Georgia,serif; font-weight:400; }
 .demo-request-story h1 sup { font-size:18px; vertical-align:top; position:static; line-height:1.7; letter-spacing:-1px; margin-left:8px; }

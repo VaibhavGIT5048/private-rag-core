@@ -269,6 +269,8 @@ export function FAQ() {
   );
 }
 export function Footer() {
+  const InstagramIcon=()=> <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r="1" fill="currentColor" stroke="none"/></svg>;
+  const XIcon=()=> <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4l14 16M19 4L5 20"/></svg>;
   return (
     <footer className="site-footer">
       <Link className="wordmark" href="/" aria-label="Citely home">
@@ -280,9 +282,12 @@ export function Footer() {
         <Link href="/how-it-works/">How it works</Link>
         <Link href="/features/document-chat/">Document chat</Link>
         <Link href="/features/source-citations/">Source citations</Link>
+        <Link href="/documentation/">Documentation</Link>
         <Link href="/about/">About</Link>
+        <a className="social-link" href="https://www.instagram.com/citelyapp.tech/" target="_blank" rel="noopener noreferrer"><InstagramIcon/><span>Instagram</span><i>↗</i></a>
+        <a className="social-link" href="https://x.com/VaibhavGupy8xg/status/2106721932070850725?s=20" target="_blank" rel="noopener noreferrer" aria-label="Citely on X (Twitter)"><XIcon/><span>Twitter</span><i>↗</i></a>
       </div>
-      <small>{siteConfig.licenseText}</small>
+      <small>© 2026 Citely. All rights reserved. · {siteConfig.licenseText}</small>
     </footer>
   );
 }
