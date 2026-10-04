@@ -1,4 +1,6 @@
 import { expect, test } from '@playwright/test';
+// Where the build under test is served: /dev/ for the dev build, / for production.
+const base=()=>new URL(test.info().project.use.baseURL!).pathname;
 
 test('landing demo notice explains the boundary before opening the tour', async ({page}) => {
   await page.goto('');
@@ -8,7 +10,7 @@ test('landing demo notice explains the boundary before opening the tour', async 
   await expect(dialog).toContainText('synthetic documents');
   await expect(dialog).toContainText('does not upload your files');
   const continueLink=dialog.getByRole('link',{name:'Continue to full demo →'});
-  await expect(continueLink).toHaveAttribute('href','/dev/demo.html');
+  await expect(continueLink).toHaveAttribute('href',base()+'demo.html');
   await expect(continueLink).not.toHaveAttribute('target','_blank');
 });
 
@@ -47,6 +49,6 @@ test('all supplied posters load at their full uncropped ratio',async({page})=>{
 
 test('full demo provides a same-tab route back to Citely',async({page})=>{
   await page.goto('demo.html');
-  await expect(page.getByRole('link',{name:'Back to Citely'})).toHaveAttribute('href','/dev/');
+  await expect(page.getByRole('link',{name:'Back to Citely'})).toHaveAttribute('href',base());
   await expect(page.getByRole('link',{name:'Back to Citely'})).toHaveAttribute('target','_top');
 });

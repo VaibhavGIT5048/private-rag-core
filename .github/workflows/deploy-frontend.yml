@@ -65,6 +65,10 @@ jobs:
         working-directory: prod-src/Citely-Modernist-Next-Final
         env:
           NEXT_PUBLIC_API_BASE_URL: ${{ vars.PROD_API_BASE_URL || vars.NEXT_PUBLIC_API_BASE_URL }}
+          # Original Office readers are part of the production release.
+          NEXT_PUBLIC_VIEWER_DOCX: 'true'
+          NEXT_PUBLIC_VIEWER_XLSX: 'true'
+          NEXT_PUBLIC_VIEWER_PPTX: 'true'
           NEXT_PUBLIC_SITE_URL: https://citelyapp.tech
           BASE_PATH: ''
           # GitHub OAuth Apps allow exactly one callback URL each, which is why
@@ -82,7 +86,7 @@ jobs:
         working-directory: dev-src/Citely-Modernist-Next-Final
         env:
           NEXT_PUBLIC_API_BASE_URL: ${{ vars.DEV_API_BASE_URL }}
-          # Dev only: render .docx, .xlsx and .pptx originals. The production build leaves them unset.
+          # Keep the same original-document readers enabled in both environments.
           NEXT_PUBLIC_VIEWER_DOCX: 'true'
           NEXT_PUBLIC_VIEWER_XLSX: 'true'
           NEXT_PUBLIC_VIEWER_PPTX: 'true'
