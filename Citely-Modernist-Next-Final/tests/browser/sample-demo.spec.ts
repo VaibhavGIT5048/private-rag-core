@@ -1,5 +1,7 @@
 import {test,expect,Page} from '@playwright/test';
 import {mkdir} from 'node:fs/promises';
+// Where the build under test is served: /dev/ for the dev build, / for production.
+const base=()=>new URL(test.info().project.use.baseURL!).pathname;
 async function start(page:Page,path='demo.html'){
  const traffic:string[]=[],errors:string[]=[];
  page.on('pageerror',e=>errors.push(e.message));
@@ -68,5 +70,5 @@ for(const width of [390,1440])for(const mode of ['light','dark'])test(`real demo
 });
 
 test('homepage embeds the shared app and offers an uncluttered full-size demo',async({page})=>{
- await page.goto('');await page.getByTestId('sample-demo').scrollIntoViewIfNeeded();await page.getByRole('button',{name:'Open full demo ↗'}).click();await expect(page.getByRole('dialog')).toContainText('synthetic documents');await expect(page.getByRole('link',{name:'Continue to full demo →'})).toHaveAttribute('href','/dev/demo.html');
+ await page.goto('');await page.getByTestId('sample-demo').scrollIntoViewIfNeeded();await page.getByRole('button',{name:'Open full demo ↗'}).click();await expect(page.getByRole('dialog')).toContainText('synthetic documents');await expect(page.getByRole('link',{name:'Continue to full demo →'})).toHaveAttribute('href',base()+'demo.html');
 });
