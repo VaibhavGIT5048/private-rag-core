@@ -2,6 +2,12 @@ name: CI
 
 # Runs on every push and PR to any branch. This is the gate the deploy
 # workflows wait on — nothing reaches staging or production without it passing.
+#
+# A change that touches only documentation or tooling nothing builds from
+# (README, docs/, eval/, scripts/, ...) skips the three checks below: they
+# report "skipped", which branch protection counts as passing, so such a PR
+# merges in about a minute. The list lives in .github/scripts/needs-build.sh;
+# anything not on it runs everything.
 
 on:
   push:
@@ -10,8 +16,35 @@ on:
   workflow_dispatch:
 
 jobs:
+  changes:
+    name: Detect changes
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.classify.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: classify
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          base=""
+          if [ "$EVENT" = "pull_request" ]; then base="$PR_BASE"; elif [ "$EVENT" = "push" ]; then base="$BEFORE"; fi
+          # No usable base (manual run, new branch, force push): run everything.
+          if [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            echo "build=true" >> "$GITHUB_OUTPUT"; echo "No comparable base: running all checks"; exit 0
+          fi
+          changed=$(git diff --name-only "$base" HEAD)
+          echo "Changed files:"; echo "$changed" | sed 's/^/  /'
+          echo "build=$(echo "$changed" | .github/scripts/needs-build.sh)" >> "$GITHUB_OUTPUT"
+
   backend-tests:
     name: Backend tests
+    needs: changes
+    if: needs.changes.outputs.build == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -40,6 +73,8 @@ jobs:
 
   frontend-checks:
     name: Frontend typecheck + build
+    needs: changes
+    if: needs.changes.outputs.build == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -80,6 +115,8 @@ jobs:
 
   docker-build:
     name: Docker image builds
+    needs: changes
+    if: needs.changes.outputs.build == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
