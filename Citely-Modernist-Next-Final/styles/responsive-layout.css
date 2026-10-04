@@ -4,6 +4,18 @@
   --site-gutter: clamp(1.25rem, 3vw, 2rem);
   --site-section-space: clamp(2.5rem, 5vw, 4.5rem);
 }
+body:has(.docs-shell) .marketing-header,
+body:has(.content-page) .marketing-header,
+body:has(.citely-policy) .marketing-header,
+body:has(.demo-request) .marketing-header {
+  padding-inline: clamp(1.25rem, 4vw, 5rem);
+}
+body:has(.docs-shell) .site-footer,
+body:has(.content-page) .site-footer,
+body:has(.demo-request) .site-footer {
+  max-width: none;
+  padding-inline: clamp(1.25rem, 4vw, 5rem);
+}
 .hero,
 .product-section,
 .workflow-section,
@@ -50,9 +62,13 @@
 .film-heading h2 { font-size: clamp(1.875rem, 2.8vw, 2.5rem); }
 .film-heading p { flex-shrink: 1; max-width: 24rem; }
 .film-foot { flex-wrap: wrap; }
-.content-page .workflow-intro { max-width: 55rem; margin-top: 2rem; }
+.content-page { max-width: none; padding-inline: clamp(1.25rem, 4vw, 5rem); }
+.content-page .workflow-intro { max-width: none; margin-top: 2rem; }
 .content-page h1 { font-size: clamp(2.25rem, 4.5vw, 4rem); line-height: 1.08; letter-spacing: -.04em; }
 .content-page .workflow-intro p { max-width: 68ch; }
+.content-page .workflow-intro > section { display:grid; grid-template-columns:minmax(220px,.42fr) minmax(360px,1fr); gap:clamp(2rem,5vw,6rem); align-items:start; border-top:1px solid var(--line); padding-top:2rem; }
+.content-page .workflow-intro > section h2,.content-page .workflow-intro > section p { margin-top:0!important; }
+.content-page .workflow-intro > section .product-screenshot { grid-column:1/-1; width:100%; }
 .demo-request-grid { gap: clamp(2rem, 5vw, 4rem); margin-top: 2.5rem; }
 .demo-request-story h1 { font-size: clamp(2.75rem, 4.5vw, 4.25rem); }
 .demo-request-form.auth-form-wrap { justify-self: end; }
@@ -67,6 +83,7 @@
   .auth-main { padding-inline: clamp(1.5rem, 3vw, 2.5rem); }
 }
 @media (max-width: 760px) {
+  .content-page .workflow-intro > section { grid-template-columns:1fr; gap:1rem; }
   .hero h1 { font-size: clamp(2.5rem, 8.7vw, 3.75rem); }
   .hero-bottom { padding-bottom: 1.5rem; }
   .hero-divider { font-size: .75rem; letter-spacing: .025em; align-items: center; gap: 1rem; }
