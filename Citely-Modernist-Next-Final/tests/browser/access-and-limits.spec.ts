@@ -72,7 +72,13 @@ test.describe('demo allowance in the workspace', () => {
   test('questions and uploads left are shown', async ({page}) => {
     await mockApi(page, {usage: limited(4, 2)});
     await page.goto('studio.html?space=org');
-    await expect(page.locator('[data-upload] .usage-count')).toHaveText('2 left');
+    const meter = page.locator('.library-title .usage-meter');
+    await expect(meter).toHaveText('2 of 3 demo uploads left · up to 10 MB and 30 pages each');
+    await expect(meter.locator('.usage-bar i.used')).toHaveCount(1);
+    await expect(meter.locator('.usage-bar i:not(.used)')).toHaveCount(2);
+    await page.locator('[data-upload]').first().click();
+    await expect(page.locator('#modal .usage-meter')).toContainText('2 of 3');   // the dialog says it too
+    await page.keyboard.press('Escape');
     await openDoc(page);
     await expect(page.locator('.usage-note')).toHaveText('4 of 5 demo questions left');
     await expect(page.locator('#message-input')).toBeEnabled();
@@ -109,7 +115,8 @@ test.describe('demo allowance in the workspace', () => {
   test('with no uploads left, Upload explains instead of opening', async ({page}) => {
     await mockApi(page, {usage: limited(3, 0)});
     await page.goto('studio.html?space=org');
-    await expect(page.locator('[data-upload] .usage-count')).toHaveText('0 left');
+    await expect(page.locator('.library-title .usage-meter.exhausted')).toHaveText("You've used all 3 document uploads in this demo. Thank you for trying Citely!");
+    await expect(page.locator('[data-upload]').first()).toHaveAttribute('data-exhausted', '');
     await page.locator('[data-upload]').first().click();
     await expect(page.locator('#toast')).toHaveText("You've used all 3 document uploads in this demo. Thank you for trying Citely!");
     await expect(page.locator('#upload-input')).toHaveCount(0);
@@ -127,7 +134,7 @@ test.describe('demo allowance in the workspace', () => {
   test('the admin (unlimited) sees no counters', async ({page}) => {
     await mockApi(page, {usage: {limited: false}});
     await page.goto('studio.html?space=org');
-    await expect(page.locator('[data-upload] .usage-count')).toHaveCount(0);
+    await expect(page.locator('.usage-meter')).toHaveCount(0);
     await openDoc(page);
     await expect(page.locator('.usage-note')).toHaveCount(0);
   });
