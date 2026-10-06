@@ -143,7 +143,11 @@ jobs:
               --name ${{ needs.resolve.outputs.app_name }} \
               --resource-group ${{ env.RESOURCE_GROUP }} \
               --image ${{ env.IMAGE }}:${{ github.sha }} \
-              --set-env-vars ORIGINALS_ENABLED=true NATIVE_CHUNKS_XLSX=true NATIVE_CHUNKS_PPTX=true
+              --set-env-vars ORIGINALS_ENABLED=true NATIVE_CHUNKS_XLSX=true NATIVE_CHUNKS_PPTX=true \
+                QUOTA_ENABLED=true \
+                "APP_PUBLIC_URL=${{ needs.resolve.outputs.env_name == 'production' && 'https://citelyapp.tech/' || 'https://citelyapp.tech/dev/' }}" \
+                "CITELY_ADMIN_EMAILS=${{ vars.CITELY_ADMIN_EMAILS }}" \
+                "CITELY_DEMO_RECIPIENT=${{ vars.CITELY_DEMO_RECIPIENT }}"
 
       - name: Get app URL
         id: url

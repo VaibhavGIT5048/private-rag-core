@@ -31,10 +31,14 @@ class DemoRequest(BaseModel):
 
 
 def require_approved_access(email, provider=None, provider_user_id=None):
+    from APP.access_control import is_admin_email
     # Provider identity takes precedence: a member can change their provider email.
     if provider and db.get_user_by_identity(provider, provider_user_id) is not None:
         return
     if db.get_user_by_email(email) is not None:
+        return
+    # The admin, and anyone the admin approved from a request email.
+    if is_admin_email(email) or db.is_access_approved(email):
         return
     approved = {value.strip().casefold() for value in os.getenv("CITELY_APPROVED_EMAILS", "").split(",") if value.strip()}
     if email.strip().casefold() in approved:
@@ -42,7 +46,7 @@ def require_approved_access(email, provider=None, provider_user_id=None):
     raise HTTPException(status_code=403, detail="Citely access is by approval. Please request demo access on the website.")
 
 
-def deliver_demo_request(payload):
+def deliver_demo_request(payload, approve_url=None):
     recipient = os.getenv("CITELY_DEMO_RECIPIENT", "").strip()
     sender = os.getenv("ACS_SENDER_ADDRESS", "")
     if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", recipient) or not sender:
@@ -53,7 +57,8 @@ def deliver_demo_request(payload):
         "senderAddress": sender,
         "recipients": {"to": [{"address": recipient}]},
         "content": {"subject": "Citely demo access request", "plainText":
-            f"Name: {payload.name}\nEmail: {payload.email}\nPhone: {payload.phone}\n\nWhy Citely:\n{payload.comment}"},
+            f"Name: {payload.name}\nEmail: {payload.email}\nPhone: {payload.phone}\n\nWhy Citely:\n{payload.comment}"
+            + (f"\n\nApprove this person (opens a confirmation page; the link works for 14 days):\n{approve_url}\n" if approve_url else "")},
     }
     try:
         result = mail._get_client().begin_send(message).result()

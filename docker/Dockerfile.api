@@ -104,6 +104,9 @@ print('bge-m3 loaded offline from image, dim =', len(v[0]))"
 
 # Copy application code
 COPY --chown=appuser:appuser APP/ ./APP/
+# Sign-up checks read these lists at runtime; fail the build, not the first
+# sign-up, if an ignore rule ever drops them from the image.
+RUN test -s APP/auth/lists/disposable_domains.txt && test -s APP/auth/lists/common_passwords.txt
 # prompts/ holds the system prompt and the untrusted-data wrapper. It sits
 # outside APP/ so the security rules are reviewable on their own, which
 # means it needs copying explicitly — without it the container falls back

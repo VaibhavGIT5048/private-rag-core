@@ -106,8 +106,12 @@ class GoogleOAuthCallbackRequest(OAuthCallbackRequest):
 
 
 class SignupRequest(BaseModel):
-    email: str = Field(min_length=3)
-    password: str = Field(min_length=8)
+    email: str = Field(min_length=3, max_length=254)
+    # Strength is checked in APP/access_control.password_problem, which gives
+    # a message the form can show; this only bounds the size.
+    password: str = Field(min_length=1, max_length=128)
+    # Cloudflare Turnstile response, required when TURNSTILE_SECRET_KEY is set.
+    turnstile_token: str | None = Field(default=None, max_length=4096)
 
 
 class VerifyOtpRequest(BaseModel):
@@ -131,7 +135,7 @@ class RequestPasswordResetRequest(BaseModel):
 class ResetPasswordRequest(BaseModel):
     email: str
     token: str = Field(min_length=20)
-    new_password: str = Field(min_length=8)
+    new_password: str = Field(min_length=1, max_length=128)
 
 
 class AuthTokenResponse(BaseModel):
