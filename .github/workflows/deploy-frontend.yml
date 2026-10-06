@@ -70,6 +70,8 @@ jobs:
           NEXT_PUBLIC_VIEWER_XLSX: 'true'
           NEXT_PUBLIC_VIEWER_PPTX: 'true'
           NEXT_PUBLIC_SITE_URL: https://citelyapp.tech
+          # Cloudflare Turnstile on sign-up (public key; empty = widget hidden).
+          NEXT_PUBLIC_TURNSTILE_SITE_KEY: ${{ vars.TURNSTILE_SITE_KEY }}
           BASE_PATH: ''
           # GitHub OAuth Apps allow exactly one callback URL each, which is why
           # there are separate PROD/DEV apps — so unlike the API URL, this is
@@ -91,6 +93,7 @@ jobs:
           NEXT_PUBLIC_VIEWER_XLSX: 'true'
           NEXT_PUBLIC_VIEWER_PPTX: 'true'
           NEXT_PUBLIC_SITE_URL: https://citelyapp.tech/dev
+          NEXT_PUBLIC_TURNSTILE_SITE_KEY: ${{ vars.TURNSTILE_SITE_KEY }}
           # Nested base path is what gives dev its own URL under the same
           # Pages site; every asset URL depends on this being right.
           BASE_PATH: /dev

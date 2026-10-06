@@ -549,3 +549,16 @@
 .auth-story h1 {
   letter-spacing: var(--dimension--2-8px);
 }
+
+/* New-password checklist and strength meter (sign-up, reset). */
+.password-checklist { margin: -4px 0 14px; font-size: 0.8125rem; color: var(--muted); }
+.password-meter { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
+.password-meter span { flex: 1; height: 4px; border-radius: 4px; background: var(--line); position: relative; overflow: hidden; }
+.password-meter span::after { content: ''; position: absolute; inset: 0 auto 0 0; width: 33%; background: var(--red); border-radius: 4px; transition: width .2s; }
+.password-meter.fair span::after { width: 66%; background: #d9a400; }
+.password-meter.strong span::after { width: 100%; background: #2f8f4e; }
+.password-meter b { font-weight: 600; color: var(--ink); min-width: 64px; text-align: right; }
+.password-checklist ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.password-checklist li.ok { color: #2f8f4e; }
+.turnstile-slot { margin: 4px 0 14px; min-height: 65px; }
+@media (prefers-reduced-motion: reduce) { .password-meter span::after { transition: none; } }

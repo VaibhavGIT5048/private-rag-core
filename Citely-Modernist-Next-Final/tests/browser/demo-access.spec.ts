@@ -36,7 +36,7 @@ for (const width of [1440,390]) for (const theme of ['light','dark']) {
     await expect(page.getByRole('tab',{name:'Sign up'})).toHaveCount(0);
     await page.screenshot({path:`/tmp/citely-demo-preview/signin-${width}-${theme}.png`,fullPage:true});
     await page.goto(new URL('signin/?mode=signup',baseURL!).href);
-    await expect(page).toHaveURL(/\/try-demo\//);
+    await expect(page.getByRole('heading',{name:'Create your account.'})).toBeVisible();
     expect(errors).toEqual([]);
   });
 }

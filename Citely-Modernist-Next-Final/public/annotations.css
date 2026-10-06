@@ -85,3 +85,9 @@
   background: var(--surface, #fff); color: var(--ink, #202020); border: 1px solid rgba(0,0,0,.12); box-shadow: 0 4px 14px rgba(0,0,0,.12); }
 .connecting-pill::before { content: ''; flex: none; width: 8px; height: 8px; border-radius: 50%; background: #e0a21b; }
 @media (max-width: 760px) { .connecting-pill { top: 136px; font-size: 0.75rem; padding: 6px 12px; } }
+
+/* Demo allowance: questions left under the composer, uploads left on the button. */
+.usage-note { font-weight: 600; }
+.usage-note.exhausted { color: var(--accent, #e32c12); }
+.usage-count { margin-left: 6px; font-size: 0.75em; font-weight: 600; opacity: .75; }
+#message-input:disabled { opacity: .7; cursor: not-allowed; }

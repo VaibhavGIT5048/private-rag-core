@@ -261,7 +261,7 @@ class FullRoundTripTests(PasswordResetTestBase):
 
         reset_resp = self.client.post(
             "/auth/reset-password",
-            json={"email": email, "token": token, "new_password": "brandnewpass1"},
+            json={"email": email, "token": token, "new_password": "Velvet-Harbor-73x"},
         )
         self.assertEqual(reset_resp.status_code, 200)
         # No auto-sign-in: the success response carries no access token.
@@ -270,7 +270,7 @@ class FullRoundTripTests(PasswordResetTestBase):
         old_login = self.client.post("/auth/login", json={"email": email, "password": "originalpass1"})
         self.assertEqual(old_login.status_code, 401)
 
-        new_login = self.client.post("/auth/login", json={"email": email, "password": "brandnewpass1"})
+        new_login = self.client.post("/auth/login", json={"email": email, "password": "Velvet-Harbor-73x"})
         self.assertEqual(new_login.status_code, 200)
         self.assertIn("access_token", new_login.json())
 
@@ -281,10 +281,10 @@ class FullRoundTripTests(PasswordResetTestBase):
         token = self._latest_token_for(email)
 
         first = self.client.post(
-            "/auth/reset-password", json={"email": email, "token": token, "new_password": "newpass111"}
+            "/auth/reset-password", json={"email": email, "token": token, "new_password": "Copper-Lantern-58q"}
         )
         second = self.client.post(
-            "/auth/reset-password", json={"email": email, "token": token, "new_password": "newpass222"}
+            "/auth/reset-password", json={"email": email, "token": token, "new_password": "Granite-Willow-29k"}
         )
         self.assertEqual(first.status_code, 200)
         self.assertEqual(second.status_code, 400)
@@ -297,7 +297,7 @@ class FullRoundTripTests(PasswordResetTestBase):
         time.sleep(0.01)
 
         resp = self.client.post(
-            "/auth/reset-password", json={"email": email, "token": token, "new_password": "newpass111"}
+            "/auth/reset-password", json={"email": email, "token": token, "new_password": "Copper-Lantern-58q"}
         )
         self.assertEqual(resp.status_code, 400)
 
