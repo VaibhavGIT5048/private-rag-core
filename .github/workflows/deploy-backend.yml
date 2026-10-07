@@ -142,7 +142,7 @@ jobs:
               --image "$IMAGE:$TAG" \
               --cpu 1.0 --memory 2Gi \
               --set-env-vars ORIGINALS_ENABLED=true NATIVE_CHUNKS_XLSX=true NATIVE_CHUNKS_PPTX=true \
-                QUOTA_ENABLED=true \
+                QUOTA_ENABLED=true QUOTA_MAX_PAGES=200 \
                 "APP_PUBLIC_URL=${{ inputs.target == 'production' && 'https://citelyapp.tech/' || 'https://citelyapp.tech/dev/' }}" \
                 "CITELY_ADMIN_EMAILS=${{ vars.CITELY_ADMIN_EMAILS }}" \
                 "CITELY_DEMO_RECIPIENT=${{ vars.CITELY_DEMO_RECIPIENT }}" \
