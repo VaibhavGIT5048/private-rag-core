@@ -1,243 +1,269 @@
-"""HTML/plaintext bodies for transactional email.
+"""HTML and plain-text bodies for every email Citely sends.
 
-Kept separate from APP/email.py so the delivery mechanics (ACS client, retry,
-env wiring) stay readable next to a ~180-line table-based HTML layout.
+One layout (_layout) wraps five messages: the verification code, the password
+reset, the reset notice for Google/GitHub accounts, the access request that
+reaches the admin, and the "you're approved" invite.
 
-Table-based layout with inline styles on purpose — email clients (Outlook
-especially) don't support flex/grid, external stylesheets, or most modern CSS.
-The <style> block only carries the dark-mode overrides and mobile media query,
-which clients that ignore <style> simply fall back from gracefully.
+Email-client rules this file follows on purpose:
+- Tables and inline styles only. Outlook ignores flex/grid and most of <style>;
+  the <style> block carries just dark mode and the phone layout, and clients
+  that drop it fall back to the inline light design.
+- Images are PNGs hosted on the site (Gmail shows no SVG and strips data: URIs),
+  each with alt text, and nothing important lives only in an image: the logo
+  sits next to the "Citely" wordmark in text, and every social icon has a label.
+- Every message also has a plain-text part. HTML-only mail scores worse with
+  spam filters, and some people read text-only.
+- Anything a visitor typed (a name, a reason) is escaped before it is placed in
+  HTML, because the access request carries it into the admin's inbox.
 """
 
 from __future__ import annotations
 
+import html
 import os
 from urllib.parse import quote
 
-# Where "OPEN CITELY" points. Env-overridable so staging/local builds can
-# aim the button at their own frontend instead of the production Pages site.
+# Where links point. Env-overridable so dev builds aim at /dev/.
 APP_PUBLIC_URL = os.getenv("APP_PUBLIC_URL", "https://citelyapp.tech/")
 
-# Institution details shown in the footer.
-ORG_URL = "https://manavrachna.edu.in/mriirs"
-ORG_SHORT = "MRIIRS"
-ORG_ADDRESS = (
-    "Manav Rachna International Institute Of Research And Studies, Plot A, "
-    "Manav Rachna Campus Rd, Gadakhor Basti Village, Sector 43, "
-    "Faridabad, Haryana 121004"
-)
+# Images live on the production site whatever the environment, so they still
+# load when a dev email is opened after a dev deploy has moved on.
+ASSET_BASE = os.getenv("EMAIL_ASSET_BASE", "https://citelyapp.tech/branding/email/")
 
-OTP_SUBJECT = "Your verification code"
+INSTAGRAM_URL = "https://www.instagram.com/citelyapp.tech/"
+X_URL = "https://x.com/Citelyapp26"
+CONTACT_EMAIL = "citelyapp.tech@gmail.com"
+LOCATION = "Dwarka, New Delhi, India"
+
+# Brand tokens, matching the site: warm paper, near-black ink, Citely red.
+PAPER = "#FAF9F6"
+GROUND = "#EFECE6"
+INK = "#1F1E1B"
+MUTED = "#5F5E58"
+LINE = "#DEDAD2"
+RED = "#E52B15"
+TINT = "#F3EFE8"
+FONT = "Manrope, 'Helvetica Neue', Helvetica, Arial, sans-serif"
+
+# Dark mode for clients that honour prefers-color-scheme (Apple Mail, iOS,
+# Outlook.com via [data-ogsc]). Kept as one list so the preview can reuse it.
+DARK_RULES = {
+    ".c-ground": "background-color:#161613 !important;",
+    ".c-card": f"background-color:#22221E !important; border-color:#F2F0EA !important;",
+    ".c-ledge": "border-color:#FF6448 !important;",
+    ".c-ink": "color:#F2F0EA !important;",
+    ".c-muted": "color:#B5B6AA !important;",
+    ".c-red": "color:#FF7A61 !important;",
+    ".c-line": "border-color:#3A3B35 !important;",
+    ".c-tint": "background-color:#2C2C27 !important;",
+    ".c-btn": "background-color:#FF6448 !important; border-color:#FF6448 !important;",
+    ".c-btn-text": "color:#161613 !important;",
+}
 
 
-def otp_plaintext(code: str, expiry_minutes: int = 10) -> str:
-    """Plaintext alternative. Not optional — a message with only an HTML part
-    scores worse with spam filters, and some clients render text-only.
-    """
-    return (
-        f"Your Citely verification code is {code}\n\n"
-        f"Enter this code to finish signing in. It expires in {expiry_minutes} minutes.\n\n"
-        f"Didn't request this? You can safely ignore this email - no account "
-        f"changes will be made without this code.\n\n"
-        f"{ORG_SHORT} - {ORG_URL}\n"
-        f"{ORG_ADDRESS}\n"
-    )
+def _dark_css(prefix: str) -> str:
+    return "\n".join(f"    {prefix}{sel} {{ {rule} }}" for sel, rule in DARK_RULES.items())
 
 
-def otp_html(code: str, expiry_minutes: int = 10) -> str:
+def _e(value: object) -> str:
+    return html.escape(str(value), quote=True)
+
+
+def _button(url: str, label: str) -> str:
+    """A 'bulletproof' button: a table cell with its own background and a
+    full-size link, so it renders as a button in Outlook too."""
+    return f"""
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:0;">
+  <tr>
+    <td class="c-btn" bgcolor="{RED}" style="background-color:{RED}; border:2px solid {INK};">
+      <a class="c-btn-text" href="{_e(url)}" target="_blank" style="display:inline-block; padding:15px 26px; font-family:{FONT}; font-size:15px; font-weight:800; letter-spacing:0.2px; color:#FFFFFF; text-decoration:none;">{_e(label)}&nbsp;&rarr;</a>
+    </td>
+  </tr>
+</table>"""
+
+
+def _link_fallback(url: str) -> str:
+    return f"""
+<p class="c-muted" style="margin:18px 0 0; font-family:{FONT}; font-size:13px; line-height:1.55; color:{MUTED};">
+  Button not working? Paste this into your browser:<br>
+  <a class="c-red" href="{_e(url)}" target="_blank" style="color:{RED}; text-decoration:underline; word-break:break-all;">{_e(url)}</a>
+</p>"""
+
+
+def _eyebrow(text: str) -> str:
+    return (f'<p class="c-red" style="margin:0 0 14px; font-family:{FONT}; font-size:12px; font-weight:800; '
+            f'letter-spacing:2.2px; text-transform:uppercase; color:{RED};">{_e(text)}</p>')
+
+
+def _h1(text: str) -> str:
+    return (f'<h1 class="c-ink" style="margin:0 0 16px; font-family:{FONT}; font-size:30px; line-height:1.15; '
+            f'font-weight:800; letter-spacing:-0.8px; color:{INK};">{text}</h1>')
+
+
+def _p(text: str, *, size: int = 16, gap: int = 0) -> str:
+    return (f'<p class="c-muted" style="margin:0 0 {gap}px; font-family:{FONT}; font-size:{size}px; line-height:1.6; '
+            f'color:{MUTED};">{text}</p>')
+
+
+def _note(title: str, text: str) -> str:
+    """The quiet 'didn't ask for this?' block under a divider."""
+    return f"""
+<tr><td class="c-line" style="border-top:1px solid {LINE}; padding:24px 0 0;">
+  <p class="c-ink" style="margin:0 0 4px; font-family:{FONT}; font-size:14px; font-weight:800; color:{INK};">{_e(title)}</p>
+  <p class="c-muted" style="margin:0; font-family:{FONT}; font-size:14px; line-height:1.55; color:{MUTED};">{text}</p>
+</td></tr>"""
+
+
+def _social(icon: str, label: str, url: str) -> str:
+    return f"""
+<td style="padding:0 18px 0 0;">
+  <a href="{_e(url)}" target="_blank" style="text-decoration:none;">
+    <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
+      <td style="padding:0 8px 0 0;"><img src="{ASSET_BASE}{icon}" width="24" height="24" alt="" style="display:block; width:24px; height:24px; border:0;"></td>
+      <td class="c-ink" style="font-family:{FONT}; font-size:13px; font-weight:700; color:{INK};">{_e(label)}</td>
+    </tr></table>
+  </a>
+</td>"""
+
+
+def _layout(*, title: str, preheader: str, section: str, body: str, reason: str) -> str:
+    """The shared frame: wordmark row, the card with its red ledge, and the
+    footer with social links, location and why the email was sent."""
     return f"""<!DOCTYPE html>
-<html lang="en" xmlns="http://www.w3.org/1999/xhtml">
+<html lang="en" xmlns="http://www.w3.org/1999/xhtml" xmlns:o="urn:schemas-microsoft-com:office:office">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta http-equiv="X-UA-Compatible" content="IE=edge">
 <meta name="color-scheme" content="light dark">
 <meta name="supported-color-schemes" content="light dark">
-<title>{OTP_SUBJECT}</title>
-<!--[if mso]>
-<noscript>
-<xml><o:OfficeDocumentSettings><o:PixelsPerInch>96</o:PixelsPerInch></o:OfficeDocumentSettings></xml>
-</noscript>
-<![endif]-->
+<title>{_e(title)}</title>
+<!--[if mso]><noscript><xml><o:OfficeDocumentSettings><o:PixelsPerInch>96</o:PixelsPerInch></o:OfficeDocumentSettings></xml></noscript><![endif]-->
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@500;700;800&display=swap" rel="stylesheet">
 <style>
-  body, table, td {{ -ms-text-size-adjust: 100%; -webkit-text-size-adjust: 100%; }}
-  table, td {{ mso-table-lspace: 0pt; mso-table-rspace: 0pt; }}
-  img {{ border: 0; line-height: 100%; outline: none; text-decoration: none; }}
-  body {{ margin: 0; padding: 0; width: 100% !important; background-color: #f3f2f2; }}
-  a {{ text-decoration: none; }}
+  body, table, td, a {{ -ms-text-size-adjust:100%; -webkit-text-size-adjust:100%; }}
+  table, td {{ mso-table-lspace:0pt; mso-table-rspace:0pt; border-collapse:collapse; }}
+  img {{ border:0; outline:none; text-decoration:none; -ms-interpolation-mode:bicubic; }}
+  body {{ margin:0 !important; padding:0 !important; width:100% !important; }}
   @media (prefers-color-scheme: dark) {{
-    .bg-outer {{ background-color: #17100e !important; }}
-    .bg-card {{ background-color: #201e1d !important; border-color: #4d170e !important; }}
-    .txt-main {{ color: #f8f4f4 !important; }}
-    .txt-mute {{ color: #bab6b6 !important; }}
-    .bg-code {{ background-color: #2d2b2b !important; border-color: #ec3013 !important; }}
-    .txt-code {{ color: #ff9783 !important; }}
-    .hr-line {{ border-color: #444141 !important; }}
+{_dark_css("")}
   }}
-  @media screen and (max-width: 600px) {{
-    .container {{ width: 100% !important; }}
-    .px {{ padding-left: 20px !important; padding-right: 20px !important; }}
-    .code-digits {{ font-size: 40px !important; letter-spacing: 10px !important; }}
+{_dark_css("[data-ogsc] ")}
+  @media screen and (max-width: 620px) {{
+    .container {{ width:100% !important; }}
+    .pad {{ padding-left:22px !important; padding-right:22px !important; }}
+    .code {{ font-size:36px !important; letter-spacing:8px !important; }}
+    .h-section {{ display:none !important; }}
   }}
 </style>
 </head>
-<body style="margin:0; padding:0; background-color:#f3f2f2;">
-  <span style="display:none; visibility:hidden; opacity:0; color:transparent; height:0; width:0; overflow:hidden; mso-hide:all; font-size:1px; line-height:1px;">
-    Your Citely verification code is inside &mdash; it expires in {expiry_minutes} minutes.
-  </span>
+<body class="c-ground" style="margin:0; padding:0; background-color:{GROUND};">
+<div style="display:none; max-height:0; overflow:hidden; mso-hide:all; font-size:1px; line-height:1px; color:{GROUND}; opacity:0;">{_e(preheader)}&#8199;&#847;&#8199;&#847;&#8199;&#847;&#8199;&#847;&#8199;&#847;&#8199;&#847;&#8199;&#847;&#8199;&#847;</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" class="c-ground" bgcolor="{GROUND}" style="background-color:{GROUND};">
+<tr><td align="center" style="padding:40px 14px 48px;">
+  <table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" class="container" style="width:600px; max-width:600px;">
 
-  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" class="bg-outer" style="background-color:#f3f2f2;">
-    <tr>
-      <td align="center" style="padding: 48px 16px;">
+    <!-- Wordmark -->
+    <tr><td style="padding:0 0 22px;">
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
+        <td valign="middle">
+          <a href="{_e(APP_PUBLIC_URL)}" target="_blank" style="text-decoration:none;">
+            <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
+              <td style="padding:0 12px 0 0;"><img src="{ASSET_BASE}logo-tile.png" width="44" height="44" alt="Citely" style="display:block; width:44px; height:44px; border:0;"></td>
+              <td class="c-ink" style="font-family:{FONT}; font-size:24px; font-weight:800; letter-spacing:-0.6px; color:{INK};">Citely</td>
+            </tr></table>
+          </a>
+        </td>
+        <td align="right" valign="middle" class="h-section c-muted" style="font-family:{FONT}; font-size:11px; font-weight:800; letter-spacing:2px; text-transform:uppercase; color:{MUTED};">{_e(section)}</td>
+      </tr></table>
+    </td></tr>
 
-        <table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" class="container" style="width:600px; max-width:600px;">
+    <!-- Card: ink frame with a red ledge, like the site's offset shadow -->
+    <tr><td class="c-ledge" style="border-right:8px solid {RED}; border-bottom:8px solid {RED};">
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+        <tr><td class="c-card pad" bgcolor="{PAPER}" style="background-color:{PAPER}; border:2px solid {INK}; padding:44px 46px 40px;">
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+{body}
+          </table>
+        </td></tr>
+      </table>
+    </td></tr>
 
-          <!-- Logo header -->
-          <tr>
-            <td align="left" style="padding: 0 0 32px 0;">
-              <table role="presentation" cellpadding="0" cellspacing="0" border="0">
-                <tr>
-                  <td width="10" style="background-color:#ec3013; font-size:0; line-height:0;">&nbsp;</td>
-                  <td style="padding-left:12px; font-family: Arial, Helvetica, sans-serif; font-size:20px; font-weight:800; letter-spacing:-0.3px; color:#201e1d;" class="txt-main">
-                    CITELY
-                  </td>
-                </tr>
-              </table>
-            </td>
-          </tr>
+    <!-- Footer -->
+    <tr><td style="padding:30px 2px 0;">
+      <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
+{_social("instagram.png", "Instagram", INSTAGRAM_URL)}
+{_social("x.png", "Twitter", X_URL)}
+{_social("email.png", "Email us", "mailto:" + CONTACT_EMAIL)}
+      </tr></table>
+      <p class="c-muted" style="margin:22px 0 6px; font-family:{FONT}; font-size:13px; line-height:1.55; color:{MUTED};">
+        <strong class="c-ink" style="color:{INK};">Citely</strong> &middot; Answers from your documents, with the source on the page.<br>
+        {_e(LOCATION)} &middot; <a class="c-muted" href="{_e(APP_PUBLIC_URL)}" target="_blank" style="color:{MUTED}; text-decoration:underline;">citelyapp.tech</a>
+      </p>
+      <p class="c-muted" style="margin:0; font-family:{FONT}; font-size:12px; line-height:1.55; color:{MUTED};">{reason}</p>
+    </td></tr>
 
-          <!-- Card -->
-          <tr>
-            <td class="bg-card px" style="background-color:#f8f4f4; border:2px solid #201e1d; padding: 48px 48px;">
-
-              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
-                <tr>
-                  <td style="font-family: Arial, Helvetica, sans-serif; font-size:12px; font-weight:800; letter-spacing:2.5px; text-transform:uppercase; color:#ec3013; padding-bottom:16px;">
-                    Verify it&rsquo;s you
-                  </td>
-                </tr>
-                <tr>
-                  <td style="font-family: Arial, Helvetica, sans-serif; font-size:28px; line-height:1.25; font-weight:800; letter-spacing:-0.5px; color:#201e1d;" class="txt-main">
-                    Welcome to Citely.
-                  </td>
-                </tr>
-                <tr>
-                  <td style="padding-top:14px; font-family: Arial, Helvetica, sans-serif; font-size:16px; line-height:1.6; color:#605d5d;" class="txt-mute">
-                    Enter this code to finish signing in. It confirms the request came from you, and only you.
-                  </td>
-                </tr>
-
-                <!-- divider -->
-                <tr>
-                  <td style="padding: 32px 0;">
-                    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
-                      <tr><td height="2" class="hr-line" style="background-color:#201e1d; font-size:0; line-height:0;">&nbsp;</td></tr>
-                    </table>
-                  </td>
-                </tr>
-
-                <!-- code box -->
-                <tr>
-                  <td align="center">
-                    <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">
-                      <tr>
-                        <td align="center" class="bg-code" style="background-color:#201e1d; border:2px solid #ec3013; padding: 28px 24px;">
-                          <table role="presentation" cellpadding="0" cellspacing="0" border="0">
-                            <tr>
-                              <td style="font-family: Arial, Helvetica, sans-serif; font-size:11px; font-weight:700; letter-spacing:2px; text-transform:uppercase; color:#ff9783; padding-bottom:10px;" align="center">
-                                Your code
-                              </td>
-                            </tr>
-                            <tr>
-                              <td class="code-digits txt-code" align="center" style="font-family: 'Courier New', Courier, monospace; font-size:48px; font-weight:700; letter-spacing:14px; color:#ffffff; padding-left:14px;">
-                                {code}
-                              </td>
-                            </tr>
-                          </table>
-                        </td>
-                      </tr>
-                    </table>
-                  </td>
-                </tr>
-
-                <tr>
-                  <td align="center" style="padding-top:18px; font-family: Arial, Helvetica, sans-serif; font-size:13px; color:#7d7979;" class="txt-mute">
-                    This code expires in <strong style="color:#201e1d;" class="txt-main">{expiry_minutes} minutes</strong>.
-                  </td>
-                </tr>
-
-                <!-- CTA button -->
-                <tr>
-                  <td align="left" style="padding-top:32px;">
-                    <table role="presentation" cellpadding="0" cellspacing="0" border="0">
-                      <tr>
-                        <td bgcolor="#ec3013" style="background-color:#ec3013;">
-                          <a href="{APP_PUBLIC_URL}" target="_blank" style="display:block; padding:16px 32px; font-family: Arial, Helvetica, sans-serif; font-size:15px; font-weight:800; letter-spacing:0.4px; color:#ffffff;">
-                            OPEN CITELY&nbsp;&rarr;
-                          </a>
-                        </td>
-                      </tr>
-                    </table>
-                  </td>
-                </tr>
-
-                <tr>
-                  <td style="padding-top:28px; font-family: Arial, Helvetica, sans-serif; font-size:13px; line-height:1.6; color:#7d7979;" class="txt-mute">
-                    Didn&rsquo;t request this? You can safely ignore this email &mdash; no account changes will be made without this code.
-                  </td>
-                </tr>
-              </table>
-
-            </td>
-          </tr>
-
-          <!-- spacer -->
-          <tr><td style="font-size:0; line-height:0; height:40px;">&nbsp;</td></tr>
-
-          <!-- footer -->
-          <tr>
-            <td class="px" style="padding: 0 4px;">
-              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
-                <tr><td height="2" style="background-color:#d7d3d3; font-size:0; line-height:0;">&nbsp;</td></tr>
-              </table>
-              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:20px;">
-                <tr>
-                  <td style="font-family: Arial, Helvetica, sans-serif; font-size:12px; line-height:1.7; color:#9b9797;">
-                    Citely &middot; Cloud&#8209;hosted retrieval over your own documents<br>
-                    Sent to you because a sign&#8209;in was requested for your account.
-                  </td>
-                </tr>
-                <!-- Rendered as plain text, not links, until real URLs exist.
-                     example.com is IANA's reserved documentation domain and
-                     linking to it is a recognised spam heuristic — on a
-                     zero-reputation azurecomm.net sender that's a cost we
-                     can't afford. Restore the <a href> wrappers once these
-                     point somewhere real. -->
-                <tr>
-                  <td style="padding-top:14px; font-family: Arial, Helvetica, sans-serif; font-size:12px; line-height:1.7; color:#9b9797;">
-                    Help Center &nbsp;&middot;&nbsp; Support &nbsp;&middot;&nbsp; Manage preferences
-                  </td>
-                </tr>
-                <tr>
-                  <td style="padding-top:14px; font-family: Arial, Helvetica, sans-serif; font-size:11px; line-height:1.6; color:#bab6b6;">
-                    <a href="{ORG_URL}" target="_blank" style="color:#bab6b6; text-decoration:underline;">{ORG_SHORT}</a>
-                    &middot; {ORG_ADDRESS}
-                  </td>
-                </tr>
-              </table>
-            </td>
-          </tr>
-
-        </table>
-      </td>
-    </tr>
   </table>
+</td></tr>
+</table>
 </body>
 </html>
 """
 
 
-RESET_SUBJECT = "Reset your password"
+def _plain_footer(reason: str) -> str:
+    return (
+        f"\n--\nCitely - answers from your documents, with the source on the page.\n"
+        f"{LOCATION} - {APP_PUBLIC_URL}\n"
+        f"Instagram: {INSTAGRAM_URL}\nTwitter: {X_URL}\nEmail: {CONTACT_EMAIL}\n\n{reason}\n"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Verification code
+# ---------------------------------------------------------------------------
+
+OTP_SUBJECT = "Your Citely verification code"
+_OTP_REASON = "You're receiving this because this address was used to sign up or sign in on citelyapp.tech."
+
+
+def otp_plaintext(code: str, expiry_minutes: int = 10) -> str:
+    return (
+        f"Your Citely verification code is {code}\n\n"
+        f"Enter it on the sign-in page to finish. It expires in {expiry_minutes} minutes.\n\n"
+        f"Didn't request this? You can ignore this email. Nothing changes without the code."
+        + _plain_footer(_OTP_REASON)
+    )
+
+
+def otp_html(code: str, expiry_minutes: int = 10) -> str:
+    body = f"""
+<tr><td>
+  {_eyebrow("Verify it's you")}
+  {_h1("Your verification code")}
+  {_p("Enter this code on the Citely sign-in page to finish.", gap=26)}
+</td></tr>
+<tr><td style="padding:0 0 12px;">
+  <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
+    <td class="c-tint" bgcolor="{TINT}" style="background-color:{TINT}; border-left:6px solid {RED}; padding:20px 28px 20px 24px;">
+      <span class="code c-ink" style="font-family:'SF Mono', Menlo, Consolas, 'Courier New', monospace; font-size:42px; line-height:1; font-weight:700; letter-spacing:12px; color:{INK};">{_e(code)}</span>
+    </td>
+  </tr></table>
+</td></tr>
+<tr><td style="padding:0 0 30px;">
+  {_p(f"Expires in <strong class='c-ink' style='color:{INK};'>{expiry_minutes} minutes</strong>. Use it once.", size=14)}
+</td></tr>
+{_note("Didn't ask for this?", "You can ignore this email. Nobody can sign in to your account without this code.")}"""
+    return _layout(title=OTP_SUBJECT, preheader=f"{code} is your Citely code. It expires in {expiry_minutes} minutes.",
+                   section="Account security", body=body, reason=_e(_OTP_REASON))
+
+
+# ---------------------------------------------------------------------------
+# Password reset
+# ---------------------------------------------------------------------------
+
+RESET_SUBJECT = "Reset your Citely password"
+_RESET_REASON = "You're receiving this because a password reset was requested for this address on citelyapp.tech."
 
 
 def build_reset_url(email: str, token: str) -> str:
@@ -248,185 +274,183 @@ def build_reset_url(email: str, token: str) -> str:
 
 def reset_password_plaintext(reset_url: str, expiry_minutes: int = 10) -> str:
     return (
-        f"Reset your Citely password: {reset_url}\n\n"
-        f"This link expires in {expiry_minutes} minutes and can only be used once.\n\n"
-        f"Didn't request this? You can safely ignore this email - your password will not change "
-        f"unless you open the link above and choose a new one.\n\n"
-        f"{ORG_SHORT} - {ORG_URL}\n"
-        f"{ORG_ADDRESS}\n"
+        f"Reset your Citely password:\n{reset_url}\n\n"
+        f"The link expires in {expiry_minutes} minutes and works once.\n\n"
+        f"Didn't request this? Ignore this email. Your password stays the same unless you open the link and choose a new one."
+        + _plain_footer(_RESET_REASON)
     )
 
 
 def reset_password_html(reset_url: str, expiry_minutes: int = 10) -> str:
-    return f"""<!DOCTYPE html>
-<html lang="en" xmlns="http://www.w3.org/1999/xhtml">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta http-equiv="X-UA-Compatible" content="IE=edge">
-<meta name="color-scheme" content="light dark">
-<meta name="supported-color-schemes" content="light dark">
-<title>{RESET_SUBJECT}</title>
-<!--[if mso]>
-<noscript>
-<xml><o:OfficeDocumentSettings><o:PixelsPerInch>96</o:PixelsPerInch></o:OfficeDocumentSettings></xml>
-</noscript>
-<![endif]-->
-<style>
-  body, table, td {{ -ms-text-size-adjust: 100%; -webkit-text-size-adjust: 100%; }}
-  table, td {{ mso-table-lspace: 0pt; mso-table-rspace: 0pt; }}
-  img {{ border: 0; line-height: 100%; outline: none; text-decoration: none; }}
-  body {{ margin: 0; padding: 0; width: 100% !important; background-color: #f3f2f2; }}
-  a {{ text-decoration: none; }}
-  @media (prefers-color-scheme: dark) {{
-    .bg-outer {{ background-color: #17100e !important; }}
-    .bg-card {{ background-color: #201e1d !important; border-color: #4d170e !important; }}
-    .txt-main {{ color: #f8f4f4 !important; }}
-    .txt-mute {{ color: #bab6b6 !important; }}
-    .hr-line {{ border-color: #444141 !important; }}
-  }}
-  @media screen and (max-width: 600px) {{
-    .container {{ width: 100% !important; }}
-    .px {{ padding-left: 20px !important; padding-right: 20px !important; }}
-  }}
-</style>
-</head>
-<body style="margin:0; padding:0; background-color:#f3f2f2;">
-  <span style="display:none; visibility:hidden; opacity:0; color:transparent; height:0; width:0; overflow:hidden; mso-hide:all; font-size:1px; line-height:1px;">
-    Reset your Citely password &mdash; this link expires in {expiry_minutes} minutes.
-  </span>
-
-  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" class="bg-outer" style="background-color:#f3f2f2;">
-    <tr>
-      <td align="center" style="padding: 48px 16px;">
-
-        <table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" class="container" style="width:600px; max-width:600px;">
-
-          <!-- Logo header -->
-          <tr>
-            <td align="left" style="padding: 0 0 32px 0;">
-              <table role="presentation" cellpadding="0" cellspacing="0" border="0">
-                <tr>
-                  <td width="10" style="background-color:#ec3013; font-size:0; line-height:0;">&nbsp;</td>
-                  <td style="padding-left:12px; font-family: Arial, Helvetica, sans-serif; font-size:20px; font-weight:800; letter-spacing:-0.3px; color:#201e1d;" class="txt-main">
-                    CITELY
-                  </td>
-                </tr>
-              </table>
-            </td>
-          </tr>
-
-          <!-- Card -->
-          <tr>
-            <td class="bg-card px" style="background-color:#f8f4f4; border:2px solid #201e1d; padding: 48px 48px;">
-
-              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
-                <tr>
-                  <td style="font-family: Arial, Helvetica, sans-serif; font-size:12px; font-weight:800; letter-spacing:2.5px; text-transform:uppercase; color:#ec3013; padding-bottom:16px;">
-                    Password reset
-                  </td>
-                </tr>
-                <tr>
-                  <td style="font-family: Arial, Helvetica, sans-serif; font-size:28px; line-height:1.25; font-weight:800; letter-spacing:-0.5px; color:#201e1d;" class="txt-main">
-                    Reset your password.
-                  </td>
-                </tr>
-                <tr>
-                  <td style="padding-top:14px; font-family: Arial, Helvetica, sans-serif; font-size:16px; line-height:1.6; color:#605d5d;" class="txt-mute">
-                    Click the button below to choose a new password. This link can only be used once.
-                  </td>
-                </tr>
-
-                <!-- divider -->
-                <tr>
-                  <td style="padding: 32px 0;">
-                    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
-                      <tr><td height="2" class="hr-line" style="background-color:#201e1d; font-size:0; line-height:0;">&nbsp;</td></tr>
-                    </table>
-                  </td>
-                </tr>
-
-                <!-- CTA button -->
-                <tr>
-                  <td align="center">
-                    <table role="presentation" cellpadding="0" cellspacing="0" border="0">
-                      <tr>
-                        <td bgcolor="#ec3013" style="background-color:#ec3013;">
-                          <a href="{reset_url}" target="_blank" style="display:block; padding:16px 32px; font-family: Arial, Helvetica, sans-serif; font-size:15px; font-weight:800; letter-spacing:0.4px; color:#ffffff;">
-                            Reset your password&nbsp;&rarr;
-                          </a>
-                        </td>
-                      </tr>
-                    </table>
-                  </td>
-                </tr>
-
-                <tr>
-                  <td align="center" style="padding-top:18px; font-family: Arial, Helvetica, sans-serif; font-size:13px; color:#7d7979;" class="txt-mute">
-                    This link expires in <strong style="color:#201e1d;" class="txt-main">{expiry_minutes} minutes</strong>.
-                  </td>
-                </tr>
-
-                <tr>
-                  <td style="padding-top:28px; font-family: Arial, Helvetica, sans-serif; font-size:13px; line-height:1.6; color:#7d7979;" class="txt-mute">
-                    Didn&rsquo;t request this? You can safely ignore this email &mdash; your password will not change unless you open the link above and choose a new one.
-                  </td>
-                </tr>
-              </table>
-
-            </td>
-          </tr>
-
-          <!-- spacer -->
-          <tr><td style="font-size:0; line-height:0; height:40px;">&nbsp;</td></tr>
-
-          <!-- footer -->
-          <tr>
-            <td class="px" style="padding: 0 4px;">
-              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
-                <tr><td height="2" style="background-color:#d7d3d3; font-size:0; line-height:0;">&nbsp;</td></tr>
-              </table>
-              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:20px;">
-                <tr>
-                  <td style="font-family: Arial, Helvetica, sans-serif; font-size:12px; line-height:1.7; color:#9b9797;">
-                    Citely &middot; Cloud&#8209;hosted retrieval over your own documents<br>
-                    Sent to you because a password reset was requested for your account.
-                  </td>
-                </tr>
-                <tr>
-                  <td style="padding-top:14px; font-family: Arial, Helvetica, sans-serif; font-size:11px; line-height:1.6; color:#bab6b6;">
-                    <a href="{ORG_URL}" target="_blank" style="color:#bab6b6; text-decoration:underline;">{ORG_SHORT}</a>
-                    &middot; {ORG_ADDRESS}
-                  </td>
-                </tr>
-              </table>
-            </td>
-          </tr>
-
-        </table>
-      </td>
-    </tr>
-  </table>
-</body>
-</html>
-"""
+    body = f"""
+<tr><td>
+  {_eyebrow("Password reset")}
+  {_h1("Choose a new password")}
+  {_p(f"Someone asked to reset the password for this Citely account. If it was you, choose a new one below. The link expires in <strong class='c-ink' style='color:{INK};'>{expiry_minutes} minutes</strong> and works once.", gap=28)}
+</td></tr>
+<tr><td style="padding:0 0 30px;">
+  {_button(reset_url, "Choose a new password")}
+  {_link_fallback(reset_url)}
+</td></tr>
+{_note("Didn't ask for this?", "Ignore this email. Your password stays the same unless you open the link and choose a new one.")}"""
+    return _layout(title=RESET_SUBJECT, preheader=f"Choose a new password. The link expires in {expiry_minutes} minutes.",
+                   section="Account security", body=body, reason=_e(_RESET_REASON))
 
 
-OAUTH_ONLY_RESET_SUBJECT = "About your password reset request"
+# ---------------------------------------------------------------------------
+# Reset requested for an account that signs in with Google or GitHub
+# ---------------------------------------------------------------------------
+
+OAUTH_ONLY_RESET_SUBJECT = "About your Citely password reset"
 
 
 def oauth_only_reset_plaintext() -> str:
-    """Sent instead of a reset link when the requesting email belongs to an
-    OAuth-only account (no password_hash) — never issues a token for it.
-    Deliberately similar in tone/length to the real reset email; only the
-    account owner ever sees which one they got, so this has no bearing on
-    the API response's enumeration-safety (see APP/main.py).
-    """
+    """Sent instead of a reset link when the account has no password. No token
+    is issued, and only the account owner ever sees which email they got."""
     return (
         "We received a request to reset the password for this Citely account.\n\n"
-        "This account signs in with Google or GitHub, not a password, so there's nothing to reset - "
-        "just continue signing in with whichever of those you used originally.\n\n"
-        "Didn't request this? You can safely ignore this email.\n\n"
-        f"{ORG_SHORT} - {ORG_URL}\n"
-        f"{ORG_ADDRESS}\n"
+        "This account signs in with Google or GitHub, so it has no password to reset. "
+        "Sign in with whichever of those you used before:\n"
+        f"{APP_PUBLIC_URL.rstrip('/')}/signin/\n\n"
+        "Didn't request this? You can ignore this email."
+        + _plain_footer(_RESET_REASON)
     )
+
+
+def oauth_only_reset_html() -> str:
+    signin = APP_PUBLIC_URL.rstrip("/") + "/signin/"
+    body = f"""
+<tr><td>
+  {_eyebrow("Password reset")}
+  {_h1("This account has no password to reset")}
+  {_p("It signs in with <strong class='c-ink' style='color:#1F1E1B;'>Google</strong> or <strong class='c-ink' style='color:#1F1E1B;'>GitHub</strong>. Sign in with whichever of those you used before.", gap=28)}
+</td></tr>
+<tr><td style="padding:0 0 30px;">
+  {_button(signin, "Go to sign in")}
+</td></tr>
+{_note("Didn't ask for this?", "You can ignore this email. Nothing about your account has changed.")}"""
+    return _layout(title=OAUTH_ONLY_RESET_SUBJECT, preheader="Your account signs in with Google or GitHub.",
+                   section="Account security", body=body, reason=_e(_RESET_REASON))
+
+
+# ---------------------------------------------------------------------------
+# Access request (to the admin)
+# ---------------------------------------------------------------------------
+
+def access_request_subject(name: str) -> str:
+    return f"New Citely access request from {name}"[:150]
+
+
+def access_request_plaintext(*, name: str, email: str, phone: str, reason: str, approve_url: str | None) -> str:
+    text = f"New access request\n\nName: {name}\nEmail: {email}\nPhone: {phone}\n\nWhy Citely:\n{reason}\n"
+    if approve_url:
+        text += f"\nReview and approve (opens a confirmation page; the link works for 14 days):\n{approve_url}\n"
+    return text + _plain_footer("You're receiving this because you're the Citely admin.")
+
+
+def access_request_html(*, name: str, email: str, phone: str, reason: str, approve_url: str | None) -> str:
+    def row(label: str, value: str) -> str:
+        return f"""
+    <tr>
+      <td class="c-line c-muted" width="88" valign="top" style="border-top:1px solid {LINE}; padding:12px 12px 12px 0; font-family:{FONT}; font-size:12px; font-weight:800; letter-spacing:1.4px; text-transform:uppercase; color:{MUTED};">{label}</td>
+      <td class="c-line c-ink" valign="top" style="border-top:1px solid {LINE}; padding:12px 0; font-family:{FONT}; font-size:15px; font-weight:700; color:{INK}; word-break:break-word;">{value}</td>
+    </tr>"""
+    action = (f"""
+<tr><td style="padding:0 0 4px;">
+  {_button(approve_url, "Review and approve")}
+</td></tr>
+<tr><td style="padding:14px 0 30px;">
+  {_p("Opens a confirmation page first. Approving emails them the sign-up link. The link works for 14 days.", size=13)}
+</td></tr>""" if approve_url else "")
+    body = f"""
+<tr><td>
+  {_eyebrow("New access request")}
+  {_h1(f"{_e(name)} wants to try Citely")}
+</td></tr>
+<tr><td style="padding:6px 0 24px;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+    {row("Email", f'<a class="c-ink" href="mailto:{_e(email)}" style="color:{INK}; text-decoration:underline;">{_e(email)}</a>')}
+    {row("Phone", _e(phone))}
+  </table>
+</td></tr>
+<tr><td style="padding:0 0 30px;">
+  <p class="c-muted" style="margin:0 0 8px; font-family:{FONT}; font-size:12px; font-weight:800; letter-spacing:1.4px; text-transform:uppercase; color:{MUTED};">Why Citely</p>
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
+    <td class="c-tint c-ink" bgcolor="{TINT}" style="background-color:{TINT}; border-left:4px solid {RED}; padding:16px 20px; font-family:{FONT}; font-size:15px; line-height:1.6; color:{INK};">{_e(reason).replace(chr(10), "<br>")}</td>
+  </tr></table>
+</td></tr>{action}
+{_note("Not expecting this?", f"Ignore it and nothing happens. Reply to this email to answer {_e(name)} directly.")}"""
+    return _layout(title=access_request_subject(name), preheader=f"{name} ({email}) asked for access to Citely.",
+                   section="Access request", body=body, reason="You're receiving this because you're the Citely admin.")
+
+
+# ---------------------------------------------------------------------------
+# Access approved (to the person)
+# ---------------------------------------------------------------------------
+
+ACCESS_APPROVED_SUBJECT = "You're approved: create your Citely account"
+_APPROVED_REASON = "You're receiving this because you asked for access to Citely on citelyapp.tech."
+
+
+def _signup_url() -> str:
+    return APP_PUBLIC_URL.rstrip("/") + "/signin/?mode=signup"
+
+
+def access_approved_plaintext(*, email: str, allowance: str | None = None) -> str:
+    text = (
+        "Good news: your request to try Citely was approved.\n\n"
+        f"Create your account:\n{_signup_url()}\n\n"
+        f"Sign up with this email address: {email}\n\n"
+        "1. Create your account with this email.\n"
+        "2. Enter the code we email you.\n"
+        "3. Upload a document and ask your first question.\n"
+    )
+    if allowance:
+        text += f"\nYour demo includes {allowance}.\n"
+    return text + _plain_footer(_APPROVED_REASON)
+
+
+def access_approved_html(*, email: str, allowance: str | None = None) -> str:
+    def step(n: int, title: str, detail: str) -> str:
+        return f"""
+    <tr>
+      <td width="40" valign="top" style="padding:0 0 14px;">
+        <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
+          <td class="c-ink" width="28" height="28" align="center" valign="middle" style="width:28px; height:28px; border:2px solid {INK}; font-family:{FONT}; font-size:13px; font-weight:800; color:{INK};">{n}</td>
+        </tr></table>
+      </td>
+      <td valign="top" style="padding:3px 0 14px;">
+        <p class="c-ink" style="margin:0; font-family:{FONT}; font-size:15px; font-weight:800; color:{INK};">{title}</p>
+        <p class="c-muted" style="margin:2px 0 0; font-family:{FONT}; font-size:14px; line-height:1.5; color:{MUTED};">{detail}</p>
+      </td>
+    </tr>"""
+    allowance_row = (f"""
+<tr><td class="c-line" style="border-top:1px solid {LINE}; padding:20px 0 0;">
+  {_p(f"Your demo includes {_e(allowance)}.", size=14)}
+</td></tr>""" if allowance else "")
+    body = f"""
+<tr><td>
+  {_eyebrow("Access approved")}
+  {_h1("You're in. Create your Citely account.")}
+  {_p("Your request to try Citely was approved. Upload a document, ask a question, and every answer shows the exact passage it came from.", gap=24)}
+</td></tr>
+<tr><td style="padding:0 0 26px;">
+  <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
+    <td class="c-tint" bgcolor="{TINT}" style="background-color:{TINT}; border-left:6px solid {RED}; padding:14px 20px;">
+      <p class="c-muted" style="margin:0 0 2px; font-family:{FONT}; font-size:11px; font-weight:800; letter-spacing:1.6px; text-transform:uppercase; color:{MUTED};">Sign up with</p>
+      <p class="c-ink" style="margin:0; font-family:{FONT}; font-size:17px; font-weight:800; color:{INK}; word-break:break-all;">{_e(email)}</p>
+    </td>
+  </tr></table>
+</td></tr>
+<tr><td style="padding:0 0 30px;">
+  {_button(_signup_url(), "Create my account")}
+</td></tr>
+<tr><td style="padding:0 0 10px;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+    {step(1, "Create your account", "Use the email address above. Approval is tied to it.")}
+    {step(2, "Enter the code we email you", "It arrives within a minute and expires after 10.")}
+    {step(3, "Upload a document and ask", "PDF, Word, PowerPoint, Excel or an image.")}
+  </table>
+</td></tr>{allowance_row}"""
+    return _layout(title=ACCESS_APPROVED_SUBJECT, preheader="Your request was approved. Create your account with this email address.",
+                   section="Welcome", body=body, reason=_e(_APPROVED_REASON))

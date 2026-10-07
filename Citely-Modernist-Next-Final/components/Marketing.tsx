@@ -285,7 +285,7 @@ export function Footer() {
         <Link href="/documentation/">Documentation</Link>
         <Link href="/about/">About</Link>
         <a className="social-link" href="https://www.instagram.com/citelyapp.tech/" target="_blank" rel="noopener noreferrer"><InstagramIcon/><span>Instagram</span><i>↗</i></a>
-        <a className="social-link" href="https://x.com/VaibhavGupy8xg/status/2106721932070850725?s=20" target="_blank" rel="noopener noreferrer" aria-label="Citely on X (Twitter)"><XIcon/><span>Twitter</span><i>↗</i></a>
+        <a className="social-link" href="https://x.com/Citelyapp26" target="_blank" rel="noopener noreferrer" aria-label="Citely on X (Twitter)"><XIcon/><span>Twitter</span><i>↗</i></a>
       </div>
       <small>© 2026 Citely. All rights reserved. · {siteConfig.licenseText}</small>
     </footer>

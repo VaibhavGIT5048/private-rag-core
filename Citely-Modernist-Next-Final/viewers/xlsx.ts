@@ -499,3 +499,44 @@ export function destroy(root: HTMLElement) {
   st.api?.destroy();
   states.delete(root);
 }
+
+/** The top-left corner of the first sheet with data, as a plain table: the
+ *  grid component is far too heavy for a thumbnail. Text only, escaped by the
+ *  DOM (textContent), never parsed as HTML. */
+export async function thumbnail(data: ArrayBuffer): Promise<{ element: HTMLElement; width: number; height: number }> {
+  const sheets = readSheets(data);
+  const sheet = sheets.find(s => s.range) || sheets[0];
+  const table = document.createElement('table');
+  table.className = 'thumb-sheet';
+  const rows = Math.min(18, sheet?.range ? sheet.range.e.r + 1 : 0) || 12;
+  const cols = Math.min(8, sheet?.range ? sheet.range.e.c + 1 : 0) || 6;
+  let width = 34;
+  const head = table.insertRow();
+  head.className = 'thumb-sheet-head';
+  head.insertCell().textContent = '';
+  for (let c = 0; c < cols; c++) {
+    const w = Math.min(160, sheet?.widths[c] || 72);
+    width += w;
+    const th = head.insertCell();
+    th.textContent = XLSX.utils.encode_col(c);
+    th.style.width = w + 'px';
+  }
+  for (let r = 0; r < rows; r++) {
+    const tr = table.insertRow();
+    tr.insertCell().textContent = String(r + 1);
+    for (let c = 0; c < cols; c++) {
+      const cell = sheet?.rows[r]?.[c];
+      const td = tr.insertCell();
+      const text = cell ? String(cell.w ?? cell.v ?? '') : '';
+      td.textContent = text;
+      if (typeof cell?.v === 'number') td.className = 'n';
+    }
+  }
+  const root = document.createElement('div');
+  root.className = 'thumb-xlsx';
+  const tab = document.createElement('div');
+  tab.className = 'thumb-sheet-tab';
+  tab.textContent = sheet?.name || 'Sheet1';
+  root.append(table, tab);
+  return { element: root, width, height: 26 + rows * 24 + 30 };
+}

@@ -7,7 +7,7 @@ async function start(page:Page,path='demo.html'){
  page.on('pageerror',e=>errors.push(e.message));
  page.on('request',r=>{if(!r.url().startsWith('http://127.0.0.1:4175/')&&!r.url().startsWith('data:')&&!r.url().startsWith('blob:'))traffic.push(r.url());});
  await page.route('**/*',r=>new URL(r.request().url()).origin==='http://127.0.0.1:4175'?r.continue():r.abort());
- await page.goto(path);await expect(page.locator('.library-shell,.desk-shell')).toBeVisible();
+ await page.goto(path);await expect(page.locator('.lx-shell,.desk-shell')).toBeVisible();
  return {traffic,errors};
 }
 async function annual(page:Page){await page.locator('[data-open=annual]').first().click();await expect(page.locator('.original-docx section.docx').first()).toBeVisible();}
@@ -19,14 +19,14 @@ test('the real library and original Word viewer work without the live bridge or 
  await page.locator('.citation-links button').nth(0).click();await expect(page.locator('.original-docx mark.current-citation')).toHaveText('Revenue increased by 24%, driven primarily by expansion within enterprise accounts.');
  await page.locator('.citation-links button').nth(1).click();await expect(page.locator('.original-docx mark.current-citation')).toHaveText('Enterprise customers represented 62% of total revenue.');
  await page.getByRole('button',{name:'Main risks',exact:true}).click();await page.locator('.citation-links button').last().click();await expect(page.locator('.page-control')).toContainText('2 / 2');
- await page.getByRole('link',{name:'Back to Home',exact:true}).click();await expect(page.locator('.library-shell')).toBeVisible();await expect(page).toHaveURL(/demo.html/);
- await page.goBack();await expect(page.locator('.desk-shell')).toBeVisible();await page.goForward();await expect(page.locator('.library-shell')).toBeVisible();
- await page.reload();await expect(page.locator('.library-shell')).toBeVisible();
+ await page.getByRole('link',{name:'Back to Home',exact:true}).click();await expect(page.locator('.lx-shell')).toBeVisible();await expect(page).toHaveURL(/demo.html/);
+ await page.goBack();await expect(page.locator('.desk-shell')).toBeVisible();await page.goForward();await expect(page.locator('.lx-shell')).toBeVisible();
+ await page.reload();await expect(page.locator('.lx-shell')).toBeVisible();
  expect(requests.some(u=>u.includes('/studio-api.js'))).toBe(false);expect(audit.traffic).toEqual([]);expect(audit.errors).toEqual([]);
 });
 
 test('Upload uses a bundled original through queued, processing and ready, then opens in chat',async({page})=>{
- const audit=await start(page);await page.getByRole('button',{name:'Upload',exact:true}).click();await expect(page.locator('input[type=file]')).toHaveCount(0);
+ const audit=await start(page);await page.getByRole('button',{name:'Upload',exact:true}).first().click();await expect(page.locator('input[type=file]')).toHaveCount(0);
  await page.locator('[data-sample-file=memo]').click();const row=page.locator('[data-file-id]').filter({hasText:'Customer research memo.docx'});
  await expect(row).toContainText('Queued');await expect(row).toContainText('Processing');await expect(row).toContainText('Ready');
  await page.reload();await page.locator('[data-open=memo]').first().click();await expect(page.locator('.original-docx section.docx')).toBeVisible();
@@ -38,7 +38,7 @@ test('Excel and PowerPoint load their real original-file renderers with precise 
  const audit=await start(page,'demo.html?desk=cash&space=org');
  await expect(page.locator('.original-xlsx')).toBeVisible();await expect(page.locator('#paper-viewport')).not.toContainText('EXTRACTED DOCUMENT TEXT');
  await page.getByRole('button',{name:'Cash position',exact:true}).click();await page.locator('[data-citation]').first().click();await expect(page.locator('.original-xlsx .current-citation').first()).toBeVisible();
- await page.getByRole('link',{name:'Back to Home',exact:true}).click();await page.locator('[data-folder=review]').click();await page.locator('[data-open=board]').first().click();
+ await page.getByRole('link',{name:'Back to Home',exact:true}).click();await page.locator('button.lx-name[data-folder=review]').click();await page.locator('[data-open=board]').first().click();
  await expect(page.locator('.original-pptx')).toBeVisible();await page.getByRole('button',{name:'Board decision',exact:true}).click();await page.locator('[data-citation]').first().click();await expect(page.locator('.original-pptx .current-citation').first()).toBeVisible();
  expect(audit.traffic).toEqual([]);expect(audit.errors).toEqual([]);
 });
@@ -58,7 +58,7 @@ test('personal files and arbitrary questions cannot invoke a backend; reset pres
  await page.addInitScript(()=>{localStorage.setItem('rag.jwt','keep-real-token');sessionStorage.setItem('other-session','keep');});const audit=await start(page);
  const rejection=await page.evaluate(async()=>{try{await (window as any).CitelyAPI.startUpload(new File(['private'],'secret.docx'));return 'failed';}catch(e){return (e as Error).message;}});expect(rejection).toContain('Only bundled sample');
  await annual(page);await page.getByLabel('Message Citely').fill('Find my private bank records online');await page.getByRole('button',{name:'Send message',exact:true}).click();await expect(page.locator('.message.assistant')).toContainText('No question is sent');
- page.on('dialog',d=>d.accept());await page.locator('#demo-reset').click();await expect(page.locator('.library-shell')).toBeVisible();expect(await page.evaluate(()=>localStorage.getItem('rag.jwt'))).toBe('keep-real-token');expect(await page.evaluate(()=>sessionStorage.getItem('other-session'))).toBe('keep');expect(audit.traffic).toEqual([]);
+ page.on('dialog',d=>d.accept());await page.locator('#demo-reset').click();await expect(page.locator('.lx-shell')).toBeVisible();expect(await page.evaluate(()=>localStorage.getItem('rag.jwt'))).toBe('keep-real-token');expect(await page.evaluate(()=>sessionStorage.getItem('other-session'))).toBe('keep');expect(audit.traffic).toEqual([]);
 });
 
 for(const width of [390,1440])for(const mode of ['light','dark'])test(`real demo layout and original viewer at ${width}px ${mode}`,async({page})=>{

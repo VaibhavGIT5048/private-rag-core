@@ -661,15 +661,16 @@ button{{font:inherit;font-weight:600;color:#fff;background:#e32c12;border:0;bord
     def _send_approval_email(email_address: str) -> None:
         # Best effort: the approval is recorded either way, and the person can
         # sign up from the site without this email.
-        from APP.auth.email_templates import APP_PUBLIC_URL
-        signup = APP_PUBLIC_URL.rstrip("/") + "/signin/?mode=signup"
+        from APP.auth import email_templates as t
+        allowance = None
+        if usage.enabled():
+            lim = usage.limits()
+            allowance = (f"{lim[usage.UPLOAD]['account']} uploads (up to {usage.max_upload_bytes() // (1024 * 1024)} MB "
+                         f"and {usage.max_pages()} pages each) and {lim[usage.QUESTION]['account']} questions")
         try:
-            otp_email._get_client().begin_send({
-                "senderAddress": os.getenv("ACS_SENDER_ADDRESS", ""),
-                "recipients": {"to": [{"address": email_address}]},
-                "content": {"subject": "Your Citely access is approved",
-                            "plainText": f"Good news — your request to try Citely was approved.\n\nCreate your account here:\n{signup}\n\nUse this email address ({email_address}) when you sign up."},
-            }).result()
+            otp_email.send_message(email_address, t.ACCESS_APPROVED_SUBJECT,
+                                   t.access_approved_plaintext(email=email_address, allowance=allowance),
+                                   t.access_approved_html(email=email_address, allowance=allowance))
         except Exception:  # noqa: BLE001
             logger.warning("approval_email_failed")
 
