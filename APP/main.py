@@ -33,6 +33,7 @@ from APP.auth import email as otp_email
 from APP.rag.service import RAGService
 from APP.rag.evidence import codepoint_offset
 from APP.rag.vector_store import warm_reranker
+from APP.providers.embedding import EmbeddingCapacityError
 from APP.auth import get_current_user
 from APP.jobs import job_store
 from APP.schemas import (
@@ -278,6 +279,14 @@ def create_app() -> FastAPI:
             content={"detail": exc.detail, "request_id": request_id},
             headers=getattr(exc, "headers", None),   # e.g. Retry-After, X-Citely-Limit
         )
+
+    @app.exception_handler(EmbeddingCapacityError)
+    async def embedding_capacity_handler(request: Request, exc: EmbeddingCapacityError):
+        # The free embedding allowance for today is used up; nothing failed
+        # that a retry tomorrow won't fix.
+        request_id = getattr(request.state, "request_id", str(uuid4()))
+        logger.warning("embedding_capacity_reached", request_id=request_id)
+        return JSONResponse(status_code=503, content={"detail": str(exc), "request_id": request_id})
 
     @app.exception_handler(Exception)
     async def unhandled_exception_handler(request: Request, exc: Exception):

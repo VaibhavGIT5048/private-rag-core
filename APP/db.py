@@ -367,6 +367,19 @@ def reserve_usage(owner_id: str, kind: str, *, per_account: int, daily: int, day
                      "ON CONFLICT(day, kind) DO UPDATE SET used = used + 1", (day, kind))
 
 
+def add_daily_amount(day: str, kind: str, amount: int, *, cap: int) -> bool:
+    """Adds amount to the day's running total for kind, unless that would go
+    over cap; returns whether it was added. One write transaction, so
+    simultaneous callers can't overshoot together."""
+    with _immediate() as conn:
+        row = conn.execute("SELECT used FROM usage_daily WHERE day = ? AND kind = ?", (day, kind)).fetchone()
+        if (row["used"] if row else 0) + amount > cap:
+            return False
+        conn.execute("INSERT INTO usage_daily (day, kind, used) VALUES (?, ?, ?) "
+                     "ON CONFLICT(day, kind) DO UPDATE SET used = used + ?", (day, kind, amount, amount))
+        return True
+
+
 def release_usage(owner_id: str, kind: str, *, day: str) -> None:
     """Gives back one use counted by reserve_usage (the work failed)."""
     with _immediate() as conn:

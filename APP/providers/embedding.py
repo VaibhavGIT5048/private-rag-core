@@ -1,4 +1,5 @@
-"""Embedding providers — self-hosted bge-m3 by default, plain OpenAI for BYO-key.
+"""Embedding providers — self-hosted bge-m3 by default, the same bge-m3 hosted
+on Cloudflare Workers AI as an option, plain OpenAI for BYO-key.
 
 Both expose embed_documents()/embed_query() returning plain float lists, the
 same shape APP/rag/vector_store.py and APP/rag/quality_gate.py already consume
@@ -7,13 +8,17 @@ via the old EmbeddingAdapter — swapping providers needs no changes downstream.
 
 from __future__ import annotations
 
+import math
 import os
 import threading
+import time
+from datetime import datetime, timezone
 
 DEFAULT_BGE_MODEL = os.getenv("BGE_MODEL_NAME", "BAAI/bge-m3")
 DEFAULT_BYO_EMBEDDING_MODEL = os.getenv("OPENAI_EMBEDDING_MODEL", "text-embedding-3-small")
 
-# "torch" (default) or "onnx". ONNX Runtime generally beats PyTorch on CPU
+# "torch" (default), "onnx", or "cloudflare" (the same model on Workers AI,
+# see CloudflareEmbeddingProvider). For the local backends: "onnx". ONNX Runtime generally beats PyTorch on CPU
 # thanks to graph optimisation, and BAAI/bge-m3 publishes prebuilt ONNX
 # weights so nothing has to be exported at build time.
 #
@@ -102,6 +107,128 @@ class BgeEmbeddingProvider(EmbeddingProvider):
         return self.embed_documents([text])[0]
 
 
+class EmbeddingCapacityError(RuntimeError):
+    """Today's embedding allowance is used up. Nothing is charged: the
+    caller should tell the person to try again tomorrow."""
+
+
+CLOUDFLARE_MODEL = os.getenv("CLOUDFLARE_EMBEDDING_MODEL", "@cf/baai/bge-m3")
+# Workers AI's free plan gives 10,000 neurons a day and refuses requests
+# beyond that (no billing without the paid plan). bge-m3 costs 1,075 neurons
+# per million input tokens. We stop at 80% of the free allowance ourselves,
+# so Cloudflare's own limit is never the thing that fails a request.
+CLOUDFLARE_NEURONS_PER_M_TOKENS = 1075
+CLOUDFLARE_DAILY_NEURON_BUDGET = int(os.getenv("CLOUDFLARE_DAILY_NEURON_BUDGET", "8000"))
+CLOUDFLARE_BATCH_SIZE = int(os.getenv("CLOUDFLARE_EMBEDDING_BATCH_SIZE", "32"))
+CLOUDFLARE_TIMEOUT_SECONDS = float(os.getenv("CLOUDFLARE_TIMEOUT_SECONDS", "60"))
+CLOUDFLARE_ATTEMPTS = 4
+
+
+def estimated_tokens(text: str) -> int:
+    """An upper estimate of bge-m3 tokens without loading its tokenizer.
+    Measured with the real tokenizer: English prose runs ~4 characters per
+    token, tables and code ~2.5, Chinese, long numbers and URLs as low as
+    ~1.4. One token per 1.25 characters stays above all of them, so the
+    budget can only stop early, never late."""
+    return math.ceil(len(text) / 1.25) + 2
+
+
+def daily_token_budget() -> int:
+    return int(CLOUDFLARE_DAILY_NEURON_BUDGET * 1_000_000 / CLOUDFLARE_NEURONS_PER_M_TOKENS)
+
+
+class CloudflareEmbeddingProvider(EmbeddingProvider):
+    """BAAI/bge-m3 on Cloudflare Workers AI, called over its REST API.
+
+    Same model, same 1024-dimension normalised vectors as BgeEmbeddingProvider,
+    so collections built by either one stay searchable by the other. Nothing
+    is stored at Cloudflare. Settings: CLOUDFLARE_ACCOUNT_ID and
+    CLOUDFLARE_API_TOKEN (a token that can only use Workers AI).
+    """
+
+    def __init__(self, account_id: str | None = None, api_token: str | None = None, model: str = CLOUDFLARE_MODEL):
+        self.account_id = (account_id or os.getenv("CLOUDFLARE_ACCOUNT_ID", "")).strip()
+        self.api_token = (api_token or os.getenv("CLOUDFLARE_API_TOKEN", "")).strip()
+        if not self.account_id or not self.api_token:
+            raise RuntimeError("EMBEDDING_BACKEND=cloudflare needs CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN")
+        self.model = model
+        self.url = f"https://api.cloudflare.com/client/v4/accounts/{self.account_id}/ai/run/{model}"
+        self._client = None
+        self._client_lock = threading.Lock()
+
+    def _http(self):
+        with self._client_lock:
+            if self._client is None:
+                import httpx
+
+                self._client = httpx.Client(
+                    timeout=CLOUDFLARE_TIMEOUT_SECONDS,
+                    headers={"Authorization": f"Bearer {self.api_token}"},
+                )
+            return self._client
+
+    @staticmethod
+    def _reserve(tokens: int) -> None:
+        from APP import db
+
+        day = datetime.now(timezone.utc).date().isoformat()  # Cloudflare resets at 00:00 UTC
+        if not db.add_daily_amount(day, "cloudflare_embedding_tokens", tokens, cap=daily_token_budget()):
+            raise EmbeddingCapacityError("Today's document processing capacity is used up. Please try again tomorrow.")
+
+    def _run(self, texts: list[str]) -> list[list[float]]:
+        delay = 1.0
+        for attempt in range(CLOUDFLARE_ATTEMPTS):
+            last = attempt == CLOUDFLARE_ATTEMPTS - 1
+            try:
+                response = self._http().post(self.url, json={"text": texts})
+            except Exception:
+                if last:
+                    raise
+                time.sleep(delay)
+                delay *= 2
+                continue
+            if response.status_code == 200:
+                data = response.json().get("result", {}).get("data")
+                if not isinstance(data, list) or len(data) != len(texts):
+                    raise RuntimeError("Cloudflare returned an unexpected embedding response")
+                return data
+            body = response.text[:300]
+            # The free plan answers 429 once the day's allowance is gone; our own
+            # budget should stop us first, but treat it the same way.
+            if response.status_code == 429 and ("neuron" in body.lower() or "4006" in body):
+                raise EmbeddingCapacityError("Today's document processing capacity is used up. Please try again tomorrow.")
+            if response.status_code in (408, 429, 500, 502, 503, 504) and not last:
+                time.sleep(delay)
+                delay *= 2
+                continue
+            raise RuntimeError(f"Cloudflare embedding request failed: HTTP {response.status_code}")
+        raise RuntimeError("Cloudflare embedding request failed")
+
+    @staticmethod
+    def _normalise(vector: list[float]) -> list[float]:
+        norm = math.sqrt(sum(x * x for x in vector)) or 1.0
+        return [x / norm for x in vector]
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        if not texts:
+            return []
+        self._reserve(sum(estimated_tokens(t) for t in texts))
+        batches = [texts[i:i + CLOUDFLARE_BATCH_SIZE] for i in range(0, len(texts), CLOUDFLARE_BATCH_SIZE)]
+        if len(batches) == 1:
+            results = [self._run(batches[0])]
+        else:
+            # A few requests in flight at once: a 30-page upload is a handful
+            # of batches, and waiting on each in turn would add up.
+            from concurrent.futures import ThreadPoolExecutor
+
+            with ThreadPoolExecutor(max_workers=min(4, len(batches))) as pool:
+                results = list(pool.map(self._run, batches))
+        return [self._normalise(v) for batch in results for v in batch]
+
+    def embed_query(self, text: str) -> list[float]:
+        return self.embed_documents([text])[0]
+
+
 class OpenAIEmbeddingProvider(EmbeddingProvider):
     """BYO-key — constructed per-request from a header, never persisted."""
 
@@ -127,4 +254,6 @@ class OpenAIEmbeddingProvider(EmbeddingProvider):
 
 
 def build_default_embedding_provider() -> EmbeddingProvider:
+    if EMBEDDING_BACKEND == "cloudflare":
+        return CloudflareEmbeddingProvider()
     return BgeEmbeddingProvider()
