@@ -82,11 +82,11 @@ RUN test -s APP/auth/lists/disposable_domains.txt && test -s APP/auth/lists/comm
 # to a minimal prompt and build_rag_payload cannot find its template.
 COPY --chown=appuser:appuser prompts/ ./prompts/
 
-# Which commit this image was built from, reported by /health so a deploy can
-# prove the new revision — not the previous one — is answering. Declared last
-# so it never invalidates the cached dependency and model layers above.
-ARG GIT_SHA=unknown
-ENV GIT_SHA=$GIT_SHA
+# The image's content tag, reported by /health as "version". Declared last so
+# it never invalidates the cached dependency and model layers above. (Which
+# commit a deployment came from is set at deploy time: DEPLOYED_COMMIT.)
+ARG IMAGE_VERSION=unknown
+ENV IMAGE_VERSION=$IMAGE_VERSION
 
 # Expose port and run application
 EXPOSE 8000

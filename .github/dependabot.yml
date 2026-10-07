@@ -1,23 +1,36 @@
 version: 2
+# One grouped pull request per ecosystem per week instead of one per package:
+# each pull request runs CI, so fewer of them means fewer runs.
 updates:
   - package-ecosystem: pip
     directory: "/"
     schedule:
       interval: weekly
-    open-pull-requests-limit: 10
+    groups:
+      python:
+        patterns: ["*"]
 
+  # The live frontend. (frontend/ is a legacy copy nothing builds or deploys.)
   - package-ecosystem: npm
-    directory: "/frontend"
+    directory: "/Citely-Modernist-Next-Final"
     schedule:
       interval: weekly
-    open-pull-requests-limit: 10
+    groups:
+      npm:
+        patterns: ["*"]
 
   - package-ecosystem: docker
     directory: "/docker"
     schedule:
       interval: weekly
+    groups:
+      docker:
+        patterns: ["*"]
 
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
       interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]

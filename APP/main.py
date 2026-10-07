@@ -340,7 +340,8 @@ def create_app() -> FastAPI:
             ready=snap["readiness"] == "ready",
             readiness=snap["readiness"],
             dependencies=deps,
-            version=os.getenv("GIT_SHA", "unknown"),
+            version=os.getenv("IMAGE_VERSION") or os.getenv("GIT_SHA", "unknown"),
+            commit=os.getenv("DEPLOYED_COMMIT", "unknown"),
         )
 
     @app.get("/health", response_model=HealthStatus)

@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Reads changed paths (one per line on stdin) and prints which checks they
+# need, as GitHub output lines:
+#   backend=true|false   unit tests: APP/, tests/, prompts/, requirements-api.txt
+#   frontend=true|false  typecheck, build and browser tests: Citely-Modernist-Next-Final/
+#   image=true|false     what goes into the API image: APP/, prompts/, docker/,
+#                        requirements-api.txt, .dockerignore
+# Documentation and tooling nothing builds from need none of them. Anything
+# not recognised needs all three, so a new kind of file can never skip a check.
+set -euo pipefail
+backend=false; frontend=false; image=false
+while IFS= read -r f; do
+  [ -z "$f" ] && continue
+  if [[ "$f" != */* && "$f" == *.md ]]; then continue; fi    # root markdown (README.md, ...)
+  case "$f" in
+    docs/*|PROJECT_DOCUMENTATION.txt|citely-content-handoff/*) ;;   # documentation and content drafts
+    eval/*|scripts/*) ;;                                  # offline evaluation and helper scripts
+    frontend/*|"Citely-Modernist-Next updated"/*|.streamlit/*) ;;   # legacy frontends, not built or deployed
+    .env.example|.env.docker|docker-compose.yml|requirements.txt) ;;   # local development only
+    .github/dependabot.yml|.github/ISSUE_TEMPLATE/*|.github/pull_request_template.md|.gitleaks.toml) ;;
+    .github/workflows/ghcr-cleanup.yml) ;;                # registry housekeeping
+    APP/*|prompts/*|requirements-api.txt) backend=true; image=true ;;
+    tests/*) backend=true ;;
+    docker/*|.dockerignore) image=true ;;
+    Citely-Modernist-Next-Final/*|.github/workflows/deploy-frontend.yml) frontend=true ;;
+    .github/workflows/deploy-backend.yml) image=true ;;
+    *) backend=true; frontend=true; image=true      # incl. ci.yml and these scripts
+       echo "unrecognised path, running every check: $f" >&2 ;;
+  esac
+done
+echo "backend=$backend"
+echo "frontend=$frontend"
+echo "image=$image"
