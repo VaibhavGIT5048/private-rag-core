@@ -77,6 +77,7 @@ test('a copy saved by another account is never shown, and signing out removes it
   await expect(page.locator('#file-search')).toBeVisible();
   await expect(page.locator('body')).not.toContainText('THEIR SECRET');
   await expect.poll(() => page.evaluate(k => !!localStorage.getItem(k), snapshotKey)).toBe(true);
+  await page.locator('[data-menu="avatar"]').click();
   await page.locator('[data-logout]').click();
   await page.waitForURL(/signin/);
   expect(await page.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith('citely.snapshot.')))).toEqual([]);

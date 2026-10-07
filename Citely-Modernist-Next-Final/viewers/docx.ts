@@ -35,3 +35,18 @@ export async function render(data: ArrayBuffer): Promise<HTMLElement> {
 
 /** One element per rendered page, for the page control. */
 export const pages = (root: HTMLElement) => [...root.querySelectorAll<HTMLElement>('section.docx')];
+
+/** The first page for the file list. Later pages are dropped straight away so
+ *  a long document costs one page of DOM, not all of them. */
+export async function thumbnail(data: ArrayBuffer): Promise<{ element: HTMLElement; width: number; height: number }> {
+  const root = document.createElement('div');
+  root.className = 'original-docx thumb-docx';
+  await renderAsync(data, root, root, { inWrapper: false, breakPages: true, ignoreLastRenderedPageBreak: true, useBase64URL: true, experimental: false });
+  const pages = [...root.querySelectorAll<HTMLElement>('section.docx')];
+  pages.slice(1).forEach(p => p.remove());
+  root.querySelectorAll('a[href]').forEach(a => a.removeAttribute('href'));
+  const first = pages[0];
+  const width = parseFloat(first?.style.width || '') || 816;
+  const height = parseFloat(first?.style.minHeight || first?.style.height || '') || 1056;
+  return { element: root, width, height };
+}
