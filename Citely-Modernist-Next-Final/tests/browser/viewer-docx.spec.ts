@@ -171,7 +171,7 @@ test('a .docx uploaded during the session opens as a document without a reload',
   await page.locator('#upload-input').setInputFiles({name: 'Alpha report.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: DOCX});
   const row = page.locator('[data-file-id]').filter({hasText: 'Alpha report.docx'});
   await expect(row.locator('.status')).toHaveText('Ready', {timeout: 15000});
-  await row.locator('button.file-name').click();
+  await row.locator('button.lx-name').click();
   await expect(page.locator('.original-docx section.docx').first()).toBeVisible();
   expect(await page.evaluate(() => (window as any).__sameDocument)).toBe(true);
 });

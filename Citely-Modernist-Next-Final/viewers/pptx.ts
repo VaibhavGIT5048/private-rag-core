@@ -9,7 +9,7 @@
 // from a DOM Range over exactly the cited characters, re-drawn whenever the
 // renderer re-renders (zoom, resize, slides mounting while scrolling).
 import {
-  PptxViewer, parseZip, buildPresentation, buildTextIndex, RECOMMENDED_ZIP_LIMITS,
+  PptxViewer, parseZip, buildPresentation, buildTextIndex, renderSlide, RECOMMENDED_ZIP_LIMITS,
   type TextIndexEntry, type PresentationData,
 } from '@aiden0z/pptx-renderer';
 import { mergeLineRects } from '../lib/rects.mjs';
@@ -307,4 +307,15 @@ export function destroy(root: HTMLElement) {
   st.resize.disconnect();
   st.viewer.destroy();
   states.delete(root);
+}
+
+/** A still of the first slide for the file list: drawn once at the deck's own
+ *  size; the caller scales it into the thumbnail. No viewer, no listeners. */
+export async function thumbnail(data: ArrayBuffer): Promise<{ element: HTMLElement; width: number; height: number }> {
+  const pres = buildPresentation(await parseZip(data, RECOMMENDED_ZIP_LIMITS));
+  const slide = pres.slides[0];
+  if (!slide) throw Error('This deck has no slides.');
+  const handle = renderSlide(pres, slide);
+  await handle.ready.catch(() => {});
+  return { element: handle.element, width: pres.width, height: pres.height };
 }

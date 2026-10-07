@@ -52,13 +52,13 @@ for(const filename of ['Legacy-synopsis.txt','Disposable-synopsis.txt'])test(`re
 test('real concurrent uploads keep workspace DOM, search, selection and modal through transient poll failure',async({page})=>{
  await page.goto('studio.html');await expect(page.locator('#file-search')).toBeVisible();await page.locator('#file-search').fill('synopsis');await page.locator('[data-select]').first().check();await page.waitForTimeout(30);
  let navigations=0;page.on('framenavigated',f=>{if(f===page.mainFrame())navigations++});
- await page.evaluate(()=>{(window as any).originalRoot=document.querySelector('.library-shell');(window as any).originalSearch=document.querySelector('#file-search');});
+ await page.evaluate(()=>{(window as any).originalRoot=document.querySelector('.lx-shell');(window as any).originalSearch=document.querySelector('#file-search');});
  let failed=false;await page.route('**/ingest/jobs/*',async route=>{if(!failed){failed=true;await route.fulfill({status:503,json:{detail:'Temporary fixture network failure'}})}else await route.continue();});
  await page.locator('[data-upload]').first().click();await page.locator('#upload-input').setInputFiles(['A','B'].map(name=>({name:'new-synopsis-'+name+'.txt',mimeType:'text/plain',buffer:Buffer.from(('Test upload '+name+'. This is meaningful disposable source text. ').repeat(20))})));
  await page.locator('[data-new-folder]').click();await page.locator('#folder-name').fill('Keep my unfinished folder');
  await expect(page.locator('[data-file-id]').filter({hasText:'new-synopsis-A.txt'}).locator('.status')).toHaveText('Ready',{timeout:60000});
  await expect(page.locator('[data-file-id]').filter({hasText:'new-synopsis-B.txt'}).locator('.status')).toHaveText('Ready',{timeout:60000});
- expect(failed).toBe(true);expect(navigations).toBe(0);expect(await page.evaluate(()=>(window as any).originalRoot===document.querySelector('.library-shell')&&(window as any).originalSearch===document.querySelector('#file-search'))).toBe(true);
+ expect(failed).toBe(true);expect(navigations).toBe(0);expect(await page.evaluate(()=>(window as any).originalRoot===document.querySelector('.lx-shell')&&(window as any).originalSearch===document.querySelector('#file-search'))).toBe(true);
  await expect(page.locator('#file-search')).toHaveValue('synopsis');expect(await page.locator('[data-select]:checked').count()).toBe(1);await expect(page.locator('#folder-name')).toHaveValue('Keep my unfinished folder');await page.screenshot({path:'test-results/real-api-upload-no-refresh.png',fullPage:true});
 });
 

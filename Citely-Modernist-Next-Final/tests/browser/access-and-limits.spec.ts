@@ -64,7 +64,7 @@ const limited = (questionsLeft: number, uploadsLeft: number, daily = false) => (
   questions: {used: 5 - questionsLeft, limit: 5, remaining: questionsLeft, daily_exhausted: daily},
   uploads: {used: 3 - uploadsLeft, limit: 3, remaining: uploadsLeft, daily_exhausted: false},
 });
-const openDoc = (page: Page) => page.locator('button.file-name[data-open="doc1"]').click();
+const openDoc = (page: Page) => page.locator('button.lx-name[data-open="doc1"]').click();
 
 test.describe('demo allowance in the workspace', () => {
   test.beforeEach(async ({page}) => { await signedIn(page); });
@@ -72,7 +72,7 @@ test.describe('demo allowance in the workspace', () => {
   test('questions and uploads left are shown', async ({page}) => {
     await mockApi(page, {usage: limited(4, 2)});
     await page.goto('studio.html?space=org');
-    const meter = page.locator('.library-title .usage-meter');
+    const meter = page.locator('.lx-side .usage-meter');
     await expect(meter).toHaveText('2 of 3 demo uploads left · up to 10 MB and 30 pages each');
     await expect(meter.locator('.usage-bar i.used')).toHaveCount(1);
     await expect(meter.locator('.usage-bar i:not(.used)')).toHaveCount(2);
@@ -115,7 +115,7 @@ test.describe('demo allowance in the workspace', () => {
   test('with no uploads left, Upload explains instead of opening', async ({page}) => {
     await mockApi(page, {usage: limited(3, 0)});
     await page.goto('studio.html?space=org');
-    await expect(page.locator('.library-title .usage-meter.exhausted')).toHaveText("You've used all 3 document uploads in this demo. Thank you for trying Citely!");
+    await expect(page.locator('.lx-side .usage-meter.exhausted')).toHaveText("You've used all 3 document uploads in this demo. Thank you for trying Citely!");
     await expect(page.locator('[data-upload]').first()).toHaveAttribute('data-exhausted', '');
     await page.locator('[data-upload]').first().click();
     await expect(page.locator('#toast')).toHaveText("You've used all 3 document uploads in this demo. Thank you for trying Citely!");
