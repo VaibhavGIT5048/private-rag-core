@@ -25,12 +25,13 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 
 # Stage 2: Models
 #
-# Only the FlashRank reranker now (tens of MB). Separate from the builder so
-# dependency bumps don't re-download it; fetch_models.py is its only input.
+# The FlashRank reranker and tiktoken's encoding files (tens of MB). Separate
+# from the builder so dependency bumps don't re-download them;
+# fetch_models.py is its only input.
 FROM python:3.11-slim AS models
 
 RUN --mount=type=cache,target=/root/.cache/pip \
-    pip install flashrank
+    pip install flashrank tiktoken
 ENV MODEL_DIR=/opt/models
 
 COPY docker/fetch_models.py /fetch_models.py
@@ -63,13 +64,15 @@ COPY --from=models --chown=appuser:appuser /opt/models /opt/models
 # Point FlashRank at the baked copy. Its default, data/flashrank_cache, lands
 # on the Azure Files share in production and is slow to read.
 ENV FLASHRANK_CACHE_DIR=/opt/models/flashrank \
+    TIKTOKEN_CACHE_DIR=/opt/models/tiktoken \
     EMBEDDING_BACKEND=cloudflare
 
 USER appuser
 WORKDIR /home/appuser/app
 
-# The reranker must be in the image, not fetched after every wake.
-RUN test -n "$(ls -A /opt/models/flashrank)"
+# The reranker and tokenizer files must be in the image, not fetched after
+# every wake. (CI also imports the app with networking off.)
+RUN test -n "$(ls -A /opt/models/flashrank)" && test -n "$(ls -A /opt/models/tiktoken)"
 
 # Copy application code
 COPY --chown=appuser:appuser APP/ ./APP/
