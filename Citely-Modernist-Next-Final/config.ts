@@ -57,6 +57,7 @@ export const ROUTES = {
   authAcceptPrivacyPolicy: '/auth/accept-privacy-policy',
   authRequestPasswordReset: '/auth/request-password-reset',
   authResetPassword: '/auth/reset-password',
+  accessApproval: '/access/approval',
 } as const
 
 // /health is cheap (server-side cached) but crosses the network; ingest runs one
