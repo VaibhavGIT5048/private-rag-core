@@ -165,8 +165,15 @@ class CloudflareEmbeddingTests(unittest.TestCase):
     def test_backend_setting_picks_the_provider(self):
         with patch.object(emb, "EMBEDDING_BACKEND", "cloudflare"):
             self.assertIsInstance(emb.build_default_embedding_provider(), emb.CloudflareEmbeddingProvider)
-        with patch.object(emb, "EMBEDDING_BACKEND", "torch"):
+        with patch.object(emb, "EMBEDDING_BACKEND", "torch"), patch.object(emb, "_local_model_installed", return_value=True):
             self.assertIsInstance(emb.build_default_embedding_provider(), emb.BgeEmbeddingProvider)
+
+    def test_a_leftover_local_setting_uses_cloudflare_when_the_model_is_not_installed(self):
+        with patch.object(emb, "EMBEDDING_BACKEND", "torch"), patch.object(emb, "_local_model_installed", return_value=False):
+            self.assertIsInstance(emb.build_default_embedding_provider(), emb.CloudflareEmbeddingProvider)
+            with patch.dict(os.environ, {"CLOUDFLARE_API_TOKEN": ""}):
+                with self.assertRaises(RuntimeError):
+                    emb.build_default_embedding_provider()
 
     def test_simultaneous_reservations_never_overshoot(self):
         import threading

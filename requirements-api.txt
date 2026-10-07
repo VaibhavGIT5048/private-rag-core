@@ -20,7 +20,6 @@ pyjwt
 bcrypt
 azure-communication-email
 httpx
-sentence-transformers
 slowapi
 azure-ai-documentintelligence
 # Native .xlsx pass (NATIVE_CHUNKS_XLSX). Pinned: citation anchors depend on

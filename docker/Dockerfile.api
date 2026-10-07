@@ -9,19 +9,13 @@ WORKDIR /app
 RUN python -m venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 
-# CPU-only torch, installed BEFORE the main requirements. PyPI's default
-# Linux torch wheel bundles full CUDA (nvidia-cublas/cudnn/triton/etc,
-# multiple GB) even though bge-m3 only ever runs on CPU here — the same
-# GPU-cost trap that ruled out Phi-4 managed compute, just showing up via a
-# transitive dependency instead of a model choice. Installing the CPU wheel
-# first satisfies sentence-transformers' `torch` requirement without pip
-# ever reaching for the CUDA build.
-RUN --mount=type=cache,target=/root/.cache/pip \
-    pip install torch --index-url https://download.pytorch.org/whl/cpu
-
 # Install dependencies. requirements-api.txt is the live-API subset of
 # requirements.txt (drops ragas/datasets/requests, which only the offline
 # eval script and Streamlit UI need) — smaller image, faster cold starts.
+# No torch and no sentence-transformers: embeddings come from the same
+# bge-m3 on Cloudflare Workers AI (APP/providers/embedding.py), which took
+# ~2.3GB of weights and the multi-GB torch install out of the image and
+# with them most of the cold start.
 # The cache mount persists pip's download/wheel cache across builds (in
 # BuildKit's build cache, not an image layer), so unchanged packages are
 # never re-downloaded even when requirements-api.txt changes.
@@ -31,19 +25,12 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 
 # Stage 2: Models
 #
-# Separate from the builder ON PURPOSE. The obvious place to fetch weights is
-# after the app's dependencies are installed — sentence-transformers is right
-# there — but a cache miss cascades to every later layer, so any
-# requirements-api.txt edit would re-download ~2.3GB. Keyed to fetch_models.py
-# alone, this layer survives dependency bumps and code changes alike, and only
-# a deliberate edit to the pins rebuilds it.
+# Only the FlashRank reranker now (tens of MB). Separate from the builder so
+# dependency bumps don't re-download it; fetch_models.py is its only input.
 FROM python:3.11-slim AS models
 
-# hf_transfer is a faster download backend; flashrank is needed to prefetch the
-# ranker through its own logic rather than guessing its URL. Neither pulls torch.
 RUN --mount=type=cache,target=/root/.cache/pip \
-    pip install "huggingface_hub[hf_transfer]" flashrank
-ENV HF_HUB_ENABLE_HF_TRANSFER=1
+    pip install flashrank
 ENV MODEL_DIR=/opt/models
 
 COPY docker/fetch_models.py /fetch_models.py
@@ -69,38 +56,20 @@ RUN useradd --create-home appuser
 RUN mkdir -p /home/appuser/app/data \
     && chown -R appuser:appuser /home/appuser/app/data
 
-# Model weights, baked in by the models stage. --chown during COPY rather than a
-# following chown -R: a separate ownership pass rewrites every file into a new
-# layer, which would put ~2.3GB into the image twice.
+# Reranker weights, baked in by the models stage. --chown during COPY rather
+# than a following chown -R, which would copy every file into a second layer.
 COPY --from=models --chown=appuser:appuser /opt/models /opt/models
 
-# Point every loader at the baked copies. NOT ~/.cache/huggingface, which
-# docker-compose bind-mounts for local dev — a mount there hides whatever the
-# image shipped and sends the app back to downloading at runtime. FLASHRANK_CACHE_DIR
-# likewise overrides a default of data/flashrank_cache, which lands on the Azure
-# Files share in production and is slow to read.
-#
-# BGE_MODEL_NAME is a filesystem path, not a repo id: fetch_models.py wrote the
-# weights to a plain directory precisely so loading never goes through the hub
-# cache, whose repo-id lookup needs a refs/main that a sha-pinned download does
-# not create. APP/providers/embedding.py reads this var.
-ENV BGE_MODEL_NAME=/opt/models/bge-m3 \
-    FLASHRANK_CACHE_DIR=/opt/models/flashrank
+# Point FlashRank at the baked copy. Its default, data/flashrank_cache, lands
+# on the Azure Files share in production and is slow to read.
+ENV FLASHRANK_CACHE_DIR=/opt/models/flashrank \
+    EMBEDDING_BACKEND=cloudflare
 
 USER appuser
 WORKDIR /home/appuser/app
 
-# Prove the bake actually resolves, with the network forced off. A wrong path
-# fails silently at runtime — the app just downloads again, which is the exact
-# behaviour this is meant to remove — so it is worth catching in the build. This
-# check already paid for itself once, catching the refs/main problem above.
-# Sits above the code COPYs so it stays cached across ordinary commits.
-RUN HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 python -c "\
-import os; \
-from sentence_transformers import SentenceTransformer; \
-m = SentenceTransformer(os.environ['BGE_MODEL_NAME'], device='cpu'); \
-v = m.encode(['offline bake check'], normalize_embeddings=True); \
-print('bge-m3 loaded offline from image, dim =', len(v[0]))"
+# The reranker must be in the image, not fetched after every wake.
+RUN test -n "$(ls -A /opt/models/flashrank)"
 
 # Copy application code
 COPY --chown=appuser:appuser APP/ ./APP/

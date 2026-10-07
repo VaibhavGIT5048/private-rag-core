@@ -307,7 +307,23 @@ class OpenAIEmbeddingProvider(EmbeddingProvider):
         return self._load().embed_query(text)
 
 
+def _local_model_installed() -> bool:
+    import importlib.util
+
+    return importlib.util.find_spec("sentence_transformers") is not None
+
+
 def build_default_embedding_provider() -> EmbeddingProvider:
     if EMBEDDING_BACKEND == "cloudflare":
         return CloudflareEmbeddingProvider()
+    if not _local_model_installed():
+        # The API image ships without torch. A leftover EMBEDDING_BACKEND=torch
+        # (say, an older environment setting) would otherwise fail on the first
+        # upload; the same model on Cloudflare gives the same vectors.
+        if os.getenv("CLOUDFLARE_ACCOUNT_ID") and os.getenv("CLOUDFLARE_API_TOKEN"):
+            print(f"⚠️ EMBEDDING_BACKEND={EMBEDDING_BACKEND} but the local model isn't installed; using bge-m3 on Cloudflare")
+            return CloudflareEmbeddingProvider()
+        raise RuntimeError(
+            f"EMBEDDING_BACKEND={EMBEDDING_BACKEND} needs the local model (pip install sentence-transformers), "
+            "or set EMBEDDING_BACKEND=cloudflare with CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN")
     return BgeEmbeddingProvider()

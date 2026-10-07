@@ -134,6 +134,25 @@ jobs:
         with:
           creds: ${{ secrets.AZURE_CREDENTIALS }}
 
+      - name: Check the environment can run this image
+        # The image embeds with bge-m3 on Cloudflare (no local model inside).
+        # An environment without the Cloudflare token would fail on its first
+        # upload, so refuse to deploy there instead of finding out from users.
+        uses: azure/cli@v2
+        with:
+          azcliversion: latest
+          inlineScript: |
+            REF=$(az containerapp show \
+              --name ${{ needs.resolve.outputs.app_name }} \
+              --resource-group ${{ env.RESOURCE_GROUP }} \
+              --query "properties.template.containers[0].env[?name=='CLOUDFLARE_API_TOKEN'].secretRef | [0]" -o tsv)
+            if [ "$REF" != "cloudflare-api-token" ]; then
+              echo "::error::${{ needs.resolve.outputs.app_name }} has no Cloudflare token. Add the secret 'cloudflare-api-token' and CLOUDFLARE_API_TOKEN=secretref:cloudflare-api-token first."
+              exit 1
+            fi
+            [ -n "${{ vars.CLOUDFLARE_ACCOUNT_ID }}" ] || { echo "::error::Repository variable CLOUDFLARE_ACCOUNT_ID is not set"; exit 1; }
+            echo "Cloudflare token present"
+
       - name: Deploy image to Container App
         uses: azure/cli@v2
         with:
@@ -147,7 +166,9 @@ jobs:
                 QUOTA_ENABLED=true \
                 "APP_PUBLIC_URL=${{ needs.resolve.outputs.env_name == 'production' && 'https://citelyapp.tech/' || 'https://citelyapp.tech/dev/' }}" \
                 "CITELY_ADMIN_EMAILS=${{ vars.CITELY_ADMIN_EMAILS }}" \
-                "CITELY_DEMO_RECIPIENT=${{ vars.CITELY_DEMO_RECIPIENT }}"
+                "CITELY_DEMO_RECIPIENT=${{ vars.CITELY_DEMO_RECIPIENT }}" \
+                EMBEDDING_BACKEND=cloudflare \
+                "CLOUDFLARE_ACCOUNT_ID=${{ vars.CLOUDFLARE_ACCOUNT_ID }}"
 
       - name: Get app URL
         id: url
@@ -188,11 +209,19 @@ jobs:
           for i in $(seq 1 18); do
             CODE=$(curl -s -o /tmp/ready.json -w "%{http_code}" --max-time 30 "$URL/ready" || echo "000")
             if [ "$CODE" = "200" ]; then
-              echo "Ready after ${i} attempt(s):"; cat /tmp/ready.json; exit 0
+              echo "Ready after ${i} attempt(s):"; cat /tmp/ready.json; break
             fi
             echo "  attempt $i: HTTP $CODE"; cat /tmp/ready.json 2>/dev/null; echo
             sleep 10
           done
-          echo "::error::Backend is live but dependencies never became ready"
-          cat /tmp/ready.json 2>/dev/null
+          [ "$CODE" = "200" ] || { echo "::error::Backend is live but dependencies never became ready"; cat /tmp/ready.json 2>/dev/null; exit 1; }
+          # One embedding through Cloudflare and the reranker, end to end: the
+          # warm-up only reports "warm" once both worked.
+          echo "Checking embeddings and the reranker via /warmup ..."
+          for i in $(seq 1 12); do
+            STATUS=$(curl -s -X POST --max-time 30 "$URL/warmup" | grep -o '"status":"[a-z]*"')
+            [ "$STATUS" = '"status":"warm"' ] && { echo "Embeddings and reranker work"; exit 0; }
+            echo "  attempt $i: $STATUS"; sleep 5
+          done
+          echo "::error::Warm-up never completed: embeddings (Cloudflare) or the reranker are failing"
           exit 1
