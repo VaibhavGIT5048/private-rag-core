@@ -55,6 +55,10 @@ class CloudflareEmbeddingTests(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
         db.init_db()
+        ledger = patch.object(emb, "_LEDGER", emb._DailyTokenLedger())
+        ledger.start()
+        self.addCleanup(ledger.stop)
+        self.addCleanup(lambda: emb._LEDGER.save())   # runs first: no write left in flight at cleanup
         self.provider = emb.CloudflareEmbeddingProvider()
         self.client = FakeClient()
         self.provider._client = self.client
@@ -97,28 +101,22 @@ class CloudflareEmbeddingTests(unittest.TestCase):
 
     def test_budget_counts_what_cloudflare_billed(self):
         self.provider.embed_documents(["a" * 100, "b" * 50])
+        self.assertEqual(emb._LEDGER.used(self.provider._day()), 2 * 100)   # the reported padded tokens, not our overestimate
+
+    def test_the_count_is_saved_off_the_request_path_and_survives_a_restart(self):
+        self.provider.embed_documents(["a" * 100])
+        emb._LEDGER.save()
         day = self.provider._day()
         with db._connect() as conn:
-            used = conn.execute("SELECT used FROM usage_daily WHERE day = ? AND kind = 'cloudflare_embedding_tokens'", (day,)).fetchone()["used"]
-        self.assertEqual(used, 2 * 100)   # the reported padded tokens, not our overestimate
+            row = conn.execute("SELECT used FROM usage_daily WHERE day = ? AND kind = 'cloudflare_embedding_tokens'", (day,)).fetchone()
+        self.assertEqual(row["used"], 100)
+        self.assertEqual(emb._DailyTokenLedger().used(day), 100)   # a new process after scale-to-zero
 
     def test_a_failed_request_gives_its_reservation_back(self):
         self.client.queue = [FakeResponse(400, text="bad")]
         with self.assertRaises(RuntimeError):
             self.provider.embed_documents(["a" * 100])
-        with db._connect() as conn:
-            row = conn.execute("SELECT used FROM usage_daily WHERE kind = 'cloudflare_embedding_tokens'").fetchone()
-        self.assertEqual(row["used"], 0)
-
-    def test_counts_tokens_against_todays_budget_and_stops_before_cloudflare(self):
-        # First call is billed 100 tokens; the second fits (100 + its estimate);
-        # the third would go over and is refused before reaching Cloudflare.
-        with patch.object(emb, "daily_token_budget", return_value=100 + emb.estimated_tokens("x" * 100)):
-            self.provider.embed_documents(["x" * 100])
-            self.provider.embed_documents(["x" * 100])
-            with self.assertRaises(emb.EmbeddingCapacityError):
-                self.provider.embed_documents(["x" * 100])
-        self.assertEqual(len(self.client.calls), 2)   # the refused one never reached Cloudflare
+        self.assertEqual(emb._LEDGER.used(self.provider._day()), 0)
 
     def test_budget_is_80_percent_of_the_free_allowance(self):
         self.assertEqual(emb.CLOUDFLARE_DAILY_NEURON_BUDGET, 8000)
@@ -172,8 +170,23 @@ class CloudflareEmbeddingTests(unittest.TestCase):
         with patch.object(emb, "EMBEDDING_BACKEND", "torch"), patch.object(emb, "_local_model_installed", return_value=False):
             self.assertIsInstance(emb.build_default_embedding_provider(), emb.CloudflareEmbeddingProvider)
             with patch.dict(os.environ, {"CLOUDFLARE_API_TOKEN": ""}):
+                provider = emb.build_default_embedding_provider()   # the app still starts...
                 with self.assertRaises(RuntimeError):
-                    emb.build_default_embedding_provider()
+                    provider.embed_query("q")                         # ...only embedding fails
+
+    def test_missing_cloudflare_settings_never_stop_the_app_starting(self):
+        with patch.object(emb, "EMBEDDING_BACKEND", "cloudflare"), patch.dict(os.environ, {"CLOUDFLARE_ACCOUNT_ID": ""}):
+            provider = emb.build_default_embedding_provider()
+            self.assertIsInstance(provider, emb.UnavailableEmbeddingProvider)
+            with self.assertRaisesRegex(RuntimeError, "CLOUDFLARE_ACCOUNT_ID"):
+                provider.embed_documents(["a"])
+
+    def test_simultaneous_ledger_reservations_never_overshoot(self):
+        import threading
+        ledger, granted = emb._DailyTokenLedger(), []
+        threads = [threading.Thread(target=lambda: granted.append(ledger.reserve("2026-10-07", 10, 100))) for _ in range(25)]
+        [t.start() for t in threads]; [t.join() for t in threads]
+        self.assertEqual(granted.count(True), 10)
 
     def test_simultaneous_reservations_never_overshoot(self):
         import threading
