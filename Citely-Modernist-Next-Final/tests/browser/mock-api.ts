@@ -16,6 +16,8 @@ export type MockOptions = {
   uploadAttempts?: ('abort' | '503' | 'lost')[];
   catalogPutDelayMs?: number;        // slow catalog saves (e.g. a waking server)
   catalogPutLostOnce?: boolean;      // the first catalog save is stored, but its response is lost
+  usage?: any;                       // /me/usage body (absent = 404, read as unlimited)
+  queryLimit?: {header: string; message: string};   // every /query answers 429 with this demo limit
 };
 
 export async function mockApi(page: Page, opts: MockOptions = {}) {
@@ -107,6 +109,12 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
       const conv = path.split('/')[2];
       if (method === 'PUT') { const n = notes.get(conv) || {content: '', revision: 0}; notes.set(conv, {content: body.content, revision: n.revision + 1}); data = {conversation_id: conv, ...notes.get(conv)}; }
       else data = {conversation_id: conv, workspace_id: 'org', ...(notes.get(conv) || {content: '', revision: 0})};
+    }
+    else if (path === '/me/usage') {
+      if (opts.usage) data = opts.usage; else { status = 404; data = {detail: 'Not found'}; }
+    }
+    else if (path === '/query' && opts.queryLimit) {
+      return route.fulfill({status: 429, contentType: 'application/json', headers: {'X-Citely-Limit': opts.queryLimit.header, 'Access-Control-Expose-Headers': 'X-Citely-Limit'}, body: JSON.stringify({detail: opts.queryLimit.message})});
     }
     else if (path === '/query') {
       if (opts.queryDelayMs) await new Promise(r => setTimeout(r, opts.queryDelayMs));

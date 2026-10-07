@@ -160,6 +160,32 @@ CREATE TABLE IF NOT EXISTS storage_reservations (
     bytes INTEGER NOT NULL,
     created_at TEXT NOT NULL
 );
+
+-- People the admin approved from an access-request email. Keyed by the
+-- canonical address (see APP/access_control.canonical_email), so an approval
+-- covers that inbox however its address is spelled.
+CREATE TABLE IF NOT EXISTS access_approvals (
+    email_canonical TEXT PRIMARY KEY,
+    email TEXT NOT NULL,
+    approved_at TEXT NOT NULL
+);
+
+-- Usage counted against the demo limits: per account in total, and across
+-- everyone per day. Taken under BEGIN IMMEDIATE before any cost is incurred,
+-- and given back if the work then fails.
+CREATE TABLE IF NOT EXISTS usage_totals (
+    owner_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    used INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (owner_id, kind)
+);
+
+CREATE TABLE IF NOT EXISTS usage_daily (
+    day TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    used INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, kind)
+);
 """
 
 
@@ -220,6 +246,10 @@ _MIGRATIONS = (
     # JSON anchor of a highlight made in a format-native viewer (spreadsheet
     # cells). NULL for every existing annotation, which keeps page offsets.
     "ALTER TABLE annotations ADD COLUMN anchor TEXT",
+    # The inbox an address delivers to (Gmail dots and "+tag" removed), so one
+    # mailbox cannot hold several accounts. Filled in for existing rows below.
+    "ALTER TABLE users ADD COLUMN email_canonical TEXT",
+    "CREATE INDEX IF NOT EXISTS idx_users_email_canonical ON users(email_canonical)",
 )
 
 
@@ -231,6 +261,9 @@ def init_db() -> None:
                 conn.execute(migration)
             except sqlite3.OperationalError:
                 pass  # column already exists
+        from APP.access_control import canonical_email
+        for row in conn.execute("SELECT id, email FROM users WHERE email_canonical IS NULL").fetchall():
+            conn.execute("UPDATE users SET email_canonical = ? WHERE id = ?", (canonical_email(row["email"]), row["id"]))
 
 
 # --------------------------------------------------------------------------- #
@@ -260,13 +293,106 @@ def get_user_by_identity(provider: str, provider_user_id: str) -> sqlite3.Row | 
 
 
 def create_user(email: str, *, password_hash: str | None = None, email_verified: bool = False) -> str:
+    from APP.access_control import canonical_email
     user_id = _new_id()
     with _connect() as conn:
         conn.execute(
-            "INSERT INTO users (id, email, email_verified, password_hash, created_at) VALUES (?, ?, ?, ?, ?)",
-            (user_id, email, int(email_verified), password_hash, _now()),
+            "INSERT INTO users (id, email, email_verified, password_hash, created_at, email_canonical) VALUES (?, ?, ?, ?, ?, ?)",
+            (user_id, email, int(email_verified), password_hash, _now(), canonical_email(email)),
         )
     return user_id
+
+
+def get_user_by_canonical_email(canonical: str) -> sqlite3.Row | None:
+    with _connect() as conn:
+        return conn.execute(
+            "SELECT * FROM users WHERE email_canonical = ? ORDER BY email_verified DESC, created_at LIMIT 1", (canonical,)
+        ).fetchone()
+
+
+def set_password_hash(user_id: str, password_hash: str) -> None:
+    with _connect() as conn:
+        conn.execute("UPDATE users SET password_hash = ? WHERE id = ?", (password_hash, user_id))
+
+
+# --------------------------------------------------------------------------- #
+# Access approvals
+# --------------------------------------------------------------------------- #
+
+def approve_access(email: str) -> bool:
+    """Records an approval; False if that inbox was already approved."""
+    from APP.access_control import canonical_email, normalize_email
+    with _connect() as conn:
+        cursor = conn.execute(
+            "INSERT OR IGNORE INTO access_approvals (email_canonical, email, approved_at) VALUES (?, ?, ?)",
+            (canonical_email(email), normalize_email(email), _now()),
+        )
+        return cursor.rowcount == 1
+
+
+def is_access_approved(email: str) -> bool:
+    from APP.access_control import canonical_email
+    with _connect() as conn:
+        return conn.execute(
+            "SELECT 1 FROM access_approvals WHERE email_canonical = ?", (canonical_email(email),)
+        ).fetchone() is not None
+
+
+# --------------------------------------------------------------------------- #
+# Usage limits
+# --------------------------------------------------------------------------- #
+
+class UsageLimitReached(Exception):
+    """scope is "account" (this person's total) or "daily" (everyone, today)."""
+
+    def __init__(self, kind: str, scope: str):
+        super().__init__(f"{kind} limit reached ({scope})")
+        self.kind, self.scope = kind, scope
+
+
+def reserve_usage(owner_id: str, kind: str, *, per_account: int, daily: int, day: str) -> None:
+    """Counts one use, or raises UsageLimitReached without counting. The
+    check and the increment happen in one write transaction, so simultaneous
+    requests can never exceed either limit."""
+    with _immediate() as conn:
+        mine = conn.execute("SELECT used FROM usage_totals WHERE owner_id = ? AND kind = ?", (owner_id, kind)).fetchone()
+        today = conn.execute("SELECT used FROM usage_daily WHERE day = ? AND kind = ?", (day, kind)).fetchone()
+        if (mine["used"] if mine else 0) >= per_account:
+            raise UsageLimitReached(kind, "account")
+        if (today["used"] if today else 0) >= daily:
+            raise UsageLimitReached(kind, "daily")
+        conn.execute("INSERT INTO usage_totals (owner_id, kind, used) VALUES (?, ?, 1) "
+                     "ON CONFLICT(owner_id, kind) DO UPDATE SET used = used + 1", (owner_id, kind))
+        conn.execute("INSERT INTO usage_daily (day, kind, used) VALUES (?, ?, 1) "
+                     "ON CONFLICT(day, kind) DO UPDATE SET used = used + 1", (day, kind))
+
+
+def add_daily_amount(day: str, kind: str, amount: int, *, cap: int) -> bool:
+    """Adds amount to the day's running total for kind, unless that would go
+    over cap; returns whether it was added. A negative amount (a correction)
+    is always applied, never below zero. One write transaction, so
+    simultaneous callers can't overshoot together."""
+    with _immediate() as conn:
+        row = conn.execute("SELECT used FROM usage_daily WHERE day = ? AND kind = ?", (day, kind)).fetchone()
+        if amount > 0 and (row["used"] if row else 0) + amount > cap:
+            return False
+        conn.execute("INSERT INTO usage_daily (day, kind, used) VALUES (?, ?, MAX(?, 0)) "
+                     "ON CONFLICT(day, kind) DO UPDATE SET used = MAX(used + ?, 0)", (day, kind, amount, amount))
+        return True
+
+
+def release_usage(owner_id: str, kind: str, *, day: str) -> None:
+    """Gives back one use counted by reserve_usage (the work failed)."""
+    with _immediate() as conn:
+        conn.execute("UPDATE usage_totals SET used = MAX(used - 1, 0) WHERE owner_id = ? AND kind = ?", (owner_id, kind))
+        conn.execute("UPDATE usage_daily SET used = MAX(used - 1, 0) WHERE day = ? AND kind = ?", (day, kind))
+
+
+def usage_counts(owner_id: str, day: str) -> dict:
+    with _connect() as conn:
+        mine = {r["kind"]: r["used"] for r in conn.execute("SELECT kind, used FROM usage_totals WHERE owner_id = ?", (owner_id,))}
+        today = {r["kind"]: r["used"] for r in conn.execute("SELECT kind, used FROM usage_daily WHERE day = ?", (day,))}
+    return {"account": mine, "daily": today}
 
 
 def set_email_verified(user_id: str) -> None:

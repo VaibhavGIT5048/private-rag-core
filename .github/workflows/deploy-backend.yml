@@ -1,25 +1,23 @@
 name: Deploy backend to Azure
 
-# Branch → environment mapping:
-#   develop → dev/staging (rag-api-staging) — deploys automatically
-#   main    → production  (rag-api)         — MANUAL ONLY
+# Environments:
+#   staging    → dev (rag-api-staging): deployed automatically by CI after a
+#                push to develop that changes the API image.
+#   production → rag-api: MANUAL ONLY, after the change has been checked on dev:
+#                gh workflow run deploy-backend.yml --ref main -f target=production
 #
-# Production is deliberately not on the push trigger. Merging to main used to
-# ship straight to the live app, which left no gap to exercise a change on the
-# dev environment first. Promote with:
-#   Actions → "Deploy backend to Azure" → Run workflow → target: production
-# (or `gh workflow run deploy-backend.yml -f target=production`).
-#
-# Both paths run the full test suite first; a failing test blocks the deploy.
+# Deploys reuse the image the pull request already built and checked, found
+# by its content tag (.github/scripts/image-tag.sh): production runs exactly
+# the image dev ran, and nothing is rebuilt. Only when no such image exists
+# (a direct push to develop, a Dependabot change) is it built here, with the
+# same start check as on a pull request. Tests gate this in CI before it runs.
 
 on:
-  push:
-    branches: [develop]
-    paths:
-      - 'APP/**'
-      - 'docker/Dockerfile.api'
-      - 'requirements-api.txt'
-      - '.github/workflows/deploy-backend.yml'
+  workflow_call:
+    inputs:
+      target:
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       target:
@@ -33,61 +31,28 @@ permissions:
   contents: read
   packages: write
 
+concurrency:
+  # One deploy per environment at a time; a newer one waits instead of
+  # cancelling a deploy halfway.
+  group: deploy-backend-${{ inputs.target }}
+  cancel-in-progress: false
+
 env:
   IMAGE: ghcr.io/vaibhavgit5048/private-rag-core-api
   RESOURCE_GROUP: rag-api-rg
 
 jobs:
-  test:
-    name: Tests
+  image:
+    name: Find or build the image
     runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-          cache: pip
-          cache-dependency-path: requirements-api.txt
-      - run: pip install -r requirements-api.txt
-      - run: python -m unittest discover -s tests -v
-      - run: python -c "import APP.main"
-
-  resolve:
-    name: Resolve target environment
-    runs-on: ubuntu-latest
-    needs: test
     outputs:
-      env_name: ${{ steps.pick.outputs.env_name }}
-      app_name: ${{ steps.pick.outputs.app_name }}
-      tag: ${{ steps.pick.outputs.tag }}
-    steps:
-      - id: pick
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TARGET="${{ inputs.target }}"
-          elif [ "${{ github.ref }}" = "refs/heads/main" ]; then
-            TARGET="production"
-          else
-            TARGET="staging"
-          fi
-
-          if [ "$TARGET" = "production" ]; then
-            echo "env_name=production" >> $GITHUB_OUTPUT
-            echo "app_name=rag-api"    >> $GITHUB_OUTPUT
-            echo "tag=latest"          >> $GITHUB_OUTPUT
-          else
-            echo "env_name=staging"        >> $GITHUB_OUTPUT
-            echo "app_name=rag-api-staging" >> $GITHUB_OUTPUT
-            echo "tag=staging"             >> $GITHUB_OUTPUT
-          fi
-          echo "Deploying to $TARGET"
-
-  build:
-    name: Build and push image
-    runs-on: ubuntu-latest
-    needs: resolve
+      tag: ${{ steps.tag.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Image tag
+        id: tag
+        run: echo "tag=$(.github/scripts/image-tag.sh)" | tee -a "$GITHUB_OUTPUT"
 
       - uses: docker/login-action@v3
         with:
@@ -95,44 +60,76 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: docker/setup-buildx-action@v3
+      - name: Already built?
+        id: exists
+        run: |
+          if docker buildx imagetools inspect "$IMAGE:${{ steps.tag.outputs.tag }}" >/dev/null 2>&1; then
+            echo "Reusing ${{ steps.tag.outputs.tag }}, built and checked earlier: no build"
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No image for these files yet: building it"
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
 
-      - name: Build and push
+      - uses: docker/setup-buildx-action@v3
+        if: steps.exists.outputs.exists != 'true'
+
+      - name: Build the API image
+        if: steps.exists.outputs.exists != 'true'
         uses: docker/build-push-action@v6
         with:
           context: .
           file: docker/Dockerfile.api
-          push: true
-          build-args: |
-            GIT_SHA=${{ github.sha }}
-          # The immutable :sha tag is what actually gets deployed, so a rollback
-          # is just re-pointing the app at an older sha.
-          tags: |
-            ${{ env.IMAGE }}:${{ needs.resolve.outputs.tag }}
-            ${{ env.IMAGE }}:${{ github.sha }}
-          # Registry cache rather than type=gha. The image now carries a ~2.3GB
-          # baked-model layer on top of torch, and GitHub's Actions cache is
-          # capped near 10GB per repo with LRU eviction — under mode=max that
-          # thrashes, the model layer gets evicted, and every build re-downloads
-          # the weights, defeating the bake. GHCR has no such cap and already
-          # hosts the image being pushed.
-          cache-from: type=registry,ref=${{ env.IMAGE }}:buildcache
-          cache-to: type=registry,ref=${{ env.IMAGE }}:buildcache,mode=max
+          load: true
+          push: false
+          provenance: false
+          tags: ${{ env.IMAGE }}:${{ steps.tag.outputs.tag }}
+          build-args: IMAGE_VERSION=${{ steps.tag.outputs.tag }}
+          cache-from: type=gha,scope=api
+          cache-to: type=gha,scope=api,mode=max
+
+      - name: Prove the image works
+        if: steps.exists.outputs.exists != 'true'
+        run: .github/scripts/image-check.sh "$IMAGE:${{ steps.tag.outputs.tag }}"
+
+      - name: Push it
+        if: steps.exists.outputs.exists != 'true'
+        run: docker push "$IMAGE:${{ steps.tag.outputs.tag }}"
 
   deploy:
-    name: Deploy to ${{ needs.resolve.outputs.env_name }}
+    name: Deploy to ${{ inputs.target }}
     runs-on: ubuntu-latest
-    needs: [resolve, build]
+    needs: image
     # Attach to a GitHub Environment so production can require manual approval
     # (Settings → Environments → production → required reviewers).
     environment:
-      name: ${{ needs.resolve.outputs.env_name }}
+      name: ${{ inputs.target }}
       url: ${{ steps.url.outputs.app_url }}
+    env:
+      APP_NAME: ${{ inputs.target == 'production' && 'rag-api' || 'rag-api-staging' }}
+      TAG: ${{ needs.image.outputs.tag }}
     steps:
       - name: Azure login
         uses: azure/login@v2
         with:
           creds: ${{ secrets.AZURE_CREDENTIALS }}
+
+      - name: Check the environment can run this image
+        # The image embeds with bge-m3 on Cloudflare (no local model inside).
+        # An environment without the Cloudflare token would fail on its first
+        # upload, so refuse to deploy there instead of finding out from users.
+        uses: azure/cli@v2
+        with:
+          azcliversion: latest
+          inlineScript: |
+            REF=$(az containerapp show --name "$APP_NAME" --resource-group "$RESOURCE_GROUP" \
+              --query "properties.template.containers[0].env[?name=='CLOUDFLARE_API_TOKEN'].secretRef | [0]" -o tsv)
+            if [ "$REF" != "cloudflare-api-token" ]; then
+              echo "::error::$APP_NAME has no Cloudflare token. Add the secret 'cloudflare-api-token' and CLOUDFLARE_API_TOKEN=secretref:cloudflare-api-token first."
+              exit 1
+            fi
+            [ -n "${{ vars.CLOUDFLARE_ACCOUNT_ID }}" ] || { echo "::error::Repository variable CLOUDFLARE_ACCOUNT_ID is not set"; exit 1; }
+            echo "Cloudflare token present"
 
       - name: Deploy image to Container App
         uses: azure/cli@v2
@@ -140,10 +137,32 @@ jobs:
           azcliversion: latest
           inlineScript: |
             az containerapp update \
-              --name ${{ needs.resolve.outputs.app_name }} \
-              --resource-group ${{ env.RESOURCE_GROUP }} \
-              --image ${{ env.IMAGE }}:${{ github.sha }} \
-              --set-env-vars ORIGINALS_ENABLED=true NATIVE_CHUNKS_XLSX=true NATIVE_CHUNKS_PPTX=true
+              --name "$APP_NAME" \
+              --resource-group "$RESOURCE_GROUP" \
+              --image "$IMAGE:$TAG" \
+              --cpu 1.0 --memory 2Gi \
+              --set-env-vars ORIGINALS_ENABLED=true NATIVE_CHUNKS_XLSX=true NATIVE_CHUNKS_PPTX=true \
+                QUOTA_ENABLED=true \
+                "APP_PUBLIC_URL=${{ inputs.target == 'production' && 'https://citelyapp.tech/' || 'https://citelyapp.tech/dev/' }}" \
+                "CITELY_ADMIN_EMAILS=${{ vars.CITELY_ADMIN_EMAILS }}" \
+                "CITELY_DEMO_RECIPIENT=${{ vars.CITELY_DEMO_RECIPIENT }}" \
+                EMBEDDING_BACKEND=cloudflare \
+                "CLOUDFLARE_ACCOUNT_ID=${{ vars.CLOUDFLARE_ACCOUNT_ID }}" \
+                "DEPLOYED_COMMIT=${{ github.sha }}"
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Label the image with its environment
+        # :staging / :latest point at whatever each environment runs (a copy
+        # inside the registry, nothing is rebuilt or downloaded). The cleanup
+        # job never deletes an image carrying one of these.
+        run: |
+          LABEL=${{ inputs.target == 'production' && 'latest' || 'staging' }}
+          docker buildx imagetools create -t "$IMAGE:$LABEL" "$IMAGE:$TAG"
 
       - name: Get app URL
         id: url
@@ -151,9 +170,7 @@ jobs:
         with:
           azcliversion: latest
           inlineScript: |
-            FQDN=$(az containerapp show \
-              --name ${{ needs.resolve.outputs.app_name }} \
-              --resource-group ${{ env.RESOURCE_GROUP }} \
+            FQDN=$(az containerapp show --name "$APP_NAME" --resource-group "$RESOURCE_GROUP" \
               --query properties.configuration.ingress.fqdn -o tsv)
             echo "app_url=https://$FQDN" >> $GITHUB_OUTPUT
             echo "Deployed to https://$FQDN"
@@ -163,32 +180,35 @@ jobs:
         # healthy — a green deploy step alone doesn't prove the app works.
         run: |
           URL="${{ steps.url.outputs.app_url }}"
-          # /health is liveness only (the process answers); /ready is the
-          # dependency gate (Qdrant + chat model probed and fresh). A deploy
-          # passes only when both succeed — the same guarantee the old
-          # "status":"ok" check gave, now without an LLM call per request.
-          # The previous revision keeps answering while the new one pulls its
-          # image (163 s measured), so liveness alone proved nothing: wait until
-          # /health reports this exact commit.
-          echo "Waiting for $URL/health to report ${{ github.sha }} ..."
+          # The previous revision keeps answering while the new one starts, and
+          # production may run the very same image as before, so wait until
+          # /health reports this deployment's commit.
+          echo "Waiting for $URL/health to report commit ${{ github.sha }} ..."
           LIVE=""
           for i in $(seq 1 42); do
             CODE=$(curl -s -o /tmp/health.json -w "%{http_code}" --max-time 30 "$URL/health" || echo "000")
-            if [ "$CODE" = "200" ] && grep -q '"version":"${{ github.sha }}"' /tmp/health.json; then
+            if [ "$CODE" = "200" ] && grep -q '"commit":"${{ github.sha }}"' /tmp/health.json; then
               LIVE=1; echo "New revision live after ${i} attempt(s)"; break; fi
-            echo "  attempt $i: HTTP $CODE $(grep -o '"version":"[^"]*"' /tmp/health.json 2>/dev/null)"
+            echo "  attempt $i: HTTP $CODE $(grep -o '"commit":"[^"]*"' /tmp/health.json 2>/dev/null)"
             sleep 10
           done
           [ -n "$LIVE" ] || { echo "::error::The new revision never started answering"; exit 1; }
+          # /ready is the dependency gate (Qdrant + chat model probed and fresh).
           echo "Waiting for $URL/ready (dependencies) ..."
           for i in $(seq 1 18); do
             CODE=$(curl -s -o /tmp/ready.json -w "%{http_code}" --max-time 30 "$URL/ready" || echo "000")
-            if [ "$CODE" = "200" ]; then
-              echo "Ready after ${i} attempt(s):"; cat /tmp/ready.json; exit 0
-            fi
+            if [ "$CODE" = "200" ]; then echo "Ready after ${i} attempt(s)"; break; fi
             echo "  attempt $i: HTTP $CODE"; cat /tmp/ready.json 2>/dev/null; echo
             sleep 10
           done
-          echo "::error::Backend is live but dependencies never became ready"
-          cat /tmp/ready.json 2>/dev/null
+          [ "$CODE" = "200" ] || { echo "::error::Backend is live but dependencies never became ready"; cat /tmp/ready.json 2>/dev/null; exit 1; }
+          # One embedding through Cloudflare and the reranker, end to end: the
+          # warm-up only reports "warm" once both worked.
+          echo "Checking embeddings and the reranker via /warmup ..."
+          for i in $(seq 1 12); do
+            STATUS=$(curl -s -X POST --max-time 30 "$URL/warmup" | grep -o '"status":"[a-z]*"')
+            [ "$STATUS" = '"status":"warm"' ] && { echo "Embeddings and reranker work"; exit 0; }
+            echo "  attempt $i: $STATUS"; sleep 5
+          done
+          echo "::error::Warm-up never completed: embeddings (Cloudflare) or the reranker are failing"
           exit 1

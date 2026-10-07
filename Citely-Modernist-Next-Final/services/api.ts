@@ -20,13 +20,16 @@ export class ApiError extends Error {
   readonly status: number | null
   readonly detail: string
   readonly requestId: string | null
+  /** Which demo limit refused this request ("question-account", "upload-daily", …), if any. */
+  readonly limit: string | null
 
-  constructor(status: number | null, detail: string, requestId: string | null) {
+  constructor(status: number | null, detail: string, requestId: string | null, limit: string | null = null) {
     super(detail)
     this.name = 'ApiError'
     this.status = status
     this.detail = detail
     this.requestId = requestId
+    this.limit = limit
   }
 
   /** 404 from /query means the document has no index yet — an empty state, not an error. */
@@ -148,7 +151,7 @@ export async function request<T>(path: string, opts: RequestOptions): Promise<T>
       typeof bodyRecord.detail === 'string'
         ? bodyRecord.detail
         : `HTTP ${response.status} ${response.statusText}`.trim()
-    throw new ApiError(response.status, detail, bodyRequestId ?? headerRequestId)
+    throw new ApiError(response.status, detail, bodyRequestId ?? headerRequestId, response.headers.get('X-Citely-Limit'))
   }
 
   return payload as T
@@ -201,11 +204,11 @@ export function warmup() {
 // Auth
 // ---------------------------------------------------------------------------
 
-export function signUpEmail(email: string, password: string) {
+export function signUpEmail(email: string, password: string, turnstileToken?: string) {
   return request<{ detail: string }>(ROUTES.authSignup, {
     method: 'POST',
     headers: jsonHeaders,
-    body: JSON.stringify({ email, password }),
+    body: JSON.stringify({ email, password, turnstile_token: turnstileToken || undefined }),
     timeout: TIMEOUTS.auth,
     skipAuthRedirect: true,
   })
@@ -379,6 +382,19 @@ export function ingestAsync(params: IngestParams, signal?: AbortSignal) {
     timeout: TIMEOUTS.upload,
     signal,
   })
+}
+
+export interface UsageSnapshot {
+  limited: boolean
+  max_upload_mb?: number
+  max_pages?: number
+  uploads?: { used: number; limit: number; remaining: number; daily_exhausted: boolean }
+  questions?: { used: number; limit: number; remaining: number; daily_exhausted: boolean }
+}
+
+/** The account's demo allowance; `limited: false` for the admin or when limits are off. */
+export function getUsage(signal?: AbortSignal) {
+  return request<UsageSnapshot>('/me/usage', { headers: authHeaders(), timeout: TIMEOUTS.health, signal })
 }
 
 export function getIngestJob(jobId: string, signal?: AbortSignal) {

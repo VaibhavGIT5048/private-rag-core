@@ -38,7 +38,7 @@ export const adapter = {
   catch { report('offline'); }
  },
  signIn: async (email: string, password: string) => store(await api.signInEmail(email,password)),
- signUp: async (email: string, password: string, fullName: string) => { await api.signUpEmail(email,password); sessionStorage.setItem("citely.pending-profile",JSON.stringify({email,name:fullName.trim()})); },
+ signUp: async (email: string, password: string, turnstileToken?: string) => { await api.signUpEmail(email.trim(),password,turnstileToken); },
  signOut: async () => { localStorage.removeItem(STORAGE_KEYS.jwt); localStorage.removeItem(STORAGE_KEYS.user); clearSnapshots(); window.dispatchEvent(new Event('rag:signed-out')); },
  oauthStart: async (provider: 'google' | 'github') => {
   const clientId = provider === 'google' ? GOOGLE_CLIENT_ID : GITHUB_CLIENT_ID;

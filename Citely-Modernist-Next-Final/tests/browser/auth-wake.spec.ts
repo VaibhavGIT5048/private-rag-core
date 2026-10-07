@@ -41,11 +41,13 @@ test('a wrong password is not retried', async ({page}) => {
   expect(attempts).toBe(1);
 });
 
-test('legacy sign-up links lead to demo requests without creating an account', async ({page}) => {
+test('the sign-up link opens account creation for approved people, and points others to request access', async ({page}) => {
   const api = await mockApi(page);
   await page.goto('signin/?mode=signup');
-  await expect(page).toHaveURL(/\/try-demo\//);
-  await expect(page.getByRole('heading', {name: 'Try Citely.'})).toBeVisible();
+  await expect(page.getByRole('heading', {name: 'Create your account.'})).toBeVisible();
+  await expect(page.getByText('Use the email address your access was approved for.')).toBeVisible();
+  await page.getByRole('button', {name: 'Already have an account? Log in'}).click();
+  await expect(page.getByRole('link', {name: /Request demo access/})).toHaveAttribute('href', /try-demo/);
   expect(api.log.filter(r => r.path === '/auth/signup').length).toBe(0);
 });
 

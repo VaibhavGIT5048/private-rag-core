@@ -15,12 +15,15 @@ import structlog
 import uvicorn
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
-from slowapi.util import get_remote_address
 
-from APP import auth, db, jobs
+import html
+import sqlite3
+
+from APP import access_control as ac
+from APP import auth, db, jobs, usage
 from APP.health import DependencyMonitor
 from APP.demo_access import DemoRequest, require_approved_access, deliver_demo_request
 from APP.rag import originals
@@ -30,6 +33,7 @@ from APP.auth import email as otp_email
 from APP.rag.service import RAGService
 from APP.rag.evidence import codepoint_offset
 from APP.rag.vector_store import warm_reranker
+from APP.providers.embedding import EmbeddingCapacityError
 from APP.auth import get_current_user
 from APP.jobs import job_store
 from APP.schemas import (
@@ -75,7 +79,22 @@ def _utc_now_iso() -> str:
 # general slowapi rate limiting; OTP endpoints are a standing abuse target
 # regardless of overall traffic, so this can't wait for Phase 2 to land.
 _otp_last_sent: dict[str, float] = {}
+_otp_send_lock = threading.Lock()
 OTP_RESEND_COOLDOWN_SECONDS = 60
+
+
+def _claim_otp_slot(email_address: str) -> float | None:
+    """Claims the right to send a code to this address now, or returns None
+    if one went out within the cooldown. Claimed before sending, under a
+    lock: checking first and recording after the email left let presses
+    arriving in between each send a code (seen as 2-4 codes for 4 presses)."""
+    with _otp_send_lock:
+        last = _otp_last_sent.get(email_address)
+        now = time.monotonic()
+        if last is not None and now - last < OTP_RESEND_COOLDOWN_SECONDS:
+            return None
+        _otp_last_sent[email_address] = now
+        return now
 
 # Same reasoning, same shape, for password-reset requests.
 _reset_last_sent: dict[str, float] = {}
@@ -85,6 +104,9 @@ INGEST_RATE_LIMIT = os.getenv("INGEST_RATE_LIMIT", "10/hour")
 QUERY_RATE_LIMIT = os.getenv("QUERY_RATE_LIMIT", "60/hour")
 LOGIN_RATE_LIMIT = os.getenv("LOGIN_RATE_LIMIT", "10/minute")
 PASSWORD_RESET_RATE_LIMIT = os.getenv("PASSWORD_RESET_RATE_LIMIT", "5/minute")
+# New accounts per visitor address per day. Generous enough for a shared
+# network (an event's Wi-Fi), tight enough to stop mass sign-ups.
+SIGNUP_RATE_LIMIT = os.getenv("SIGNUP_RATE_LIMIT", "20/day")
 
 # Opt-in rather than environment-sniffed: there's no reliable signal in this
 # codebase today for "this is the production deployment" (staging and prod
@@ -129,7 +151,10 @@ def _rate_limit_key(request: Request) -> str:
             return auth.decode_access_token(authorization.removeprefix("Bearer ").strip())["sub"]
         except Exception:
             pass
-    return get_remote_address(request)
+    # Behind the ingress proxy every connection has the proxy's address, so
+    # this must be the visitor's (last X-Forwarded-For hop), or one limit
+    # would be shared by everyone who isn't signed in.
+    return ac.client_ip(request)
 
 
 limiter = Limiter(key_func=_rate_limit_key)
@@ -251,6 +276,8 @@ def create_app() -> FastAPI:
         # browser's preflight fails before the request is ever sent.
         allow_methods=["GET", "POST", "PUT", "DELETE"],
         allow_headers=["Content-Type", "Authorization", "X-Request-ID", "X-OpenAI-Api-Key"],
+        # Lets the workspace tell a demo limit apart from a rate limit (both 429).
+        expose_headers=["X-Citely-Limit", "X-Request-ID"],
     )
 
     @app.exception_handler(HTTPException)
@@ -265,7 +292,16 @@ def create_app() -> FastAPI:
         return JSONResponse(
             status_code=exc.status_code,
             content={"detail": exc.detail, "request_id": request_id},
+            headers=getattr(exc, "headers", None),   # e.g. Retry-After, X-Citely-Limit
         )
+
+    @app.exception_handler(EmbeddingCapacityError)
+    async def embedding_capacity_handler(request: Request, exc: EmbeddingCapacityError):
+        # The free embedding allowance for today is used up; nothing failed
+        # that a retry tomorrow won't fix.
+        request_id = getattr(request.state, "request_id", str(uuid4()))
+        logger.warning("embedding_capacity_reached", request_id=request_id)
+        return JSONResponse(status_code=503, content={"detail": str(exc), "request_id": request_id})
 
     @app.exception_handler(Exception)
     async def unhandled_exception_handler(request: Request, exc: Exception):
@@ -304,7 +340,8 @@ def create_app() -> FastAPI:
             ready=snap["readiness"] == "ready",
             readiness=snap["readiness"],
             dependencies=deps,
-            version=os.getenv("GIT_SHA", "unknown"),
+            version=os.getenv("IMAGE_VERSION") or os.getenv("GIT_SHA", "unknown"),
+            commit=os.getenv("DEPLOYED_COMMIT", "unknown"),
         )
 
     @app.get("/health", response_model=HealthStatus)
@@ -371,6 +408,28 @@ def create_app() -> FastAPI:
             return JSONResponse(status_code=503, content=status.model_dump())
         return status
 
+    def _reserve_or_429(user, kind: str):
+        try:
+            return usage.reserve(user, kind)
+        except db.UsageLimitReached as exc:
+            raise HTTPException(status_code=429, detail=usage.message(exc.kind, exc.scope),
+                                headers={"X-Citely-Limit": f"{exc.kind}-{exc.scope}"}) from exc
+
+    def _check_demo_document(user, raw: bytes, filename: str) -> None:
+        """Size and page limits for limited accounts, checked before any
+        parsing so an oversized document costs nothing."""
+        if not usage.is_limited(user):
+            return
+        if len(raw) > usage.max_upload_bytes():
+            raise HTTPException(status_code=413, detail=f"In the demo, files can be up to {usage.max_upload_bytes() // (1024 * 1024)} MB.")
+        pages = usage.page_count(raw, filename)
+        if pages is not None and pages > usage.max_pages():
+            raise HTTPException(status_code=413, detail=f"In the demo, documents can have up to {usage.max_pages()} pages, slides or sheets. This one has {pages}.")
+
+    @app.get("/me/usage")
+    def my_usage(current_user=Depends(get_current_user)) -> dict:
+        return usage.snapshot(current_user)
+
     @app.post("/ingest", response_model=IngestResponse)
     @limiter.limit(INGEST_RATE_LIMIT)
     def ingest(
@@ -391,6 +450,8 @@ def create_app() -> FastAPI:
                 status_code=413,
                 detail=f"File exceeds the {MAX_UPLOAD_BYTES // (1024 * 1024)}MB upload limit",
             )
+        _check_demo_document(current_user, payload, file.filename or "upload")
+        day = _reserve_or_429(current_user, usage.UPLOAD)
 
         try:
             response = service.ingest(
@@ -400,13 +461,17 @@ def create_app() -> FastAPI:
                 chunk_size=chunk_size,
                 chunk_overlap=chunk_overlap,
                 quality_threshold=quality_threshold,
+                max_pages=usage.max_pages() if usage.is_limited(current_user) else None,
             )
-        except db.StorageQuotaExceeded as exc:
-            raise HTTPException(status_code=413, detail=str(exc)) from exc
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        except RuntimeError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except BaseException as exc:
+            usage.release(current_user, usage.UPLOAD, day)
+            if isinstance(exc, db.StorageQuotaExceeded):
+                raise HTTPException(status_code=413, detail=str(exc)) from exc
+            if isinstance(exc, ValueError):
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            if isinstance(exc, RuntimeError):
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            raise
 
         return response.model_copy(update={"request_id": getattr(request.state, "request_id", response.request_id)})
 
@@ -454,10 +519,21 @@ def create_app() -> FastAPI:
 
         owner_id = current_user["id"]
         filename = file.filename or "upload"
-        job, created = job_store.create_once(owner_id, filename, client_upload_id)
         spool_path = spool.name
+        limited = usage.is_limited(current_user)
+        try:
+            if limited:
+                with open(spool_path, "rb") as fh:
+                    _check_demo_document(current_user, fh.read(), filename)
+            day = _reserve_or_429(current_user, usage.UPLOAD)
+        except BaseException:
+            os.unlink(spool_path)
+            raise
+        job, created = job_store.create_once(owner_id, filename, client_upload_id)
         if not created:
-            # A retry of an upload that already arrived: report that job, ingest nothing.
+            # A retry of an upload that already arrived: report that job, ingest
+            # nothing, and don't count it twice.
+            usage.release(current_user, usage.UPLOAD, day)
             os.unlink(spool_path)
             return IngestJobStatus(**job.to_dict())
 
@@ -473,10 +549,12 @@ def create_app() -> FastAPI:
                     chunk_size=chunk_size,
                     chunk_overlap=chunk_overlap,
                     quality_threshold=quality_threshold,
+                    max_pages=usage.max_pages() if limited else None,
                 )
                 job_store.mark(job.id, jobs.SUCCEEDED, result=result.model_dump())
             except Exception as exc:  # noqa: BLE001 — surfaced via job.error
                 logger.exception("ingest_job_failed", job_id=job.id)
+                usage.release(current_user, usage.UPLOAD, day)   # a failed upload doesn't use the allowance
                 job_store.mark(job.id, jobs.FAILED, error=str(exc))
             finally:
                 try:
@@ -509,12 +587,18 @@ def create_app() -> FastAPI:
         x_openai_api_key: str | None = Header(default=None, alias="X-OpenAI-Api-Key"),
     ) -> QueryResponse:
         service = get_service(request)
+        # A question counts only once it is answered: the use is taken up front
+        # (so parallel requests can't exceed the limit) and given back on failure.
+        day = await asyncio.to_thread(_reserve_or_429, current_user, usage.QUESTION)
         try:
             response = await asyncio.to_thread(service.answer, current_user["id"], payload, x_openai_api_key)
-        except FileNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-        except RuntimeError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except BaseException as exc:
+            await asyncio.to_thread(usage.release, current_user, usage.QUESTION, day)
+            if isinstance(exc, FileNotFoundError):
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            if isinstance(exc, RuntimeError):
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            raise
 
         return response.model_copy(update={"request_id": getattr(request.state, "request_id", response.request_id)})
 
@@ -527,8 +611,67 @@ def create_app() -> FastAPI:
     @app.post("/demo-requests", status_code=202)
     @limiter.limit("3/hour")
     def demo_request(request: Request, payload: DemoRequest) -> dict:
-        deliver_demo_request(payload)
+        deliver_demo_request(payload, approve_url=_public_url(request, "/access/approve?token=" + ac.approval_token(payload.email)))
         return {"detail": "Demo request sent for review"}
+
+    def _public_url(request: Request, path: str) -> str:
+        # This API's own address as the browser sees it (TLS ends at the
+        # ingress, so the scheme seen here would be http).
+        host = request.headers.get("host", "")
+        scheme = "http" if host.startswith(("localhost", "127.0.0.1", "testserver")) else "https"
+        return f"{scheme}://{host}{path}"
+
+    def _page(title: str, body: str, status: int = 200) -> HTMLResponse:
+        return HTMLResponse(status_code=status, headers={"Cache-Control": "no-store", "X-Robots-Tag": "noindex"}, content=f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex"><title>{html.escape(title)} · Citely</title>
+<style>body{{margin:0;min-height:100vh;display:grid;place-items:center;background:#f4f3ef;color:#202020;font:16px/1.55 -apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif}}
+main{{max-width:440px;margin:24px;padding:32px;background:#fff;border:1px solid #e2e0da;border-radius:14px}}
+h1{{font-size:1.25rem;margin:0 0 12px}} p{{margin:0 0 14px}} .muted{{color:#666;font-size:.9rem}}
+button{{font:inherit;font-weight:600;color:#fff;background:#e32c12;border:0;border-radius:999px;padding:11px 22px;cursor:pointer}}</style>
+</head><body><main><h1>{html.escape(title)}</h1>{body}</main></body></html>""")
+
+    @app.get("/access/approve", response_class=HTMLResponse)
+    def access_approve_page(token: str = "") -> HTMLResponse:
+        # Opening the link only shows a confirmation: mail scanners open links
+        # on their own, and must never approve anyone.
+        email_address = ac.email_from_approval_token(token)
+        if email_address is None:
+            return _page("Link expired or invalid", "<p>This approval link is invalid or has expired. Ask the person to request access again.</p>", 400)
+        safe = html.escape(email_address)
+        if db.is_access_approved(email_address) or db.get_user_by_email(email_address) is not None:
+            return _page("Already approved", f"<p><strong>{safe}</strong> already has access.</p>")
+        return _page("Approve access?", f"""<p>Allow <strong>{safe}</strong> to create a Citely account?</p>
+<form method="post" action="/access/approve"><input type="hidden" name="token" value="{html.escape(token)}">
+<button type="submit">Approve</button></form><p class="muted">They'll get an email inviting them to sign up.</p>""")
+
+    @app.post("/access/approve", response_class=HTMLResponse)
+    @limiter.limit("30/hour")
+    def access_approve(request: Request, token: str = Form("")) -> HTMLResponse:
+        email_address = ac.email_from_approval_token(token)
+        if email_address is None:
+            return _page("Link expired or invalid", "<p>This approval link is invalid or has expired. Ask the person to request access again.</p>", 400)
+        newly = db.approve_access(email_address)
+        if newly:
+            _send_approval_email(email_address)
+        safe = html.escape(email_address)
+        return _page("Approved", f"<p><strong>{safe}</strong> can now create an account. We've emailed them the sign-up link.</p>"
+                     if newly else f"<p><strong>{safe}</strong> was already approved.</p>")
+
+    def _send_approval_email(email_address: str) -> None:
+        # Best effort: the approval is recorded either way, and the person can
+        # sign up from the site without this email.
+        from APP.auth.email_templates import APP_PUBLIC_URL
+        signup = APP_PUBLIC_URL.rstrip("/") + "/signin/?mode=signup"
+        try:
+            otp_email._get_client().begin_send({
+                "senderAddress": os.getenv("ACS_SENDER_ADDRESS", ""),
+                "recipients": {"to": [{"address": email_address}]},
+                "content": {"subject": "Your Citely access is approved",
+                            "plainText": f"Good news — your request to try Citely was approved.\n\nCreate your account here:\n{signup}\n\nUse this email address ({email_address}) when you sign up."},
+            }).result()
+        except Exception:  # noqa: BLE001
+            logger.warning("approval_email_failed")
 
     @app.post("/auth/github/callback", response_model=AuthTokenResponse)
     def github_callback(payload: OAuthCallbackRequest) -> AuthTokenResponse:
@@ -567,32 +710,71 @@ def create_app() -> FastAPI:
         )
 
     def _issue_and_send_otp(user_id: str, email_address: str) -> None:
-        code = auth.generate_otp_code()
-        db.create_otp(user_id, auth.hash_otp_code(code))
-        otp_email.send_otp_email(email_address, code)
-        _otp_last_sent[email_address] = time.monotonic()
+        """Sends a fresh code unless one went out within the cooldown."""
+        claimed = _claim_otp_slot(email_address)
+        if claimed is None:
+            return
+        try:
+            code = auth.generate_otp_code()
+            db.create_otp(user_id, auth.hash_otp_code(code))
+            otp_email.send_otp_email(email_address, code)
+        except Exception:
+            with _otp_send_lock:   # nothing went out: let the next press try again
+                if _otp_last_sent.get(email_address) == claimed:
+                    _otp_last_sent.pop(email_address, None)
+            raise
+
+    def _find_user(email_address: str):
+        """The account for an address however it is spelled: exactly, in
+        lower case, or by the inbox it reaches (Gmail dots, "+tag")."""
+        return (db.get_user_by_email(email_address)
+                or db.get_user_by_email(ac.normalize_email(email_address))
+                or db.get_user_by_canonical_email(ac.canonical_email(email_address)))
 
     @app.post("/auth/signup", status_code=201)
-    def signup(payload: SignupRequest) -> dict:
-        require_approved_access(payload.email)
-        existing = db.get_user_by_email(payload.email)
+    @limiter.limit(SIGNUP_RATE_LIMIT)
+    def signup(request: Request, payload: SignupRequest) -> dict:
+        if not ac.turnstile_passed(payload.turnstile_token, ac.client_ip(request)):
+            raise HTTPException(status_code=400, detail="Please complete the human check and try again.")
+        try:
+            email_address = ac.check_signup_email(payload.email)
+        except ac.EmailRejected as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        problem = ac.password_problem(payload.password, email_address)
+        if problem:
+            raise HTTPException(status_code=400, detail=problem)
+        require_approved_access(email_address)
+
+        existing = _find_user(email_address)
         if existing is not None and existing["email_verified"]:
             # Same response as a genuine signup — do not let this endpoint be
             # used to enumerate which emails already have a verified account.
             # No code is sent for one that already exists and is verified.
             return {"detail": "Verification code sent"}
 
+        password_hash = auth.hash_password(payload.password)
         if existing is None:
-            user_id = db.create_user(payload.email, password_hash=auth.hash_password(payload.password))
+            try:
+                user_id, send_to = db.create_user(email_address, password_hash=password_hash), email_address
+            except sqlite3.IntegrityError:
+                # The same form sent twice at once: the other request created
+                # the row; continue with it instead of failing.
+                existing = _find_user(email_address)
+                user_id, send_to = existing["id"], existing["email"]
         else:
-            user_id = existing["id"]  # unverified retry — reuse the row, issue a fresh code
+            # Unverified retry (possibly spelled differently): reuse the row,
+            # keep the newest password, issue a fresh code to its address.
+            user_id, send_to = existing["id"], existing["email"]
+            db.set_password_hash(user_id, password_hash)
 
-        _issue_and_send_otp(user_id, payload.email)
+        # A repeat within the resend cooldown (a double click) sends no second
+        # code, so the first one stays valid.
+        _issue_and_send_otp(user_id, send_to)
         return {"detail": "Verification code sent"}
 
     @app.post("/auth/verify-otp", response_model=AuthTokenResponse)
     def verify_otp(payload: VerifyOtpRequest) -> AuthTokenResponse:
-        user = db.get_user_by_email(payload.email)
+        user = _find_user(payload.email)
         if user is None:
             raise HTTPException(status_code=400, detail="Invalid code")
 
@@ -604,7 +786,7 @@ def create_app() -> FastAPI:
         db.set_email_verified(user["id"])
         token = auth.create_access_token(user["id"], user["token_version"])
         return AuthTokenResponse(
-            access_token=token, user_id=user["id"], email=payload.email,
+            access_token=token, user_id=user["id"], email=user["email"],
             privacy_policy_accepted=db.has_accepted_privacy_policy(user, PRIVACY_POLICY_VERSION),
         )
 
@@ -624,7 +806,7 @@ def create_app() -> FastAPI:
     @app.post("/auth/login", response_model=AuthTokenResponse)
     @limiter.limit(LOGIN_RATE_LIMIT)
     def login(request: Request, payload: LoginRequest) -> AuthTokenResponse:
-        user = db.get_user_by_email(payload.email)
+        user = _find_user(payload.email)
         if user is not None and db.is_locked(user):
             raise HTTPException(
                 status_code=423, detail="Too many failed attempts. Try again in a few minutes."
@@ -639,7 +821,7 @@ def create_app() -> FastAPI:
         db.reset_failed_logins(user["id"])
         token = auth.create_access_token(user["id"], user["token_version"])
         return AuthTokenResponse(
-            access_token=token, user_id=user["id"], email=payload.email,
+            access_token=token, user_id=user["id"], email=user["email"],
             privacy_policy_accepted=db.has_accepted_privacy_policy(user, PRIVACY_POLICY_VERSION),
         )
 
@@ -672,9 +854,12 @@ def create_app() -> FastAPI:
 
     @app.post("/auth/reset-password")
     def reset_password(payload: ResetPasswordRequest) -> dict:
-        user = db.get_user_by_email(payload.email)
+        user = _find_user(payload.email)
         if user is None:
             raise HTTPException(status_code=400, detail="Invalid or expired reset link")
+        problem = ac.password_problem(payload.new_password, user["email"])
+        if problem:
+            raise HTTPException(status_code=400, detail=problem)
 
         token_hash = auth.hash_reset_token(payload.token)
         ok = db.reset_password_with_token(user["id"], token_hash, auth.hash_password(payload.new_password))

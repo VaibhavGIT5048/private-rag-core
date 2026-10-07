@@ -16,6 +16,8 @@ class DemoAccessTests(unittest.TestCase):
         self.dbpatch.start(); self.addCleanup(self.dbpatch.stop)
         env = patch.dict(os.environ, {'CITELY_APPROVED_EMAILS':'', 'CITELY_DEMO_RECIPIENT':'owner@example.com', 'ACS_SENDER_ADDRESS':'sender@example.com', 'JWT_SECRET_KEY':'test-only-secret-key-not-for-production'})
         env.start(); self.addCleanup(env.stop)
+        dns = patch('APP.access_control._domain_receives_mail', return_value=True)   # no real DNS in tests
+        dns.start(); self.addCleanup(dns.stop)
         db.init_db(); limiter.reset(); self.client = TestClient(app)
         self.payload = {'name':'Test Person','email':'visitor@example.com','phone':'+91 9876543210','comment':'Review research documents'}
 

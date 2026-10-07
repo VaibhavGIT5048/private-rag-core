@@ -16,7 +16,7 @@ from urllib.parse import quote
 
 # Where "OPEN CITELY" points. Env-overridable so staging/local builds can
 # aim the button at their own frontend instead of the production Pages site.
-APP_PUBLIC_URL = os.getenv("APP_PUBLIC_URL", "https://vaibhavgit5048.github.io/private-rag-core/")
+APP_PUBLIC_URL = os.getenv("APP_PUBLIC_URL", "https://citelyapp.tech/")
 
 # Institution details shown in the footer.
 ORG_URL = "https://manavrachna.edu.in/mriirs"

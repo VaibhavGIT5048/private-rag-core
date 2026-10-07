@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 from pathlib import Path
 from langchain_core.documents import Document
-from APP.providers.embedding import build_default_embedding_provider
+from APP.providers.embedding import EmbeddingCapacityError, build_default_embedding_provider
 
 # Filtered HNSW search loses recall unless ef_search is raised above the
 # collection's default ef_construct (100) to compensate — every query is
@@ -83,6 +83,8 @@ class QdrantVectorStore:
         qvec = None
         try:
             qvec = self.embeddings.embed_documents([query])[0]
+        except EmbeddingCapacityError:
+            raise  # a retry can't help today; let the caller say so
         except Exception:
             try:
                 qvec = self.embeddings.embed_query(query)

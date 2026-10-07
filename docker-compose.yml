@@ -54,7 +54,9 @@ services:
       # onnx = ONNX Runtime (faster on x86 via AVX512-VNNI); torch = PyTorch.
       # Keep torch locally on arm64 where INT8 kernels don't apply; validate
       # onnx on staging (x86) before making it the default.
-      EMBEDDING_BACKEND: ${EMBEDDING_BACKEND:-torch}
+      EMBEDDING_BACKEND: ${EMBEDDING_BACKEND:-cloudflare}
+      CLOUDFLARE_ACCOUNT_ID: ${CLOUDFLARE_ACCOUNT_ID:-}
+      CLOUDFLARE_API_TOKEN: ${CLOUDFLARE_API_TOKEN:-}
     depends_on:
       qdrant:
         condition: service_healthy
@@ -64,11 +66,9 @@ services:
       # both new in Phase 1 — alongside the pre-existing chunks/indexes/evals
       # subpaths, instead of enumerating each subpath by hand.
       - ./data:/home/appuser/app/data
-      # There is deliberately NO mount for the model cache any more. bge-m3 and
-      # the flashrank ranker are baked into the image at /opt/models, so nothing
-      # downloads at runtime. The old mount pointed at ~/.cache/huggingface,
-      # which would now shadow the baked weights and reintroduce the download it
-      # was added to avoid.
+      # No model-cache mount: the flashrank ranker is baked into the image at
+      # /opt/models, and bge-m3 embeddings come from Cloudflare (set
+      # CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN in .env).
     networks:
       - rag-net
 

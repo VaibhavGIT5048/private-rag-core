@@ -184,7 +184,8 @@ class RAGService:
             return []
         return self.embedding_provider.embed_documents(texts)
 
-    def ingest(self, owner_id: str, filename: str, raw_bytes: bytes, chunk_size: int, chunk_overlap: int, quality_threshold: float) -> IngestResponse:
+    def ingest(self, owner_id: str, filename: str, raw_bytes: bytes, chunk_size: int, chunk_overlap: int, quality_threshold: float,
+               max_pages: int | None = None) -> IngestResponse:
         # Per-stage timings, same rationale as answer()'s query_timings: "large
         # files are slow" isn't actionable on its own — OCR-bound and
         # embedding-bound documents need completely different fixes, and
@@ -213,6 +214,10 @@ class RAGService:
         _mark("parse_ms")
         if not docs:
             raise ValueError(f"No text could be extracted from {filename}")
+        # The demo page limit, for formats whose page count is only known after
+        # parsing; refused before the (costlier) embedding step.
+        if max_pages is not None and len(build_page_texts(docs)) > max_pages:
+            raise ValueError(f"In the demo, documents can have up to {max_pages} pages, slides or sheets.")
 
         if docs and all(d.metadata.get("native_chunk") for d in docs):
             # A native parse (spreadsheet cells, slide shapes) is already cut on

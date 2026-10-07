@@ -7,6 +7,8 @@ import { adapter } from "@/lib/adapter";
 import { ApiError } from "@/services/api";
 import { ensureAwake, markServerUnknown, wakingMessage, WakeCancelledError } from "@/lib/wake";
 import { ThemeButton, useSession } from "./Shell";
+import { Turnstile, TURNSTILE_SITE_KEY } from "./Turnstile";
+import { passwordChecks, passwordStrength } from "@/lib/password-rules.mjs";
 
 const RETRY_AFTER_WAKE =
   "The server took too long to respond. It is ready now — please try again.";
@@ -79,7 +81,7 @@ export function PasswordField({
           value={value}
           onChange={(e) => onChange(e.target.value)}
           required
-          minLength={8}
+          minLength={confirm ? 12 : 1}
           maxLength={128}
           autoComplete={confirm ? "new-password" : "current-password"}
         />
@@ -105,6 +107,23 @@ export function PasswordField({
     </div>
   );
 }
+/** Live checklist under a new password. The server applies the same rules
+ *  (and also rejects the most common passwords). */
+export function PasswordChecklist({ password, email = "" }: { password: string; email?: string }) {
+  if (!password) return null;
+  const checks = passwordChecks(password, email), strength = passwordStrength(password, email);
+  return (
+    <div className="password-checklist" aria-live="polite">
+      <div className={`password-meter ${strength}`}><span /><b>{strength === "strong" ? "Strong" : strength === "fair" ? "Good" : "Too weak"}</b></div>
+      <ul>
+        {checks.map((c) => (
+          <li key={c.id} className={c.ok ? "ok" : ""}>{c.ok ? "✓" : "•"} {c.label}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 export function EmailField({
   value,
   onChange,
@@ -139,13 +158,16 @@ export function SignIn() {
   const query = useSearchParams(),
     router = useRouter();
   const { setSession } = useSession();
-  const [email, setEmail] = useState(""),
+  // "signup" is for people whose access was approved (the approval email
+  // links here); everyone else requests access from the demo page.
+  const [mode, setMode] = useState<"signin" | "signup">(query.get("mode") === "signup" ? "signup" : "signin"),
+    [email, setEmail] = useState(query.get("email") || ""),
     [password, setPassword] = useState(""),
     [busy, setBusy] = useState(false),
-    [error, setError] = useState("");
-  useEffect(() => {
-    if (query.get("mode") === "signup") router.replace("/try-demo/");
-  }, [query, router]);
+    [error, setError] = useState(""),
+    [captcha, setCaptcha] = useState(""),
+    [captchaReset, setCaptchaReset] = useState(0);
+  const signup = mode === "signup";
   const wake = useWake();
   // `busy` disables the form only after React re-renders; a second Enter
   // press can land before that. The ref blocks it synchronously.
@@ -158,6 +180,25 @@ export function SignIn() {
     setError("");
     try {
       await wake.wait();
+      if (signup) {
+        if (TURNSTILE_SITE_KEY && !captcha) throw Error("Please complete the human check.");
+        try {
+          await adapter.signUp(email, password, captcha);
+        } catch (err) {
+          // Never repeated automatically: a second attempt could send another
+          // verification email. Wait for the server, then let the user decide.
+          if (!isTransient(err)) throw err;
+          markServerUnknown();
+          await wake.wait();
+          throw Error(RETRY_AFTER_WAKE);
+        } finally {
+          // A human-check token works once; get a fresh one for any retry.
+          setCaptcha("");
+          setCaptchaReset((n) => n + 1);
+        }
+        router.push("/verify-email?email=" + encodeURIComponent(email.trim()));
+        return;
+      }
       let session;
       try {
         session = await adapter.signIn(email, password);
@@ -177,6 +218,11 @@ export function SignIn() {
       inFlight.current = false;
       setBusy(false);
     }
+  };
+  const switchMode = (next: "signin" | "signup") => {
+    setMode(next);
+    setError("");
+    router.replace(next === "signup" ? "/signin/?mode=signup" : "/signin/");
   };
   const oauth = async (provider: "google" | "github") => {
     if (inFlight.current) return;
@@ -209,13 +255,15 @@ export function SignIn() {
           </div>
           <div className="auth-form-wrap">
             <span className="tiny-label form-eyebrow">
-              EXISTING MEMBERS.
+              {signup ? "APPROVED ACCESS." : "EXISTING MEMBERS."}
             </span>
             <h2>
-              Back to better thinking.
+              {signup ? "Create your account." : "Back to better thinking."}
             </h2>
             <p className="auth-subtitle">
-              Sign in to your existing Citely account. New access is by approval.
+              {signup
+                ? "Use the email address your access was approved for."
+                : "Sign in to your existing Citely account. New access is by approval."}
             </p>
             <div className="provider-buttons">
               <button
@@ -263,23 +311,48 @@ export function SignIn() {
                 <PasswordField
                   value={password}
                   onChange={setPassword}
+                  confirm={signup}
                 />
-                <Link className="forgot" href="/forgot-password">
-                  Forgot password?
-                </Link>
-                <button className="btn primary submit-button" type="submit">
+                {signup ? (
+                  <>
+                    <PasswordChecklist password={password} email={email} />
+                    <Turnstile onToken={setCaptcha} resetKey={captchaReset} onError={setError} />
+                  </>
+                ) : (
+                  <Link className="forgot" href="/forgot-password">
+                    Forgot password?
+                  </Link>
+                )}
+                <button
+                  className="btn primary submit-button"
+                  type="submit"
+                  disabled={signup && (passwordStrength(password, email) === "weak" || (!!TURNSTILE_SITE_KEY && !captcha))}
+                >
                   {busy
                     ? wake.waking
                       ? "Waking up the server…"
                       : "Please wait…"
-                    : "Log in"}
+                    : signup
+                      ? "Create account"
+                      : "Log in"}
                   <span>↗</span>
                 </button>
               </fieldset>
             </form>
             <WakingStatus waking={wake.waking} />
             <ErrorMessage error={error} />
-            <Link className="switch-mode" href="/try-demo/">New here? Request demo access ↗</Link>
+            {signup ? (
+              <button className="switch-mode" disabled={busy} onClick={() => switchMode("signin")}>
+                Already have an account? Log in
+              </button>
+            ) : (
+              <>
+                <button className="switch-mode" disabled={busy} onClick={() => switchMode("signup")}>
+                  Approved? Create your account
+                </button>
+                <Link className="switch-mode" href="/try-demo/">New here? Request demo access ↗</Link>
+              </>
+            )}
           </div>
           <footer className="auth-foot">
             <span>Citely · Grounded answers, cited.</span>
@@ -456,6 +529,7 @@ export function AccountPage({
                   onChange={setPassword}
                   confirm
                 />
+                <PasswordChecklist password={password} email={email} />
                 <PasswordField
                   id="confirm-password"
                   label="Confirm password"

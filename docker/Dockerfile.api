@@ -9,19 +9,13 @@ WORKDIR /app
 RUN python -m venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 
-# CPU-only torch, installed BEFORE the main requirements. PyPI's default
-# Linux torch wheel bundles full CUDA (nvidia-cublas/cudnn/triton/etc,
-# multiple GB) even though bge-m3 only ever runs on CPU here — the same
-# GPU-cost trap that ruled out Phi-4 managed compute, just showing up via a
-# transitive dependency instead of a model choice. Installing the CPU wheel
-# first satisfies sentence-transformers' `torch` requirement without pip
-# ever reaching for the CUDA build.
-RUN --mount=type=cache,target=/root/.cache/pip \
-    pip install torch --index-url https://download.pytorch.org/whl/cpu
-
 # Install dependencies. requirements-api.txt is the live-API subset of
 # requirements.txt (drops ragas/datasets/requests, which only the offline
 # eval script and Streamlit UI need) — smaller image, faster cold starts.
+# No torch and no sentence-transformers: embeddings come from the same
+# bge-m3 on Cloudflare Workers AI (APP/providers/embedding.py), which took
+# ~2.3GB of weights and the multi-GB torch install out of the image and
+# with them most of the cold start.
 # The cache mount persists pip's download/wheel cache across builds (in
 # BuildKit's build cache, not an image layer), so unchanged packages are
 # never re-downloaded even when requirements-api.txt changes.
@@ -31,19 +25,13 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 
 # Stage 2: Models
 #
-# Separate from the builder ON PURPOSE. The obvious place to fetch weights is
-# after the app's dependencies are installed — sentence-transformers is right
-# there — but a cache miss cascades to every later layer, so any
-# requirements-api.txt edit would re-download ~2.3GB. Keyed to fetch_models.py
-# alone, this layer survives dependency bumps and code changes alike, and only
-# a deliberate edit to the pins rebuilds it.
+# The FlashRank reranker and tiktoken's encoding files (tens of MB). Separate
+# from the builder so dependency bumps don't re-download them;
+# fetch_models.py is its only input.
 FROM python:3.11-slim AS models
 
-# hf_transfer is a faster download backend; flashrank is needed to prefetch the
-# ranker through its own logic rather than guessing its URL. Neither pulls torch.
 RUN --mount=type=cache,target=/root/.cache/pip \
-    pip install "huggingface_hub[hf_transfer]" flashrank
-ENV HF_HUB_ENABLE_HF_TRANSFER=1
+    pip install flashrank tiktoken
 ENV MODEL_DIR=/opt/models
 
 COPY docker/fetch_models.py /fetch_models.py
@@ -69,52 +57,39 @@ RUN useradd --create-home appuser
 RUN mkdir -p /home/appuser/app/data \
     && chown -R appuser:appuser /home/appuser/app/data
 
-# Model weights, baked in by the models stage. --chown during COPY rather than a
-# following chown -R: a separate ownership pass rewrites every file into a new
-# layer, which would put ~2.3GB into the image twice.
+# Reranker weights, baked in by the models stage. --chown during COPY rather
+# than a following chown -R, which would copy every file into a second layer.
 COPY --from=models --chown=appuser:appuser /opt/models /opt/models
 
-# Point every loader at the baked copies. NOT ~/.cache/huggingface, which
-# docker-compose bind-mounts for local dev — a mount there hides whatever the
-# image shipped and sends the app back to downloading at runtime. FLASHRANK_CACHE_DIR
-# likewise overrides a default of data/flashrank_cache, which lands on the Azure
-# Files share in production and is slow to read.
-#
-# BGE_MODEL_NAME is a filesystem path, not a repo id: fetch_models.py wrote the
-# weights to a plain directory precisely so loading never goes through the hub
-# cache, whose repo-id lookup needs a refs/main that a sha-pinned download does
-# not create. APP/providers/embedding.py reads this var.
-ENV BGE_MODEL_NAME=/opt/models/bge-m3 \
-    FLASHRANK_CACHE_DIR=/opt/models/flashrank
+# Point FlashRank at the baked copy. Its default, data/flashrank_cache, lands
+# on the Azure Files share in production and is slow to read.
+ENV FLASHRANK_CACHE_DIR=/opt/models/flashrank \
+    TIKTOKEN_CACHE_DIR=/opt/models/tiktoken \
+    EMBEDDING_BACKEND=cloudflare
 
 USER appuser
 WORKDIR /home/appuser/app
 
-# Prove the bake actually resolves, with the network forced off. A wrong path
-# fails silently at runtime — the app just downloads again, which is the exact
-# behaviour this is meant to remove — so it is worth catching in the build. This
-# check already paid for itself once, catching the refs/main problem above.
-# Sits above the code COPYs so it stays cached across ordinary commits.
-RUN HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 python -c "\
-import os; \
-from sentence_transformers import SentenceTransformer; \
-m = SentenceTransformer(os.environ['BGE_MODEL_NAME'], device='cpu'); \
-v = m.encode(['offline bake check'], normalize_embeddings=True); \
-print('bge-m3 loaded offline from image, dim =', len(v[0]))"
+# The reranker and tokenizer files must be in the image, not fetched after
+# every wake. (CI also imports the app with networking off.)
+RUN test -n "$(ls -A /opt/models/flashrank)" && test -n "$(ls -A /opt/models/tiktoken)"
 
 # Copy application code
 COPY --chown=appuser:appuser APP/ ./APP/
+# Sign-up checks read these lists at runtime; fail the build, not the first
+# sign-up, if an ignore rule ever drops them from the image.
+RUN test -s APP/auth/lists/disposable_domains.txt && test -s APP/auth/lists/common_passwords.txt
 # prompts/ holds the system prompt and the untrusted-data wrapper. It sits
 # outside APP/ so the security rules are reviewable on their own, which
 # means it needs copying explicitly — without it the container falls back
 # to a minimal prompt and build_rag_payload cannot find its template.
 COPY --chown=appuser:appuser prompts/ ./prompts/
 
-# Which commit this image was built from, reported by /health so a deploy can
-# prove the new revision — not the previous one — is answering. Declared last
-# so it never invalidates the cached dependency and model layers above.
-ARG GIT_SHA=unknown
-ENV GIT_SHA=$GIT_SHA
+# The image's content tag, reported by /health as "version". Declared last so
+# it never invalidates the cached dependency and model layers above. (Which
+# commit a deployment came from is set at deploy time: DEPLOYED_COMMIT.)
+ARG IMAGE_VERSION=unknown
+ENV IMAGE_VERSION=$IMAGE_VERSION
 
 # Expose port and run application
 EXPOSE 8000
