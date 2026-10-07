@@ -51,14 +51,18 @@ def deliver_demo_request(payload, approve_url=None):
     sender = os.getenv("ACS_SENDER_ADDRESS", "")
     if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", recipient) or not sender:
         raise HTTPException(status_code=503, detail="Demo requests are temporarily unavailable. Please try again later.")
-    # Recipient and subject are server-controlled. No HTML, PII logging,
-    # account creation or automatic approval; reuse the configured ACS sender.
+    # Recipient and subject are server-controlled. The visitor's text is
+    # escaped by the template; no PII logging, account creation or automatic
+    # approval. Replying answers the person who asked.
+    from APP.auth import email_templates as t
+    fields = dict(name=payload.name, email=payload.email, phone=payload.phone, reason=payload.comment, approve_url=approve_url)
     message = {
         "senderAddress": sender,
         "recipients": {"to": [{"address": recipient}]},
-        "content": {"subject": "Citely demo access request", "plainText":
-            f"Name: {payload.name}\nEmail: {payload.email}\nPhone: {payload.phone}\n\nWhy Citely:\n{payload.comment}"
-            + (f"\n\nApprove this person (opens a confirmation page; the link works for 14 days):\n{approve_url}\n" if approve_url else "")},
+        "replyTo": [{"address": payload.email}],
+        "content": {"subject": t.access_request_subject(payload.name),
+                    "plainText": t.access_request_plaintext(**fields),
+                    "html": t.access_request_html(**fields)},
     }
     try:
         result = mail._get_client().begin_send(message).result()
