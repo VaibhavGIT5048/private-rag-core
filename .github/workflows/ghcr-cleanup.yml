@@ -1,0 +1,54 @@
+name: Clean up old API images
+
+# Deletes API images nothing will deploy again, so the registry doesn't grow
+# with every pull request. Never deletes:
+#   - an image tagged latest or staging (what production and dev run);
+#   - the 5 newest content-* images and the 3 newest older-style (commit-id)
+#     images, kept for rollback;
+#   - anything younger than 14 days;
+#   - untagged versions (parts of other images may be among them).
+# A manual run is a dry run unless "delete" is ticked.
+
+on:
+  schedule:
+    - cron: '30 3 * * 1'   # Mondays 03:30 UTC
+  workflow_dispatch:
+    inputs:
+      delete:
+        description: 'Actually delete (otherwise only list what would go)'
+        type: boolean
+        default: false
+
+permissions:
+  packages: write
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete old images
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER: vaibhavgit5048
+          PACKAGE: private-rag-core-api
+          DELETE: ${{ github.event_name == 'schedule' || inputs.delete }}
+        run: |
+          gh api --paginate "/users/$OWNER/packages/container/$PACKAGE/versions?per_page=100" --jq '.[]' > versions.jsonl
+          python3 - <<'EOF'
+          import json, os, re, subprocess
+          from datetime import datetime, timedelta, timezone
+          versions = [json.loads(l) for l in open("versions.jsonl") if l.strip()]
+          now = datetime.now(timezone.utc)
+          def tags(v): return v["metadata"]["container"]["tags"]
+          def age(v): return now - datetime.fromisoformat(v["created_at"].replace("Z", "+00:00"))
+          newest_first = sorted(versions, key=lambda v: v["created_at"], reverse=True)
+          content = [v for v in newest_first if tags(v) and all(t.startswith("content-") for t in tags(v))]
+          legacy = [v for v in newest_first if tags(v) and all(re.fullmatch(r"[0-9a-f]{40}|buildcache", t) for t in tags(v))]
+          doomed = [v for v in content[5:] + legacy[3:] if age(v) > timedelta(days=14)]
+          print(f"{len(versions)} versions; {len(content)} content-*, {len(legacy)} older-style; {len(doomed)} to delete")
+          for v in doomed:
+              print(f"  {'deleting' if os.environ['DELETE'] == 'true' else 'would delete'} {', '.join(tags(v))} ({age(v).days} days old)")
+              if os.environ["DELETE"] == "true":
+                  subprocess.run(["gh", "api", "-X", "DELETE",
+                                  f"/users/{os.environ['OWNER']}/packages/container/{os.environ['PACKAGE']}/versions/{v['id']}"], check=True)
+          EOF

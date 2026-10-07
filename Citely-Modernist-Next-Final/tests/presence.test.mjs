@@ -28,14 +28,14 @@ function fakePage() {
 }
 const MIN = 60_000;
 
-test('runs every 3 minutes while someone is active, and stops 20 minutes after the last input', () => {
+test('runs every 3 minutes while someone is active, and stops 10 minutes after the last input', () => {
   const p = fakePage(); let runs = 0;
   whilePresent({ run: () => runs++, ...p });
   assert.equal(runs, 1);                                   // immediately
-  p.advance(9 * MIN);
-  assert.equal(runs, 4);                                   // 0, 3, 6, 9
+  p.advance(6 * MIN);
+  assert.equal(runs, 3);                                   // 0, 3, 6
   p.advance(30 * MIN);                                     // no input since t=0
-  assert.equal(runs, 7);                                   // ...12, 15, 18 — then stops (20-min idle)
+  assert.equal(runs, 4);                                   // ...9 — then stops (10-min idle)
 });
 
 test('input keeps it going; returning after a pause runs at once', () => {

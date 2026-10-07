@@ -4,8 +4,10 @@
 // tab is forgotten, hidden, or open on a page nobody is reading.
 //
 // The backend scales to zero ~5 minutes after its last request; a run every
-// 3 minutes keeps it up, and stopping 20 minutes after the last input lets it
-// go back to sleep about 25 minutes after someone walks away.
+// 3 minutes keeps it up, and stopping 10 minutes after the last input lets it
+// go back to sleep about 15 minutes after someone walks away. (It was 20
+// minutes while a wake took ~3 minutes; with the slim image it takes seconds,
+// so a shorter window costs little and saves paid idle time.)
 
 const INPUT = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart', 'scroll'];
 
@@ -13,7 +15,7 @@ const INPUT = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart', '
  *   waitForInput?: boolean, doc?: Document, win?: Window, now?: () => number,
  *   setTimer?: typeof setTimeout, clearTimer?: typeof clearTimeout }} o
  *  waitForInput: don't run at all until the first input (no runs for bots). */
-export function whilePresent({ run, intervalMs = 180_000, idleMs = 1_200_000, waitForInput = false,
+export function whilePresent({ run, intervalMs = 180_000, idleMs = 600_000, waitForInput = false,
   doc = document, win = window, now = () => Date.now(), setTimer = setTimeout, clearTimer = clearTimeout }) {
   let lastInput = waitForInput ? -Infinity : now(), lastRun = -Infinity, timer = null, stopped = false;
   const present = () => doc.visibilityState === 'visible' && now() - lastInput < idleMs;

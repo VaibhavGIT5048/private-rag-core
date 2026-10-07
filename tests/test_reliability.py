@@ -109,8 +109,11 @@ class HealthEndpointTests(unittest.TestCase):
     def test_health_reports_the_build_it_is_running(self):
         # Lets a deploy prove the new revision, not the previous one, answers.
         app.state.dependency_monitor = DependencyMonitor(60)
-        with mock.patch.dict("os.environ", {"GIT_SHA": "abc123"}):
-            self.assertEqual(self.client.get("/health").json()["version"], "abc123")
+        with mock.patch.dict("os.environ", {"IMAGE_VERSION": "content-abc", "DEPLOYED_COMMIT": "f00d"}):
+            body = self.client.get("/health").json()
+        self.assertEqual((body["version"], body["commit"]), ("content-abc", "f00d"))
+        with mock.patch.dict("os.environ", {"IMAGE_VERSION": "", "GIT_SHA": "abc123"}):
+            self.assertEqual(self.client.get("/health").json()["version"], "abc123")   # images built before the change
 
     def test_ready_is_503_until_dependencies_are_up(self):
         m = DependencyMonitor(60)

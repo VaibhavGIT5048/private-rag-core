@@ -1,31 +1,54 @@
 name: CI
 
-# Runs on every push and PR to any branch. This is the gate the deploy
-# workflows wait on — nothing reaches staging or production without it passing.
+# The gate for pull requests and for pushes to develop.
 #
-# A change that touches only documentation or tooling nothing builds from
-# (README, docs/, eval/, scripts/, ...) skips the three checks below: they
-# report "skipped", which branch protection counts as passing, so such a PR
-# merges in about a minute. The list lives in .github/scripts/needs-build.sh;
-# anything not on it runs everything.
+# Each change runs only the checks it can affect (.github/scripts/classify-changes.sh):
+#   backend  → unit tests              frontend → typecheck, build, browser tests
+#   image    → build the API image once, prove it starts, push it
+# The three required checks always report; one with nothing to do passes in
+# seconds. They never "skip": branch protection counts a skipped check as
+# passing, so a failed change detection or secret scan must fail them instead.
+#
+# The API image is built once, on the pull request, tagged by the hash of the
+# files it is built from (.github/scripts/image-tag.sh). Merging to develop
+# deploys that same image to dev, and production later deploys it again, so
+# a feature is built one time, not on every branch it passes through.
 
 on:
   push:
-    branches: [main, develop]
+    branches: [develop]
   pull_request:
   workflow_dispatch:
+
+concurrency:
+  # A new push to a pull request cancels its previous run. Pushes to develop
+  # each get their own run: every one may carry something to deploy.
+  group: ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  IMAGE: ghcr.io/vaibhavgit5048/private-rag-core-api
 
 jobs:
   changes:
     name: Detect changes
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
     outputs:
-      build: ${{ steps.classify.outputs.build }}
+      backend: ${{ steps.classify.outputs.backend }}
+      frontend: ${{ steps.classify.outputs.frontend }}
+      image: ${{ steps.classify.outputs.image }}
+      verified: ${{ steps.verified.outputs.verified }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - id: classify
+
+      - name: Which checks this change needs
+        id: classify
         env:
           EVENT: ${{ github.event_name }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
@@ -33,23 +56,68 @@ jobs:
         run: |
           base=""
           if [ "$EVENT" = "pull_request" ]; then base="$PR_BASE"; elif [ "$EVENT" = "push" ]; then base="$BEFORE"; fi
-          # No usable base (manual run, new branch, force push): run everything.
           if [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
-            echo "build=true" >> "$GITHUB_OUTPUT"; echo "No comparable base: running all checks"; exit 0
+            echo "No comparable base (manual run, new branch, force push): running every check"
+            printf 'backend=true\nfrontend=true\nimage=true\n' >> "$GITHUB_OUTPUT"
+            echo "range=-1" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
           changed=$(git diff --name-only "$base" HEAD)
           echo "Changed files:"; echo "$changed" | sed 's/^/  /'
-          echo "build=$(echo "$changed" | .github/scripts/needs-build.sh)" >> "$GITHUB_OUTPUT"
+          echo "$changed" | .github/scripts/classify-changes.sh | tee -a "$GITHUB_OUTPUT"
+          echo "range=$base..HEAD" >> "$GITHUB_OUTPUT"
+
+      - name: Secret scan (new commits)
+        run: |
+          curl -sSL https://github.com/gitleaks/gitleaks/releases/download/v8.18.4/gitleaks_8.18.4_linux_x64.tar.gz | tar -xz gitleaks
+          ./gitleaks detect --no-banner --redact -c .gitleaks.toml --log-opts="${{ steps.classify.outputs.range }}"
+
+      - name: Already checked on its pull request?
+        # A push to develop that is exactly a merged pull request whose checks
+        # passed (same files, nothing merged in between) doesn't need them run
+        # again. Direct pushes, and merges of an out-of-date branch, still do.
+        id: verified
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+        run: |
+          pr=$(gh api "repos/${{ github.repository }}/commits/$SHA/pulls" \
+                 --jq "[.[] | select(.merged_at != null and .merge_commit_sha == \"$SHA\")][0].number // empty")
+          if [ -z "$pr" ]; then echo "Not a pull request merge: checks run"; echo "verified=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          head=$(gh api "repos/${{ github.repository }}/pulls/$pr" --jq .head.sha)
+          git fetch -q origin "pull/$pr/head"
+          if [ "$(git rev-parse "$SHA^{tree}")" != "$(git rev-parse "$head^{tree}")" ]; then
+            echo "PR #$pr was merged with other changes in between: checks run"; echo "verified=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          bad=$(gh api "repos/${{ github.repository }}/commits/$head/check-runs?per_page=100" --jq '
+            [.check_runs[] | select(.name == "Backend tests" or .name == "Frontend typecheck + build" or .name == "Docker image builds")]
+            | (if length < 3 then ["missing"] else [] end) + [.[] | select(.conclusion != "success") | .name] | join(", ")')
+          if [ -n "$bad" ]; then echo "PR #$pr checks not all green ($bad): checks run"; echo "verified=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo "Identical to PR #$pr, whose checks passed: not running them again"
+          echo "verified=true" >> "$GITHUB_OUTPUT"
 
   backend-tests:
     name: Backend tests
     needs: changes
-    if: needs.changes.outputs.build == 'true'
+    if: always()
     runs-on: ubuntu-latest
+    env:
+      RUN: ${{ needs.changes.outputs.backend == 'true' && needs.changes.outputs.verified != 'true' }}
     steps:
+      - name: Change detection and secret scan passed
+        if: needs.changes.result != 'success'
+        run: echo "::error::Detect changes failed (see that job, e.g. a secret found)"; exit 1
+
+      - name: Nothing to test
+        if: env.RUN != 'true'
+        run: echo "No backend changes (or already checked on the pull request)"
+
       - uses: actions/checkout@v4
+        if: env.RUN == 'true'
 
       - uses: actions/setup-python@v5
+        if: env.RUN == 'true'
         with:
           python-version: '3.11'
           cache: pip
@@ -58,45 +126,62 @@ jobs:
       - name: Install API dependencies
         # Same dependency set the deployed image uses, so CI catches a missing
         # package before it becomes a container that won't boot.
+        if: env.RUN == 'true'
         run: pip install -r requirements-api.txt
 
       - name: Run unit tests
         # No secrets needed: the suite stubs out RAGService and never calls
-        # OpenAI or Qdrant.
+        # OpenAI, Qdrant or Cloudflare.
+        if: env.RUN == 'true'
         run: python -m unittest discover -s tests -v
 
       - name: Verify every module imports
-        # Import errors (bad names, missing deps) otherwise only surface at
-        # container start, long after the image is built and pushed.
-        run: |
-          python -c "import APP.main" && echo "APP.main imports OK"
+        if: env.RUN == 'true'
+        run: python -c "import APP.main" && echo "APP.main imports OK"
 
   frontend-checks:
     name: Frontend typecheck + build
     needs: changes
-    if: needs.changes.outputs.build == 'true'
+    if: always()
     runs-on: ubuntu-latest
+    env:
+      RUN: ${{ needs.changes.outputs.frontend == 'true' && needs.changes.outputs.verified != 'true' }}
     defaults:
       run:
         working-directory: Citely-Modernist-Next-Final
     steps:
+      - name: Change detection and secret scan passed
+        if: needs.changes.result != 'success'
+        working-directory: .
+        run: echo "::error::Detect changes failed (see that job, e.g. a secret found)"; exit 1
+
+      - name: Nothing to check
+        if: env.RUN != 'true'
+        working-directory: .
+        run: echo "No frontend changes (or already checked on the pull request)"
+
       - uses: actions/checkout@v4
+        if: env.RUN == 'true'
 
       - uses: actions/setup-node@v4
+        if: env.RUN == 'true'
         with:
           node-version: 20
           cache: npm
           cache-dependency-path: Citely-Modernist-Next-Final/package-lock.json
 
-      - run: npm ci
+      - if: env.RUN == 'true'
+        run: npm ci
 
-      - run: npm test
+      - if: env.RUN == 'true'
+        run: npm test
 
       - name: Typecheck
+        if: env.RUN == 'true'
         run: npm run typecheck
 
       - name: Build static export
-        # Proves the export actually succeeds before we try to deploy it.
+        if: env.RUN == 'true'
         run: npm run build
         env:
           NEXT_PUBLIC_API_BASE_URL: http://127.0.0.1:8000
@@ -108,25 +193,101 @@ jobs:
           NEXT_PUBLIC_VIEWER_PPTX: 'true'
 
       - name: Install browser for citation tests
+        if: env.RUN == 'true'
         run: npx playwright install --with-deps chromium
 
       - name: Citation and notes browser tests
+        if: env.RUN == 'true'
         run: npm run test:browser
 
-  docker-build:
+  image:
     name: Docker image builds
     needs: changes
-    if: needs.changes.outputs.build == 'true'
+    if: always()
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      # Built on pull requests only. A push to develop deploys, and the deploy
+      # builds only if no pull request already did (a direct push).
+      RUN: ${{ needs.changes.outputs.image == 'true' && github.event_name != 'push' }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
+      - name: Change detection and secret scan passed
+        if: needs.changes.result != 'success'
+        run: echo "::error::Detect changes failed (see that job, e.g. a secret found)"; exit 1
 
-      - name: Build API image (no push)
+      - name: Nothing to build
+        if: env.RUN != 'true'
+        run: echo "No change to the API image here (pushes to develop build in the deploy, if needed)"
+
+      - uses: actions/checkout@v4
+        if: env.RUN == 'true'
+
+      - name: Image tag
+        id: tag
+        if: env.RUN == 'true'
+        run: echo "tag=$(.github/scripts/image-tag.sh)" | tee -a "$GITHUB_OUTPUT"
+
+      - uses: docker/login-action@v3
+        if: env.RUN == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Already built?
+        id: exists
+        if: env.RUN == 'true'
+        run: |
+          if docker buildx imagetools inspect "$IMAGE:${{ steps.tag.outputs.tag }}" >/dev/null 2>&1; then
+            echo "Image ${{ steps.tag.outputs.tag }} was already built and checked: nothing to do"
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: docker/setup-buildx-action@v3
+        if: env.RUN == 'true' && steps.exists.outputs.exists != 'true'
+
+      - name: Build the API image
+        if: env.RUN == 'true' && steps.exists.outputs.exists != 'true'
         uses: docker/build-push-action@v6
         with:
           context: .
           file: docker/Dockerfile.api
+          load: true
           push: false
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          provenance: false
+          tags: ${{ env.IMAGE }}:${{ steps.tag.outputs.tag }}
+          build-args: IMAGE_VERSION=${{ steps.tag.outputs.tag }}
+          cache-from: type=gha,scope=api
+          cache-to: type=gha,scope=api,mode=max
+
+      - name: Prove the image works
+        if: env.RUN == 'true' && steps.exists.outputs.exists != 'true'
+        run: .github/scripts/image-check.sh "$IMAGE:${{ steps.tag.outputs.tag }}"
+
+      - name: Push it for dev and production to reuse
+        # Pull requests from forks and Dependabot get a read-only token; their
+        # image is still built and checked, and the deploy builds it after merge.
+        if: >-
+          env.RUN == 'true' && steps.exists.outputs.exists != 'true'
+          && github.event.pull_request.head.repo.full_name == github.repository
+          && github.actor != 'dependabot[bot]'
+        run: docker push "$IMAGE:${{ steps.tag.outputs.tag }}"
+
+  deploy-dev:
+    name: Deploy backend to dev
+    needs: [changes, backend-tests]
+    if: >-
+      always() && github.event_name == 'push' && github.ref == 'refs/heads/develop'
+      && needs.changes.result == 'success' && needs.changes.outputs.image == 'true'
+      && needs.backend-tests.result == 'success'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/deploy-backend.yml
+    with:
+      target: staging
+    secrets: inherit

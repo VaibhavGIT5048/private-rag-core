@@ -208,8 +208,13 @@ class HealthStatus(BaseModel):
     ready: bool = False
     readiness: Literal["ready", "starting", "degraded"] = "starting"
     dependencies: dict[str, DependencyState] = Field(default_factory=dict)
-    # Commit the running image was built from ("unknown" outside a CI build).
+    # The running image's content tag (content-<hash of the backend files>);
+    # the same image serves dev and production, so this alone can't tell
+    # deploys apart.
     version: str = "unknown"
+    # The commit this deployment was made from, set by the deploy; the smoke
+    # test waits for it to prove the new revision is the one answering.
+    commit: str = "unknown"
 
 
 # --------------------------------------------------------------------------- #
