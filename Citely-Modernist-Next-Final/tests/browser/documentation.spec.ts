@@ -33,7 +33,7 @@ test('documentation routes and external social links are public', async ({page})
   await page.goto('documentation/citations-annotations/');
   await expect(page.getByRole('heading',{name:'Citations, highlights and notes'})).toBeVisible();
   await expect(page.getByRole('link',{name:'Instagram ↗'})).toHaveAttribute('href','https://www.instagram.com/citelyapp.tech/');
-  await expect(page.getByRole('link',{name:'Citely on X (Twitter)'})).toHaveAttribute('href','https://x.com/VaibhavGupy8xg/status/2106721932070850725?s=20');
+  await expect(page.getByRole('link',{name:'Citely on X (Twitter)'})).toHaveAttribute('href','https://x.com/Citelyapp26');
 });
 
 test('all supplied posters load at their full uncropped ratio',async({page})=>{
