@@ -79,7 +79,22 @@ def _utc_now_iso() -> str:
 # general slowapi rate limiting; OTP endpoints are a standing abuse target
 # regardless of overall traffic, so this can't wait for Phase 2 to land.
 _otp_last_sent: dict[str, float] = {}
+_otp_send_lock = threading.Lock()
 OTP_RESEND_COOLDOWN_SECONDS = 60
+
+
+def _claim_otp_slot(email_address: str) -> float | None:
+    """Claims the right to send a code to this address now, or returns None
+    if one went out within the cooldown. Claimed before sending, under a
+    lock: checking first and recording after the email left let presses
+    arriving in between each send a code (seen as 2-4 codes for 4 presses)."""
+    with _otp_send_lock:
+        last = _otp_last_sent.get(email_address)
+        now = time.monotonic()
+        if last is not None and now - last < OTP_RESEND_COOLDOWN_SECONDS:
+            return None
+        _otp_last_sent[email_address] = now
+        return now
 
 # Same reasoning, same shape, for password-reset requests.
 _reset_last_sent: dict[str, float] = {}
@@ -694,10 +709,19 @@ button{{font:inherit;font-weight:600;color:#fff;background:#e32c12;border:0;bord
         )
 
     def _issue_and_send_otp(user_id: str, email_address: str) -> None:
-        code = auth.generate_otp_code()
-        db.create_otp(user_id, auth.hash_otp_code(code))
-        otp_email.send_otp_email(email_address, code)
-        _otp_last_sent[email_address] = time.monotonic()
+        """Sends a fresh code unless one went out within the cooldown."""
+        claimed = _claim_otp_slot(email_address)
+        if claimed is None:
+            return
+        try:
+            code = auth.generate_otp_code()
+            db.create_otp(user_id, auth.hash_otp_code(code))
+            otp_email.send_otp_email(email_address, code)
+        except Exception:
+            with _otp_send_lock:   # nothing went out: let the next press try again
+                if _otp_last_sent.get(email_address) == claimed:
+                    _otp_last_sent.pop(email_address, None)
+            raise
 
     def _find_user(email_address: str):
         """The account for an address however it is spelled: exactly, in
@@ -744,9 +768,7 @@ button{{font:inherit;font-weight:600;color:#fff;background:#e32c12;border:0;bord
 
         # A repeat within the resend cooldown (a double click) sends no second
         # code, so the first one stays valid.
-        last = _otp_last_sent.get(send_to)
-        if last is None or (time.monotonic() - last) >= OTP_RESEND_COOLDOWN_SECONDS:
-            _issue_and_send_otp(user_id, send_to)
+        _issue_and_send_otp(user_id, send_to)
         return {"detail": "Verification code sent"}
 
     @app.post("/auth/verify-otp", response_model=AuthTokenResponse)
