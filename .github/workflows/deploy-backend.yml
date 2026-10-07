@@ -162,6 +162,7 @@ jobs:
               --name ${{ needs.resolve.outputs.app_name }} \
               --resource-group ${{ env.RESOURCE_GROUP }} \
               --image ${{ env.IMAGE }}:${{ github.sha }} \
+              --cpu 1.0 --memory 2Gi \
               --set-env-vars ORIGINALS_ENABLED=true NATIVE_CHUNKS_XLSX=true NATIVE_CHUNKS_PPTX=true \
                 QUOTA_ENABLED=true \
                 "APP_PUBLIC_URL=${{ needs.resolve.outputs.env_name == 'production' && 'https://citelyapp.tech/' || 'https://citelyapp.tech/dev/' }}" \
