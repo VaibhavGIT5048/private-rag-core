@@ -37,8 +37,12 @@ class FakeClient:
             if isinstance(item, Exception):
                 raise item
             return item
-        n = len(json["text"])
-        return FakeResponse(200, {"success": True, "result": {"shape": [n, 3], "data": [[3.0, 4.0, 0.0]] * n}})
+        texts = json["text"]
+        n = len(texts)
+        # Like Workers AI: bills every text padded to the longest (here 1 token per char).
+        billed = n * max(len(t) for t in texts)
+        return FakeResponse(200, {"success": True, "result": {"shape": [n, 3], "data": [[3.0, 4.0, float(len(t))] for t in texts],
+                                                              "meta": {"cost_metric_name_1": "input_tokens", "cost_metric_value_1": billed}}})
 
 
 class CloudflareEmbeddingTests(unittest.TestCase):
@@ -59,23 +63,57 @@ class CloudflareEmbeddingTests(unittest.TestCase):
         vectors = self.provider.embed_documents(["a", "b"])
         url, body = self.client.calls[0]
         self.assertEqual(url, "https://api.cloudflare.com/client/v4/accounts/acct123/ai/run/@cf/baai/bge-m3")
-        self.assertEqual(body, {"text": ["a", "b"]})
-        self.assertEqual(vectors, [[0.6, 0.8, 0.0], [0.6, 0.8, 0.0]])
-        self.assertAlmostEqual(math.sqrt(sum(x * x for x in vectors[0])), 1.0)
+        self.assertEqual(body, {"text": ["a", "b"], "truncate_inputs": True})
+        self.assertEqual(len(vectors), 2)
+        for v in vectors:
+            self.assertAlmostEqual(math.sqrt(sum(x * x for x in v)), 1.0)
 
     def test_query_is_one_text(self):
-        self.assertEqual(self.provider.embed_query("hello"), [0.6, 0.8, 0.0])
-        self.assertEqual(self.client.calls[0][1], {"text": ["hello"]})
+        self.assertEqual(len(self.provider.embed_query("hello")), 3)
+        self.assertEqual(self.client.calls[0][1]["text"], ["hello"])
 
     def test_splits_into_batches_and_keeps_order(self):
         texts = [f"t{i}" for i in range(emb.CLOUDFLARE_BATCH_SIZE * 2 + 5)]
-        self.assertEqual(len(self.provider.embed_documents(texts)), len(texts))
-        sent = sorted((b["text"] for _, b in self.client.calls), key=lambda t: int(t[0][1:]))
-        self.assertEqual([t for batch in sent for t in batch], texts)
+        vectors = self.provider.embed_documents(texts)
         self.assertEqual(len(self.client.calls), 3)
+        self.assertEqual(sorted(t for _, b in self.client.calls for t in b["text"]), sorted(texts))
+        # Each vector belongs to its own text (the fake encodes length in the last value).
+        for text, v in zip(texts, vectors):
+            self.assertAlmostEqual(v[2] / v[0], len(text) / 3.0)
+
+    def test_groups_texts_of_similar_length(self):
+        texts = ["s" * 10, "L" * 3000, "s" * 12, "L" * 3100]
+        self.provider.embed_documents(texts)
+        sent = [b["text"] for _, b in self.client.calls]
+        self.assertEqual(len(sent), 1)
+        self.assertEqual([len(t) for t in sent[0]], [10, 12, 3000, 3100])   # short ones together, not padded behind long ones
+
+    def test_keeps_each_request_under_the_padded_limit(self):
+        texts = ["x" * 2000] * 40
+        with patch.object(emb, "CLOUDFLARE_MAX_PADDED_TOKENS", 10000):
+            self.provider.embed_documents(texts)
+        for _, body in self.client.calls:
+            self.assertLessEqual(len(body["text"]) * max(emb.estimated_tokens(t) for t in body["text"]), 10000)
+
+    def test_budget_counts_what_cloudflare_billed(self):
+        self.provider.embed_documents(["a" * 100, "b" * 50])
+        day = self.provider._day()
+        with db._connect() as conn:
+            used = conn.execute("SELECT used FROM usage_daily WHERE day = ? AND kind = 'cloudflare_embedding_tokens'", (day,)).fetchone()["used"]
+        self.assertEqual(used, 2 * 100)   # the reported padded tokens, not our overestimate
+
+    def test_a_failed_request_gives_its_reservation_back(self):
+        self.client.queue = [FakeResponse(400, text="bad")]
+        with self.assertRaises(RuntimeError):
+            self.provider.embed_documents(["a" * 100])
+        with db._connect() as conn:
+            row = conn.execute("SELECT used FROM usage_daily WHERE kind = 'cloudflare_embedding_tokens'").fetchone()
+        self.assertEqual(row["used"], 0)
 
     def test_counts_tokens_against_todays_budget_and_stops_before_cloudflare(self):
-        with patch.object(emb, "daily_token_budget", return_value=emb.estimated_tokens("x" * 100) * 2):
+        # First call is billed 100 tokens; the second fits (100 + its estimate);
+        # the third would go over and is refused before reaching Cloudflare.
+        with patch.object(emb, "daily_token_budget", return_value=100 + emb.estimated_tokens("x" * 100)):
             self.provider.embed_documents(["x" * 100])
             self.provider.embed_documents(["x" * 100])
             with self.assertRaises(emb.EmbeddingCapacityError):

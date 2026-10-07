@@ -120,6 +120,10 @@ CLOUDFLARE_MODEL = os.getenv("CLOUDFLARE_EMBEDDING_MODEL", "@cf/baai/bge-m3")
 CLOUDFLARE_NEURONS_PER_M_TOKENS = 1075
 CLOUDFLARE_DAILY_NEURON_BUDGET = int(os.getenv("CLOUDFLARE_DAILY_NEURON_BUDGET", "8000"))
 CLOUDFLARE_BATCH_SIZE = int(os.getenv("CLOUDFLARE_EMBEDDING_BATCH_SIZE", "32"))
+# Workers AI pads every text in a request to the longest one, bills the
+# padded total, and refuses a request over 60,000 padded tokens (measured).
+# Requests are grouped by length and kept under this, by our overestimate.
+CLOUDFLARE_MAX_PADDED_TOKENS = int(os.getenv("CLOUDFLARE_MAX_PADDED_TOKENS", "48000"))
 CLOUDFLARE_TIMEOUT_SECONDS = float(os.getenv("CLOUDFLARE_TIMEOUT_SECONDS", "60"))
 CLOUDFLARE_ATTEMPTS = 4
 
@@ -168,19 +172,50 @@ class CloudflareEmbeddingProvider(EmbeddingProvider):
             return self._client
 
     @staticmethod
-    def _reserve(tokens: int) -> None:
+    def _day() -> str:
+        return datetime.now(timezone.utc).date().isoformat()  # Cloudflare resets at 00:00 UTC
+
+    def _reserve(self, tokens: int) -> str:
         from APP import db
 
-        day = datetime.now(timezone.utc).date().isoformat()  # Cloudflare resets at 00:00 UTC
+        day = self._day()
         if not db.add_daily_amount(day, "cloudflare_embedding_tokens", tokens, cap=daily_token_budget()):
             raise EmbeddingCapacityError("Today's document processing capacity is used up. Please try again tomorrow.")
+        return day
 
-    def _run(self, texts: list[str]) -> list[list[float]]:
+    @staticmethod
+    def _settle(day: str, reserved: int, billed: int | None) -> None:
+        """Replaces a batch's reservation with what Cloudflare reports it
+        billed (each response says), or gives it back if nothing was billed."""
+        from APP import db
+
+        actual = reserved if billed is None else billed
+        if actual != reserved:
+            db.add_daily_amount(day, "cloudflare_embedding_tokens", actual - reserved, cap=daily_token_budget())
+
+    @staticmethod
+    def _batches(texts: list[str]) -> list[list[int]]:
+        """Indices grouped by length, so short chunks aren't padded up to long
+        ones, with each group under the padded-token limit."""
+        est = [estimated_tokens(t) for t in texts]
+        groups: list[list[int]] = []
+        current: list[int] = []
+        for i in sorted(range(len(texts)), key=lambda k: est[k]):
+            if current and (len(current) == CLOUDFLARE_BATCH_SIZE
+                            or (len(current) + 1) * est[i] > CLOUDFLARE_MAX_PADDED_TOKENS):
+                groups.append(current)
+                current = []
+            current.append(i)
+        if current:
+            groups.append(current)
+        return groups
+
+    def _run(self, texts: list[str]) -> tuple[list[list[float]], int | None]:
         delay = 1.0
         for attempt in range(CLOUDFLARE_ATTEMPTS):
             last = attempt == CLOUDFLARE_ATTEMPTS - 1
             try:
-                response = self._http().post(self.url, json={"text": texts})
+                response = self._http().post(self.url, json={"text": texts, "truncate_inputs": True})
             except Exception:
                 if last:
                     raise
@@ -188,10 +223,12 @@ class CloudflareEmbeddingProvider(EmbeddingProvider):
                 delay *= 2
                 continue
             if response.status_code == 200:
-                data = response.json().get("result", {}).get("data")
+                result = response.json().get("result", {})
+                data = result.get("data")
                 if not isinstance(data, list) or len(data) != len(texts):
                     raise RuntimeError("Cloudflare returned an unexpected embedding response")
-                return data
+                billed = (result.get("meta") or {}).get("cost_metric_value_1")
+                return data, (int(billed) if isinstance(billed, (int, float)) else None)
             body = response.text[:300]
             # The free plan answers 429 once the day's allowance is gone; our own
             # budget should stop us first, but treat it the same way.
@@ -212,18 +249,35 @@ class CloudflareEmbeddingProvider(EmbeddingProvider):
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
         if not texts:
             return []
-        self._reserve(sum(estimated_tokens(t) for t in texts))
-        batches = [texts[i:i + CLOUDFLARE_BATCH_SIZE] for i in range(0, len(texts), CLOUDFLARE_BATCH_SIZE)]
-        if len(batches) == 1:
-            results = [self._run(batches[0])]
+        groups = self._batches(texts)
+        # Reserve the padded size of every request up front (an overestimate),
+        # so a document is either embedded whole or refused before any call.
+        padded = [len(g) * max(estimated_tokens(texts[i]) for i in g) for g in groups]
+        day = self._reserve(sum(padded))
+
+        def run(n: int) -> list[list[float]]:
+            try:
+                vectors, billed = self._run([texts[i] for i in groups[n]])
+            except Exception:
+                self._settle(day, padded[n], 0)
+                raise
+            self._settle(day, padded[n], billed)
+            return vectors
+
+        if len(groups) == 1:
+            results = [run(0)]
         else:
             # A few requests in flight at once: a 30-page upload is a handful
-            # of batches, and waiting on each in turn would add up.
+            # of requests, and waiting on each in turn would add up.
             from concurrent.futures import ThreadPoolExecutor
 
-            with ThreadPoolExecutor(max_workers=min(4, len(batches))) as pool:
-                results = list(pool.map(self._run, batches))
-        return [self._normalise(v) for batch in results for v in batch]
+            with ThreadPoolExecutor(max_workers=min(4, len(groups))) as pool:
+                results = list(pool.map(run, range(len(groups))))
+        out: list[list[float] | None] = [None] * len(texts)
+        for group, vectors in zip(groups, results):
+            for i, v in zip(group, vectors):
+                out[i] = self._normalise(v)
+        return out  # type: ignore[return-value]
 
     def embed_query(self, text: str) -> list[float]:
         return self.embed_documents([text])[0]
