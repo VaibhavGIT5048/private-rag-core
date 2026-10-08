@@ -49,6 +49,7 @@ test('all supplied posters load at their full uncropped ratio',async({page})=>{
 
 test('full demo provides a same-tab route back to Citely',async({page})=>{
   await page.goto('demo.html');
+  await page.locator('[data-menu="avatar"]').click();
   await expect(page.getByRole('link',{name:'Back to Citely'})).toHaveAttribute('href',base());
   await expect(page.getByRole('link',{name:'Back to Citely'})).toHaveAttribute('target','_top');
 });

@@ -20,6 +20,7 @@ const demo={
  choices:()=>fixtures.filter(d=>!state.ids.includes(d.id)).map(d=>({id:d.id,name:d.filename})),
  async file(id:string){const d=byId(id);if(state.ids.includes(id))throw Error('This sample is already in your library.');const response=await fetch(asset('/demo-files/'+encodeURIComponent(d.filename)),{credentials:'omit'});if(!response.ok)throw Error('The sample file could not be loaded.');const file=new File([await response.arrayBuffer()],d.filename);sampleFiles.set(file,id);return file;},
  prompts:(ids:string[])=>ids.flatMap(id=>byId(id).answers).slice(0,3).map(a=>({question:a.question,label:a.label})),
+ reset(){if(confirm('Reset all sample files, chats, highlights and notes?')){sessionStorage.removeItem(KEY);location.assign(asset('/studio.html'));}},
 };
 const bridge={
  asset,pages,ranges,demo,development:false,viewers:{docx:true,xlsx:true,pptx:true},pendingFiles:new Map(),inflightWrites:()=>0,
@@ -48,9 +49,6 @@ const bridge={
  async pollUpload(job:any,options:any){const saved=state.jobs[job.job_id];if(!saved)throw Error('Reset the demo and try adding the sample again.');options.onStatus?.({status:'queued'});await sleep(500,options.signal);options.onStatus?.({status:'running'});await sleep(900,options.signal);if(!state.ids.includes(saved.id))state.ids.push(saved.id);saved.status='succeeded';persist();return {document_id:saved.id,pages:byId(saved.id).pages.length};},
 };
 (window as any).CitelyAPI=bridge;
-// Controls are outside #root, which the shared renderer replaces on each view.
-document.getElementById('demo-reset')!.onclick=()=>{if(confirm('Reset all sample files, chats, highlights and notes?')){sessionStorage.removeItem(KEY);location.assign(asset('/studio.html'));}};
-document.getElementById('demo-exit')!.setAttribute('href',asset('/'));
 // Personal files are never read. Non-local collaboration features stay honest.
 document.addEventListener('dragover',e=>e.preventDefault());
 document.addEventListener('drop',e=>{e.preventDefault();const t=document.getElementById('toast')!;t.textContent='Use Upload to choose a bundled sample. Personal files are not accepted.';t.classList.add('show');setTimeout(()=>t.classList.remove('show'),3500);});

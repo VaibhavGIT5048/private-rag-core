@@ -58,7 +58,7 @@ test('personal files and arbitrary questions cannot invoke a backend; reset pres
  await page.addInitScript(()=>{localStorage.setItem('rag.jwt','keep-real-token');sessionStorage.setItem('other-session','keep');});const audit=await start(page);
  const rejection=await page.evaluate(async()=>{try{await (window as any).CitelyAPI.startUpload(new File(['private'],'secret.docx'));return 'failed';}catch(e){return (e as Error).message;}});expect(rejection).toContain('Only bundled sample');
  await annual(page);await page.getByLabel('Message Citely').fill('Find my private bank records online');await page.getByRole('button',{name:'Send message',exact:true}).click();await expect(page.locator('.message.assistant')).toContainText('No question is sent');
- page.on('dialog',d=>d.accept());await page.locator('#demo-reset').click();await expect(page.locator('.lx-shell')).toBeVisible();expect(await page.evaluate(()=>localStorage.getItem('rag.jwt'))).toBe('keep-real-token');expect(await page.evaluate(()=>sessionStorage.getItem('other-session'))).toBe('keep');expect(audit.traffic).toEqual([]);
+ page.on('dialog',d=>d.accept());await page.locator('button.dx-avatar').click();await page.locator('#dx-pop-account [data-demo-reset]').click();await expect(page.locator('.lx-shell')).toBeVisible();expect(await page.evaluate(()=>localStorage.getItem('rag.jwt'))).toBe('keep-real-token');expect(await page.evaluate(()=>sessionStorage.getItem('other-session'))).toBe('keep');expect(audit.traffic).toEqual([]);
 });
 
 for(const width of [390,1440])for(const mode of ['light','dark'])test(`real demo layout and original viewer at ${width}px ${mode}`,async({page})=>{

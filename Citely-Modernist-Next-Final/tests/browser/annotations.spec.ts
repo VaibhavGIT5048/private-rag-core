@@ -33,7 +33,7 @@ test('two merged citations render exact independent ranges, activate and scroll 
  expect(await page.locator('.citation-range').allTextContents()).toEqual([text.slice(0,327),text.slice(328,528)]);
  await page.evaluate(()=>{(window as any).scrollTargets=[];Element.prototype.scrollIntoView=function(){(window as any).scrollTargets.push(this.id)}});
  for(const id of ['first','second']){await page.locator(`[data-citation="${id}"]`).click();await expect(page.locator('[data-citation][aria-pressed=true]')).toHaveCount(1);await expect(page.locator(`#citation-${id}`)).toBeFocused();expect(await page.evaluate(()=> (window as any).scrollTargets.at(-1))).toBe('citation-'+id);}
- await page.locator('button[data-mode]').click();await expect(page.locator('[data-citation="second"]')).toHaveAttribute('aria-pressed','true');await expect(page.locator('[data-page-text]')).toHaveText(text);expect(errors).toEqual([]);
+ await page.locator('button.dx-avatar').click();await page.locator(`#dx-pop-account [data-theme-choice="${await page.evaluate(()=>document.body.dataset.mode==='dark'?'light':'dark')}"]`).click();await expect(page.locator('[data-citation="second"]')).toHaveAttribute('aria-pressed','true');await expect(page.locator('[data-page-text]')).toHaveText(text);expect(errors).toEqual([]);
 });
 test('duplicate backend citation identity does not create extra chips',async({page})=>{await setup(page,[range('first',0,327),range('first',0,327),range('second',328,528)]);await expect(page.locator('[data-citation]')).toHaveCount(2)});
 test('missing, invalid and stale offsets stay clickable without any fallback mark',async({page})=>{

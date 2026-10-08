@@ -253,7 +253,7 @@ test('the grid keeps its scroll position when the workspace re-renders', async (
 test('dark mode keeps the sheet white; zoom scales rows', async ({page}) => {
   await setup(page);
   await open(page, 'doc1');
-  await page.locator('button[data-mode]').click();
+  await page.locator('button.dx-avatar').click();await page.locator(`#dx-pop-account [data-theme-choice="${await page.evaluate(()=>document.body.dataset.mode==='dark'?'light':'dark')}"]`).click();
   await expect(page.locator('body')).toHaveAttribute('data-mode', 'dark');
   const bg = await grid(page).evaluate(el => getComputedStyle(el).backgroundColor);
   expect(bg).toBe('rgb(255, 255, 255)');

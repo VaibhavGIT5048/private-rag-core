@@ -145,7 +145,7 @@ test('dark mode keeps document pages readable as paper, and zoom scales the orig
   await setup(page);
   await page.goto('studio.html?desk=doc1&space=org');
   await expect(page.locator('.original-docx section.docx').first()).toBeVisible();
-  await page.locator('button[data-mode]').click();
+  await page.locator('button.dx-avatar').click();await page.locator(`#dx-pop-account [data-theme-choice="${await page.evaluate(()=>document.body.dataset.mode==='dark'?'light':'dark')}"]`).click();
   await expect(page.locator('body')).toHaveAttribute('data-mode', 'dark');
   const bg = await page.locator('.original-docx section.docx').first().evaluate(e => getComputedStyle(e).backgroundColor);
   expect(bg).toBe('rgb(255, 255, 255)');
