@@ -416,3 +416,25 @@ export function query(documentId: string, question: string, topK: number, byoOpe
     timeout: TIMEOUTS.query,
   })
 }
+
+export type ApprovalStatus = { email: string; approved: boolean; newly?: boolean }
+
+/** The approve page (citelyapp.tech/approve/): who the link is for, and
+ *  whether they already have access. Looking approves nobody. */
+export function getApproval(token: string) {
+  return request<ApprovalStatus>(`${ROUTES.accessApproval}?token=${encodeURIComponent(token)}`, {
+    method: 'GET',
+    timeout: TIMEOUTS.auth,
+    skipAuthRedirect: true,
+  })
+}
+
+export function approveAccess(token: string) {
+  return request<ApprovalStatus>(ROUTES.accessApproval, {
+    method: 'POST',
+    headers: jsonHeaders,
+    body: JSON.stringify({ token }),
+    timeout: TIMEOUTS.auth,
+    skipAuthRedirect: true,
+  })
+}

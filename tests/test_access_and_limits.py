@@ -5,6 +5,7 @@ Isolated database, stubbed email, no real DNS or Cloudflare calls.
 
 import os
 import re
+from urllib.parse import unquote
 import tempfile
 import threading
 import time
@@ -256,11 +257,33 @@ class ApprovalFlowTest(Isolated):
         self.assertEqual(r.status_code, 202)
         message = self.mail.begin_send.call_args.args[0]
         self.assertEqual(message["recipients"]["to"], [{"address": "citelyapp.tech@gmail.com"}])
-        return re.search(r"(http\S+/access/approve\?token=\S+)", message["content"]["plainText"]).group(1)
+        return re.search(r"(https://citelyapp\.tech/approve/\?token=\S+)", message["content"]["plainText"]).group(1)
+
+    def test_the_approve_button_opens_citelys_own_site(self):
+        link = self.request_access()
+        self.assertTrue(link.startswith("https://citelyapp.tech/approve/?token="))
+        self.assertNotIn("azurecontainerapps", self.mail.begin_send.call_args.args[0]["content"]["html"])
+
+    def test_site_approval_end_to_end(self):
+        token = unquote(self.request_access().split("token=", 1)[1])
+        status = self.client.get("/access/approval", params={"token": token})
+        self.assertEqual(status.json(), {"email": "judge@example.org", "approved": False})
+        self.assertFalse(db.is_access_approved("judge@example.org"))       # looking approves nobody
+        done = self.client.post("/access/approval", json={"token": token})
+        self.assertEqual(done.json(), {"email": "judge@example.org", "approved": True, "newly": True})
+        self.assertTrue(db.is_access_approved("judge@example.org"))
+        invite = self.mail.begin_send.call_args.args[0]
+        self.assertEqual(invite["recipients"]["to"], [{"address": "judge@example.org"}])
+        again = self.client.post("/access/approval", json={"token": token})
+        self.assertFalse(again.json()["newly"])                             # a second press sends nothing more
+        self.assertTrue(self.client.get("/access/approval", params={"token": token}).json()["approved"])
+        for bad in ("forged", jwt.encode({"purpose": "citely-access-approval", "email": "x@y.org", "exp": 1}, SECRET, algorithm="HS256")):
+            self.assertEqual(self.client.get("/access/approval", params={"token": bad}).status_code, 400)
+            self.assertEqual(self.client.post("/access/approval", json={"token": bad}).status_code, 400)
 
     def test_one_click_approval_end_to_end(self):
-        link = self.request_access()
-        token = link.split("token=", 1)[1]
+        # Links already sent before the move to the site still work.
+        token = unquote(self.request_access().split("token=", 1)[1])
         page = self.client.get("/access/approve", params={"token": token})
         self.assertEqual(page.status_code, 200)
         self.assertIn("Approve access?", page.text)

@@ -20,6 +20,7 @@ from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
 import html
+from urllib.parse import quote
 import sqlite3
 
 from APP import access_control as ac
@@ -53,6 +54,7 @@ from APP.schemas import (
     RequestPasswordResetRequest,
     ResendOtpRequest,
     ResetPasswordRequest,
+    ApprovalRequest,
     SignupRequest,
     StateRecord,
     StateWriteRequest,
@@ -611,7 +613,12 @@ def create_app() -> FastAPI:
     @app.post("/demo-requests", status_code=202)
     @limiter.limit("3/hour")
     def demo_request(request: Request, payload: DemoRequest) -> dict:
-        deliver_demo_request(payload, approve_url=_public_url(request, "/access/approve?token=" + ac.approval_token(payload.email)))
+        # The button opens Citely's own site (citelyapp.tech/approve/), not this
+        # API's Azure address: a link on the sender's own domain scores better
+        # with spam filters. That page calls /access/approval below.
+        from APP.auth.email_templates import APP_PUBLIC_URL
+        approve_url = APP_PUBLIC_URL.rstrip("/") + "/approve/?token=" + quote(ac.approval_token(payload.email))
+        deliver_demo_request(payload, approve_url=approve_url)
         return {"detail": "Demo request sent for review"}
 
     def _public_url(request: Request, path: str) -> str:
@@ -642,7 +649,7 @@ button{{font:inherit;font-weight:600;color:#fff;background:#e32c12;border:0;bord
         if db.is_access_approved(email_address) or db.get_user_by_email(email_address) is not None:
             return _page("Already approved", f"<p><strong>{safe}</strong> already has access.</p>")
         return _page("Approve access?", f"""<p>Allow <strong>{safe}</strong> to create a Citely account?</p>
-<form method="post" action="/access/approve"><input type="hidden" name="token" value="{html.escape(token)}">
+<form method="post" action="/access/approve" onsubmit="this.querySelector('button').disabled=true;this.querySelector('button').textContent='Approving…'"><input type="hidden" name="token" value="{html.escape(token)}">
 <button type="submit">Approve</button></form><p class="muted">They'll get an email inviting them to sign up.</p>""")
 
     @app.post("/access/approve", response_class=HTMLResponse)
@@ -657,6 +664,27 @@ button{{font:inherit;font-weight:600;color:#fff;background:#e32c12;border:0;bord
         safe = html.escape(email_address)
         return _page("Approved", f"<p><strong>{safe}</strong> can now create an account. We've emailed them the sign-up link.</p>"
                      if newly else f"<p><strong>{safe}</strong> was already approved.</p>")
+
+    @app.get("/access/approval")
+    def access_approval_status(token: str = "") -> dict:
+        """What the site's approve page shows first. Opening it approves
+        nobody: mail scanners open links on their own."""
+        email_address = ac.email_from_approval_token(token)
+        if email_address is None:
+            raise HTTPException(status_code=400, detail="This approval link is invalid or has expired. Ask the person to request access again.")
+        approved = db.is_access_approved(email_address) or db.get_user_by_email(email_address) is not None
+        return {"email": email_address, "approved": approved}
+
+    @app.post("/access/approval")
+    @limiter.limit("30/hour")
+    def access_approval(request: Request, payload: ApprovalRequest) -> dict:
+        email_address = ac.email_from_approval_token(payload.token)
+        if email_address is None:
+            raise HTTPException(status_code=400, detail="This approval link is invalid or has expired. Ask the person to request access again.")
+        newly = db.approve_access(email_address)
+        if newly:
+            _send_approval_email(email_address)
+        return {"email": email_address, "approved": True, "newly": newly}
 
     def _send_approval_email(email_address: str) -> None:
         # Best effort: the approval is recorded either way, and the person can
