@@ -176,6 +176,21 @@ test('a .docx uploaded during the session opens as a document without a reload',
   expect(await page.evaluate(() => (window as any).__sameDocument)).toBe(true);
 });
 
+test('a .docx uploaded during the session gets a thumbnail of the original, not its text', async ({page}) => {
+  // Live report: the card showed the extracted-text fallback while the reader showed the original.
+  await setup(page, {uploadLater: true});
+  await page.goto('studio.html?space=org');
+  await expect(page.locator('#file-search')).toBeVisible();
+  await page.locator('[data-upload]').first().click();
+  await page.locator('#upload-input').setInputFiles({name: 'Alpha report.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: DOCX});
+  const row = page.locator('[data-file-id]').filter({hasText: 'Alpha report.docx'});
+  await expect(row.locator('.status')).toHaveText('Ready', {timeout: 15000});
+  await expect(row.locator('.lx-thumb-stage.kind-docx')).toBeVisible({timeout: 15000});
+  await expect(row.locator('.lx-thumb-stage.kind-text')).toHaveCount(0);
+  await expect(row).toContainText('1 page ·');
+  await expect(row).not.toContainText('0.0 MB');
+});
+
 test('in a folder of mixed file types, each source tab shows its own original or text', async ({page}) => {
   const errors: string[] = []; page.on('pageerror', e => errors.push(e.message));
   const state = await setup(page, {folder: true});
