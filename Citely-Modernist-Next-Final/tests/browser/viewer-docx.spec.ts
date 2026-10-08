@@ -102,7 +102,7 @@ test('a highlight made in the original is saved against the extracted text, exac
   await page.goto('studio.html?desk=doc1&space=org');
   await expect(page.locator('.original-docx section.docx').first()).toBeVisible();
   await expect(page.locator('#highlight-tool')).toBeEnabled();
-  await page.locator('#highlight-tool').click();
+  await page.locator('[data-dx-pop="tools"]').click();await page.locator('#highlight-tool').click();
   const target = 'Unicode: café';
   expect(await selectInOriginal(page, target)).toBe(true);
   await expect(page.locator('#highlight-hint')).toHaveText('Highlight saved.');
@@ -117,7 +117,7 @@ test('a selection that cannot be matched to the extracted text is refused, not g
   const state = await setup(page, {pagesText: 'Completely different extracted text that shares nothing.'});
   await page.goto('studio.html?desk=doc1&space=org');
   await expect(page.locator('.original-docx section.docx').first()).toBeVisible();
-  await page.locator('#highlight-tool').click();
+  await page.locator('[data-dx-pop="tools"]').click();await page.locator('#highlight-tool').click();
   await selectInOriginal(page, 'Heading Two');
   await expect(page.locator('#highlight-hint')).toContainText('could not be matched');
   expect(state.annotations).toEqual([]);
@@ -145,7 +145,7 @@ test('dark mode keeps document pages readable as paper, and zoom scales the orig
   await setup(page);
   await page.goto('studio.html?desk=doc1&space=org');
   await expect(page.locator('.original-docx section.docx').first()).toBeVisible();
-  await page.locator('button[data-mode]').click();
+  await page.locator('button.dx-avatar').click();await page.locator(`#dx-pop-account [data-theme-choice="${await page.evaluate(()=>document.body.dataset.mode==='dark'?'light':'dark')}"]`).click();
   await expect(page.locator('body')).toHaveAttribute('data-mode', 'dark');
   const bg = await page.locator('.original-docx section.docx').first().evaluate(e => getComputedStyle(e).backgroundColor);
   expect(bg).toBe('rgb(255, 255, 255)');
@@ -155,7 +155,7 @@ test('dark mode keeps document pages readable as paper, and zoom scales the orig
   const headingInk = await page.locator('.original-docx [role=heading]').first().evaluate(e => getComputedStyle(e.querySelector('span') || e).color);
   expect(headingInk).not.toBe('rgb(0, 0, 0)');                             // the document's own heading colour survives
   const before = await page.locator('.original-paper').evaluate(e => getComputedStyle(e).getPropertyValue('--zoom').trim());
-  await page.locator('[data-zoom="10"]').click();
+  await page.locator('[data-dx-pop="view"]').click();await page.locator('[data-zoom="10"]').click();
   const after = await page.locator('.original-paper').evaluate(e => getComputedStyle(e).getPropertyValue('--zoom').trim());
   expect(Number(after)).toBeGreaterThan(Number(before));
   await expect(marks(page, 'citation-range')).toHaveCount(3);              // highlights survive zoom and re-render
@@ -183,11 +183,11 @@ test('in a folder of mixed file types, each source tab shows its own original or
   await expect(page.locator('.desk-identity strong')).toHaveText('Mixed folder');
   const tabs = page.locator('.source-tabs button, .source-tabs [data-source]');
   await expect(tabs).toHaveCount(2);
-  await tabs.filter({hasText: 'Alpha report.docx'}).click();
+  await page.locator('[data-dx-pop="sources"]').click(); await tabs.filter({hasText: 'Alpha report.docx'}).click();
   await expect(page.locator('.original-docx section.docx').first()).toBeVisible();     // .docx: from its stored original
-  await tabs.filter({hasText: 'Notes.txt'}).click();
+  await page.locator('[data-dx-pop="sources"]').click(); await tabs.filter({hasText: 'Notes.txt'}).click();
   await expect(page.locator('[data-page-text]')).toHaveText('Plain notes text.');     // .txt: extracted text
-  await tabs.filter({hasText: 'Alpha report.docx'}).click();
+  await page.locator('[data-dx-pop="sources"]').click(); await tabs.filter({hasText: 'Alpha report.docx'}).click();
   await expect(page.locator('.original-docx section.docx').first()).toBeVisible();     // back again, no re-download
   expect(state.fileRequests).toBe(1);
   expect(errors).toEqual([]);
@@ -197,7 +197,7 @@ test('document highlights: a citation flashes then fades; saved text is light ye
   const state = await setup(page);
   await page.goto('studio.html?desk=doc1&space=org');
   await expect(page.locator('.original-docx section.docx').first()).toBeVisible();
-  await page.locator('#highlight-tool').click();
+  await page.locator('[data-dx-pop="tools"]').click();await page.locator('#highlight-tool').click();
   expect(await selectInOriginal(page, 'Unicode: café')).toBe(true);
   await expect(page.locator('#highlight-hint')).toHaveText('Highlight saved.');
   await page.locator('[data-citation="a"]').last().click();

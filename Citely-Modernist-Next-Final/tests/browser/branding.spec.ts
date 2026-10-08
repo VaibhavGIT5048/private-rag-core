@@ -56,7 +56,7 @@ for (const width of [1440, 390]) test(`workspace brand switches both directions 
   }
   await page.locator('button.lx-name[data-open="doc1"]').click();
   await expect(page.locator('#notes-editor')).toBeEnabled();
-  if (width < 600) await page.locator('button[data-pane=chat]').click();
+  if (width < 600) await page.locator('#dx-tgl-left').click();
   await page.locator('#message-input').fill('What does this document say?');
   await page.getByRole('button',{name:'Send message',exact:true}).click();
   await expect(page.locator('.message .source-point-icon').first()).toBeVisible();
