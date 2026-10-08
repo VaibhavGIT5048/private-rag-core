@@ -196,7 +196,7 @@ test('a highlight made on a slide is saved as a shape anchor and survives a relo
   await open(page, 'doc1');
   await page.locator('[data-citation="p06"]').last().click();                 // brings slide 4 into view
   await expect(current(page).first()).toBeInViewport();
-  await page.locator('#highlight-tool').click();
+  await page.locator('[data-dx-pop="tools"]').click();await page.locator('#highlight-tool').click();
   const select = (from: string, to: string) => page.evaluate(([a, b]) => {
     const slide = document.querySelector('.original-pptx [data-slide-index="3"]')!;
     const w = document.createTreeWalker(slide, NodeFilter.SHOW_TEXT); let n: Node | null, start: [Node, number] | null = null, end: [Node, number] | null = null;
@@ -215,7 +215,7 @@ test('a highlight made on a slide is saved as a shape anchor and survives a relo
   expect(state.annotations).toHaveLength(1);
   await page.reload();
   await expect(deck(page).locator('[data-slide-index]').first()).toBeVisible();
-  await page.locator('[data-annotation="h1"]').click();
+  await page.locator('[data-dx-tab="hls"]').click();await page.locator('[data-annotation="h1"]').click();
   await expect(deck(page).locator('.pp-mark.permanent-mark').first()).toBeInViewport();
   const saved = await under(page, '.original-pptx .pp-mark.permanent-mark');
   expect(saved.every(h => h.slide === '3')).toBe(true);
@@ -227,8 +227,8 @@ test('highlights stay on their characters after zooming', async ({page}) => {
   await page.locator('[data-citation="p10"]').last().click();
   await expect(current(page).first()).toBeInViewport();
   const before = await current(page).first().boundingBox();
-  await page.locator('[data-zoom="10"]').click();
-  await page.locator('[data-zoom="10"]').click();
+  await page.locator('[data-dx-pop="view"]').click();await page.locator('[data-zoom="10"]').click();
+  await page.locator('[data-dx-pop="view"]').click();await page.locator('[data-zoom="10"]').click();
   await expect.poll(async () => (await current(page).first().boundingBox())?.width ?? 0).toBeGreaterThan(before!.width * 1.1);
   await expect(current(page).first()).toBeInViewport();                          // zooming keeps the citation in view
   const hits = await under(page, '.original-pptx .pp-mark.current-citation');
