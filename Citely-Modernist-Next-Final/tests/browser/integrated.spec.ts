@@ -24,9 +24,9 @@ async function select(page:Page,start:number,end:number,backward=false){
 test('real legacy history: unavailable old anchor, independent backward Unicode highlight, acknowledged persistence and delete',async({page,request})=>{
  const d=docs.find(d=>d.filename==='Legacy-synopsis.txt');
  await page.goto('studio.html?desk='+d.id+'&space=org');
- await expect(page.locator('[data-page-text]')).toBeVisible();await expect(page.locator('#highlight-tool')).toBeVisible();
+ await expect(page.locator('[data-page-text]')).toBeVisible();await expect(page.locator('[data-dx-pop="tools"]')).toBeVisible();
  await page.locator('[data-citation]').click();await expect(page.locator('#highlight-hint')).toContainText('Precise passage location unavailable');await expect(page.locator('.current-citation')).toHaveCount(0);
- await page.locator('#highlight-tool').click();
+ await page.locator('[data-dx-pop="tools"]').click();await page.locator('#highlight-tool').click();
  const raw=(await page.locator('[data-page-text]').textContent())!,start=raw.indexOf('quality gate scores'),end=start+36;
  const response=page.waitForResponse(r=>r.url().endsWith('/annotations')&&r.request().method()==='POST');
  await select(page,start,end,true);const saved=await response;expect(saved.status()).toBe(201);

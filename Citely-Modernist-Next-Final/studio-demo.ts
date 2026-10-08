@@ -20,6 +20,7 @@ const demo={
  choices:()=>fixtures.filter(d=>!state.ids.includes(d.id)).map(d=>({id:d.id,name:d.filename})),
  async file(id:string){const d=byId(id);if(state.ids.includes(id))throw Error('This sample is already in your library.');const response=await fetch(asset('/demo-files/'+encodeURIComponent(d.filename)),{credentials:'omit'});if(!response.ok)throw Error('The sample file could not be loaded.');const file=new File([await response.arrayBuffer()],d.filename);sampleFiles.set(file,id);return file;},
  prompts:(ids:string[])=>ids.flatMap(id=>byId(id).answers).slice(0,3).map(a=>({question:a.question,label:a.label})),
+ episode:(ids:string[])=>ids.map(id=>{const d=byId(id);return {name:d.filename,answers:d.answers.map((a:any)=>({question:a.question,label:a.label,answer:a.answer,quotes:a.sources.map((s:any)=>String(s.quote||'').replace(/\s+/g,' ').trim()).filter((q:string)=>q&&!/\d\s+\d/.test(q))}))};}),
  reset(){if(confirm('Reset all sample files, chats, highlights and notes?')){sessionStorage.removeItem(KEY);location.assign(asset('/studio.html'));}},
 };
 const bridge={

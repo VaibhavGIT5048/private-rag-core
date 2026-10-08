@@ -102,7 +102,7 @@ test('a highlight made in the original is saved against the extracted text, exac
   await page.goto('studio.html?desk=doc1&space=org');
   await expect(page.locator('.original-docx section.docx').first()).toBeVisible();
   await expect(page.locator('#highlight-tool')).toBeEnabled();
-  await page.locator('#highlight-tool').click();
+  await page.locator('[data-dx-pop="tools"]').click();await page.locator('#highlight-tool').click();
   const target = 'Unicode: café';
   expect(await selectInOriginal(page, target)).toBe(true);
   await expect(page.locator('#highlight-hint')).toHaveText('Highlight saved.');
@@ -117,7 +117,7 @@ test('a selection that cannot be matched to the extracted text is refused, not g
   const state = await setup(page, {pagesText: 'Completely different extracted text that shares nothing.'});
   await page.goto('studio.html?desk=doc1&space=org');
   await expect(page.locator('.original-docx section.docx').first()).toBeVisible();
-  await page.locator('#highlight-tool').click();
+  await page.locator('[data-dx-pop="tools"]').click();await page.locator('#highlight-tool').click();
   await selectInOriginal(page, 'Heading Two');
   await expect(page.locator('#highlight-hint')).toContainText('could not be matched');
   expect(state.annotations).toEqual([]);
@@ -197,7 +197,7 @@ test('document highlights: a citation flashes then fades; saved text is light ye
   const state = await setup(page);
   await page.goto('studio.html?desk=doc1&space=org');
   await expect(page.locator('.original-docx section.docx').first()).toBeVisible();
-  await page.locator('#highlight-tool').click();
+  await page.locator('[data-dx-pop="tools"]').click();await page.locator('#highlight-tool').click();
   expect(await selectInOriginal(page, 'Unicode: café')).toBe(true);
   await expect(page.locator('#highlight-hint')).toHaveText('Highlight saved.');
   await page.locator('[data-citation="a"]').last().click();

@@ -196,7 +196,7 @@ test('a highlight made on a slide is saved as a shape anchor and survives a relo
   await open(page, 'doc1');
   await page.locator('[data-citation="p06"]').last().click();                 // brings slide 4 into view
   await expect(current(page).first()).toBeInViewport();
-  await page.locator('#highlight-tool').click();
+  await page.locator('[data-dx-pop="tools"]').click();await page.locator('#highlight-tool').click();
   const select = (from: string, to: string) => page.evaluate(([a, b]) => {
     const slide = document.querySelector('.original-pptx [data-slide-index="3"]')!;
     const w = document.createTreeWalker(slide, NodeFilter.SHOW_TEXT); let n: Node | null, start: [Node, number] | null = null, end: [Node, number] | null = null;

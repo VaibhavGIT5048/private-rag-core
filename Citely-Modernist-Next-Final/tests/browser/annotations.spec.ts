@@ -52,7 +52,7 @@ test('kept citations persist, deduplicate, and deletion remains deleted after re
  await page.reload();await expect(page.locator('.highlight-card')).toHaveCount(2);await page.locator('[data-dx-tab="hls"]').click();await page.locator('[data-delete-annotation]').first().click();await expect(page.locator('.highlight-card')).toHaveCount(1);await page.reload();await expect(page.locator('.highlight-card')).toHaveCount(1);
 });
 test('manual highlight across rendered inline ranges persists exact quote and offsets',async({page})=>{
- const {state}=await setup(page);await page.locator('#highlight-tool').click();await page.evaluate(()=>{const p=document.querySelector('[data-page-text]')!,walker=document.createTreeWalker(p,NodeFilter.SHOW_TEXT);const nodes:Text[]=[];let n;while(n=walker.nextNode())nodes.push(n as Text);const range=document.createRange();range.setStart(nodes[0],320);range.setEnd(nodes[2],12);const selection=window.getSelection()!;selection.removeAllRanges();selection.addRange(range);document.querySelector('#paper')!.dispatchEvent(new Event('pointerup'));});
+ const {state}=await setup(page);await page.locator('[data-dx-pop="tools"]').click();await page.locator('#highlight-tool').click();await page.evaluate(()=>{const p=document.querySelector('[data-page-text]')!,walker=document.createTreeWalker(p,NodeFilter.SHOW_TEXT);const nodes:Text[]=[];let n;while(n=walker.nextNode())nodes.push(n as Text);const range=document.createRange();range.setStart(nodes[0],320);range.setEnd(nodes[2],12);const selection=window.getSelection()!;selection.removeAllRanges();selection.addRange(range);document.querySelector('#paper')!.dispatchEvent(new Event('pointerup'));});
  await expect(page.locator('.highlight-card')).toHaveCount(1);expect(state.annotations[0]).toMatchObject({kind:'manual-highlight',document_id:'doc1',conversation_id:'org:doc1',page_number:1,page_char_start:320,page_char_end:340,quote:text.slice(320,340),extraction_version:'v1'});await page.reload();await expect(page.locator('.highlight-card')).toHaveCount(1);
 });
 test('note revision saves, survives reload, and history restore appends a revision',async({page})=>{
@@ -125,6 +125,6 @@ test('late page load cannot activate a previously clicked citation',async({page}
 test('select first then Highlighter preserves selection until acknowledgement',async({page})=>{
  const {state}=await setup(page,[]);
  await page.evaluate(()=>{const node=document.querySelector('[data-page-text]')!.firstChild!;const range=document.createRange();range.setStart(node,5);range.setEnd(node,27);const selection=getSelection()!;selection.removeAllRanges();selection.addRange(range)});
- await page.locator('#highlight-tool').click();await expect(page.locator('#highlight-hint')).toHaveText('Highlight saved.');expect(state.annotations[0].quote).toBe(text.slice(5,27));
+ await page.locator('[data-dx-pop="tools"]').click();await page.locator('#highlight-tool').click();await expect(page.locator('#highlight-hint')).toHaveText('Highlight saved.');expect(state.annotations[0].quote).toBe(text.slice(5,27));
  await page.reload();await expect(page.locator('.permanent-mark')).toHaveText(text.slice(5,27));
 });

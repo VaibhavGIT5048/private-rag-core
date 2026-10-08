@@ -199,7 +199,7 @@ test('mouse selection saves a cell highlight that survives a reload', async ({pa
   const state = await setup(page);
   await open(page, 'doc2');
   await tab(page, 'Formulas').click();
-  await page.locator('#highlight-tool').click();
+  await page.locator('[data-dx-pop="tools"]').click();await page.locator('#highlight-tool').click();
   const a2 = await cell(page, 1, 0).boundingBox(), b5 = await cell(page, 4, 1).boundingBox();
   await page.mouse.move(a2!.x + 10, a2!.y + 8);
   await page.mouse.down();
@@ -221,7 +221,7 @@ test('a click inside a merge selects the whole merge; keyboard selection extends
   const state = await setup(page);
   await open(page, 'doc2');
   await tab(page, 'Merges').click();                                        // the desk opens on its first citation's sheet
-  await page.locator('#highlight-tool').click();
+  await page.locator('[data-dx-pop="tools"]').click();await page.locator('#highlight-tool').click();
   await cell(page, 4, 1).click();                                           // B5, the anchor of B5:B9
   await expect(page.locator('.highlight-card')).toHaveCount(1);
   expect(state.annotations[0].anchor.range).toBe('B5:B9');
@@ -245,8 +245,8 @@ test('the grid keeps its scroll position when the workspace re-renders', async (
   await tab(page, 'Large').click();
   await viewport(page).evaluate(el => { el.scrollTop = 2000 * 24; });
   await expect(grid(page).locator('.ag-cell[col-id="c0"]', {hasText: /^2001$/})).toBeVisible();
-  await page.locator('#highlight-tool').click();                           // any action that re-renders the pane
-  await page.locator('#highlight-tool').click();
+  await page.locator('[data-dx-pop="tools"]').click();await page.locator('#highlight-tool').click();                           // any action that re-renders the pane
+  await page.locator('[data-dx-pop="tools"]').click();await page.locator('#highlight-tool').click();
   await expect(grid(page).locator('.ag-cell[col-id="c0"]', {hasText: /^2001$/})).toBeInViewport();
 });
 
@@ -273,7 +273,7 @@ test('moving on while a highlight is saving keeps the new selection', async ({pa
   });
   await open(page, 'doc2');
   await tab(page, 'Formulas').click();
-  await page.locator('#highlight-tool').click();
+  await page.locator('[data-dx-pop="tools"]').click();await page.locator('#highlight-tool').click();
   await cell(page, 1, 0).click();                                           // saves A2 (slowly)
   await page.keyboard.press('ArrowDown');                                   // reader moves on to A3 at once
   await expect(page.locator('.highlight-card')).toHaveCount(1);
