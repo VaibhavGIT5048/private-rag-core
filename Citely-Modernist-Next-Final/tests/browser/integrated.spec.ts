@@ -34,7 +34,7 @@ test('real legacy history: unavailable old anchor, independent backward Unicode 
  await expect(page.locator('#highlight-hint')).toHaveText('Highlight saved.');
  await page.reload();await expect(page.locator('.permanent-mark')).toHaveText(raw.slice(start,end));
  await page.screenshot({path:'test-results/real-api-legacy-highlight.png',fullPage:true});
- await page.locator('[data-delete-annotation]').click();await expect(page.locator('.highlight-card')).toHaveCount(0);await page.reload();await expect(page.locator('.highlight-card')).toHaveCount(0);
+ await page.locator('[data-dx-tab="hls"]').click();await page.locator('[data-delete-annotation]').click();await expect(page.locator('.highlight-card')).toHaveCount(0);await page.reload();await expect(page.locator('.highlight-card')).toHaveCount(0);
  const history=await (await request.get(api+'/documents/'+d.id+'/history',{headers})).json();expect(history[0].answer).toBe('Old answer with missing offsets.');
 });
 for(const filename of ['Legacy-synopsis.txt','Disposable-synopsis.txt'])test(`real retrieval and page API: ${filename}, new question cites exact used passages`,async({page,request})=>{

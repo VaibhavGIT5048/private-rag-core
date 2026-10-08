@@ -212,7 +212,7 @@ test('mouse selection saves a cell highlight that survives a reload', async ({pa
   await expect(page.locator('.highlight-card small').first()).toContainText('Formulas A2:B5');
   await page.reload();
   await expect(grid(page).locator('.ag-row').first()).toBeVisible();
-  await page.locator('[data-annotation="h1"]').click();
+  await page.locator('[data-dx-tab="hls"]').click();await page.locator('[data-annotation="h1"]').click();
   await expect(tab(page, 'Formulas')).toHaveAttribute('aria-selected', 'true');
   await expect(grid(page).locator('.ag-cell.permanent-mark')).toHaveCount(8);
 });
@@ -258,8 +258,8 @@ test('dark mode keeps the sheet white; zoom scales rows', async ({page}) => {
   const bg = await grid(page).evaluate(el => getComputedStyle(el).backgroundColor);
   expect(bg).toBe('rgb(255, 255, 255)');
   const before = await cell(page, 1, 0).boundingBox();
-  await page.locator('[data-zoom="10"]').click();
-  await page.locator('[data-zoom="10"]').click();
+  await page.locator('[data-dx-pop="view"]').click();await page.locator('[data-zoom="10"]').click();
+  await page.locator('[data-dx-pop="view"]').click();await page.locator('[data-zoom="10"]').click();
   await expect.poll(async () => (await cell(page, 1, 0).boundingBox())!.height).toBeGreaterThan(before!.height * 1.15);
 });
 

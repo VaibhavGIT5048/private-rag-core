@@ -155,7 +155,7 @@ test('dark mode keeps document pages readable as paper, and zoom scales the orig
   const headingInk = await page.locator('.original-docx [role=heading]').first().evaluate(e => getComputedStyle(e.querySelector('span') || e).color);
   expect(headingInk).not.toBe('rgb(0, 0, 0)');                             // the document's own heading colour survives
   const before = await page.locator('.original-paper').evaluate(e => getComputedStyle(e).getPropertyValue('--zoom').trim());
-  await page.locator('[data-zoom="10"]').click();
+  await page.locator('[data-dx-pop="view"]').click();await page.locator('[data-zoom="10"]').click();
   const after = await page.locator('.original-paper').evaluate(e => getComputedStyle(e).getPropertyValue('--zoom').trim());
   expect(Number(after)).toBeGreaterThan(Number(before));
   await expect(marks(page, 'citation-range')).toHaveCount(3);              // highlights survive zoom and re-render
@@ -183,11 +183,11 @@ test('in a folder of mixed file types, each source tab shows its own original or
   await expect(page.locator('.desk-identity strong')).toHaveText('Mixed folder');
   const tabs = page.locator('.source-tabs button, .source-tabs [data-source]');
   await expect(tabs).toHaveCount(2);
-  await tabs.filter({hasText: 'Alpha report.docx'}).click();
+  await page.locator('[data-dx-pop="sources"]').click(); await tabs.filter({hasText: 'Alpha report.docx'}).click();
   await expect(page.locator('.original-docx section.docx').first()).toBeVisible();     // .docx: from its stored original
-  await tabs.filter({hasText: 'Notes.txt'}).click();
+  await page.locator('[data-dx-pop="sources"]').click(); await tabs.filter({hasText: 'Notes.txt'}).click();
   await expect(page.locator('[data-page-text]')).toHaveText('Plain notes text.');     // .txt: extracted text
-  await tabs.filter({hasText: 'Alpha report.docx'}).click();
+  await page.locator('[data-dx-pop="sources"]').click(); await tabs.filter({hasText: 'Alpha report.docx'}).click();
   await expect(page.locator('.original-docx section.docx').first()).toBeVisible();     // back again, no re-download
   expect(state.fileRequests).toBe(1);
   expect(errors).toEqual([]);
