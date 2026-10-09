@@ -209,7 +209,7 @@ _bearer_scheme = HTTPBearer(auto_error=False)
 
 # Paths a signed-in account may reach before it is approved (or after it is
 # declined): enough to see its own status, nothing that touches documents.
-ACCOUNT_OPEN_PATHS = frozenset({"/me", "/me/usage", "/me/heartbeat", "/auth/accept-privacy-policy"})
+ACCOUNT_OPEN_PATHS = frozenset({"/me", "/me/usage", "/me/heartbeat", "/me/sign-out-everywhere", "/auth/accept-privacy-policy"})
 
 SUSPENDED_DETAIL = "This account is suspended. If you think this is a mistake, contact hello@citelyapp.tech."
 STATUS_DETAILS = {

@@ -25,7 +25,8 @@ from pydantic import BaseModel, Field
 from APP import access_control as ac
 from APP import activity, db, usage
 from APP.auth import get_current_user
-from APP.demo_access import send_access_approved_email
+from APP.auth import email as mail
+from APP.demo_access import _send, approve_email
 from APP.rag import originals
 from APP.rag.vector_store import document_index_dir
 
@@ -143,7 +144,8 @@ def user_detail(user_id: str) -> dict:
         user.pop(secret, None)
     user["is_admin"] = ac.is_admin_email(user["email"])
     events = [_event(e) for e in db.list_events(user_id=user_id, limit=100)]
-    return {"user": user, **detail, "events": events}
+    browsers = [dict(b) for b in db.list_trusted_browsers(user_id)]
+    return {"user": user, **detail, "trusted_browsers": browsers, "events": events}
 
 
 class StatusChange(BaseModel):
@@ -170,9 +172,26 @@ def change_status(user_id: str, change: StatusChange, request: Request, admin=De
     if change.action == "unsuspend" and user["status"] != "suspended":
         raise HTTPException(status_code=400, detail="This account isn't suspended.")
     db.set_user_status(user_id, status, change.reason if change.action in ("suspend", "decline") else None)
+    if change.action == "approve" and user["status"] in ("pending", "declined"):
+        db.approve_access(user["email"])
+        _send(mail.send_account_approved_email, user["email"])
+    elif change.action == "decline" and user["status"] != "declined":
+        _send(mail.send_account_declined_email, user["email"])
+    elif change.action == "suspend":
+        db.forget_trusted_browsers(user_id)
     activity.record(f"admin.{change.action}", request=request, user=admin,
                     detail={"target": user["email"], **({"reason": change.reason} if change.reason else {})})
     return {"id": user_id, "status": status}
+
+
+@router.post("/users/{user_id}/revoke-browsers")
+def revoke_browsers(user_id: str, request: Request, admin=Depends(require_admin)) -> dict:
+    user = db.get_user_by_id(user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found.")
+    removed = db.forget_trusted_browsers(user_id)
+    activity.record("admin.revoke_browsers", request=request, user=admin, detail={"target": user["email"], "removed": removed})
+    return {"id": user_id, "removed": removed}
 
 
 class DeleteAccount(BaseModel):
@@ -215,11 +234,9 @@ def approve_demo_request(request_id: str, request: Request, admin=Depends(requir
     row = db.get_demo_request(request_id)
     if row is None:
         raise HTTPException(status_code=404, detail="Request not found.")
-    newly = db.approve_access(row["email"])
-    if newly:
-        send_access_approved_email(row["email"])
+    result = approve_email(row["email"])
     activity.record("admin.approve_request", request=request, user=admin, detail={"target": row["email"]})
-    return {"email": row["email"], "approved": True, "newly": newly}
+    return {"email": row["email"], "approved": True, **result}
 
 
 # --------------------------------------------------------------------------- #

@@ -1780,3 +1780,28 @@ button {
 .film-audio[aria-pressed="true"] .sound-waves {
   display: none;
 }
+
+/* Second call to action beside the red one (Sign up · Request demo):
+   the same block, outlined in ink, with the same lift on hover. */
+.btn.outline {
+  background: transparent;
+  color: var(--ink);
+  border-color: var(--ink);
+}
+.closing-ctas {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: var(--dimension-18px);
+}
+/* Phones: both header buttons stay, compact (no arrow, tighter). */
+@media (max-width: 600px) {
+  .nav-actions .btn.small { padding: 8px 10px; gap: 0; font-size: 0.8125rem; min-height: 38px; }
+  .nav-actions .btn.small span { display: none; }
+}
+/* The narrowest phones (320px): a little tighter still, so the header fits. */
+@media (max-width: 360px) {
+  .nav-actions { gap: 4px; }
+  .nav-actions .btn.small { padding: 6px 7px; font-size: 0.75rem; min-height: 34px; }
+}

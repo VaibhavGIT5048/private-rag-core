@@ -25,7 +25,7 @@ for(const width of [320,390,768,1024,1366,1440,1920,2560]) for(const theme of ['
    }
    if(route!=='signin/'){
     await expect(page.locator('.marketing-header')).toBeVisible();
-    const cta=page.locator('.marketing-header').getByRole('link',{name:'Try demo'});await expect(cta).toBeInViewport();
+    const cta=page.locator('.marketing-header').getByRole('link',{name:'Sign up'});await expect(cta).toBeInViewport();
    }
    results.push({route,...dims});
    if(['','try-demo/','how-it-works/'].includes(route)){

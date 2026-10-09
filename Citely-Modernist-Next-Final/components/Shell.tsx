@@ -110,7 +110,8 @@ export function MarketingHeader() {
       </nav>
       <div className="nav-actions">
         <ThemeButton />
-        <Link className="btn primary small" href="/try-demo/">Try demo <span>↗</span></Link>
+        <Link className="btn outline small nav-request" href="/try-demo/">Request demo <span>↗</span></Link>
+        <Link className="btn primary small" href="/signin/?mode=signup">Sign up <span>↗</span></Link>
       </div>
     </header>
   );
@@ -125,7 +126,7 @@ export function Shell({ children }: { children: ReactNode }) {
   const normalizedPath = path.replace(/\/$/, '');
   const marketingPage = ['/try-demo', '/privacy', '/how-it-works', '/features/document-chat', '/features/source-citations', '/about'].includes(normalizedPath) || normalizedPath === '/documentation' || normalizedPath.startsWith('/documentation/');
   const publicPage = path === "/" || marketingPage;
-  const hasOwnHeader = path === "/" || ["/signin", "/verify-email", "/forgot-password", "/reset-password", "/auth/callback", "/home", "/workbench"].includes(path.replace(/\/$/, ""));
+  const hasOwnHeader = path === "/" || ["/signin", "/verify-email", "/forgot-password", "/reset-password", "/auth/callback", "/home", "/workbench", "/review"].includes(path.replace(/\/$/, ""));
   const router = useRouter();
   useEffect(() => {
     setTheme(document.documentElement.dataset.theme || "light");
@@ -202,9 +203,14 @@ export function Shell({ children }: { children: ReactNode }) {
             <button onClick={signOut}>Sign out</button>
           ) : null}
           {!session && (
-            <Link className="btn primary small" href="/try-demo/">
-              Try demo <span>↗</span>
-            </Link>
+            <>
+              <Link className="btn outline small nav-request" href="/try-demo/">
+                Request demo <span>↗</span>
+              </Link>
+              <Link className="btn primary small" href="/signin/?mode=signup">
+                Sign up <span>↗</span>
+              </Link>
+            </>
           )}
         </div>
       </header>}

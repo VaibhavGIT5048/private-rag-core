@@ -54,6 +54,11 @@ export const ROUTES = {
   authVerifyOtp: '/auth/verify-otp',
   authResendOtp: '/auth/resend-otp',
   authLogin: '/auth/login',
+  authLoginCode: '/auth/login-code',
+  authLoginCodeResend: '/auth/login-code/resend',
+  me: '/me',
+  trustedBrowsers: '/me/trusted-browsers',
+  signOutEverywhere: '/me/sign-out-everywhere',
   authAcceptPrivacyPolicy: '/auth/accept-privacy-policy',
   authRequestPasswordReset: '/auth/request-password-reset',
   authResetPassword: '/auth/reset-password',
@@ -123,4 +128,6 @@ export const STORAGE_KEYS = {
   // Which provider started an OAuth round-trip, checked against the `state`
   // returned by the provider to defend against CSRF.
   oauthState: 'rag.oauthState',
+  // Browsers this device has trusted to skip the sign-in code, per account.
+  trustedBrowsers: 'citely.trusted-browsers.v1',
 } as const

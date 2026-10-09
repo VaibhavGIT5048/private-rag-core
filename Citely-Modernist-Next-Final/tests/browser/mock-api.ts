@@ -18,7 +18,13 @@ export type MockOptions = {
   catalogPutLostOnce?: boolean;      // the first catalog save is stored, but its response is lost
   usage?: any;                       // /me/usage body (absent = 404, read as unlimited)
   queryLimit?: {header: string; message: string};   // every /query answers 429 with this demo limit
+  /** Account behaviour: its status, whether sign-in asks for the emailed code
+   *  (123456 is right; TRUSTED skips it), and a workspace refusing it (403). */
+  account?: {status?: 'approved' | 'pending' | 'declined'; codeRequired?: boolean; blocked?: 'pending' | 'declined' | 'suspended'};
 };
+
+/** The trusted-browser token the mock hands out and accepts. */
+export const TRUSTED = 'trusted-browser-token-0123456789abcdef';
 
 export async function mockApi(page: Page, opts: MockOptions = {}) {
   const docs = [
@@ -26,6 +32,12 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
     {id: 'doc2', filename: 'Beta report.txt', pages: 1, ingested_at: '2026-10-01'},
   ];
   const heartbeats: any[] = [];
+  const account = {status: opts.account?.status || 'approved', trusted: [] as any[], signedOutEverywhere: 0};
+  const token = () => 'e30.' + Buffer.from(JSON.stringify({exp: 9999999999})).toString('base64') + '.t';
+  const signedInAs = (email: string, extra: any = {}) => ({access_token: token(), user_id: 'u1', email, privacy_policy_accepted: true, status: account.status, ...extra});
+  const challengeOr = (email: string, trusted: string[]) => opts.account?.codeRequired && account.status === 'approved' && !trusted.includes(TRUSTED)
+    ? {access_token: null, user_id: 'u1', email, privacy_policy_accepted: true, status: 'approved', code_required: true, ticket: 'ticket-1', sent_to: email[0] + '••••@' + email.split('@')[1]}
+    : signedInAs(email);
   const records = new Map<string, {value: any; revision: number}>([
     ['catalog', {value: {orgs: [{id: 'personal', name: 'Personal', spaces: [{id: 'org', name: 'My workspace', folders: [],
       docs: docs.map(d => ({...d, name: d.filename, status: 'Ready', folder: null}))}]}]}, revision: 1}],
@@ -77,6 +89,8 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
     }
 
     let status = 200, data: any = {};
+
+    const headers: Record<string, string> = {'Access-Control-Expose-Headers': 'X-Citely-Account'};
     const seq = opts.readySequence || [200];
     // A cold replica does not answer at all; the platform returns 503 until it does.
     if (path === '/health' || path === '/ready') {
@@ -88,11 +102,23 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
     else if (path === '/auth/login') {
       loginCalls++;
       if (loginCalls <= (opts.loginFailures || 0)) { status = 503; data = {detail: 'Service unavailable'}; }
-      else data = {access_token: 'e30.' + Buffer.from(JSON.stringify({exp: 9999999999})).toString('base64') + '.t', user_id: 'u1', email: body?.email, privacy_policy_accepted: true};
+      else data = challengeOr(body?.email, body?.trusted_browser ? [body.trusted_browser] : []);
     }
     else if (path === '/auth/signup') { status = opts.signupStatus || 201; data = status < 300 ? {detail: 'Verification code sent'} : {detail: 'Service unavailable'}; }
     else if (path === '/auth/google/callback' || path === '/auth/github/callback')
-      data = {access_token: 'e30.' + Buffer.from(JSON.stringify({exp: 9999999999})).toString('base64') + '.t', user_id: 'u1', email: 'oauth@example.com', privacy_policy_accepted: true};
+      data = challengeOr('oauth@example.com', body?.trusted_browsers || []);
+    else if (path === '/auth/login-code') {
+      if (body?.code !== '123456') { status = 400; data = {detail: "That code isn't right. Check the email and try again."}; }
+      else data = signedInAs(body?.ticket === 'ticket-oauth' ? 'oauth@example.com' : 'test@example.com', body?.trust_browser ? {trusted_browser: TRUSTED} : {});
+    }
+    else if (path === '/auth/login-code/resend') data = {ticket: 'ticket-2', sent_to: 't••••@example.com'};
+    else if (path === '/me') data = {id: 'u1', email: 'test@example.com', status: account.status, is_admin: false};
+    else if (path === '/me/trusted-browsers' && method === 'GET') data = {items: account.trusted};
+    else if (path.startsWith('/me/trusted-browsers/') && method === 'DELETE') { account.trusted = account.trusted.filter(b => b.id !== path.split('/').pop()); data = {removed: true}; }
+    else if (path === '/me/sign-out-everywhere') { account.signedOutEverywhere++; account.trusted = []; data = {signed_out: true}; }
+    else if (opts.account?.blocked && (path.startsWith('/state/') || path === '/documents')) {
+      status = 403; data = {detail: 'Blocked'}; headers['X-Citely-Account'] = opts.account.blocked;
+    }
     else if (path === '/documents') data = docs;
     else if (path.endsWith('/pages')) { const id = path.split('/')[2]; data = [{page: 1, text: `Page text of ${id}.`, extraction_version: 'v1'}]; }
     else if (path.endsWith('/history')) data = [];
@@ -123,9 +149,9 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
       data = {request_id: 'q', answer: 'ANSWER FOR ' + body.document_id, sources: [], model: 'm', collection_name: 'c'};
     }
     else { status = 404; data = {detail: 'Unexpected mock path ' + path}; }
-    await route.fulfill({status, contentType: 'application/json', body: JSON.stringify(data)});
+    await route.fulfill({status, contentType: 'application/json', headers, body: JSON.stringify(data)});
   });
-  return {log, records, notes, ingested, heartbeats};
+  return {log, records, notes, ingested, heartbeats, account};
 }
 
 export async function signedIn(page: Page) {

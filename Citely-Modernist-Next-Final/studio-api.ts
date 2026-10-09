@@ -90,6 +90,11 @@ const bridge = {
   return {...session.user,name:profile.value?.name || session.user.email.split('@')[0]};
  },
  async logout() { await adapter.signOut(); location.assign(asset('/signin/')); },
+ // Browsers trusted to skip the emailed sign-in code, and "sign out everywhere".
+ trustedBrowsers: async () => (await api.listTrustedBrowsers()).items,
+ removeTrustedBrowser: (id: string) => api.removeTrustedBrowser(id),
+ // Signing out fires rag:signed-out, whose listener below goes to /signin/.
+ async signOutEverywhere() { await adapter.signOutEverywhere(); },
  async read(key:string) { return request<{value:any;revision:number}>(statePath(key)); },
  async write(key:string,value:unknown,revision:number) { return request<{revision:number;updated:string}>(statePath(key),'PUT',{value,revision}); },
  documents: () => retryRead(() => api.listDocuments()),

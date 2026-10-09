@@ -171,8 +171,9 @@ class SignupApiTest(Isolated):
     def signup(self, email, password=STRONG, **extra):
         return self.client.post("/auth/signup", json={"email": email, "password": password, **extra})
 
-    def test_unapproved_people_cannot_sign_up_and_nothing_is_created(self):
-        self.assertEqual(self.signup("judge@example.org").status_code, 403)
+    def test_unapproved_people_can_sign_up_and_no_account_exists_before_the_code(self):
+        # Review mode: anyone may sign up; the account will start pending.
+        self.assertEqual(self.signup("judge@example.org").status_code, 201)
         self.assertIsNone(db.get_user_by_email("judge@example.org"))
 
     def test_bad_email_or_weak_password_is_refused_before_anything_else(self):
@@ -268,10 +269,10 @@ class ApprovalFlowTest(Isolated):
     def test_site_approval_end_to_end(self):
         token = unquote(self.request_access().split("token=", 1)[1])
         status = self.client.get("/access/approval", params={"token": token})
-        self.assertEqual(status.json(), {"email": "judge@example.org", "approved": False})
+        self.assertEqual(status.json(), {"email": "judge@example.org", "approved": False, "account": False})
         self.assertFalse(db.is_access_approved("judge@example.org"))       # looking approves nobody
         done = self.client.post("/access/approval", json={"token": token})
-        self.assertEqual(done.json(), {"email": "judge@example.org", "approved": True, "newly": True})
+        self.assertEqual(done.json(), {"email": "judge@example.org", "approved": True, "newly": True, "account": False})
         self.assertTrue(db.is_access_approved("judge@example.org"))
         invite = self.mail.begin_send.call_args.args[0]
         self.assertEqual(invite["recipients"]["to"], [{"address": "judge@example.org"}])
