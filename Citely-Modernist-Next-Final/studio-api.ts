@@ -56,16 +56,17 @@ const bridge = {
   if (!session.acceptedPrivacyVersion) { location.replace(asset('/home/')); throw Error('Review the privacy policy to continue.'); }
   // Keep the backend awake while the workspace is in use: it scales to zero
   // ~5 minutes after its last request, and reading or writing notes sends
-  // none. A light check every 3 minutes, only while someone is here. Signed
-  // in, it is the account's heartbeat (who is online, for the admin console);
-  // the first one of the visit also records it, with the browser's timezone.
-  let firstBeat = true;
+  // none. A light check every 3 minutes, only while someone is here.
+  // Until the server is confirmed awake it is a plain health read (nothing
+  // but the wake itself is sent to a sleeping server). After that it is the
+  // account's heartbeat, which tells the admin console who is online; the
+  // first one of the visit also records it, with the browser's timezone.
+  let awake = false, firstBeat = true;
   const timezone = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined; } catch { return undefined; } })();
-  whilePresent({ run: () => {
-    send('/me/heartbeat', 'POST', {first: firstBeat, timezone, path: location.pathname})
-      .then(() => { firstBeat = false; markServerReady(); },
-            () => api.getHealth().then(() => markServerReady(), () => {}));
-  } });
+  const health = () => api.getHealth().then(() => markServerReady(), () => {});
+  const beat = () => send('/me/heartbeat', 'POST', {first: firstBeat, timezone, path: location.pathname})
+    .then(() => { firstBeat = false; markServerReady(); }, health);
+  whilePresent({ run: () => { void (awake ? beat() : health()); } });
   // Wait for a scale-to-zero backend before the first read, instead of letting
   // that read time out mid-wake. Bounded; a timeout reaches boot()'s Retry.
   let ticker: ReturnType<typeof setInterval> | undefined;
@@ -77,6 +78,8 @@ const bridge = {
     ticker = setInterval(() => setBootStatus(wakingMessage(Date.now() - started)), 1000);
    } });
   } finally { clearInterval(ticker); }
+  awake = true;
+  void beat();
   const profile = await bridge.read('profile');
   const pending = JSON.parse(sessionStorage.getItem('citely.pending-profile') || 'null');
   if(pending?.email === session.user.email) {

@@ -25,6 +25,7 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
     {id: 'doc1', filename: 'Alpha report.txt', pages: 1, ingested_at: '2026-10-01'},
     {id: 'doc2', filename: 'Beta report.txt', pages: 1, ingested_at: '2026-10-01'},
   ];
+  const heartbeats: any[] = [];
   const records = new Map<string, {value: any; revision: number}>([
     ['catalog', {value: {orgs: [{id: 'personal', name: 'Personal', spaces: [{id: 'org', name: 'My workspace', folders: [],
       docs: docs.map(d => ({...d, name: d.filename, status: 'Ready', folder: null}))}]}]}, revision: 1}],
@@ -110,6 +111,7 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
       if (method === 'PUT') { const n = notes.get(conv) || {content: '', revision: 0}; notes.set(conv, {content: body.content, revision: n.revision + 1}); data = {conversation_id: conv, ...notes.get(conv)}; }
       else data = {conversation_id: conv, workspace_id: 'org', ...(notes.get(conv) || {content: '', revision: 0})};
     }
+    else if (path === '/me/heartbeat') { heartbeats.push(req.postDataJSON()); data = {ok: true, status: 'approved'}; }
     else if (path === '/me/usage') {
       if (opts.usage) data = opts.usage; else { status = 404; data = {detail: 'Not found'}; }
     }
@@ -123,7 +125,7 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
     else { status = 404; data = {detail: 'Unexpected mock path ' + path}; }
     await route.fulfill({status, contentType: 'application/json', body: JSON.stringify(data)});
   });
-  return {log, records, notes, ingested};
+  return {log, records, notes, ingested, heartbeats};
 }
 
 export async function signedIn(page: Page) {
