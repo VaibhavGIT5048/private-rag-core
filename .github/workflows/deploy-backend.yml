@@ -71,8 +71,17 @@ jobs:
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # One retry: setting up buildx pulls from Docker Hub, which sometimes
+      # times out on GitHub's runners (see ci.yml).
       - uses: docker/setup-buildx-action@v3
+        id: buildx
         if: steps.exists.outputs.exists != 'true'
+        continue-on-error: true
+      - name: Wait before retrying buildx setup
+        if: steps.buildx.outcome == 'failure'
+        run: sleep 30
+      - uses: docker/setup-buildx-action@v3
+        if: steps.buildx.outcome == 'failure'
 
       - name: Build the API image
         if: steps.exists.outputs.exists != 'true'
