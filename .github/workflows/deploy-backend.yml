@@ -71,8 +71,24 @@ jobs:
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # Builder image from a mirror, with one retry (see ci.yml).
       - uses: docker/setup-buildx-action@v3
+        with:
+          # The builder image from Google's Docker Hub mirror (same digest as
+          # moby/buildkit on Docker Hub, whose token service keeps timing out).
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+        id: buildx
         if: steps.exists.outputs.exists != 'true'
+        continue-on-error: true
+      - name: Wait before retrying buildx setup
+        if: steps.buildx.outcome == 'failure'
+        run: sleep 30
+      - uses: docker/setup-buildx-action@v3
+        with:
+          # The builder image from Google's Docker Hub mirror (same digest as
+          # moby/buildkit on Docker Hub, whose token service keeps timing out).
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+        if: steps.buildx.outcome == 'failure'
 
       - name: Build the API image
         if: steps.exists.outputs.exists != 'true'

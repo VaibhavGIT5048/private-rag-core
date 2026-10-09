@@ -1,0 +1,408 @@
+"""Admin console API. Every route here is for the admin only: the verified
+account whose address is in CITELY_ADMIN_EMAILS (the Citely address). Anyone
+else gets 403, whether signed in or not.
+
+Each environment (prod, dev, hack) serves this from its own database; the
+admin page asks each one and combines the answers.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import platform
+import re
+import resource
+import shutil
+import tempfile
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from pydantic import BaseModel, Field
+
+from APP import access_control as ac
+from APP import activity, db, usage
+from APP.auth import get_current_user
+from APP.demo_access import send_access_approved_email
+from APP.rag import originals
+from APP.rag.vector_store import document_index_dir
+
+import structlog
+
+logger = structlog.get_logger("rag_api.admin")
+
+SAMPLES_DIR = Path("data/samples")
+SAMPLE_KINDS = {".pdf": "PDF", ".docx": "DOCX", ".pptx": "PPTX", ".xlsx": "XLSX"}
+MAX_SAMPLE_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", str(50 * 1024 * 1024)))
+ONLINE_MINUTES = 5
+
+
+def require_admin(current_user=Depends(get_current_user)):
+    if not current_user["email_verified"] or not ac.is_admin_email(current_user["email"]):
+        raise HTTPException(status_code=403, detail="Admin only.")
+    return current_user
+
+
+router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(require_admin)])
+
+
+def _iso(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).isoformat()
+
+
+def _event(row) -> dict:
+    out = dict(row)
+    out["detail"] = json.loads(out["detail"]) if out.get("detail") else None
+    return out
+
+
+def _user_summary(row) -> dict:
+    out = dict(row)
+    out["providers"] = sorted(set((out.get("providers") or "").split(","))) if out.get("providers") else []
+    out["has_password"] = bool(out.get("has_password"))
+    out["email_verified"] = bool(out.get("email_verified"))
+    out["is_admin"] = ac.is_admin_email(out["email"])
+    return out
+
+
+def _environment() -> dict:
+    url = os.getenv("APP_PUBLIC_URL", "")
+    name = "hack" if "/hack" in url else "dev" if "/dev" in url else "prod" if url else "local"
+    return {"name": name, "public_url": url or None}
+
+
+# --------------------------------------------------------------------------- #
+# Overview
+# --------------------------------------------------------------------------- #
+
+@router.get("/overview")
+def overview(days: int = 14) -> dict:
+    days = max(1, min(days, 90))
+    now = datetime.now(timezone.utc)
+    since_day = (now - timedelta(days=days - 1)).strftime("%Y-%m-%d")
+    counts = db.admin_user_counts(_iso(now - timedelta(minutes=ONLINE_MINUTES)), _iso(now - timedelta(days=1)),
+                                  _iso(now - timedelta(days=7)))
+    per_day = db.per_day_counts(since_day)
+    traffic: dict[str, dict] = {}
+    for r in db.api_requests_since(since_day):
+        t = traffic.setdefault(r["day"], {"requests": 0, "errors": 0})
+        t["requests"] += r["requests"]
+        t["errors"] += r["errors"]
+    for (day, _bucket), (n, e) in activity.requests_counter.unflushed().items():
+        t = traffic.setdefault(day, {"requests": 0, "errors": 0})
+        t["requests"] += n
+        t["errors"] += e
+    series = []
+    for i in range(days):
+        day = (now - timedelta(days=days - 1 - i)).strftime("%Y-%m-%d")
+        series.append({"day": day, **per_day.get(day, {"uploads": 0, "questions": 0, "signups": 0}),
+                       **traffic.get(day, {"requests": 0, "errors": 0})})
+    lim = usage.limits()
+    return {
+        "environment": _environment(),
+        "generated_at": _iso(now),
+        "users": counts,
+        "per_day": series,
+        "limits": {
+            "enabled": usage.enabled(),
+            "uploads_per_account": lim[usage.UPLOAD]["account"], "questions_per_account": lim[usage.QUESTION]["account"],
+            "uploads_per_day": lim[usage.UPLOAD]["daily"], "questions_per_day": lim[usage.QUESTION]["daily"],
+            "max_upload_mb": usage.max_upload_bytes() // (1024 * 1024), "max_pages": usage.max_pages(),
+        },
+        "usage_today": db.usage_counts("", usage.today())["daily"],
+    }
+
+
+# --------------------------------------------------------------------------- #
+# Users
+# --------------------------------------------------------------------------- #
+
+@router.get("/users")
+def users(query: str = "", status: str | None = None, limit: int = 50, offset: int = 0) -> dict:
+    if status and status not in db.ACCOUNT_STATUSES:
+        raise HTTPException(status_code=400, detail="Unknown status.")
+    rows, total = db.admin_user_list(query, status, limit, offset)
+    online_since = _iso(datetime.now(timezone.utc) - timedelta(minutes=ONLINE_MINUTES))
+    items = []
+    for r in rows:
+        item = _user_summary(r)
+        item["online"] = bool(item.get("last_seen_at")) and item["last_seen_at"] >= online_since
+        items.append(item)
+    return {"total": total, "items": items}
+
+
+@router.get("/users/{user_id}")
+def user_detail(user_id: str) -> dict:
+    detail = db.admin_user_detail(user_id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="User not found.")
+    user = detail.pop("user")
+    for secret in ("password_hash",):
+        user.pop(secret, None)
+    user["is_admin"] = ac.is_admin_email(user["email"])
+    events = [_event(e) for e in db.list_events(user_id=user_id, limit=100)]
+    return {"user": user, **detail, "events": events}
+
+
+class StatusChange(BaseModel):
+    action: str = Field(pattern="^(approve|decline|suspend|unsuspend)$")
+    reason: str | None = Field(default=None, max_length=300)
+
+
+_ACTION_STATUS = {"approve": "approved", "decline": "declined", "suspend": "suspended", "unsuspend": "approved"}
+
+
+def _target(user_id: str, admin) -> dict:
+    user = db.get_user_by_id(user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found.")
+    if user["id"] == admin["id"] or ac.is_admin_email(user["email"]):
+        raise HTTPException(status_code=400, detail="The admin account can't be changed here.")
+    return user
+
+
+@router.post("/users/{user_id}/status")
+def change_status(user_id: str, change: StatusChange, request: Request, admin=Depends(require_admin)) -> dict:
+    user = _target(user_id, admin)
+    status = _ACTION_STATUS[change.action]
+    if change.action == "unsuspend" and user["status"] != "suspended":
+        raise HTTPException(status_code=400, detail="This account isn't suspended.")
+    db.set_user_status(user_id, status, change.reason if change.action in ("suspend", "decline") else None)
+    activity.record(f"admin.{change.action}", request=request, user=admin,
+                    detail={"target": user["email"], **({"reason": change.reason} if change.reason else {})})
+    return {"id": user_id, "status": status}
+
+
+class DeleteAccount(BaseModel):
+    confirm: str = Field(min_length=3, max_length=254)
+
+
+@router.post("/users/{user_id}/delete")
+def delete_account(user_id: str, body: DeleteAccount, request: Request, admin=Depends(require_admin)) -> dict:
+    """Removes the account and everything in it: documents (rows, vectors,
+    original files), chats, notes, highlights, workspace state, usage. The
+    activity log keeps its history. Confirmed by typing the account's email."""
+    user = _target(user_id, admin)
+    if body.confirm.strip().lower() != user["email"].lower():
+        raise HTTPException(status_code=400, detail="Type the account's email address to confirm.")
+    service = request.app.state.rag_service
+    removed = 0
+    for doc in db.list_documents(user_id):
+        if service.remove_document(doc["id"], user_id):
+            removed += 1
+    owner_dir = document_index_dir(user_id, "x").parent
+    if owner_dir.exists():
+        originals.remove_tree(owner_dir)
+    db.delete_user_rows(user_id)
+    activity.record("admin.delete", request=request, user=admin, detail={"target": user["email"], "documents": removed})
+    return {"id": user_id, "deleted": True, "documents": removed}
+
+
+# --------------------------------------------------------------------------- #
+# Demo requests
+# --------------------------------------------------------------------------- #
+
+@router.get("/demo-requests")
+def demo_requests(status: str | None = None) -> dict:
+    rows = db.list_demo_requests(status)
+    return {"items": [dict(r) for r in rows]}
+
+
+@router.post("/demo-requests/{request_id}/approve")
+def approve_demo_request(request_id: str, request: Request, admin=Depends(require_admin)) -> dict:
+    row = db.get_demo_request(request_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Request not found.")
+    newly = db.approve_access(row["email"])
+    if newly:
+        send_access_approved_email(row["email"])
+    activity.record("admin.approve_request", request=request, user=admin, detail={"target": row["email"]})
+    return {"email": row["email"], "approved": True, "newly": newly}
+
+
+# --------------------------------------------------------------------------- #
+# Activity
+# --------------------------------------------------------------------------- #
+
+@router.get("/events")
+def events(type: str | None = None, user_id: str | None = None, since: str | None = None,
+           before_id: int | None = None, limit: int = 100) -> dict:
+    types = [t.strip() for t in type.split(",") if t.strip()] if type else None
+    rows = db.list_events(types=types, user_id=user_id, since=since, before_id=before_id, limit=limit)
+    return {"items": [_event(r) for r in rows]}
+
+
+# --------------------------------------------------------------------------- #
+# Database and server
+# --------------------------------------------------------------------------- #
+
+def _tree_size(path: Path) -> tuple[int, int]:
+    total = files = 0
+    for root, _dirs, names in os.walk(path):
+        for name in names:
+            try:
+                total += os.path.getsize(os.path.join(root, name))
+                files += 1
+            except OSError:
+                pass
+    return total, files
+
+
+@router.get("/database")
+def database(request: Request) -> dict:
+    data_dir = db.DB_PATH.parent
+    stat = db.DB_PATH.stat() if db.DB_PATH.exists() else None
+    areas = {}
+    if data_dir.exists():
+        for child in sorted(data_dir.iterdir()):
+            if child.is_dir():
+                size, files = _tree_size(child)
+                areas[child.name] = {"bytes": size, "files": files}
+    disk = None
+    try:
+        du = shutil.disk_usage(data_dir if data_dir.exists() else ".")
+        disk = {"total_bytes": du.total, "used_bytes": du.used, "free_bytes": du.free}
+    except OSError:
+        pass
+    vectors = None
+    service = getattr(request.app.state, "rag_service", None)
+    if service is not None:
+        name = service.settings.qdrant_collection
+        try:
+            info = service.qdrant.get_collection(name)
+            vectors = {"collection": name, "status": str(info.status), "points": info.points_count,
+                       "indexed": info.indexed_vectors_count, "segments": info.segments_count}
+        except Exception as exc:  # noqa: BLE001
+            # Qdrant down or unreachable is exactly what this page must show,
+            # so it is reported (and logged) rather than failing the whole page.
+            logger.exception("admin_vectors_unavailable", collection=name)
+            vectors = {"collection": name, "status": "error", "error": f"{type(exc).__name__}: {exc}"[:300]}
+    return {
+        "environment": _environment(),
+        "database": {"engine": "SQLite", "path": str(db.DB_PATH), "bytes": stat.st_size if stat else 0,
+                     "modified_at": _iso(datetime.fromtimestamp(stat.st_mtime, timezone.utc)) if stat else None,
+                     "tables": db.table_counts()},
+        "storage": {"areas": areas, "disk": disk},
+        "vectors": vectors,
+    }
+
+
+@router.get("/server")
+def server(request: Request) -> dict:
+    now = datetime.now(timezone.utc)
+    monitor = getattr(request.app.state, "dependency_monitor", None)
+    snap = monitor.snapshot() if monitor is not None else {"readiness": "unknown", "dependencies": {}}
+    starts = [_event(e) for e in db.list_events(types=["server.start"], since=_iso(now - timedelta(days=7)), limit=500)]
+    startup_ms = [s["detail"]["startup_ms"] for s in starts if s.get("detail") and s["detail"].get("startup_ms") is not None]
+    since_day = (now - timedelta(days=1)).strftime("%Y-%m-%d")
+    errors_24h = sum(r["errors"] for r in db.api_requests_since(since_day)) + sum(e for _n, e in activity.requests_counter.unflushed().values())
+    rss_kb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return {
+        "environment": _environment(),
+        "status": "up",
+        "readiness": snap.get("readiness"),
+        "dependencies": snap.get("dependencies"),
+        "started_at": _iso(activity.STARTED_AT),
+        "uptime_seconds": activity.uptime_seconds(),
+        "version": os.getenv("IMAGE_VERSION") or os.getenv("GIT_SHA", "unknown"),
+        "commit": os.getenv("DEPLOYED_COMMIT", "unknown"),
+        "revision": os.getenv("CONTAINER_APP_REVISION"),
+        "replica": os.getenv("CONTAINER_APP_REPLICA_NAME"),
+        "warm": bool(getattr(request.app.state, "warm", False)),
+        "cold_starts_7d": len(starts),
+        "cold_starts_24h": sum(1 for s in starts if s["at"] >= _iso(now - timedelta(days=1))),
+        "average_startup_ms": round(sum(startup_ms) / len(startup_ms)) if startup_ms else None,
+        "requests_since_start": activity.requests_counter.totals(),
+        "errors_24h": errors_24h,
+        "country_lookup": activity.country_lookup_status(),
+        "python": platform.python_version(),
+        "memory_peak_mb": round(rss_kb / 1024, 1) if platform.system() == "Linux" else round(rss_kb / 1024 / 1024, 1),
+    }
+
+
+# --------------------------------------------------------------------------- #
+# Sample documents (managed here; offered to everyone in Upload)
+# --------------------------------------------------------------------------- #
+
+def sample_kind(filename: str) -> str | None:
+    return SAMPLE_KINDS.get(Path(filename).suffix.lower())
+
+
+def _sample_out(row) -> dict:
+    out = dict(row)
+    out.pop("path", None)
+    return out
+
+
+@router.get("/samples")
+def admin_samples() -> dict:
+    return {"items": [_sample_out(r) for r in db.list_samples()]}
+
+
+@router.post("/samples", status_code=201)
+def add_sample(request: Request, file: UploadFile = File(...), name: str | None = Form(None, max_length=120),
+               admin=Depends(require_admin)) -> dict:
+    filename = Path(file.filename or "").name
+    kind = sample_kind(filename)
+    if not kind:
+        raise HTTPException(status_code=400, detail="Samples can be PDF, Word, PowerPoint or Excel files.")
+    if file.size is not None and file.size > MAX_SAMPLE_BYTES:
+        raise HTTPException(status_code=413, detail="This file is too large.")
+    sample_id = db._new_id()
+    folder = SAMPLES_DIR / sample_id
+    folder.mkdir(parents=True, exist_ok=True)
+    safe = re.sub(r"[^\w.\- ()]+", "_", filename)[:150] or f"sample{Path(filename).suffix}"
+    target = folder / safe
+    digest, size = hashlib.sha256(), 0
+    try:
+        with target.open("wb") as out:
+            while chunk := file.file.read(1024 * 1024):
+                size += len(chunk)
+                if size > MAX_SAMPLE_BYTES:
+                    raise HTTPException(status_code=413, detail="This file is too large.")
+                digest.update(chunk)
+                out.write(chunk)
+        if size == 0:
+            raise HTTPException(status_code=400, detail="The file is empty.")
+    except BaseException:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+    display = (name or Path(filename).stem).strip()[:120] or Path(filename).stem
+    db.create_sample(display, safe, kind, size, digest.hexdigest(), str(target), sample_id=sample_id)
+    activity.record("admin.sample_added", request=request, user=admin, detail={"kind": kind, "bytes": size})
+    return _sample_out(db.get_sample(sample_id))
+
+
+class SampleRename(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+
+
+@router.post("/samples/{sample_id}/rename")
+def rename_sample(sample_id: str, body: SampleRename) -> dict:
+    if not db.rename_sample(sample_id, body.name.strip()):
+        raise HTTPException(status_code=404, detail="Sample not found.")
+    return _sample_out(db.get_sample(sample_id))
+
+
+@router.post("/samples/{sample_id}/delete")
+def delete_sample(sample_id: str, request: Request, admin=Depends(require_admin)) -> dict:
+    row = db.delete_sample(sample_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Sample not found.")
+    shutil.rmtree(Path(row["path"]).parent, ignore_errors=True)
+    activity.record("admin.sample_deleted", request=request, user=admin, detail={"kind": row["kind"]})
+    return {"id": sample_id, "deleted": True}
+
+
+def spool_sample(sample_id: str) -> tuple[str, str]:
+    """Copies a sample to a local temp file for the normal upload path.
+    Returns (spool path, filename)."""
+    row = db.get_sample(sample_id)
+    if row is None or not Path(row["path"]).exists():
+        raise HTTPException(status_code=404, detail="Sample not found.")
+    spool = tempfile.NamedTemporaryFile(prefix="citely-sample-", delete=False)
+    with spool, open(row["path"], "rb") as src:
+        shutil.copyfileobj(src, spool, length=1024 * 1024)
+    return spool.name, row["filename"]

@@ -55,7 +55,10 @@ test('OAuth callback exchanges the single-use code only after the server is read
   const api = await mockApi(page, {readySequence: [503, 503, 200]});
   await page.addInitScript(() => sessionStorage.setItem('rag.oauthState', 'google:abc'));
   await page.goto('auth/callback/?code=one-time-code&state=google:abc');
-  await page.waitForURL(/\/home\/?/, {timeout: 15000});
+  // Signed in, the callback goes to /home/, which forwards straight on to the
+  // workspace. Wait for arriving at either; waiting for /home/ to finish
+  // loading raced that forward and timed out on fast machines.
+  await page.waitForURL(/\/(home\/?|studio\.html)/, {timeout: 15000, waitUntil: 'commit'});
   const exchanges = api.log.filter(r => r.path === '/auth/google/callback');
   expect(exchanges.length).toBe(1);
   const readyOk = api.log.find(r => r.path === '/health' && r.status === 200)!.t;

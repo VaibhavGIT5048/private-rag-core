@@ -191,9 +191,9 @@ class SignupApiTest(Isolated):
 
     def test_one_inbox_cannot_hold_two_accounts(self):
         db.approve_access("john.doe@gmail.com")
-        self.assertEqual(self.signup("john.doe@gmail.com").status_code, 201)
-        user = db.get_user_by_email("john.doe@gmail.com")
-        db.set_email_verified(user["id"])
+        with patch("APP.main.auth.generate_otp_code", return_value="123456"):
+            self.assertEqual(self.signup("john.doe@gmail.com").status_code, 201)
+        self.assertEqual(self.client.post("/auth/verify-otp", json={"email": "john.doe@gmail.com", "code": "123456"}).status_code, 200)
         self.sent.reset_mock()
         r = self.signup("johndoe+again@gmail.com")
         self.assertEqual(r.status_code, 201)               # same answer, so it can't probe which inboxes exist
@@ -201,7 +201,7 @@ class SignupApiTest(Isolated):
         with db._connect() as conn:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM users").fetchone()[0], 1)
 
-    def test_pressing_sign_up_twice_at_once_makes_one_account_and_one_code(self):
+    def test_pressing_sign_up_twice_at_once_holds_one_sign_up_and_sends_one_code(self):
         db.approve_access("judge@example.org")
         results = []
         threads = [threading.Thread(target=lambda: results.append(self.signup("judge@example.org").status_code)) for _ in range(4)]
@@ -211,7 +211,8 @@ class SignupApiTest(Isolated):
             t.join()
         self.assertEqual(results, [201] * 4)
         with db._connect() as conn:
-            self.assertEqual(conn.execute("SELECT COUNT(*) FROM users").fetchone()[0], 1)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM users").fetchone()[0], 0)            # none until the code is entered
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM pending_signups").fetchone()[0], 1)
         self.assertEqual(self.sent.call_count, 1)
 
     def test_the_bot_check_is_required_when_configured(self):
