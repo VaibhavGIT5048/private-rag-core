@@ -3,8 +3,9 @@ import { useCallback, useEffect, useState, useRef, type FormEvent } from "react"
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import Editorial from "./Editorial";
-import { adapter } from "@/lib/adapter";
-import { ApiError } from "@/services/api";
+import { adapter, landingFor, needsCode, type CodeChallenge, type Session } from "@/lib/adapter";
+import { ApiError, getMe } from "@/services/api";
+import { asset } from "@/config";
 import { ensureAwake, markServerUnknown, wakingMessage, WakeCancelledError } from "@/lib/wake";
 import { ThemeButton, useSession } from "./Shell";
 import { Turnstile, TURNSTILE_SITE_KEY } from "./Turnstile";
@@ -154,6 +155,75 @@ function ErrorMessage({ error }: { error: string }) {
     </div>
   ) : null;
 }
+/** "Check your inbox": the code emailed to an approved account at sign-in.
+ *  Trusting the browser skips this step there for 30 days. */
+export function CodeStep({ challenge, onDone, onCancel }: {
+  challenge: CodeChallenge; onDone: (session: Session) => void; onCancel: () => void;
+}) {
+  const [ticket, setTicket] = useState(challenge.ticket),
+    [sentTo, setSentTo] = useState(challenge.sentTo),
+    [code, setCode] = useState(""),
+    [trust, setTrust] = useState(true),
+    [busy, setBusy] = useState(false),
+    [error, setError] = useState(""),
+    [cooldown, setCooldown] = useState(60);
+  const inFlight = useRef(false);
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const t = setTimeout(() => setCooldown((c) => Math.max(0, c - 1)), 1000);
+    return () => clearTimeout(t);
+  }, [cooldown]);
+  const run = async (action: () => Promise<void>) => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    setError("");
+    try { await action(); }
+    catch (err) { setError((err as Error).message); }
+    finally { inFlight.current = false; setBusy(false); }
+  };
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    return run(async () => onDone(await adapter.enterCode(ticket, code, trust)));
+  };
+  const resend = () => run(async () => {
+    const next = await adapter.resendLoginCode(ticket);
+    setTicket(next.ticket);
+    setSentTo(next.sent_to);
+    setCode("");
+    setCooldown(60);
+  });
+  return (
+    <div className="code-step">
+      <span className="tiny-label form-eyebrow">CONFIRM IT&rsquo;S YOU.</span>
+      <h2>Check your inbox.</h2>
+      <p className="auth-subtitle">Enter the 6-digit code we sent to <strong>{sentTo}</strong>.</p>
+      <form onSubmit={submit}>
+        <fieldset disabled={busy}>
+          <div className="field">
+            <label htmlFor="login-code">Sign-in code</label>
+            <input id="login-code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} required autoFocus
+              value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))} />
+          </div>
+          <label className="trust-check">
+            <input type="checkbox" checked={trust} onChange={(e) => setTrust(e.target.checked)} />
+            <span>Trust this browser for 30 days</span>
+          </label>
+          <p className="notice">Don&rsquo;t tick this on a shared or public computer. No email yet? Check your spam folder.</p>
+          <button type="submit" className="btn primary submit-button" disabled={code.length !== 6}>
+            {busy ? "Please wait…" : "Verify and sign in"} <span>↗</span>
+          </button>
+        </fieldset>
+      </form>
+      <ErrorMessage error={error} />
+      <button className="switch-mode" disabled={busy || cooldown > 0} onClick={resend} aria-live="polite">
+        {cooldown ? "Resend in " + cooldown + "s" : "Resend code"}
+      </button>
+      <button className="switch-mode" disabled={busy} onClick={onCancel}>Use a different account</button>
+    </div>
+  );
+}
+
 export function SignIn() {
   const query = useSearchParams(),
     router = useRouter();
@@ -166,8 +236,11 @@ export function SignIn() {
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [captcha, setCaptcha] = useState(""),
-    [captchaReset, setCaptchaReset] = useState(0);
+    [captchaReset, setCaptchaReset] = useState(0),
+    [challenge, setChallenge] = useState<CodeChallenge | null>(null);
   const signup = mode === "signup";
+  const suspended = query.get("reason") === "suspended";
+  const arrive = (session: Session) => { setSession(session); router.push(landingFor(session)); };
   const wake = useWake();
   // `busy` disables the form only after React re-renders; a second Enter
   // press can land before that. The ref blocks it synchronously.
@@ -199,19 +272,19 @@ export function SignIn() {
         router.push("/verify-email?email=" + encodeURIComponent(email.trim()));
         return;
       }
-      let session;
+      let result;
       try {
-        session = await adapter.signIn(email, password);
+        result = await adapter.signIn(email, password);
       } catch (err) {
-        // Logging in again has no side effect, so one retry after the
-        // server is confirmed ready is safe.
+        // Logging in again has no side effect beyond (at most) a fresh code,
+        // so one retry after the server is confirmed ready is safe.
         if (!isTransient(err)) throw err;
         markServerUnknown();
         await wake.wait();
-        session = await adapter.signIn(email, password);
+        result = await adapter.signIn(email, password);
       }
-      setSession(session);
-      router.push("/home");
+      if (needsCode(result)) setChallenge(result);
+      else arrive(result);
     } catch (err) {
       if (!isCancelled(err)) setError((err as Error).message);
     } finally {
@@ -254,17 +327,25 @@ export function SignIn() {
             <ThemeButton />
           </div>
           <div className="auth-form-wrap">
+            {challenge ? (
+              <CodeStep challenge={challenge} onDone={arrive} onCancel={() => { setChallenge(null); setPassword(""); }} />
+            ) : (<>
             <span className="tiny-label form-eyebrow">
-              {signup ? "APPROVED ACCESS." : "EXISTING MEMBERS."}
+              {signup ? "NEW TO CITELY." : "EXISTING MEMBERS."}
             </span>
             <h2>
               {signup ? "Create your account." : "Back to better thinking."}
             </h2>
             <p className="auth-subtitle">
               {signup
-                ? "Use the email address your access was approved for."
-                : "Sign in to your existing Citely account. New access is by approval."}
+                ? "Create your account. We review new accounts and email you as soon as you’re in."
+                : "Sign in to your Citely account."}
             </p>
+            {suspended && !signup && (
+              <p className="auth-result" role="alert">
+                This account is suspended. If you think this is a mistake, contact hello@citelyapp.tech.
+              </p>
+            )}
             <div className="provider-buttons">
               <button
                 className="provider"
@@ -348,11 +429,12 @@ export function SignIn() {
             ) : (
               <>
                 <button className="switch-mode" disabled={busy} onClick={() => switchMode("signup")}>
-                  Approved? Create your account
+                  New here? Create an account
                 </button>
-                <Link className="switch-mode" href="/try-demo/">New here? Request demo access ↗</Link>
+                <Link className="switch-mode" href="/try-demo/">Prefer a guided look? Request demo access ↗</Link>
               </>
             )}
+            </>)}
           </div>
           <footer className="auth-foot">
             <span>Citely · Grounded answers, cited.</span>
@@ -388,6 +470,8 @@ export function AccountPage({
     const t = setTimeout(() => setCooldown((c) => Math.max(0, c - 1)), 1000);
     return () => clearTimeout(t);
   }, [cooldown]);
+  const [challenge, setChallenge] = useState<CodeChallenge | null>(null);
+  const arrive = (s: Session) => { setSession(s); router.replace(landingFor(s)); };
   useEffect(() => {
     if (kind !== "callback" || started.current) return;
     started.current = true;
@@ -397,9 +481,10 @@ export function AccountPage({
     const params = new URLSearchParams(query.toString());
     ensureAwake()
       .then(() => adapter.oauthCallback(params))
-      .then((s) => {
-        setSession(s);
-        router.replace("/home");
+      .then((result) => {
+        if (needsCode(result)) { setChallenge(result); return; }
+        setSession(result);
+        router.replace(landingFor(result));
       })
       .catch((e) => setError(e.message));
   }, [kind, query, router, setSession]);
@@ -436,8 +521,9 @@ export function AccountPage({
     }
     return once(async () => {
       if (kind === "verify") {
-        setSession(await adapter.verifyEmail(email, code));
-        router.push("/home");
+        const session = await adapter.verifyEmail(email, code);
+        setSession(session);
+        router.push(landingFor(session));
       }
       if (kind === "forgot") {
         await adapter.forgotPassword(email);
@@ -454,6 +540,12 @@ export function AccountPage({
       await adapter.resendCode(email);
       setCooldown(60);
     });
+  if (kind === "callback" && challenge)
+    return (
+      <section className="account-simple">
+        <CodeStep challenge={challenge} onDone={arrive} onCancel={() => router.replace("/signin")} />
+      </section>
+    );
   if (kind === "callback")
     return (
       <section className="account-simple" role="status">
@@ -568,6 +660,51 @@ export function AccountPage({
       <Link className="switch-mode" href="/signin">
         Back to sign in
       </Link>
+    </section>
+  );
+}
+
+
+/** Where a signed-in account waits while it is reviewed, or learns it wasn't
+ *  approved. An approved account is sent on to the workspace. */
+export function ReviewStatus() {
+  const router = useRouter();
+  const [state, setState] = useState<{ status: string; email: string } | null>(null),
+    [error, setError] = useState(""),
+    [checking, setChecking] = useState(false);
+  const { waking, wait } = useWake();
+  const check = useCallback(async () => {
+    setChecking(true);
+    setError("");
+    try {
+      await wait();
+      const me = await getMe();
+      if (me.status === "approved") { router.replace("/home"); return; }
+      setState({ status: me.status, email: me.email });
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) { router.replace("/signin"); return; }
+      if (!isCancelled(err)) setError((err as Error).message);
+    } finally { setChecking(false); }
+  }, [router, wait]);
+  useEffect(() => { void check(); }, [check]);
+  const signOut = async () => { await adapter.signOut(); router.replace("/signin"); };
+  const declined = state?.status === "declined";
+  return (
+    <section className="account-simple review-page" aria-live="polite">
+      {!state && !error && (<><h1>Checking your account…</h1><WakingStatus waking={waking} /></>)}
+      {state && (<>
+        <span className="tiny-label form-eyebrow">{declined ? "YOUR ACCOUNT." : "ALMOST THERE."}</span>
+        <h1>{declined ? "Your account wasn’t approved this time." : "Your account is under review."}</h1>
+        <p className="auth-subtitle">
+          {declined
+            ? <>Citely is in a limited preview, and we&rsquo;re opening it step by step. You can still explore the interactive demo. Think this was a mistake? Write to <a href="mailto:hello@citelyapp.tech">hello@citelyapp.tech</a>.</>
+            : <>We&rsquo;ll email you at <strong>{state.email}</strong> as soon as it&rsquo;s approved. Until then, try the interactive demo with sample files.</>}
+        </p>
+        <a className="btn primary submit-button" href={asset("/demo.html")}>Try the demo <span>↗</span></a>
+        {!declined && <button className="switch-mode" onClick={check} disabled={checking}>{checking ? "Checking…" : "Check again"}</button>}
+        <button className="switch-mode" onClick={signOut}>Sign out</button>
+      </>)}
+      <ErrorMessage error={error} />
     </section>
   );
 }

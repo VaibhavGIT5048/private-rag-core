@@ -3,9 +3,11 @@
 // FastAPI `detail` string plus the X-Request-ID for debuggability.
 
 import { clearSnapshots } from '@/lib/snapshot.mjs'
-import { API_BASE_URL, BYO_OPENAI_KEY_HEADER, ROUTES, STORAGE_KEYS, TIMEOUTS } from '@/config'
+import { API_BASE_URL, BYO_OPENAI_KEY_HEADER, ROUTES, STORAGE_KEYS, TIMEOUTS, asset } from '@/config'
 import type {
+  AccountStatus,
   AuthTokenResponse,
+  TrustedBrowser,
   ChatTurnSummary,
   DeleteDocumentResponse,
   DocumentSummary,
@@ -147,6 +149,14 @@ export async function request<T>(path: string, opts: RequestOptions): Promise<T>
 
   if (!response.ok) {
     if (response.status === 401 && !opts.skipAuthRedirect) clearSession()
+    // The account can't use the workspace (any more): show why, instead of
+    // a broken page. Pending or declined -> the review screen; suspended ->
+    // signed out, with the reason on the sign-in page.
+    const account = response.headers.get('X-Citely-Account')
+    if (response.status === 403 && account && !opts.skipAuthRedirect && typeof window !== 'undefined') {
+      if (account === 'suspended') { clearSession(); window.location.assign(asset('/signin/') + '?reason=suspended') }
+      else if (!window.location.pathname.includes('/review')) window.location.assign(asset('/review/'))
+    }
     const detail =
       typeof bodyRecord.detail === 'string'
         ? bodyRecord.detail
@@ -254,36 +264,80 @@ export function resetPassword(email: string, token: string, newPassword: string)
   })
 }
 
-export function signInEmail(email: string, password: string) {
+export function signInEmail(email: string, password: string, trustedBrowser?: string) {
   return request<AuthTokenResponse>(ROUTES.authLogin, {
     method: 'POST',
     headers: jsonHeaders,
-    body: JSON.stringify({ email, password }),
+    body: JSON.stringify({ email, password, ...(trustedBrowser ? { trusted_browser: trustedBrowser } : {}) }),
     timeout: TIMEOUTS.auth,
     skipAuthRedirect: true,
   })
 }
 
-export function signInWithGithub(code: string) {
+export function signInWithGithub(code: string, trustedBrowsers: string[] = []) {
   return request<AuthTokenResponse>(ROUTES.authGithub, {
     method: 'POST',
     headers: jsonHeaders,
-    body: JSON.stringify({ code }),
+    body: JSON.stringify({ code, trusted_browsers: trustedBrowsers }),
     timeout: TIMEOUTS.auth,
     skipAuthRedirect: true,
   })
 }
 
-export function signInWithGoogle(code: string, redirectUri: string) {
+export function signInWithGoogle(code: string, redirectUri: string, trustedBrowsers: string[] = []) {
   return request<AuthTokenResponse>(ROUTES.authGoogle, {
     method: 'POST',
     headers: jsonHeaders,
     // Google validates redirect_uri again at token exchange, so the backend
     // must be told the exact value the browser used.
-    body: JSON.stringify({ code, redirect_uri: redirectUri }),
+    body: JSON.stringify({ code, redirect_uri: redirectUri, trusted_browsers: trustedBrowsers }),
     timeout: TIMEOUTS.auth,
     skipAuthRedirect: true,
   })
+}
+
+/** Finishes a sign-in that needed its emailed code. */
+export function enterLoginCode(ticket: string, code: string, trustBrowser: boolean, browserLabel?: string) {
+  return request<AuthTokenResponse>(ROUTES.authLoginCode, {
+    method: 'POST',
+    headers: jsonHeaders,
+    body: JSON.stringify({ ticket, code, trust_browser: trustBrowser, browser_label: browserLabel }),
+    timeout: TIMEOUTS.auth,
+    skipAuthRedirect: true,
+  })
+}
+
+export function resendLoginCode(ticket: string) {
+  return request<{ ticket: string; sent_to: string }>(ROUTES.authLoginCodeResend, {
+    method: 'POST',
+    headers: jsonHeaders,
+    body: JSON.stringify({ ticket }),
+    timeout: TIMEOUTS.auth,
+    skipAuthRedirect: true,
+  })
+}
+
+export function getMe() {
+  return request<{ id: string; email: string; status: AccountStatus; is_admin: boolean }>(ROUTES.me, {
+    headers: authHeaders(),
+    timeout: TIMEOUTS.auth,
+  })
+}
+
+export function listTrustedBrowsers() {
+  return request<{ items: TrustedBrowser[] }>(ROUTES.trustedBrowsers, { headers: authHeaders(), timeout: TIMEOUTS.auth })
+}
+
+export function removeTrustedBrowser(id: string) {
+  return request<{ removed: boolean }>(ROUTES.trustedBrowsers + '/' + encodeURIComponent(id), {
+    method: 'DELETE',
+    headers: authHeaders(),
+    timeout: TIMEOUTS.auth,
+  })
+}
+
+export function signOutEverywhere() {
+  return request<{ signed_out: boolean }>(ROUTES.signOutEverywhere, { method: 'POST', headers: authHeaders(), timeout: TIMEOUTS.auth })
 }
 
 export function acceptPrivacyPolicy() {
@@ -417,7 +471,8 @@ export function query(documentId: string, question: string, topK: number, byoOpe
   })
 }
 
-export type ApprovalStatus = { email: string; approved: boolean; newly?: boolean }
+/** `account`: the address already has an account (pending or declined) that approving lets in. */
+export type ApprovalStatus = { email: string; approved: boolean; newly?: boolean; account?: boolean }
 
 /** The approve page (citelyapp.tech/approve/): who the link is for, and
  *  whether they already have access. Looking approves nobody. */

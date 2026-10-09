@@ -75,3 +75,24 @@ def send_oauth_only_reset_notice(to_address: str) -> None:
     password to reset — no token is generated or issued for this path.
     """
     send_message(to_address, OAUTH_ONLY_RESET_SUBJECT, oauth_only_reset_plaintext(), oauth_only_reset_html())
+
+
+def send_login_code_email(to_address: str, code: str) -> None:
+    from APP.auth import email_templates as t
+    send_message(to_address, t.LOGIN_CODE_SUBJECT, t.login_code_plaintext(code, OTP_EXPIRY_MINUTES), t.login_code_html(code, OTP_EXPIRY_MINUTES))
+
+
+def send_new_account_review_email(admin_address: str, email: str, method: str, approve_url: str) -> None:
+    from APP.auth import email_templates as t
+    send_message(admin_address, t.new_account_subject(email), t.new_account_plaintext(email=email, method=method, approve_url=approve_url),
+                 t.new_account_html(email=email, method=method, approve_url=approve_url), reply_to=email)
+
+
+def send_account_approved_email(to_address: str) -> None:
+    from APP.auth import email_templates as t
+    send_message(to_address, t.ACCOUNT_APPROVED_SUBJECT, t.account_approved_plaintext(email=to_address), t.account_approved_html(email=to_address))
+
+
+def send_account_declined_email(to_address: str) -> None:
+    from APP.auth import email_templates as t
+    send_message(to_address, t.ACCOUNT_DECLINED_SUBJECT, t.account_declined_plaintext(email=to_address), t.account_declined_html(email=to_address))

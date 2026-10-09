@@ -11,10 +11,13 @@ for (const width of [1440,390]) for (const theme of ['light','dark']) {
     await mockApi(page);
     await page.goto(baseURL!);
     await expect(page.locator('.marketing-header').getByRole('link',{name:'Log in'})).toHaveCount(0);
-    await expect(page.locator('a[href*="signin"]')).toHaveCount(0);
+    // Anyone may create an account (it's reviewed), so the landing page offers Sign up.
+    const signups = page.locator('a[href*="signin"]');
+    expect(await signups.count()).toBeGreaterThan(0);
+    for (const href of await signups.evaluateAll(as => as.map(a => a.getAttribute('href')))) expect(href).toMatch(/signin\/\?mode=signup$/);
     await mkdir('/tmp/citely-demo-preview',{recursive:true});
     await page.screenshot({path:`/tmp/citely-demo-preview/landing-${width}-${theme}.png`});
-    await page.locator('.marketing-header').getByRole('link',{name:'Try demo'}).click();
+    await page.locator('.marketing-header').getByRole('link',{name:'Request demo'}).click();
     await expect(page.getByRole('heading',{name:'Try Citely.'})).toBeVisible();
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
     await page.screenshot({path:`/tmp/citely-demo-preview/request-${width}-${theme}.png`,fullPage:true});

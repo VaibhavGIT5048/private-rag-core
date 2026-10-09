@@ -46,7 +46,7 @@ test.describe('creating an account', () => {
   test('sign-in offers account creation to approved people', async ({page}) => {
     await mockApi(page);
     await page.goto('signin/');
-    await page.getByRole('button', {name: 'Approved? Create your account'}).click();
+    await page.getByRole('button', {name: 'New here? Create an account'}).click();
     await expect(page.getByRole('heading', {name: 'Create your account.'})).toBeVisible();
     await expect(page).toHaveURL(/mode=signup/);
   });

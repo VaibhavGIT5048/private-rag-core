@@ -93,11 +93,28 @@ export type Activity = 'idle' | 'querying' | 'ingesting' | 'connected' | 'offlin
 // Auth + documents (Phase 1 backend, surfaced in Phase 4)
 // ---------------------------------------------------------------------------
 
+export type AccountStatus = 'approved' | 'pending' | 'declined' | 'suspended'
+
 export interface AuthTokenResponse {
-  access_token: string
+  /** null while the sign-in still needs its emailed code (code_required). */
+  access_token: string | null
   user_id: string
   email: string
   privacy_policy_accepted: boolean
+  status: AccountStatus
+  code_required?: boolean
+  ticket?: string | null
+  sent_to?: string | null
+  /** Kept by this browser to skip the code for 30 days. */
+  trusted_browser?: string | null
+}
+
+export interface TrustedBrowser {
+  id: string
+  label: string | null
+  created_at: string
+  expires_at: string
+  last_used_at: string | null
 }
 
 export interface User {

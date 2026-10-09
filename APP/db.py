@@ -242,6 +242,19 @@ CREATE TABLE IF NOT EXISTS api_requests_daily (
     PRIMARY KEY (day, bucket)
 );
 
+-- Browsers an account chose to trust for 30 days: signing in from one skips
+-- the emailed sign-in code. Only a hash of the browser's token is kept.
+CREATE TABLE IF NOT EXISTS trusted_browsers (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id),
+    token_hash TEXT NOT NULL UNIQUE,
+    label TEXT,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    last_used_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_trusted_browsers_user ON trusted_browsers(user_id);
+
 -- Sample documents the admin offers in Upload ("Use a sample").
 CREATE TABLE IF NOT EXISTS sample_documents (
     id TEXT PRIMARY KEY,
@@ -323,6 +336,8 @@ _MIGRATIONS = (
     "ALTER TABLE users ADD COLUMN status_reason TEXT",
     "ALTER TABLE users ADD COLUMN status_changed_at TEXT",
     "ALTER TABLE users ADD COLUMN last_seen_at TEXT",
+    # Wrong guesses at a code (sign-in codes allow five).
+    "ALTER TABLE otp_codes ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0",
 )
 
 
@@ -369,13 +384,13 @@ def get_user_by_identity(provider: str, provider_user_id: str) -> sqlite3.Row | 
         ).fetchone()
 
 
-def create_user(email: str, *, password_hash: str | None = None, email_verified: bool = False) -> str:
+def create_user(email: str, *, password_hash: str | None = None, email_verified: bool = False, status: str = "approved") -> str:
     from APP.access_control import canonical_email
     user_id = _new_id()
     with _connect() as conn:
         conn.execute(
-            "INSERT INTO users (id, email, email_verified, password_hash, created_at, email_canonical) VALUES (?, ?, ?, ?, ?, ?)",
-            (user_id, email, int(email_verified), password_hash, _now(), canonical_email(email)),
+            "INSERT INTO users (id, email, email_verified, password_hash, created_at, email_canonical, status, status_changed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (user_id, email, int(email_verified), password_hash, _now(), canonical_email(email), status, _now()),
         )
     return user_id
 
@@ -547,7 +562,7 @@ def link_identity(user_id: str, provider: str, provider_user_id: str) -> None:
         )
 
 
-def get_or_create_user_for_oauth(email: str, provider: str, provider_user_id: str) -> str:
+def get_or_create_user_for_oauth(email: str, provider: str, provider_user_id: str, *, status: str = "approved") -> str:
     """Verified-email linking policy: an OAuth login matching an existing
     account's email links to that account instead of creating a duplicate.
     """
@@ -560,7 +575,7 @@ def get_or_create_user_for_oauth(email: str, provider: str, provider_user_id: st
         link_identity(existing_by_email["id"], provider, provider_user_id)
         return existing_by_email["id"]
 
-    user_id = create_user(email, email_verified=True)
+    user_id = create_user(email, email_verified=True, status=status)
     link_identity(user_id, provider, provider_user_id)
     return user_id
 
@@ -643,6 +658,9 @@ def reset_password_with_token(user_id: str, token_hash: str, new_password_hash: 
             "UPDATE password_reset_tokens SET consumed_at = ? WHERE user_id = ? AND consumed_at IS NULL",
             (now, user_id),
         )
+        # A new password also forgets every browser trusted to skip the
+        # sign-in code: whoever had the old password may have trusted one.
+        conn.execute("DELETE FROM trusted_browsers WHERE user_id = ?", (user_id,))
         conn.execute(
             "UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE id = ?",
             (new_password_hash, user_id),
@@ -1183,7 +1201,7 @@ ACCOUNT_STATUSES = ("pending", "approved", "declined", "suspended")
 # delete never trips a foreign key.
 _OWNER_TABLES = ("annotations", "chat_turns", "user_state", "usage_totals", "storage_reservations",
                  "storage_ledger", "documents")
-_USER_TABLES = ("otp_codes", "password_reset_tokens", "auth_identities")
+_USER_TABLES = ("otp_codes", "password_reset_tokens", "auth_identities", "trusted_browsers")
 
 
 def _delete_unverified_users(conn: sqlite3.Connection) -> int:
@@ -1503,3 +1521,82 @@ def delete_sample(sample_id: str) -> sqlite3.Row | None:
         if row is not None:
             conn.execute("DELETE FROM sample_documents WHERE id = ?", (sample_id,))
         return row
+
+
+# --------------------------------------------------------------------------- #
+# Sign-in codes and trusted browsers
+# --------------------------------------------------------------------------- #
+
+def create_login_code(user_id: str, code_hash: str, *, ttl_minutes: int = 10) -> str:
+    """A fresh sign-in code; any earlier unused one stops working."""
+    otp_id = _new_id()
+    with _connect() as conn:
+        conn.execute("UPDATE otp_codes SET consumed_at = ? WHERE user_id = ? AND purpose = 'login' AND consumed_at IS NULL",
+                     (_now(), user_id))
+        conn.execute(
+            "INSERT INTO otp_codes (id, user_id, code_hash, purpose, expires_at, consumed_at, attempts) VALUES (?, ?, ?, 'login', ?, NULL, 0)",
+            (otp_id, user_id, code_hash, (datetime.now(timezone.utc) + timedelta(minutes=ttl_minutes)).isoformat()))
+    return otp_id
+
+
+def get_live_login_code(otp_id: str, user_id: str) -> sqlite3.Row | None:
+    with _connect() as conn:
+        return conn.execute(
+            "SELECT * FROM otp_codes WHERE id = ? AND user_id = ? AND purpose = 'login' AND consumed_at IS NULL AND expires_at > ?",
+            (otp_id, user_id, _now())).fetchone()
+
+
+def record_code_attempt(otp_id: str) -> int:
+    with _connect() as conn:
+        conn.execute("UPDATE otp_codes SET attempts = attempts + 1 WHERE id = ?", (otp_id,))
+        return conn.execute("SELECT attempts FROM otp_codes WHERE id = ?", (otp_id,)).fetchone()["attempts"]
+
+
+def add_trusted_browser(user_id: str, token_hash: str, label: str | None, days: int) -> str:
+    browser_id = _new_id()
+    now = datetime.now(timezone.utc)
+    with _connect() as conn:
+        conn.execute("INSERT INTO trusted_browsers (id, user_id, token_hash, label, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)",
+                     (browser_id, user_id, token_hash, label, now.isoformat(), (now + timedelta(days=days)).isoformat()))
+    return browser_id
+
+
+def use_trusted_browser(user_id: str, token_hashes: list[str]) -> bool:
+    """True (and marks it used) if one of these tokens is an unexpired trusted
+    browser of this account."""
+    if not token_hashes:
+        return False
+    with _connect() as conn:
+        conn.execute("DELETE FROM trusted_browsers WHERE expires_at <= ?", (_now(),))
+        marks = ",".join("?" * len(token_hashes))
+        row = conn.execute(f"SELECT id FROM trusted_browsers WHERE user_id = ? AND token_hash IN ({marks})",
+                           (user_id, *token_hashes)).fetchone()
+        if row is None:
+            return False
+        conn.execute("UPDATE trusted_browsers SET last_used_at = ? WHERE id = ?", (_now(), row["id"]))
+        return True
+
+
+def list_trusted_browsers(user_id: str) -> list[sqlite3.Row]:
+    with _connect() as conn:
+        return conn.execute(
+            "SELECT id, label, created_at, expires_at, last_used_at FROM trusted_browsers WHERE user_id = ? AND expires_at > ? ORDER BY created_at DESC",
+            (user_id, _now())).fetchall()
+
+
+def remove_trusted_browser(user_id: str, browser_id: str) -> bool:
+    with _connect() as conn:
+        return conn.execute("DELETE FROM trusted_browsers WHERE id = ? AND user_id = ?", (browser_id, user_id)).rowcount == 1
+
+
+def forget_trusted_browsers(user_id: str) -> int:
+    with _connect() as conn:
+        return conn.execute("DELETE FROM trusted_browsers WHERE user_id = ?", (user_id,)).rowcount
+
+
+def end_all_sessions(user_id: str) -> None:
+    """Signs the account out everywhere: every issued token stops working
+    (token_version) and every trusted browser is forgotten."""
+    with _connect() as conn:
+        conn.execute("UPDATE users SET token_version = token_version + 1 WHERE id = ?", (user_id,))
+        conn.execute("DELETE FROM trusted_browsers WHERE user_id = ?", (user_id,))

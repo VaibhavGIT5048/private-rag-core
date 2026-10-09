@@ -24,9 +24,10 @@ from urllib.parse import quote
 import sqlite3
 
 from APP import access_control as ac
+from APP import account_access as access
 from APP import activity, auth, db, jobs, usage
 from APP.health import DependencyMonitor
-from APP.demo_access import DemoRequest, require_approved_access, deliver_demo_request, send_access_approved_email
+from APP.demo_access import DemoRequest, approve_email, deliver_demo_request, notify_admin_of_pending_account
 from APP.rag import originals
 import shutil
 import tempfile
@@ -47,6 +48,8 @@ from APP.schemas import (
     GoogleOAuthCallbackRequest,
     HealthStatus,
     HeartbeatRequest,
+    LoginCodeRequest,
+    LoginCodeResendRequest,
     IngestJobStatus,
     IngestResponse,
     LoginRequest,
@@ -444,6 +447,27 @@ def create_app() -> FastAPI:
     def my_usage(current_user=Depends(get_current_user)) -> dict:
         return usage.snapshot(current_user)
 
+    @app.get("/me")
+    def me(current_user=Depends(get_current_user)) -> dict:
+        return {"id": current_user["id"], "email": current_user["email"], "status": current_user["status"],
+                "is_admin": ac.is_admin_email(current_user["email"])}
+
+    @app.get("/me/trusted-browsers")
+    def my_trusted_browsers(current_user=Depends(get_current_user)) -> dict:
+        return {"items": [dict(r) for r in db.list_trusted_browsers(current_user["id"])]}
+
+    @app.delete("/me/trusted-browsers/{browser_id}")
+    def remove_my_trusted_browser(browser_id: str, current_user=Depends(get_current_user)) -> dict:
+        if not db.remove_trusted_browser(current_user["id"], browser_id):
+            raise HTTPException(status_code=404, detail="Not found.")
+        return {"removed": True}
+
+    @app.post("/me/sign-out-everywhere")
+    def sign_out_everywhere(request: Request, current_user=Depends(get_current_user)) -> dict:
+        db.end_all_sessions(current_user["id"])
+        activity.record("auth.signed_out_everywhere", request=request, user=current_user)
+        return {"signed_out": True}
+
     @app.post("/me/heartbeat")
     def heartbeat(request: Request, payload: HeartbeatRequest | None = None, current_user=Depends(get_current_user)) -> dict:
         """The open workspace's keep-warm ping, authenticated, so the admin
@@ -709,7 +733,7 @@ button{{font:inherit;font-weight:600;color:#fff;background:#e32c12;border:0;bord
         if email_address is None:
             return _page("Link expired or invalid", "<p>This approval link is invalid or has expired. Ask the person to request access again.</p>", 400)
         safe = html.escape(email_address)
-        if db.is_access_approved(email_address) or db.get_user_by_email(email_address) is not None:
+        if _approval_state(email_address)["approved"]:
             return _page("Already approved", f"<p><strong>{safe}</strong> already has access.</p>")
         return _page("Approve access?", f"""<p>Allow <strong>{safe}</strong> to create a Citely account?</p>
 <form method="post" action="/access/approve" onsubmit="this.querySelector('button').disabled=true;this.querySelector('button').textContent='Approving…'"><input type="hidden" name="token" value="{html.escape(token)}">
@@ -721,12 +745,12 @@ button{{font:inherit;font-weight:600;color:#fff;background:#e32c12;border:0;bord
         email_address = ac.email_from_approval_token(token)
         if email_address is None:
             return _page("Link expired or invalid", "<p>This approval link is invalid or has expired. Ask the person to request access again.</p>", 400)
-        newly = db.approve_access(email_address)
-        if newly:
-            _send_approval_email(email_address)
+        result = approve_email(email_address)
         safe = html.escape(email_address)
+        if result["account"] and result["newly"]:
+            return _page("Approved", f"<p><strong>{safe}</strong> can now use their account. We've emailed them.</p>")
         return _page("Approved", f"<p><strong>{safe}</strong> can now create an account. We've emailed them the sign-up link.</p>"
-                     if newly else f"<p><strong>{safe}</strong> was already approved.</p>")
+                     if result["newly"] else f"<p><strong>{safe}</strong> was already approved.</p>")
 
     @app.get("/access/approval")
     def access_approval_status(token: str = "") -> dict:
@@ -735,8 +759,7 @@ button{{font:inherit;font-weight:600;color:#fff;background:#e32c12;border:0;bord
         email_address = ac.email_from_approval_token(token)
         if email_address is None:
             raise HTTPException(status_code=400, detail="This approval link is invalid or has expired. Ask the person to request access again.")
-        approved = db.is_access_approved(email_address) or db.get_user_by_email(email_address) is not None
-        return {"email": email_address, "approved": approved}
+        return {"email": email_address, **_approval_state(email_address)}
 
     @app.post("/access/approval")
     @limiter.limit("30/hour")
@@ -744,13 +767,16 @@ button{{font:inherit;font-weight:600;color:#fff;background:#e32c12;border:0;bord
         email_address = ac.email_from_approval_token(payload.token)
         if email_address is None:
             raise HTTPException(status_code=400, detail="This approval link is invalid or has expired. Ask the person to request access again.")
-        newly = db.approve_access(email_address)
-        if newly:
-            _send_approval_email(email_address)
-        return {"email": email_address, "approved": True, "newly": newly}
+        result = approve_email(email_address)
+        return {"email": email_address, "approved": True, "newly": result["newly"], "account": result["account"]}
 
-    def _send_approval_email(email_address: str) -> None:
-        send_access_approved_email(email_address)
+    def _approval_state(email_address: str) -> dict:
+        """Approved means: an account that may use Citely, or (no account yet)
+        an address cleared to create one. A pending account is not approved."""
+        user = _find_user(email_address)
+        if user is not None:
+            return {"approved": user["status"] == "approved", "account": True}
+        return {"approved": db.is_access_approved(email_address), "account": False}
 
     @app.post("/auth/github/callback", response_model=AuthTokenResponse)
     def github_callback(request: Request, payload: OAuthCallbackRequest) -> AuthTokenResponse:
@@ -761,18 +787,14 @@ button{{font:inherit;font-weight:600;color:#fff;background:#e32c12;border:0;bord
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"GitHub sign-in failed: {exc}") from exc
 
-        require_approved_access(result["email"], "github", result["provider_user_id"])
         existed = (db.get_user_by_identity("github", result["provider_user_id"]) is not None
                    or db.get_user_by_email(result["email"]) is not None)
-        user_id = db.get_or_create_user_for_oauth(result["email"], "github", result["provider_user_id"])
+        user_id = db.get_or_create_user_for_oauth(result["email"], "github", result["provider_user_id"],
+                                                  status=access.initial_status(result["email"]))
         user = db.get_user_by_id(user_id)
-        _refuse_if_suspended(request, user, "github")
-        activity.record("auth.signup" if not existed else "auth.login", request=request, user=user, detail={"method": "github"})
-        token = auth.create_access_token(user_id, user["token_version"])
-        return AuthTokenResponse(
-            access_token=token, user_id=user_id, email=result["email"],
-            privacy_policy_accepted=db.has_accepted_privacy_policy(user, PRIVACY_POLICY_VERSION),
-        )
+        if not existed:
+            _account_created(request, user, "GitHub")
+        return _sign_in(request, user, "github", payload.trusted_browsers)
 
     @app.post("/auth/google/callback", response_model=AuthTokenResponse)
     def google_callback(request: Request, payload: GoogleOAuthCallbackRequest) -> AuthTokenResponse:
@@ -783,18 +805,14 @@ button{{font:inherit;font-weight:600;color:#fff;background:#e32c12;border:0;bord
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"Google sign-in failed: {exc}") from exc
 
-        require_approved_access(result["email"], "google", result["provider_user_id"])
         existed = (db.get_user_by_identity("google", result["provider_user_id"]) is not None
                    or db.get_user_by_email(result["email"]) is not None)
-        user_id = db.get_or_create_user_for_oauth(result["email"], "google", result["provider_user_id"])
+        user_id = db.get_or_create_user_for_oauth(result["email"], "google", result["provider_user_id"],
+                                                  status=access.initial_status(result["email"]))
         user = db.get_user_by_id(user_id)
-        _refuse_if_suspended(request, user, "google")
-        activity.record("auth.signup" if not existed else "auth.login", request=request, user=user, detail={"method": "google"})
-        token = auth.create_access_token(user_id, user["token_version"])
-        return AuthTokenResponse(
-            access_token=token, user_id=user_id, email=result["email"],
-            privacy_policy_accepted=db.has_accepted_privacy_policy(user, PRIVACY_POLICY_VERSION),
-        )
+        if not existed:
+            _account_created(request, user, "Google")
+        return _sign_in(request, user, "google", payload.trusted_browsers)
 
     def _refuse_if_suspended(request: Request, user, method: str) -> None:
         """A suspended account gets no token, and the attempt is recorded so
@@ -853,7 +871,6 @@ button{{font:inherit;font-weight:600;color:#fff;background:#e32c12;border:0;bord
         problem = ac.password_problem(payload.password, email_address)
         if problem:
             raise HTTPException(status_code=400, detail=problem)
-        require_approved_access(email_address)
 
         existing = _find_user(email_address)
         if existing is not None and existing["email_verified"]:
@@ -887,18 +904,16 @@ button{{font:inherit;font-weight:600;color:#fff;background:#e32c12;border:0;bord
         user = _find_user(pending["email"])
         if user is None:
             try:
-                user_id = db.create_user(pending["email"], password_hash=pending["password_hash"], email_verified=True)
+                user_id = db.create_user(pending["email"], password_hash=pending["password_hash"], email_verified=True,
+                                         status=access.initial_status(pending["email"]))
+                user = db.get_user_by_id(user_id)
+                _account_created(request, user, "email")
             except sqlite3.IntegrityError:
                 # The same code entered twice at once: the other request created it.
-                user_id = _find_user(pending["email"])["id"]
-            user = db.get_user_by_id(user_id)
-            activity.record("auth.signup", request=request, user=user, detail={"method": "email"})
+                user = _find_user(pending["email"])
         _refuse_if_suspended(request, user, "email-code")
-        token = auth.create_access_token(user["id"], user["token_version"])
-        return AuthTokenResponse(
-            access_token=token, user_id=user["id"], email=user["email"],
-            privacy_policy_accepted=db.has_accepted_privacy_policy(user, PRIVACY_POLICY_VERSION),
-        )
+        # The code just proved the inbox: no second code for this sign-in.
+        return _token_response(user)
 
     @app.post("/auth/resend-otp", status_code=202)
     def resend_otp(payload: ResendOtpRequest) -> dict:
@@ -928,15 +943,77 @@ button{{font:inherit;font-weight:600;color:#fff;background:#e32c12;border:0;bord
             raise HTTPException(status_code=401, detail="Incorrect email or password")
         if not user["email_verified"]:
             raise HTTPException(status_code=403, detail="Email not verified")
-        _refuse_if_suspended(request, user, "password")
-
         db.reset_failed_logins(user["id"])
-        activity.record("auth.login", request=request, user=user, detail={"method": "password"})
-        token = auth.create_access_token(user["id"], user["token_version"])
+        return _sign_in(request, user, "password", [payload.trusted_browser] if payload.trusted_browser else [])
+
+    def _token_response(user, trusted_browser: str | None = None) -> AuthTokenResponse:
         return AuthTokenResponse(
-            access_token=token, user_id=user["id"], email=user["email"],
+            access_token=auth.create_access_token(user["id"], user["token_version"]), user_id=user["id"], email=user["email"],
+            status=user["status"], trusted_browser=trusted_browser,
             privacy_policy_accepted=db.has_accepted_privacy_policy(user, PRIVACY_POLICY_VERSION),
         )
+
+    def _sign_in(request: Request, user, method: str, trusted: list[str]) -> AuthTokenResponse:
+        """The last step of every sign-in. A suspended account gets nothing.
+        An approved one confirms with an emailed code (when LOGIN_EMAIL_CODE
+        is on) unless this browser is trusted. Pending and declined accounts
+        are signed in to see their status, without a code."""
+        _refuse_if_suspended(request, user, method)
+        if user["status"] == "approved" and access.login_code_required() and not access.browser_is_trusted(user["id"], trusted):
+            ticket = _send_login_code(user)
+            activity.record("auth.login_code_sent", request=request, user=user, detail={"method": method})
+            return AuthTokenResponse(user_id=user["id"], email=user["email"], status=user["status"], code_required=True,
+                                     ticket=ticket, sent_to=access.mask_email(user["email"]))
+        activity.record("auth.login", request=request, user=user, detail={"method": method})
+        return _token_response(user)
+
+    def _send_login_code(user) -> str:
+        code = auth.generate_otp_code()
+        code_id = db.create_login_code(user["id"], auth.hash_otp_code(code), ttl_minutes=access.LOGIN_CODE_MINUTES)
+        otp_email.send_login_code_email(user["email"], code)
+        _otp_last_sent["login:" + user["id"]] = time.monotonic()
+        return access.make_ticket(user["id"], code_id)
+
+    def _account_created(request: Request, user, method: str) -> None:
+        activity.record("auth.signup", request=request, user=user, detail={"method": method.lower(), "status": user["status"]})
+        if user["status"] == "pending":
+            notify_admin_of_pending_account(user["email"], method)
+
+    def _ticket_user(ticket: str):
+        found = access.read_ticket(ticket)
+        user = db.get_user_by_id(found[0]) if found else None
+        if user is None:
+            raise HTTPException(status_code=400, detail="This sign-in has expired. Please sign in again.")
+        return user, found[1]
+
+    @app.post("/auth/login-code", response_model=AuthTokenResponse)
+    @limiter.limit(LOGIN_RATE_LIMIT)
+    def login_code(request: Request, payload: LoginCodeRequest) -> AuthTokenResponse:
+        user, code_id = _ticket_user(payload.ticket)
+        code = db.get_live_login_code(code_id, user["id"])
+        if code is None:
+            raise HTTPException(status_code=400, detail="This code has expired or was replaced. Send a new one.")
+        if not auth.verify_otp_code(payload.code, code["code_hash"]):
+            if db.record_code_attempt(code_id) >= access.MAX_LOGIN_CODE_ATTEMPTS:
+                db.consume_otp(code_id)
+                activity.record("auth.login_failed", request=request, user=user, detail={"method": "code", "reason": "too many codes"})
+                raise HTTPException(status_code=400, detail="Too many wrong codes. Please sign in again.")
+            raise HTTPException(status_code=400, detail="That code isn't right. Check the email and try again.")
+        db.consume_otp(code_id)
+        user = db.get_user_by_id(user["id"])
+        _refuse_if_suspended(request, user, "code")
+        trusted = access.trust_browser(user["id"], payload.browser_label) if payload.trust_browser else None
+        activity.record("auth.login", request=request, user=user, detail={"method": "code", "trusted_browser": bool(trusted)})
+        return _token_response(user, trusted)
+
+    @app.post("/auth/login-code/resend")
+    def login_code_resend(request: Request, payload: LoginCodeResendRequest) -> dict:
+        user, _code_id = _ticket_user(payload.ticket)
+        last = _otp_last_sent.get("login:" + user["id"])
+        if last is not None and time.monotonic() - last < OTP_RESEND_COOLDOWN_SECONDS:
+            raise HTTPException(status_code=429, detail="Please wait a minute before asking for another code.")
+        _refuse_if_suspended(request, user, "code")
+        return {"ticket": _send_login_code(user), "sent_to": access.mask_email(user["email"])}
 
     def _issue_and_send_reset(user_id: str, email_address: str) -> None:
         token = auth.generate_reset_token()
