@@ -75,6 +75,13 @@ class IngestJobStatus(BaseModel):
     updated_at: float
 
 
+class HeartbeatRequest(BaseModel):
+    """The workspace's keep-warm ping. `first` marks the start of a visit."""
+    timezone: str | None = Field(default=None, max_length=64)
+    first: bool = False
+    path: str | None = Field(default=None, max_length=200)
+
+
 class QueryRequest(BaseModel):
     document_id: str
     question: str = Field(min_length=1)

@@ -56,8 +56,16 @@ const bridge = {
   if (!session.acceptedPrivacyVersion) { location.replace(asset('/home/')); throw Error('Review the privacy policy to continue.'); }
   // Keep the backend awake while the workspace is in use: it scales to zero
   // ~5 minutes after its last request, and reading or writing notes sends
-  // none. A light check every 3 minutes, only while someone is here.
-  whilePresent({ run: () => { api.getHealth().then(() => markServerReady(), () => {}); } });
+  // none. A light check every 3 minutes, only while someone is here. Signed
+  // in, it is the account's heartbeat (who is online, for the admin console);
+  // the first one of the visit also records it, with the browser's timezone.
+  let firstBeat = true;
+  const timezone = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined; } catch { return undefined; } })();
+  whilePresent({ run: () => {
+    send('/me/heartbeat', 'POST', {first: firstBeat, timezone, path: location.pathname})
+      .then(() => { firstBeat = false; markServerReady(); },
+            () => api.getHealth().then(() => markServerReady(), () => {}));
+  } });
   // Wait for a scale-to-zero backend before the first read, instead of letting
   // that read time out mid-wake. Bounded; a timeout reaches boot()'s Retry.
   let ticker: ReturnType<typeof setInterval> | undefined;

@@ -30,6 +30,9 @@ openpyxl==3.1.5
 python-pptx==1.0.2
 # Sign-up email check: does the domain receive mail (MX lookup).
 dnspython==2.7.0
+# Country of a visitor for the admin activity log, read from an offline
+# database baked into the image (docker/fetch_models.py). No IP is stored.
+maxminddb==3.2.0
 # Optional cache tier in front of the per-query BM25 read off Azure Files.
 # The app runs fine without REDIS_URL set — see APP/rag/cache.py.
 redis

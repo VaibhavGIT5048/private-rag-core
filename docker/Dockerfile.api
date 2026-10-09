@@ -72,7 +72,8 @@ WORKDIR /home/appuser/app
 
 # The reranker and tokenizer files must be in the image, not fetched after
 # every wake. (CI also imports the app with networking off.)
-RUN test -n "$(ls -A /opt/models/flashrank)" && test -n "$(ls -A /opt/models/tiktoken)"
+RUN test -n "$(ls -A /opt/models/flashrank)" && test -n "$(ls -A /opt/models/tiktoken)" \
+    && test -s /opt/models/geo/dbip-country-lite.mmdb
 
 # Copy application code
 COPY --chown=appuser:appuser APP/ ./APP/

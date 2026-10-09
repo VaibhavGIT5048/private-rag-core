@@ -70,3 +70,22 @@ def deliver_demo_request(payload, approve_url=None):
             raise RuntimeError("Email service did not accept request")
     except Exception:
         raise HTTPException(status_code=503, detail="We could not confirm your request. Please try again later.") from None
+
+
+def send_access_approved_email(email_address: str) -> None:
+    """The "you can now sign up" email. Best effort: the approval is recorded
+    either way, and the person can sign up from the site without it."""
+    import structlog
+    from APP import usage
+    from APP.auth import email_templates as t
+    allowance = None
+    if usage.enabled():
+        lim = usage.limits()
+        allowance = (f"{lim[usage.UPLOAD]['account']} uploads (up to {usage.max_upload_bytes() // (1024 * 1024)} MB "
+                     f"and {usage.max_pages()} pages each) and {lim[usage.QUESTION]['account']} questions")
+    try:
+        mail.send_message(email_address, t.ACCESS_APPROVED_SUBJECT,
+                          t.access_approved_plaintext(email=email_address, allowance=allowance),
+                          t.access_approved_html(email=email_address, allowance=allowance))
+    except Exception:  # noqa: BLE001
+        structlog.get_logger("rag_api").warning("approval_email_failed")
