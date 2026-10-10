@@ -70,7 +70,9 @@ def _user_summary(row) -> dict:
 
 def _environment() -> dict:
     url = os.getenv("APP_PUBLIC_URL", "")
-    name = "hack" if "/hack" in url else "dev" if "/dev" in url else "prod" if url else "local"
+    host_path = url.split("://", 1)[-1]
+    name = ("hack" if "/hack" in host_path else "dev" if host_path.startswith("dev.") or "/dev" in host_path
+            else "prod" if url else "local")
     return {"name": name, "public_url": url or None}
 
 
@@ -140,8 +142,7 @@ def user_detail(user_id: str) -> dict:
     if detail is None:
         raise HTTPException(status_code=404, detail="User not found.")
     user = detail.pop("user")
-    for secret in ("password_hash",):
-        user.pop(secret, None)
+    user["has_password"] = bool(user.pop("password_hash", None))
     user["is_admin"] = ac.is_admin_email(user["email"])
     events = [_event(e) for e in db.list_events(user_id=user_id, limit=100)]
     browsers = [dict(b) for b in db.list_trusted_browsers(user_id)]

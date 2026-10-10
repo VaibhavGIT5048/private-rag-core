@@ -162,7 +162,7 @@ jobs:
                 ACCESS_MODE=review LOGIN_EMAIL_CODE=on TRUSTED_BROWSER_DAYS=30 \
                 "APP_PUBLIC_URL=${{ inputs.target == 'production' && 'https://citelyapp.tech/' || 'https://dev.citelyapp.tech/' }}" \
                 "EMAIL_ASSET_BASE=${{ inputs.target == 'production' && 'https://citelyapp.tech/branding/email/' || 'https://dev.citelyapp.tech/branding/email/' }}" \
-                "CORS_ALLOWED_ORIGINS=${{ inputs.target == 'production' && 'https://vaibhavgit5048.github.io,https://citelyapp.tech,http://citelyapp.tech' || 'https://dev.citelyapp.tech,https://citelyapp.tech,http://localhost:3000' }}" \
+                "CORS_ALLOWED_ORIGINS=${{ inputs.target == 'production' && 'https://vaibhavgit5048.github.io,https://citelyapp.tech,http://citelyapp.tech,https://admin.citelyapp.tech' || 'https://dev.citelyapp.tech,https://citelyapp.tech,https://admin.citelyapp.tech,http://localhost:3000' }}" \
                 "CITELY_ADMIN_EMAILS=${{ vars.CITELY_ADMIN_EMAILS }}" \
                 "CITELY_DEMO_RECIPIENT=${{ vars.CITELY_DEMO_RECIPIENT }}" \
                 EMBEDDING_BACKEND=cloudflare \

@@ -313,6 +313,19 @@ class DatabaseAndServerTest(Base):
         self.assertGreaterEqual(server["uptime_seconds"], 0)
         self.assertIn("errors_24h", server)
 
+    def test_each_environment_names_itself_from_its_public_address(self):
+        for url, name in (("https://citelyapp.tech/", "prod"), ("https://dev.citelyapp.tech/", "dev"),
+                          ("https://citelyapp.tech/dev/", "dev"), ("https://citelyapp.tech/hack/", "hack"), ("", "local")):
+            with patch.dict(os.environ, {"APP_PUBLIC_URL": url}):
+                self.assertEqual(admin._environment()["name"], name, url)
+
+    def test_account_detail_says_how_they_sign_in_without_the_password_hash(self):
+        admin_user = self.user(ADMIN)
+        member = db.get_user_by_id(db.create_user("member@example.org", password_hash=auth.hash_password(STRONG), email_verified=True))
+        body = self.client.get(f"/admin/users/{member['id']}", headers=self.headers(admin_user)).json()
+        self.assertTrue(body["user"]["has_password"])
+        self.assertNotIn("password_hash", body["user"])
+
     def test_a_missing_country_database_is_reported_on_the_server_page(self):
         admin_user = self.user(ADMIN)
         activity._geo_reader.cache_clear()
