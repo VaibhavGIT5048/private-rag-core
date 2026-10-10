@@ -126,7 +126,8 @@ export async function googleCallback(params: URLSearchParams): Promise<{ env: Ad
 
 export const api = {
   me: (env: AdminEnv) => call<{ email: string; status: AccountStatus; is_admin: boolean }>(env, '/me'),
-  health: (env: AdminEnv) => call<any>(env, '/health', { auth: false, timeout: 15_000 }),
+  // A sleeping server takes ~30 s to answer; pass a longer timeout to wait for it.
+  health: (env: AdminEnv, timeout = 15_000) => call<any>(env, '/health', { auth: false, timeout }),
   overview: (env: AdminEnv) => call<any>(env, '/admin/overview'),
   users: (env: AdminEnv, q: { query?: string; status?: string; offset?: number }) =>
     call<{ total: number; items: any[] }>(env, '/admin/users?' + new URLSearchParams(
@@ -144,6 +145,8 @@ export const api = {
       Object.entries({ type: q.type || '', user_id: q.user_id || '', before_id: q.before_id ? String(q.before_id) : '', limit: '50' }).filter(([, v]) => v !== '') as [string, string][])),
   database: (env: AdminEnv) => call<any>(env, '/admin/database'),
   server: (env: AdminEnv) => call<any>(env, '/admin/server'),
+  uptime: (env: AdminEnv) => call<any>(env, '/admin/uptime', { timeout: 40_000 }),
+  uptimeCheck: (env: AdminEnv) => call<any>(env, '/admin/uptime/check', { method: 'POST', timeout: 40_000 }),
   traffic: (env: AdminEnv, days: number) => call<any>(env, '/admin/traffic?days=' + days, { timeout: 40_000 }),
   samples: (env: AdminEnv) => call<{ items: any[] }>(env, '/admin/samples'),
   addSample: (env: AdminEnv, file: File) => { const f = new FormData(); f.append('file', file); return call<any>(env, '/admin/samples', { method: 'POST', form: f, timeout: 180_000 }) },

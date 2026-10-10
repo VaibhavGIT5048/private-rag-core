@@ -545,6 +545,83 @@ function Database({ env }: { env: AdminEnv }) {
   );
 }
 
+const every = (s: number) => (s === 3600 ? "checked hourly" : s === 86400 ? "checked daily" : s % 3600 === 0 ? `checked every ${s / 3600} h` : `checked every ${Math.round(s / 60)} min`);
+const STATUS_CLASS: Record<string, string> = { up: "up", down: "down", "seems down": "degraded", paused: "pending", "not checked yet": "pending" };
+const pct = (v?: number | null) => (v == null ? "—" : (v >= 99.995 ? "100" : v.toFixed(2)) + "%");
+/** A response time; an API answer over a few seconds was a sleeping server waking. */
+const responseText = (ms: number | null | undefined, kind: string) => {
+  if (ms == null) return "no result yet";
+  if (ms < 1000) return `${ms} ms`;
+  return `${(ms / 1000).toFixed(1)} s${kind === "api" && ms > 5000 ? " (includes waking the server)" : ""}`;
+};
+const dayClass = (u: number | null) => (u == null ? "none" : u >= 99.995 ? "ok" : u >= 95 ? "warn" : "bad");
+
+/** Production uptime from UptimeRobot, with an on-demand check. */
+function UptimeCard({ env }: { env: AdminEnv }) {
+  const { data, error, reload } = useLoad(() => api.uptime(env), [env.id]);
+  const [check, setCheck] = useState<any>(null), [checking, setChecking] = useState(false);
+  const runCheck = async () => {
+    setChecking(true); setCheck(null);
+    const started = performance.now();
+    let apiResult: any, site: any;
+    try {
+      await api.health(env, 90_000);
+      apiResult = { ok: true, ms: Math.round(performance.now() - started) };
+    } catch (e) { apiResult = { ok: false, ms: Math.round(performance.now() - started), error: (e as Error).message }; }
+    if (apiResult.ok) {
+      try {
+        const r = await api.uptimeCheck(env);
+        site = { ...r.website, from: "the server" };
+        apiResult.woke = r.api.uptime_seconds < apiResult.ms / 1000 + 60 && apiResult.ms > 5000;
+      } catch (e) { site = { ok: false, error: (e as Error).message, from: "the server" }; }
+    } else if (env.site) {
+      // The API is unreachable, so check the website from this browser instead.
+      const t = performance.now();
+      try { await fetch(env.site + "/", { mode: "no-cors", cache: "no-store" }); site = { ok: true, ms: Math.round(performance.now() - t), from: "your browser" }; }
+      catch (e) { site = { ok: false, ms: Math.round(performance.now() - t), error: (e as Error).message, from: "your browser" }; }
+    }
+    setCheck({ at: new Date().toISOString(), api: apiResult, website: site });
+    setChecking(false);
+  };
+  if (error) return <Problem error={"Uptime: " + error} retry={reload} />;
+  if (!data) return <Loading />;
+  if (!data.configured) return env.id === "prod"
+    ? <section className="adm-card"><span className="adm-label">UPTIME</span><p className="adm-muted">Not set up on this server yet (UPTIMEROBOT_READONLY_KEY).</p></section>
+    : null;
+  return (
+    <section className="adm-card adm-uptime" aria-label="Uptime">
+      <div className="adm-row spread">
+        <span className="adm-label">UPTIME · CHECKED BY UPTIMEROBOT · LAST {data.days} DAYS</span>
+        <button className="adm-btn small" onClick={runCheck} disabled={checking}>{checking ? "Checking… (a sleeping server takes ~30 s)" : "Check now"}</button>
+      </div>
+      {check && (
+        <div className="adm-check-result" role="status">
+          <strong>Checked {when(check.at)}</strong>
+          <span><Status value={check.api.ok ? "up" : "down"} /> API {check.api.ok ? `answered in ${responseText(check.api.ms, "api")}` : `didn’t answer: ${check.api.error}`}{check.api.woke ? " — it was asleep, so this included the wake-up" : ""}</span>
+          {check.website && <span><Status value={check.website.ok ? "up" : "down"} /> Website {check.website.ok ? `answered in ${responseText(check.website.ms, "website")}${check.website.status_code ? ` (HTTP ${check.website.status_code})` : ""}` : `failed: ${check.website.error}`} · checked from {check.website.from}</span>}
+        </div>
+      )}
+      <div className="adm-two">
+        {data.monitors.map((m: any) => (
+          <div key={m.id} className="adm-monitor">
+            <div className="adm-row spread"><div><strong>{m.kind === "api" ? "API" : "Website"}</strong> <span className="adm-muted">{m.url.replace(/^https?:\/\//, "").replace(/\/$/, "")}</span></div><Status value={STATUS_CLASS[m.status] || m.status} /></div>
+            <p className="adm-big">{pct(m.uptime_30d)} <small>up · {every(m.interval_s)}</small></p>
+            <p className="adm-muted">Last check {ago(m.last_check_at)} · {responseText(m.last_response_ms, m.kind)}</p>
+            <div className="adm-days" role="img" aria-label={`${m.kind === "api" ? "API" : "Website"} uptime per day: ${m.daily.filter((d: any) => d.uptime != null).length} days with data`}>
+              {m.daily.map((d: any) => <i key={d.day} className={dayClass(d.uptime)} title={`${new Date(d.day).toLocaleDateString([], { day: "numeric", month: "short" })}: ${d.uptime == null ? "no data (not checked yet)" : pct(d.uptime) + " up"}`} />)}
+            </div>
+            <table className="sr-only"><caption>Uptime per day</caption><tbody>{m.daily.map((d: any) => <tr key={d.day}><th>{d.day}</th><td>{d.uptime == null ? "no data" : pct(d.uptime)}</td></tr>)}</tbody></table>
+            {m.incidents.length === 0 ? <p className="adm-fine">No problems in {data.days} days.</p> : (
+              <ul className="adm-list">{m.incidents.slice(0, 5).map((x: any) => <li key={x.started_at}><span>Down {when(x.started_at)} for {duration(x.duration_s)}</span><small>{x.reason}</small></li>)}</ul>
+            )}
+          </div>
+        ))}
+      </div>
+      <p className="adm-fine">Alerts go to the Citely inbox. The API is checked once a day because each check can wake the server; use Check now for an immediate look.</p>
+    </section>
+  );
+}
+
 function Server({ env }: { env: AdminEnv }) {
   const { data, error, reload } = useLoad(() => api.server(env), [env.id]);
   if (error) return <Problem error={error} retry={reload} />;
@@ -552,6 +629,7 @@ function Server({ env }: { env: AdminEnv }) {
   const deps = Object.entries(data.dependencies || {}) as [string, any][];
   return (
     <div className="adm-stack">
+      <UptimeCard env={env} />
       <div className="adm-tiles">
         <Tile label="STATUS" value={<Status value={data.readiness === "ready" ? "ready" : data.readiness || "up"} />} note={`up ${duration(data.uptime_seconds)}`} />
         <Tile label="COLD STARTS" value={data.cold_starts_24h} note={`${data.cold_starts_7d} in 7 days · avg start ${data.average_startup_ms != null ? (data.average_startup_ms / 1000).toFixed(1) + " s" : "—"}`} />

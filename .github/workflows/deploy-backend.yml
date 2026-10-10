@@ -125,6 +125,8 @@ jobs:
       APP_NAME: ${{ inputs.target == 'production' && 'rag-api' || 'rag-api-staging' }}
       TAG: ${{ needs.image.outputs.tag }}
       HAS_ANALYTICS_TOKEN: ${{ secrets.CLOUDFLARE_ANALYTICS_TOKEN != '' }}
+      # Uptime checks watch production only, so only it reads them.
+      HAS_UPTIME_KEY: ${{ inputs.target == 'production' && secrets.UPTIMEROBOT_READONLY_KEY != '' }}
     steps:
       - name: Azure login
         uses: azure/login@v2
@@ -163,6 +165,18 @@ jobs:
               --secrets "cloudflare-analytics-token=$CF_ANALYTICS_TOKEN" --output none
             echo "Analytics token stored"
 
+      - name: UptimeRobot read-only key (admin Uptime card, production)
+        if: env.HAS_UPTIME_KEY == 'true'
+        uses: azure/cli@v2
+        env:
+          UPTIME_KEY: ${{ secrets.UPTIMEROBOT_READONLY_KEY }}
+        with:
+          azcliversion: latest
+          inlineScript: |
+            az containerapp secret set --name "$APP_NAME" --resource-group "$RESOURCE_GROUP" \
+              --secrets "uptimerobot-readonly-key=$UPTIME_KEY" --output none
+            echo "Uptime key stored"
+
       - name: Deploy image to Container App
         uses: azure/cli@v2
         with:
@@ -184,6 +198,7 @@ jobs:
                 EMBEDDING_BACKEND=cloudflare \
                 "CLOUDFLARE_ACCOUNT_ID=${{ vars.CLOUDFLARE_ACCOUNT_ID }}" \
                 ${{ env.HAS_ANALYTICS_TOKEN == 'true' && 'CLOUDFLARE_ANALYTICS_TOKEN=secretref:cloudflare-analytics-token' || '' }} \
+                ${{ env.HAS_UPTIME_KEY == 'true' && 'UPTIMEROBOT_READONLY_KEY=secretref:uptimerobot-readonly-key' || '' }} \
                 "DEPLOYED_COMMIT=${{ github.sha }}"
 
       - uses: docker/login-action@v3
