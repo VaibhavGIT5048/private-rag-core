@@ -4,6 +4,9 @@ name: Deploy frontend to GitHub Pages
 #   prod (live)   https://citelyapp.tech/      <- built from main, GitHub Pages
 #   dev  (review) https://dev.citelyapp.tech/  <- built from develop, Cloudflare Pages
 #                                                 (project citely-dev, free plan)
+#   admin         https://admin.citelyapp.tech/ <- the admin console, built from
+#                                                 develop (project citely-admin). It
+#                                                 calls each environment's own API.
 # Separate addresses keep dev and prod apart in the browser too: each has its
 # own storage, so signing in to one never touches the other. Old
 # citelyapp.tech/dev/ links forward to the same page on dev.citelyapp.tech.
@@ -137,6 +140,35 @@ jobs:
           echo "--- top level ---"; ls site | head
           echo "--- dev ---"; ls site/dev | head
 
+      - name: Build the admin console (from develop)
+        # Same source as dev, built a second time as the admin site: its home
+        # page is the console, which signs in to each environment's API
+        # separately. Built after the dev site is published and assembled,
+        # because it reuses the same out/ folder.
+        working-directory: dev-src/Citely-Modernist-Next-Final
+        env:
+          NEXT_PUBLIC_ADMIN_SITE: 'true'
+          NEXT_PUBLIC_ADMIN_ENVS: >-
+            [{"id":"prod","name":"Prod","site":"https://citelyapp.tech","api":"${{ vars.PROD_API_BASE_URL || vars.NEXT_PUBLIC_API_BASE_URL }}"},
+            {"id":"dev","name":"Dev","site":"https://dev.citelyapp.tech","api":"${{ vars.DEV_API_BASE_URL }}"}]
+          NEXT_PUBLIC_API_BASE_URL: ${{ vars.DEV_API_BASE_URL }}
+          NEXT_PUBLIC_SITE_URL: https://admin.citelyapp.tech
+          BASE_PATH: ''
+          NEXT_PUBLIC_NOINDEX: 'true'
+          NEXT_PUBLIC_GOOGLE_CLIENT_ID: ${{ vars.GOOGLE_CLIENT_ID }}
+        run: npm run build
+
+      - name: Publish the admin console to Cloudflare Pages (admin.citelyapp.tech)
+        working-directory: dev-src/Citely-Modernist-Next-Final
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PAGES_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          rm -f out/citely-product-demo.mp4
+          big=$(find out -type f -size +25M)
+          if [ -n "$big" ]; then echo "::error::Over Cloudflare Pages' 25 MiB file limit: $big"; exit 1; fi
+          npx --yes wrangler@3 pages deploy out --project-name citely-admin --branch main --commit-dirty=true
+
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:
@@ -164,7 +196,7 @@ jobs:
         # and enable "Enforce HTTPS" in Settings -> Pages.
         run: |
           BASE="http://citelyapp.tech"
-          for url in "$BASE/" "$BASE/dev/"; do
+          for url in "$BASE/" "$BASE/dev/" "https://dev.citelyapp.tech/" "https://admin.citelyapp.tech/"; do
             ok=""
             for i in $(seq 1 20); do
               CODE=$(curl -sL -o /dev/null -w "%{http_code}" --max-time 20 "$url" || echo "000")

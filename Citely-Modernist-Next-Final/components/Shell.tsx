@@ -116,6 +116,7 @@ export function MarketingHeader() {
     </header>
   );
 }
+const ADMIN_SITE = process.env.NEXT_PUBLIC_ADMIN_SITE === "true";
 export function Shell({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null),
     [loading, setLoading] = useState(true),
@@ -125,7 +126,10 @@ export function Shell({ children }: { children: ReactNode }) {
   const path = usePathname();
   const normalizedPath = path.replace(/\/$/, '');
   const marketingPage = ['/try-demo', '/privacy', '/how-it-works', '/features/document-chat', '/features/source-citations', '/about'].includes(normalizedPath) || normalizedPath === '/documentation' || normalizedPath.startsWith('/documentation/');
-  const publicPage = path === "/" || marketingPage;
+  // The admin console (admin.citelyapp.tech, or /admin locally) runs its own
+  // sessions per environment: no site header, no session read, no wake checks.
+  const adminPage = ADMIN_SITE || normalizedPath === '/admin' || normalizedPath.startsWith('/admin/');
+  const publicPage = path === "/" || marketingPage || adminPage;
   const hasOwnHeader = path === "/" || ["/signin", "/verify-email", "/forgot-password", "/reset-password", "/auth/callback", "/home", "/workbench", "/review"].includes(path.replace(/\/$/, ""));
   const router = useRouter();
   useEffect(() => {
@@ -174,6 +178,7 @@ export function Shell({ children }: { children: ReactNode }) {
       setError((e as Error).message);
     }
   };
+  if (adminPage) return <>{children}</>;
   return (
     <Context.Provider value={{ session, loading, setSession, connection }}>
       <a className="skip-link" href="#main-content">
