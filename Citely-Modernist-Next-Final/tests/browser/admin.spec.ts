@@ -8,7 +8,7 @@ const ADMIN = 'citelyapp.tech@gmail.com';
 const token = () => 'e30.' + Buffer.from(JSON.stringify({exp: 9999999999})).toString('base64') + '.t';
 const day = (back: number) => new Date(Date.now() - back * 86400000).toISOString().slice(0, 10);
 
-type Opts = {overviewStatus?: number; vectorsError?: boolean};
+type Opts = {overviewStatus?: number; vectorsError?: boolean; traffic?: 'ok' | 'missing' | 'refused'};
 
 async function adminApi(page: Page, opts: Opts = {}) {
   const users = [
@@ -81,6 +81,18 @@ async function adminApi(page: Page, opts: Opts = {}) {
     if (path === '/admin/server') return json(200, {status: 'up', readiness: 'ready', dependencies: {qdrant: {state: 'up'}}, started_at: new Date().toISOString(), uptime_seconds: 3700,
       version: 'abc1234', commit: 'abc1234def', revision: 'rag-api-staging--r1', cold_starts_7d: 4, cold_starts_24h: 1, average_startup_ms: 9500,
       requests_since_start: {requests: 120, errors: 0}, errors_24h: 1, country_lookup: {loaded: true}, python: '3.11.9', memory_peak_mb: 812});
+    if (path === '/admin/traffic') {
+      if (opts.traffic === 'missing') return json(200, {configured: false, missing: ['CLOUDFLARE_ANALYTICS_TOKEN'], host: 'dev.citelyapp.tech', days: 14});
+      if (opts.traffic === 'refused') return json(502, {detail: 'Cloudflare refused the analytics query: not authorized for that account'});
+      const days = Number(url.searchParams.get('days'));
+      return json(200, {configured: true, missing: [], host: 'dev.citelyapp.tech', days, totals: {views: 60, visits: 40},
+        per_day: Array.from({length: days}, (_, i) => ({day: day(days - 1 - i), views: i === days - 1 ? 30 : i % 4, visits: i === days - 1 ? 20 : i % 3})),
+        pages: [{name: '/', views: 30, share: 0.5}, {name: '/documentation/', views: 30, share: 0.5}],
+        countries: [{name: 'IN', views: 50, share: 0.83}, {name: 'US', views: 10, share: 0.17}],
+        referrers: [{name: 'Direct (typed, bookmark or app)', views: 40, share: 0.67}, {name: 'www.google.com', views: 20, share: 0.33}],
+        devices: [{name: 'Desktop', views: 45, share: 0.75}, {name: 'Mobile', views: 15, share: 0.25}],
+        browsers: [{name: 'Chrome', views: 60, share: 1}]});
+    }
     if (path === '/admin/samples') return json(200, {items: [{id: 's1', name: 'Annual report', filename: 'annual.pdf', kind: 'PDF', bytes: 300000}]});
     return json(404, {detail: 'Not Found'});
   });
@@ -95,6 +107,7 @@ async function signIn(page: Page) {
   await page.getByLabel('Sign-in code').fill('123456');
   await page.getByRole('button', {name: 'Verify and continue'}).click();
 }
+const tile = (page: Page, label: string) => page.locator('.adm-tile').filter({has: page.locator('.adm-label', {hasText: new RegExp(`^${label}$`)})});
 const sections = (page: Page) => page.getByRole('navigation', {name: 'Sections'});
 const signedIn = (page: Page) => page.addInitScript(t => { localStorage.setItem('citely.admin.this.token', t); localStorage.setItem('citely.admin.this.email', 'citelyapp.tech@gmail.com'); }, token());
 
@@ -275,4 +288,34 @@ test('a cancelled Google sign-in says so', async ({page}) => {
   await page.goto('admin/?error=access_denied&state=admin:this:abc');
   await expect(page.locator('.adm-error')).toHaveText('Google sign-in was cancelled.');
   await expect(page.getByRole('heading', {name: 'Sign in to This site.'})).toBeVisible();
+});
+
+test('traffic: visits and page views per day, top lists, and the period', async ({page}) => {
+  const api = await adminApi(page, {traffic: 'ok'});
+  await signedIn(page);
+  await page.goto('admin/#this/traffic');
+  await expect(page.getByRole('heading', {name: 'Traffic'})).toBeVisible();
+  await expect(tile(page, 'VISITS')).toContainText('40');
+  await expect(tile(page, 'PAGE VIEWS')).toContainText('1.5 pages per visit');
+  await expect(tile(page, 'TOP COUNTRY')).toContainText('India');
+  await expect(page.locator('.adm-chart')).toHaveCount(2);
+  const countries = page.locator('.adm-card').filter({hasText: 'COUNTRIES'});
+  await expect(countries.locator('li')).toHaveCount(2);
+  await expect(countries.locator('li').nth(1)).toContainText('United States');
+  await expect(page.locator('.adm-card').filter({hasText: 'WHERE THEY CAME FROM'})).toContainText('www.google.com');
+  await page.getByRole('button', {name: '30 days'}).click();
+  await expect.poll(() => api.log.filter(r => r.path === '/admin/traffic').at(-1)!.query).toBe('?days=30');
+  await expect(page.locator('.adm-chart').first().locator('table.sr-only tr')).toHaveCount(30);
+});
+
+test('traffic says what is missing, and shows a Cloudflare refusal', async ({page}) => {
+  await adminApi(page, {traffic: 'missing'});
+  await signedIn(page);
+  await page.goto('admin/#this/traffic');
+  await expect(page.locator('.adm-problem')).toContainText('missing CLOUDFLARE_ANALYTICS_TOKEN');
+  await page.unrouteAll({behavior: 'ignoreErrors'});
+  await adminApi(page, {traffic: 'refused'});
+  await page.reload();
+  await expect(page.locator('.adm-problem')).toContainText('not authorized for that account');
+  await expect(page.getByRole('button', {name: 'Try again'})).toBeVisible();
 });

@@ -23,7 +23,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Uplo
 from pydantic import BaseModel, Field
 
 from APP import access_control as ac
-from APP import activity, db, usage
+from APP import activity, db, traffic, usage
 from APP.auth import get_current_user
 from APP.auth import email as mail
 from APP.demo_access import _send, approve_email
@@ -88,20 +88,20 @@ def overview(days: int = 14) -> dict:
     counts = db.admin_user_counts(_iso(now - timedelta(minutes=ONLINE_MINUTES)), _iso(now - timedelta(days=1)),
                                   _iso(now - timedelta(days=7)))
     per_day = db.per_day_counts(since_day)
-    traffic: dict[str, dict] = {}
+    api_traffic: dict[str, dict] = {}
     for r in db.api_requests_since(since_day):
-        t = traffic.setdefault(r["day"], {"requests": 0, "errors": 0})
+        t = api_traffic.setdefault(r["day"], {"requests": 0, "errors": 0})
         t["requests"] += r["requests"]
         t["errors"] += r["errors"]
     for (day, _bucket), (n, e) in activity.requests_counter.unflushed().items():
-        t = traffic.setdefault(day, {"requests": 0, "errors": 0})
+        t = api_traffic.setdefault(day, {"requests": 0, "errors": 0})
         t["requests"] += n
         t["errors"] += e
     series = []
     for i in range(days):
         day = (now - timedelta(days=days - 1 - i)).strftime("%Y-%m-%d")
         series.append({"day": day, **per_day.get(day, {"uploads": 0, "questions": 0, "signups": 0}),
-                       **traffic.get(day, {"requests": 0, "errors": 0})})
+                       **api_traffic.get(day, {"requests": 0, "errors": 0})})
     lim = usage.limits()
     return {
         "environment": _environment(),
@@ -250,6 +250,20 @@ def events(type: str | None = None, user_id: str | None = None, since: str | Non
     types = [t.strip() for t in type.split(",") if t.strip()] if type else None
     rows = db.list_events(types=types, user_id=user_id, since=since, before_id=before_id, limit=limit)
     return {"items": [_event(r) for r in rows]}
+
+
+# --------------------------------------------------------------------------- #
+# Website traffic (Cloudflare Web Analytics)
+# --------------------------------------------------------------------------- #
+
+@router.get("/traffic")
+def site_traffic(days: int = 14) -> dict:
+    try:
+        return traffic.report(days)
+    except traffic.TrafficUnavailable as exc:
+        # Shown on the page as the reason, and logged: never an empty chart.
+        logger.warning("admin_traffic_unavailable", error=str(exc))
+        raise HTTPException(status_code=502, detail=str(exc)) from None
 
 
 # --------------------------------------------------------------------------- #
