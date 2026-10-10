@@ -19,8 +19,10 @@ test('documentation is navigable and theme-aware on mobile', async ({page}) => {
   await page.goto('documentation/');
   await expect(page.getByRole('heading',{name:'Understand the product. Follow the evidence.'})).toBeVisible();
   await expect(page.locator('.poster-card')).toHaveCount(16);
-  await expect(page.locator('.poster-card img').first()).toHaveAttribute('src',/Citely-D1-Intro\.png$/);
-  await expect(page.locator('.poster-card img').last()).toHaveAttribute('src',/Citely-D6-3-Takeaway\.png$/);
+  // Shown as light 720px WebP copies; the link still opens the full-size PNG.
+  await expect(page.locator('.poster-card img').first()).toHaveAttribute('src',/web\/Citely-D1-Intro\.webp$/);
+  await expect(page.locator('.poster-card img').last()).toHaveAttribute('src',/web\/Citely-D6-3-Takeaway\.webp$/);
+  await expect(page.locator('.poster-card > a').first()).toHaveAttribute('href',/building-in-public\/Citely-D1-Intro\.png$/);
   await page.getByRole('link',{name:'Document ingestion pipeline'}).first().click();
   await expect(page).toHaveURL(/documentation\/ingestion-pipeline\/$/);
   await expect(page.getByRole('heading',{name:'Document ingestion pipeline'})).toBeVisible();
@@ -43,7 +45,7 @@ test('all supplied posters load at their full uncropped ratio',async({page})=>{
   for(let index=0;index<16;index++){
     const poster=posters.nth(index);
     await poster.scrollIntoViewIfNeeded();
-    await expect.poll(()=>poster.evaluate((image:HTMLImageElement)=>({natural:[image.naturalWidth,image.naturalHeight],fit:getComputedStyle(image).objectFit,ratio:Math.round(image.getBoundingClientRect().width/image.getBoundingClientRect().height*100)}))).toEqual({natural:[1080,1350],fit:'contain',ratio:80});
+    await expect.poll(()=>poster.evaluate((image:HTMLImageElement)=>({natural:[image.naturalWidth,image.naturalHeight],fit:getComputedStyle(image).objectFit,ratio:Math.round(image.getBoundingClientRect().width/image.getBoundingClientRect().height*100)}))).toEqual({natural:[720,900],fit:'contain',ratio:80});
   }
 });
 
@@ -52,4 +54,20 @@ test('full demo provides a same-tab route back to Citely',async({page})=>{
   await page.locator('[data-menu="avatar"]').click();
   await expect(page.getByRole('link',{name:'Back to Citely'})).toHaveAttribute('href',base());
   await expect(page.getByRole('link',{name:'Back to Citely'})).toHaveAttribute('target','_top');
+});
+
+test('screenshots are light WebP copies; the one at the top loads straight away, the rest when near', async ({page}) => {
+  await page.goto('documentation/');
+  const top = page.locator('.product-screenshot').first();
+  for (const theme of ['light', 'dark']) {
+    const img = top.locator(`.product-screenshot-${theme} img`);
+    await expect(img).toHaveAttribute('src', new RegExp(`screenshots/web/workspace-${theme}\\.webp$`));
+    await expect(img).toHaveAttribute('loading', 'eager');
+    await expect(img).toHaveAttribute('fetchpriority', 'high');
+    await expect(top.locator(`a.product-screenshot-${theme}`)).toHaveAttribute('href', new RegExp(`screenshots/workspace-${theme}\\.jpg$`));
+  }
+  await page.goto('how-it-works/');
+  const below = page.locator('.product-screenshot img');
+  expect(await below.count()).toBeGreaterThan(0);
+  for (const img of await below.all()) await expect(img).toHaveAttribute('loading', 'lazy');
 });

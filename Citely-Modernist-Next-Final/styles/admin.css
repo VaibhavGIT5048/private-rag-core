@@ -149,6 +149,17 @@ html[data-theme="dark"] .adm {
 .adm-ranked-bar { grid-column: 1 / -1; height: 4px; border-radius: 2px; background: var(--a-hover); overflow: hidden; }
 .adm-ranked-bar i { display: block; height: 100%; border-radius: 2px; background: var(--a-fill); }
 
+.adm-monitor { display: grid; gap: 8px; align-content: start; padding: 14px; border-radius: 10px; background: var(--a-raised); border: 1px solid var(--a-rule); }
+.adm-big { font-size: 24px; font-weight: 800; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.adm-big small { font-size: 12.5px; font-weight: 500; color: var(--a-muted); letter-spacing: 0; }
+.adm-days { display: grid; grid-template-columns: repeat(30, minmax(0, 1fr)); gap: 2px; }
+.adm-days i { height: 22px; border-radius: 2px; background: var(--a-hover); }
+.adm-days i.ok { background: var(--a-green); }
+.adm-days i.warn { background: var(--a-amber); }
+.adm-days i.bad { background: var(--a-accent); }
+.adm-check-result { display: grid; gap: 6px; padding: 12px 14px; border-radius: 10px; background: var(--a-blueT); }
+.adm-check-result span { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
 /* lists, facts, feed */
 .adm-list { display: grid; margin: 0; padding: 0; list-style: none; }
 .adm-list li { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--a-rule); }

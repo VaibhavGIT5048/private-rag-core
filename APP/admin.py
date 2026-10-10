@@ -23,7 +23,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Uplo
 from pydantic import BaseModel, Field
 
 from APP import access_control as ac
-from APP import activity, db, traffic, usage
+from APP import activity, db, traffic, uptime, usage
 from APP.auth import get_current_user
 from APP.auth import email as mail
 from APP.demo_access import _send, approve_email
@@ -264,6 +264,29 @@ def site_traffic(days: int = 14) -> dict:
         # Shown on the page as the reason, and logged: never an empty chart.
         logger.warning("admin_traffic_unavailable", error=str(exc))
         raise HTTPException(status_code=502, detail=str(exc)) from None
+
+
+# --------------------------------------------------------------------------- #
+# Uptime (UptimeRobot; production only)
+# --------------------------------------------------------------------------- #
+
+@router.get("/uptime")
+def uptime_report() -> dict:
+    try:
+        return uptime.report()
+    except uptime.UptimeUnavailable as exc:
+        logger.warning("admin_uptime_unavailable", error=str(exc))
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+
+
+@router.post("/uptime/check")
+def uptime_check(request: Request, admin=Depends(require_admin)) -> dict:
+    """On-demand check: this request reaching the API is the API check; the
+    website is fetched from here."""
+    site = uptime.check_site()
+    activity.record("admin.uptime_check", request=request, user=admin, detail={"website_ok": site["ok"], "website_ms": site["ms"]})
+    return {"checked_at": datetime.now(timezone.utc).isoformat(), "api": {"ok": True, "started_at": _iso(activity.STARTED_AT),
+            "uptime_seconds": activity.uptime_seconds()}, "website": site}
 
 
 # --------------------------------------------------------------------------- #

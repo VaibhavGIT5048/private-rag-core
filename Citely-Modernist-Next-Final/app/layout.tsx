@@ -18,10 +18,11 @@ export default function Layout({ children }: { children: React.ReactNode }) {
       <head>
         <link rel="stylesheet" href={asset("/branding.css")} />
         <script dangerouslySetInnerHTML={{ __html: themeScript }} />
-        <link
-          rel="stylesheet"
-          href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700;800;900&family=DM+Sans:wght@400;500;600;700&display=swap"
-        />
+        {/* Fonts from this site (public/fonts), not Google: no extra connection
+            before text draws. The two Latin files are fetched straight away. */}
+        <link rel="preload" href={asset("/fonts/archivo-latin.woff2")} as="font" type="font/woff2" crossOrigin="anonymous" />
+        <link rel="preload" href={asset("/fonts/dm-sans-latin.woff2")} as="font" type="font/woff2" crossOrigin="anonymous" />
+        <link rel="stylesheet" href={asset("/fonts/fonts.css")} />
       </head>
       <body>
         <Shell>{children}</Shell>
