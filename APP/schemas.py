@@ -75,6 +75,13 @@ class IngestJobStatus(BaseModel):
     updated_at: float
 
 
+class HeartbeatRequest(BaseModel):
+    """The workspace's keep-warm ping. `first` marks the start of a visit."""
+    timezone: str | None = Field(default=None, max_length=64)
+    first: bool = False
+    path: str | None = Field(default=None, max_length=200)
+
+
 class QueryRequest(BaseModel):
     document_id: str
     question: str = Field(min_length=1)
@@ -99,6 +106,7 @@ class QueryResponse(BaseModel):
 
 class OAuthCallbackRequest(BaseModel):
     code: str = Field(min_length=1)
+    trusted_browsers: list[str] = Field(default_factory=list, max_length=10)
 
 
 class GoogleOAuthCallbackRequest(OAuthCallbackRequest):
@@ -126,6 +134,18 @@ class ResendOtpRequest(BaseModel):
 class LoginRequest(BaseModel):
     email: str
     password: str
+    trusted_browser: str | None = Field(default=None, max_length=200)
+
+
+class LoginCodeRequest(BaseModel):
+    ticket: str = Field(min_length=10, max_length=2000)
+    code: str = Field(pattern=r"^\d{6}$")
+    trust_browser: bool = False
+    browser_label: str | None = Field(default=None, max_length=120)
+
+
+class LoginCodeResendRequest(BaseModel):
+    ticket: str = Field(min_length=10, max_length=2000)
 
 
 class RequestPasswordResetRequest(BaseModel):
@@ -139,9 +159,17 @@ class ResetPasswordRequest(BaseModel):
 
 
 class AuthTokenResponse(BaseModel):
-    access_token: str
+    # None while a sign-in still needs its emailed code (code_required).
+    access_token: str | None = None
     user_id: str
     email: str
+    # approved | pending | declined: a pending or declined account is signed
+    # in but only sees its own status.
+    status: str = "approved"
+    code_required: bool = False
+    ticket: str | None = None          # carries the sign-in to /auth/login-code
+    sent_to: str | None = None         # the masked address the code went to
+    trusted_browser: str | None = None # kept by the browser to skip the code for 30 days
     # False until the user has agreed to the current PRIVACY_POLICY_VERSION —
     # the frontend uses this to gate the mandatory consent modal without a
     # separate round-trip right after signing in.

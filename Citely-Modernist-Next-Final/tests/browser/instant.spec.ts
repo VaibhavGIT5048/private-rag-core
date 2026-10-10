@@ -42,6 +42,8 @@ test('the second visit opens instantly from this device while the server wakes, 
   server.asleep = false;                                             // it wakes
   await expect(page.locator('#connecting-pill')).toHaveCount(0, {timeout: 20000});
   await expect(page.locator('#file-items')).toContainText('Made on another device');
+  // Once awake, the visit is recorded by the heartbeat (who is online, for the admin console).
+  await expect.poll(() => api.heartbeats.some(b => b.first === true && typeof b.timezone === 'string')).toBe(true);
 });
 
 test('a saved conversation opens instantly, read-only, and becomes live when the server answers', async ({page}) => {

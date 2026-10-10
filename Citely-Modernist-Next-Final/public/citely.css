@@ -1569,3 +1569,9 @@ body[data-theme] .dx-mf{display:flex;justify-content:flex-end;gap:8px;padding:14
 .ov-col>.ov-card{margin:0}
 @media(max-width:900px){.ov-cols{grid-template-columns:minmax(0,1fr)}}
 body[data-theme] .dx-shell .dx-resize{min-width:0;width:9px}
+
+/* Trusted browsers (account menu) */
+.trusted-list{display:flex;flex-direction:column;margin:4px 0 16px;border-top:1px solid var(--line)}
+.trusted-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 0;border-bottom:1px solid var(--line)}
+.trusted-row span{display:flex;flex-direction:column;min-width:0}
+.trusted-row small{color:var(--muted);font-size:.8rem;margin-top:2px}

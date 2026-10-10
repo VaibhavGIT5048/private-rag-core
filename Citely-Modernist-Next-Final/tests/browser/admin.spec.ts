@@ -1,0 +1,278 @@
+import {test, expect, Page} from '@playwright/test';
+
+/** The admin console at /admin/ (admin.citelyapp.tech is the same page as its
+ *  home). Without NEXT_PUBLIC_ADMIN_ENVS it manages this build's own API, so
+ *  one environment, "This site". A stateful mock of the /admin API. */
+
+const ADMIN = 'citelyapp.tech@gmail.com';
+const token = () => 'e30.' + Buffer.from(JSON.stringify({exp: 9999999999})).toString('base64') + '.t';
+const day = (back: number) => new Date(Date.now() - back * 86400000).toISOString().slice(0, 10);
+
+type Opts = {overviewStatus?: number; vectorsError?: boolean};
+
+async function adminApi(page: Page, opts: Opts = {}) {
+  const users = [
+    {id: 'u-admin', email: ADMIN, status: 'approved', created_at: '2026-09-01T10:00:00Z', last_seen_at: new Date().toISOString(), documents: 0, questions: 0, providers: [], has_password: true, is_admin: true, online: true},
+    {id: 'u-pend', email: 'waiting@example.org', status: 'pending', created_at: '2026-10-09T10:00:00Z', last_seen_at: null, documents: 0, questions: 0, providers: ['google'], has_password: false, is_admin: false, online: false},
+    {id: 'u-mem', email: 'member@example.org', status: 'approved', created_at: '2026-09-20T10:00:00Z', last_seen_at: '2026-10-08T10:00:00Z', documents: 3, questions: 12, providers: [], has_password: true, is_admin: false, online: false},
+  ];
+  const log: {method: string; path: string; query: string; body?: any}[] = [];
+  const perDay = Array.from({length: 14}, (_, i) => ({day: day(13 - i), uploads: i % 3, questions: i, signups: i === 13 ? 2 : 0, requests: 40 + i, errors: i === 12 ? 1 : 0}));
+  await page.route(/127\.0\.0\.1:8000/, async route => {
+    const req = route.request(), url = new URL(req.url()), path = url.pathname, method = req.method();
+    let body: any; try { body = req.postDataJSON(); } catch { body = undefined; }
+    log.push({method, path, query: url.search, body});
+    const json = (status: number, data: any) => route.fulfill({status, contentType: 'application/json', headers: {'access-control-allow-origin': '*'}, body: JSON.stringify(data)});
+    const signedIn = (req.headers()['authorization'] || '').startsWith('Bearer ');
+    if (path === '/auth/login') {
+      if (body.password !== 'Velvet-Harbor-73x') return json(401, {detail: 'Incorrect email or password.'});
+      return json(200, {access_token: null, email: body.email, code_required: true, ticket: 't1', sent_to: 'c••••@gmail.com', status: 'approved'});
+    }
+    if (path === '/auth/google/callback') {
+      await new Promise(r => setTimeout(r, 1500));     // Google's exchange plus sending the code
+      return json(200, {access_token: null, email: ADMIN, code_required: true, ticket: 't-google', sent_to: 'c••••@gmail.com', status: 'approved'});
+    }
+    if (path === '/auth/login-code') {
+      if (body.code !== '123456') return json(400, {detail: "That code isn't right."});
+      return json(200, {access_token: token(), email: ADMIN, status: 'approved', trusted_browser: body.trust_browser ? 'trusted-admin' : null});
+    }
+    if (!path.startsWith('/admin/')) return json(404, {detail: 'Not Found'});
+    if (!signedIn) return json(401, {detail: 'Not authenticated'});
+    if (path === '/admin/overview') {
+      if (opts.overviewStatus) return json(opts.overviewStatus, {detail: opts.overviewStatus === 403 ? 'Admin only.' : 'Not Found'});
+      const by = (s: string) => users.filter(u => u.status === s).length;
+      return json(200, {environment: {name: 'local'}, users: {total: users.length, by_status: {approved: by('approved'), pending: by('pending'), declined: by('declined'), suspended: by('suspended')},
+        new_24h: 1, new_7d: 2, online_now: 1, active_24h: 2, documents: 3, questions: 12, demo_requests_pending: 1, demo_requests_total: 1},
+        per_day: perDay, limits: {enabled: true, uploads_per_account: 10, questions_per_account: 50, uploads_per_day: 200, questions_per_day: 1000, max_upload_mb: 50, max_pages: 300},
+        usage_today: {upload: 1, question: 13}});
+    }
+    if (path === '/admin/users') {
+      const q = url.searchParams.get('query') || '', s = url.searchParams.get('status') || '';
+      const items = users.filter(u => u.email.includes(q) && (!s || u.status === s));
+      return json(200, {total: items.length, items});
+    }
+    const m = path.match(/^\/admin\/users\/([^/]+)(?:\/(status|delete|revoke-browsers))?$/);
+    if (m) {
+      const u = users.find(x => x.id === m[1]);
+      if (!u) return json(404, {detail: 'User not found.'});
+      if (m[2] === 'status') {
+        u.status = ({approve: 'approved', decline: 'declined', suspend: 'suspended', unsuspend: 'approved'} as any)[body.action];
+        return json(200, {id: u.id, status: u.status});
+      }
+      if (m[2] === 'delete') {
+        if (body.confirm !== u.email) return json(400, {detail: "Type the account's email address to confirm."});
+        users.splice(users.indexOf(u), 1);
+        return json(200, {id: u.id, deleted: true, documents: 3});
+      }
+      if (m[2] === 'revoke-browsers') return json(200, {id: u.id, removed: 1});
+      return json(200, {user: {...u, status_reason: null}, providers: u.providers, documents: [{id: 'd1', filename: 'Annual report.pdf', pages: 12, ingested_at: '2026-10-01T09:00:00Z'}],
+        questions: u.questions, highlights: 2, notes: 1, usage: {}, storage_bytes: 2_400_000,
+        trusted_browsers: [{id: 'b1', label: 'Chrome on macOS', expires_at: '2026-11-01T00:00:00Z'}],
+        events: [{id: 9, at: '2026-10-08T10:00:00Z', type: 'auth.login', email: u.email, country: 'IN', timezone: 'Asia/Kolkata', detail: {method: 'password'}}]});
+    }
+    if (path === '/admin/events') return json(200, {items: [
+      {id: 2, at: new Date().toISOString(), type: 'upload', email: 'member@example.org', country: 'IN', timezone: 'Asia/Kolkata', detail: {kind: 'pdf', pages: 12}},
+      {id: 1, at: new Date().toISOString(), type: 'auth.login', email: 'member@example.org', country: 'DE', timezone: 'Europe/Berlin', detail: null}]});
+    if (path === '/admin/demo-requests') return json(200, {items: [{id: 'r1', at: '2026-10-09T08:00:00Z', name: 'Asha', email: 'asha@example.org', phone: '+91 90000 00000', comment: 'For our research group.', status: 'pending'}]});
+    if (path === '/admin/demo-requests/r1/approve') return json(200, {email: 'asha@example.org', approved: true});
+    if (path === '/admin/database') return json(200, {database: {engine: 'SQLite', bytes: 1_200_000, modified_at: new Date().toISOString(), tables: {users: 3, documents: 3, events: 40}},
+      storage: {areas: {originals: {bytes: 9_000_000, files: 3}}, disk: {total_bytes: 100e9, used_bytes: 1e9, free_bytes: 99e9}},
+      vectors: opts.vectorsError ? {collection: 'chunks_dev', status: 'error', error: 'ResponseHandlingException: connection refused'} : {collection: 'chunks_dev', status: 'green', points: 420}});
+    if (path === '/admin/server') return json(200, {status: 'up', readiness: 'ready', dependencies: {qdrant: {state: 'up'}}, started_at: new Date().toISOString(), uptime_seconds: 3700,
+      version: 'abc1234', commit: 'abc1234def', revision: 'rag-api-staging--r1', cold_starts_7d: 4, cold_starts_24h: 1, average_startup_ms: 9500,
+      requests_since_start: {requests: 120, errors: 0}, errors_24h: 1, country_lookup: {loaded: true}, python: '3.11.9', memory_peak_mb: 812});
+    if (path === '/admin/samples') return json(200, {items: [{id: 's1', name: 'Annual report', filename: 'annual.pdf', kind: 'PDF', bytes: 300000}]});
+    return json(404, {detail: 'Not Found'});
+  });
+  return {log, users};
+}
+
+async function signIn(page: Page) {
+  await page.getByLabel('Email').fill(ADMIN);
+  await page.getByLabel('Password').fill('Velvet-Harbor-73x');
+  await page.getByRole('button', {name: 'Sign in', exact: true}).click();
+  await expect(page.getByRole('heading', {name: 'Check your inbox.'})).toBeVisible();
+  await page.getByLabel('Sign-in code').fill('123456');
+  await page.getByRole('button', {name: 'Verify and continue'}).click();
+}
+const sections = (page: Page) => page.getByRole('navigation', {name: 'Sections'});
+const signedIn = (page: Page) => page.addInitScript(t => { localStorage.setItem('citely.admin.this.token', t); localStorage.setItem('citely.admin.this.email', 'citelyapp.tech@gmail.com'); }, token());
+
+test('signs in with the emailed code, keeps this browser trusted, and shows the overview', async ({page}) => {
+  const api = await adminApi(page);
+  await page.goto('admin/');
+  await expect(page.locator('.marketing-header, .site-header')).toHaveCount(0);   // the console has its own header
+  await expect(page.getByRole('heading', {name: 'Sign in to This site.'})).toBeVisible();
+  await page.getByLabel('Email').fill(ADMIN);
+  await page.getByLabel('Password').fill('wrong-password');
+  await page.getByRole('button', {name: 'Sign in', exact: true}).click();
+  await expect(page.locator('.adm-signin [role=alert]')).toHaveText('Incorrect email or password.');
+  await signIn(page);
+  await expect(page.getByRole('heading', {name: 'Overview'})).toBeVisible();
+  expect(api.log.find(r => r.path === '/auth/login-code')!.body).toMatchObject({trust_browser: true, browser_label: 'Admin console'});
+  expect(await page.evaluate(() => localStorage.getItem('citely.admin.this.trusted'))).toBe('trusted-admin');
+  await expect(page.locator('.adm-tile').filter({hasText: 'PENDING REVIEW'})).toContainText('1');
+  await expect(page.locator('.adm-chart')).toHaveCount(4);
+  // Hovering a bar reads out that day; every chart also has a table for screen readers.
+  const questions = page.locator('.adm-chart').filter({hasText: 'QUESTIONS'});
+  await questions.locator('svg g').nth(5).hover();
+  await expect(questions.locator('.adm-chart-read')).toContainText(': 5');
+  await expect(questions.locator('table.sr-only tr')).toHaveCount(14);
+  // Nothing outside the admin sign-in and API was called (no wake checks, no session reads).
+  expect(api.log.every(r => r.path.startsWith('/admin/') || r.path.startsWith('/auth/login'))).toBe(true);
+  // The place is kept across reloads.
+  await sections(page).getByRole('button', {name: 'Server'}).click();
+  await expect(page).toHaveURL(/#this\/server$/);
+  await page.reload();
+  await expect(page.getByRole('heading', {name: 'Server'})).toBeVisible();
+  await page.goto('admin/#this/activity');                              // same page, new address
+  await expect(page.getByRole('heading', {name: 'Activity'})).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole('heading', {name: 'Server'})).toBeVisible();
+  await expect(page.locator('.adm-tile').filter({hasText: 'COLD STARTS'})).toContainText('4 in 7 days');
+});
+
+test('approving and declining from Pending review', async ({page}) => {
+  const api = await adminApi(page);
+  await signedIn(page);
+  await page.goto('admin/#this/pending');
+  const row = page.getByRole('row').filter({hasText: 'waiting@example.org'});
+  await row.getByRole('button', {name: 'Approve'}).click();
+  await expect(page.locator('.adm-note')).toHaveText('waiting@example.org approved and emailed.');
+  await expect(page.getByText('Nobody is waiting for review.')).toBeVisible();
+  expect(api.log.find(r => r.path === '/admin/users/u-pend/status')!.body).toEqual({action: 'approve'});
+});
+
+test('an account: suspend with a reason, revoke browsers, delete only with the email typed', async ({page}) => {
+  const api = await adminApi(page);
+  await signedIn(page);
+  await page.goto('admin/#this/users');
+  await page.getByRole('button', {name: 'member@example.org'}).click();
+  const drawer = page.getByRole('complementary', {name: 'Account member@example.org'});
+  await expect(drawer).toContainText('Annual report.pdf');
+  await expect(drawer).toContainText('Chrome on macOS');
+  await expect(drawer).toContainText('Signed in');
+  page.once('dialog', d => d.accept('Spam uploads'));
+  await drawer.getByRole('button', {name: 'Suspend'}).click();
+  await expect(drawer.locator('.adm-note')).toContainText('Suspended');
+  expect(api.log.find(r => r.path === '/admin/users/u-mem/status')!.body).toEqual({action: 'suspend', reason: 'Spam uploads'});
+  await expect(drawer.getByRole('button', {name: 'Unsuspend'})).toBeVisible();
+  await drawer.getByRole('button', {name: 'Revoke trusted browsers'}).click();
+  await expect(drawer.locator('.adm-note')).toHaveText('Trusted browsers revoked.');
+  page.once('dialog', d => d.accept('someone-else@example.org'));
+  await drawer.getByRole('button', {name: 'Delete account'}).click();
+  await expect(drawer.locator('.adm-note')).toHaveText("Type the account's email address to confirm.");
+  page.once('dialog', d => d.accept('member@example.org'));
+  await drawer.getByRole('button', {name: 'Delete account'}).click();
+  await expect(drawer).toHaveCount(0);
+  await expect(page.getByRole('row').filter({hasText: 'member@example.org'})).toHaveCount(0);
+  // The admin account itself has no actions.
+  await page.getByRole('button', {name: ADMIN}).click();
+  await expect(page.getByRole('complementary')).toContainText("This is the admin account; it can't be changed here.");
+  await expect(page.getByRole('complementary').getByRole('button', {name: 'Suspend'})).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('complementary')).toHaveCount(0);
+});
+
+test('activity filters, demo requests, and an unreachable vector store shown as such', async ({page}) => {
+  const api = await adminApi(page, {vectorsError: true});
+  await signedIn(page);
+  await page.goto('admin/#this/activity');
+  await expect(page.locator('.adm-event')).toHaveCount(2);
+  await expect(page.locator('.adm-event').first()).toContainText('kind: pdf · pages: 12');
+  await page.getByRole('button', {name: 'Sign-ins'}).click();
+  await expect.poll(() => api.log.filter(r => r.path === '/admin/events').at(-1)!.query).toContain('type=auth.login%2Cauth.login_failed%2Cauth.login_blocked');
+  await sections(page).getByRole('button', {name: 'Demo requests'}).click();
+  await page.locator('.adm-card').filter({hasText: 'Asha'}).getByRole('button', {name: 'Approve'}).click();
+  await expect(page.locator('.adm-note')).toHaveText('asha@example.org approved and emailed.');
+  await sections(page).getByRole('button', {name: 'Database'}).click();
+  await expect(page.locator('.adm-tile').filter({hasText: 'VECTORS'})).toContainText('connection refused');
+});
+
+test("someone who isn't the admin, and an environment without the admin features yet", async ({page}) => {
+  await adminApi(page, {overviewStatus: 403});
+  await signedIn(page);
+  await page.goto('admin/');
+  await expect(page.locator('.adm-problem[role=alert]')).toContainText("isn't This site's admin");
+  await page.getByRole('button', {name: 'Try again'}).click();          // signs out of this environment
+  await expect(page.getByRole('heading', {name: 'Sign in to This site.'})).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem('citely.admin.this.token'))).toBeNull();
+});
+
+test('an environment without the admin API says so', async ({page}) => {
+  await adminApi(page, {overviewStatus: 404});
+  await signedIn(page);
+  await page.goto('admin/');
+  await expect(page.locator('.adm-problem')).toContainText("doesn’t have the admin features yet");
+});
+
+test('a saved session and theme load without errors or a rebuilt page', async ({page}) => {
+  const errors: string[] = [];
+  page.on('pageerror', e => errors.push(e.message));
+  await adminApi(page);
+  await signedIn(page);
+  await page.addInitScript(() => localStorage.setItem('citely-modernist-mode', 'dark'));
+  await page.goto('admin/#this/overview');
+  await expect(page.getByRole('heading', {name: 'Overview'})).toBeVisible();
+  await page.waitForLoadState('networkidle');
+  expect(errors).toEqual([]);
+  expect(await page.evaluate(() => document.documentElement.dataset.theme)).toBe('dark');
+  expect(await page.locator('.adm').evaluate(el => getComputedStyle(el).backgroundColor)).toBe('rgb(22, 22, 22)');
+});
+
+test('fits a phone, in light and dark', async ({page}) => {
+  await adminApi(page);
+  await signedIn(page);
+  await page.setViewportSize({width: 360, height: 780});
+  for (const section of ['overview', 'users', 'activity', 'database']) {
+    await page.goto('admin/#this/' + section);
+    await expect(page.locator('.adm-head h1')).toBeVisible();
+    await page.waitForLoadState('networkidle');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), section).toBeLessThanOrEqual(0);
+  }
+  await page.getByRole('button', {name: /Switch to dark mode/}).click();
+  const bg = await page.locator('.adm').evaluate(el => getComputedStyle(el).backgroundColor);
+  expect(bg).toBe('rgb(22, 22, 22)');
+});
+
+test('the header shows an account initial, not the whole address; its menu signs out', async ({page}) => {
+  await adminApi(page);
+  await signedIn(page);
+  await page.goto('admin/');
+  await expect(page.getByRole('heading', {name: 'Overview'})).toBeVisible();
+  await expect(page.locator('.adm-top')).not.toContainText(ADMIN);
+  const avatar = page.getByRole('button', {name: 'Account for This site'});
+  await expect(avatar).toHaveText('C');
+  await avatar.click();
+  const menu = page.getByRole('menu');
+  await expect(menu).toContainText('SIGNED IN TO THIS SITE');
+  await expect(menu).toContainText('c••••@gmail.com');
+  await expect(menu).not.toContainText(ADMIN);
+  await page.keyboard.press('Escape');
+  await expect(menu).toHaveCount(0);
+  await avatar.click();
+  await page.getByRole('menuitem', {name: 'Sign out of This site'}).click();
+  await expect(page.getByRole('heading', {name: 'Sign in to This site.'})).toBeVisible();
+});
+
+test('back from Google: says it is finishing (no sign-in form), then asks for the code', async ({page}) => {
+  const api = await adminApi(page);
+  await page.goto('admin/');
+  await page.evaluate(() => sessionStorage.setItem('citely.admin.oauth', 'admin:this:abc'));
+  await page.goto('admin/?code=google-code&state=admin:this:abc');
+  await expect(page.getByRole('heading', {name: 'Finishing Google sign-in…'})).toBeVisible();
+  await expect(page.getByLabel('Password')).toHaveCount(0);
+  await expect(page.getByRole('heading', {name: 'Check your inbox.'})).toBeVisible();
+  expect(api.log.find(r => r.path === '/auth/google/callback')!.body.code).toBe('google-code');
+  await expect(page).not.toHaveURL(/code=/);                           // Google's one-time code leaves the address bar
+  await page.getByLabel('Sign-in code').fill('123456');
+  await page.getByRole('button', {name: 'Verify and continue'}).click();
+  await expect(page.getByRole('heading', {name: 'Overview'})).toBeVisible();
+});
+
+test('a cancelled Google sign-in says so', async ({page}) => {
+  await adminApi(page);
+  await page.goto('admin/?error=access_denied&state=admin:this:abc');
+  await expect(page.locator('.adm-error')).toHaveText('Google sign-in was cancelled.');
+  await expect(page.getByRole('heading', {name: 'Sign in to This site.'})).toBeVisible();
+});

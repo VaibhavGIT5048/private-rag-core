@@ -454,3 +454,162 @@ def access_approved_html(*, email: str, allowance: str | None = None) -> str:
 </td></tr>{allowance_row}"""
     return _layout(title=ACCESS_APPROVED_SUBJECT, preheader="Your request was approved. Create your account with this email address.",
                    section="Welcome", body=body, reason=_e(_APPROVED_REASON))
+
+
+# ---------------------------------------------------------------------------
+# Sign-in code (an approved account confirming a sign-in)
+# ---------------------------------------------------------------------------
+
+LOGIN_CODE_SUBJECT = "Your Citely sign-in code"
+_LOGIN_CODE_REASON = "You're receiving this because someone signed in to your Citely account on citelyapp.tech."
+
+
+def login_code_plaintext(code: str, expiry_minutes: int = 10) -> str:
+    return (
+        f"Your Citely sign-in code is {code}\n\n"
+        f"Enter it to finish signing in. It expires in {expiry_minutes} minutes.\n\n"
+        "Didn't try to sign in? Someone may know your password. Reset it from the sign-in page; "
+        "nobody can get in without this code."
+        + _plain_footer(_LOGIN_CODE_REASON)
+    )
+
+
+def login_code_html(code: str, expiry_minutes: int = 10) -> str:
+    body = f"""
+<tr><td>
+  {_eyebrow("Sign-in")}
+  {_h1("Confirm it's you")}
+  {_p("Enter this code to finish signing in to Citely.", gap=26)}
+</td></tr>
+<tr><td style="padding:0 0 12px;">
+  <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
+    <td class="c-tint" bgcolor="{TINT}" style="background-color:{TINT}; border-left:6px solid {RED}; padding:20px 28px 20px 24px;">
+      <span class="code c-ink" style="font-family:'SF Mono', Menlo, Consolas, 'Courier New', monospace; font-size:42px; line-height:1; font-weight:700; letter-spacing:12px; color:{INK};">{_e(code)}</span>
+    </td>
+  </tr></table>
+</td></tr>
+<tr><td style="padding:0 0 30px;">
+  {_p(f"Expires in <strong class='c-ink' style='color:{INK};'>{expiry_minutes} minutes</strong>. Use it once.", size=14)}
+</td></tr>
+{_note("Didn't try to sign in?", "Someone may know your password. Reset it from the sign-in page. Nobody can get in without this code.")}"""
+    return _layout(title=LOGIN_CODE_SUBJECT, preheader=f"{code} is your Citely sign-in code. It expires in {expiry_minutes} minutes.",
+                   section="Account security", body=body, reason=_e(_LOGIN_CODE_REASON))
+
+
+# ---------------------------------------------------------------------------
+# New account awaiting review (to the admin)
+# ---------------------------------------------------------------------------
+
+def new_account_subject(email: str) -> str:
+    return f"New account awaiting review: {email}"
+
+
+def new_account_plaintext(*, email: str, method: str, approve_url: str) -> str:
+    return (
+        f"{email} created a Citely account ({method}) and is waiting for review.\n\n"
+        f"Approve: {approve_url}\n\n"
+        "Or open the admin console to approve or decline."
+        + _plain_footer("You're receiving this because you're the Citely admin.")
+    )
+
+
+def new_account_html(*, email: str, method: str, approve_url: str) -> str:
+    body = f"""
+<tr><td>
+  {_eyebrow("Review")}
+  {_h1("A new account is waiting.")}
+  {_p("Someone created a Citely account. They can't use it until you approve them.", gap=24)}
+</td></tr>
+<tr><td style="padding:0 0 26px;">
+  <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
+    <td class="c-tint" bgcolor="{TINT}" style="background-color:{TINT}; border-left:6px solid {RED}; padding:14px 20px;">
+      <p class="c-muted" style="margin:0 0 2px; font-family:{FONT}; font-size:11px; font-weight:800; letter-spacing:1.6px; text-transform:uppercase; color:{MUTED};">Signed up with {_e(method)}</p>
+      <p class="c-ink" style="margin:0; font-family:{FONT}; font-size:17px; font-weight:800; color:{INK}; word-break:break-all;">{_e(email)}</p>
+    </td>
+  </tr></table>
+</td></tr>
+<tr><td style="padding:0 0 30px;">
+  {_button(approve_url, "Approve account")}
+  {_link_fallback(approve_url)}
+</td></tr>
+{_note("Not sure?", "Leave it pending, or decline it from the admin console. They'll get a polite note either way.")}"""
+    return _layout(title=new_account_subject(email), preheader=f"{email} is waiting for approval.",
+                   section="Account review", body=body, reason="You're receiving this because you're the Citely admin.")
+
+
+# ---------------------------------------------------------------------------
+# Account approved / declined (to the person)
+# ---------------------------------------------------------------------------
+
+ACCOUNT_APPROVED_SUBJECT = "Your Citely account is approved"
+_ACCOUNT_REASON = "You're receiving this because you created a Citely account on citelyapp.tech."
+
+
+def _signin_url() -> str:
+    return APP_PUBLIC_URL.rstrip("/") + "/signin/"
+
+
+def account_approved_plaintext(*, email: str) -> str:
+    return (
+        "Good news: your Citely account is approved.\n\n"
+        f"Sign in: {_signin_url()}\n\nwith {email}.\n\n"
+        "Upload a document, ask a question, and every answer shows the exact passage it came from."
+        + _plain_footer(_ACCOUNT_REASON)
+    )
+
+
+def account_approved_html(*, email: str) -> str:
+    body = f"""
+<tr><td>
+  {_eyebrow("Account approved")}
+  {_h1("You're in.")}
+  {_p("Your Citely account is approved. Upload a document, ask a question, and every answer shows the exact passage it came from.", gap=24)}
+</td></tr>
+<tr><td style="padding:0 0 26px;">
+  <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
+    <td class="c-tint" bgcolor="{TINT}" style="background-color:{TINT}; border-left:6px solid {RED}; padding:14px 20px;">
+      <p class="c-muted" style="margin:0 0 2px; font-family:{FONT}; font-size:11px; font-weight:800; letter-spacing:1.6px; text-transform:uppercase; color:{MUTED};">Sign in with</p>
+      <p class="c-ink" style="margin:0; font-family:{FONT}; font-size:17px; font-weight:800; color:{INK}; word-break:break-all;">{_e(email)}</p>
+    </td>
+  </tr></table>
+</td></tr>
+<tr><td style="padding:0 0 10px;">
+  {_button(_signin_url(), "Sign in to Citely")}
+  {_link_fallback(_signin_url())}
+</td></tr>"""
+    return _layout(title=ACCOUNT_APPROVED_SUBJECT, preheader="Your account is approved. Sign in and ask your first question.",
+                   section="Welcome", body=body, reason=_e(_ACCOUNT_REASON))
+
+
+ACCOUNT_DECLINED_SUBJECT = "About your Citely account"
+
+
+def _demo_url() -> str:
+    return APP_PUBLIC_URL.rstrip("/") + "/demo.html"
+
+
+def account_declined_plaintext(*, email: str) -> str:
+    return (
+        "Thank you for your interest in Citely.\n\n"
+        f"We weren't able to approve the account for {email} this time. Citely is in a limited preview, "
+        "and we're opening it to more people step by step.\n\n"
+        f"You can still try the interactive demo, with sample files, any time:\n{_demo_url()}\n\n"
+        "If you think this was a mistake, just reply to this email."
+        + _plain_footer(_ACCOUNT_REASON)
+    )
+
+
+def account_declined_html(*, email: str) -> str:
+    body = f"""
+<tr><td>
+  {_eyebrow("Your account")}
+  {_h1("Thank you for your interest.")}
+  {_p(f"We weren't able to approve the account for <strong class='c-ink' style='color:{INK};'>{_e(email)}</strong> this time. Citely is in a limited preview, and we're opening it to more people step by step.", gap=18)}
+  {_p("You can still try the interactive demo, with sample files, any time.", gap=26)}
+</td></tr>
+<tr><td style="padding:0 0 30px;">
+  {_button(_demo_url(), "Try the demo")}
+</td></tr>
+{_note("Think this was a mistake?", "Just reply to this email and we'll take another look.")}"""
+    return _layout(title=ACCOUNT_DECLINED_SUBJECT, preheader="About your Citely account, and how to try the demo.",
+                   section="Your account", body=body, reason=_e(_ACCOUNT_REASON))

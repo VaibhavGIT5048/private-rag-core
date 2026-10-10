@@ -57,7 +57,16 @@ const bridge = {
   // Keep the backend awake while the workspace is in use: it scales to zero
   // ~5 minutes after its last request, and reading or writing notes sends
   // none. A light check every 3 minutes, only while someone is here.
-  whilePresent({ run: () => { api.getHealth().then(() => markServerReady(), () => {}); } });
+  // Until the server is confirmed awake it is a plain health read (nothing
+  // but the wake itself is sent to a sleeping server). After that it is the
+  // account's heartbeat, which tells the admin console who is online; the
+  // first one of the visit also records it, with the browser's timezone.
+  let awake = false, firstBeat = true;
+  const timezone = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined; } catch { return undefined; } })();
+  const health = () => api.getHealth().then(() => markServerReady(), () => {});
+  const beat = () => send('/me/heartbeat', 'POST', {first: firstBeat, timezone, path: location.pathname})
+    .then(() => { firstBeat = false; markServerReady(); }, health);
+  whilePresent({ run: () => { void (awake ? beat() : health()); } });
   // Wait for a scale-to-zero backend before the first read, instead of letting
   // that read time out mid-wake. Bounded; a timeout reaches boot()'s Retry.
   let ticker: ReturnType<typeof setInterval> | undefined;
@@ -69,6 +78,8 @@ const bridge = {
     ticker = setInterval(() => setBootStatus(wakingMessage(Date.now() - started)), 1000);
    } });
   } finally { clearInterval(ticker); }
+  awake = true;
+  void beat();
   const profile = await bridge.read('profile');
   const pending = JSON.parse(sessionStorage.getItem('citely.pending-profile') || 'null');
   if(pending?.email === session.user.email) {
@@ -79,6 +90,11 @@ const bridge = {
   return {...session.user,name:profile.value?.name || session.user.email.split('@')[0]};
  },
  async logout() { await adapter.signOut(); location.assign(asset('/signin/')); },
+ // Browsers trusted to skip the emailed sign-in code, and "sign out everywhere".
+ trustedBrowsers: async () => (await api.listTrustedBrowsers()).items,
+ removeTrustedBrowser: (id: string) => api.removeTrustedBrowser(id),
+ // Signing out fires rag:signed-out, whose listener below goes to /signin/.
+ async signOutEverywhere() { await adapter.signOutEverywhere(); },
  async read(key:string) { return request<{value:any;revision:number}>(statePath(key)); },
  async write(key:string,value:unknown,revision:number) { return request<{revision:number;updated:string}>(statePath(key),'PUT',{value,revision}); },
  documents: () => retryRead(() => api.listDocuments()),
@@ -120,3 +136,5 @@ const bridge = {
 };
 (window as any).CitelyAPI = bridge;
 window.addEventListener('rag:signed-out',()=>location.replace(asset('/signin/')));
+// Tells services/api that this page already redirects when the session ends.
+(window as any).__citelySignOutRedirects = true;

@@ -41,11 +41,11 @@ test('a wrong password is not retried', async ({page}) => {
   expect(attempts).toBe(1);
 });
 
-test('the sign-up link opens account creation for approved people, and points others to request access', async ({page}) => {
+test('the sign-up link opens account creation for anyone, says accounts are reviewed, and offers a guided demo', async ({page}) => {
   const api = await mockApi(page);
   await page.goto('signin/?mode=signup');
   await expect(page.getByRole('heading', {name: 'Create your account.'})).toBeVisible();
-  await expect(page.getByText('Use the email address your access was approved for.')).toBeVisible();
+  await expect(page.getByText('Create your account. We review new accounts and email you as soon as you’re in.')).toBeVisible();
   await page.getByRole('button', {name: 'Already have an account? Log in'}).click();
   await expect(page.getByRole('link', {name: /Request demo access/})).toHaveAttribute('href', /try-demo/);
   expect(api.log.filter(r => r.path === '/auth/signup').length).toBe(0);
@@ -55,7 +55,10 @@ test('OAuth callback exchanges the single-use code only after the server is read
   const api = await mockApi(page, {readySequence: [503, 503, 200]});
   await page.addInitScript(() => sessionStorage.setItem('rag.oauthState', 'google:abc'));
   await page.goto('auth/callback/?code=one-time-code&state=google:abc');
-  await page.waitForURL(/\/home\/?/, {timeout: 15000});
+  // Signed in, the callback goes to /home/, which forwards straight on to the
+  // workspace. Wait for arriving at either; waiting for /home/ to finish
+  // loading raced that forward and timed out on fast machines.
+  await page.waitForURL(/\/(home\/?|studio\.html)/, {timeout: 15000, waitUntil: 'commit'});
   const exchanges = api.log.filter(r => r.path === '/auth/google/callback');
   expect(exchanges.length).toBe(1);
   const readyOk = api.log.find(r => r.path === '/health' && r.status === 200)!.t;

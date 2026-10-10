@@ -1,4 +1,4 @@
-"""Approval gates and demo delivery, with isolated DB and stubbed email."""
+"""Review-mode sign-up and demo delivery, with isolated DB and stubbed email."""
 import os
 import tempfile
 import unittest
@@ -21,17 +21,22 @@ class DemoAccessTests(unittest.TestCase):
         db.init_db(); limiter.reset(); self.client = TestClient(app)
         self.payload = {'name':'Test Person','email':'visitor@example.com','phone':'+91 9876543210','comment':'Review research documents'}
 
-    def test_direct_signup_rejected_without_user_creation(self):
-        response = self.client.post('/auth/signup', json={'email':'visitor@example.com','password':'TestPassword123'})
-        self.assertEqual(response.status_code, 403)
+    def test_direct_signup_creates_no_account_until_the_code(self):
+        with patch('APP.main.otp_email.send_otp_email'):
+            response = self.client.post('/auth/signup', json={'email':'visitor@example.com','password':'Velvet-Harbor-73x'})
+        self.assertEqual(response.status_code, 201)
         self.assertIsNone(db.get_user_by_email('visitor@example.com'))
 
-    def test_both_social_providers_reject_new_users(self):
-        for provider in ['github','google']:
-            with self.subTest(provider=provider), patch(f'APP.main.auth.exchange_{provider}_code', return_value={'email':'visitor@example.com','provider_user_id':'123'}):
+    def test_new_social_accounts_start_pending_and_the_admin_is_told(self):
+        for n, provider in enumerate(['github','google']):
+            email = f'visitor{n}@example.com'
+            with self.subTest(provider=provider), patch(f'APP.main.auth.exchange_{provider}_code', return_value={'email':email,'provider_user_id':str(n)}), \
+                 patch('APP.demo_access.notify_admin_of_pending_account') as told, patch('APP.main.notify_admin_of_pending_account') as told_main:
                 response = self.client.post(f'/auth/{provider}/callback', json={'code':'test','redirect_uri':'http://localhost/callback'})
-                self.assertEqual(response.status_code, 403)
-                self.assertIsNone(db.get_user_by_email('visitor@example.com'))
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json()['status'], 'pending')
+                self.assertEqual(db.get_user_by_email(email)['status'], 'pending')
+                self.assertEqual(told_main.call_count, 1)
 
     def test_existing_member_can_log_in(self):
         db.create_user('member@example.com', password_hash=auth.hash_password('TestPassword123'), email_verified=True)

@@ -171,8 +171,9 @@ class SignupApiTest(Isolated):
     def signup(self, email, password=STRONG, **extra):
         return self.client.post("/auth/signup", json={"email": email, "password": password, **extra})
 
-    def test_unapproved_people_cannot_sign_up_and_nothing_is_created(self):
-        self.assertEqual(self.signup("judge@example.org").status_code, 403)
+    def test_unapproved_people_can_sign_up_and_no_account_exists_before_the_code(self):
+        # Review mode: anyone may sign up; the account will start pending.
+        self.assertEqual(self.signup("judge@example.org").status_code, 201)
         self.assertIsNone(db.get_user_by_email("judge@example.org"))
 
     def test_bad_email_or_weak_password_is_refused_before_anything_else(self):
@@ -191,9 +192,9 @@ class SignupApiTest(Isolated):
 
     def test_one_inbox_cannot_hold_two_accounts(self):
         db.approve_access("john.doe@gmail.com")
-        self.assertEqual(self.signup("john.doe@gmail.com").status_code, 201)
-        user = db.get_user_by_email("john.doe@gmail.com")
-        db.set_email_verified(user["id"])
+        with patch("APP.main.auth.generate_otp_code", return_value="123456"):
+            self.assertEqual(self.signup("john.doe@gmail.com").status_code, 201)
+        self.assertEqual(self.client.post("/auth/verify-otp", json={"email": "john.doe@gmail.com", "code": "123456"}).status_code, 200)
         self.sent.reset_mock()
         r = self.signup("johndoe+again@gmail.com")
         self.assertEqual(r.status_code, 201)               # same answer, so it can't probe which inboxes exist
@@ -201,7 +202,7 @@ class SignupApiTest(Isolated):
         with db._connect() as conn:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM users").fetchone()[0], 1)
 
-    def test_pressing_sign_up_twice_at_once_makes_one_account_and_one_code(self):
+    def test_pressing_sign_up_twice_at_once_holds_one_sign_up_and_sends_one_code(self):
         db.approve_access("judge@example.org")
         results = []
         threads = [threading.Thread(target=lambda: results.append(self.signup("judge@example.org").status_code)) for _ in range(4)]
@@ -211,7 +212,8 @@ class SignupApiTest(Isolated):
             t.join()
         self.assertEqual(results, [201] * 4)
         with db._connect() as conn:
-            self.assertEqual(conn.execute("SELECT COUNT(*) FROM users").fetchone()[0], 1)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM users").fetchone()[0], 0)            # none until the code is entered
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM pending_signups").fetchone()[0], 1)
         self.assertEqual(self.sent.call_count, 1)
 
     def test_the_bot_check_is_required_when_configured(self):
@@ -267,10 +269,10 @@ class ApprovalFlowTest(Isolated):
     def test_site_approval_end_to_end(self):
         token = unquote(self.request_access().split("token=", 1)[1])
         status = self.client.get("/access/approval", params={"token": token})
-        self.assertEqual(status.json(), {"email": "judge@example.org", "approved": False})
+        self.assertEqual(status.json(), {"email": "judge@example.org", "approved": False, "account": False})
         self.assertFalse(db.is_access_approved("judge@example.org"))       # looking approves nobody
         done = self.client.post("/access/approval", json={"token": token})
-        self.assertEqual(done.json(), {"email": "judge@example.org", "approved": True, "newly": True})
+        self.assertEqual(done.json(), {"email": "judge@example.org", "approved": True, "newly": True, "account": False})
         self.assertTrue(db.is_access_approved("judge@example.org"))
         invite = self.mail.begin_send.call_args.args[0]
         self.assertEqual(invite["recipients"]["to"], [{"address": "judge@example.org"}])

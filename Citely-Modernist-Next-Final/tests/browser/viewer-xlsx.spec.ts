@@ -258,8 +258,10 @@ test('dark mode keeps the sheet white; zoom scales rows', async ({page}) => {
   const bg = await grid(page).evaluate(el => getComputedStyle(el).backgroundColor);
   expect(bg).toBe('rgb(255, 255, 255)');
   const before = await cell(page, 1, 0).boundingBox();
+  // The View menu stays open while zooming, so both steps happen in one visit.
   await page.locator('[data-dx-pop="view"]').click();await page.locator('[data-zoom="10"]').click();
-  await page.locator('[data-dx-pop="view"]').click();await page.locator('[data-zoom="10"]').click();
+  await expect(page.locator('#dx-pop-view')).toBeVisible();
+  await page.locator('[data-zoom="10"]').click();
   await expect.poll(async () => (await cell(page, 1, 0).boundingBox())!.height).toBeGreaterThan(before!.height * 1.15);
 });
 

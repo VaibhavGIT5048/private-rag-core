@@ -53,8 +53,11 @@ export default function Landing() {
               place.
             </p>
             <div className="hero-ctas">
-              <a className="btn primary" href={asset("/try-demo/")}>
-                Try demo <span>↗</span>
+              <a className="btn primary" href={asset("/signin/") + "?mode=signup"}>
+                Sign up <span>↗</span>
+              </a>
+              <a className="btn outline" href={asset("/try-demo/")}>
+                Request demo <span>↗</span>
               </a>
               <a className="text-link" href="#film">
                 Watch the demo <span>▷</span>
@@ -130,9 +133,14 @@ export default function Landing() {
             <br />
             <em>Find your clarity.</em>
           </h2>
-          <a className="btn primary" href={asset("/try-demo/")}>
-            Try demo <span>↗</span>
-          </a>
+          <div className="closing-ctas">
+            <a className="btn primary" href={asset("/signin/") + "?mode=signup"}>
+              Sign up <span>↗</span>
+            </a>
+            <a className="btn outline" href={asset("/try-demo/")}>
+              Request demo <span>↗</span>
+            </a>
+          </div>
         </div>
         <a
           className="closing-arrow"

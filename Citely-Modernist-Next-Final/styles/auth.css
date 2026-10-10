@@ -562,3 +562,23 @@
 .password-checklist li.ok { color: #2f8f4e; }
 .turnstile-slot { margin: 4px 0 14px; min-height: 65px; }
 @media (prefers-reduced-motion: reduce) { .password-meter span::after { transition: none; } }
+
+/* Sign-in code step: "Trust this browser for 30 days". */
+.trust-check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 14px 0 4px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.trust-check input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--red);
+  flex: none;
+}
+.code-step .auth-subtitle strong { color: var(--ink); }
+/* Review screen: the demo button sits on its own line, actions under it. */
+.review-page .submit-button { margin: 8px 0 6px; }
+.review-page a:not(.btn) { color: var(--red); }

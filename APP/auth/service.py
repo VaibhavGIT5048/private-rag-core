@@ -21,7 +21,7 @@ from datetime import datetime, timedelta, timezone
 import bcrypt
 import httpx
 import jwt
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from APP import db
@@ -207,7 +207,39 @@ def decode_access_token(token: str) -> dict:
 _bearer_scheme = HTTPBearer(auto_error=False)
 
 
-def get_current_user(credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme)):
+# Paths a signed-in account may reach before it is approved (or after it is
+# declined): enough to see its own status, nothing that touches documents.
+ACCOUNT_OPEN_PATHS = frozenset({"/me", "/me/usage", "/me/heartbeat", "/me/sign-out-everywhere", "/auth/accept-privacy-policy"})
+
+SUSPENDED_DETAIL = "This account is suspended. If you think this is a mistake, contact hello@citelyapp.tech."
+STATUS_DETAILS = {
+    "pending": "Your account is under review. We'll email you when it's approved.",
+    "declined": "Your account wasn't approved this time.",
+}
+
+
+def account_block(user, path: str | None = None) -> HTTPException | None:
+    """Why this account may not proceed, or None. A suspended account is
+    stopped everywhere; a pending or declined one only outside its own
+    account endpoints."""
+    state = user["status"] if "status" in user.keys() else "approved"
+    if state == "suspended":
+        return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=SUSPENDED_DETAIL,
+                             headers={"X-Citely-Account": "suspended"})
+    if state in STATUS_DETAILS and path not in ACCOUNT_OPEN_PATHS:
+        return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=STATUS_DETAILS[state],
+                             headers={"X-Citely-Account": state})
+    return None
+
+
+def refuse_suspended(user) -> None:
+    """Sign-in step: a suspended account is given no token."""
+    if (user["status"] if "status" in user.keys() else "approved") == "suspended":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=SUSPENDED_DETAIL,
+                            headers={"X-Citely-Account": "suspended"})
+
+
+def get_current_user(request: Request, credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme)):
     """FastAPI dependency replacing the old require_api_key check everywhere.
 
     Every route that used to depend on require_api_key now depends on this
@@ -238,4 +270,9 @@ def get_current_user(credentials: HTTPAuthorizationCredentials | None = Depends(
     if payload.get("tv", 0) != user["token_version"]:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session no longer valid — please sign in again")
 
+    blocked = account_block(user, request.url.path)
+    if blocked is not None:
+        raise blocked
+    from APP import activity
+    activity.seen(user["id"])
     return user

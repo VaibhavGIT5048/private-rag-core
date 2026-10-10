@@ -7,8 +7,8 @@ import { ensureAwake } from "@/lib/wake";
 
 type State =
   | { step: "loading" }
-  | { step: "ask"; email: string }
-  | { step: "done"; email: string; newly: boolean }
+  | { step: "ask"; email: string; account: boolean }
+  | { step: "done"; email: string; newly: boolean; account: boolean }
   | { step: "already"; email: string }
   | { step: "error"; message: string };
 
@@ -27,7 +27,7 @@ export function ApprovePage() {
     const c = new AbortController();
     ensureAwake({ signal: c.signal, onState: (s) => setWaking(s === "waking") })
       .then(() => getApproval(token))
-      .then((r) => setState(r.approved ? { step: "already", email: r.email } : { step: "ask", email: r.email }))
+      .then((r) => setState(r.approved ? { step: "already", email: r.email } : { step: "ask", email: r.email, account: !!r.account }))
       .catch((e) => { if (!c.signal.aborted) setState({ step: "error", message: e.message || "Could not open this link. Try again." }); })
       .finally(() => setWaking(false));
     return () => c.abort();
@@ -39,7 +39,7 @@ export function ApprovePage() {
     setBusy(true);
     try {
       const r = await approveAccess(token);
-      setState({ step: "done", email: r.email, newly: !!r.newly });
+      setState({ step: "done", email: r.email, newly: !!r.newly, account: !!r.account });
     } catch (e) {
       pressed.current = false;
       setBusy(false);
@@ -51,15 +51,18 @@ export function ApprovePage() {
     <section className="account-simple approve-page" aria-live="polite">
       {state.step === "loading" && (<><h1>Opening the request…</h1><p>{waking ? "The server is waking up. This takes about half a minute." : "One moment."}</p></>)}
       {state.step === "ask" && (<>
-        <span className="eyebrow">ACCESS REQUEST</span>
-        <h1>Approve access?</h1>
-        <p>Allow <strong>{state.email}</strong> to create a Citely account. They&rsquo;ll get an email inviting them to sign up.</p>
+        <span className="eyebrow">{state.account ? "ACCOUNT REVIEW" : "ACCESS REQUEST"}</span>
+        <h1>{state.account ? "Approve this account?" : "Approve access?"}</h1>
+        {state.account
+          ? <p>Let <strong>{state.email}</strong> start using Citely. They&rsquo;ll get an email saying they&rsquo;re approved.</p>
+          : <p>Allow <strong>{state.email}</strong> to create a Citely account. They&rsquo;ll get an email inviting them to sign up.</p>}
         <button className="btn primary" onClick={approve} disabled={busy}>{busy ? "Approving…" : "Approve"}</button>
       </>)}
       {state.step === "done" && (<>
         <span className="eyebrow">APPROVED</span>
-        <h1>{state.email} can now sign up.</h1>
-        <p>{state.newly ? "We've emailed them the sign-up link." : "They were already approved; no second email was sent."}</p>
+        <h1>{state.account ? `${state.email} is approved.` : `${state.email} can now sign up.`}</h1>
+        <p>{!state.newly ? "They were already approved; no second email was sent."
+          : state.account ? "We've emailed them that they can sign in." : "We've emailed them the sign-up link."}</p>
         <Link className="btn" href="/">Go to Citely</Link>
       </>)}
       {state.step === "already" && (<>

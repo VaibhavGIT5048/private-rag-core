@@ -1,0 +1,680 @@
+"use client";
+// Citely admin console (admin.citelyapp.tech). One session per environment
+// (prod, dev, hack): each is its own server, database and accounts, so the
+// console signs in to each separately and labels everything with where it
+// came from. Only the Citely admin account gets past the server's checks.
+
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { ThemeButton } from "./Shell";
+import { asset } from "@/lib/config";
+import { AdminError, adminEnvs, api, emailFor, enterCode, googleCallback, googleEnabled, googleUrl, resendCode,
+  signIn, signOutOf, tokenFor, type AdminEnv } from "@/lib/admin";
+
+type Section = "overview" | "pending" | "users" | "activity" | "requests" | "samples" | "database" | "server";
+const SECTIONS: [Section, string][] = [["overview", "Overview"], ["pending", "Pending review"], ["users", "Users"], ["activity", "Activity"],
+  ["requests", "Demo requests"], ["samples", "Samples"], ["database", "Database"], ["server", "Server"]];
+
+// ---- formatting ---------------------------------------------------------------
+
+const ago = (iso?: string | null) => {
+  if (!iso) return "never";
+  const s = (Date.now() - new Date(iso).getTime()) / 1000;
+  if (s < 60) return "just now";
+  if (s < 3600) return Math.floor(s / 60) + " min ago";
+  if (s < 86400) return Math.floor(s / 3600) + " h ago";
+  return Math.floor(s / 86400) + " d ago";
+};
+const when = (iso?: string | null) => (iso ? new Date(iso).toLocaleString([], { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : "—");
+const bytes = (n?: number | null) => {
+  if (n == null) return "—";
+  if (n < 1024) return n + " B";
+  if (n < 1048576) return (n / 1024).toFixed(1) + " KB";
+  if (n < 1073741824) return (n / 1048576).toFixed(1) + " MB";
+  return (n / 1073741824).toFixed(2) + " GB";
+};
+const duration = (s?: number | null) => {
+  if (s == null) return "—";
+  if (s < 60) return s + " s";
+  if (s < 3600) return Math.floor(s / 60) + " min";
+  if (s < 86400) return Math.floor(s / 3600) + " h " + Math.floor((s % 3600) / 60) + " min";
+  return Math.floor(s / 86400) + " d " + Math.floor((s % 86400) / 3600) + " h";
+};
+const EVENT_LABELS: Record<string, string> = {
+  "auth.login": "Signed in", "auth.login_failed": "Sign-in failed", "auth.login_blocked": "Blocked sign-in", "auth.login_code_sent": "Sign-in code sent",
+  "auth.signup": "Account created", "auth.signup_started": "Sign-up started", "auth.signed_out_everywhere": "Signed out everywhere",
+  "upload": "Upload", "question": "Question", "document.deleted": "Document deleted", "session.start": "Visit", "demo.request": "Demo request",
+  "server.start": "Server started", "admin.approve": "Approved", "admin.decline": "Declined", "admin.suspend": "Suspended", "admin.unsuspend": "Unsuspended",
+  "admin.delete": "Account deleted", "admin.approve_request": "Request approved", "admin.revoke_browsers": "Browsers revoked",
+  "admin.sample_added": "Sample added", "admin.sample_deleted": "Sample deleted", "email.failed": "Email not delivered",
+};
+const eventLabel = (t: string) => EVENT_LABELS[t] || t;
+const detailText = (d: any) => (d ? Object.entries(d).map(([k, v]) => `${k.replace(/_/g, " ")}: ${v}`).join(" · ") : "");
+
+// ---- small pieces ---------------------------------------------------------------
+
+function Status({ value }: { value: string }) {
+  return <span className={"adm-status s-" + value}><i aria-hidden="true" />{value}</span>;
+}
+function Tile({ label, value, note }: { label: string; value: ReactNode; note?: ReactNode }) {
+  return <div className="adm-tile"><span className="adm-label">{label}</span><strong>{value}</strong>{note ? <small>{note}</small> : null}</div>;
+}
+function Problem({ error, retry }: { error: string; retry?: () => void }) {
+  return <div className="adm-problem" role="alert"><p>{error}</p>{retry && <button className="adm-btn" onClick={retry}>Try again</button>}</div>;
+}
+function Loading() { return <p className="adm-muted" role="status">Loading…</p>; }
+
+/** One series of daily counts as thin bars, with a hover readout and a table
+ *  for screen readers. Each chart is its own measure (no shared scale). */
+function DailyBars({ title, days, field }: { title: string; days: any[]; field: string }) {
+  const [hover, setHover] = useState<number | null>(null);
+  const values = days.map((d) => Number(d[field]) || 0);
+  const max = Math.max(1, ...values), total = values.reduce((a, b) => a + b, 0);
+  const W = 280, H = 84, gap = 2, bw = (W - gap * (values.length - 1)) / Math.max(1, values.length);
+  const shown = hover ?? values.length - 1;
+  return (
+    <figure className="adm-chart">
+      <figcaption><span className="adm-label">{title}</span><strong>{total}</strong><small>in {days.length} days</small></figcaption>
+      <div className="adm-chart-read" aria-hidden="true">{days[shown] ? `${new Date(days[shown].day).toLocaleDateString([], { day: "numeric", month: "short" })}: ${values[shown]}` : ""}</div>
+      <svg viewBox={`0 0 ${W} ${H + 1}`} role="img" aria-label={`${title}: ${total} over ${days.length} days, most ${max} on one day`} onMouseLeave={() => setHover(null)}>
+        <line x1="0" x2={W} y1={H + 0.5} y2={H + 0.5} className="adm-axis" />
+        {values.map((v, i) => {
+          const h = v ? Math.max(2, (v / max) * (H - 4)) : 0;
+          return (
+            <g key={i} onMouseEnter={() => setHover(i)}>
+              <rect x={i * (bw + gap)} y="0" width={bw} height={H} fill="transparent" />
+              {h > 0 && <rect className={"adm-bar" + (hover === i ? " on" : "")} x={i * (bw + gap)} y={H - h} width={bw} height={h} rx="2" />}
+            </g>
+          );
+        })}
+      </svg>
+      <div className="adm-chart-ends" aria-hidden="true"><span>{days[0] ? new Date(days[0].day).toLocaleDateString([], { day: "numeric", month: "short" }) : ""}</span><span>today</span></div>
+      <table className="sr-only"><caption>{title} per day</caption><tbody>{days.map((d, i) => <tr key={d.day}><th>{d.day}</th><td>{values[i]}</td></tr>)}</tbody></table>
+    </figure>
+  );
+}
+
+// ---- sign-in ---------------------------------------------------------------
+
+/** "t••••@example.com": enough to recognise the account, not the whole address. */
+const maskEmail = (email: string) => {
+  const [local, domain] = email.split("@");
+  return domain ? `${local.slice(0, 1)}••••@${domain}` : email;
+};
+
+function GoogleLogo() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18">
+      <path d="M21.6 12.23c0-.71-.06-1.39-.18-2.05H12v3.88h5.38a4.6 4.6 0 0 1-2 3.02v2.51h3.24c1.89-1.74 2.98-4.3 2.98-7.36Z" fill="var(--provider-4285F4)" />
+      <path d="M12 22c2.7 0 4.96-.89 6.62-2.41l-3.24-2.51c-.89.6-2.03.96-3.38.96-2.6 0-4.81-1.76-5.6-4.12H3.05v2.59A10 10 0 0 0 12 22Z" fill="var(--provider-34A853)" />
+      <path d="M6.4 13.92a6 6 0 0 1 0-3.84V7.49H3.05a10 10 0 0 0 0 9.02l3.35-2.59Z" fill="var(--provider-FBBC05)" />
+      <path d="M12 5.96c1.47 0 2.79.51 3.82 1.51l2.87-2.87A9.6 9.6 0 0 0 12 2a10 10 0 0 0-8.95 5.49l3.35 2.59C7.19 7.72 9.4 5.96 12 5.96Z" fill="var(--provider-EA4335)" />
+    </svg>
+  );
+}
+
+/** The signed-in account for this environment, behind an initial: the full
+ *  address isn't on screen all the time. */
+function AccountMenu({ env, email, onSignOut }: { env: AdminEnv; email: string; onSignOut: () => void }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: PointerEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false); };
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    addEventListener("pointerdown", away);
+    addEventListener("keydown", esc);
+    return () => { removeEventListener("pointerdown", away); removeEventListener("keydown", esc); };
+  }, [open]);
+  return (
+    <div className="adm-account" ref={box}>
+      <button className="adm-avatar" aria-label={`Account for ${env.name}`} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        {email.slice(0, 1).toUpperCase()}
+      </button>
+      {open && (
+        <div className="adm-menu" role="menu">
+          <span className="adm-label">SIGNED IN TO {env.name.toUpperCase()}</span>
+          <span className="adm-menu-email">{maskEmail(email)}</span>
+          <button role="menuitem" onClick={() => { setOpen(false); onSignOut(); }}>Sign out of {env.name}</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+type Challenge = { ticket: string; sentTo: string };
+
+function SignInPanel({ env, onDone, initial = null }: { env: AdminEnv; onDone: () => void; initial?: Challenge | null }) {
+  const [email, setEmail] = useState(emailFor(env.id) || ""), [password, setPassword] = useState(""),
+    [challenge, setChallenge] = useState<Challenge | null>(initial),
+    [code, setCode] = useState(""), [trust, setTrust] = useState(true), [busy, setBusy] = useState(false), [error, setError] = useState("");
+  const run = async (fn: () => Promise<void>) => { setBusy(true); setError(""); try { await fn(); } catch (e) { setError((e as Error).message); } finally { setBusy(false); } };
+  const after = (step: any) => { if (step.done) onDone(); else { setChallenge({ ticket: step.ticket, sentTo: step.sentTo }); setCode(""); } };
+  const submit = (e: FormEvent) => { e.preventDefault(); return run(async () => after(await signIn(env, email.trim(), password))); };
+  const confirm = (e: FormEvent) => { e.preventDefault(); return run(async () => after(await enterCode(env, challenge!.ticket, code, trust))); };
+  return (
+    <section className="adm-signin">
+      <span className="adm-label">ADMIN · {env.name.toUpperCase()}</span>
+      {challenge ? (<>
+        <h1>Check your inbox.</h1>
+        <p className="adm-muted">Enter the 6-digit code sent to <strong>{challenge.sentTo}</strong>.</p>
+        <form onSubmit={confirm}>
+          <label className="adm-field"><span>Sign-in code</span>
+            <input inputMode="numeric" autoComplete="one-time-code" maxLength={6} required autoFocus value={code}
+              onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))} /></label>
+          <label className="adm-check"><input type="checkbox" checked={trust} onChange={(e) => setTrust(e.target.checked)} /> Trust this browser for 30 days</label>
+          <button className="adm-btn primary" disabled={busy || code.length !== 6}>{busy ? "Please wait…" : "Verify and continue"}</button>
+        </form>
+        <div className="adm-row">
+          <button className="adm-link" disabled={busy} onClick={() => run(async () => { const r = await resendCode(env, challenge.ticket); setChallenge({ ticket: r.ticket, sentTo: r.sent_to }); })}>Resend code</button>
+          <button className="adm-link" disabled={busy} onClick={() => setChallenge(null)}>Back</button>
+        </div>
+      </>) : (<>
+        <h1>Sign in to {env.name}.</h1>
+        <p className="adm-muted">Each environment has its own server, database and sign-in. Use the Citely admin account{env.site ? <> for <strong>{env.site.replace(/^https?:\/\//, "")}</strong></> : null}.</p>
+        {googleEnabled() && (<>
+          <button className="adm-btn adm-google" disabled={busy} onClick={() => { location.assign(googleUrl(env)); }}><GoogleLogo />Continue with Google</button>
+          <div className="adm-divider"><span>or with email</span></div>
+        </>)}
+        <form onSubmit={submit}>
+          <label className="adm-field"><span>Email</span><input type="email" autoComplete="email" required value={email} onChange={(e) => setEmail(e.target.value)} /></label>
+          <label className="adm-field"><span>Password</span><input type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} /></label>
+          <button className="adm-btn primary" disabled={busy}>{busy ? "Signing in… (a sleeping server takes a moment)" : "Sign in"}</button>
+        </form>
+      </>)}
+      {error && <p className="adm-error" role="alert">{error}</p>}
+    </section>
+  );
+}
+
+// ---- data hook ---------------------------------------------------------------
+
+function useLoad<T>(load: () => Promise<T>, deps: unknown[]) {
+  const [data, setData] = useState<T | null>(null), [error, setError] = useState(""), [busy, setBusy] = useState(true);
+  const seq = useRef(0);
+  const reload = useCallback(async () => {
+    const n = ++seq.current; setBusy(true); setError("");
+    try { const d = await load(); if (n === seq.current) setData(d); }
+    catch (e) { if (n === seq.current) setError((e as Error).message); }
+    finally { if (n === seq.current) setBusy(false); }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, deps);
+  useEffect(() => { void reload(); }, [reload]);
+  return { data, error, busy, reload, setData };
+}
+
+// ---- sections ---------------------------------------------------------------
+
+function Overview({ env }: { env: AdminEnv }) {
+  const { data, error, busy, reload } = useLoad(() => api.overview(env), [env.id]);
+  if (error) return <Problem error={error} retry={reload} />;
+  if (!data) return <Loading />;
+  const u = data.users, days = data.per_day as any[], today = days[days.length - 1] || {}, lim = data.limits;
+  return (
+    <div className="adm-stack" aria-busy={busy}>
+      <div className="adm-tiles">
+        <Tile label="USERS" value={u.total} note={`${u.new_24h} new today · ${u.new_7d} this week`} />
+        <Tile label="ONLINE NOW" value={u.online_now} note={`${u.active_24h} active in 24 h`} />
+        <Tile label="PENDING REVIEW" value={u.by_status.pending} note={`${u.by_status.declined} declined · ${u.by_status.suspended} suspended`} />
+        <Tile label="DEMO REQUESTS" value={u.demo_requests_pending} note={`${u.demo_requests_total} in total`} />
+        <Tile label="DOCUMENTS" value={u.documents} note={`${today.uploads || 0} added today`} />
+        <Tile label="QUESTIONS" value={u.questions} note={`${today.questions || 0} asked today`} />
+      </div>
+      <div className="adm-charts">
+        <DailyBars title="UPLOADS" days={days} field="uploads" />
+        <DailyBars title="QUESTIONS" days={days} field="questions" />
+        <DailyBars title="SIGN-UPS" days={days} field="signups" />
+        <DailyBars title="API REQUESTS" days={days} field="requests" />
+      </div>
+      <div className="adm-card">
+        <span className="adm-label">LIMITS · {lim.enabled ? "ON" : "OFF"}</span>
+        <p className="adm-muted">Each account: {lim.uploads_per_account} uploads, {lim.questions_per_account} questions, files up to {lim.max_upload_mb} MB and {lim.max_pages} pages.
+          Everyone together, per day: {lim.uploads_per_day} uploads ({data.usage_today?.upload ?? 0} used today) and {lim.questions_per_day} questions ({data.usage_today?.question ?? 0} used today).</p>
+        <p className="adm-muted">API errors today: {today.errors || 0}.</p>
+      </div>
+    </div>
+  );
+}
+
+function UserDetail({ env, id, onClose, onChanged }: { env: AdminEnv; id: string; onClose: () => void; onChanged: () => void }) {
+  const { data, error, reload } = useLoad(() => api.user(env, id), [env.id, id]);
+  const [busy, setBusy] = useState(false), [note, setNote] = useState("");
+  useEffect(() => {
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    addEventListener("keydown", esc);
+    return () => removeEventListener("keydown", esc);
+  }, [onClose]);
+  const act = async (fn: () => Promise<any>, done: string) => {
+    setBusy(true); setNote("");
+    try { await fn(); setNote(done); await reload(); onChanged(); } catch (e) { setNote((e as Error).message); } finally { setBusy(false); }
+  };
+  const remove = async (typed: string) => {
+    setBusy(true); setNote("");
+    try { await api.deleteUser(env, id, typed); onChanged(); onClose(); } catch (e) { setNote((e as Error).message); setBusy(false); }
+  };
+  if (error) return <aside className="adm-drawer"><button className="adm-link" onClick={onClose}>Close</button><Problem error={error} retry={reload} /></aside>;
+  if (!data) return <aside className="adm-drawer"><Loading /></aside>;
+  const u = data.user, isAdmin = !!u.is_admin;
+  return (
+    <aside className="adm-drawer" aria-label={"Account " + u.email}>
+      <div className="adm-drawer-head"><div><span className="adm-label">ACCOUNT · {env.name.toUpperCase()}</span><h2>{u.email}</h2></div><button className="adm-link" onClick={onClose}>Close</button></div>
+      <div className="adm-row"><Status value={u.status} />{u.status_reason && <small className="adm-muted">Reason: {u.status_reason}</small>}</div>
+      {!isAdmin && (
+        <div className="adm-actions">
+          {u.status !== "approved" && u.status !== "suspended" && <button className="adm-btn primary" disabled={busy} onClick={() => act(() => api.setStatus(env, id, "approve"), "Approved. They've been emailed.")}>Approve</button>}
+          {u.status === "pending" && <button className="adm-btn" disabled={busy} onClick={() => act(() => api.setStatus(env, id, "decline"), "Declined. They've been sent a polite note.")}>Decline</button>}
+          {u.status === "suspended"
+            ? <button className="adm-btn" disabled={busy} onClick={() => act(() => api.setStatus(env, id, "unsuspend"), "Unsuspended.")}>Unsuspend</button>
+            : <button className="adm-btn" disabled={busy} onClick={() => { const reason = prompt("Reason for suspending (shown to you only):") ?? ""; act(() => api.setStatus(env, id, "suspend", reason || undefined), "Suspended. They're signed out everywhere."); }}>Suspend</button>}
+          <button className="adm-btn" disabled={busy || !data.trusted_browsers?.length} onClick={() => act(() => api.revokeBrowsers(env, id), "Trusted browsers revoked.")}>Revoke trusted browsers</button>
+          <button className="adm-btn danger" disabled={busy} onClick={() => { const typed = prompt(`This permanently deletes ${u.email} and all their documents, chats, notes and highlights.\n\nType their email to confirm:`); if (typed) remove(typed); }}>Delete account</button>
+        </div>
+      )}
+      {isAdmin && <p className="adm-muted">This is the admin account; it can't be changed here.</p>}
+      {note && <p className="adm-note" role="status">{note}</p>}
+      <dl className="adm-facts">
+        <dt>Joined</dt><dd>{when(u.created_at)}</dd>
+        <dt>Last seen</dt><dd>{ago(u.last_seen_at)}</dd>
+        <dt>Sign-in</dt><dd>{[u.has_password ? "email" : null, ...(data.providers || [])].filter(Boolean).join(", ") || "—"}</dd>
+        <dt>Documents</dt><dd>{data.documents.length}</dd>
+        <dt>Questions</dt><dd>{data.questions}</dd>
+        <dt>Highlights · notes</dt><dd>{data.highlights} · {data.notes}</dd>
+        <dt>Storage</dt><dd>{bytes(data.storage_bytes)}</dd>
+      </dl>
+      {data.documents.length > 0 && (<><span className="adm-label">DOCUMENTS</span>
+        <ul className="adm-list">{data.documents.map((d: any) => <li key={d.id}><span>{d.filename}</span><small>{d.pages ?? "?"} pages · {when(d.ingested_at)}</small></li>)}</ul></>)}
+      <span className="adm-label">TRUSTED BROWSERS</span>
+      {data.trusted_browsers?.length
+        ? <ul className="adm-list">{data.trusted_browsers.map((b: any) => <li key={b.id}><span>{b.label || "Browser"}</span><small>until {when(b.expires_at)}</small></li>)}</ul>
+        : <p className="adm-muted">None.</p>}
+      <span className="adm-label">RECENT ACTIVITY</span>
+      <ul className="adm-feed">{data.events.slice(0, 30).map((e: any) => <EventRow key={e.id} e={e} />)}</ul>
+    </aside>
+  );
+}
+
+function EventRow({ e }: { e: any }) {
+  return (
+    <li className="adm-event">
+      <time title={e.at}>{when(e.at)}</time>
+      <strong>{eventLabel(e.type)}</strong>
+      <span className="adm-ev-who">{e.email || "—"}</span>
+      <span className="adm-ev-where">{[e.country, e.timezone].filter(Boolean).join(" · ") || ""}</span>
+      <small>{detailText(e.detail)}</small>
+    </li>
+  );
+}
+
+function Users({ env, pendingOnly = false }: { env: AdminEnv; pendingOnly?: boolean }) {
+  const [query, setQuery] = useState(""), [status, setStatus] = useState(pendingOnly ? "pending" : ""), [open, setOpen] = useState<string | null>(null);
+  const [debounced, setDebounced] = useState("");
+  useEffect(() => { const t = setTimeout(() => setDebounced(query), 300); return () => clearTimeout(t); }, [query]);
+  const { data, error, busy, reload } = useLoad(() => api.users(env, { query: debounced, status }), [env.id, debounced, status]);
+  const [rowBusy, setRowBusy] = useState<string | null>(null), [note, setNote] = useState("");
+  const quick = async (id: string, action: string, done: string) => {
+    setRowBusy(id); setNote("");
+    try { await api.setStatus(env, id, action); setNote(done); await reload(); } catch (e) { setNote((e as Error).message); } finally { setRowBusy(null); }
+  };
+  return (
+    <div className="adm-stack">
+      {!pendingOnly && (
+        <div className="adm-filters">
+          <input className="adm-search" type="search" placeholder="Search by email" aria-label="Search users" value={query} onChange={(e) => setQuery(e.target.value)} />
+          <div className="adm-seg" role="group" aria-label="Status">
+            {[["", "All"], ["approved", "Approved"], ["pending", "Pending"], ["declined", "Declined"], ["suspended", "Suspended"]].map(([v, n]) =>
+              <button key={v} className={status === v ? "on" : ""} aria-pressed={status === v} onClick={() => setStatus(v)}>{n}</button>)}
+          </div>
+        </div>
+      )}
+      {note && <p className="adm-note" role="status">{note}</p>}
+      {error ? <Problem error={error} retry={reload} /> : !data ? <Loading /> : data.items.length === 0 ? (
+        <p className="adm-empty">{pendingOnly ? "Nobody is waiting for review." : "No accounts match."}</p>
+      ) : (
+        <div className="adm-table-wrap" aria-busy={busy}>
+          <table className="adm-table">
+            <thead><tr><th>Account</th><th>Status</th><th>Joined</th><th>Last seen</th><th className="num">Docs</th><th className="num">Questions</th><th>{pendingOnly ? "Review" : "Sign-in"}</th></tr></thead>
+            <tbody>{data.items.map((u: any) => (
+              <tr key={u.id} className={open === u.id ? "on" : ""}>
+                <td><button className="adm-link strong" onClick={() => setOpen(u.id)}>{u.email}</button>{u.is_admin && <span className="adm-tag">admin</span>}</td>
+                <td><Status value={u.status} /></td>
+                <td>{when(u.created_at)}</td>
+                <td>{u.online ? <span className="adm-online">online</span> : ago(u.last_seen_at)}</td>
+                <td className="num">{u.documents}</td><td className="num">{u.questions}</td>
+                <td>{pendingOnly
+                  ? <span className="adm-row"><button className="adm-btn primary small" disabled={rowBusy === u.id} onClick={() => quick(u.id, "approve", `${u.email} approved and emailed.`)}>Approve</button>
+                      <button className="adm-btn small" disabled={rowBusy === u.id} onClick={() => quick(u.id, "decline", `${u.email} declined; a polite note was sent.`)}>Decline</button></span>
+                  : [u.has_password ? "email" : null, ...(u.providers || [])].filter(Boolean).join(", ")}</td>
+              </tr>))}
+            </tbody>
+          </table>
+          <p className="adm-muted">{data.total} {data.total === 1 ? "account" : "accounts"}{data.total > data.items.length ? ` · showing ${data.items.length}` : ""}</p>
+        </div>
+      )}
+      {open && <UserDetail env={env} id={open} onClose={() => setOpen(null)} onChanged={reload} />}
+    </div>
+  );
+}
+
+const ACTIVITY_FILTERS: [string, string][] = [["", "All"], ["auth.login,auth.login_failed,auth.login_blocked", "Sign-ins"], ["auth.signup", "Sign-ups"],
+  ["upload", "Uploads"], ["question", "Questions"], ["session.start", "Visits"], ["demo.request", "Demo requests"], ["admin.", "Admin"], ["email.failed", "Email problems"], ["server.start", "Server"]];
+
+function Activity({ env }: { env: AdminEnv }) {
+  const [type, setType] = useState("");
+  const { data, error, busy, reload, setData } = useLoad(() => api.events(env, { type }), [env.id, type]);
+  const [more, setMore] = useState(false);
+  const loadMore = async () => {
+    if (!data?.items.length) return;
+    setMore(true);
+    try { const next = await api.events(env, { type, before_id: data.items[data.items.length - 1].id }); setData({ items: [...data.items, ...next.items] }); }
+    finally { setMore(false); }
+  };
+  return (
+    <div className="adm-stack">
+      <div className="adm-seg wrap" role="group" aria-label="Activity type">
+        {ACTIVITY_FILTERS.map(([v, n]) => <button key={n} className={type === v ? "on" : ""} aria-pressed={type === v} onClick={() => setType(v)}>{n}</button>)}
+      </div>
+      {error ? <Problem error={error} retry={reload} /> : !data ? <Loading /> : data.items.length === 0 ? <p className="adm-empty">Nothing yet.</p> : (<>
+        <ul className="adm-feed" aria-busy={busy}>{data.items.map((e: any) => <EventRow key={e.id} e={e} />)}</ul>
+        {data.items.length % 50 === 0 && <button className="adm-btn" disabled={more} onClick={loadMore}>{more ? "Loading…" : "Load more"}</button>}
+      </>)}
+      <p className="adm-fine">Country from the visitor&rsquo;s address via DB-IP Lite (IP Geolocation by DB-IP); the address itself is never stored.</p>
+    </div>
+  );
+}
+
+function Requests({ env }: { env: AdminEnv }) {
+  const { data, error, reload } = useLoad(() => api.demoRequests(env), [env.id]);
+  const [busy, setBusy] = useState<string | null>(null), [note, setNote] = useState("");
+  if (error) return <Problem error={error} retry={reload} />;
+  if (!data) return <Loading />;
+  return (
+    <div className="adm-stack">
+      {note && <p className="adm-note" role="status">{note}</p>}
+      {data.items.length === 0 ? <p className="adm-empty">No demo requests yet.</p> : (
+        <ul className="adm-cards">{data.items.map((r: any) => (
+          <li key={r.id} className="adm-card">
+            <div className="adm-row spread"><div><strong>{r.name}</strong> <span className="adm-muted">{r.email}</span></div><Status value={r.status} /></div>
+            <p>{r.comment}</p>
+            <div className="adm-row spread"><small className="adm-muted">{r.phone} · {when(r.at)}</small>
+              {r.status === "pending" && <button className="adm-btn primary small" disabled={busy === r.id} onClick={async () => {
+                setBusy(r.id); setNote("");
+                try { await api.approveRequest(env, r.id); setNote(`${r.email} approved and emailed.`); await reload(); } catch (e) { setNote((e as Error).message); } finally { setBusy(null); }
+              }}>Approve</button>}
+            </div>
+          </li>))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function Samples({ env }: { env: AdminEnv }) {
+  const { data, error, reload } = useLoad(() => api.samples(env), [env.id]);
+  const [busy, setBusy] = useState(false), [note, setNote] = useState("");
+  const input = useRef<HTMLInputElement>(null);
+  const upload = async (files: FileList | null) => {
+    if (!files?.length) return;
+    setBusy(true); setNote("");
+    const failed: string[] = [];
+    for (const f of Array.from(files)) { try { await api.addSample(env, f); } catch (e) { failed.push(`${f.name}: ${(e as Error).message}`); } }
+    setNote(failed.length ? "Not added: " + failed.join("; ") : `${files.length} sample${files.length === 1 ? "" : "s"} added.`);
+    if (input.current) input.current.value = "";
+    setBusy(false); await reload();
+  };
+  const groups = useMemo(() => {
+    const g: Record<string, any[]> = {};
+    for (const s of data?.items || []) (g[s.kind] ||= []).push(s);
+    return Object.entries(g).sort(([a], [b]) => a.localeCompare(b));
+  }, [data]);
+  if (error) return <Problem error={error} retry={reload} />;
+  return (
+    <div className="adm-stack">
+      <div className="adm-row spread">
+        <p className="adm-muted">Offered under &ldquo;Use a sample&rdquo; in Upload, sorted by type. Using one counts against the upload limit.</p>
+        <label className="adm-btn primary">
+          {busy ? "Uploading…" : "Add samples"}
+          <input ref={input} type="file" multiple accept=".pdf,.docx,.pptx,.xlsx" hidden disabled={busy} onChange={(e) => upload(e.target.files)} />
+        </label>
+      </div>
+      {note && <p className="adm-note" role="status">{note}</p>}
+      {!data ? <Loading /> : groups.length === 0 ? <p className="adm-empty">No samples yet. Add PDF, Word, PowerPoint or Excel files.</p> :
+        groups.map(([kind, items]) => (
+          <section key={kind} className="adm-card">
+            <span className="adm-label">{kind} · {items.length}</span>
+            <ul className="adm-list">{items.map((s: any) => (
+              <li key={s.id}>
+                <span>{s.name} <small className="adm-muted">{s.filename} · {bytes(s.bytes)}</small></span>
+                <span className="adm-row">
+                  <button className="adm-link" onClick={async () => { const name = prompt("Sample name", s.name); if (name && name.trim()) { await api.renameSample(env, s.id, name.trim()); await reload(); } }}>Rename</button>
+                  <button className="adm-link danger" onClick={async () => { if (confirm(`Remove “${s.name}” from the samples?`)) { await api.deleteSample(env, s.id); await reload(); } }}>Remove</button>
+                </span>
+              </li>))}
+            </ul>
+          </section>
+        ))}
+    </div>
+  );
+}
+
+function Database({ env }: { env: AdminEnv }) {
+  const { data, error, reload } = useLoad(() => api.database(env), [env.id]);
+  if (error) return <Problem error={error} retry={reload} />;
+  if (!data) return <Loading />;
+  const d = data.database, v = data.vectors, disk = data.storage.disk;
+  return (
+    <div className="adm-stack">
+      <div className="adm-tiles">
+        <Tile label="DATABASE" value={bytes(d.bytes)} note={`${d.engine} · last write ${ago(d.modified_at)}`} />
+        <Tile label="FILE STORAGE" value={disk ? bytes(disk.used_bytes) : "—"} note={disk ? `of ${bytes(disk.total_bytes)} (${Math.round((disk.used_bytes / disk.total_bytes) * 100)}% used)` : "unknown"} />
+        <Tile label="VECTORS" value={v?.error ? "unavailable" : v?.points ?? "—"} note={v?.error ? v.error : `${v?.collection} · ${v?.status}`} />
+      </div>
+      <div className="adm-two">
+        <section className="adm-card"><span className="adm-label">TABLES</span>
+          <table className="adm-table compact"><tbody>{Object.entries(d.tables).map(([t, n]) => <tr key={t}><td>{t}</td><td className="num">{String(n)}</td></tr>)}</tbody></table>
+        </section>
+        <section className="adm-card"><span className="adm-label">STORAGE BY AREA</span>
+          <table className="adm-table compact"><tbody>{Object.entries(data.storage.areas).map(([a, s]: [string, any]) => <tr key={a}><td>{a}</td><td className="num">{bytes(s.bytes)}</td><td className="num">{s.files} files</td></tr>)}</tbody></table>
+        </section>
+      </div>
+    </div>
+  );
+}
+
+function Server({ env }: { env: AdminEnv }) {
+  const { data, error, reload } = useLoad(() => api.server(env), [env.id]);
+  if (error) return <Problem error={error} retry={reload} />;
+  if (!data) return <Loading />;
+  const deps = Object.entries(data.dependencies || {}) as [string, any][];
+  return (
+    <div className="adm-stack">
+      <div className="adm-tiles">
+        <Tile label="STATUS" value={<Status value={data.readiness === "ready" ? "ready" : data.readiness || "up"} />} note={`up ${duration(data.uptime_seconds)}`} />
+        <Tile label="COLD STARTS" value={data.cold_starts_24h} note={`${data.cold_starts_7d} in 7 days · avg start ${data.average_startup_ms != null ? (data.average_startup_ms / 1000).toFixed(1) + " s" : "—"}`} />
+        <Tile label="ERRORS (24 H)" value={data.errors_24h} note={`${data.requests_since_start.requests} requests since start`} />
+        <Tile label="MEMORY PEAK" value={data.memory_peak_mb + " MB"} note={`Python ${data.python}`} />
+      </div>
+      <div className="adm-two">
+        <section className="adm-card"><span className="adm-label">VERSION</span>
+          <dl className="adm-facts"><dt>Image</dt><dd>{data.version}</dd><dt>Commit</dt><dd>{String(data.commit).slice(0, 7)}</dd>
+            <dt>Revision</dt><dd>{data.revision || "—"}</dd><dt>Started</dt><dd>{when(data.started_at)}</dd></dl>
+        </section>
+        <section className="adm-card"><span className="adm-label">DEPENDENCIES</span>
+          <dl className="adm-facts">{deps.map(([n, s]) => [<dt key={n + "t"}>{n}</dt>, <dd key={n + "d"}><Status value={s.state === "up" ? "ready" : s.state} /></dd>])}
+            <dt>Country lookup</dt><dd>{data.country_lookup?.loaded ? <Status value="ready" /> : <span className="adm-error">{data.country_lookup?.error || "not loaded"}</span>}</dd></dl>
+        </section>
+      </div>
+    </div>
+  );
+}
+
+// ---- all environments ---------------------------------------------------------------
+
+function AllEnvironments({ envs, onOpen }: { envs: AdminEnv[]; onOpen: (env: string) => void }) {
+  return (
+    <div className="adm-envs">
+      {envs.map((env) => <EnvCard key={env.id} env={env} onOpen={() => onOpen(env.id)} />)}
+    </div>
+  );
+}
+function EnvCard({ env, onOpen }: { env: AdminEnv; onOpen: () => void }) {
+  const signedIn = !!tokenFor(env.id);
+  const { data, error } = useLoad(async () => (signedIn ? api.overview(env) : null), [env.id, signedIn]);
+  const days = (data?.per_day as any[]) || [], today = days[days.length - 1] || {};
+  return (
+    <section className="adm-card adm-env">
+      <div className="adm-row spread"><div><span className="adm-label">{env.id.toUpperCase()}</span><h2>{env.name}</h2>{env.site && <a className="adm-muted" href={env.site} target="_blank" rel="noreferrer">{env.site.replace(/^https?:\/\//, "")}</a>}</div>
+        <button className="adm-btn small" onClick={onOpen}>{signedIn ? "Open" : "Sign in"}</button></div>
+      {!signedIn ? <p className="adm-muted">Not signed in to this environment.</p>
+        : error ? <p className="adm-error">{error}</p>
+        : !data ? <Loading />
+        : <dl className="adm-facts">
+            <dt>Users</dt><dd>{data.users.total}</dd><dt>Online now</dt><dd>{data.users.online_now}</dd>
+            <dt>Pending review</dt><dd>{data.users.by_status.pending}</dd><dt>Today</dt><dd>{today.uploads || 0} uploads · {today.questions || 0} questions</dd>
+            <dt>Errors today</dt><dd>{today.errors || 0}</dd></dl>}
+    </section>
+  );
+}
+
+// ---- the console ---------------------------------------------------------------
+
+type EnvState = "checking" | "signin" | "ready" | "notadmin" | "unavailable" | "error";
+
+export default function AdminApp() {
+  // Sessions live in this browser's storage, which the prebuilt page can't
+  // know: render the console only once mounted, so the first client render
+  // matches the static HTML (a mismatch makes React rebuild the whole page,
+  // theme included).
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
+  return mounted ? <Console /> : <div className="adm" aria-busy="true" />;
+}
+
+function Console() {
+  const envs = useMemo(() => adminEnvs(), []);
+  const [envId, setEnvId] = useState<string>(envs[0].id), [section, setSection] = useState<Section>("overview");
+  // The state belongs to the environment it was checked for, so switching
+  // never shows one environment's sections before the next is checked.
+  const [checked, setChecked] = useState<{ env: string; state: EnvState }>({ env: "", state: "checking" });
+  const [problem, setProblem] = useState(""), [tick, setTick] = useState(0);
+  const [googleCode, setGoogleCode] = useState<{ env: string; challenge: Challenge } | null>(null);
+  const [finishing, setFinishing] = useState<string | null>(null);
+  const env = envs.find((e) => e.id === envId) || envs[0];
+  const all = envId === "all";
+  const state: EnvState = checked.env === env.id ? checked.state : "checking";
+  const setState = useCallback((value: EnvState) => setChecked({ env: env.id, state: value }), [env.id]);
+
+  // #dev/users style links keep the place across reloads, and a typed or
+  // linked address (or back/forward) moves to that place.
+  useEffect(() => {
+    const follow = () => {
+      const [e, s] = location.hash.replace(/^#/, "").split("/");
+      if (e && (e === "all" || envs.some((x) => x.id === e))) setEnvId(e);
+      if (s && SECTIONS.some(([id]) => id === s)) setSection(s as Section);
+    };
+    follow();
+    addEventListener("hashchange", follow);
+    return () => removeEventListener("hashchange", follow);
+  }, [envs]);
+  useEffect(() => { history.replaceState(null, "", "#" + envId + (all ? "" : "/" + section)); }, [envId, section, all]);
+
+  // Back from Google: drop its one-time code from the address (staying on
+  // this page, so nothing navigates) and show that the sign-in is being finished (the server
+  // exchanges Google's code and sends the sign-in code) instead of the form.
+  useEffect(() => {
+    const params = new URLSearchParams(location.search), stateParam = params.get("state") || "";
+    if (!stateParam.startsWith("admin:")) return;
+    const target = stateParam.split(":")[1];
+    if (envs.some((e) => e.id === target)) setEnvId(target);
+    if (params.get("error")) {
+      setProblem(params.get("error") === "access_denied" ? "Google sign-in was cancelled." : "Google sign-in didn't complete: " + params.get("error"));
+      history.replaceState(null, "", location.pathname + "#" + target + "/overview");
+      return;
+    }
+    if (!params.get("code")) return;
+    setFinishing(target);
+    googleCallback(params).then((r) => {
+      history.replaceState(null, "", location.pathname + (r ? "#" + r.env.id + "/overview" : ""));
+      setFinishing(null);
+      if (!r) return;
+      setEnvId(r.env.id);
+      if (!r.step.done) setGoogleCode({ env: r.env.id, challenge: { ticket: r.step.ticket, sentTo: r.step.sentTo } });
+      setTick((t) => t + 1);
+    }).catch((e) => { setFinishing(null); setProblem(e.message); history.replaceState(null, "", location.pathname); });
+  }, [envs]);
+
+  // Is this environment signed in, and is the account its admin?
+  useEffect(() => {
+    if (all) return;
+    let live = true;
+    if (!tokenFor(env.id)) { setState("signin"); return; }
+    setState("checking");
+    api.overview(env).then(() => live && setState("ready")).catch((e: AdminError) => {
+      if (!live) return;
+      if (e.status === 401) setState("signin");
+      else if (e.status === 403) setState("notadmin");
+      else if (e.status === 404) setState("unavailable");
+      else { setState("error"); setProblem(e.message); }
+    });
+    return () => { live = false; };
+  }, [env, all, tick, setState]);
+
+  const pick = (id: string) => { setEnvId(id); setProblem(""); };
+  const signOut = () => { signOutOf(env.id); setState("signin"); };
+
+  return (
+    <div className="adm">
+      <header className="adm-top">
+        <div className="adm-brand"><img src={asset("/branding/citely-04-app-tile.svg")} alt="" width="28" height="28" /><span>Citely <b>Admin</b></span></div>
+        <nav className="adm-envtabs" aria-label="Environment">
+          {envs.map((e) => <button key={e.id} className={envId === e.id ? "on" : ""} aria-current={envId === e.id ? "page" : undefined} onClick={() => pick(e.id)}>{e.name}{tokenFor(e.id) ? <i className="adm-dot" aria-label="signed in" /> : null}</button>)}
+          {envs.length > 1 && <button className={all ? "on" : ""} aria-current={all ? "page" : undefined} onClick={() => pick("all")}>All environments</button>}
+        </nav>
+        <div className="adm-top-end">
+          {!all && state !== "signin" && !finishing && emailFor(env.id) && <AccountMenu env={env} email={emailFor(env.id)!} onSignOut={signOut} />}
+          <ThemeButton />
+        </div>
+      </header>
+      {all ? (
+        <main className="adm-main wide">
+          <div className="adm-head"><span className="adm-label">ADMIN</span><h1>All environments</h1><p className="adm-muted">Each is a separate server with its own database and accounts.</p></div>
+          <AllEnvironments envs={envs} onOpen={(id) => pick(id)} />
+        </main>
+      ) : (
+        <div className="adm-body">
+          {state === "ready" && (
+            <nav className="adm-nav" aria-label="Sections">
+              {SECTIONS.map(([id, name]) => <button key={id} className={section === id ? "on" : ""} aria-current={section === id ? "page" : undefined} onClick={() => setSection(id)}>{name}</button>)}
+            </nav>
+          )}
+          <main className="adm-main">
+            {finishing ? (
+              <section className="adm-signin" aria-busy="true">
+                <span className="adm-label">ADMIN · {env.name.toUpperCase()}</span>
+                <h1>Finishing Google sign-in…</h1>
+                <p className="adm-muted" role="status">Checking your Google account with {env.name}&rsquo;s server. Your sign-in code is on its way.</p>
+              </section>
+            ) : (<>
+            {state === "checking" && <Loading />}
+            {state === "signin" && <SignInPanel key={env.id + (googleCode?.env === env.id ? googleCode.challenge.ticket : "")} env={env}
+              initial={googleCode?.env === env.id ? googleCode.challenge : null} onDone={() => { setGoogleCode(null); setTick((t) => t + 1); }} />}
+            {state === "notadmin" && <Problem error={`${emailFor(env.id) ? maskEmail(emailFor(env.id)!) : "This account"} isn't ${env.name}'s admin. Sign in with the Citely admin account.`} retry={signOut} />}
+            {state === "unavailable" && <div className="adm-problem"><p><strong>{env.name}</strong> doesn&rsquo;t have the admin features yet. They arrive with its next release.</p></div>}
+            {state === "error" && <Problem error={problem} retry={() => setTick((t) => t + 1)} />}
+            {state === "ready" && (<>
+              <div className="adm-head"><span className="adm-label">{env.name.toUpperCase()}{env.site ? " · " + env.site.replace(/^https?:\/\//, "") : ""}</span><h1>{SECTIONS.find(([id]) => id === section)?.[1]}</h1></div>
+              {section === "overview" && <Overview env={env} />}
+              {section === "pending" && <Users env={env} pendingOnly />}
+              {section === "users" && <Users env={env} />}
+              {section === "activity" && <Activity env={env} />}
+              {section === "requests" && <Requests env={env} />}
+              {section === "samples" && <Samples env={env} />}
+              {section === "database" && <Database env={env} />}
+              {section === "server" && <Server env={env} />}
+            </>)}
+            </>)}
+            {problem && state !== "error" && <p className="adm-error" role="alert">{problem}</p>}
+          </main>
+        </div>
+      )}
+    </div>
+  );
+}

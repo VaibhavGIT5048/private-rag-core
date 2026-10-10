@@ -186,6 +186,86 @@ CREATE TABLE IF NOT EXISTS usage_daily (
     used INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (day, kind)
 );
+
+-- A sign-up waiting for its email code. No account exists until the code is
+-- entered; a row older than its expiry is discarded and never becomes one.
+CREATE TABLE IF NOT EXISTS pending_signups (
+    email_canonical TEXT PRIMARY KEY,
+    email TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    code_hash TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+);
+
+-- What happened, for the admin console: sign-ups, sign-ins, uploads,
+-- questions, sessions, admin actions, server starts. Never an IP address,
+-- a document name, a question or an answer; only the country the visitor's
+-- address maps to and the timezone their browser reports.
+CREATE TABLE IF NOT EXISTS events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at TEXT NOT NULL,
+    type TEXT NOT NULL,
+    user_id TEXT,
+    email TEXT,
+    country TEXT,
+    timezone TEXT,
+    detail TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_events_at ON events(at);
+CREATE INDEX IF NOT EXISTS idx_events_type_at ON events(type, at);
+CREATE INDEX IF NOT EXISTS idx_events_user_at ON events(user_id, at);
+
+-- Demo access requests, kept as well as emailed, so the admin console can
+-- list and approve them.
+CREATE TABLE IF NOT EXISTS demo_requests (
+    id TEXT PRIMARY KEY,
+    at TEXT NOT NULL,
+    name TEXT NOT NULL,
+    email TEXT NOT NULL,
+    email_canonical TEXT NOT NULL,
+    phone TEXT,
+    comment TEXT,
+    status TEXT NOT NULL DEFAULT 'pending',
+    decided_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_demo_requests_email ON demo_requests(email_canonical);
+
+-- API traffic per day, grouped by area. Counted in memory and added here
+-- about once a minute, so requests never wait on this write.
+CREATE TABLE IF NOT EXISTS api_requests_daily (
+    day TEXT NOT NULL,
+    bucket TEXT NOT NULL,
+    requests INTEGER NOT NULL DEFAULT 0,
+    errors INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, bucket)
+);
+
+-- Browsers an account chose to trust for 30 days: signing in from one skips
+-- the emailed sign-in code. Only a hash of the browser's token is kept.
+CREATE TABLE IF NOT EXISTS trusted_browsers (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id),
+    token_hash TEXT NOT NULL UNIQUE,
+    label TEXT,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    last_used_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_trusted_browsers_user ON trusted_browsers(user_id);
+
+-- Sample documents the admin offers in Upload ("Use a sample").
+CREATE TABLE IF NOT EXISTS sample_documents (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    bytes INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    path TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
 """
 
 
@@ -250,6 +330,14 @@ _MIGRATIONS = (
     # mailbox cannot hold several accounts. Filled in for existing rows below.
     "ALTER TABLE users ADD COLUMN email_canonical TEXT",
     "CREATE INDEX IF NOT EXISTS idx_users_email_canonical ON users(email_canonical)",
+    # Account lifecycle. Every account that existed before review was added
+    # had been approved to sign up, so the default keeps them all approved.
+    "ALTER TABLE users ADD COLUMN status TEXT NOT NULL DEFAULT 'approved'",
+    "ALTER TABLE users ADD COLUMN status_reason TEXT",
+    "ALTER TABLE users ADD COLUMN status_changed_at TEXT",
+    "ALTER TABLE users ADD COLUMN last_seen_at TEXT",
+    # Wrong guesses at a code (sign-in codes allow five).
+    "ALTER TABLE otp_codes ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0",
 )
 
 
@@ -264,6 +352,10 @@ def init_db() -> None:
         from APP.access_control import canonical_email
         for row in conn.execute("SELECT id, email FROM users WHERE email_canonical IS NULL").fetchall():
             conn.execute("UPDATE users SET email_canonical = ? WHERE id = ?", (canonical_email(row["email"]), row["id"]))
+        # An address that never entered its code never had an account in any
+        # useful sense (it could not sign in), and no longer may hold a row.
+        _delete_unverified_users(conn)
+        conn.execute("DELETE FROM pending_signups WHERE expires_at < ?", (_now(),))
 
 
 # --------------------------------------------------------------------------- #
@@ -292,13 +384,13 @@ def get_user_by_identity(provider: str, provider_user_id: str) -> sqlite3.Row | 
         ).fetchone()
 
 
-def create_user(email: str, *, password_hash: str | None = None, email_verified: bool = False) -> str:
+def create_user(email: str, *, password_hash: str | None = None, email_verified: bool = False, status: str = "approved") -> str:
     from APP.access_control import canonical_email
     user_id = _new_id()
     with _connect() as conn:
         conn.execute(
-            "INSERT INTO users (id, email, email_verified, password_hash, created_at, email_canonical) VALUES (?, ?, ?, ?, ?, ?)",
-            (user_id, email, int(email_verified), password_hash, _now(), canonical_email(email)),
+            "INSERT INTO users (id, email, email_verified, password_hash, created_at, email_canonical, status, status_changed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (user_id, email, int(email_verified), password_hash, _now(), canonical_email(email), status, _now()),
         )
     return user_id
 
@@ -327,6 +419,8 @@ def approve_access(email: str) -> bool:
             "INSERT OR IGNORE INTO access_approvals (email_canonical, email, approved_at) VALUES (?, ?, ?)",
             (canonical_email(email), normalize_email(email), _now()),
         )
+        conn.execute("UPDATE demo_requests SET status = 'approved', decided_at = ? WHERE email_canonical = ? AND status = 'pending'",
+                     (_now(), canonical_email(email)))
         return cursor.rowcount == 1
 
 
@@ -468,7 +562,7 @@ def link_identity(user_id: str, provider: str, provider_user_id: str) -> None:
         )
 
 
-def get_or_create_user_for_oauth(email: str, provider: str, provider_user_id: str) -> str:
+def get_or_create_user_for_oauth(email: str, provider: str, provider_user_id: str, *, status: str = "approved") -> str:
     """Verified-email linking policy: an OAuth login matching an existing
     account's email links to that account instead of creating a duplicate.
     """
@@ -481,7 +575,7 @@ def get_or_create_user_for_oauth(email: str, provider: str, provider_user_id: st
         link_identity(existing_by_email["id"], provider, provider_user_id)
         return existing_by_email["id"]
 
-    user_id = create_user(email, email_verified=True)
+    user_id = create_user(email, email_verified=True, status=status)
     link_identity(user_id, provider, provider_user_id)
     return user_id
 
@@ -564,6 +658,9 @@ def reset_password_with_token(user_id: str, token_hash: str, new_password_hash: 
             "UPDATE password_reset_tokens SET consumed_at = ? WHERE user_id = ? AND consumed_at IS NULL",
             (now, user_id),
         )
+        # A new password also forgets every browser trusted to skip the
+        # sign-in code: whoever had the old password may have trusted one.
+        conn.execute("DELETE FROM trusted_browsers WHERE user_id = ?", (user_id,))
         conn.execute(
             "UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE id = ?",
             (new_password_hash, user_id),
@@ -1092,3 +1189,414 @@ def discard_ingesting_document(document_id: str, owner_id: str) -> None:
             "DELETE FROM documents WHERE id = ? AND owner_id = ? AND status = 'ingesting'",
             (document_id, owner_id),
         )
+
+
+# --------------------------------------------------------------------------- #
+# Account status, last seen, held sign-ups
+# --------------------------------------------------------------------------- #
+
+ACCOUNT_STATUSES = ("pending", "approved", "declined", "suspended")
+
+# Tables holding one owner's data, child tables before their parents so a
+# delete never trips a foreign key.
+_OWNER_TABLES = ("annotations", "chat_turns", "user_state", "usage_totals", "storage_reservations",
+                 "storage_ledger", "documents")
+_USER_TABLES = ("otp_codes", "password_reset_tokens", "auth_identities", "trusted_browsers")
+
+
+def _delete_unverified_users(conn: sqlite3.Connection) -> int:
+    ids = [r["id"] for r in conn.execute(
+        "SELECT id FROM users WHERE email_verified = 0 AND id NOT IN (SELECT owner_id FROM documents)").fetchall()]
+    for user_id in ids:
+        for table in _USER_TABLES:
+            conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
+        conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
+    return len(ids)
+
+
+def set_user_status(user_id: str, status: str, reason: str | None = None) -> bool:
+    if status not in ACCOUNT_STATUSES:
+        raise ValueError(f"Unknown account status: {status}")
+    with _connect() as conn:
+        cursor = conn.execute(
+            "UPDATE users SET status = ?, status_reason = ?, status_changed_at = ? WHERE id = ?",
+            (status, reason, _now(), user_id))
+        return cursor.rowcount == 1
+
+
+def touch_last_seen(user_id: str) -> None:
+    with _connect() as conn:
+        conn.execute("UPDATE users SET last_seen_at = ? WHERE id = ?", (_now(), user_id))
+
+
+def save_pending_signup(email: str, password_hash: str, code_hash: str, *, ttl_minutes: int = 10) -> None:
+    """Holds a sign-up until its code is entered. A repeat replaces the
+    password and code and restarts the clock; failed attempts start over."""
+    from APP.access_control import canonical_email
+    now = datetime.now(timezone.utc)
+    with _connect() as conn:
+        conn.execute(
+            """INSERT INTO pending_signups (email_canonical, email, password_hash, code_hash, attempts, created_at, expires_at)
+               VALUES (?, ?, ?, ?, 0, ?, ?)
+               ON CONFLICT(email_canonical) DO UPDATE SET email = excluded.email, password_hash = excluded.password_hash,
+                 code_hash = excluded.code_hash, attempts = 0, expires_at = excluded.expires_at""",
+            (canonical_email(email), email, password_hash, code_hash, now.isoformat(),
+             (now + timedelta(minutes=ttl_minutes)).isoformat()))
+
+
+def update_pending_password(email: str, password_hash: str) -> None:
+    from APP.access_control import canonical_email
+    with _connect() as conn:
+        conn.execute("UPDATE pending_signups SET password_hash = ? WHERE email_canonical = ?", (password_hash, canonical_email(email)))
+
+
+def refresh_pending_code(email: str, code_hash: str, *, ttl_minutes: int = 10) -> bool:
+    from APP.access_control import canonical_email
+    with _connect() as conn:
+        cursor = conn.execute(
+            "UPDATE pending_signups SET code_hash = ?, attempts = 0, expires_at = ? WHERE email_canonical = ? AND expires_at >= ?",
+            (code_hash, (datetime.now(timezone.utc) + timedelta(minutes=ttl_minutes)).isoformat(), canonical_email(email), _now()))
+        return cursor.rowcount == 1
+
+
+def get_pending_signup(email: str) -> sqlite3.Row | None:
+    """The live sign-up for an inbox, or None. An expired one is removed."""
+    from APP.access_control import canonical_email
+    with _connect() as conn:
+        conn.execute("DELETE FROM pending_signups WHERE expires_at < ?", (_now(),))
+        return conn.execute("SELECT * FROM pending_signups WHERE email_canonical = ?", (canonical_email(email),)).fetchone()
+
+
+def record_pending_attempt(email: str) -> int:
+    from APP.access_control import canonical_email
+    with _connect() as conn:
+        conn.execute("UPDATE pending_signups SET attempts = attempts + 1 WHERE email_canonical = ?", (canonical_email(email),))
+        row = conn.execute("SELECT attempts FROM pending_signups WHERE email_canonical = ?", (canonical_email(email),)).fetchone()
+        return row["attempts"] if row else 0
+
+
+def delete_pending_signup(email: str) -> None:
+    from APP.access_control import canonical_email
+    with _connect() as conn:
+        conn.execute("DELETE FROM pending_signups WHERE email_canonical = ?", (canonical_email(email),))
+
+
+def delete_unverified_user(user_id: str) -> None:
+    """Removes a legacy unverified row (one created before sign-ups were held)."""
+    with _connect() as conn:
+        row = conn.execute("SELECT email_verified FROM users WHERE id = ?", (user_id,)).fetchone()
+        if row is None or row["email_verified"]:
+            return
+        for table in _USER_TABLES:
+            conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
+        conn.execute("DELETE FROM users WHERE id = ? AND id NOT IN (SELECT owner_id FROM documents)", (user_id,))
+
+
+# --------------------------------------------------------------------------- #
+# Events (activity log)
+# --------------------------------------------------------------------------- #
+
+def record_event(type: str, *, user_id: str | None = None, email: str | None = None, country: str | None = None,
+                 timezone_name: str | None = None, detail: dict | None = None) -> None:
+    import json
+    with _connect() as conn:
+        conn.execute(
+            "INSERT INTO events (at, type, user_id, email, country, timezone, detail) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (_now(), type, user_id, email, country, timezone_name, json.dumps(detail) if detail else None))
+
+
+def list_events(*, types: list[str] | None = None, user_id: str | None = None, since: str | None = None,
+                before_id: int | None = None, limit: int = 100) -> list[sqlite3.Row]:
+    where, args = [], []
+    if types:
+        where.append("(" + " OR ".join("type = ? OR type LIKE ?" for _ in types) + ")")
+        for t in types:
+            args += [t, t.rstrip(".") + ".%"]
+    if user_id:
+        where.append("user_id = ?"); args.append(user_id)
+    if since:
+        where.append("at >= ?"); args.append(since)
+    if before_id:
+        where.append("id < ?"); args.append(before_id)
+    sql = "SELECT * FROM events" + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY id DESC LIMIT ?"
+    with _connect() as conn:
+        return conn.execute(sql, (*args, max(1, min(limit, 500)))).fetchall()
+
+
+def count_events(type: str, since: str) -> int:
+    with _connect() as conn:
+        return conn.execute("SELECT COUNT(*) FROM events WHERE type = ? AND at >= ?", (type, since)).fetchone()[0]
+
+
+# --------------------------------------------------------------------------- #
+# Demo requests
+# --------------------------------------------------------------------------- #
+
+def create_demo_request(name: str, email: str, phone: str | None, comment: str | None) -> str:
+    from APP.access_control import canonical_email, normalize_email
+    request_id = _new_id()
+    approved = is_access_approved(email)
+    with _connect() as conn:
+        conn.execute(
+            "INSERT INTO demo_requests (id, at, name, email, email_canonical, phone, comment, status, decided_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (request_id, _now(), name, normalize_email(email), canonical_email(email), phone, comment,
+             "approved" if approved else "pending", _now() if approved else None))
+    return request_id
+
+
+def list_demo_requests(status: str | None = None, limit: int = 200) -> list[sqlite3.Row]:
+    with _connect() as conn:
+        if status:
+            return conn.execute("SELECT * FROM demo_requests WHERE status = ? ORDER BY at DESC LIMIT ?", (status, limit)).fetchall()
+        return conn.execute("SELECT * FROM demo_requests ORDER BY at DESC LIMIT ?", (limit,)).fetchall()
+
+
+def get_demo_request(request_id: str) -> sqlite3.Row | None:
+    with _connect() as conn:
+        return conn.execute("SELECT * FROM demo_requests WHERE id = ?", (request_id,)).fetchone()
+
+
+def mark_demo_requests(email: str, status: str) -> None:
+    from APP.access_control import canonical_email
+    with _connect() as conn:
+        conn.execute("UPDATE demo_requests SET status = ?, decided_at = ? WHERE email_canonical = ? AND status = 'pending'",
+                     (status, _now(), canonical_email(email)))
+
+
+# --------------------------------------------------------------------------- #
+# API request counts
+# --------------------------------------------------------------------------- #
+
+def add_api_requests(rows: dict[tuple[str, str], tuple[int, int]]) -> None:
+    if not rows:
+        return
+    with _connect() as conn:
+        conn.executemany(
+            """INSERT INTO api_requests_daily (day, bucket, requests, errors) VALUES (?, ?, ?, ?)
+               ON CONFLICT(day, bucket) DO UPDATE SET requests = requests + excluded.requests, errors = errors + excluded.errors""",
+            [(day, bucket, n, e) for (day, bucket), (n, e) in rows.items()])
+
+
+def api_requests_since(day: str) -> list[sqlite3.Row]:
+    with _connect() as conn:
+        return conn.execute("SELECT * FROM api_requests_daily WHERE day >= ? ORDER BY day", (day,)).fetchall()
+
+
+# --------------------------------------------------------------------------- #
+# Admin views
+# --------------------------------------------------------------------------- #
+
+def admin_user_list(query: str = "", status: str | None = None, limit: int = 50, offset: int = 0) -> tuple[list[sqlite3.Row], int]:
+    where, args = [], []
+    if query:
+        where.append("u.email LIKE ?"); args.append(f"%{query.strip().lower()}%")
+    if status:
+        where.append("u.status = ?"); args.append(status)
+    clause = (" WHERE " + " AND ".join(where)) if where else ""
+    with _connect() as conn:
+        total = conn.execute(f"SELECT COUNT(*) FROM users u{clause}", args).fetchone()[0]
+        rows = conn.execute(f"""
+            SELECT u.id, u.email, u.status, u.status_reason, u.created_at, u.last_seen_at, u.email_verified,
+                   (SELECT COUNT(*) FROM documents d WHERE d.owner_id = u.id) AS documents,
+                   (SELECT COUNT(*) FROM chat_turns c WHERE c.owner_id = u.id) AS questions,
+                   (SELECT GROUP_CONCAT(provider) FROM auth_identities a WHERE a.user_id = u.id) AS providers,
+                   u.password_hash IS NOT NULL AS has_password
+            FROM users u{clause}
+            ORDER BY COALESCE(u.last_seen_at, u.created_at) DESC
+            LIMIT ? OFFSET ?""", (*args, max(1, min(limit, 200)), max(0, offset))).fetchall()
+    return rows, total
+
+
+def admin_user_counts(online_since: str, day_ago: str, week_ago: str) -> dict:
+    with _connect() as conn:
+        one = lambda sql, *a: conn.execute(sql, a).fetchone()[0]
+        by_status = {r["status"]: r["n"] for r in conn.execute("SELECT status, COUNT(*) AS n FROM users GROUP BY status")}
+        return {
+            "total": one("SELECT COUNT(*) FROM users"),
+            "by_status": {s: by_status.get(s, 0) for s in ACCOUNT_STATUSES},
+            "new_24h": one("SELECT COUNT(*) FROM users WHERE created_at >= ?", day_ago),
+            "new_7d": one("SELECT COUNT(*) FROM users WHERE created_at >= ?", week_ago),
+            "online_now": one("SELECT COUNT(*) FROM users WHERE last_seen_at >= ?", online_since),
+            "active_24h": one("SELECT COUNT(*) FROM users WHERE last_seen_at >= ?", day_ago),
+            "documents": one("SELECT COUNT(*) FROM documents"),
+            "questions": one("SELECT COUNT(*) FROM chat_turns"),
+            "demo_requests_pending": one("SELECT COUNT(*) FROM demo_requests WHERE status = 'pending'"),
+            "demo_requests_total": one("SELECT COUNT(*) FROM demo_requests"),
+        }
+
+
+def per_day_counts(since: str) -> dict[str, dict[str, int]]:
+    """Uploads (documents added) and questions (answered turns) per UTC day.
+    Both come from the stored rows themselves, so history predates the
+    activity log."""
+    with _connect() as conn:
+        uploads = conn.execute("SELECT substr(ingested_at, 1, 10) AS d, COUNT(*) AS n FROM documents WHERE ingested_at >= ? GROUP BY d", (since,)).fetchall()
+        questions = conn.execute("SELECT substr(created_at, 1, 10) AS d, COUNT(*) AS n FROM chat_turns WHERE created_at >= ? GROUP BY d", (since,)).fetchall()
+        signups = conn.execute("SELECT substr(created_at, 1, 10) AS d, COUNT(*) AS n FROM users WHERE created_at >= ? GROUP BY d", (since,)).fetchall()
+    out: dict[str, dict[str, int]] = {}
+    for name, rows in (("uploads", uploads), ("questions", questions), ("signups", signups)):
+        for r in rows:
+            out.setdefault(r["d"], {"uploads": 0, "questions": 0, "signups": 0})[name] = r["n"]
+    return out
+
+
+def admin_user_detail(user_id: str) -> dict | None:
+    with _connect() as conn:
+        user = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+        if user is None:
+            return None
+        docs = conn.execute("SELECT id, filename, ingested_at, pages, status, original_bytes FROM documents WHERE owner_id = ? ORDER BY ingested_at DESC", (user_id,)).fetchall()
+        one = lambda sql: conn.execute(sql, (user_id,)).fetchone()[0]
+        usage_rows = conn.execute("SELECT kind, used FROM usage_totals WHERE owner_id = ?", (user_id,)).fetchall()
+        storage = conn.execute("SELECT committed, reserved FROM storage_ledger WHERE owner_id = ?", (user_id,)).fetchone()
+        providers = [r["provider"] for r in conn.execute("SELECT provider FROM auth_identities WHERE user_id = ?", (user_id,))]
+        return {
+            "user": dict(user), "providers": providers, "documents": [dict(d) for d in docs],
+            "questions": one("SELECT COUNT(*) FROM chat_turns WHERE owner_id = ?"),
+            "highlights": one("SELECT COUNT(*) FROM annotations WHERE owner_id = ?"),
+            "notes": one("SELECT COUNT(*) FROM notes WHERE owner_id = ?"),
+            "usage": {r["kind"]: r["used"] for r in usage_rows},
+            "storage_bytes": storage["committed"] if storage else 0,
+        }
+
+
+def delete_user_rows(user_id: str) -> None:
+    """Every row belonging to an account, then the account. Files and vectors
+    are removed by the caller first (they live outside this database)."""
+    from APP.access_control import canonical_email
+    with _connect() as conn:
+        user = conn.execute("SELECT email FROM users WHERE id = ?", (user_id,)).fetchone()
+        if user is None:
+            return
+        note_ids = [r["id"] for r in conn.execute("SELECT id FROM notes WHERE owner_id = ?", (user_id,))]
+        for note_id in note_ids:
+            conn.execute("DELETE FROM note_revisions WHERE note_id = ?", (note_id,))
+        conn.execute("DELETE FROM notes WHERE owner_id = ?", (user_id,))
+        for table in _OWNER_TABLES:
+            conn.execute(f"DELETE FROM {table} WHERE owner_id = ?", (user_id,))
+        for table in _USER_TABLES:
+            conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
+        canonical = canonical_email(user["email"])
+        conn.execute("DELETE FROM access_approvals WHERE email_canonical = ?", (canonical,))
+        conn.execute("DELETE FROM pending_signups WHERE email_canonical = ?", (canonical,))
+        conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
+
+
+def table_counts() -> dict[str, int]:
+    with _connect() as conn:
+        names = [r["name"] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")]
+        return {name: conn.execute(f'SELECT COUNT(*) FROM "{name}"').fetchone()[0] for name in names}
+
+
+# --------------------------------------------------------------------------- #
+# Sample documents
+# --------------------------------------------------------------------------- #
+
+def create_sample(name: str, filename: str, kind: str, nbytes: int, sha256: str, path: str, sample_id: str | None = None) -> str:
+    sample_id = sample_id or _new_id()
+    with _connect() as conn:
+        conn.execute("INSERT INTO sample_documents (id, name, filename, kind, bytes, sha256, path, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                     (sample_id, name, filename, kind, nbytes, sha256, path, _now()))
+    return sample_id
+
+
+def list_samples() -> list[sqlite3.Row]:
+    with _connect() as conn:
+        return conn.execute("SELECT * FROM sample_documents ORDER BY kind, name").fetchall()
+
+
+def get_sample(sample_id: str) -> sqlite3.Row | None:
+    with _connect() as conn:
+        return conn.execute("SELECT * FROM sample_documents WHERE id = ?", (sample_id,)).fetchone()
+
+
+def rename_sample(sample_id: str, name: str) -> bool:
+    with _connect() as conn:
+        return conn.execute("UPDATE sample_documents SET name = ? WHERE id = ?", (name, sample_id)).rowcount == 1
+
+
+def delete_sample(sample_id: str) -> sqlite3.Row | None:
+    with _connect() as conn:
+        row = conn.execute("SELECT * FROM sample_documents WHERE id = ?", (sample_id,)).fetchone()
+        if row is not None:
+            conn.execute("DELETE FROM sample_documents WHERE id = ?", (sample_id,))
+        return row
+
+
+# --------------------------------------------------------------------------- #
+# Sign-in codes and trusted browsers
+# --------------------------------------------------------------------------- #
+
+def create_login_code(user_id: str, code_hash: str, *, ttl_minutes: int = 10) -> str:
+    """A fresh sign-in code; any earlier unused one stops working."""
+    otp_id = _new_id()
+    with _connect() as conn:
+        conn.execute("UPDATE otp_codes SET consumed_at = ? WHERE user_id = ? AND purpose = 'login' AND consumed_at IS NULL",
+                     (_now(), user_id))
+        conn.execute(
+            "INSERT INTO otp_codes (id, user_id, code_hash, purpose, expires_at, consumed_at, attempts) VALUES (?, ?, ?, 'login', ?, NULL, 0)",
+            (otp_id, user_id, code_hash, (datetime.now(timezone.utc) + timedelta(minutes=ttl_minutes)).isoformat()))
+    return otp_id
+
+
+def get_live_login_code(otp_id: str, user_id: str) -> sqlite3.Row | None:
+    with _connect() as conn:
+        return conn.execute(
+            "SELECT * FROM otp_codes WHERE id = ? AND user_id = ? AND purpose = 'login' AND consumed_at IS NULL AND expires_at > ?",
+            (otp_id, user_id, _now())).fetchone()
+
+
+def record_code_attempt(otp_id: str) -> int:
+    with _connect() as conn:
+        conn.execute("UPDATE otp_codes SET attempts = attempts + 1 WHERE id = ?", (otp_id,))
+        return conn.execute("SELECT attempts FROM otp_codes WHERE id = ?", (otp_id,)).fetchone()["attempts"]
+
+
+def add_trusted_browser(user_id: str, token_hash: str, label: str | None, days: int) -> str:
+    browser_id = _new_id()
+    now = datetime.now(timezone.utc)
+    with _connect() as conn:
+        conn.execute("INSERT INTO trusted_browsers (id, user_id, token_hash, label, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)",
+                     (browser_id, user_id, token_hash, label, now.isoformat(), (now + timedelta(days=days)).isoformat()))
+    return browser_id
+
+
+def use_trusted_browser(user_id: str, token_hashes: list[str]) -> bool:
+    """True (and marks it used) if one of these tokens is an unexpired trusted
+    browser of this account."""
+    if not token_hashes:
+        return False
+    with _connect() as conn:
+        conn.execute("DELETE FROM trusted_browsers WHERE expires_at <= ?", (_now(),))
+        marks = ",".join("?" * len(token_hashes))
+        row = conn.execute(f"SELECT id FROM trusted_browsers WHERE user_id = ? AND token_hash IN ({marks})",
+                           (user_id, *token_hashes)).fetchone()
+        if row is None:
+            return False
+        conn.execute("UPDATE trusted_browsers SET last_used_at = ? WHERE id = ?", (_now(), row["id"]))
+        return True
+
+
+def list_trusted_browsers(user_id: str) -> list[sqlite3.Row]:
+    with _connect() as conn:
+        return conn.execute(
+            "SELECT id, label, created_at, expires_at, last_used_at FROM trusted_browsers WHERE user_id = ? AND expires_at > ? ORDER BY created_at DESC",
+            (user_id, _now())).fetchall()
+
+
+def remove_trusted_browser(user_id: str, browser_id: str) -> bool:
+    with _connect() as conn:
+        return conn.execute("DELETE FROM trusted_browsers WHERE id = ? AND user_id = ?", (browser_id, user_id)).rowcount == 1
+
+
+def forget_trusted_browsers(user_id: str) -> int:
+    with _connect() as conn:
+        return conn.execute("DELETE FROM trusted_browsers WHERE user_id = ?", (user_id,)).rowcount
+
+
+def end_all_sessions(user_id: str) -> None:
+    """Signs the account out everywhere: every issued token stops working
+    (token_version) and every trusted browser is forgotten."""
+    with _connect() as conn:
+        conn.execute("UPDATE users SET token_version = token_version + 1 WHERE id = ?", (user_id,))
+        conn.execute("DELETE FROM trusted_browsers WHERE user_id = ?", (user_id,))

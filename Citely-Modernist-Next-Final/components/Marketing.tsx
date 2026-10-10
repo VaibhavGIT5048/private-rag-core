@@ -5,6 +5,10 @@ import { Brand } from "./Brand";
 import { asset, siteConfig } from "@/lib/config";
 import { FAQ_CONTENT } from '@/lib/faq';
 import { PRODUCT_DEFINITION } from '@/lib/seo-data.mjs';
+
+// The product film (34 MB). Dev's host (Cloudflare Pages) refuses files over
+// 25 MB, so the dev site plays production's copy; elsewhere it's local.
+const FILM_URL = process.env.NEXT_PUBLIC_FILM_URL || asset("/citely-product-demo.mp4");
 export const WORKFLOW_STAGES = [
   {
     name: "Collect the context.",
@@ -103,7 +107,7 @@ export function Film() {
           aria-describedby="film-description"
           onVolumeChange={sync}
         >
-          <source src={asset("/citely-product-demo.mp4")} type="video/mp4" />
+          <source src={FILM_URL} type="video/mp4" />
           <track
             default
             kind="captions"
@@ -132,7 +136,7 @@ export function Film() {
         >
           {muted ? "Unmute" : "Mute"}
         </button>
-        <a href={asset("/citely-product-demo.mp4")} download>
+        <a href={FILM_URL} download>
           Download the film ↓
         </a>
         <a href={asset("/try-demo/")}>Request demo access ↗</a>

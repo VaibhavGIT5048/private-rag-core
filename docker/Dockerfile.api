@@ -1,7 +1,11 @@
 # syntax=docker/dockerfile:1
 
 # Stage 1: Builder
-FROM python:3.11-slim AS builder
+# Docker's official python image, pulled from its AWS mirror (same image,
+# same digest as Docker Hub's python:3.11-slim). Docker Hub's token service
+# timed out on GitHub's runners (504) and blocked builds; this mirror doesn't
+# depend on it.
+FROM public.ecr.aws/docker/library/python:3.11-slim AS builder
 
 WORKDIR /app
 
@@ -28,7 +32,7 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 # The FlashRank reranker and tiktoken's encoding files (tens of MB). Separate
 # from the builder so dependency bumps don't re-download them;
 # fetch_models.py is its only input.
-FROM python:3.11-slim AS models
+FROM public.ecr.aws/docker/library/python:3.11-slim AS models
 
 RUN --mount=type=cache,target=/root/.cache/pip \
     pip install flashrank tiktoken
@@ -38,7 +42,7 @@ COPY docker/fetch_models.py /fetch_models.py
 RUN python /fetch_models.py
 
 # Stage 3: Runtime
-FROM python:3.11-slim
+FROM public.ecr.aws/docker/library/python:3.11-slim
 
 WORKDIR /app
 
@@ -72,7 +76,8 @@ WORKDIR /home/appuser/app
 
 # The reranker and tokenizer files must be in the image, not fetched after
 # every wake. (CI also imports the app with networking off.)
-RUN test -n "$(ls -A /opt/models/flashrank)" && test -n "$(ls -A /opt/models/tiktoken)"
+RUN test -n "$(ls -A /opt/models/flashrank)" && test -n "$(ls -A /opt/models/tiktoken)" \
+    && test -s /opt/models/geo/dbip-country-lite.mmdb
 
 # Copy application code
 COPY --chown=appuser:appuser APP/ ./APP/

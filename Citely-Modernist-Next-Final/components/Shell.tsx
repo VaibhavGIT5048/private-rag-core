@@ -110,11 +110,13 @@ export function MarketingHeader() {
       </nav>
       <div className="nav-actions">
         <ThemeButton />
-        <Link className="btn primary small" href="/try-demo/">Try demo <span>↗</span></Link>
+        <Link className="btn outline small nav-request" href="/try-demo/">Request demo <span>↗</span></Link>
+        <Link className="btn primary small" href="/signin/?mode=signup">Sign up <span>↗</span></Link>
       </div>
     </header>
   );
 }
+const ADMIN_SITE = process.env.NEXT_PUBLIC_ADMIN_SITE === "true";
 export function Shell({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null),
     [loading, setLoading] = useState(true),
@@ -124,8 +126,11 @@ export function Shell({ children }: { children: ReactNode }) {
   const path = usePathname();
   const normalizedPath = path.replace(/\/$/, '');
   const marketingPage = ['/try-demo', '/privacy', '/how-it-works', '/features/document-chat', '/features/source-citations', '/about'].includes(normalizedPath) || normalizedPath === '/documentation' || normalizedPath.startsWith('/documentation/');
-  const publicPage = path === "/" || marketingPage;
-  const hasOwnHeader = path === "/" || ["/signin", "/verify-email", "/forgot-password", "/reset-password", "/auth/callback", "/home", "/workbench"].includes(path.replace(/\/$/, ""));
+  // The admin console (admin.citelyapp.tech, or /admin locally) runs its own
+  // sessions per environment: no site header, no session read, no wake checks.
+  const adminPage = ADMIN_SITE || normalizedPath === '/admin' || normalizedPath.startsWith('/admin/');
+  const publicPage = path === "/" || marketingPage || adminPage;
+  const hasOwnHeader = path === "/" || ["/signin", "/verify-email", "/forgot-password", "/reset-password", "/auth/callback", "/home", "/workbench", "/review"].includes(path.replace(/\/$/, ""));
   const router = useRouter();
   useEffect(() => {
     setTheme(document.documentElement.dataset.theme || "light");
@@ -173,6 +178,7 @@ export function Shell({ children }: { children: ReactNode }) {
       setError((e as Error).message);
     }
   };
+  if (adminPage) return <>{children}</>;
   return (
     <Context.Provider value={{ session, loading, setSession, connection }}>
       <a className="skip-link" href="#main-content">
@@ -202,9 +208,14 @@ export function Shell({ children }: { children: ReactNode }) {
             <button onClick={signOut}>Sign out</button>
           ) : null}
           {!session && (
-            <Link className="btn primary small" href="/try-demo/">
-              Try demo <span>↗</span>
-            </Link>
+            <>
+              <Link className="btn outline small nav-request" href="/try-demo/">
+                Request demo <span>↗</span>
+              </Link>
+              <Link className="btn primary small" href="/signin/?mode=signup">
+                Sign up <span>↗</span>
+              </Link>
+            </>
           )}
         </div>
       </header>}
