@@ -1803,5 +1803,5 @@ button {
 /* The narrowest phones (320px): a little tighter still, so the header fits. */
 @media (max-width: 360px) {
   .nav-actions { gap: 4px; }
-  .nav-actions .btn.small { padding: 6px 7px; font-size: 0.75rem; min-height: 34px; }
+  .nav-actions .btn.small { padding: 6px; font-size: 0.75rem; min-height: 34px; }
 }
