@@ -8,7 +8,7 @@ const ADMIN = 'citelyapp.tech@gmail.com';
 const token = () => 'e30.' + Buffer.from(JSON.stringify({exp: 9999999999})).toString('base64') + '.t';
 const day = (back: number) => new Date(Date.now() - back * 86400000).toISOString().slice(0, 10);
 
-type Opts = {overviewStatus?: number; vectorsError?: boolean; traffic?: 'ok' | 'missing' | 'refused'};
+type Opts = {overviewStatus?: number; vectorsError?: boolean; traffic?: 'ok' | 'missing' | 'refused'; uptime?: boolean; healthDown?: boolean};
 
 async function adminApi(page: Page, opts: Opts = {}) {
   const users = [
@@ -36,6 +36,7 @@ async function adminApi(page: Page, opts: Opts = {}) {
       if (body.code !== '123456') return json(400, {detail: "That code isn't right."});
       return json(200, {access_token: token(), email: ADMIN, status: 'approved', trusted_browser: body.trust_browser ? 'trusted-admin' : null});
     }
+    if (path === '/health') return opts.healthDown ? json(503, {detail: 'Service unavailable'}) : json(200, {status: 'ok'});
     if (!path.startsWith('/admin/')) return json(404, {detail: 'Not Found'});
     if (!signedIn) return json(401, {detail: 'Not authenticated'});
     if (path === '/admin/overview') {
@@ -81,6 +82,17 @@ async function adminApi(page: Page, opts: Opts = {}) {
     if (path === '/admin/server') return json(200, {status: 'up', readiness: 'ready', dependencies: {qdrant: {state: 'up'}}, started_at: new Date().toISOString(), uptime_seconds: 3700,
       version: 'abc1234', commit: 'abc1234def', revision: 'rag-api-staging--r1', cold_starts_7d: 4, cold_starts_24h: 1, average_startup_ms: 9500,
       requests_since_start: {requests: 120, errors: 0}, errors_24h: 1, country_lookup: {loaded: true}, python: '3.11.9', memory_peak_mb: 812});
+    if (path === '/admin/uptime') {
+      if (!opts.uptime) return json(200, {configured: false, monitors: []});
+      const daily = Array.from({length: 30}, (_, i) => ({day: day(29 - i), uptime: i < 27 ? null : i === 28 ? 98.2 : 100}));
+      return json(200, {configured: true, days: 30, monitors: [
+        {id: 1, name: 'Citely website (prod)', url: 'https://citelyapp.tech/', kind: 'website', status: 'up', interval_s: 3600, uptime_7d: 99.4, uptime_30d: 99.4,
+         last_check_at: new Date(Date.now() - 12 * 60000).toISOString(), last_response_ms: 87, daily,
+         incidents: [{started_at: new Date(Date.now() - 86400000).toISOString(), duration_s: 420, reason: 'Connection Timeout'}]},
+        {id: 2, name: 'Citely API (prod)', url: 'https://rag-api.example/health', kind: 'api', status: 'up', interval_s: 86400, uptime_7d: 100, uptime_30d: 100,
+         last_check_at: new Date(Date.now() - 9 * 3600000).toISOString(), last_response_ms: 29370, daily: daily.map(d => ({...d, uptime: d.uptime == null ? null : 100})), incidents: []}]});
+    }
+    if (path === '/admin/uptime/check') return json(200, {checked_at: new Date().toISOString(), api: {ok: true, uptime_seconds: 4000}, website: {url: 'https://citelyapp.tech/', ok: true, status_code: 200, ms: 313, error: null}});
     if (path === '/admin/traffic') {
       if (opts.traffic === 'missing') return json(200, {configured: false, missing: ['CLOUDFLARE_ANALYTICS_TOKEN'], host: 'dev.citelyapp.tech', days: 14});
       if (opts.traffic === 'refused') return json(502, {detail: 'Cloudflare refused the analytics query: not authorized for that account'});
@@ -320,4 +332,40 @@ test('traffic says what is missing, and shows a Cloudflare refusal', async ({pag
   await page.reload();
   await expect(page.locator('.adm-problem')).toContainText('not authorized for that account');
   await expect(page.getByRole('button', {name: 'Try again'})).toBeVisible();
+});
+
+test('uptime: both checks with daily history and problems, and Check now', async ({page}) => {
+  const api = await adminApi(page, {uptime: true});
+  await signedIn(page);
+  await page.goto('admin/#this/server');
+  const card = page.getByRole('region', {name: 'Uptime'});
+  const site = card.locator('.adm-monitor').filter({hasText: 'Website'}), apiBox = card.locator('.adm-monitor').filter({hasText: 'API'});
+  await expect(site).toContainText('99.40% up · checked hourly');
+  await expect(site).toContainText('87 ms');
+  await expect(site).toContainText('Connection Timeout');
+  await expect(apiBox).toContainText('100% up · checked daily');
+  await expect(apiBox).toContainText('29.4 s (includes waking the server)');
+  await expect(apiBox).toContainText('No problems in 30 days.');
+  await expect(site.locator('.adm-days i')).toHaveCount(30);
+  await expect(site.locator('.adm-days i.none')).toHaveCount(27);             // before the checks existed: no data, not "up"
+  await expect(site.locator('.adm-days i.warn')).toHaveCount(1);
+  await card.getByRole('button', {name: 'Check now'}).click();
+  const result = card.locator('.adm-check-result');
+  await expect(result).toContainText('API answered in');
+  await expect(result).toContainText('Website answered in 313 ms (HTTP 200) · checked from the server');
+  expect(api.log.some(r => r.path === '/admin/uptime/check' && r.method === 'POST')).toBe(true);
+});
+
+test('uptime: Check now says so when the API does not answer; no card where uptime is not set up', async ({page}) => {
+  await adminApi(page, {uptime: true, healthDown: true});
+  await signedIn(page);
+  await page.goto('admin/#this/server');
+  await page.getByRole('button', {name: 'Check now'}).click();
+  await expect(page.locator('.adm-check-result')).toContainText("API didn’t answer: Service unavailable");
+  await page.unrouteAll({behavior: 'ignoreErrors'});
+  await adminApi(page);
+  await page.reload();
+  await expect(page.getByRole('heading', {name: 'Server'})).toBeVisible();
+  await expect(page.locator('.adm-tile').first()).toBeVisible();
+  await expect(page.getByRole('region', {name: 'Uptime'})).toHaveCount(0);   // only prod has uptime checks
 });
