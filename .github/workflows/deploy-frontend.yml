@@ -87,6 +87,8 @@ jobs:
           # One Google client, many redirect URIs, so the same ID is correct
           # in both builds.
           NEXT_PUBLIC_GOOGLE_CLIENT_ID: ${{ vars.GOOGLE_CLIENT_ID }}
+          # Cloudflare Web Analytics site token (public; one site per address).
+          NEXT_PUBLIC_CF_BEACON_TOKEN: ${{ vars.CF_BEACON_PROD }}
         run: |
           npm ci
           npm run build
@@ -110,6 +112,7 @@ jobs:
           NEXT_PUBLIC_FILM_URL: https://citelyapp.tech/citely-product-demo.mp4
           NEXT_PUBLIC_GITHUB_CLIENT_ID: ${{ vars.DEV_GITHUB_CLIENT_ID }}
           NEXT_PUBLIC_GOOGLE_CLIENT_ID: ${{ vars.GOOGLE_CLIENT_ID }}
+          NEXT_PUBLIC_CF_BEACON_TOKEN: ${{ vars.CF_BEACON_DEV }}
         run: |
           npm ci
           npm run build

@@ -13,6 +13,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { adapter, type Session } from "@/lib/adapter";
 import { whilePresent } from "@/lib/presence.mjs";
 import { siteConfig } from "@/lib/config";
+import { WebAnalytics } from "./WebAnalytics";
 const Context = createContext<{
   session: Session | null;
   loading: boolean;
@@ -181,6 +182,7 @@ export function Shell({ children }: { children: ReactNode }) {
   if (adminPage) return <>{children}</>;
   return (
     <Context.Provider value={{ session, loading, setSession, connection }}>
+      <WebAnalytics />
       <a className="skip-link" href="#main-content">
         Skip to content
       </a>
