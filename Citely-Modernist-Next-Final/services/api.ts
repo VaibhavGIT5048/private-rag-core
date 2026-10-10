@@ -163,7 +163,9 @@ export async function request<T>(path: string, opts: RequestOptions): Promise<T>
         // as a note the sign-in page reads. Elsewhere, navigate here.
         try { sessionStorage.setItem(SIGNIN_NOTICE_KEY, 'suspended') } catch { /* private browsing */ }
         clearSession()
-        if (!window.location.pathname.endsWith('studio.html')) window.location.assign(asset('/signin/') + '?reason=suspended')
+        // The workspace marks that its own listener redirects on sign-out (by
+        // flag, not by URL: hosts may serve studio.html as /studio).
+        if (!(window as any).__citelySignOutRedirects) window.location.assign(asset('/signin/') + '?reason=suspended')
       }
       else if (!window.location.pathname.includes('/review')) window.location.assign(asset('/review/'))
     }
