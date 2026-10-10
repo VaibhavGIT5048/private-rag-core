@@ -144,6 +144,7 @@ export const api = {
       Object.entries({ type: q.type || '', user_id: q.user_id || '', before_id: q.before_id ? String(q.before_id) : '', limit: '50' }).filter(([, v]) => v !== '') as [string, string][])),
   database: (env: AdminEnv) => call<any>(env, '/admin/database'),
   server: (env: AdminEnv) => call<any>(env, '/admin/server'),
+  traffic: (env: AdminEnv, days: number) => call<any>(env, '/admin/traffic?days=' + days, { timeout: 40_000 }),
   samples: (env: AdminEnv) => call<{ items: any[] }>(env, '/admin/samples'),
   addSample: (env: AdminEnv, file: File) => { const f = new FormData(); f.append('file', file); return call<any>(env, '/admin/samples', { method: 'POST', form: f, timeout: 180_000 }) },
   renameSample: (env: AdminEnv, id: string, name: string) => call<any>(env, `/admin/samples/${encodeURIComponent(id)}/rename`, { method: 'POST', body: { name } }),

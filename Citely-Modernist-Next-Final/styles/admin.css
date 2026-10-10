@@ -141,6 +141,14 @@ html[data-theme="dark"] .adm {
 .adm-table.compact td { padding: 6px 0; }
 .adm-table.compact td + td { padding-left: 12px; }
 
+/* ranked lists (traffic): name, number, share bar */
+.adm-ranked { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.adm-ranked li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; }
+.adm-ranked-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.adm-ranked-num { font-variant-numeric: tabular-nums; color: var(--a-muted); }
+.adm-ranked-bar { grid-column: 1 / -1; height: 4px; border-radius: 2px; background: var(--a-hover); overflow: hidden; }
+.adm-ranked-bar i { display: block; height: 100%; border-radius: 2px; background: var(--a-fill); }
+
 /* lists, facts, feed */
 .adm-list { display: grid; margin: 0; padding: 0; list-style: none; }
 .adm-list li { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--a-rule); }
