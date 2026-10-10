@@ -131,8 +131,10 @@ test('signs in with the emailed code, keeps this browser trusted, and shows the 
   await questions.locator('svg g').nth(5).hover();
   await expect(questions.locator('.adm-chart-read')).toContainText(': 5');
   await expect(questions.locator('table.sr-only tr')).toHaveCount(14);
-  // Nothing outside the admin sign-in and API was called (no wake checks, no session reads).
-  expect(api.log.every(r => r.path.startsWith('/admin/') || r.path.startsWith('/auth/login'))).toBe(true);
+  // Only the admin sign-in and API were called, plus one health read on opening that starts
+  // waking a sleeping server while the password is typed (no session reads, no polling).
+  expect(api.log.filter(r => !r.path.startsWith('/admin/') && !r.path.startsWith('/auth/login')).map(r => r.path)).toEqual(['/health']);
+  expect(api.log[0].path).toBe('/health');
   // The place is kept across reloads.
   await sections(page).getByRole('button', {name: 'Server'}).click();
   await expect(page).toHaveURL(/#this\/server$/);

@@ -31,7 +31,8 @@ export function ensureAwake(
 export const markServerReady = waker.markReady;
 export const markServerUnknown = waker.markUnknown;
 
-export const WAKING_MESSAGE = 'Waking up the server — this usually takes 2–4 minutes.';
+// A wake measured ~30 s (October 2026: image pull ~16 s, then start-up).
+export const WAKING_MESSAGE = 'Waking up the server — this usually takes under a minute.';
 
 /** The waking message with how long the wait has run, so a long cold start
  *  visibly progresses instead of looking frozen. */
