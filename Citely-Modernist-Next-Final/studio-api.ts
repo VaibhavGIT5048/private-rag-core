@@ -136,3 +136,5 @@ const bridge = {
 };
 (window as any).CitelyAPI = bridge;
 window.addEventListener('rag:signed-out',()=>location.replace(asset('/signin/')));
+// Tells services/api that this page already redirects when the session ends.
+(window as any).__citelySignOutRedirects = true;
