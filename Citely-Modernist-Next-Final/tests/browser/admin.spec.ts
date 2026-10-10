@@ -28,6 +28,10 @@ async function adminApi(page: Page, opts: Opts = {}) {
       if (body.password !== 'Velvet-Harbor-73x') return json(401, {detail: 'Incorrect email or password.'});
       return json(200, {access_token: null, email: body.email, code_required: true, ticket: 't1', sent_to: 'c••••@gmail.com', status: 'approved'});
     }
+    if (path === '/auth/google/callback') {
+      await new Promise(r => setTimeout(r, 1500));     // Google's exchange plus sending the code
+      return json(200, {access_token: null, email: ADMIN, code_required: true, ticket: 't-google', sent_to: 'c••••@gmail.com', status: 'approved'});
+    }
     if (path === '/auth/login-code') {
       if (body.code !== '123456') return json(400, {detail: "That code isn't right."});
       return json(200, {access_token: token(), email: ADMIN, status: 'approved', trusted_browser: body.trust_browser ? 'trusted-admin' : null});
@@ -229,4 +233,46 @@ test('fits a phone, in light and dark', async ({page}) => {
   await page.getByRole('button', {name: /Switch to dark mode/}).click();
   const bg = await page.locator('.adm').evaluate(el => getComputedStyle(el).backgroundColor);
   expect(bg).toBe('rgb(22, 22, 22)');
+});
+
+test('the header shows an account initial, not the whole address; its menu signs out', async ({page}) => {
+  await adminApi(page);
+  await signedIn(page);
+  await page.goto('admin/');
+  await expect(page.getByRole('heading', {name: 'Overview'})).toBeVisible();
+  await expect(page.locator('.adm-top')).not.toContainText(ADMIN);
+  const avatar = page.getByRole('button', {name: 'Account for This site'});
+  await expect(avatar).toHaveText('C');
+  await avatar.click();
+  const menu = page.getByRole('menu');
+  await expect(menu).toContainText('SIGNED IN TO THIS SITE');
+  await expect(menu).toContainText('c••••@gmail.com');
+  await expect(menu).not.toContainText(ADMIN);
+  await page.keyboard.press('Escape');
+  await expect(menu).toHaveCount(0);
+  await avatar.click();
+  await page.getByRole('menuitem', {name: 'Sign out of This site'}).click();
+  await expect(page.getByRole('heading', {name: 'Sign in to This site.'})).toBeVisible();
+});
+
+test('back from Google: says it is finishing (no sign-in form), then asks for the code', async ({page}) => {
+  const api = await adminApi(page);
+  await page.goto('admin/');
+  await page.evaluate(() => sessionStorage.setItem('citely.admin.oauth', 'admin:this:abc'));
+  await page.goto('admin/?code=google-code&state=admin:this:abc');
+  await expect(page.getByRole('heading', {name: 'Finishing Google sign-in…'})).toBeVisible();
+  await expect(page.getByLabel('Password')).toHaveCount(0);
+  await expect(page.getByRole('heading', {name: 'Check your inbox.'})).toBeVisible();
+  expect(api.log.find(r => r.path === '/auth/google/callback')!.body.code).toBe('google-code');
+  await expect(page).not.toHaveURL(/code=/);                           // Google's one-time code leaves the address bar
+  await page.getByLabel('Sign-in code').fill('123456');
+  await page.getByRole('button', {name: 'Verify and continue'}).click();
+  await expect(page.getByRole('heading', {name: 'Overview'})).toBeVisible();
+});
+
+test('a cancelled Google sign-in says so', async ({page}) => {
+  await adminApi(page);
+  await page.goto('admin/?error=access_denied&state=admin:this:abc');
+  await expect(page.locator('.adm-error')).toHaveText('Google sign-in was cancelled.');
+  await expect(page.getByRole('heading', {name: 'Sign in to This site.'})).toBeVisible();
 });
