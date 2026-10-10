@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import Editorial from "./Editorial";
 import { adapter, landingFor, needsCode, type CodeChallenge, type Session } from "@/lib/adapter";
-import { ApiError, getMe } from "@/services/api";
+import { ApiError, getMe, SIGNIN_NOTICE_KEY } from "@/services/api";
 import { asset } from "@/config";
 import { ensureAwake, markServerUnknown, wakingMessage, WakeCancelledError } from "@/lib/wake";
 import { ThemeButton, useSession } from "./Shell";
@@ -239,7 +239,14 @@ export function SignIn() {
     [captchaReset, setCaptchaReset] = useState(0),
     [challenge, setChallenge] = useState<CodeChallenge | null>(null);
   const signup = mode === "signup";
-  const suspended = query.get("reason") === "suspended";
+  const [suspended, setSuspended] = useState(query.get("reason") === "suspended");
+  // Signed out by a suspension while in the workspace: the note says why.
+  useEffect(() => {
+    try {
+      if (sessionStorage.getItem(SIGNIN_NOTICE_KEY) === "suspended") setSuspended(true);
+      sessionStorage.removeItem(SIGNIN_NOTICE_KEY);
+    } catch { /* private browsing */ }
+  }, []);
   const arrive = (session: Session) => { setSession(session); router.push(landingFor(session)); };
   const wake = useWake();
   // `busy` disables the form only after React re-renders; a second Enter

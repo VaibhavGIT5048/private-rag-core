@@ -107,7 +107,7 @@ test('a suspended account is signed out and told why', async ({page}) => {
   await mockApi(page, {account: {blocked: 'suspended'}});
   await signInOnce(page);
   await page.goto('studio.html?space=org');
-  await page.waitForURL(/\/signin\/\?reason=suspended/);
+  await page.waitForURL(/\/signin\/?/);
   await expect(page.locator('.auth-result[role=alert]')).toContainText('This account is suspended');
   expect(await page.evaluate(() => localStorage.getItem('rag.jwt'))).toBeNull();
 });
