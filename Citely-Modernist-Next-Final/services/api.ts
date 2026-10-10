@@ -450,6 +450,25 @@ export function ingestAsync(params: IngestParams, signal?: AbortSignal) {
   })
 }
 
+/** A sample document the admin offers in Upload ("Use a sample"). */
+export interface SampleDocument { id: string; name: string; filename: string; kind: string; bytes: number }
+
+export function listSamples(signal?: AbortSignal) {
+  return request<{ groups: { kind: string; items: SampleDocument[] }[] }>('/samples', { headers: authHeaders(), timeout: TIMEOUTS.health, signal })
+}
+
+/** Adds a sample to the account like an upload (same job, limits and
+ *  retry-safe client upload id); only the file comes from the server. */
+export function useSample(sampleId: string, clientUploadId?: string, signal?: AbortSignal) {
+  const query = clientUploadId ? '?client_upload_id=' + encodeURIComponent(clientUploadId) : ''
+  return request<IngestJobStatus>(`/samples/${encodeURIComponent(sampleId)}/use${query}`, {
+    method: 'POST',
+    headers: authHeaders(),
+    timeout: TIMEOUTS.upload,
+    signal,
+  })
+}
+
 export interface UsageSnapshot {
   limited: boolean
   max_upload_mb?: number

@@ -132,6 +132,13 @@ const bridge = {
   s => api.ingestAsync({file,...INGEST_DEFAULTS,clientUploadId},s),
   {signal,onWait,isTransient:(e:unknown) => { const t = e instanceof api.ApiError && e.isTransient; if (t) markServerUnknown(); return t; },
    awake:({signal}:{signal?:AbortSignal}) => ensureAwake({signal})})),
+ // Samples the admin offers in Upload. Listed once the server is awake;
+ // using one is an upload (same retry-safe start, job and limits).
+ samples: async () => { await ensureAwake(); return (await api.listSamples()).groups; },
+ startSample: (sampleId:string,signal?:AbortSignal,clientUploadId?:string,onWait?:(text:string)=>void) => trackWrite(startUploadSafely(
+  s => api.useSample(sampleId,clientUploadId,s),
+  {signal,onWait,isTransient:(e:unknown) => { const t = e instanceof api.ApiError && e.isTransient; if (t) markServerUnknown(); return t; },
+   awake:({signal}:{signal?:AbortSignal}) => ensureAwake({signal})})),
  pollUpload: (job:any,options:any) => pollUpload(job,api.getIngestJob,{timeout:TIMEOUTS.ingest,...options}),
 };
 (window as any).CitelyAPI = bridge;

@@ -17,6 +17,8 @@ export type MockOptions = {
   catalogPutDelayMs?: number;        // slow catalog saves (e.g. a waking server)
   catalogPutLostOnce?: boolean;      // the first catalog save is stored, but its response is lost
   usage?: any;                       // /me/usage body (absent = 404, read as unlimited)
+  /** GET /samples: the groups offered under "Try a sample" (default none), or 'error'. */
+  samples?: {kind: string; items: {id: string; name: string; filename: string; kind: string; bytes: number}[]}[] | 'error';
   queryLimit?: {header: string; message: string};   // every /query answers 429 with this demo limit
   /** Account behaviour: its status, whether sign-in asks for the emailed code
    *  (123456 is right; TRUSTED skips it), and a workspace refusing it (403). */
@@ -73,6 +75,19 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
       if (!job) { job = {id: 'job-' + key, filename, doc: 'up-' + key}; jobs.set(key, job); ingested.push(filename); }
       if (outcome === 'lost') return route.abort('timedout');
       return route.fulfill({status: 202, json: {job_id: job.id, status: 'queued', filename, created_at: 0, updated_at: 0}});
+    }
+    if (path === '/samples' && method === 'GET') {
+      if (opts.samples === 'error') return route.fulfill({status: 500, json: {detail: 'Samples are unavailable right now.'}});
+      return route.fulfill({status: 200, json: {groups: opts.samples || []}});
+    }
+    const sampleUse = /^\/samples\/([^/]+)\/use$/.exec(path);
+    if (sampleUse && method === 'POST') {
+      const sample = (Array.isArray(opts.samples) ? opts.samples : []).flatMap(g => g.items).find(i => i.id === sampleUse[1]);
+      if (!sample) return route.fulfill({status: 404, json: {detail: 'Sample not found.'}});
+      const key = new URL(req.url()).searchParams.get('client_upload_id') || 'sample-' + uploadCalls++;
+      let job = jobs.get(key);
+      if (!job) { job = {id: 'job-' + key, filename: sample.filename, doc: 'up-' + key}; jobs.set(key, job); ingested.push(sample.filename); }
+      return route.fulfill({status: 202, json: {job_id: job.id, status: 'queued', filename: sample.filename, created_at: 0, updated_at: 0}});
     }
     if (path.startsWith('/ingest/jobs/')) {
       const job = [...jobs.values()].find(j => j.id === path.slice('/ingest/jobs/'.length));

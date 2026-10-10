@@ -667,6 +667,14 @@ function Console() {
     }).catch((e) => { setFinishing(null); setProblem(e.message); history.replaceState(null, "", location.pathname); });
   }, [envs]);
 
+  // Start waking this environment's server the moment it's shown: it sleeps
+  // when idle and takes ~30 s to start, so by the time the password (or the
+  // Google round trip) is done it is usually up. A health read, nothing more.
+  useEffect(() => {
+    if (all) return;
+    api.health(env).catch(() => { /* still waking; the sign-in waits for it */ });
+  }, [env, all]);
+
   // Is this environment signed in, and is the account its admin?
   useEffect(() => {
     if (all) return;

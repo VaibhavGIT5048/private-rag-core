@@ -25,7 +25,7 @@ export function PosterSeries({ids,heading=true}:{ids?:string[];heading?:boolean}
     {heading&&<div className="poster-series-heading"><div><span className="tiny-label">BUILDING IN PUBLIC / THE COMPLETE SERIES</span><h2 id="poster-series-title">See how Citely fits together.</h2></div><p>Six chapters move from upload to durable notes. Every poster shows one problem, mechanism or takeaway.</p></div>}
     <div className={`poster-grid ${posters.length<3?'compact':''}`}>{posters.map(poster=><figure className="poster-card" key={poster.id}>
       <a href={asset(`/posters/building-in-public/${poster.id}.png`)} target="_blank" rel="noreferrer" aria-label={`Open full-size poster: ${poster.title}`}>
-        <img src={asset(`/posters/building-in-public/${poster.id}.png`)} alt={`${poster.title} — ${poster.day} ${poster.step} poster from Citely’s Building in Public series.`} width="1080" height="1350" loading="lazy" decoding="async"/>
+        <img src={asset(`/posters/building-in-public/web/${poster.id}.webp`)} alt={`${poster.title} — ${poster.day} ${poster.step} poster from Citely’s Building in Public series.`} width="1080" height="1350" loading="lazy" decoding="async"/>
       </a>
       <figcaption><span>{poster.day} / {poster.step}</span><strong>{poster.title}</strong><small>Open full-size poster ↗</small></figcaption>
     </figure>)}</div>

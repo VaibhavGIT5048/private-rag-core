@@ -98,5 +98,12 @@ body:has(.demo-request) .site-footer {
   .section-label { flex-wrap: wrap; }
 }
 @media (max-width: 360px) {
-  .marketing-header { padding-inline: .75rem; }
+  /* The narrowest phones: the same tight padding on every page. The inner
+     pages' wider padding above is more specific, so it is named here too;
+     without it those headers had no room to spare at 320px. */
+  .marketing-header,
+  body:has(.docs-shell) .marketing-header,
+  body:has(.content-page) .marketing-header,
+  body:has(.citely-policy) .marketing-header,
+  body:has(.demo-request) .marketing-header { padding-inline: .75rem; }
 }
