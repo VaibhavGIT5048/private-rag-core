@@ -53,3 +53,19 @@ test('full demo provides a same-tab route back to Citely',async({page})=>{
   await expect(page.getByRole('link',{name:'Back to Citely'})).toHaveAttribute('href',base());
   await expect(page.getByRole('link',{name:'Back to Citely'})).toHaveAttribute('target','_top');
 });
+
+test('screenshots are light WebP copies; the one at the top loads straight away, the rest when near', async ({page}) => {
+  await page.goto('documentation/');
+  const top = page.locator('.product-screenshot').first();
+  for (const theme of ['light', 'dark']) {
+    const img = top.locator(`.product-screenshot-${theme} img`);
+    await expect(img).toHaveAttribute('src', new RegExp(`screenshots/web/workspace-${theme}\\.webp$`));
+    await expect(img).toHaveAttribute('loading', 'eager');
+    await expect(img).toHaveAttribute('fetchpriority', 'high');
+    await expect(top.locator(`a.product-screenshot-${theme}`)).toHaveAttribute('href', new RegExp(`screenshots/workspace-${theme}\\.jpg$`));
+  }
+  await page.goto('how-it-works/');
+  const below = page.locator('.product-screenshot img');
+  expect(await below.count()).toBeGreaterThan(0);
+  for (const img of await below.all()) await expect(img).toHaveAttribute('loading', 'lazy');
+});
