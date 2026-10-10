@@ -18,7 +18,7 @@ export function DocumentationOverview(){
     <div className="docs-shell"><DocsNav/><article className="docs-article docs-overview">
       <div className="docs-kicker"><span>DOCUMENTATION</span><span>BETA / CURRENT SYSTEM</span></div>
       <h1>Understand the product.<br/><em>Follow the evidence.</em></h1><p className="docs-lede">{DOC_OVERVIEW.description}</p>
-      <ProductScreenshot name="workspace" alt="Citely workspace joining an answer, its source and working notes." caption="Citely keeps the question, evidence and working context together." />
+      <ProductScreenshot name="workspace" alt="Citely workspace joining an answer, its source and working notes." caption="Citely keeps the question, evidence and working context together." priority />
       <section><h2>What Citely is</h2><p>Citely is an AI document chat workspace for people who need to question files and inspect where each answer came from. It brings a document library, scoped conversations, original-file readers, exact citations, saved evidence and revisioned notes into one workflow.</p></section>
       <section><h2>Where it helps</h2><div className="docs-card-grid"><div><strong>Research and review</strong><p>Trace a statement back to the exact passage before carrying it into analysis.</p></div><div><strong>Operational knowledge</strong><p>Question reports, policies and project files without losing the source context.</p></div><div><strong>Evidence capture</strong><p>Keep citations, add manual highlights and develop notes alongside the material.</p></div></div></section>
       <PosterSeries />
