@@ -369,7 +369,7 @@ function dxClosePop(){document.querySelectorAll('.dx-pop').forEach(p=>p.hidden=t
 function dxPlace(p,anchor){const r=anchor.getBoundingClientRect(),w=p.offsetWidth,h=p.offsetHeight;let left=r.right-w,top=r.bottom+6;
  if(anchor.closest('.dx-rail')){left=r.right+10;top=Math.min(r.top,innerHeight-h-10)}else if(anchor.classList.contains('dx-file'))left=r.left;
  left=Math.max(10,Math.min(left,innerWidth-w-10));if(top+h>innerHeight-10)top=Math.max(10,r.top-h-6);p.style.left=left+'px';p.style.top=top+'px'}
-function dxOpenPop(name,anchor){const p=document.getElementById('dx-pop-'+name);if(!p)return;if(dxPop===name){dxClosePop();return}dxClosePop();p.hidden=false;anchor.setAttribute('aria-expanded','true');dxPlace(p,anchor);dxPop=name;if(!(name==='tools'&&window.getSelection()?.toString()))p.querySelector('button:not([disabled]),a')?.focus({preventScroll:true})}
+function dxOpenPop(name,anchor,{keepFocus=false}={}){const p=document.getElementById('dx-pop-'+name);if(!p)return;if(dxPop===name&&!keepFocus){dxClosePop();return}dxClosePop();p.hidden=false;anchor.setAttribute('aria-expanded','true');dxPlace(p,anchor);dxPop=name;if(!keepFocus&&!(name==='tools'&&window.getSelection()?.toString()))p.querySelector('button:not([disabled]),a')?.focus({preventScroll:true})}
 // Saved notes live in the conversation record next to the messages, so Save
 // keeps them with everything else and Delete conversation removes them.
 const savedNotes=()=>(work.saved ||= []);
@@ -557,6 +557,10 @@ function highlightsCsv(){const q=s=>'"'+String(s).replace(/"/g,'""')+'"';return 
 function transcript(){return '# '+desk.name+'\n\n'+work.messages.map(m=>'## '+m.name+' · '+m.time+'\n'+m.text+'\n'+(m.citations||[]).map((c,i)=>'['+(i+1)+'] '+(doc(c.docId)?.name||'Source')+' · '+citeLong(c)).join('\n')).join('\n\n')}
 function sessionJson(){return JSON.stringify({title:desk.name,work,annotations:savedAnnotations,sources:scopeDocs(),notice:'Original PDF bytes are not retained by the backend.'},null,2)}
 function bindDx(){
+ // A redraw (background data arriving) rebuilds the menus closed. Reopen the
+ // one that was open, in place and without moving focus, so a menu never
+ // vanishes under the pointer. History fills in on demand, so it just closes.
+ const reopen=dxPop;
  dxPop=null;
  const go=(b,next)=>b.addEventListener('click',e=>{if(e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;e.preventDefault();if(leaveDesk()&&next!=='home'){view=next;render()}});
  $$('[data-dx-home]').forEach(a=>go(a,a.dataset.dxHome));
@@ -592,6 +596,7 @@ function bindDx(){
  $$('[data-dx-pop="tools"],#dx-pop-tools button').forEach(b=>b.addEventListener('pointerdown',e=>e.preventDefault()));
  bindAudio();bindResize();
  dxSyncPanels();
+ if(reopen&&reopen!=='history'){const anchor=$(`[data-dx-pop="${reopen}"]`);if(anchor)dxOpenPop(reopen,anchor,{keepFocus:true})}
 }
 document.addEventListener('click',e=>{if(dxPop&&!e.target.closest('.dx-pop')&&!e.target.closest('[data-dx-pop]')&&!e.target.closest('#notes-history'))dxClosePop()});
 document.addEventListener('keydown',e=>{if(!deskId)return;

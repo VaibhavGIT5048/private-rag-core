@@ -102,6 +102,9 @@ jobs:
           BASE_PATH: ''
           # Dev must never be indexed (under /dev this was implied by the path).
           NEXT_PUBLIC_NOINDEX: 'true'
+          # The 34 MB film is over Cloudflare Pages' 25 MB file limit: play
+          # production's copy instead of uploading another.
+          NEXT_PUBLIC_FILM_URL: https://citelyapp.tech/citely-product-demo.mp4
           NEXT_PUBLIC_GITHUB_CLIENT_ID: ${{ vars.DEV_GITHUB_CLIENT_ID }}
           NEXT_PUBLIC_GOOGLE_CLIENT_ID: ${{ vars.GOOGLE_CLIENT_ID }}
         run: |
@@ -113,7 +116,12 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PAGES_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-        run: npx --yes wrangler@3 pages deploy out --project-name citely-dev --branch main --commit-dirty=true
+        run: |
+          rm -f out/citely-product-demo.mp4
+          # Cloudflare Pages rejects files over 25 MiB: name them clearly.
+          big=$(find out -type f -size +25M)
+          if [ -n "$big" ]; then echo "::error::Over Cloudflare Pages' 25 MiB file limit: $big"; exit 1; fi
+          npx --yes wrangler@3 pages deploy out --project-name citely-dev --branch main --commit-dirty=true
 
       - name: Assemble the Pages site
         run: |
