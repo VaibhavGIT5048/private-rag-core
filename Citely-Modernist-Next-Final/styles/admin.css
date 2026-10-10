@@ -37,7 +37,17 @@ html[data-theme="dark"] .adm {
 .adm-envtabs button.on { background: var(--a-tint); color: var(--a-accent); }
 .adm-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--a-green); }
 .adm-top-end { margin-left: auto; display: flex; align-items: center; gap: 12px; }
-.adm-who { color: var(--a-muted); font-size: 13px; white-space: nowrap; }
+.adm-account { position: relative; }
+.adm-avatar { width: 32px; height: 32px; border-radius: 50%; border: 0; background: var(--a-fill); color: #fff; font-weight: 700; cursor: pointer; }
+.adm-avatar:hover { background: var(--a-fillh); }
+.adm-menu { position: absolute; right: 0; top: calc(100% + 8px); z-index: 20; display: grid; gap: 4px; min-width: 220px; padding: 12px; border-radius: 12px;
+  background: var(--a-raised); border: 1px solid var(--a-rule); box-shadow: var(--a-shadow); }
+.adm-menu-email { color: var(--a-text); font-weight: 600; margin-bottom: 6px; }
+.adm-menu button { text-align: left; padding: 8px 10px; margin: 0 -4px; border: 0; border-radius: 8px; background: none; color: var(--a-text); cursor: pointer; }
+.adm-menu button:hover { background: var(--a-hover); }
+.adm-google { gap: 10px; height: 42px; }
+.adm-divider { display: flex; align-items: center; gap: 12px; color: var(--a-faint); font-size: 12.5px; }
+.adm-divider::before, .adm-divider::after { content: ""; flex: 1; height: 1px; background: var(--a-rule); }
 .adm-top .theme-toggle, .adm-top button[aria-label*="theme" i] { flex: none; }
 
 /* layout */
@@ -180,7 +190,6 @@ html[data-theme="dark"] .adm {
 @media (max-width: 760px) {
   .adm-top { height: auto; flex-wrap: wrap; gap: 8px 12px; padding: 10px 16px; }
   .adm-envtabs { order: 3; flex-basis: 100%; }
-  .adm-who { display: none; }
   .adm-body { display: block; }
   .adm-nav { position: static; flex-direction: row; overflow-x: auto; padding: 8px 16px; scrollbar-width: none; border-bottom: 1px solid var(--a-rule); }
   .adm-nav button { white-space: nowrap; }

@@ -45,7 +45,7 @@ const EVENT_LABELS: Record<string, string> = {
   "upload": "Upload", "question": "Question", "document.deleted": "Document deleted", "session.start": "Visit", "demo.request": "Demo request",
   "server.start": "Server started", "admin.approve": "Approved", "admin.decline": "Declined", "admin.suspend": "Suspended", "admin.unsuspend": "Unsuspended",
   "admin.delete": "Account deleted", "admin.approve_request": "Request approved", "admin.revoke_browsers": "Browsers revoked",
-  "admin.sample_added": "Sample added", "admin.sample_deleted": "Sample deleted",
+  "admin.sample_added": "Sample added", "admin.sample_deleted": "Sample deleted", "email.failed": "Email not delivered",
 };
 const eventLabel = (t: string) => EVENT_LABELS[t] || t;
 const detailText = (d: any) => (d ? Object.entries(d).map(([k, v]) => `${k.replace(/_/g, " ")}: ${v}`).join(" · ") : "");
@@ -95,6 +95,52 @@ function DailyBars({ title, days, field }: { title: string; days: any[]; field: 
 
 // ---- sign-in ---------------------------------------------------------------
 
+/** "t••••@example.com": enough to recognise the account, not the whole address. */
+const maskEmail = (email: string) => {
+  const [local, domain] = email.split("@");
+  return domain ? `${local.slice(0, 1)}••••@${domain}` : email;
+};
+
+function GoogleLogo() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18">
+      <path d="M21.6 12.23c0-.71-.06-1.39-.18-2.05H12v3.88h5.38a4.6 4.6 0 0 1-2 3.02v2.51h3.24c1.89-1.74 2.98-4.3 2.98-7.36Z" fill="var(--provider-4285F4)" />
+      <path d="M12 22c2.7 0 4.96-.89 6.62-2.41l-3.24-2.51c-.89.6-2.03.96-3.38.96-2.6 0-4.81-1.76-5.6-4.12H3.05v2.59A10 10 0 0 0 12 22Z" fill="var(--provider-34A853)" />
+      <path d="M6.4 13.92a6 6 0 0 1 0-3.84V7.49H3.05a10 10 0 0 0 0 9.02l3.35-2.59Z" fill="var(--provider-FBBC05)" />
+      <path d="M12 5.96c1.47 0 2.79.51 3.82 1.51l2.87-2.87A9.6 9.6 0 0 0 12 2a10 10 0 0 0-8.95 5.49l3.35 2.59C7.19 7.72 9.4 5.96 12 5.96Z" fill="var(--provider-EA4335)" />
+    </svg>
+  );
+}
+
+/** The signed-in account for this environment, behind an initial: the full
+ *  address isn't on screen all the time. */
+function AccountMenu({ env, email, onSignOut }: { env: AdminEnv; email: string; onSignOut: () => void }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: PointerEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false); };
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    addEventListener("pointerdown", away);
+    addEventListener("keydown", esc);
+    return () => { removeEventListener("pointerdown", away); removeEventListener("keydown", esc); };
+  }, [open]);
+  return (
+    <div className="adm-account" ref={box}>
+      <button className="adm-avatar" aria-label={`Account for ${env.name}`} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        {email.slice(0, 1).toUpperCase()}
+      </button>
+      {open && (
+        <div className="adm-menu" role="menu">
+          <span className="adm-label">SIGNED IN TO {env.name.toUpperCase()}</span>
+          <span className="adm-menu-email">{maskEmail(email)}</span>
+          <button role="menuitem" onClick={() => { setOpen(false); onSignOut(); }}>Sign out of {env.name}</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 type Challenge = { ticket: string; sentTo: string };
 
 function SignInPanel({ env, onDone, initial = null }: { env: AdminEnv; onDone: () => void; initial?: Challenge | null }) {
@@ -125,7 +171,10 @@ function SignInPanel({ env, onDone, initial = null }: { env: AdminEnv; onDone: (
       </>) : (<>
         <h1>Sign in to {env.name}.</h1>
         <p className="adm-muted">Each environment has its own server, database and sign-in. Use the Citely admin account{env.site ? <> for <strong>{env.site.replace(/^https?:\/\//, "")}</strong></> : null}.</p>
-        {googleEnabled() && <button className="adm-btn" disabled={busy} onClick={() => { location.assign(googleUrl(env)); }}>Continue with Google</button>}
+        {googleEnabled() && (<>
+          <button className="adm-btn adm-google" disabled={busy} onClick={() => { location.assign(googleUrl(env)); }}><GoogleLogo />Continue with Google</button>
+          <div className="adm-divider"><span>or with email</span></div>
+        </>)}
         <form onSubmit={submit}>
           <label className="adm-field"><span>Email</span><input type="email" autoComplete="email" required value={email} onChange={(e) => setEmail(e.target.value)} /></label>
           <label className="adm-field"><span>Password</span><input type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} /></label>
@@ -306,7 +355,7 @@ function Users({ env, pendingOnly = false }: { env: AdminEnv; pendingOnly?: bool
 }
 
 const ACTIVITY_FILTERS: [string, string][] = [["", "All"], ["auth.login,auth.login_failed,auth.login_blocked", "Sign-ins"], ["auth.signup", "Sign-ups"],
-  ["upload", "Uploads"], ["question", "Questions"], ["session.start", "Visits"], ["demo.request", "Demo requests"], ["admin.", "Admin"], ["server.start", "Server"]];
+  ["upload", "Uploads"], ["question", "Questions"], ["session.start", "Visits"], ["demo.request", "Demo requests"], ["admin.", "Admin"], ["email.failed", "Email problems"], ["server.start", "Server"]];
 
 function Activity({ env }: { env: AdminEnv }) {
   const [type, setType] = useState("");
@@ -507,6 +556,7 @@ function Console() {
   const [checked, setChecked] = useState<{ env: string; state: EnvState }>({ env: "", state: "checking" });
   const [problem, setProblem] = useState(""), [tick, setTick] = useState(0);
   const [googleCode, setGoogleCode] = useState<{ env: string; challenge: Challenge } | null>(null);
+  const [finishing, setFinishing] = useState<string | null>(null);
   const env = envs.find((e) => e.id === envId) || envs[0];
   const all = envId === "all";
   const state: EnvState = checked.env === env.id ? checked.state : "checking";
@@ -526,18 +576,30 @@ function Console() {
   }, [envs]);
   useEffect(() => { history.replaceState(null, "", "#" + envId + (all ? "" : "/" + section)); }, [envId, section, all]);
 
-  // Back from Google: finish that environment's sign-in.
+  // Back from Google: drop its one-time code from the address (staying on
+  // this page, so nothing navigates) and show that the sign-in is being finished (the server
+  // exchanges Google's code and sends the sign-in code) instead of the form.
   useEffect(() => {
-    const params = new URLSearchParams(location.search);
+    const params = new URLSearchParams(location.search), stateParam = params.get("state") || "";
+    if (!stateParam.startsWith("admin:")) return;
+    const target = stateParam.split(":")[1];
+    if (envs.some((e) => e.id === target)) setEnvId(target);
+    if (params.get("error")) {
+      setProblem(params.get("error") === "access_denied" ? "Google sign-in was cancelled." : "Google sign-in didn't complete: " + params.get("error"));
+      history.replaceState(null, "", location.pathname + "#" + target + "/overview");
+      return;
+    }
     if (!params.get("code")) return;
+    setFinishing(target);
     googleCallback(params).then((r) => {
-      history.replaceState(null, "", asset("/") + (r ? "#" + r.env.id + "/overview" : ""));
+      history.replaceState(null, "", location.pathname + (r ? "#" + r.env.id + "/overview" : ""));
+      setFinishing(null);
       if (!r) return;
       setEnvId(r.env.id);
       if (!r.step.done) setGoogleCode({ env: r.env.id, challenge: { ticket: r.step.ticket, sentTo: r.step.sentTo } });
       setTick((t) => t + 1);
-    }).catch((e) => { setProblem(e.message); history.replaceState(null, "", asset("/")); });
-  }, []);
+    }).catch((e) => { setFinishing(null); setProblem(e.message); history.replaceState(null, "", location.pathname); });
+  }, [envs]);
 
   // Is this environment signed in, and is the account its admin?
   useEffect(() => {
@@ -567,7 +629,7 @@ function Console() {
           {envs.length > 1 && <button className={all ? "on" : ""} aria-current={all ? "page" : undefined} onClick={() => pick("all")}>All environments</button>}
         </nav>
         <div className="adm-top-end">
-          {!all && state !== "signin" && emailFor(env.id) && <span className="adm-who">{emailFor(env.id)} <button className="adm-link" onClick={signOut}>Sign out</button></span>}
+          {!all && state !== "signin" && !finishing && emailFor(env.id) && <AccountMenu env={env} email={emailFor(env.id)!} onSignOut={signOut} />}
           <ThemeButton />
         </div>
       </header>
@@ -584,10 +646,17 @@ function Console() {
             </nav>
           )}
           <main className="adm-main">
+            {finishing ? (
+              <section className="adm-signin" aria-busy="true">
+                <span className="adm-label">ADMIN · {env.name.toUpperCase()}</span>
+                <h1>Finishing Google sign-in…</h1>
+                <p className="adm-muted" role="status">Checking your Google account with {env.name}&rsquo;s server. Your sign-in code is on its way.</p>
+              </section>
+            ) : (<>
             {state === "checking" && <Loading />}
             {state === "signin" && <SignInPanel key={env.id + (googleCode?.env === env.id ? googleCode.challenge.ticket : "")} env={env}
               initial={googleCode?.env === env.id ? googleCode.challenge : null} onDone={() => { setGoogleCode(null); setTick((t) => t + 1); }} />}
-            {state === "notadmin" && <Problem error={`${emailFor(env.id) || "This account"} isn't ${env.name}'s admin. Sign in with the Citely admin account.`} retry={signOut} />}
+            {state === "notadmin" && <Problem error={`${emailFor(env.id) ? maskEmail(emailFor(env.id)!) : "This account"} isn't ${env.name}'s admin. Sign in with the Citely admin account.`} retry={signOut} />}
             {state === "unavailable" && <div className="adm-problem"><p><strong>{env.name}</strong> doesn&rsquo;t have the admin features yet. They arrive with its next release.</p></div>}
             {state === "error" && <Problem error={problem} retry={() => setTick((t) => t + 1)} />}
             {state === "ready" && (<>
@@ -600,6 +669,7 @@ function Console() {
               {section === "samples" && <Samples env={env} />}
               {section === "database" && <Database env={env} />}
               {section === "server" && <Server env={env} />}
+            </>)}
             </>)}
             {problem && state !== "error" && <p className="adm-error" role="alert">{problem}</p>}
           </main>
