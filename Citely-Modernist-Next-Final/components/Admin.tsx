@@ -10,8 +10,8 @@ import { asset } from "@/lib/config";
 import { AdminError, adminEnvs, api, emailFor, enterCode, googleCallback, googleEnabled, googleUrl, resendCode,
   signIn, signOutOf, tokenFor, type AdminEnv } from "@/lib/admin";
 
-type Section = "overview" | "pending" | "users" | "activity" | "requests" | "samples" | "database" | "server";
-const SECTIONS: [Section, string][] = [["overview", "Overview"], ["pending", "Pending review"], ["users", "Users"], ["activity", "Activity"],
+type Section = "overview" | "traffic" | "pending" | "users" | "activity" | "requests" | "samples" | "database" | "server";
+const SECTIONS: [Section, string][] = [["overview", "Overview"], ["traffic", "Traffic"], ["pending", "Pending review"], ["users", "Users"], ["activity", "Activity"],
   ["requests", "Demo requests"], ["samples", "Samples"], ["database", "Database"], ["server", "Server"]];
 
 // ---- formatting ---------------------------------------------------------------
@@ -231,6 +231,72 @@ function Overview({ env }: { env: AdminEnv }) {
           Everyone together, per day: {lim.uploads_per_day} uploads ({data.usage_today?.upload ?? 0} used today) and {lim.questions_per_day} questions ({data.usage_today?.question ?? 0} used today).</p>
         <p className="adm-muted">API errors today: {today.errors || 0}.</p>
       </div>
+    </div>
+  );
+}
+
+const countryName = (() => {
+  let names: Intl.DisplayNames | null = null;
+  try { names = new Intl.DisplayNames(["en"], { type: "region" }); } catch { /* old browser: show the code */ }
+  return (code: string) => (code && /^[A-Z]{2}$/.test(code) && names ? names.of(code) || code : code);
+})();
+
+/** A ranked list: each row's share of page views as a thin bar, the number in text. */
+function Ranked({ title, rows, label = (n: string) => n }: { title: string; rows: any[]; label?: (n: string) => string }) {
+  return (
+    <section className="adm-card">
+      <span className="adm-label">{title}</span>
+      {rows.length === 0 ? <p className="adm-muted">No visits yet.</p> : (
+        <ul className="adm-ranked">{rows.map((r) => (
+          <li key={r.name}>
+            <span className="adm-ranked-name" title={label(r.name)}>{label(r.name)}</span>
+            <span className="adm-ranked-num">{r.views}</span>
+            <span className="adm-ranked-bar" aria-hidden="true"><i style={{ width: Math.max(2, r.share * 100) + "%" }} /></span>
+          </li>))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function Traffic({ env }: { env: AdminEnv }) {
+  const [days, setDays] = useState(14);
+  const { data, error, busy, reload } = useLoad(() => api.traffic(env, days), [env.id, days]);
+  const range = (
+    <div className="adm-seg" role="group" aria-label="Period">
+      {[7, 14, 30].map((d) => <button key={d} className={days === d ? "on" : ""} aria-pressed={days === d} onClick={() => setDays(d)}>{d} days</button>)}
+    </div>
+  );
+  if (error) return <div className="adm-stack">{range}<Problem error={error} retry={reload} /></div>;
+  if (!data) return <Loading />;
+  if (!data.configured) return (
+    <div className="adm-problem"><p>Traffic isn&rsquo;t set up for {env.name}: missing {data.missing.join(", ")} on its server.</p></div>
+  );
+  const t = data.totals, top = data.countries[0];
+  return (
+    <div className="adm-stack" aria-busy={busy}>
+      <div className="adm-row spread">
+        <p className="adm-muted">Visits to <strong>{data.host}</strong>, from Cloudflare Web Analytics. Public pages only; the workspace is under Activity → Visits.</p>
+        {range}
+      </div>
+      <div className="adm-tiles">
+        <Tile label="VISITS" value={t.visits} note={`in ${data.days} days`} />
+        <Tile label="PAGE VIEWS" value={t.views} note={t.visits ? `${(t.views / t.visits).toFixed(1)} pages per visit` : "—"} />
+        <Tile label="TOP COUNTRY" value={top ? countryName(top.name) : "—"} note={top ? `${Math.round(top.share * 100)}% of page views` : "no visits yet"} />
+        <Tile label="TOP SOURCE" value={data.referrers[0]?.name.startsWith("Direct") ? "Direct" : data.referrers[0]?.name || "—"} note={data.referrers[0] ? `${Math.round(data.referrers[0].share * 100)}% of page views` : "no visits yet"} />
+      </div>
+      <div className="adm-charts">
+        <DailyBars title="VISITS" days={data.per_day} field="visits" />
+        <DailyBars title="PAGE VIEWS" days={data.per_day} field="views" />
+      </div>
+      <div className="adm-two">
+        <Ranked title="TOP PAGES" rows={data.pages} />
+        <Ranked title="COUNTRIES" rows={data.countries} label={countryName} />
+        <Ranked title="WHERE THEY CAME FROM" rows={data.referrers} />
+        <Ranked title="DEVICES" rows={data.devices} />
+        <Ranked title="BROWSERS" rows={data.browsers} />
+      </div>
+      <p className="adm-fine">Cloudflare estimates these from a sample, so at low traffic they move in steps (often of 10). Bots it recognises are left out. Updated every few minutes.</p>
     </div>
   );
 }
@@ -662,6 +728,7 @@ function Console() {
             {state === "ready" && (<>
               <div className="adm-head"><span className="adm-label">{env.name.toUpperCase()}{env.site ? " · " + env.site.replace(/^https?:\/\//, "") : ""}</span><h1>{SECTIONS.find(([id]) => id === section)?.[1]}</h1></div>
               {section === "overview" && <Overview env={env} />}
+              {section === "traffic" && <Traffic env={env} />}
               {section === "pending" && <Users env={env} pendingOnly />}
               {section === "users" && <Users env={env} />}
               {section === "activity" && <Activity env={env} />}
