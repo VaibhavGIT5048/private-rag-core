@@ -88,6 +88,9 @@ export function getToken(): string | null {
 /** Cleared on 401 so a stale token can't wedge the UI in a signed-in state
  *  that every request rejects. The listener lets useAuth react without this
  *  module importing React. */
+/** A one-time note for the sign-in page (why the session ended). */
+export const SIGNIN_NOTICE_KEY = 'citely.signin-notice'
+
 function clearSession() {
   try {
     localStorage.removeItem(STORAGE_KEYS.jwt)
@@ -154,7 +157,14 @@ export async function request<T>(path: string, opts: RequestOptions): Promise<T>
     // signed out, with the reason on the sign-in page.
     const account = response.headers.get('X-Citely-Account')
     if (response.status === 403 && account && !opts.skipAuthRedirect && typeof window !== 'undefined') {
-      if (account === 'suspended') { clearSession(); window.location.assign(asset('/signin/') + '?reason=suspended') }
+      if (account === 'suspended') {
+        // One navigation only: the workspace's own sign-out listener already
+        // goes to /signin/ when the session is cleared, so the reason travels
+        // as a note the sign-in page reads. Elsewhere, navigate here.
+        try { sessionStorage.setItem(SIGNIN_NOTICE_KEY, 'suspended') } catch { /* private browsing */ }
+        clearSession()
+        if (!window.location.pathname.endsWith('studio.html')) window.location.assign(asset('/signin/') + '?reason=suspended')
+      }
       else if (!window.location.pathname.includes('/review')) window.location.assign(asset('/review/'))
     }
     const detail =
