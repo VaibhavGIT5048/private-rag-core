@@ -1378,6 +1378,29 @@ def admin_notice_summary(since: str) -> tuple[int, sqlite3.Row | None, sqlite3.R
         return failed, last("failed"), last("sent")
 
 
+def count_user_events(user_id: str, types: list[str], since: str) -> int:
+    marks = ",".join("?" for _ in types)
+    with _connect() as conn:
+        return conn.execute(f"SELECT COUNT(*) FROM events WHERE user_id = ? AND at >= ? AND type IN ({marks})",
+                            (user_id, since, *types)).fetchone()[0]
+
+
+def reset_user_usage(owner_id: str, day: str) -> dict:
+    """Gives an account its allowance back: everything it has used (in total
+    and per day) goes to zero, and what it used today is also given back to
+    the site-wide daily count it was part of. One transaction. Returns what
+    was cleared."""
+    with _immediate() as conn:
+        totals = {r["kind"]: r["used"] for r in conn.execute("SELECT kind, used FROM usage_totals WHERE owner_id = ?", (owner_id,))}
+        today = {r["kind"]: r["used"] for r in conn.execute(
+            "SELECT kind, used FROM usage_account_daily WHERE owner_id = ? AND day = ?", (owner_id, day))}
+        for kind, used in today.items():
+            conn.execute("UPDATE usage_daily SET used = MAX(used - ?, 0) WHERE day = ? AND kind = ?", (used, day, kind))
+        conn.execute("DELETE FROM usage_totals WHERE owner_id = ?", (owner_id,))
+        conn.execute("DELETE FROM usage_account_daily WHERE owner_id = ?", (owner_id,))
+    return {"total": totals, "today": today}
+
+
 def count_events(type: str, since: str) -> int:
     with _connect() as conn:
         return conn.execute("SELECT COUNT(*) FROM events WHERE type = ? AND at >= ?", (type, since)).fetchone()[0]

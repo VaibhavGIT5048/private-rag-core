@@ -152,7 +152,9 @@ def user_detail(user_id: str) -> dict:
     user.update(presence.describe(user))
     events = [_event(e) for e in db.list_events(user_id=user_id, limit=100)]
     browsers = [dict(b) for b in db.list_trusted_browsers(user_id)]
-    return {"user": user, **detail, "trusted_browsers": browsers, "events": events}
+    counts = db.usage_counts(user_id, usage.today())
+    return {"user": user, **detail, "trusted_browsers": browsers, "events": events,
+            "usage": {"total": counts["account"], "today": counts["account_today"]}}
 
 
 class StatusChange(BaseModel):
@@ -215,6 +217,18 @@ def send_password_reset(user_id: str, request: Request, admin=Depends(require_ad
     mail.send_password_reset_email(user["email"], token)
     activity.record("admin.password_reset", request=request, user=admin, detail={"target": user["email"]})
     return {"id": user_id, "sent_to": user["email"]}
+
+
+@router.post("/users/{user_id}/reset-usage")
+def reset_usage(user_id: str, request: Request, admin=Depends(require_admin)) -> dict:
+    """Gives one account its uploads and questions back (everything it has
+    used, in total and today), without touching anyone else's."""
+    user = db.get_user_by_id(user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found.")
+    cleared = db.reset_user_usage(user_id, usage.today())
+    activity.record("admin.usage_reset", request=request, user=admin, detail={"target": user["email"], **{f"{k}_{kind}": n for k, d in cleared.items() for kind, n in d.items()}})
+    return {"id": user_id, "email": user["email"], "cleared": cleared}
 
 
 class DeleteAccount(BaseModel):

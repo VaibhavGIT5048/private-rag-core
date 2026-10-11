@@ -58,7 +58,7 @@ const EVENT_LABELS: Record<string, string> = {
   "admin.delete": "Account deleted", "admin.approve_request": "Request approved", "admin.revoke_browsers": "Browsers revoked",
   "admin.sample_added": "Sample added", "admin.sample_deleted": "Sample deleted", "email.failed": "Email not delivered",
   "auth.signup_refused": "Sign-up refused", "demo.request_refused": "Demo request refused", "admin.password_reset": "Reset link sent",
-  "admin.limits_changed": "Limits changed", "question.unverified": "Answer not verified (not counted)", "admin.uptime_check": "Uptime checked",
+  "admin.limits_changed": "Limits changed", "admin.usage_reset": "Account limits reset", "question.unanswered": "Not enough information (not counted)", "question.unverified": "Answer not verified (not counted)", "admin.uptime_check": "Uptime checked",
   "admin.notified": "Admin notification", "admin.notification_test": "Test notification requested",
 };
 const eventLabel = (t: string) => EVENT_LABELS[t] || t;
@@ -521,7 +521,40 @@ function Limits({ env }: { env: AdminEnv }) {
         {!data.saved && <small className="adm-muted">Using the defaults from the server's settings until you save.</small>}
       </div>
       {note && <p className="adm-note" role="status">{note}</p>}
+      <ResetOneAccount env={env} />
     </form>
+  );
+}
+
+/** Gives one account its uploads and questions back, by email. */
+function ResetOneAccount({ env }: { env: AdminEnv }) {
+  const [email, setEmail] = useState(""), [busy, setBusy] = useState(false), [note, setNote] = useState("");
+  const run = async () => {
+    const wanted = email.trim().toLowerCase();
+    if (!wanted) return;
+    setBusy(true); setNote("");
+    try {
+      const found = (await api.users(env, { query: wanted, status: "" })).items.find((u: any) => u.email.toLowerCase() === wanted);
+      if (!found) { setNote(`No account with the address ${wanted}.`); return; }
+      if (found.is_admin) { setNote("The admin account has no limits to reset."); return; }
+      if (!confirm(`Give ${found.email} their uploads and questions back?\n\nEverything they have used is cleared (in total and today).`)) return;
+      const r = await api.resetUsage(env, found.id);
+      const n = (k: string) => r.cleared.total?.[k] ?? 0;
+      setNote(`Reset for ${r.email}: ${n("upload")} upload${n("upload") === 1 ? "" : "s"} and ${n("question")} question${n("question") === 1 ? "" : "s"} given back.`);
+      setEmail("");
+    } catch (e) { setNote((e as Error).message); } finally { setBusy(false); }
+  };
+  return (
+    <section className="adm-card" aria-label="Reset one account">
+      <span className="adm-label">RESET ONE ACCOUNT</span>
+      <p className="adm-muted">Gives one account its uploads and questions back, without touching anyone else&rsquo;s. You can also do this from an account&rsquo;s panel under Users.</p>
+      <div className="adm-row">
+        <input className="adm-search" type="email" placeholder="Their email address" aria-label="Email address of the account to reset" value={email}
+          onChange={(e) => setEmail(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void run(); } }} />
+        <button type="button" className="adm-btn" disabled={busy || !email.trim()} onClick={run}>{busy ? "Working…" : "Reset their limits"}</button>
+      </div>
+      {note && <p className="adm-note" role="status">{note}</p>}
+    </section>
   );
 }
 
@@ -559,6 +592,7 @@ function UserDetail({ env, id, onClose, onChanged }: { env: AdminEnv; id: string
           {u.status === "approved" && <button className="adm-btn" disabled={busy} onClick={() => { const reason = prompt("Reason for suspending (shown to you only):"); if (reason !== null) act(() => api.setStatus(env, id, "suspend", reason || undefined), "Suspended. They're signed out everywhere."); }}>Suspend</button>}
           {u.status === "suspended" && <button className="adm-btn" disabled={busy} onClick={() => act(() => api.setStatus(env, id, "unsuspend"), "Unsuspended.")}>Unsuspend</button>}
           {u.status === "approved" && u.has_password && <button className="adm-btn" disabled={busy} onClick={() => { if (confirm(`Email ${u.email} a link to choose a new password?`)) act(() => api.passwordReset(env, id), `Reset link sent to ${u.email}.`); }}>Send password reset link</button>}
+          {(u.status === "approved" || u.status === "suspended") && <button className="adm-btn" disabled={busy} onClick={() => { if (confirm(`Give ${u.email} their uploads and questions back?\n\nEverything they have used is cleared (in total and today).`)) act(() => api.resetUsage(env, id), "Limits reset: their uploads and questions are back."); }}>Reset limits</button>}
           {u.status === "approved" && data.trusted_browsers?.length > 0 && <button className="adm-btn" disabled={busy} onClick={() => act(() => api.revokeBrowsers(env, id), "Trusted browsers revoked.")}>Revoke trusted browsers</button>}
           <button className="adm-btn danger" disabled={busy} onClick={() => { const typed = prompt(`This permanently deletes ${u.email} and all their documents, chats, notes and highlights.\n\nType their email to confirm:`); if (typed) remove(typed); }}>Delete account</button>
         </div>
@@ -574,6 +608,8 @@ function UserDetail({ env, id, onClose, onChanged }: { env: AdminEnv; id: string
         <dt>Questions</dt><dd>{data.questions}</dd>
         <dt>Highlights · notes</dt><dd>{data.highlights} · {data.notes}</dd>
         <dt>Storage</dt><dd>{bytes(data.storage_bytes)}</dd>
+        <dt>Uploads used</dt><dd>{data.usage?.total?.upload ?? 0} in total · {data.usage?.today?.upload ?? 0} today</dd>
+        <dt>Questions used</dt><dd>{data.usage?.total?.question ?? 0} in total · {data.usage?.today?.question ?? 0} today</dd>
       </dl>
       {data.documents.length > 0 && (<><span className="adm-label">DOCUMENTS</span>
         <ul className="adm-list">{data.documents.map((d: any) => <li key={d.id}><span>{d.filename}</span><small>{d.pages ?? "?"} pages · {when(d.ingested_at)}</small></li>)}</ul></>)}

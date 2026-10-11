@@ -99,6 +99,7 @@
 .usage-bar { display: inline-flex; gap: 3px; flex: none; }
 .usage-bar i { width: 18px; height: 6px; border-radius: 3px; background: var(--accent, #e32c12); }
 .usage-bar i.used { background: var(--line, #d6d3cc); }
+.usage-bar i.capped { background: transparent; box-shadow: inset 0 0 0 1px var(--muted, #8a8a85); opacity: .7; }
 .usage-meter.exhausted { color: var(--accent, #e32c12); font-weight: 600; }
 #modal .usage-meter { margin: 0 0 14px; }
 [data-upload][data-exhausted] { opacity: .55; }   /* still clickable: it explains the limit */
