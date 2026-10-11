@@ -256,7 +256,9 @@ function NotificationAlert({ env, onShow }: { env: AdminEnv; onShow: () => void 
  *  failed. "Sent" is as far as the service can see; whether the inbox
  *  provider filed it as spam isn't reported back. */
 function NotificationsCard({ env }: { env: AdminEnv }) {
-  const { data, error, reload, setData } = useLoad(() => api.notifications(env), [env.id], `notifications:${env.id}`);
+  // A server from before this release has no notifications endpoint: show nothing there (as the banner does).
+  const { data, error, reload, setData } = useLoad(() => api.notifications(env).catch((e: AdminError) => (e.status === 404 ? { absent: true } : Promise.reject(e))),
+    [env.id], `notifications:${env.id}`);
   const [test, setTest] = useState<{ state: "sending" | "accepted" | "sent" | "failed" | "unconfirmed"; recipient?: string | null; reason?: string; at?: string } | null>(null);
   const live = useRef(true);
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
@@ -285,6 +287,7 @@ function NotificationsCard({ env }: { env: AdminEnv }) {
     if (live.current) setTest((t) => ({ ...t, state: "unconfirmed" }));
   };
   if (error) return <Problem error={"Notifications: " + error} retry={reload} />;
+  if (data?.absent) return null;
   if (!data) return <Loading />;
   return (
     <section className="adm-card" aria-label="Notifications">
@@ -808,7 +811,7 @@ function Server({ env }: { env: AdminEnv }) {
   return (
     <div className="adm-stack">
       <UptimeCard env={env} />
-      <NotificationsCard env={env} />
+      <NotificationsCard key={env.id} env={env} />
       <div className="adm-tiles">
         <Tile label="STATUS" value={<Status value={data.readiness === "ready" ? "ready" : data.readiness || "up"} />} note={`up ${duration(data.uptime_seconds)}`} />
         <Tile label="COLD STARTS" value={data.cold_starts_24h} note={`${data.cold_starts_7d} in 7 days · avg start ${data.average_startup_ms != null ? (data.average_startup_ms / 1000).toFixed(1) + " s" : "—"}`} />

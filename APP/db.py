@@ -1379,6 +1379,17 @@ def list_events(*, types: list[str] | None = None, user_id: str | None = None, s
         return conn.execute(sql, (*args, max(1, min(limit, 500)))).fetchall()
 
 
+def admin_notice_summary(since: str) -> tuple[int, sqlite3.Row | None, sqlite3.Row | None]:
+    """Admin notifications since `since`: how many failed (all of them, not a
+    page), the latest failed one and the latest sent one."""
+    outcome = "json_extract(detail, '$.outcome')"
+    with _connect() as conn:
+        failed = conn.execute(f"SELECT COUNT(*) FROM events WHERE type = 'admin.notified' AND at >= ? AND {outcome} = 'failed'", (since,)).fetchone()[0]
+        last = lambda o: conn.execute(f"SELECT * FROM events WHERE type = 'admin.notified' AND at >= ? AND {outcome} = ? ORDER BY id DESC LIMIT 1",
+                                      (since, o)).fetchone()
+        return failed, last("failed"), last("sent")
+
+
 def count_events(type: str, since: str) -> int:
     with _connect() as conn:
         return conn.execute("SELECT COUNT(*) FROM events WHERE type = ? AND at >= ?", (type, since)).fetchone()[0]

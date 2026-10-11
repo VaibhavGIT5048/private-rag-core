@@ -219,6 +219,16 @@ class TestNotificationTest(Base):
         self.assertIn("DomainNotLinked", r.json()["detail"])
         self.assertEqual(self.notices()[0]["detail"]["kind"], "test")
 
+    def test_failures_are_counted_over_the_whole_week_not_just_the_latest_page(self):
+        activity.record("admin.notified", email="old@example.org", detail={"kind": "new account", "outcome": "failed", "reason": "service down"})
+        for i in range(30):
+            activity.record("admin.notified", email=f"n{i}@example.org", detail={"kind": "new account", "outcome": "sent"})
+        body = self.client.get("/admin/notifications", headers=self.admin_headers()).json()
+        self.assertEqual(len(body["recent"]), 20)                                   # the list shown stays short
+        self.assertEqual(body["failed"], 1)                                         # but the old failure still counts
+        self.assertEqual(body["last_failed"]["email"], "old@example.org")
+        self.assertEqual(body["last_sent"]["email"], "n29@example.org")
+
     def test_only_the_admin(self):
         member = db.get_user_by_id(db.create_user("member@work.example", password_hash=auth.hash_password(STRONG), email_verified=True, status="approved"))
         h = {"Authorization": "Bearer " + auth.create_access_token(member["id"], member["token_version"])}

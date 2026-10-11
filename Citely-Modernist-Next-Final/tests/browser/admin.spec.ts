@@ -499,6 +499,17 @@ test('no notification banner when they all went out, or on a server without the 
   await expect(page.locator('.adm-error')).toHaveCount(0);
 });
 
+test('the Server page leaves out the Notifications card on a server without the feature, instead of an error', async ({page}) => {
+  await adminApi(page, {notices: 'absent'});
+  await signedIn(page);
+  await page.goto('admin/#this/server');
+  await expect(page.getByRole('heading', {name: 'Server'})).toBeVisible();
+  await expect(page.locator('.adm-tile').first()).toBeVisible();
+  await expect(page.getByRole('button', {name: 'Send test notification'})).toHaveCount(0);
+  await expect(page.locator('.adm-problem')).toHaveCount(0);
+  await expect(page.getByText('Not Found')).toHaveCount(0);
+});
+
 test('Server: Send test notification shows the masked address, accepted, then sent', async ({page}) => {
   const api = await adminApi(page);
   await signedIn(page);

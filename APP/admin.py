@@ -291,12 +291,12 @@ def notifications(test_id: str | None = None) -> dict:
     now = datetime.now(timezone.utc)
     recipient = demo_access.admin_recipient()
     recent = [_event(e) for e in db.list_events(types=["admin.notified"], since=_iso(now - timedelta(days=30)), limit=20)]
-    window = _iso(now - timedelta(days=NOTICE_DAYS))
-    failed = [e for e in recent if e["at"] >= window and (e["detail"] or {}).get("outcome") == "failed"]
-    sent = [e for e in recent if (e["detail"] or {}).get("outcome") == "sent"]
+    # The warning counts every failure in the window, not just the 20 shown:
+    # on a busy server an older failure must not drop out of sight.
+    failed, last_failed, last_sent = db.admin_notice_summary(_iso(now - timedelta(days=NOTICE_DAYS)))
     out = {"recipient": mask_email(recipient) if recipient else None, "sender": os.getenv("ACS_SENDER_ADDRESS") or None,
-           "recent": recent, "days": NOTICE_DAYS, "failed": len(failed), "last_failed": failed[0] if failed else None,
-           "last_sent": sent[0] if sent else None}
+           "recent": recent, "days": NOTICE_DAYS, "failed": failed, "last_failed": _event(last_failed) if last_failed else None,
+           "last_sent": _event(last_sent) if last_sent else None}
     if test_id:
         found = [_event(e) for e in db.list_events(types=["admin.notified"], since=_iso(now - timedelta(days=1)), limit=200)]
         out["test"] = next((e for e in found if (e["detail"] or {}).get("test_id") == test_id), None)
