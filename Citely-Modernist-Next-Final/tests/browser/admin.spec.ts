@@ -472,14 +472,17 @@ test('traffic: visits and page views per day, top lists, and the period', async 
   await expect(page.locator('.adm-chart').first().locator('table.sr-only tr')).toHaveCount(30);
 });
 
-test('traffic says what is missing, and shows a Cloudflare refusal', async ({page}) => {
+test('traffic says what is missing', async ({page}) => {
   await adminApi(page, {traffic: 'missing'});
   await signedIn(page);
   await page.goto('admin/#this/traffic');
   await expect(page.locator('.adm-problem')).toContainText('missing CLOUDFLARE_ANALYTICS_TOKEN');
-  await page.unrouteAll({behavior: 'ignoreErrors'});
+});
+
+test('traffic shows a Cloudflare refusal with its reason', async ({page}) => {
   await adminApi(page, {traffic: 'refused'});
-  await page.reload();
+  await signedIn(page);
+  await page.goto('admin/#this/traffic');
   await expect(page.locator('.adm-problem')).toContainText('not authorized for that account');
   await expect(page.getByRole('button', {name: 'Try again'})).toBeVisible();
 });
@@ -506,15 +509,18 @@ test('uptime: both checks with daily history and problems, and Check now', async
   expect(api.log.some(r => r.path === '/admin/uptime/check' && r.method === 'POST')).toBe(true);
 });
 
-test('uptime: Check now says so when the API does not answer; no card where uptime is not set up', async ({page}) => {
+test('uptime: Check now says so when the API does not answer', async ({page}) => {
   await adminApi(page, {uptime: true, healthDown: true});
   await signedIn(page);
   await page.goto('admin/#this/server');
   await page.getByRole('button', {name: 'Check now'}).click();
   await expect(page.locator('.adm-check-result')).toContainText("API didn’t answer: Service unavailable");
-  await page.unrouteAll({behavior: 'ignoreErrors'});
+});
+
+test('uptime: no card where uptime is not set up', async ({page}) => {
   await adminApi(page);
-  await page.reload();
+  await signedIn(page);
+  await page.goto('admin/#this/server');
   await expect(page.getByRole('heading', {name: 'Server'})).toBeVisible();
   await expect(page.locator('.adm-tile').first()).toBeVisible();
   await expect(page.getByRole('region', {name: 'Uptime'})).toHaveCount(0);   // only prod has uptime checks
@@ -540,15 +546,22 @@ test('failed admin notifications: a banner on Overview and Pending review, and t
   expect(api.log.some(r => r.path === '/admin/events' && r.query.includes('type=admin.notified'))).toBe(true);
 });
 
-test('no notification banner when they all went out, or on a server without the feature', async ({page}) => {
+// Two tests, each with its own mock from the start: the console keeps working
+// in the background (keep-warm, prefetch, live refresh), so swapping the mock
+// mid-test could catch a request in flight with no server behind it.
+test('no notification banner when they all went out', async ({page}) => {
   await adminApi(page, {notices: 'ok'});
   await signedIn(page);
   await page.goto('admin/#this/overview');
   await expect(page.locator('.adm-tile').first()).toBeVisible();
   await expect(page.locator('.adm-banner')).toHaveCount(0);
-  await page.unrouteAll({behavior: 'wait'});
+  await expect(page.locator('.adm-error')).toHaveCount(0);
+});
+
+test('no notification banner or error on a server without the feature', async ({page}) => {
   await adminApi(page, {notices: 'absent'});
-  await page.reload();
+  await signedIn(page);
+  await page.goto('admin/#this/overview');
   await expect(page.locator('.adm-tile').first()).toBeVisible();
   await expect(page.locator('.adm-banner')).toHaveCount(0);
   await expect(page.locator('.adm-error')).toHaveCount(0);
@@ -582,16 +595,20 @@ test('Server: Send test notification shows the masked address, accepted, then se
   expect(api.log.some(r => r.path === '/admin/notifications' && r.query === '?test_id=tst1')).toBe(true);
 });
 
-test('Server: a test notification that fails or is refused says why', async ({page}) => {
+test('Server: a test notification that fails later says why', async ({page}) => {
   await adminApi(page, {testNotice: 'failed'});
   await signedIn(page);
   await page.goto('admin/#this/server');
   const card = page.getByRole('region', {name: 'Notifications'});
   await card.getByRole('button', {name: 'Send test notification'}).click();
   await expect(card.getByRole('status')).toContainText('Not sent: RuntimeError: status Failed: EmailDroppedAllRecipientsSuppressed', {timeout: 10_000});
-  await page.unrouteAll({behavior: 'wait'});
+});
+
+test('Server: a test notification the email service refuses says why', async ({page}) => {
   await adminApi(page, {testNotice: 'refused'});
-  await page.reload();
-  await page.getByRole('region', {name: 'Notifications'}).getByRole('button', {name: 'Send test notification'}).click();
-  await expect(page.getByRole('region', {name: 'Notifications'}).getByRole('status')).toContainText('Not sent: Refused by the email service: RuntimeError: DomainNotLinked');
+  await signedIn(page);
+  await page.goto('admin/#this/server');
+  const card = page.getByRole('region', {name: 'Notifications'});
+  await card.getByRole('button', {name: 'Send test notification'}).click();
+  await expect(card.getByRole('status')).toContainText('Not sent: Refused by the email service: RuntimeError: DomainNotLinked');
 });
