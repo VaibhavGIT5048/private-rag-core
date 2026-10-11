@@ -1,8 +1,7 @@
 import {test, expect} from '@playwright/test';
 import {mockApi, signedIn} from './mock-api';
 
-/** Answers as lists and tables, rendered safely, and the Format menu that
- *  sets how answers should look (a standing default sent with each question). */
+/** Answers in whatever shape the question asked for, rendered safely. */
 
 const ASK = async (page: any, text = 'Summarise this') => {
   await page.locator('button.lx-name[data-open="doc1"]').click();
@@ -49,36 +48,35 @@ test('a half-written table or a stray pipe stays plain text', async ({page}) => 
   await expect(answer).toContainText('only a header');
 });
 
-test('the Format menu sets a default that goes with every question, and can be cleared', async ({page}) => {
+test('headings, nested bullets of any kind, lettered lists and italics are drawn as such', async ({page}) => {
+  await signedIn(page);
+  await mockApi(page, {answer: ['## Key takeaways', '', '* OCR turns images into text', '  - Tesseract is one tool', '  - so is *PaddleOCR*', '• Prompting matters', '',
+    'a) First option', 'b) Second option', '', '2 * 3 * 4 stays as it is', '', '---', 'The end.'].join('\n')});
+  await page.goto('studio.html?space=org');
+  await ASK(page);
+  const answer = page.locator('.message.assistant .message-body').last();
+  await expect(answer.locator('h4.md-h')).toHaveText('Key takeaways');
+  await expect(answer.locator('> ul > li')).toHaveCount(2);
+  await expect(answer.locator('> ul > li').first().locator('ul > li')).toHaveText(['Tesseract is one tool', 'so is PaddleOCR']);
+  await expect(answer.locator('em')).toHaveText('PaddleOCR');
+  await expect(answer.locator('ol[type="a"] > li')).toHaveText(['First option', 'Second option']);
+  await expect(answer).toContainText('2 * 3 * 4 stays as it is');
+  await expect(answer.locator('p').last()).toHaveText('The end.');
+});
+
+test('there is no format button: the format is whatever the question asks for', async ({page}) => {
   await signedIn(page);
   const api = await mockApi(page);
   await page.goto('studio.html?space=org');
   await page.locator('button.lx-name[data-open="doc1"]').click();
-  const button = page.locator('.answer-fmt');
-  await expect(button).toContainText('Format');
-  await button.click();
-  const menu = page.locator('#dx-pop-format');
-  await expect(menu).toBeVisible();
-  await expect(menu).toContainText('Answers always come from your sources');
-  await menu.getByRole('menuitemradio', {name: 'Table'}).click();
-  await expect(button).toContainText('Table');
-  await button.click();
-  await page.locator('#dx-pop-format').getByRole('menuitemradio', {name: /About 300 words/}).click();
-  await expect(button).toContainText('Table · 300 words');
-  await page.locator('#message-input').fill('Summarise this');
+  await expect(page.locator('#message-input')).toBeVisible();
+  await expect(page.locator('#chat-form .dx-boxrow button')).toHaveCount(1);              // only Send
+  await expect(page.getByRole('button', {name: /answer format/i})).toHaveCount(0);
+  await page.locator('#message-input').fill('Summarise this in 200 words as a table');
   await page.locator('#message-input').press('Enter');
   await expect.poll(() => api.log.filter(r => r.path === '/query').length).toBe(1);
-  expect(api.log.find(r => r.path === '/query')!.body).toMatchObject({question: 'Summarise this', answer_format: 'table', target_words: 300});
-  // Back to Auto: nothing extra is sent.
-  await button.click();
-  await page.locator('#dx-pop-format').getByRole('menuitemradio', {name: 'Auto'}).first().click();
-  await button.click();
-  await page.locator('#dx-pop-format').getByRole('menuitemradio', {name: 'Auto'}).last().click();
-  await expect(button).toHaveText('Format');
-  await page.locator('#message-input').fill('And the risks?');
-  await page.locator('#message-input').press('Enter');
-  await expect.poll(() => api.log.filter(r => r.path === '/query').length).toBe(2);
-  const second = api.log.filter(r => r.path === '/query')[1].body;
-  expect(second.answer_format).toBeUndefined();
-  expect(second.target_words).toBeUndefined();
+  const body = api.log.find(r => r.path === '/query')!.body;
+  expect(body.question).toBe('Summarise this in 200 words as a table');
+  expect(body.answer_format).toBeUndefined();
+  expect(body.target_words).toBeUndefined();
 });

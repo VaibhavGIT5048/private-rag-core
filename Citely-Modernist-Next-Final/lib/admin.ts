@@ -186,6 +186,18 @@ export async function googleCallback(params: URLSearchParams): Promise<{ env: Ad
 
 // ---- admin API ----------------------------------------------------------------
 
+/** The site-wide daily limits as they stand today, per kind (upload, question). */
+export type SharedToday = Record<string, { used: number; limit: number; left: number }>
+
+/** A sentence for the admin when the shared daily limit, not the account, is what holds someone back. */
+export function sharedNote(shared?: SharedToday, accountLimits?: { uploads?: number; questions?: number }): string {
+  if (!shared) return ''
+  const parts = [['question', 'questions', accountLimits?.questions], ['upload', 'uploads', accountLimits?.uploads]]
+    .filter(([k, , own]) => shared[k as string]?.used > 0 && (own === undefined || shared[k as string].left < (own as number)))
+    .map(([k, noun]) => `${shared[k as string].left} ${noun}`)
+  return parts.length ? ` Today the live demo's shared daily limit only leaves ${parts.join(' and ')} for everyone, so that is all they can use until midnight (India time), unless you clear today's shared count or raise the daily limit.` : ''
+}
+
 export const api = {
   me: (env: AdminEnv) => call<{ email: string; status: AccountStatus; is_admin: boolean }>(env, '/me'),
   // A sleeping server takes ~30 s to answer; pass a longer timeout to wait for it.
@@ -201,7 +213,8 @@ export const api = {
     call<any>(env, `/admin/users/${encodeURIComponent(id)}/delete`, { method: 'POST', body: { confirm } }),
   passwordReset: (env: AdminEnv, id: string) => call<any>(env, `/admin/users/${encodeURIComponent(id)}/password-reset`, { method: 'POST' }),
   limits: (env: AdminEnv) => call<any>(env, '/admin/limits'),
-  resetUsage: (env: AdminEnv, id: string) => call<{ id: string; email: string; cleared: any }>(env, `/admin/users/${encodeURIComponent(id)}/reset-usage`, { method: 'POST' }),
+  resetUsage: (env: AdminEnv, id: string) => call<{ id: string; email: string; cleared: any; shared?: SharedToday }>(env, `/admin/users/${encodeURIComponent(id)}/reset-usage`, { method: 'POST' }),
+  resetToday: (env: AdminEnv) => call<{ cleared: Record<string, number>; shared: SharedToday }>(env, '/admin/limits/reset-today', { method: 'POST' }),
   saveLimits: (env: AdminEnv, limits: any) => call<any>(env, '/admin/limits', { method: 'PUT', body: limits }),
   revokeBrowsers: (env: AdminEnv, id: string) => call<any>(env, `/admin/users/${encodeURIComponent(id)}/revoke-browsers`, { method: 'POST' }),
   demoRequests: (env: AdminEnv) => call<{ items: any[] }>(env, '/admin/demo-requests'),

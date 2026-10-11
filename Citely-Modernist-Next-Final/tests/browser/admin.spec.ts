@@ -84,7 +84,7 @@ async function adminApi(page: Page, opts: Opts = {}) {
       }
       if (m[2] === 'revoke-browsers') return json(200, {id: u.id, removed: 1});
       if (m[2] === 'password-reset') return json(200, {id: u.id, sent_to: u.email});
-      if (m[2] === 'reset-usage') { const cleared = {total: {...usageOf[u.id]}, today: {upload: 1, question: 2}}; usageOf[u.id] = {}; return json(200, {id: u.id, email: u.email, cleared}); }
+      if (m[2] === 'reset-usage') { const cleared = {total: {...usageOf[u.id]}, today: {upload: 1, question: 2}}; usageOf[u.id] = {}; return json(200, {id: u.id, email: u.email, cleared, shared: {question: {used: 7, limit: 10, left: 3}, upload: {used: 0, limit: 3, left: 3}}}); }
       return json(200, {user: {...u, status_reason: null}, providers: u.providers, documents: [{id: 'd1', filename: 'Annual report.pdf', pages: 12, ingested_at: '2026-10-01T09:00:00Z'}],
         questions: u.questions, highlights: 2, notes: 1, storage_bytes: 2_400_000,
         usage: {total: usageOf[u.id] || {}, today: Object.keys(usageOf[u.id] || {}).length ? {upload: 1, question: 2} : {}},
@@ -626,7 +626,8 @@ test("an account's panel shows what it has used, and Reset limits gives it back"
   await expect(drawer).toContainText('4 in total · 2 today');            // questions
   page.once('dialog', d => d.accept());
   await drawer.getByRole('button', {name: 'Reset limits'}).click();
-  await expect(drawer.locator('.adm-note')).toHaveText('Limits reset: their uploads and questions are back.');
+  await expect(drawer.locator('.adm-note')).toContainText('Limits reset: their uploads and questions are back.');
+  await expect(drawer.locator('.adm-note')).toContainText("shared daily limit only leaves 3 questions for everyone");
   expect(api.log.some(r => r.path === '/admin/users/u-mem/reset-usage' && r.method === 'POST')).toBe(true);
   await expect(drawer).toContainText('0 in total');
 });
@@ -638,14 +639,27 @@ test('Limits: reset one account by email', async ({page}) => {
   const card = page.getByRole('region', {name: 'Reset one account'});
   await card.getByLabel('Email address of the account to reset').fill('nobody@example.org');
   await card.getByRole('button', {name: 'Reset their limits'}).click();
-  await expect(card.locator('.adm-note')).toHaveText('No account with the address nobody@example.org.');
+  await expect(card.locator('.adm-note').first()).toHaveText('No account with the address nobody@example.org.');
   await card.getByLabel('Email address of the account to reset').fill(ADMIN);
   await card.getByRole('button', {name: 'Reset their limits'}).click();
-  await expect(card.locator('.adm-note')).toHaveText('The admin account has no limits to reset.');
+  await expect(card.locator('.adm-note').first()).toHaveText('The admin account has no limits to reset.');
   expect(api.log.filter(r => r.path.endsWith('/reset-usage'))).toHaveLength(0);
   page.once('dialog', d => d.accept());
   await card.getByLabel('Email address of the account to reset').fill('Member@Example.org');
   await card.getByRole('button', {name: 'Reset their limits'}).click();
-  await expect(card.locator('.adm-note')).toHaveText('Reset for member@example.org: 2 uploads and 4 questions given back.');
+  await expect(card.locator('.adm-note').first()).toContainText('Reset for member@example.org: 2 uploads and 4 questions given back.');
   expect(api.log.filter(r => r.path === '/admin/users/u-mem/reset-usage')).toHaveLength(1);
+});
+
+test("Limits: clear today's shared count", async ({page}) => {
+  const api = await adminApi(page);
+  await page.route(/\/admin\/limits\/reset-today$/, route => route.fulfill({status: 200, contentType: 'application/json', headers: {'Access-Control-Allow-Origin': '*'},
+    body: JSON.stringify({cleared: {question: 7, upload: 1}, shared: {question: {used: 0, limit: 10, left: 10}, upload: {used: 0, limit: 3, left: 3}}})}));
+  await signedIn(page);
+  await page.goto('admin/#this/limits');
+  const card = page.getByRole('region', {name: 'Reset one account'});
+  page.once('dialog', d => d.accept());
+  await card.getByRole('button', {name: "Clear today's shared count"}).click();
+  await expect(card.getByText("Today's shared count is cleared (it was 7 questions and 1 upload)")).toBeVisible();
+  void api;
 });

@@ -541,17 +541,14 @@ export function getIngestJob(jobId: string, signal?: AbortSignal) {
   })
 }
 
-/** How the answer should look: a standing default from the Format menu (what the question itself asks for wins). */
-export interface AnswerStyleChoice { answer_format?: 'bullets' | 'numbered' | 'table' | 'paragraphs'; target_words?: number }
-
-export function query(documentId: string, question: string, topK: number, byoOpenAiKey?: string, documentIds: string[] = [], style: AnswerStyleChoice = {}) {
+export function query(documentId: string, question: string, topK: number, byoOpenAiKey?: string, documentIds: string[] = []) {
   const extra: Record<string, string> = { ...jsonHeaders }
   if (byoOpenAiKey) extra[BYO_OPENAI_KEY_HEADER] = byoOpenAiKey
 
   return request<QueryResponse>(ROUTES.query, {
     method: 'POST',
     headers: authHeaders(extra),
-    body: JSON.stringify({ document_id: documentId, question, top_k: topK, document_ids: documentIds, ...style }),
+    body: JSON.stringify({ document_id: documentId, question, top_k: topK, document_ids: documentIds }),
     timeout: TIMEOUTS.query,
   })
 }

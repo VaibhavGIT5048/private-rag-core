@@ -228,7 +228,23 @@ def reset_usage(user_id: str, request: Request, admin=Depends(require_admin)) ->
         raise HTTPException(status_code=404, detail="User not found.")
     cleared = db.reset_user_usage(user_id, usage.today())
     activity.record("admin.usage_reset", request=request, user=admin, detail={"target": user["email"], **{f"{k}_{kind}": n for k, d in cleared.items() for kind, n in d.items()}})
-    return {"id": user_id, "email": user["email"], "cleared": cleared}
+    return {"id": user_id, "email": user["email"], "cleared": cleared, "shared": _shared_today()}
+
+
+def _shared_today() -> dict:
+    """The site-wide daily limits as they stand: used and left today, per kind."""
+    lim, used = usage.limits(), db.usage_counts("", usage.today())["daily"]
+    return {kind: {"used": used.get(kind, 0), "limit": lim[kind]["daily"], "left": max(0, lim[kind]["daily"] - used.get(kind, 0))}
+            for kind in (usage.UPLOAD, usage.QUESTION)}
+
+
+@router.post("/limits/reset-today")
+def reset_today(request: Request, admin=Depends(require_admin)) -> dict:
+    """Clears today's site-wide count (shared by everyone), so the daily limit
+    starts again from zero. Accounts' own counts are untouched."""
+    before = db.reset_daily_usage(usage.today())
+    activity.record("admin.daily_reset", request=request, user=admin, detail={f"{k}_before": n for k, n in before.items()})
+    return {"cleared": before, "shared": _shared_today()}
 
 
 class DeleteAccount(BaseModel):

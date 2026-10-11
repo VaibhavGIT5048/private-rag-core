@@ -183,6 +183,31 @@ def checked_quotes(selected: list, kept: list) -> tuple[tuple[str, ...], bool]:
     return tuple(quotes), valid
 
 
+def near_quote(text: str, quote: str, share: float = 0.85) -> bool:
+    """True when a quote is not exact but nearly is: at least `share` of its
+    words appear in the passage in the same order (punctuation, case and a
+    changed word or two aside), and it has at least four words. Exact quotes
+    are False here: they are checked, and used, as they are."""
+    words = lambda t: re.findall(r"[\w'’]+", _normalise_with_map(t)[0].casefold())
+    q, p = words(quote), words(text)
+    if len(q) < 4 or checked_quotes_exact(text, quote):
+        return False
+    # Longest common subsequence of words, bounded: quotes are short.
+    q = q[:60]
+    prev = [0] * (len(q) + 1)
+    for w in p:
+        cur = [0]
+        for j, qw in enumerate(q, 1):
+            cur.append(prev[j - 1] + 1 if w == qw else max(prev[j], cur[j - 1]))
+        prev = cur
+    return prev[-1] >= share * len(q)
+
+
+def checked_quotes_exact(text: str, quote: str) -> bool:
+    needle = _normalise_with_map(quote)[0].strip()
+    return bool(needle) and needle in _normalise_with_map(text)[0]
+
+
 def verified_excerpt_answer(selected: list, kept: list) -> tuple[str, list]:
     """After one failed repair, return only verified, selected source excerpts.
 
