@@ -48,6 +48,7 @@ class Base(unittest.TestCase):
         import APP.main as main_module
         main_module._otp_last_sent.clear()
         activity._last_seen.clear()
+        admin.storage_walk.clear()
         self.service = Mock()
         # The real service's shape where the admin pages read it.
         self.service.settings = SimpleNamespace(qdrant_collection="chunks_test")
