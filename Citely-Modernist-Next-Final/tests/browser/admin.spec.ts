@@ -11,10 +11,10 @@ const day = (back: number) => new Date(Date.now() - back * 86400000).toISOString
 type Opts = {overviewStatus?: number; vectorsError?: boolean; traffic?: 'ok' | 'missing' | 'refused'; uptime?: boolean; healthDown?: boolean; overviewDelayMs?: () => number};
 
 async function adminApi(page: Page, opts: Opts = {}) {
-  const users = [
-    {id: 'u-admin', email: ADMIN, status: 'approved', created_at: '2026-09-01T10:00:00Z', last_seen_at: new Date().toISOString(), documents: 0, questions: 0, providers: [], has_password: true, is_admin: true, online: true},
-    {id: 'u-pend', email: 'waiting@example.org', status: 'pending', created_at: '2026-10-09T10:00:00Z', last_seen_at: null, documents: 0, questions: 0, providers: ['google'], has_password: false, is_admin: false, online: false},
-    {id: 'u-mem', email: 'member@example.org', status: 'approved', created_at: '2026-09-20T10:00:00Z', last_seen_at: '2026-10-08T10:00:00Z', documents: 3, questions: 12, providers: [], has_password: true, is_admin: false, online: false},
+  const users: any[] = [
+    {id: 'u-admin', email: ADMIN, status: 'approved', created_at: '2026-09-01T10:00:00Z', last_seen_at: new Date().toISOString(), documents: 0, questions: 0, providers: [], has_password: true, is_admin: true, online: true, presence: 'online'},
+    {id: 'u-pend', email: 'waiting@example.org', status: 'pending', created_at: '2026-10-09T10:00:00Z', last_seen_at: null, documents: 0, questions: 0, providers: ['google'], has_password: false, is_admin: false, online: false, presence: null},
+    {id: 'u-mem', email: 'member@example.org', status: 'approved', created_at: '2026-09-20T10:00:00Z', last_seen_at: '2026-10-08T10:00:00Z', documents: 3, questions: 12, providers: [], has_password: true, is_admin: false, online: false, presence: 'offline'},
   ];
   const log: {method: string; path: string; query: string; body?: any}[] = [];
   const LIMIT_DEFAULTS = {enabled: true, uploads: 3, questions: 5, period: 'total', daily_uploads: 3, daily_questions: 10, max_upload_mb: 10, max_pages: 200};
@@ -51,7 +51,7 @@ async function adminApi(page: Page, opts: Opts = {}) {
       if (opts.overviewStatus) return json(opts.overviewStatus, {detail: opts.overviewStatus === 403 ? 'Admin only.' : 'Not Found'});
       const by = (s: string) => users.filter(u => u.status === s).length;
       return json(200, {environment: {name: 'local'}, users: {total: users.length, members: users.filter(u => ['approved', 'suspended'].includes(u.status)).length, by_status: {approved: by('approved'), pending: by('pending'), declined: by('declined'), suspended: by('suspended')},
-        new_24h: 1, new_7d: 2, online_now: 1, active_24h: 2, documents: 3, questions: 12, demo_requests_pending: 1, demo_requests_total: 1},
+        new_24h: 1, new_7d: 2, online_now: users.filter(u => u.presence === 'online').length, active_24h: 2, documents: 3, questions: 12, demo_requests_pending: 1, demo_requests_total: 1},
         per_day: perDay, limits: {enabled: limits.enabled, period: limits.period, uploads_per_account: limits.uploads, questions_per_account: limits.questions, uploads_per_day: 200, questions_per_day: 1000, max_upload_mb: 50, max_pages: 300},
         usage_today: {upload: 1, question: 13}});
     }
@@ -66,6 +66,7 @@ async function adminApi(page: Page, opts: Opts = {}) {
       if (!u) return json(404, {detail: 'User not found.'});
       if (m[2] === 'status') {
         u.status = ({approve: 'approved', decline: 'declined', suspend: 'suspended', unsuspend: 'approved'} as any)[body.action];
+        u.presence = u.status === 'approved' ? (u.presence || 'offline') : u.status === 'suspended' ? 'offline' : null;   // as the server does
         return json(200, {id: u.id, status: u.status});
       }
       if (m[2] === 'delete') {
@@ -233,6 +234,60 @@ test('declining leaves only Approve and Delete; declined accounts stay out of Me
   const declined = page.getByRole('row').filter({hasText: 'waiting@example.org'});
   await expect(declined).toContainText('declined');
   await expect(declined.locator('td').nth(3)).toHaveText('—');                                    // no "online"/"last seen"
+});
+
+test('presence: Online, Away and Last seen, in the list and the drawer, refreshed every 30 s while the console is in use', async ({page}) => {
+  await page.clock.install();
+  const api = await adminApi(page);
+  await signedIn(page);
+  await page.goto('admin/#this/users');
+  const cell = (email: string) => page.getByRole('row').filter({hasText: email}).locator('td').nth(3);
+  await expect(page.getByRole('columnheader', {name: 'Presence'})).toBeVisible();
+  await expect(cell(ADMIN)).toHaveText('Online');
+  await expect(cell('member@example.org')).toHaveText(/^Last seen \d+ d ago$/);
+  // The member opens the workspace, then switches to another tab.
+  const member = api.users.find(u => u.email === 'member@example.org');
+  Object.assign(member, {presence: 'away', online: false, last_seen_at: new Date(Date.now() - 3 * 60000).toISOString()});
+  const lists = () => api.log.filter(r => r.path === '/admin/users').length;
+  const before = lists();
+  await page.mouse.move(300, 300);
+  await page.clock.runFor(31_000);
+  await expect.poll(lists).toBeGreaterThan(before);
+  await expect(cell('member@example.org')).toHaveText('Away · 3 min ago');
+  // The drawer says the same, and refreshes too.
+  await page.getByRole('button', {name: 'member@example.org'}).click();
+  const drawer = page.getByRole('complementary', {name: 'Account member@example.org'});
+  await expect(drawer.locator('.adm-facts dd').nth(1)).toHaveText('Away · 3 min ago');
+  Object.assign(member, {presence: 'online', online: true, last_seen_at: new Date().toISOString()});
+  await page.mouse.move(320, 320);
+  await page.clock.runFor(31_000);
+  await expect(drawer.locator('.adm-facts dd').nth(1)).toHaveText('Online');
+  await expect(cell('member@example.org')).toHaveText('Online');
+  // Left alone, the console stops asking (and lets the server sleep).
+  await page.clock.runFor(11 * 60_000);
+  const settled = lists();
+  await page.clock.runFor(10 * 60_000);
+  expect(lists()).toBe(settled);
+});
+
+test('Overview: Online now refreshes every 30 s while the console is visible, and not while hidden', async ({page}) => {
+  await page.clock.install();
+  const api = await adminApi(page);
+  await signedIn(page);
+  await page.goto('admin/#this/overview');
+  await expect(tile(page, 'ONLINE NOW').locator('strong')).toHaveText('1');
+  api.users.find(u => u.email === 'member@example.org').presence = 'online';
+  await page.mouse.move(300, 300);
+  await page.clock.runFor(31_000);
+  await expect(tile(page, 'ONLINE NOW').locator('strong')).toHaveText('2');
+  const overviews = () => api.log.filter(r => r.path === '/admin/overview').length;
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', {configurable: true, get: () => 'hidden'});
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  const hidden = overviews();
+  await page.clock.runFor(5 * 60_000);
+  expect(overviews()).toBe(hidden);
 });
 
 test('limits: edit the numbers, one time or every day, and save', async ({page}) => {

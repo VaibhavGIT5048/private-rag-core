@@ -354,10 +354,9 @@ _MIGRATIONS = (
     "ALTER TABLE users ADD COLUMN status TEXT NOT NULL DEFAULT 'approved'",
     "ALTER TABLE users ADD COLUMN status_reason TEXT",
     "ALTER TABLE users ADD COLUMN status_changed_at TEXT",
+    # The last moment the account was working in the workspace (presence
+    # signals only, see APP/presence.py).
     "ALTER TABLE users ADD COLUMN last_seen_at TEXT",
-    # Set when the workspace tab is closed or hidden, or on sign-out: the
-    # account shows offline straight away instead of minutes later.
-    "ALTER TABLE users ADD COLUMN away_at TEXT",
     # Wrong guesses at a code (sign-in codes allow five).
     "ALTER TABLE otp_codes ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0",
 )
@@ -1269,20 +1268,9 @@ def set_user_status(user_id: str, status: str, reason: str | None = None) -> boo
         return cursor.rowcount == 1
 
 
-def touch_last_seen(user_id: str) -> None:
+def touch_last_seen(user_id: str, at: str | None = None) -> None:
     with _connect() as conn:
-        conn.execute("UPDATE users SET last_seen_at = ? WHERE id = ?", (_now(), user_id))
-
-
-def mark_away(user_id: str) -> None:
-    """The workspace was closed or hidden, or the account signed out: offline
-    now (the next heartbeat, being later, makes it online again)."""
-    with _connect() as conn:
-        conn.execute("UPDATE users SET away_at = ? WHERE id = ?", (_now(), user_id))
-
-
-# Online: seen recently, and not marked away since.
-ONLINE_SQL = "(u.last_seen_at >= ? AND (u.away_at IS NULL OR u.away_at < u.last_seen_at))"
+        conn.execute("UPDATE users SET last_seen_at = ? WHERE id = ?", (at or _now(), user_id))
 
 
 def save_pending_signup(email: str, password_hash: str, code_hash: str, *, ttl_minutes: int = 10) -> None:
@@ -1454,7 +1442,7 @@ def admin_user_list(query: str = "", status: str | None = None, limit: int = 50,
     with _connect() as conn:
         total = conn.execute(f"SELECT COUNT(*) FROM users u{clause}", args).fetchone()[0]
         rows = conn.execute(f"""
-            SELECT u.id, u.email, u.status, u.status_reason, u.created_at, u.last_seen_at, u.away_at, u.email_verified,
+            SELECT u.id, u.email, u.status, u.status_reason, u.created_at, u.last_seen_at, u.email_verified,
                    (SELECT COUNT(*) FROM documents d WHERE d.owner_id = u.id) AS documents,
                    (SELECT COUNT(*) FROM chat_turns c WHERE c.owner_id = u.id) AS questions,
                    (SELECT GROUP_CONCAT(provider) FROM auth_identities a WHERE a.user_id = u.id) AS providers,
@@ -1465,7 +1453,9 @@ def admin_user_list(query: str = "", status: str | None = None, limit: int = 50,
     return rows, total
 
 
-def admin_user_counts(online_since: str, day_ago: str, week_ago: str) -> dict:
+def admin_user_counts(online_ids: set[str], day_ago: str, week_ago: str) -> dict:
+    """`online_ids`: accounts with a workspace tab active right now (from
+    APP/presence.py); only approved ones count."""
     with _connect() as conn:
         one = lambda sql, *a: conn.execute(sql, a).fetchone()[0]
         by_status = {r["status"]: r["n"] for r in conn.execute("SELECT status, COUNT(*) AS n FROM users GROUP BY status")}
@@ -1475,7 +1465,8 @@ def admin_user_counts(online_since: str, day_ago: str, week_ago: str) -> dict:
             "new_24h": one("SELECT COUNT(*) FROM users WHERE created_at >= ?", day_ago),
             "new_7d": one("SELECT COUNT(*) FROM users WHERE created_at >= ?", week_ago),
             "members": one("SELECT COUNT(*) FROM users WHERE status IN ('approved', 'suspended')"),
-            "online_now": one(f"SELECT COUNT(*) FROM users u WHERE u.status IN ('approved', 'suspended') AND {ONLINE_SQL}", online_since),
+            "online_now": (one(f"SELECT COUNT(*) FROM users WHERE status = 'approved' AND id IN ({','.join('?' * len(online_ids))})", *online_ids)
+                           if online_ids else 0),
             "active_24h": one("SELECT COUNT(*) FROM users WHERE last_seen_at >= ?", day_ago),
             "documents": one("SELECT COUNT(*) FROM documents"),
             "questions": one("SELECT COUNT(*) FROM chat_turns"),

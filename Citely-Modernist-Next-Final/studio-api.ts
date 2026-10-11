@@ -6,7 +6,7 @@ import type { DocumentPage, Annotation, AnnotationCreate, Note, NoteRevision } f
 import * as ranges from './lib/ranges.mjs';
 import {pollUpload} from './lib/upload-poll.mjs';
 import {startUpload as startUploadSafely} from './lib/upload-start.mjs';
-import {whilePresent} from './lib/presence.mjs';
+import {workspacePresence} from './lib/presence.mjs';
 import {loadSnapshot, saveSnapshot} from './lib/snapshot.mjs';
 import { ensureAwake, markServerReady, markServerUnknown, wakingMessage } from './lib/wake';
 const pages = new Map<string, DocumentPage[]>();
@@ -54,27 +54,31 @@ const bridge = {
   const session = await adapter.session();
   if (!session) { location.replace(asset('/signin/')); throw Error('Please sign in to open your workspace.'); }
   if (!session.acceptedPrivacyVersion) { location.replace(asset('/home/')); throw Error('Review the privacy policy to continue.'); }
-  // Keep the backend awake while the workspace is in use: it scales to zero
-  // ~5 minutes after its last request, and reading or writing notes sends
-  // none. A light check every 3 minutes, only while someone is here.
-  // Until the server is confirmed awake it is a plain health read (nothing
-  // but the wake itself is sent to a sleeping server). After that it is the
-  // account's heartbeat, which tells the admin console who is online; the
-  // first one of the visit also records it, with the browser's timezone.
-  let awake = false, firstBeat = true;
+  // Presence and keep-warm in one: while the workspace is visible and in use,
+  // this tab tells the server about once a minute (which also keeps the
+  // scale-to-zero backend awake: reading or writing notes sends nothing),
+  // and says so when it is hidden or closed. That is the admin console's
+  // "online". It stops 10 minutes after the last input, so a forgotten tab
+  // lets the server sleep. Until the server is confirmed awake it is a plain
+  // health read (nothing but the wake itself is sent to a sleeping server).
+  // The first signal of the visit also records it, with the timezone.
+  let awake = false;
+  const tab = crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36);
   const timezone = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined; } catch { return undefined; } })();
-  const health = () => api.getHealth().then(() => markServerReady(), () => {});
-  const beat = () => send('/me/heartbeat', 'POST', {first: firstBeat, timezone, path: location.pathname})
-    .then(() => { firstBeat = false; markServerReady(); }, health);
-  whilePresent({ run: () => { void (awake ? beat() : health()); } });
-  // Online means the workspace is open and in front of someone: hiding or
-  // closing the tab marks the account away at once, coming back marks it
-  // online again (instead of waiting minutes for the next heartbeat).
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') api.markAway();
-    else if (awake) void beat();
+  const presence = workspacePresence({
+   ready: () => awake,
+   warm: () => { void api.getHealth().then(() => markServerReady(), () => {}); },
+   send: (signal, leaving) => {
+    const sent = api.sendPresence({...signal, state: signal.state as api.PresenceState, tab, ...(signal.first ? {timezone, path: location.pathname} : {})}, leaving);
+    // A failed signal is retried by the next one; a transient failure
+    // means the server may be waking, so check it the way reads do.
+    return sent?.then(() => markServerReady(), e => { if (e instanceof api.ApiError && e.isTransient) markServerUnknown(); throw e; });
+   },
   });
-  addEventListener('pagehide', () => api.markAway());
+  // Signed out in this tab: nothing more. (Signing out in another tab of
+  // this browser removes the token, so this one has nothing to send with,
+  // and the server has already stopped counting every tab of the browser.)
+  window.addEventListener('rag:signed-out', () => presence.stop());
   // Wait for a scale-to-zero backend before the first read, instead of letting
   // that read time out mid-wake. Bounded; a timeout reaches boot()'s Retry.
   let ticker: ReturnType<typeof setInterval> | undefined;
@@ -87,7 +91,7 @@ const bridge = {
    } });
   } finally { clearInterval(ticker); }
   awake = true;
-  void beat();
+  presence.beat();
   const profile = await bridge.read('profile');
   const pending = JSON.parse(sessionStorage.getItem('citely.pending-profile') || 'null');
   if(pending?.email === session.user.email) {

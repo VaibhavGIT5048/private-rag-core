@@ -25,7 +25,7 @@ import sqlite3
 
 from APP import access_control as ac
 from APP import account_access as access
-from APP import activity, auth, db, email_policy, jobs, usage
+from APP import activity, auth, db, email_policy, jobs, presence, usage
 from APP.health import DependencyMonitor
 from APP.demo_access import DemoRequest, approve_email, deliver_demo_request, notify_admin_of_pending_account
 from APP.rag import originals
@@ -48,6 +48,7 @@ from APP.schemas import (
     GoogleOAuthCallbackRequest,
     HealthStatus,
     HeartbeatRequest,
+    PresenceSignal,
     LoginCodeRequest,
     LoginCodeResendRequest,
     IngestJobStatus,
@@ -462,25 +463,34 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=404, detail="Not found.")
         return {"removed": True}
 
-    @app.post("/me/away", status_code=204)
-    def away(current_user=Depends(get_current_user)) -> Response:
-        """The workspace tab was closed or hidden, or the account is signing
-        out: shown offline straight away. The next heartbeat brings it back."""
-        db.mark_away(current_user["id"])
-        return Response(status_code=204)
-
     @app.post("/me/sign-out-everywhere")
     def sign_out_everywhere(request: Request, current_user=Depends(get_current_user)) -> dict:
         db.end_all_sessions(current_user["id"])
-        db.mark_away(current_user["id"])
+        presence.end(current_user["id"])
         activity.record("auth.signed_out_everywhere", request=request, user=current_user)
         return {"signed_out": True}
 
+    @app.post("/me/presence", status_code=204)
+    def presence_signal(request: Request, payload: PresenceSignal, current_user=Depends(get_current_user)) -> Response:
+        """Where one workspace tab stands: active (about once a minute while
+        it is visible and in use), idle, hidden, closed, or signed out in
+        this browser. The only source of "online" in the admin console."""
+        if payload.state == "signed_out":
+            presence.sign_out(current_user["id"], payload.browser, payload.tab)
+            return Response(status_code=204)
+        if payload.tab is None:
+            raise HTTPException(status_code=422, detail="A tab id is required.")
+        accepted = presence.signal(current_user["id"], payload.tab, payload.browser, payload.seq, payload.state)
+        if accepted and payload.first and payload.state == "active":
+            activity.record("session.start", request=request, user=current_user, timezone_name=payload.timezone,
+                            detail={"path": payload.path} if payload.path else None)
+        return Response(status_code=204)
+
     @app.post("/me/heartbeat")
     def heartbeat(request: Request, payload: HeartbeatRequest | None = None, current_user=Depends(get_current_user)) -> dict:
-        """The open workspace's keep-warm ping, authenticated, so the admin
-        console knows who is online. The first one of a visit records it."""
-        activity.seen(current_user["id"], force=True)
+        """The previous release's keep-warm ping, still sent by workspace tabs
+        opened before an update until they reload. It records the visit but
+        not presence: those tabs never say when they are hidden or closed."""
         if payload is not None and payload.first:
             activity.record("session.start", request=request, user=current_user, timezone_name=payload.timezone,
                             detail={"path": payload.path} if payload.path else None)
@@ -1081,6 +1091,7 @@ button{{font:inherit;font-weight:600;color:#fff;background:#e32c12;border:0;bord
         ok = db.reset_password_with_token(user["id"], token_hash, auth.hash_password(payload.new_password))
         if not ok:
             raise HTTPException(status_code=400, detail="Invalid or expired reset link")
+        presence.end(user["id"])                  # every session just ended
 
         # No auto-sign-in (OWASP guidance): the frontend sends the user to a
         # normal /signin with their new password, rather than this response

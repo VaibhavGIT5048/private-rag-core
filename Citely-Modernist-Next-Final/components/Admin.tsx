@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ThemeButton } from "./Shell";
 import { asset } from "@/lib/config";
+import { whilePresent } from "@/lib/presence.mjs";
 import { AdminError, adminEnvs, api, emailFor, enterCode, googleCallback, googleEnabled, googleUrl, resendCode,
   signIn, signOutOf, tokenFor, type AdminEnv } from "@/lib/admin";
 
@@ -24,6 +25,16 @@ const ago = (iso?: string | null) => {
   if (s < 86400) return Math.floor(s / 3600) + " h ago";
   return Math.floor(s / 86400) + " d ago";
 };
+/** Presence from the workspace's own signals: online (a tab in front of them,
+ *  used in the last minutes), away (a tab still open but hidden or idle),
+ *  otherwise when they were last working. Pending and declined accounts
+ *  can't use the workspace: no presence at all. */
+function Presence({ u }: { u: any }) {
+  if (u.status === "pending" || u.status === "declined" || u.presence === null) return <span className="adm-muted">—</span>;
+  if (u.presence === "online") return <span className="adm-online">Online</span>;
+  if (u.presence === "away") return <span className="adm-away" title={when(u.last_seen_at)}>Away · {ago(u.last_seen_at)}</span>;
+  return <span title={u.last_seen_at ? when(u.last_seen_at) : undefined}>{u.last_seen_at ? "Last seen " + ago(u.last_seen_at) : "Never seen"}</span>;
+}
 const when = (iso?: string | null) => (iso ? new Date(iso).toLocaleString([], { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : "—");
 const bytes = (n?: number | null) => {
   if (n == null) return "—";
@@ -218,10 +229,25 @@ function useLoad<T>(load: () => Promise<T>, deps: unknown[], cacheKey?: string) 
   return { data, error, busy, reload, setData };
 }
 
+/** Reloads every 30 s while the console is visible and in use (who is
+ *  online changes by the minute). Stops 10 minutes after the last input, so
+ *  a console left open never keeps a server awake. */
+function useLiveRefresh(reload: () => unknown, enabled = true) {
+  const latest = useRef(reload);
+  latest.current = reload;
+  useEffect(() => {
+    if (!enabled) return;
+    let mounted = false;                       // the first run is the load that is already under way
+    const h = whilePresent({ run: () => { if (mounted) void latest.current(); mounted = true; }, intervalMs: 30_000, idleMs: 600_000 });
+    return () => h.stop();
+  }, [enabled]);
+}
+
 // ---- sections ---------------------------------------------------------------
 
 function Overview({ env }: { env: AdminEnv }) {
   const { data, error, busy, reload } = useLoad(() => api.overview(env), [env.id], `overview:${env.id}`);
+  useLiveRefresh(reload);
   if (error) return <Problem error={error} retry={reload} />;
   if (!data) return <Loading />;
   const u = data.users, days = data.per_day as any[], today = days[days.length - 1] || {}, lim = data.limits;
@@ -377,6 +403,7 @@ function Limits({ env }: { env: AdminEnv }) {
 
 function UserDetail({ env, id, onClose, onChanged }: { env: AdminEnv; id: string; onClose: () => void; onChanged: () => void }) {
   const { data, error, reload } = useLoad(() => api.user(env, id), [env.id, id]);
+  useLiveRefresh(reload);
   const [busy, setBusy] = useState(false), [note, setNote] = useState("");
   useEffect(() => {
     const esc = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
@@ -416,7 +443,8 @@ function UserDetail({ env, id, onClose, onChanged }: { env: AdminEnv; id: string
       {note && <p className="adm-note" role="status">{note}</p>}
       <dl className="adm-facts">
         <dt>Joined</dt><dd>{when(u.created_at)}</dd>
-        <dt>Last seen</dt><dd>{ago(u.last_seen_at)}</dd>
+        <dt>Presence</dt><dd><Presence u={u} /></dd>
+        <dt>Last working</dt><dd>{u.status === "pending" || u.status === "declined" ? "—" : when(u.last_seen_at)}</dd>
         <dt>Sign-in</dt><dd>{[u.has_password ? "email" : null, ...(data.providers || [])].filter(Boolean).join(", ") || "—"}</dd>
         <dt>Documents</dt><dd>{data.documents.length}</dd>
         <dt>Questions</dt><dd>{data.questions}</dd>
@@ -452,6 +480,7 @@ function Users({ env, pendingOnly = false }: { env: AdminEnv; pendingOnly?: bool
   const [debounced, setDebounced] = useState("");
   useEffect(() => { const t = setTimeout(() => setDebounced(query), 300); return () => clearTimeout(t); }, [query]);
   const { data, error, busy, reload } = useLoad(() => api.users(env, { query: debounced, status }), [env.id, debounced, status], `users:${env.id}:${debounced}:${status}`);
+  useLiveRefresh(reload);
   const [rowBusy, setRowBusy] = useState<string | null>(null), [note, setNote] = useState("");
   const quick = async (id: string, action: string, done: string) => {
     setRowBusy(id); setNote("");
@@ -475,13 +504,13 @@ function Users({ env, pendingOnly = false }: { env: AdminEnv; pendingOnly?: bool
       ) : (
         <div className="adm-table-wrap" aria-busy={busy}>
           <table className="adm-table">
-            <thead><tr><th>Account</th><th>Status</th><th>Joined</th><th>Last seen</th><th className="num">Docs</th><th className="num">Questions</th><th>{pendingOnly ? "Review" : "Sign-in"}</th></tr></thead>
+            <thead><tr><th>Account</th><th>Status</th><th>Joined</th><th>Presence</th><th className="num">Docs</th><th className="num">Questions</th><th>{pendingOnly ? "Review" : "Sign-in"}</th></tr></thead>
             <tbody>{data.items.map((u: any) => (
               <tr key={u.id} className={open === u.id ? "on" : ""}>
                 <td><button className="adm-link strong" onClick={() => setOpen(u.id)}>{u.email}</button>{u.is_admin && <span className="adm-tag">admin</span>}</td>
                 <td><Status value={u.status} /></td>
                 <td>{when(u.created_at)}</td>
-                <td>{u.status === "pending" || u.status === "declined" ? <span className="adm-muted">—</span> : u.online ? <span className="adm-online">online</span> : ago(u.last_seen_at)}</td>
+                <td><Presence u={u} /></td>
                 <td className="num">{u.documents}</td><td className="num">{u.questions}</td>
                 <td>{pendingOnly
                   ? <span className="adm-row"><button className="adm-btn primary small" disabled={rowBusy === u.id} onClick={() => quick(u.id, "approve", `${u.email} approved and emailed.`)}>Approve</button>
@@ -739,7 +768,8 @@ function AllEnvironments({ envs, onOpen }: { envs: AdminEnv[]; onOpen: (env: str
 }
 function EnvCard({ env, onOpen }: { env: AdminEnv; onOpen: () => void }) {
   const signedIn = !!tokenFor(env.id);
-  const { data, error } = useLoad(async () => (signedIn ? api.overview(env) : null), [env.id, signedIn]);
+  const { data, error, reload } = useLoad(async () => (signedIn ? api.overview(env) : null), [env.id, signedIn]);
+  useLiveRefresh(reload, signedIn);
   const days = (data?.per_day as any[]) || [], today = days[days.length - 1] || {};
   return (
     <section className="adm-card adm-env">
