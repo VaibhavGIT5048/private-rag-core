@@ -39,7 +39,7 @@ class Base(unittest.TestCase):
                   patch("APP.access_control._domain_receives_mail", return_value=True),
                   patch("APP.main.otp_email.send_otp_email", side_effect=lambda to, code: self.sent.append(("signup-code", to, code))),
                   patch("APP.main.otp_email.send_login_code_email", side_effect=lambda to, code: self.sent.append(("login-code", to, code))),
-                  patch("APP.demo_access.mail.send_new_account_review_email", side_effect=lambda admin, email, method, url: self.sent.append(("review", admin, (email, method, url)))),
+                  patch("APP.demo_access.mail.send_new_account_review_email", side_effect=lambda admin, email, method, url, **kw: self.sent.append(("review", admin, (email, method, url)))),
                   patch("APP.demo_access.mail.send_account_approved_email", side_effect=lambda to: self.sent.append(("approved", to, None))),
                   patch("APP.demo_access.mail.send_account_declined_email", side_effect=lambda to: self.sent.append(("declined", to, None))),
                   patch("APP.demo_access.mail.send_message", side_effect=lambda to, subject, *a, **k: self.sent.append(("invite", to, subject)))):

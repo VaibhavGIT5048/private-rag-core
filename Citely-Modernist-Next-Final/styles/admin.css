@@ -74,6 +74,8 @@ html[data-theme="dark"] .adm {
 .adm-note { padding: 10px 14px; border-radius: 10px; background: var(--a-blueT); color: var(--a-text); }
 .adm-empty { padding: 32px; text-align: center; color: var(--a-muted); background: var(--a-col); border: 1px dashed var(--a-rule); border-radius: 12px; }
 .adm-problem { display: grid; gap: 12px; justify-items: start; padding: 20px; border-radius: 12px; background: var(--a-tint); border: 1px solid color-mix(in srgb, var(--a-fill) 30%, transparent); }
+.adm-banner { display: grid; gap: 10px; justify-items: start; padding: 14px 16px; border-radius: 12px; background: var(--a-tint); border: 1px solid color-mix(in srgb, var(--a-fill) 45%, transparent); }
+.adm-banner p { margin: 0; }
 
 /* controls */
 .adm-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 36px; padding: 0 14px; border-radius: 9px;
@@ -101,9 +103,9 @@ html[data-theme="dark"] .adm {
 .adm-status { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px 2px 7px; border-radius: 999px; font-size: 12px; font-weight: 600; text-transform: capitalize;
   background: var(--a-hover); color: var(--a-muted); }
 .adm-status i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
-.adm-status.s-approved, .adm-status.s-ready, .adm-status.s-up { background: var(--a-greenT); color: var(--a-green); }
-.adm-status.s-pending, .adm-status.s-starting, .adm-status.s-degraded { background: var(--a-amberT); color: var(--a-amber); }
-.adm-status.s-declined, .adm-status.s-suspended, .adm-status.s-down, .adm-status.s-error { background: var(--a-tint); color: var(--a-accent); }
+.adm-status.s-approved, .adm-status.s-ready, .adm-status.s-up, .adm-status.s-sent { background: var(--a-greenT); color: var(--a-green); }
+.adm-status.s-pending, .adm-status.s-starting, .adm-status.s-degraded, .adm-status.s-accepted, .adm-status.s-unconfirmed { background: var(--a-amberT); color: var(--a-amber); }
+.adm-status.s-declined, .adm-status.s-suspended, .adm-status.s-down, .adm-status.s-error, .adm-status.s-failed { background: var(--a-tint); color: var(--a-accent); }
 .adm-tag { margin-left: 8px; padding: 1px 6px; border-radius: 5px; background: var(--a-tint); color: var(--a-accent); font-size: 11px; font-weight: 700; }
 .adm-online { color: var(--a-green); font-weight: 600; }
 

@@ -8,7 +8,8 @@ const ADMIN = 'citelyapp.tech@gmail.com';
 const token = () => 'e30.' + Buffer.from(JSON.stringify({exp: 9999999999})).toString('base64') + '.t';
 const day = (back: number) => new Date(Date.now() - back * 86400000).toISOString().slice(0, 10);
 
-type Opts = {overviewStatus?: number; vectorsError?: boolean; traffic?: 'ok' | 'missing' | 'refused'; uptime?: boolean; healthDown?: boolean; overviewDelayMs?: () => number};
+type Opts = {overviewStatus?: number; vectorsError?: boolean; traffic?: 'ok' | 'missing' | 'refused'; uptime?: boolean; healthDown?: boolean; overviewDelayMs?: () => number;
+  notices?: 'ok' | 'failed' | 'absent'; testNotice?: 'sent' | 'failed' | 'refused'};
 
 async function adminApi(page: Page, opts: Opts = {}) {
   const users = [
@@ -19,6 +20,12 @@ async function adminApi(page: Page, opts: Opts = {}) {
   const log: {method: string; path: string; query: string; body?: any}[] = [];
   const LIMIT_DEFAULTS = {enabled: true, uploads: 3, questions: 5, period: 'total', daily_uploads: 3, daily_questions: 10, max_upload_mb: 10, max_pages: 200};
   let limits: any = LIMIT_DEFAULTS;
+  const ago = (min: number) => new Date(Date.now() - min * 60000).toISOString();
+  const notified: any[] = opts.notices === 'failed' ? [
+    {id: 31, at: ago(30), type: 'admin.notified', email: 'new.person@work.example', country: null, timezone: null, detail: {kind: 'new account', outcome: 'failed', reason: 'RuntimeError: status Failed: EmailDroppedAllRecipientsSuppressed', message_id: 'm2'}},
+    {id: 30, at: ago(600), type: 'admin.notified', email: 'asha@example.org', country: null, timezone: null, detail: {kind: 'demo request', outcome: 'sent', message_id: 'm1'}}]
+    : [{id: 30, at: ago(600), type: 'admin.notified', email: 'asha@example.org', country: null, timezone: null, detail: {kind: 'demo request', outcome: 'sent', message_id: 'm1'}}];
+  let testReads = 0;
   const perDay = Array.from({length: 14}, (_, i) => ({day: day(13 - i), uploads: i % 3, questions: i, signups: i === 13 ? 2 : 0, requests: 40 + i, errors: i === 12 ? 1 : 0}));
   await page.route(/127\.0\.0\.1:8000/, async route => {
     const req = route.request(), url = new URL(req.url()), path = url.pathname, method = req.method();
@@ -80,6 +87,29 @@ async function adminApi(page: Page, opts: Opts = {}) {
         trusted_browsers: [{id: 'b1', label: 'Chrome on macOS', expires_at: '2026-11-01T00:00:00Z'}],
         events: [{id: 9, at: '2026-10-08T10:00:00Z', type: 'auth.login', email: u.email, country: 'IN', timezone: 'Asia/Kolkata', detail: {method: 'password'}}]});
     }
+    if (path === '/admin/notifications/test' && method === 'POST') {
+      if (opts.testNotice === 'refused') return json(502, {detail: 'Refused by the email service: RuntimeError: DomainNotLinked'});
+      return json(202, {test_id: 'tst1', state: 'accepted', recipient: 'c••••@gmail.com'});
+    }
+    if (path === '/admin/notifications') {
+      if (opts.notices === 'absent') return json(404, {detail: 'Not Found'});
+      const failed = notified.filter(e => e.detail.outcome === 'failed');
+      const data: any = {recipient: 'c••••@gmail.com', sender: 'hello@citelyapp.tech', recent: notified, days: 7, failed: failed.length,
+        last_failed: failed[0] || null, last_sent: notified.find(e => e.detail.outcome === 'sent') || null};
+      if (url.searchParams.get('test_id')) {
+        // The email service confirms on the second look.
+        if (++testReads < 2) data.test = null;
+        else {
+          data.test = {id: 40, at: new Date().toISOString(), type: 'admin.notified', email: null, detail: opts.testNotice === 'failed'
+            ? {kind: 'test', outcome: 'failed', reason: 'RuntimeError: status Failed: EmailDroppedAllRecipientsSuppressed', test_id: 'tst1'}
+            : {kind: 'test', outcome: 'sent', message_id: 'm3', test_id: 'tst1'}};
+          if (!notified.some(e => e.id === 40)) notified.unshift(data.test);
+          data.recent = notified;
+        }
+      }
+      return json(200, data);
+    }
+    if (path === '/admin/events' && url.searchParams.get('type') === 'admin.notified') return json(200, {items: notified});
     if (path === '/admin/events') return json(200, {items: [
       {id: 2, at: new Date().toISOString(), type: 'upload', email: 'member@example.org', country: 'IN', timezone: 'Asia/Kolkata', detail: {kind: 'pdf', pages: 12}},
       {id: 1, at: new Date().toISOString(), type: 'auth.login', email: 'member@example.org', country: 'DE', timezone: 'Europe/Berlin', detail: null}]});
@@ -433,4 +463,80 @@ test('uptime: Check now says so when the API does not answer; no card where upti
   await expect(page.getByRole('heading', {name: 'Server'})).toBeVisible();
   await expect(page.locator('.adm-tile').first()).toBeVisible();
   await expect(page.getByRole('region', {name: 'Uptime'})).toHaveCount(0);   // only prod has uptime checks
+});
+
+test('failed admin notifications: a banner on Overview and Pending review, and the list in Activity', async ({page}) => {
+  const api = await adminApi(page, {notices: 'failed'});
+  await signedIn(page);
+  await page.goto('admin/#this/overview');
+  const banner = page.locator('.adm-banner');
+  await expect(banner).toContainText('1 admin notification failed in the last 7 days.');
+  await expect(banner).toContainText('new account for new.person@work.example');
+  await expect(banner).toContainText('EmailDroppedAllRecipientsSuppressed');
+  await sections(page).getByRole('button', {name: 'Pending review'}).click();
+  await expect(page.getByRole('heading', {name: 'Pending review'})).toBeVisible();
+  await expect(page.locator('.adm-banner')).toContainText('You may have missed a sign-up or a demo request.');
+  await page.locator('.adm-banner').getByRole('button', {name: 'See notifications in Activity'}).click();
+  await expect(page.getByRole('heading', {name: 'Activity'})).toBeVisible();
+  await expect(page.getByRole('button', {name: 'Notifications', exact: true})).toHaveAttribute('aria-pressed', 'true');
+  const failed = page.locator('.adm-event').filter({hasText: 'new.person@work.example'});
+  await expect(failed).toContainText('Admin notification');
+  await expect(failed).toContainText('outcome: failed');
+  expect(api.log.some(r => r.path === '/admin/events' && r.query.includes('type=admin.notified'))).toBe(true);
+});
+
+test('no notification banner when they all went out, or on a server without the feature', async ({page}) => {
+  await adminApi(page, {notices: 'ok'});
+  await signedIn(page);
+  await page.goto('admin/#this/overview');
+  await expect(page.locator('.adm-tile').first()).toBeVisible();
+  await expect(page.locator('.adm-banner')).toHaveCount(0);
+  await page.unrouteAll({behavior: 'wait'});
+  await adminApi(page, {notices: 'absent'});
+  await page.reload();
+  await expect(page.locator('.adm-tile').first()).toBeVisible();
+  await expect(page.locator('.adm-banner')).toHaveCount(0);
+  await expect(page.locator('.adm-error')).toHaveCount(0);
+});
+
+test('the Server page leaves out the Notifications card on a server without the feature, instead of an error', async ({page}) => {
+  await adminApi(page, {notices: 'absent'});
+  await signedIn(page);
+  await page.goto('admin/#this/server');
+  await expect(page.getByRole('heading', {name: 'Server'})).toBeVisible();
+  await expect(page.locator('.adm-tile').first()).toBeVisible();
+  await expect(page.getByRole('button', {name: 'Send test notification'})).toHaveCount(0);
+  await expect(page.locator('.adm-problem')).toHaveCount(0);
+  await expect(page.getByText('Not Found')).toHaveCount(0);
+});
+
+test('Server: Send test notification shows the masked address, accepted, then sent', async ({page}) => {
+  const api = await adminApi(page);
+  await signedIn(page);
+  await page.goto('admin/#this/server');
+  const card = page.getByRole('region', {name: 'Notifications'});
+  await expect(card).toContainText('emailed to c••••@gmail.com from hello@citelyapp.tech');
+  await expect(card).not.toContainText(ADMIN);
+  await expect(card.locator('.adm-list li')).toContainText(['Demo request · asha@example.org']);
+  await card.getByRole('button', {name: 'Send test notification'}).click();
+  await expect(card.getByRole('status')).toContainText('Accepted by the email service');
+  await expect(card.getByRole('status')).toContainText('Sent to c••••@gmail.com', {timeout: 10_000});
+  await expect(card.getByRole('status')).toContainText('Spam folder');
+  await expect(card.locator('.adm-list li').first()).toContainText('Test');
+  expect(api.log.filter(r => r.path === '/admin/notifications/test' && r.method === 'POST')).toHaveLength(1);
+  expect(api.log.some(r => r.path === '/admin/notifications' && r.query === '?test_id=tst1')).toBe(true);
+});
+
+test('Server: a test notification that fails or is refused says why', async ({page}) => {
+  await adminApi(page, {testNotice: 'failed'});
+  await signedIn(page);
+  await page.goto('admin/#this/server');
+  const card = page.getByRole('region', {name: 'Notifications'});
+  await card.getByRole('button', {name: 'Send test notification'}).click();
+  await expect(card.getByRole('status')).toContainText('Not sent: RuntimeError: status Failed: EmailDroppedAllRecipientsSuppressed', {timeout: 10_000});
+  await page.unrouteAll({behavior: 'wait'});
+  await adminApi(page, {testNotice: 'refused'});
+  await page.reload();
+  await page.getByRole('region', {name: 'Notifications'}).getByRole('button', {name: 'Send test notification'}).click();
+  await expect(page.getByRole('region', {name: 'Notifications'}).getByRole('status')).toContainText('Not sent: Refused by the email service: RuntimeError: DomainNotLinked');
 });

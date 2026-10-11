@@ -147,6 +147,9 @@ export const api = {
     call<{ items: any[] }>(env, '/admin/events?' + new URLSearchParams(
       Object.entries({ type: q.type || '', user_id: q.user_id || '', before_id: q.before_id ? String(q.before_id) : '', limit: '50' }).filter(([, v]) => v !== '') as [string, string][])),
   database: (env: AdminEnv) => call<any>(env, '/admin/database'),
+  // Admin notifications: the address (masked), recent outcomes, failures; with testId, how that test went.
+  notifications: (env: AdminEnv, testId?: string) => call<any>(env, '/admin/notifications' + (testId ? '?test_id=' + encodeURIComponent(testId) : '')),
+  testNotification: (env: AdminEnv) => call<{ test_id: string; state: string; recipient: string | null }>(env, '/admin/notifications/test', { method: 'POST' }),
   server: (env: AdminEnv) => call<any>(env, '/admin/server'),
   uptime: (env: AdminEnv) => call<any>(env, '/admin/uptime', { timeout: 40_000 }),
   uptimeCheck: (env: AdminEnv) => call<any>(env, '/admin/uptime/check', { method: 'POST', timeout: 40_000 }),

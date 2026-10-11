@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import threading
+from typing import Callable
 
 import structlog
 from azure.communication.email import EmailClient
@@ -36,6 +37,9 @@ CONFIRM_TIMEOUT_SECONDS = 180
 
 logger = structlog.get_logger("rag_api.email")
 
+# (sent, reason when not sent, the email service's message id)
+Outcome = Callable[[bool, str | None, str | None], None]
+
 _client: EmailClient | None = None
 
 
@@ -50,7 +54,7 @@ def _get_client() -> EmailClient:
 
 
 def send_message(to_address: str, subject: str, plain: str, html: str | None = None, *, reply_to: str | None = CONTACT_EMAIL,
-                 wait: bool = True, kind: str = "message") -> dict | None:
+                 wait: bool = True, kind: str = "message", on_outcome: Outcome | None = None) -> dict | None:
     """Sends one email with both an HTML and a plain-text part (HTML-only mail
     scores worse with spam filters). Replies go to a monitored inbox rather
     than the no-reply sender.
@@ -59,7 +63,10 @@ def send_message(to_address: str, subject: str, plain: str, html: str | None = N
     service refuses (sender, recipient, credentials) raises to the caller.
     wait=False skips waiting for the service to confirm the send (3-10 s),
     for codes someone is waiting on; that confirmation is then checked in the
-    background and a failure is logged and shown in the admin activity feed."""
+    background and a failure is logged and shown in the admin activity feed.
+    on_outcome(sent, reason, message_id) is then called with the result
+    instead of the generic "email.failed" record (admin notifications record
+    their own outcome, sent or failed)."""
     sender_address = os.getenv("ACS_SENDER_ADDRESS")
     if not sender_address:
         raise RuntimeError("ACS_SENDER_ADDRESS is not set")
@@ -72,27 +79,47 @@ def send_message(to_address: str, subject: str, plain: str, html: str | None = N
     poller = _get_client().begin_send(message)
     if wait:
         return poller.result()
-    _confirm_in_background(poller, to_address, kind)
+    _confirm_in_background(poller, to_address, kind, on_outcome)
     return None
 
 
-def _confirm_in_background(poller, to_address: str, kind: str) -> threading.Thread:
+def _confirm_in_background(poller, to_address: str, kind: str, on_outcome: Outcome | None = None) -> threading.Thread:
+    """"Succeeded" from the email service means it accepted the message and
+    handed it on; it does not say whether the recipient's provider put it in
+    the inbox or in spam (that is in the service's delivery logs, matched by
+    the message id logged here)."""
     def confirm() -> None:
+        message_id = None
         try:
             result = poller.result(timeout=CONFIRM_TIMEOUT_SECONDS)
+            message_id = (result or {}).get("id")
             status = (result or {}).get("status")
             if status != "Succeeded":
                 error = (result or {}).get("error") or f"not confirmed within {CONFIRM_TIMEOUT_SECONDS} s"
                 raise RuntimeError(f"status {status}: {error}")
         except Exception as exc:  # noqa: BLE001 — reported, not swallowed: logged and recorded
             reason = f"{type(exc).__name__}: {exc}"[:300]
-            logger.error("email_send_failed", kind=kind, error=reason)
-            from APP import activity
-            activity.record("email.failed", email=to_address, detail={"kind": kind, "error": reason})
+            logger.error("email_send_failed", kind=kind, error=reason, message_id=message_id)
+            if on_outcome is not None:
+                _report(on_outcome, False, reason, message_id, kind)
+            else:
+                from APP import activity
+                activity.record("email.failed", email=to_address, detail={"kind": kind, "error": reason})
+            return
+        logger.info("email_sent", kind=kind, message_id=message_id)
+        if on_outcome is not None:
+            _report(on_outcome, True, None, message_id, kind)
 
     thread = threading.Thread(target=confirm, name=f"email-confirm-{kind}", daemon=True)
     thread.start()
     return thread
+
+
+def _report(on_outcome: Outcome, sent: bool, reason: str | None, message_id: str | None, kind: str) -> None:
+    try:
+        on_outcome(sent, reason, message_id)
+    except Exception:  # noqa: BLE001 — a background thread has no caller to raise to: logged
+        logger.exception("email_outcome_record_failed", kind=kind)
 
 
 def send_otp_email(to_address: str, code: str) -> None:
@@ -119,10 +146,15 @@ def send_login_code_email(to_address: str, code: str) -> None:
                  wait=False, kind="sign-in code")
 
 
-def send_new_account_review_email(admin_address: str, email: str, method: str, review_url: str) -> None:
+def send_new_account_review_email(admin_address: str, email: str, method: str, review_url: str, *, test: bool = False,
+                                  on_outcome: Outcome | None = None) -> None:
+    """To the admin. Replies go to the Citely inbox like every other Citely
+    email, never to the new account's address: an unknown (often temporary)
+    address as Reply-To is a phishing signal to spam filters."""
     from APP.auth import email_templates as t
-    send_message(admin_address, t.new_account_subject(email), t.new_account_plaintext(email=email, method=method, review_url=review_url),
-                 t.new_account_html(email=email, method=method, review_url=review_url), reply_to=email, wait=False, kind="new account (to admin)")
+    send_message(admin_address, t.new_account_subject(test=test), t.new_account_plaintext(email=email, method=method, review_url=review_url, test=test),
+                 t.new_account_html(email=email, method=method, review_url=review_url, test=test), wait=False,
+                 kind="test notification (to admin)" if test else "new account (to admin)", on_outcome=on_outcome)
 
 
 def send_account_approved_email(to_address: str) -> None:
