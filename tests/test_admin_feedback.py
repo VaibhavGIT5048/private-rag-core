@@ -122,3 +122,26 @@ class AdminEmailSpeedTest(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UnverifiedAnswerTest(Base):
+    def test_an_answer_that_fails_the_evidence_check_does_not_use_up_a_question(self):
+        from APP.rag.evidence import UNVERIFIED_ANSWER
+        from APP import usage
+        from APP.schemas import QueryResponse
+        usage.save_settings({"enabled": True, "uploads": 3, "questions": 2, "period": "total", "daily_uploads": 100,
+                             "daily_questions": 100, "max_upload_mb": 10, "max_pages": 200})
+        member = self.user("member@example.org")
+        h = self.headers(member)
+        def respond(answer):
+            return QueryResponse(request_id="r", answer=answer, sources=[], model="m", collection_name="c")
+        body = {"document_id": "d1", "question": "give me a detailed summary"}
+        self.service.answer.return_value = respond(UNVERIFIED_ANSWER)
+        for _ in range(4):                                             # more failures than the limit of 2
+            self.assertEqual(self.client.post("/query", headers=h, json=body).status_code, 200)
+        self.assertEqual(usage.snapshot(member)["questions"]["remaining"], 2)
+        self.assertEqual(len(self.events("question.unverified")), 4)
+        self.service.answer.return_value = respond("A real answer [1]")
+        for _ in range(2):
+            self.assertEqual(self.client.post("/query", headers=h, json=body).status_code, 200)
+        self.assertEqual(self.client.post("/query", headers=h, json=body).status_code, 429)   # real answers still count

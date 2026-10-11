@@ -58,7 +58,7 @@ const EVENT_LABELS: Record<string, string> = {
   "admin.delete": "Account deleted", "admin.approve_request": "Request approved", "admin.revoke_browsers": "Browsers revoked",
   "admin.sample_added": "Sample added", "admin.sample_deleted": "Sample deleted", "email.failed": "Email not delivered",
   "auth.signup_refused": "Sign-up refused", "demo.request_refused": "Demo request refused", "admin.password_reset": "Reset link sent",
-  "admin.limits_changed": "Limits changed", "admin.uptime_check": "Uptime checked",
+  "admin.limits_changed": "Limits changed", "question.unverified": "Answer not verified (not counted)", "admin.uptime_check": "Uptime checked",
   "admin.notified": "Admin notification", "admin.notification_test": "Test notification requested",
 };
 const eventLabel = (t: string) => EVENT_LABELS[t] || t;
