@@ -85,6 +85,33 @@ test.describe('demo allowance in the workspace', () => {
     await expect(page.locator('#message-input')).toBeEnabled();
   });
 
+  test('the bar and the words agree when the shared daily limit leaves fewer than the account owns', async ({page}) => {
+    // This account has used none of its 3, but others took one of today's site-wide uploads: 2 are really left.
+    await mockApi(page, {usage: {...limited(5, 3), uploads: {used: 0, limit: 3, remaining: 2, daily_exhausted: false}}});
+    await page.goto('studio.html?space=org');
+    await expect(page.locator('#file-search')).toBeVisible();
+    await page.locator('[data-upload]').first().click();
+    const meter = page.locator('#modal .usage-meter');
+    await expect(meter).toContainText('2 of 3 demo uploads left');
+    await expect(meter).toContainText("1 held back by the live demo's shared daily limit");
+    await expect(meter.locator('.usage-bar i')).toHaveCount(3);
+    await expect(meter.locator('.usage-bar i.used')).toHaveCount(0);
+    await expect(meter.locator('.usage-bar i.capped')).toHaveCount(1);                           // 2 free + 1 held back = the 3 shown
+    await expect(meter.locator('.usage-bar i:not(.used):not(.capped)')).toHaveCount(2);
+  });
+
+  test('used, free and held back add up to the limit', async ({page}) => {
+    await mockApi(page, {usage: {...limited(5, 3), uploads: {used: 1, limit: 3, remaining: 1, daily_exhausted: false}}});
+    await page.goto('studio.html?space=org');
+    await expect(page.locator('#file-search')).toBeVisible();
+    await page.locator('[data-upload]').first().click();
+    const meter = page.locator('#modal .usage-meter');
+    await expect(meter).toContainText('1 of 3 demo uploads left');
+    await expect(meter.locator('.usage-bar i.used')).toHaveCount(1);
+    await expect(meter.locator('.usage-bar i.capped')).toHaveCount(1);
+    await expect(meter.locator('.usage-bar i:not(.used):not(.capped)')).toHaveCount(1);
+  });
+
   test('with no questions left, the box says thank you and nothing is sent', async ({page}) => {
     const api = await mockApi(page, {usage: limited(0, 2)});
     await page.goto('studio.html?space=org');

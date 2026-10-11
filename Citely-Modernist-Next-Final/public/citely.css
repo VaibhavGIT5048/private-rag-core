@@ -1586,3 +1586,24 @@ body[data-theme] .dx-shell .dx-resize{min-width:0;width:9px}
 .sample-choice svg{width:16px;height:16px;color:var(--accent)}
 .sample-name{display:grid;min-width:0;font-size:.875rem;font-weight:600}
 .sample-name small{font-weight:400;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* "Citely is working" while an answer is on its way */
+.message-thinking .message-body{display:flex;align-items:center;gap:10px;color:var(--muted)}
+.thinking-dots{display:inline-flex;gap:4px}
+.thinking-dots i{width:7px;height:7px;border-radius:50%;background:var(--accent);opacity:.35;animation:thinking-pulse 1.2s ease-in-out infinite}
+.thinking-dots i:nth-child(2){animation-delay:.2s}.thinking-dots i:nth-child(3){animation-delay:.4s}
+@keyframes thinking-pulse{0%,80%,100%{opacity:.25;transform:scale(.8)}40%{opacity:1;transform:scale(1)}}
+@media(prefers-reduced-motion:reduce){.thinking-dots i{animation:none;opacity:.7}}
+
+/* Answers as lists and tables, and the Format button in the message box */
+.message-body ul,.message-body ol{margin:.4em 0 .6em;padding-left:1.35em}
+.message-body li{margin:.25em 0}
+.message-body .md-table{overflow-x:auto;margin:.5em 0}
+.message-body table{border-collapse:collapse;font-size:.92em;min-width:100%}
+.message-body th,.message-body td{border:1px solid var(--line);padding:6px 9px;text-align:left;vertical-align:top}
+.message-body th{background:var(--tint,rgba(127,127,127,.12));font-weight:600}
+.citation-links-row{margin:.2em 0 0}
+.answer-fmt{display:inline-flex;align-items:center;gap:5px;margin-left:auto;margin-right:6px;padding:4px 9px;border:1px solid var(--line);border-radius:999px;background:none;color:var(--muted);font:inherit;font-size:.78rem;cursor:pointer}
+.answer-fmt:hover{color:inherit;border-color:var(--accent)}
+.answer-fmt.set{color:var(--accent);border-color:var(--accent)}
+.dx-fine{display:block;color:var(--muted);line-height:1.4;padding-bottom:6px}

@@ -29,6 +29,7 @@ from APP import activity, auth, db, email_policy, jobs, presence, usage
 from APP.health import DependencyMonitor
 from APP.demo_access import DemoRequest, approve_email, deliver_demo_request, notify_admin_of_pending_account
 from APP.rag import originals
+from APP.rag.evidence import LIMITED_CONTEXT, UNVERIFIED_ANSWER
 import shutil
 import tempfile
 from APP.auth import email as otp_email
@@ -222,6 +223,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.dependency_monitor.stop()
         activity.requests_counter.stop()
         logger.info("shutdown_complete")
+
+
+# Questions the system could not answer are given back, up to this many per account per day.
+FREE_UNANSWERED_PER_DAY = 5
 
 
 def create_app() -> FastAPI:
@@ -707,6 +712,20 @@ def create_app() -> FastAPI:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
             raise
 
+        if response.answer in (UNVERIFIED_ANSWER, LIMITED_CONTEXT):
+            # The system couldn't produce an answer (the check failed, or the
+            # passages didn't hold one): not something the person used up, so
+            # the question is given back and the attempt recorded for the
+            # admin console. Capped per account per day, so asking things the
+            # document can't answer is not a way to ask without limit.
+            kind = "question.unverified" if response.answer == UNVERIFIED_ANSWER else "question.unanswered"
+            day_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+            free = await asyncio.to_thread(db.count_user_events, current_user["id"], ["question.unverified", "question.unanswered"], day_start)
+            if free < FREE_UNANSWERED_PER_DAY:
+                await asyncio.to_thread(usage.release, current_user, usage.QUESTION, day)
+            await asyncio.to_thread(activity.record, kind, request=request, user=current_user,
+                                    detail={"documents": len({payload.document_id, *payload.document_ids}), "refunded": free < FREE_UNANSWERED_PER_DAY})
+            return response.model_copy(update={"request_id": getattr(request.state, "request_id", response.request_id)})
         await asyncio.to_thread(activity.record, "question", request=request, user=current_user,
                                 detail={"documents": len({payload.document_id, *payload.document_ids})})
         return response.model_copy(update={"request_id": getattr(request.state, "request_id", response.request_id)})

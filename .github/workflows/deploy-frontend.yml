@@ -127,7 +127,13 @@ jobs:
           # Cloudflare Pages rejects files over 25 MiB: name them clearly.
           big=$(find out -type f -size +25M)
           if [ -n "$big" ]; then echo "::error::Over Cloudflare Pages' 25 MiB file limit: $big"; exit 1; fi
-          npx --yes wrangler@3 pages deploy out --project-name citely-dev --branch main --commit-dirty=true
+          # wrangler is fetched fresh each run; npm sometimes fails to install its
+          # platform binary (workerd). That is a download problem, not ours: try again.
+          for attempt in 1 2 3; do
+            npx --yes wrangler@3 pages deploy out --project-name citely-dev --branch main --commit-dirty=true && exit 0
+            echo "::warning::Publish attempt $attempt failed"; sleep 15
+          done
+          echo "::error::Publishing to citely-dev failed three times"; exit 1
 
       - name: Assemble the Pages site
         run: |
@@ -170,7 +176,13 @@ jobs:
           rm -f out/citely-product-demo.mp4
           big=$(find out -type f -size +25M)
           if [ -n "$big" ]; then echo "::error::Over Cloudflare Pages' 25 MiB file limit: $big"; exit 1; fi
-          npx --yes wrangler@3 pages deploy out --project-name citely-admin --branch main --commit-dirty=true
+          # wrangler is fetched fresh each run; npm sometimes fails to install its
+          # platform binary (workerd). That is a download problem, not ours: try again.
+          for attempt in 1 2 3; do
+            npx --yes wrangler@3 pages deploy out --project-name citely-admin --branch main --commit-dirty=true && exit 0
+            echo "::warning::Publish attempt $attempt failed"; sleep 15
+          done
+          echo "::error::Publishing to citely-admin failed three times"; exit 1
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3

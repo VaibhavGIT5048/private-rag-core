@@ -24,7 +24,9 @@ from APP.rag import originals
 from APP.rag.chunking import (EXTRACTION_VERSION, build_page_texts, chunk_documents, finalize_native_chunks,
                               save_chunks_jsonl, extraction_version)
 from APP.rag.generator import SYSTEM_PROMPT
-from APP.rag.evidence import selected_evidence, source_for, bounded_absence, checked_quotes, verified_excerpt_answer, LIMITED_CONTEXT
+from APP.rag import answer_style
+from APP.rag.evidence import (selected_evidence, source_for, bounded_absence, checked_quotes, verified_excerpt_answer,
+                              LIMITED_CONTEXT, UNVERIFIED_ANSWER)
 from APP.parsers import parse_document
 from APP.providers import (
     ChatProvider,
@@ -380,6 +382,82 @@ class RAGService:
             return question
 
     @staticmethod
+    def _check_answer(raw_answer: str, kept: list) -> tuple[str, list, str | None]:
+        """The evidence check for one generated answer: (answer, selected
+        evidence, why it failed or None). 'protected_output' and
+        'insufficient_evidence' are final; any other reason may be retried."""
+        answer, selected = selected_evidence(raw_answer, kept)
+        quotes, valid_quotes = checked_quotes(selected, kept)
+        safe_answer = validate_output(answer, source_texts=quotes)
+        quoted_text = '\n'.join(quotes)
+        safe_quotes = validate_output(quoted_text, source_texts=quotes)
+        if safe_quotes != quoted_text:
+            safe_answer = safe_quotes
+        if safe_answer != answer:
+            return safe_answer, [], 'protected_output'
+        bounded = bounded_absence(answer, quotes)
+        if answer == LIMITED_CONTEXT:
+            return answer, [], 'insufficient_evidence'
+        reason = ('unsupported_document_absence' if bounded != answer else
+                  'invalid_quote' if not valid_quotes else
+                  'missing_evidence' if not selected else None)
+        return answer, selected, reason
+
+    def _fit_length(self, question, context_blob, kept, chat_provider, style, overview, answer, selected):
+        """A grounded answer that misses the length asked for gets one rewrite
+        request (the note says how far off it was, not what it said). The
+        rewrite replaces it only if it passes the same evidence check and
+        lands closer; otherwise the first, grounded answer stands."""
+        problem = answer_style.length_problem(style, answer)
+        if not problem:
+            return answer, selected
+        try:
+            messages = self._build_compact_messages(question, context_blob, style, overview)
+            messages[0]['content'] += ' ' + answer_style.length_note(style, answer)
+            raw = chat_provider.complete_messages(messages, max_tokens=answer_style.max_tokens(style), temperature=0)
+        except Exception as exc:
+            logger.warning('answer_length_retry_failed', error_type=type(exc).__name__)
+            return answer, selected
+        retry, retry_selected, reason = self._check_answer(raw, kept)
+        low_high = answer_style.bounds(style)
+        target = sum(low_high) / 2 if low_high else 0
+        closer = abs(answer_style.word_count(retry) - target) < abs(answer_style.word_count(answer) - target)
+        logger.info('answer_length_retry', problem=problem, accepted=bool(reason is None and closer))
+        return (retry, retry_selected) if reason is None and closer else (answer, selected)
+
+    @staticmethod
+    def _quoted_overview(kept: list) -> tuple[str, list]:
+        """The document's own opening passages, quoted exactly, when a
+        generated summary could not be verified. Never generated prose."""
+        lead, evidence = [], []
+        for index, (document, _score) in enumerate(kept[:4]):
+            text = document.page_content.strip()
+            if not text:
+                continue
+            cut = list(re.finditer(r"(?<=[.!?])\s+", text))
+            excerpt = text[:cut[1].start()] if len(cut) > 1 else text
+            if len(excerpt) > 600:
+                excerpt = excerpt[:600].rsplit(" ", 1)[0]
+            lead.append(f"- {excerpt} [C{index + 1}]")
+            evidence.append((index, excerpt))
+        if not evidence:
+            return UNVERIFIED_ANSWER, []
+        return ("I couldn't write a summary I could fully verify against the document, so here are its passages, quoted exactly:\n\n"
+                + "\n".join(lead)), evidence
+
+    @staticmethod
+    def _sample_whole_document(chunks: list, budget_tokens: int) -> list[tuple[Document, float]]:
+        """Passages spread evenly from the first to the last of the document,
+        as many as fit the budget (a little under it, so none is dropped and
+        the end of the document is never the part that is lost)."""
+        if not chunks:
+            return []
+        sample = chunks[:: max(1, len(chunks) // 20)]
+        average = max(40, sum(len(_CONTEXT_TOKENIZER.encode(c.page_content)) for c in sample) // len(sample))
+        pick = max(4, int(budget_tokens * 0.85) // (average + 30))
+        return [(chunks[i], 0.0) for i in answer_style.spread_indices(len(chunks), pick)]
+
+    @staticmethod
     def _build_context_blob(expanded: list[tuple[Document, float]], max_tokens: int) -> tuple[str, list[tuple[Document, float]]]:
         """Joins retrieved chunks into the context blob, dropping the
         lowest-priority chunks first if the token count would overflow the
@@ -465,6 +543,10 @@ class RAGService:
         _mark("rewrite_ms")
 
         top_n = getattr(request, "top_k", None) or 5
+        # How the answer should look (asked in words, or chosen with the format
+        # controls), and whether this is about the document as a whole.
+        style = answer_style.parse_style(clean_question, getattr(request, "answer_format", None), getattr(request, "target_words", None))
+        overview = answer_style.is_overview(clean_question)
 
         # Retrieve and expand per document — neighbour expansion is only
         # meaningful within a document's own chunk sequence — then merge the
@@ -473,15 +555,22 @@ class RAGService:
         expanded = []
         ranked_by_document = []
         for document_id, vectorstore, bm25, chunks in artifacts:
-            results = hybrid_retrieve(
-                query=question,
-                vectorstore=vectorstore,
-                bm25=bm25,
-                chunks=chunks,
-                top_n=top_n,
-            )
+            if overview:
+                # "Summarise this" shares no words with any one passage, so
+                # matching would pick passages at random. Take them from the
+                # start to the end of the document instead.
+                scored = self._sample_whole_document(chunks, MAX_CONTEXT_TOKENS // len(artifacts))
+            else:
+                results = hybrid_retrieve(
+                    query=question,
+                    vectorstore=vectorstore,
+                    bm25=bm25,
+                    chunks=chunks,
+                    top_n=top_n,
+                )
+                scored = expand_with_neighbors_scored(results=results, chunks=chunks, window=1)
             per_document = []
-            for doc, score in expand_with_neighbors_scored(results=results, chunks=chunks, window=1):
+            for doc, score in scored:
                 doc = Document(page_content=doc.page_content, metadata=dict(doc.metadata))
                 doc.metadata["document_id"] = document_id
                 per_document.append((doc, score))
@@ -493,26 +582,13 @@ class RAGService:
         _mark("retrieve_ms")
 
         context_blob, kept = self._build_context_blob(expanded, MAX_CONTEXT_TOKENS)
-        raw_answer, generated_by_model = self._generate_answer(clean_question, context_blob, kept, chat_provider)
+        raw_answer, generated_by_model = self._generate_answer(clean_question, context_blob, kept, chat_provider, style, overview)
         validation_reason = 'accepted'
         for attempt in range(2):
-            answer, selected = selected_evidence(raw_answer, kept)
-            quotes, valid_quotes = checked_quotes(selected, kept)
-            safe_answer = validate_output(answer, source_texts=quotes)
-            quoted_text = '\n'.join(quotes)
-            safe_quotes = validate_output(quoted_text, source_texts=quotes)
-            if safe_quotes != quoted_text:
-                safe_answer = safe_quotes
-            if safe_answer != answer:
-                answer, selected, validation_reason = safe_answer, [], 'protected_output'
+            answer, selected, reason = self._check_answer(raw_answer, kept)
+            if reason in ('protected_output', 'insufficient_evidence'):
+                answer, selected, validation_reason = (answer, [], reason)
                 break
-            bounded = bounded_absence(answer, quotes)
-            if answer == LIMITED_CONTEXT:
-                selected, validation_reason = [], 'insufficient_evidence'
-                break
-            reason = ('unsupported_document_absence' if bounded != answer else
-                      'invalid_quote' if not valid_quotes else
-                      'missing_evidence' if not selected else None)
             if reason is None:
                 break
             logger.info('answer_validation', reason=reason, attempt=attempt + 1,
@@ -520,14 +596,14 @@ class RAGService:
             if attempt == 0 and generated_by_model and kept:
                 # One repair only. Never echo the rejected answer, quotes or
                 # suspected instructions into the trusted prompt.
-                messages = self._build_compact_messages(clean_question, context_blob)
+                messages = self._build_compact_messages(clean_question, context_blob, style, overview)
                 messages[0]['content'] += (
                     ' A previous attempt failed evidence validation. Re-evaluate the question against the passages. '
                     'Every factual answer needs an exact supporting quote from an identified passage. '
                     'If the requested subject cannot be supported, use answer_status=insufficient_evidence. '
                     'Do not claim the entire document lacks information based on these excerpts.')
                 try:
-                    raw_answer = chat_provider.complete_messages(messages, max_tokens=1200, temperature=0)
+                    raw_answer = chat_provider.complete_messages(messages, max_tokens=answer_style.max_tokens(style), temperature=0)
                     continue
                 except Exception as exc:
                     logger.warning('answer_repair_failed', error_type=type(exc).__name__)
@@ -536,6 +612,14 @@ class RAGService:
             answer, selected = verified_excerpt_answer(selected, kept)
             validation_reason = 'verified_excerpt_fallback' if selected else reason
             break
+        if validation_reason == 'accepted' and style.custom and generated_by_model:
+            answer, selected = self._fit_length(clean_question, context_blob, kept, chat_provider, style, overview, answer, selected)
+        if answer == UNVERIFIED_ANSWER and overview and kept:
+            # A summary that could not be verified still shouldn't end in
+            # "try rephrasing": show the document's own opening passages,
+            # quoted exactly, and say that is what they are.
+            answer, selected = self._quoted_overview(kept)
+            validation_reason = 'overview_excerpt_fallback' if selected else validation_reason
         _mark("generate_ms")
 
         if not re.search(r'\[C\d+\]|\[Source:', answer):
@@ -848,7 +932,7 @@ class RAGService:
         return self._chat_probe_ok
 
     @staticmethod
-    def _build_compact_messages(question: str, context_blob: str) -> list[dict[str, str]]:
+    def _build_compact_messages(question: str, context_blob: str, style=None, overview: bool = False) -> list[dict[str, str]]:
         """A small, structurally safe request for Azure OpenAI.
 
         This is the primary prompt. It keeps the untrusted-document boundary
@@ -882,7 +966,8 @@ class RAGService:
                 "content": (
                     f"Question: {question}\n\n"
                     f"Reference passages:\n{context_blob}\n\n"
-                    "Give a concise, factual answer with citations."
+                    + ((f"Give a factual answer with citations. {extra}") if (extra := answer_style.instruction(style, overview) if style else "") else
+                       "Give a concise, factual answer with citations.")
                 ),
             },
         ]
@@ -921,6 +1006,8 @@ class RAGService:
         context_blob: str,
         kept: list[tuple[Document, float]],
         chat_provider: ChatProvider,
+        style=None,
+        overview: bool = False,
     ) -> tuple[str, bool]:
         """Generate an answer without exposing Azure filter trips to users.
 
@@ -934,8 +1021,8 @@ class RAGService:
             return "I couldn't find enough information in the retrieved passages to answer that.", False
         try:
             return chat_provider.complete_messages(
-                self._build_compact_messages(question, context_blob),
-                max_tokens=1200,
+                self._build_compact_messages(question, context_blob, style, overview),
+                max_tokens=answer_style.max_tokens(style) if style else 1200,
                 temperature=0,
             ), True
         except ContentFilterError:
