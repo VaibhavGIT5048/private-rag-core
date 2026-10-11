@@ -29,6 +29,7 @@ from APP import activity, auth, db, email_policy, jobs, presence, usage
 from APP.health import DependencyMonitor
 from APP.demo_access import DemoRequest, approve_email, deliver_demo_request, notify_admin_of_pending_account
 from APP.rag import originals
+from APP.rag.evidence import UNVERIFIED_ANSWER
 import shutil
 import tempfile
 from APP.auth import email as otp_email
@@ -707,6 +708,14 @@ def create_app() -> FastAPI:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
             raise
 
+        if response.answer == UNVERIFIED_ANSWER:
+            # The system couldn't produce a checked answer (nothing the person
+            # did wrong): the question is given back, not used up, and the
+            # attempt is recorded so the admin console can see how often it happens.
+            await asyncio.to_thread(usage.release, current_user, usage.QUESTION, day)
+            await asyncio.to_thread(activity.record, "question.unverified", request=request, user=current_user,
+                                    detail={"documents": len({payload.document_id, *payload.document_ids})})
+            return response.model_copy(update={"request_id": getattr(request.state, "request_id", response.request_id)})
         await asyncio.to_thread(activity.record, "question", request=request, user=current_user,
                                 detail={"documents": len({payload.document_id, *payload.document_ids})})
         return response.model_copy(update={"request_id": getattr(request.state, "request_id", response.request_id)})
