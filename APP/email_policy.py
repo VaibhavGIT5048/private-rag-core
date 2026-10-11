@@ -1,15 +1,18 @@
 """Which email addresses may sign up, and how.
 
 - Temporary / disposable addresses are refused everywhere an account or a
-  demo request starts (no code is sent, nothing is stored).
+  demo request starts (no code is sent, nothing is stored): by the domain
+  list, and by the domain's mail servers when they belong to a temp-mail
+  service (APP/disposable.py), so brand-new temp domains are caught too.
 - Personal addresses (Gmail, Outlook, Yahoo, iCloud, ...) sign up with Google
   or GitHub; email + password sign-up is for work addresses. Accounts that
   already exist keep signing in as before.
 - Work accounts with a password can't reset it themselves: the admin sends
   them a reset link from the admin console.
 
-Domain lists: APP/auth/lists (disposable_domains.txt, personal_domains.txt;
-sources noted at the top of each). A subdomain matches its parent.
+Domain lists: APP/auth/lists (disposable_domains.txt, disposable_allowlist.txt,
+disposable_mx.txt, personal_domains.txt; sources noted at the top of each).
+A subdomain matches its parent.
 """
 
 from __future__ import annotations
@@ -17,6 +20,7 @@ from __future__ import annotations
 from functools import lru_cache
 
 from APP import access_control as ac
+from APP import disposable
 
 DISPOSABLE_MESSAGE = ac.DISPOSABLE_MESSAGE
 PERSONAL_PASSWORD_MESSAGE = ("Personal email addresses (like Gmail or Outlook) sign up with Google or GitHub. "
@@ -37,7 +41,15 @@ def domain_of(email: str) -> str:
 
 
 def is_disposable(email: str) -> bool:
+    """On the disposable domain list (no DNS; cheap enough for every request)."""
     return ac.is_disposable(domain_of(email))
+
+
+def is_temporary(email: str) -> bool:
+    """The full check for a new account: the list, then the domain's mail
+    servers (cached, time-bounded DNS that fails open)."""
+    domain = domain_of(email)
+    return bool(domain) and disposable.disposable_reason(domain) is not None
 
 
 def is_personal(email: str) -> bool:

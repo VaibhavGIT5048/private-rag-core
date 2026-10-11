@@ -1,0 +1,58 @@
+name: Refresh temporary-email lists
+
+# Temp-mail services add domains every week. This rebuilds
+# APP/auth/lists/disposable_domains.txt from the maintained public lists
+# (scripts/refresh_disposable_lists.py) and opens a pull request when it
+# changed, so every update is reviewed before it ships. The script fails
+# without writing anything if a source can't be fetched or looks truncated.
+#
+# Needs: Settings -> Actions -> General -> "Allow GitHub Actions to create
+# and approve pull requests". (Pull requests opened with the workflow token
+# don't start CI on their own: re-run checks from the PR, or close and reopen it.)
+
+on:
+  schedule:
+    - cron: '30 3 * * 1'   # Mondays 03:30 UTC (09:00 IST)
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: refresh-disposable-lists
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: develop
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Rebuild the list
+        run: |
+          pip install --quiet httpx
+          python scripts/refresh_disposable_lists.py | tee refresh.log
+
+      - name: Open a pull request if it changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if git diff --quiet -- APP/auth/lists/disposable_domains.txt; then
+            echo "No change this week."; exit 0
+          fi
+          branch="chore/disposable-lists-$(date -u +%Y-%m-%d)"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$branch"
+          git add APP/auth/lists/disposable_domains.txt
+          git commit -m "Refresh temporary-email domain list ($(date -u +%Y-%m-%d))"
+          git push origin "$branch"
+          { echo "Weekly refresh of the temporary-email domain list (scripts/refresh_disposable_lists.py)."; echo; echo '```'; tail -n 60 refresh.log; echo '```'; } > body.md
+          gh pr create --base develop --head "$branch" --title "Refresh temporary-email domain list" --body-file body.md
