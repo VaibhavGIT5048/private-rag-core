@@ -2,8 +2,9 @@
 is the admin.
 
 Modelled on how large providers keep sign-up honest without phone numbers:
-- an email must be well formed, must not be a disposable/temporary inbox, and
-  its domain must actually receive mail;
+- an email must be well formed, its domain must actually receive mail, and it
+  must not be a disposable/temporary inbox: neither on the domain list nor
+  served by a temp-mail service's mail servers (APP/disposable.py);
 - addresses that reach the same inbox (Gmail dots, "+tag" aliases) count as
   one person, so one mailbox cannot open many accounts;
 - passwords must be long, mixed and not on the list of the most common ones;
@@ -27,6 +28,8 @@ from pathlib import Path
 
 import httpx
 import jwt
+
+from APP import disposable
 
 logger = logging.getLogger("rag_api.access")
 
@@ -59,7 +62,12 @@ _EMAIL = re.compile(rf"^(?P<local>{_LOCAL})@(?P<domain>(?:{_LABEL}\.)+[A-Za-z]{{
 
 
 class EmailRejected(ValueError):
-    pass
+    """str(exc) is the sentence shown to the person; .reason ("invalid",
+    "no_mail" or "disposable") is what the activity log records."""
+
+    def __init__(self, message: str, reason: str = "invalid"):
+        super().__init__(message)
+        self.reason = reason
 
 
 def normalize_email(email: str) -> str:
@@ -80,45 +88,19 @@ def canonical_email(email: str) -> str:
     return f"{local}@{domain}"
 
 
-@lru_cache(maxsize=1)
-def _disposable_domains() -> frozenset[str]:
-    lines = (_DATA / "disposable_domains.txt").read_text().splitlines()
-    return frozenset(line.strip().lower() for line in lines if line.strip() and not line.startswith("#"))
-
-
 def is_disposable(domain: str) -> bool:
-    """True for a disposable domain or any subdomain of one."""
-    labels = domain.lower().split(".")
-    blocked = _disposable_domains()
-    return any(".".join(labels[i:]) in blocked for i in range(len(labels) - 1))
+    """On the disposable domain list (the domain or a parent), and not a
+    mainstream provider. No DNS: the mail-server check is in
+    check_signup_email and disposable.disposable_reason."""
+    return disposable.listed(domain)
 
 
 def _domain_receives_mail(domain: str) -> bool:
     """Whether the domain publishes a mail server (MX, or an address record as
-    the RFC 5321 fallback). A lookup that fails for other reasons (timeout,
-    resolver trouble) counts as yes: a flaky resolver must not lock out real
-    people; the verification code still has to arrive."""
-    import dns.exception
-    import dns.resolver
-
-    resolver = dns.resolver.Resolver()
-    resolver.lifetime = 4.0
-    for record in ("MX", "A", "AAAA"):
-        try:
-            answers = resolver.resolve(domain, record)
-            if record != "MX":
-                return True
-            # A "null MX" (RFC 7505: a single "." exchange) is the domain
-            # saying outright that it accepts no mail.
-            return any(str(a.exchange).rstrip(".") != "" for a in answers)
-        except dns.resolver.NXDOMAIN:
-            return False
-        except (dns.resolver.NoAnswer, dns.resolver.NoNameservers):
-            continue
-        except dns.exception.DNSException:
-            logger.warning("email_domain_lookup_failed", extra={"domain": domain, "record": record})
-            return True
-    return False
+    the RFC 5321 fallback). Resolver trouble counts as yes: a flaky resolver
+    must not lock out real people; the verification code still has to arrive.
+    The answer is cached and shared with the mail-server check below."""
+    return disposable.receives_mail(domain)
 
 
 DISPOSABLE_MESSAGE = ("Temporary or disposable email addresses can't be used with Citely. "
@@ -134,9 +116,15 @@ def check_signup_email(email: str) -> str:
         raise EmailRejected("Enter a valid email address.")
     domain = match.group("domain")
     if is_disposable(domain):
-        raise EmailRejected(DISPOSABLE_MESSAGE)
+        raise EmailRejected(DISPOSABLE_MESSAGE, reason="disposable")
     if not _domain_receives_mail(domain):
-        raise EmailRejected("That email domain doesn't receive mail. Check the address and try again.")
+        raise EmailRejected("That email domain doesn't receive mail. Check the address and try again.", reason="no_mail")
+    # A brand-new temp-mail domain is on no list yet, but its mail still goes
+    # to the service's own servers.
+    server = disposable.infrastructure_match(domain)
+    if server:
+        logger.info("email_domain_disposable_infrastructure", extra={"domain": domain, "server": server})
+        raise EmailRejected(DISPOSABLE_MESSAGE, reason="disposable")
     return email
 
 

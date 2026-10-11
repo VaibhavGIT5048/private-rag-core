@@ -710,7 +710,7 @@ def create_app() -> FastAPI:
             ac.check_signup_email(payload.email)
         except ac.EmailRejected as exc:
             activity.record("demo.request_refused", request=request, email=ac.normalize_email(payload.email),
-                            detail={"reason": "disposable" if email_policy.is_disposable(payload.email) else "invalid"})
+                            detail={"reason": exc.reason})
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         db.create_demo_request(payload.name, payload.email, payload.phone, payload.comment)
         activity.record("demo.request", request=request, email=ac.normalize_email(payload.email))
@@ -798,7 +798,7 @@ button{{font:inherit;font-weight:600;color:#fff;background:#e32c12;border:0;bord
 
         existed = (db.get_user_by_identity("github", result["provider_user_id"]) is not None
                    or db.get_user_by_email(result["email"]) is not None)
-        if not existed and email_policy.is_disposable(result["email"]):
+        if not existed and email_policy.is_temporary(result["email"]):
             activity.record("auth.signup_refused", request=request, email=result["email"], detail={"method": "github", "reason": "disposable"})
             raise HTTPException(status_code=400, detail=email_policy.DISPOSABLE_MESSAGE)
         user_id = db.get_or_create_user_for_oauth(result["email"], "github", result["provider_user_id"],
@@ -819,7 +819,7 @@ button{{font:inherit;font-weight:600;color:#fff;background:#e32c12;border:0;bord
 
         existed = (db.get_user_by_identity("google", result["provider_user_id"]) is not None
                    or db.get_user_by_email(result["email"]) is not None)
-        if not existed and email_policy.is_disposable(result["email"]):
+        if not existed and email_policy.is_temporary(result["email"]):
             activity.record("auth.signup_refused", request=request, email=result["email"], detail={"method": "google", "reason": "disposable"})
             raise HTTPException(status_code=400, detail=email_policy.DISPOSABLE_MESSAGE)
         user_id = db.get_or_create_user_for_oauth(result["email"], "google", result["provider_user_id"],
@@ -883,7 +883,7 @@ button{{font:inherit;font-weight:600;color:#fff;background:#e32c12;border:0;bord
             email_address = ac.check_signup_email(payload.email)
         except ac.EmailRejected as exc:
             activity.record("auth.signup_refused", request=request, email=ac.normalize_email(payload.email),
-                            detail={"method": "email", "reason": "disposable" if email_policy.is_disposable(payload.email) else "invalid"})
+                            detail={"method": "email", "reason": exc.reason})
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         if email_policy.is_personal(email_address):
             # Personal mailboxes sign up with Google or GitHub; passwords are for work addresses.
