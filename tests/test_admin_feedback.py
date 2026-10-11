@@ -196,3 +196,31 @@ class UnansweredAndResetTest(Base):
         self.assertEqual(self.client.post(f"/admin/users/{member['id']}/reset-usage", headers=self.headers(member)).status_code, 403)
         admin = self.user(ADMIN)
         self.assertEqual(self.client.post("/admin/users/nobody/reset-usage", headers=self.headers(admin)).status_code, 404)
+
+
+class SharedDailyResetTest(Base):
+    LIMITS = {"enabled": True, "uploads": 3, "questions": 5, "period": "total", "daily_uploads": 100,
+              "daily_questions": 10, "max_upload_mb": 10, "max_pages": 200}
+
+    def test_a_reset_says_how_much_the_shared_daily_limit_still_allows_and_that_can_be_cleared(self):
+        admin = self.user(ADMIN)
+        usage.save_settings(self.LIMITS)
+        target = self.user("target@example.org")
+        others = [self.user(f"o{i}@example.org") for i in range(4)]
+        for who in others:                                   # 8 of the shared 10 questions used by others
+            usage.reserve(who, usage.QUESTION); usage.reserve(who, usage.QUESTION)
+        usage.reserve(target, usage.QUESTION)
+        r = self.client.post(f"/admin/users/{target['id']}/reset-usage", headers=self.headers(admin)).json()
+        self.assertEqual(r["shared"]["question"], {"used": 8, "limit": 10, "left": 2})
+        snap = usage.snapshot(target)["questions"]
+        self.assertEqual((snap["used"], snap["remaining"]), (0, 2))          # the account is reset; the shared limit holds it to 2
+        r = self.client.post("/admin/limits/reset-today", headers=self.headers(admin))
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["cleared"]["question"], 8)
+        self.assertEqual(usage.snapshot(target)["questions"]["remaining"], 5)
+        self.assertEqual(usage.snapshot(others[0])["questions"]["used"], 2)  # accounts' own counts untouched
+        self.assertEqual(len(self.events("admin.daily_reset")), 1)
+
+    def test_only_the_admin_can_clear_the_shared_count(self):
+        member = self.user("member@example.org")
+        self.assertEqual(self.client.post("/admin/limits/reset-today", headers=self.headers(member)).status_code, 403)

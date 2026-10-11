@@ -61,7 +61,12 @@ const dailyAllowance=()=>usageInfo?.period==='daily';
 function limitText(kind){const a=allowance(kind);if(!a)return '';const noun=kind==='questions'?'questions':'document uploads';
  if(a.used>=a.limit&&dailyAllowance())return `You've used today's ${a.limit} ${noun}. They reset tomorrow.`;
  return a.used>=a.limit?`You've used all ${a.limit} ${noun} in this demo. Thank you for trying Citely!`:`The live demo has reached today's ${kind==='questions'?'question':'upload'} limit. Please try again tomorrow, or explore the guided demo.`}
-function usageNote(kind){const a=allowance(kind);if(!a)return '';return a.remaining>0?`${a.remaining} of ${a.limit} demo ${kind} left${dailyAllowance()?' today':''}`:limitText(kind)}
+// What the account has but can't use today because the whole site's daily
+// limit (shared by everyone) is nearly reached. Shown, so "3 of 5" after a
+// reset is explained instead of looking like the reset didn't work.
+const heldBack=a=>Math.max(0,a.limit-Math.min(a.used,a.limit)-a.remaining);
+const heldNote=a=>heldBack(a)?` · ${heldBack(a)} held back by the live demo's shared daily limit`:'';
+function usageNote(kind){const a=allowance(kind);if(!a)return '';return a.remaining>0?`${a.remaining} of ${a.limit} demo ${kind} left${dailyAllowance()?' today':''}${heldNote(a)}`:limitText(kind)}
 const outOf=kind=>{const a=allowance(kind);return !!a&&a.remaining<=0};
 // The upload allowance as a meter, shown in the Upload dialog: a bar of the
 // account's uploads plus the per-file limits, or the note once they're used up.
@@ -72,7 +77,7 @@ function uploadMeter(){const a=allowance('uploads');if(!a)return '';
  // back are drawn dashed, and the words say why there are fewer.
  const used=Math.min(a.used,a.limit),free=Math.max(0,Math.min(a.remaining,a.limit-used)),held=Math.max(0,a.limit-used-free);
  const bar=Array.from({length:a.limit},(_,i)=>`<i class="${i<used?'used':i<used+free?'':'capped'}"></i>`).join('');
- const words=a.remaining>0?`<strong>${free} of ${a.limit}</strong> demo uploads left${dailyAllowance()?' today':''}${held?` · ${held} held back by the live demo's shared daily limit`:''} · up to ${usageInfo.max_upload_mb} MB and ${usageInfo.max_pages} pages each`:esc(limitText('uploads'));
+ const words=a.remaining>0?`<strong>${free} of ${a.limit}</strong> demo uploads left${dailyAllowance()?' today':''}${heldNote(a)} · up to ${usageInfo.max_upload_mb} MB and ${usageInfo.max_pages} pages each`:esc(limitText('uploads'));
  return `<div class="usage-meter${a.remaining<=0?' exhausted':''}" role="status" aria-label="${esc(usageNote('uploads'))}"><span class="usage-bar" aria-hidden="true">${bar}</span><span>${words}</span></div>`}
 let connecting=false,connectingSince=0,connectError='',connectTicker=0,snapshotTimer=0,lastSnapshotDesk=null,signedOut=false;
 const SERVER_ACTIONS='[data-upload],[data-new-folder],[data-group],[data-move],[data-bulk-delete],[data-delete-doc],[data-delete-conversation],[data-rename],[data-manage],[data-retry],[data-retry-page],[data-share],[data-share-notes],[data-export],[data-collaborate],[data-more],[data-citation],[data-annotation],[data-delete-annotation],#save-changes,#keep-citations,#highlight-tool,#notes-history,[data-prompt]';
@@ -338,7 +343,7 @@ function overviewHTML(){const w=space(),docs=w.docs,ready=docs.filter(d=>d.statu
  const types={};docs.forEach(d=>{const [l,c]=kindOf(d.name);(types[l]||=(types[l]={label:l,color:c,n:0})).n++});const comp=Object.values(types).sort((a,b)=>b.n-a.n);
  const recent=recentDocs().slice(0,4),added=[...docs].reverse().slice(0,4),up=allowance('uploads'),qs=allowance('questions');
  const tile=(icon,n,label,note)=>`<div class="ov-tile"><span class="ov-tile-icon">${icon}</span><strong>${n}</strong><span>${label}</span>${note?`<small>${note}</small>`:''}</div>`;
- const meter=(a,noun)=>{const used=a.limit-a.remaining,pct=a.limit?Math.min(100,Math.round(used/a.limit*100)):0;return `<div class="ov-meter"><div><strong>${a.remaining}</strong> of ${a.limit} ${noun} left</div><span class="ov-meter-bar"><i style="width:${pct}%"></i></span></div>`};
+ const meter=(a,noun)=>{const used=a.limit-a.remaining,pct=a.limit?Math.min(100,Math.round(used/a.limit*100)):0;return `<div class="ov-meter"><div><strong>${a.remaining}</strong> of ${a.limit} ${noun} left${heldBack(a)?`<small class="ov-held">${heldBack(a)} held back by the live demo's shared daily limit (it resets at midnight, India time)</small>`:''}</div><span class="ov-meter-bar"><i style="width:${pct}%"></i></span></div>`};
  return `<div class="ov" data-key="ov">
  <header class="ov-head"><div><span class="eyebrow">OVERVIEW</span><h1>${esc(w.name)}</h1><p>${esc(organization().name)} workspace · ${docs.length} ${docs.length===1?'document':'documents'} in ${w.folders.length} ${w.folders.length===1?'folder':'folders'}</p></div><div class="ov-actions"><button class="button primary" data-upload ${outOf('uploads')?'data-exhausted':''}>${ico('upload')}Upload</button><button class="button" data-new-folder>${ico('plus')}New folder</button><button class="text-button" data-tour>How it works ${ico('arrow')}</button></div></header>
  <section class="ov-tiles" aria-label="Workspace totals">${tile(ico('file'),docs.length,'Documents',docs.length?`${ready} ready${busyDocs.length?' · '+busyDocs.length+' processing':''}`:'Upload your first source')}${tile(lxIcon('pages'),pages,'Pages indexed',pages?'Searchable with citations':'Counted as files are indexed')}${tile(lxIcon('disk'),sizeText(bytes),'Stored','Originals kept for the reader')}${tile(ico('folder'),w.folders.length,'Folders',w.folders.length?'Ask across a whole folder':'Group related files')}</section>
@@ -516,7 +521,7 @@ function deskHTML(){
     ${work.members.length>1?`<span class="avatars small" title="${work.members.map(u=>esc(u.name)).join(', ')}">${work.members.map(u=>`<span>${esc(initials(u.name))}</span>`).join('')}</span>`:''}
     <button class="dx-i" data-dx-pop="chat" aria-haspopup="true" aria-expanded="false" aria-label="Conversation options">${ms('more_horiz')}</button></div>
    <div class="message-region"><div class="messages" id="messages" role="log" aria-label="Chat messages" aria-live="polite"><div class="dx-welcome"><div class="dx-who"><span class="dx-label">CITELY</span></div><p>Ask anything about <b>${esc(desk.name)}</b>. Answers come only from your files, and each claim links to the ${n===1&&ad&&viewerKind(ad)==='pptx'?'slide':'passage'} it came from.</p></div>${work.messages.map(messageHTML).join('')}</div><button class="new-messages" id="new-messages" ${unreadMessages?'':'hidden'}>↓ New messages</button></div>
-   <form id="chat-form" class="composer"><div class="dx-box"><textarea id="message-input" aria-label="Message Citely" ${lim?'disabled':''} placeholder="${lim?esc(limitText('questions')):connecting?'Connecting to the server… you can type, and send once it is ready':`Ask about ${folderDesk?'these files':'this document'}...`}" rows="1">${esc(draft)}</textarea><div class="dx-boxrow"><small>${ms('description',15)}${n} ${n===1?'source':'sources'}</small>${demo?'':`<button type="button" class="answer-fmt${answerFormat||answerWords?' set':''}" data-dx-pop="format" aria-haspopup="true" aria-expanded="false" aria-label="Answer format: ${esc(formatLabel())}" data-tip="Answer format">${ms('tune',16)}<span>${esc(formatLabel())}</span></button>`}<button class="dx-send" aria-label="Send message" type="submit" ${lim||!draft.trim()?'disabled':''}>${ms('arrow_upward')}</button></div></div>
+   <form id="chat-form" class="composer"><div class="dx-box"><textarea id="message-input" aria-label="Message Citely" ${lim?'disabled':''} placeholder="${lim?esc(limitText('questions')):connecting?'Connecting to the server… you can type, and send once it is ready':`Ask about ${folderDesk?'these files':'this document'}...`}" rows="1">${esc(draft)}</textarea><div class="dx-boxrow"><small>${ms('description',15)}${n} ${n===1?'source':'sources'}</small><button class="dx-send" aria-label="Send message" type="submit" ${lim||!draft.trim()?'disabled':''}>${ms('arrow_upward')}</button></div></div>
     <div class="prompt-suggestions">${demo?demo.prompts(docs.map(d=>d.id)).map(p=>`<button type="button" data-prompt="${esc(p.question)}">${esc(p.label)}</button>`).join(''):'<button type="button" data-prompt="Summarize the key takeaways.">Key takeaways</button><button type="button" data-prompt="What are the main risks?">Main risks</button>'+(n===1&&ad?`<button type="button" data-prompt="Explain ${pageWord(ad).toLowerCase()} ${currentPage}.">Explain this ${pageWord(ad).toLowerCase()}</button>`:'')}</div>
     ${usageInfo.limited?`<small class="usage-note${lim?' exhausted':''}" role="status">${esc(usageNote('questions'))}</small>`:''}</form>
    <div class="dx-resize" data-dx-resize="left" role="separator" aria-orientation="vertical" aria-label="Resize chat" aria-valuemin="280" aria-valuemax="560" aria-valuenow="${dxW.left}" tabindex="0" title="Drag to resize. Double-click to reset."></div>
@@ -544,7 +549,6 @@ function deskHTML(){
   </aside>
  </div>
  ${pop('account',260,`<div class="dx-acct"><span class="dx-avatar big">${esc(initials(me.name))}</span><span><b>${esc(me.name)}</b><small>${esc(me.email)}</small></span></div><span class="dx-label dx-pad">APPEARANCE</span><div class="dx-tri" role="group" aria-label="Appearance">${[['light','light_mode','Light'],['dark','dark_mode','Dark'],['system','computer','System']].map(([v,i,t])=>`<button data-theme-choice="${v}" aria-pressed="${theme===v}" class="${theme===v?'on':''}">${ms(i)}${t}</button>`).join('')}</div><hr>${mi('data-dx-howto','help','How it works')}${demo?'':mi('data-trusted','computer','Trusted browsers')}${leave}`)}
- ${pop('format',250,formatPopHTML())}
  ${pop('more',0,`${mi('data-collaborate','group_add','Collaborate','',soonTag)}${mi('data-share','ios_share','Share conversation','',soonTag)}${mi('data-share-notes','ios_share','Share notes','',soonTag)}<hr><span class="dx-label dx-pad">EXPORT</span>${mi('data-export-notes','article','Notes &amp; highlights','','.md')}${mi('data-export-csv','table_rows','Highlights','','.csv')}${mi('data-export-chat','forum','Conversation','','.md')}${mi('data-export-json','data_object','Full session','','.json')}<hr>${mi('data-delete-conversation','delete','Delete conversation','dx-danger')}<div class="dx-narrow-only"><hr>${mi('data-dx-theme-flip',dark?'light_mode':'dark_mode',dark?'Light mode':'Dark mode')}${leave}</div>`)}
  ${pop('chat',0,`${mi('data-dx-copy-chat','content_copy','Copy conversation')}${mi('data-dx-clear-chat','delete_sweep','Clear conversation','dx-danger')}`)}
  ${pop('sources',280,`<span class="dx-label dx-pad">SHOW</span><div class="source-filter">${`<button class="dx-mi${docFilter!=='cited'?' on':''}" role="menuitem" data-source-filter="all">${ms('folder',18)}<span>All files</span><span class="dx-k"></span></button><button class="dx-mi${docFilter==='cited'?' on':''}" role="menuitem" data-source-filter="cited" ${!cited?'disabled':''}>${ms('format_quote',18)}<span>Cited in this chat</span><span class="dx-k"></span></button>`}</div><hr><span class="dx-label dx-pad">SOURCES · ${n}</span><div class="source-tabs dx-sources">${sourceTabs()}</div>`)}
@@ -575,8 +579,6 @@ function bindDx(){
  $$('[data-dx-home]').forEach(a=>go(a,a.dataset.dxHome));
  $$('[data-dx-panel]').forEach(b=>b.onclick=()=>dxTogglePanel(b.dataset.dxPanel));
  $$('[data-dx-pop]').forEach(b=>b.onclick=e=>{e.stopPropagation();dxOpenPop(b.dataset.dxPop,b)});
- $$('[data-fmt-layout]').forEach(b=>b.onclick=()=>{answerFormat=b.dataset.fmtLayout||null;dxClosePop();render()});
- $$('[data-fmt-words]').forEach(b=>b.onclick=()=>{answerWords=Number(b.dataset.fmtWords)||null;dxClosePop();render()});
  $$('[data-dx-tab]').forEach(b=>b.onclick=()=>{dxTab=b.dataset.dxTab;render()});
  $$('[data-dx-hl]').forEach(b=>b.onclick=()=>$('#highlight-tool').click());
  $$('[data-dx-howto]').forEach(b=>b.onclick=dxHowto);
@@ -614,27 +616,44 @@ document.addEventListener('keydown',e=>{if(!deskId)return;
  if(e.key==='Escape'&&!$('#modal')?.open){if(dxPop){const was=dxPop;dxClosePop();(was==='history'?$('#notes-history'):$(`[data-dx-pop="${was}"]`))?.focus()}else if(dxDrawer){dxDrawer=null;dxSyncPanels()}}
  if((e.ctrlKey||e.metaKey)&&(e.key==='['||e.key===']')){e.preventDefault();dxTogglePanel(e.key==='['?'left':'right')}});
 addEventListener('resize',()=>{if(deskId)dxSyncPanels()});
-// Answers can be bullet lists, numbered lists and tables (asked for in the
-// question or with the Format menu). The text is HTML-escaped BEFORE this runs
-// and only these few shapes are rebuilt, so nothing a model or a document says
-// can add markup. Citation chips are carried through as tokens so a "|" or a
-// line break inside one can never split a table cell or a list item.
-function mdInline(t){return t.replace(/\*\*([^*\n]+?)\*\*/g,'<strong>$1</strong>')}
+// Answers are written in whatever shape the question asked for: paragraphs,
+// headings, bullet lists of any kind (nested too), numbered or lettered lists,
+// tables. The text is HTML-escaped BEFORE this runs and only these shapes are
+// rebuilt, so nothing a model or a document says can add markup. Citation
+// chips are carried through as tokens so a "|" or a line break inside one
+// can never split a table cell or a list item.
+function mdInline(t){return t.replace(/\*\*([^*\n]+?)\*\*/g,'<strong>$1</strong>').replace(/(^|[\s(])\*(?!\s)([^*\n]+?)(?<!\s)\*(?=[\s).,;:!?]|$)/g,'$1<em>$2</em>')}
 function mdTable(rows){
  const cells=r=>r.trim().replace(/^\||\|$/g,'').split('|').map(c=>c.trim());
  if(rows.length<2||!/^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/.test(rows[1]))return null;
  const head=cells(rows[0]),body=rows.slice(2).map(cells);
  return `<div class="md-table"><table><thead><tr>${head.map(c=>`<th>${mdInline(c)}</th>`).join('')}</tr></thead><tbody>${body.map(r=>`<tr>${head.map((_,i)=>`<td>${mdInline(r[i]??'')}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`}
+const MD_BULLET=/^([-*+•●▪◦‣–])\s+/,MD_NUMBER=/^(\d+)[.)]\s+/,MD_LETTER=/^([a-z]|[ivx]+)[.)]\s+/i;
+function mdItemKind(t){return MD_BULLET.test(t)?'ul':MD_NUMBER.test(t)?'ol':MD_LETTER.test(t)?'ol-a':''}
+// One list from consecutive item lines; deeper-indented items nest under the one before.
+function mdList(items){
+ const build=(start,depth)=>{const first=items[start],kind=first.kind,tag=kind==='ul'?'ul':'ol';
+  const attrs=kind==='ol'?((n=>n>1?` start="${n}"`:'')(parseInt(first.text,10))):kind==='ol-a'?` type="${/^[ivx]+[.)]/i.test(first.text)&&!/^[a-h][.)]/i.test(first.text)?'i':'a'}"`:'';
+  let html=`<${tag}${attrs}>`,i=start;
+  while(i<items.length&&items[i].depth>=depth){
+   if(items[i].depth>depth){const [inner,next]=build(i,items[i].depth);html=html.replace(/<\/li>$/,inner+'</li>');i=next;continue}
+   if(items[i].kind!==kind&&i>start)break;
+   html+=`<li>${mdInline(items[i].text.replace(MD_BULLET,'').replace(MD_NUMBER,'').replace(MD_LETTER,''))}</li>`;i++}
+  return [html+`</${tag}>`,i]};
+ let out='',i=0;while(i<items.length){const [html,next]=build(i,items[i].depth);out+=html;i=next}return out}
 function mdBlocks(text){
  const out=[];let kind='',buf=[];
  const flush=()=>{if(!buf.length)return;
-  if(kind==='ul')out.push(`<ul>${buf.map(l=>`<li>${mdInline(l.replace(/^[-*•]\s+/,''))}</li>`).join('')}</ul>`);
-  else if(kind==='ol'){const start=parseInt(buf[0],10);out.push(`<ol${start>1?` start="${start}"`:''}>${buf.map(l=>`<li>${mdInline(l.replace(/^\d+[.)]\s+/,''))}</li>`).join('')}</ol>`)}
+  if(kind==='list')out.push(mdList(buf));
   else{const table=kind==='table'?mdTable(buf):null;out.push(table||`<p>${buf.map(mdInline).join('<br>')}</p>`)}
   buf=[];kind=''};
- for(const raw of text.split('\n')){const t=raw.trim();if(!t){flush();continue}
-  const k=/^[-*•]\s+/.test(t)?'ul':/^\d+[.)]\s+/.test(t)?'ol':/^\|.*\|$/.test(t)?'table':'p';
-  if(k!==kind){flush();kind=k}buf.push(t)}
+ for(const raw of text.split('\n')){const t=raw.trim();if(!t){if(kind!=='list')flush();continue}
+  const heading=t.match(/^(#{1,4})\s+(.+)$/);
+  if(heading){flush();out.push(`<h4 class="md-h">${mdInline(heading[2].replace(/\s*#+$/,''))}</h4>`);continue}
+  if(/^(\*{3,}|-{3,}|_{3,})$/.test(t)){flush();continue}
+  const item=mdItemKind(t),k=item?'list':/^\|.*\|$/.test(t)?'table':'p';
+  if(k!==kind){flush();kind=k}
+  buf.push(k==='list'?{kind:item,text:t,depth:Math.floor((raw.match(/^\s*/)[0].replace(/\t/g,'    ').length)/2)}:t)}
  flush();return out.join('')}
 function messageHTML(m,i){
  if(m.role!=='assistant'){const own=m.name===directory[0].name;return `<article class="message ${own?'own':'peer'}" title="${esc(m.name)} · ${esc(m.time)}">${own?'':`<div class="message-meta"><strong>${esc(m.name)}</strong><time>${esc(m.time)}</time></div>`}<div class="message-body">${esc(m.text).replace(/\n/g,'<br>')}</div></article>`}
@@ -746,16 +765,7 @@ window.addEventListener('popstate',()=>{
 });
 async function openDesk(id){if(!id){toast('Upload a document first.');return}noteOpened(id);if(connecting&&!(lastSnapshotDesk&&lastSnapshotDesk.id===id&&lastSnapshotDesk.space===currentSpace)){holdForServer();return}const d=doc(id);if(d&&d.status!=='Ready'){toast('Wait until this document is ready.');return}const f=space().folders.find(f=>f.id===id);if(f&&!space().docs.some(d=>d.folder===id&&d.status==='Ready')){toast('Add a ready document to this folder first.');return}history.pushState({desk:id,space:currentSpace},'',deskUrl(id));void enterDesk(id)}
 function bindDesk(){$('.desk-back-home')?.addEventListener('click',e=>{if(e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;e.preventDefault();leaveDesk()});const m=$('#messages');m.scrollTop=chatScroll===null?m.scrollHeight:chatScroll;m.onscroll=()=>{chatScroll=m.scrollTop;if(m.scrollHeight-m.scrollTop-m.clientHeight<60){unreadMessages=false;$('#new-messages').hidden=true}};$('#new-messages').onclick=()=>{m.scrollTop=m.scrollHeight};$('#chat-form').onsubmit=e=>{e.preventDefault();sendMessage()};$('#message-input').oninput=e=>draft=e.target.value;$('#message-input').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();sendMessage()}};$$('[data-prompt]').forEach(b=>b.onclick=()=>{draft=b.dataset.prompt;sendMessage()});$('#notes-editor')?.addEventListener('input',e=>{work.notes=e.target.value;markDirty()});$('#retry-notes')?.addEventListener('click',loadNotes);$('#retry-annotations')?.addEventListener('click',loadAnnotations);$$('[data-retry-page]').forEach(b=>b.onclick=()=>loadPageText(b.dataset.retryPage));$('#save-changes').onclick=saveChanges;$$('[data-citation]').forEach(b=>b.onclick=()=>showCitation(b.dataset.turn,b.dataset.citation));$$('[data-source-filter]').forEach(b=>b.onclick=()=>{docFilter=b.dataset.sourceFilter;if(docFilter==='cited'&&!tempCitations.some(c=>c.docId===activeDocId)&&tempCitations.length){activeDocId=tempCitations[0].docId;setActiveView()}render()});$$('[data-source]').forEach(b=>b.onclick=()=>{activeDocId=b.dataset.source;currentPage=tempCitations.find(c=>c.docId===activeDocId)?.page||1;setActiveView();render()});$$('[data-zoom]').forEach(b=>b.onclick=()=>{zoom=Math.max(50,Math.min(180,zoom+Number(b.dataset.zoom)));updatePreviewSettings()});$('#zoom-reset').onclick=()=>{zoom=100;updatePreviewSettings()};$$('[data-layout]').forEach(b=>b.onclick=()=>{landscape=b.dataset.layout==='landscape';updatePreviewSettings()});$$('[data-page]').forEach(b=>b.onclick=()=>{currentPage=Math.max(1,Math.min(activeDoc()?.pages||1,currentPage+Number(b.dataset.page)));render()});$$('button[data-pane]').forEach(b=>b.onclick=()=>{mobilePane=b.dataset.pane;render()});$('#highlight-tool').onpointerdown=e=>e.preventDefault();$('#highlight-tool').onclick=()=>{highlightTool=!highlightTool;if(highlightTool)statusMessage='';if(highlightTool&&window.getSelection()?.toString()){$('#highlight-tool').classList.add('active');captureHighlight();return}render()};$('#keep-citations').onclick=keepCitations;$('#paper')?.addEventListener('pointerup',captureHighlight);$('#paper')?.addEventListener('keyup',e=>{if(e.key==='Shift')captureHighlight()});$$('[data-delete-annotation]').forEach(b=>b.onclick=()=>deleteHighlight(b.dataset.deleteAnnotation));$$('[data-annotation]').forEach(b=>b.onclick=()=>openAnnotation(b.dataset.annotation));$$('[data-share-notes]').forEach(b=>b.onclick=()=>shareModal('notes'));$$('[data-share]').forEach(b=>b.onclick=()=>shareModal('chat'));$$('[data-collaborate]').forEach(b=>b.onclick=collaborateModal);$$('[data-delete-conversation]').forEach(b=>b.onclick=()=>{dxClosePop();confirmDeleteConversation()});bindDx();}
-async function sendMessage(){const text=draft.trim();if(!text||busy)return;if(connecting){holdForServer();return}if(outOf('questions')){notifyLimit('questions');return}busy=true;draft='';appendMessage({role:'user',name:directory[0].name,text,time:clock(),citations:[]});markDirty();const input=$('#message-input');input.value='';input.disabled=true;showThinking();try{const result=await window.CitelyAPI.ask(scopeDocs().filter(d=>d.status==='Ready').map(d=>d.id),text,{...(answerFormat?{answer_format:answerFormat}:{}),...(answerWords?{target_words:answerWords}:{})});hideThinking();const c=mapCitations(result.sources,desk.id);appendMessage({role:'assistant',name:'Citely',text:result.answer,time:clock(),citations:c});tempCitations=c;activeMessageId=work.messages.at(-1).id;activeCitationId=null;docFilter=c.length?'cited':'all';if(c.length){activeDocId=c[0].docId;currentPage=c[0].page;setActiveView()}markDirty();const revision=editRevision;const chat=chatSnapshot();await writeRecord(workKey(),chat);chatBase=JSON.stringify(chat);dirty=editRevision!==revision||dirtyAnn.size>0||work.notes!==noteBase.content;toast('Answer saved.');void refreshUsage();}catch(e){draft=text;if(e?.limit){await refreshUsage();notifyLimit(e.limit.startsWith('question')?'questions':'uploads',e.message)}else fail(e)}finally{hideThinking();busy=false;render()}}
-// The Format menu: how answers should look (a list, a table, about N words).
-// It is a standing default; what a question itself asks for ("in 100 words",
-// "as a table") wins. Answers always come from the same sources.
-const FORMATS=[[null,'Auto'],['bullets','Bullet list'],['numbered','Numbered list'],['table','Table'],['paragraphs','Paragraphs']];
-const LENGTHS=[[null,'Auto'],[80,'Brief · about 80 words'],[150,'About 150 words'],[300,'About 300 words'],[500,'About 500 words']];
-let answerFormat=null,answerWords=null;
-function formatLabel(){const f=FORMATS.find(x=>x[0]===answerFormat)?.[1],parts=[];if(answerFormat)parts.push(f);if(answerWords)parts.push(answerWords+' words');return parts.length?parts.join(' · '):'Format'}
-function formatPopHTML(){const row=(kind,value,label,on)=>`<button class="dx-mi${on?' on':''}" role="menuitemradio" aria-checked="${on}" data-fmt-${kind}="${value??''}"><span>${esc(label)}</span>${on?`<span class="dx-k">${ms('check',16)}</span>`:''}</button>`;
- return `<span class="dx-label dx-pad">LAYOUT</span>${FORMATS.map(([v,l])=>row('layout',v,l,answerFormat===v)).join('')}<hr><span class="dx-label dx-pad">LENGTH</span>${LENGTHS.map(([v,l])=>row('words',v,l,answerWords===v)).join('')}<hr><small class="dx-pad dx-fine">Answers always come from your sources. Asking in the question, such as “in 200 words” or “as a table”, overrides this.</small>`}
+async function sendMessage(){const text=draft.trim();if(!text||busy)return;if(connecting){holdForServer();return}if(outOf('questions')){notifyLimit('questions');return}busy=true;draft='';appendMessage({role:'user',name:directory[0].name,text,time:clock(),citations:[]});markDirty();const input=$('#message-input');input.value='';input.disabled=true;showThinking();try{const result=await window.CitelyAPI.ask(scopeDocs().filter(d=>d.status==='Ready').map(d=>d.id),text);hideThinking();const c=mapCitations(result.sources,desk.id);appendMessage({role:'assistant',name:'Citely',text:result.answer,time:clock(),citations:c});tempCitations=c;activeMessageId=work.messages.at(-1).id;activeCitationId=null;docFilter=c.length?'cited':'all';if(c.length){activeDocId=c[0].docId;currentPage=c[0].page;setActiveView()}markDirty();const revision=editRevision;const chat=chatSnapshot();await writeRecord(workKey(),chat);chatBase=JSON.stringify(chat);dirty=editRevision!==revision||dirtyAnn.size>0||work.notes!==noteBase.content;toast('Answer saved.');void refreshUsage();}catch(e){draft=text;if(e?.limit){await refreshUsage();notifyLimit(e.limit.startsWith('question')?'questions':'uploads',e.message)}else fail(e)}finally{hideThinking();busy=false;render()}}
 // A Citely message that stays until the answer arrives, so a slow answer (the
 // server may be waking, or checking the answer against the sources) never
 // looks like nothing is happening. The wording moves on as time passes.

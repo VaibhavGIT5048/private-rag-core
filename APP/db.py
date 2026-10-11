@@ -1401,6 +1401,15 @@ def reset_user_usage(owner_id: str, day: str) -> dict:
     return {"total": totals, "today": today}
 
 
+def reset_daily_usage(day: str) -> dict:
+    """Sets the site-wide count for one day back to zero; returns what it was.
+    Accounts' own counts are untouched."""
+    with _immediate() as conn:
+        before = {r["kind"]: r["used"] for r in conn.execute("SELECT kind, used FROM usage_daily WHERE day = ?", (day,))}
+        conn.execute("DELETE FROM usage_daily WHERE day = ?", (day,))
+    return before
+
+
 def count_events(type: str, since: str) -> int:
     with _connect() as conn:
         return conn.execute("SELECT COUNT(*) FROM events WHERE type = ? AND at >= ?", (type, since)).fetchone()[0]

@@ -1603,7 +1603,9 @@ body[data-theme] .dx-shell .dx-resize{min-width:0;width:9px}
 .message-body th,.message-body td{border:1px solid var(--line);padding:6px 9px;text-align:left;vertical-align:top}
 .message-body th{background:var(--tint,rgba(127,127,127,.12));font-weight:600}
 .citation-links-row{margin:.2em 0 0}
-.answer-fmt{display:inline-flex;align-items:center;gap:5px;margin-left:auto;margin-right:6px;padding:4px 9px;border:1px solid var(--line);border-radius:999px;background:none;color:var(--muted);font:inherit;font-size:.78rem;cursor:pointer}
-.answer-fmt:hover{color:inherit;border-color:var(--accent)}
-.answer-fmt.set{color:var(--accent);border-color:var(--accent)}
-.dx-fine{display:block;color:var(--muted);line-height:1.4;padding-bottom:6px}
+
+
+.message-body .md-h{font-size:1em;font-weight:650;margin:.8em 0 .3em}
+.message-body .md-h:first-child{margin-top:0}
+.message-body li>ul,.message-body li>ol{margin:.2em 0}
+.ov-held{display:block;color:var(--muted);font-size:.8em;margin-top:2px}
