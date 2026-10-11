@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 import APP.rag  # noqa: F401 — import order the app uses
 from APP import access_control as ac
 from APP import account_access as access
-from APP import activity, auth, db
+from APP import activity, auth, db, presence
 from APP.main import app, limiter
 
 STRONG = "Velvet-Harbor-73x"
@@ -49,7 +49,7 @@ class Base(unittest.TestCase):
         limiter.reset()
         import APP.main as main_module
         main_module._otp_last_sent.clear()
-        activity._last_seen.clear()
+        presence.reset()
         self.client = TestClient(app)
 
     def last(self, kind):

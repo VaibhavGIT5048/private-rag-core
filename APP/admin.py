@@ -25,7 +25,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from APP import access_control as ac
-from APP import activity, db, traffic, uptime, usage
+from APP import activity, db, presence, traffic, uptime, usage
 from APP.refreshing import Refreshing
 from APP.auth import generate_reset_token, get_current_user, hash_reset_token
 from APP.auth import email as mail
@@ -42,7 +42,6 @@ logger = structlog.get_logger("rag_api.admin")
 SAMPLES_DIR = Path("data/samples")
 SAMPLE_KINDS = {".pdf": "PDF", ".docx": "DOCX", ".pptx": "PPTX", ".xlsx": "XLSX"}
 MAX_SAMPLE_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", str(50 * 1024 * 1024)))
-ONLINE_MINUTES = 5
 
 
 def require_admin(current_user=Depends(get_current_user)):
@@ -90,7 +89,7 @@ def overview(days: int = 14) -> dict:
     days = max(1, min(days, 90))
     now = datetime.now(timezone.utc)
     since_day = (now - timedelta(days=days - 1)).strftime("%Y-%m-%d")
-    counts = db.admin_user_counts(_iso(now - timedelta(minutes=ONLINE_MINUTES)), _iso(now - timedelta(days=1)),
+    counts = db.admin_user_counts(presence.online_user_ids(), _iso(now - timedelta(days=1)),
                                   _iso(now - timedelta(days=7)))
     per_day = db.per_day_counts(since_day)
     api_traffic: dict[str, dict] = {}
@@ -132,15 +131,12 @@ def users(query: str = "", status: str | None = None, limit: int = 50, offset: i
     if status and status != "members" and status not in db.ACCOUNT_STATUSES:
         raise HTTPException(status_code=400, detail="Unknown status.")
     rows, total = db.admin_user_list(query, status, limit, offset)
-    online_since = _iso(datetime.now(timezone.utc) - timedelta(minutes=ONLINE_MINUTES))
     items = []
     for r in rows:
         item = _user_summary(r)
-        # Online only means something for members, and only until they leave
-        # (tab closed or hidden, or signed out).
-        item["online"] = (item["status"] in ("approved", "suspended") and bool(item.get("last_seen_at"))
-                          and item["last_seen_at"] >= online_since
-                          and (not item.get("away_at") or item["away_at"] < item["last_seen_at"]))
+        # online / away / offline from the workspace's presence signals; None
+        # (shown "—") for pending and declined accounts.
+        item.update(presence.describe(item))
         items.append(item)
     return {"total": total, "items": items}
 
@@ -153,6 +149,7 @@ def user_detail(user_id: str) -> dict:
     user = detail.pop("user")
     user["has_password"] = bool(user.pop("password_hash", None))
     user["is_admin"] = ac.is_admin_email(user["email"])
+    user.update(presence.describe(user))
     events = [_event(e) for e in db.list_events(user_id=user_id, limit=100)]
     browsers = [dict(b) for b in db.list_trusted_browsers(user_id)]
     return {"user": user, **detail, "trusted_browsers": browsers, "events": events}
@@ -189,6 +186,8 @@ def change_status(user_id: str, change: StatusChange, request: Request, admin=De
         _send(mail.send_account_declined_email, user["email"])
     elif change.action == "suspend":
         db.forget_trusted_browsers(user_id)
+    if status != "approved":
+        presence.end(user_id)                     # blocked from now on: offline at once
     activity.record(f"admin.{change.action}", request=request, user=admin,
                     detail={"target": user["email"], **({"reason": change.reason} if change.reason else {})})
     return {"id": user_id, "status": status}
@@ -239,6 +238,7 @@ def delete_account(user_id: str, body: DeleteAccount, request: Request, admin=De
     if owner_dir.exists():
         originals.remove_tree(owner_dir)
     db.delete_user_rows(user_id)
+    presence.forget(user_id)
     activity.record("admin.delete", request=request, user=admin, detail={"target": user["email"], "documents": removed})
     return {"id": user_id, "deleted": True, "documents": removed}
 

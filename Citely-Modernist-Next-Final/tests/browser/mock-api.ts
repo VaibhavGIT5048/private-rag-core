@@ -33,8 +33,8 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
     {id: 'doc1', filename: 'Alpha report.txt', pages: 1, ingested_at: '2026-10-01'},
     {id: 'doc2', filename: 'Beta report.txt', pages: 1, ingested_at: '2026-10-01'},
   ];
-  const heartbeats: any[] = [];
-  const aways: number[] = [];                                   // POST /me/away (tab hidden/closed, sign-out)
+  // POST /me/presence, in arrival order: {state, browser, tab, seq, first?, timezone?, path?}.
+  const presence: any[] = [];
   const account = {status: opts.account?.status || 'approved', trusted: [] as any[], signedOutEverywhere: 0};
   const token = () => 'e30.' + Buffer.from(JSON.stringify({exp: 9999999999})).toString('base64') + '.t';
   const signedInAs = (email: string, extra: any = {}) => ({access_token: token(), user_id: 'u1', email, privacy_policy_accepted: true, status: account.status, ...extra});
@@ -153,8 +153,7 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
       if (method === 'PUT') { const n = notes.get(conv) || {content: '', revision: 0}; notes.set(conv, {content: body.content, revision: n.revision + 1}); data = {conversation_id: conv, ...notes.get(conv)}; }
       else data = {conversation_id: conv, workspace_id: 'org', ...(notes.get(conv) || {content: '', revision: 0})};
     }
-    else if (path === '/me/heartbeat') { heartbeats.push(req.postDataJSON()); data = {ok: true, status: 'approved'}; }
-    else if (path === '/me/away') { aways.push(Date.now() - t0); data = {}; }
+    else if (path === '/me/presence') { presence.push(req.postDataJSON()); return route.fulfill({status: 204, headers}); }
     else if (path === '/me/usage') {
       if (opts.usage) data = opts.usage; else { status = 404; data = {detail: 'Not found'}; }
     }
@@ -168,7 +167,18 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
     else { status = 404; data = {detail: 'Unexpected mock path ' + path}; }
     await route.fulfill({status, contentType: 'application/json', headers, body: JSON.stringify(data)});
   });
-  return {log, records, notes, ingested, heartbeats, aways, account};
+  /** Each tab's latest state, as the server keeps it (later seq wins; signed out is final). */
+  const tabs = () => {
+    const out = new Map<string, {state: string; seq: number; browser: string}>();
+    for (const p of presence) {
+      if (p.state === 'signed_out') { for (const [k, t] of out) if (t.browser === p.browser) out.set(k, {...t, state: 'signed_out'}); continue; }
+      const t = out.get(p.tab);
+      if (!t || (t.state !== 'signed_out' && p.seq > t.seq)) out.set(p.tab, {state: p.state, seq: p.seq, browser: p.browser});
+    }
+    return out;
+  };
+  const online = () => [...tabs().values()].some(t => t.state === 'active');
+  return {log, records, notes, ingested, presence, tabs, online, account};
 }
 
 export async function signedIn(page: Page) {

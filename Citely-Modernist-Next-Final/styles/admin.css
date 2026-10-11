@@ -109,6 +109,7 @@ html[data-theme="dark"] .adm {
 .adm-status.s-declined, .adm-status.s-suspended, .adm-status.s-down, .adm-status.s-error, .adm-status.s-failed { background: var(--a-tint); color: var(--a-accent); }
 .adm-tag { margin-left: 8px; padding: 1px 6px; border-radius: 5px; background: var(--a-tint); color: var(--a-accent); font-size: 11px; font-weight: 700; }
 .adm-online { color: var(--a-green); font-weight: 600; }
+.adm-away { color: var(--a-amber); font-weight: 600; }
 
 /* cards, tiles */
 .adm-card { display: grid; gap: 10px; align-content: start; padding: 18px; border-radius: 12px; background: var(--a-col); border: 1px solid var(--a-rule); }

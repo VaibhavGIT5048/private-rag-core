@@ -59,6 +59,7 @@ export const ROUTES = {
   me: '/me',
   trustedBrowsers: '/me/trusted-browsers',
   signOutEverywhere: '/me/sign-out-everywhere',
+  presence: '/me/presence',
   authAcceptPrivacyPolicy: '/auth/accept-privacy-policy',
   authRequestPasswordReset: '/auth/request-password-reset',
   authResetPassword: '/auth/reset-password',
@@ -130,4 +131,8 @@ export const STORAGE_KEYS = {
   oauthState: 'rag.oauthState',
   // Browsers this device has trusted to skip the sign-in code, per account.
   trustedBrowsers: 'citely.trusted-browsers.v1',
+  // This browser's presence id (one per browser, so signing out ends every
+  // tab of it), and when a workspace tab here last reached the server.
+  presenceBrowser: 'citely.presence-browser',
+  presenceContact: 'citely.presence-contact',
 } as const

@@ -76,9 +76,23 @@ class IngestJobStatus(BaseModel):
 
 
 class HeartbeatRequest(BaseModel):
-    """The workspace's keep-warm ping. `first` marks the start of a visit."""
+    """The previous release's keep-warm ping (tabs opened before the update).
+    `first` marks the start of a visit."""
     timezone: str | None = Field(default=None, max_length=64)
     first: bool = False
+    path: str | None = Field(default=None, max_length=200)
+
+
+class PresenceSignal(BaseModel):
+    """One workspace tab reporting where it stands (APP/presence.py). `tab` is
+    made when the page loads, `browser` is kept by the browser; `seq` grows
+    with every signal from the tab. `first` marks the start of a visit."""
+    state: Literal["active", "idle", "hidden", "closed", "signed_out"]
+    browser: str = Field(pattern=r"^[A-Za-z0-9_-]{8,64}$")
+    tab: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{8,64}$")
+    seq: int = Field(default=0, ge=0, le=2**53)
+    first: bool = False
+    timezone: str | None = Field(default=None, max_length=64)
     path: str | None = Field(default=None, max_length=200)
 
 

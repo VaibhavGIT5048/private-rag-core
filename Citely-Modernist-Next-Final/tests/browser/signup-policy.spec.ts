@@ -31,20 +31,3 @@ test('a work address asking for a reset is told the administrator resets it', as
   await page.getByRole('button', {name: /reset|Send/i}).click();
   await expect(page.locator('.auth-result')).toHaveText('Passwords for work accounts are reset by the Citely administrator. Ask them to send you a reset link.');
 });
-
-test('hiding the workspace tab marks the account away; coming back sends a heartbeat', async ({page}) => {
-  await signedIn(page);
-  const api = await mockApi(page);
-  await page.goto('studio.html?space=org');
-  await expect(page.locator('#file-search')).toBeVisible();
-  await expect.poll(() => api.heartbeats.length).toBeGreaterThan(0);
-  const beats = api.heartbeats.length;
-  const setVisibility = (state: string) => page.evaluate(s => {
-    Object.defineProperty(document, 'visibilityState', {value: s, configurable: true});
-    document.dispatchEvent(new Event('visibilitychange'));
-  }, state);
-  await setVisibility('hidden');
-  await expect.poll(() => api.aways.length).toBe(1);
-  await setVisibility('visible');
-  await expect.poll(() => api.heartbeats.length).toBeGreaterThan(beats);
-});

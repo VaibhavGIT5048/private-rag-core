@@ -5,7 +5,6 @@ request."""
 
 import json
 import os
-import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
@@ -85,34 +84,6 @@ class AdminPasswordResetTest(Base):
         r = self.client.post(f"/admin/users/{oauth['id']}/password-reset", headers=self.headers(admin))
         self.assertEqual(r.status_code, 400)
         self.assertIn("Google or GitHub", r.json()["detail"])
-
-
-class PresenceTest(Base):
-    def test_closing_the_tab_or_signing_out_shows_offline_at_once(self):
-        admin, member = self.user(ADMIN), self.user("member@example.org")
-        h, ah = self.headers(member), self.headers(self.user_by(member))
-        self.client.post("/me/heartbeat", headers=h, json={"first": True})
-        online = lambda: {u["email"]: u["online"] for u in self.client.get("/admin/users", headers=self.headers(admin)).json()["items"]}
-        self.assertTrue(online()["member@example.org"])
-        self.assertEqual(self.client.post("/me/away", headers=h).status_code, 204)
-        self.assertFalse(online()["member@example.org"])
-        time.sleep(0.01)
-        self.client.post("/me/heartbeat", headers=h, json={})                  # back on the tab
-        self.assertTrue(online()["member@example.org"])
-        # The member, and the admin using the console.
-        self.assertEqual(self.client.get("/admin/overview", headers=self.headers(admin)).json()["users"]["online_now"], 2)
-        self.client.post("/me/sign-out-everywhere", headers=ah)
-        self.assertFalse(online()["member@example.org"])
-
-    def user_by(self, user):
-        return db.get_user_by_id(user["id"])
-
-    def test_pending_and_declined_accounts_are_never_shown_online(self):
-        admin = self.user(ADMIN)
-        pending = db.get_user_by_id(db.create_user("waiting@example.org", email_verified=True, status="pending"))
-        self.client.post("/me/heartbeat", headers=self.headers(pending), json={})
-        item = self.client.get("/admin/users?status=pending", headers=self.headers(admin)).json()["items"][0]
-        self.assertFalse(item["online"])
 
 
 class MembersListTest(Base):

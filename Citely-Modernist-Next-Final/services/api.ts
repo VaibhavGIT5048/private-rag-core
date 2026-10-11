@@ -181,15 +181,55 @@ export async function request<T>(path: string, opts: RequestOptions): Promise<T>
 
 /** Bearer token on every authenticated route. Replaces the old X-Api-Key
  *  shared secret, which was a static string rather than real auth. */
-/** Tells the server this tab has gone (closed, hidden, or signing out), so
- *  the admin console shows the account offline straight away. keepalive lets
- *  the request finish while the page unloads; nothing waits for it. */
-export function markAway() {
-  const token = getToken()
-  if (!token) return
+// ---------------------------------------------------------------------------
+// Presence (the admin console's "online"; see lib/presence.mjs)
+// ---------------------------------------------------------------------------
+
+export type PresenceState = 'active' | 'idle' | 'hidden' | 'closed' | 'signed_out'
+export type PresenceSignal = { state: PresenceState; seq?: number; first?: boolean; tab?: string; timezone?: string; path?: string }
+
+let pageBrowserId: string | null = null
+const randomId = () => (crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36))
+
+/** One id per browser (all its tabs share the session, so signing out ends
+ *  all of them). Private browsing without storage: one per page. */
+export function presenceBrowser(): string {
   try {
-    void fetch(API_BASE_URL + '/me/away', { method: 'POST', keepalive: true, headers: { Authorization: 'Bearer ' + token } }).catch(() => {})
-  } catch { /* unloading: best effort */ }
+    let id = localStorage.getItem(STORAGE_KEYS.presenceBrowser)
+    if (!id) { id = randomId(); localStorage.setItem(STORAGE_KEYS.presenceBrowser, id) }
+    return id
+  } catch {
+    return (pageBrowserId ||= randomId())
+  }
+}
+
+/** A workspace tab's signal. Active and idle go through request(), so an
+ *  expired session or a blocked account is handled like any other call.
+ *  Leaving signals use keepalive so they finish while the page unloads;
+ *  nothing waits for them. */
+export function sendPresence(signal: PresenceSignal, leaving = false): Promise<void> | undefined {
+  const token = getToken()
+  if (!token) return undefined
+  const body = JSON.stringify({ ...signal, browser: presenceBrowser() })
+  if (leaving) {
+    try {
+      void fetch(API_BASE_URL + ROUTES.presence, { method: 'POST', keepalive: true, body,
+        headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' } }).catch(() => {})
+    } catch { /* unloading: best effort; the server's 150-second window covers it */ }
+    return undefined
+  }
+  return request<void>(ROUTES.presence, { method: 'POST', body, headers: authHeaders(jsonHeaders), timeout: TIMEOUTS.health })
+    .then(() => { try { localStorage.setItem(STORAGE_KEYS.presenceContact, String(Date.now())) } catch { /* private browsing */ } })
+}
+
+/** Signing out in this browser: every workspace tab here stops counting as
+ *  online at once. Only sent when a tab here reached the server in the last
+ *  30 minutes (beyond that the server no longer shows this browser at all),
+ *  so signing out never wakes a sleeping server for nothing. */
+export function sendSignedOut() {
+  let contact = 0
+  try { contact = Number(localStorage.getItem(STORAGE_KEYS.presenceContact)) || 0; localStorage.removeItem(STORAGE_KEYS.presenceContact) } catch { /* private browsing */ }
+  if (Date.now() - contact <= 30 * 60_000) sendPresence({ state: 'signed_out' }, true)
 }
 
 export function authHeaders(extra?: Record<string, string>): Record<string, string> {
