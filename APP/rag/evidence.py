@@ -88,6 +88,7 @@ def native_anchor_for(meta: dict, text: str, quote: str | None) -> dict | None:
 def selected_evidence(raw: str, kept: list) -> tuple[str, list[tuple[int, str | None]]]:
     """Never mistake the context inventory for evidence cited by the answer."""
     quotes = {}
+    references = {}
     answer = raw
     try:
         payload = json.loads(re.sub(r'^```(?:json)?\s*|\s*```$', '', raw.strip()))
@@ -98,13 +99,19 @@ def selected_evidence(raw: str, kept: list) -> tuple[str, list[tuple[int, str | 
             for citation in payload.get('citations', []) or []:
                 if isinstance(citation, dict) and isinstance(citation.get('quote'), str) and citation['quote'].strip():
                     ident = str(citation.get('id', ''))
+                    if re.fullmatch(r'E[1-9]\d*', ident):
+                        passage = re.fullmatch(r'C([1-9]\d*)', str(citation.get('passage_id', '')))
+                        if ident in references or not passage or int(passage[1]) > len(kept):
+                            return UNVERIFIED_ANSWER, []
+                        references[ident] = (int(passage[1]) - 1, citation['quote'])
+                        continue
                     quotes.setdefault(ident, [])
                     if citation['quote'] not in quotes[ident]:
                         quotes[ident].append(citation['quote'])
             # Some providers explicitly select evidence in the JSON array
             # but omit inline markers. Attach those selected IDs, never the
             # retrieval inventory, as answer-level references.
-            if not re.search(r'\[C\d+\]', answer):
+            if not re.search(r'\[(?:C|E)\d+\]', answer):
                 markers = [ident for ident in quotes if re.fullmatch(r'C[1-9]\d*', ident)
                            and int(ident[1:]) <= len(kept)]
                 if markers:
@@ -113,6 +120,17 @@ def selected_evidence(raw: str, kept: list) -> tuple[str, list[tuple[int, str | 
         if raw.lstrip().startswith(('{', '```')):
             return LIMITED_CONTEXT, []
     chosen = []
+    # Evidence IDs identify individual quotes, independently of passage IDs.
+    reference_numbers = {}
+    def evidence_marker(match):
+        ident = match[1]
+        if ident not in reference_numbers:
+            chosen.append(references[ident])
+            reference_numbers[ident] = len(chosen)
+        return f"[E{reference_numbers[ident]}]"
+    if any(ident not in references for ident in re.findall(r'\[(E\d+)\]', answer)):
+        return UNVERIFIED_ANSWER, []
+    answer = re.sub(r'\[(E\d+)\]', evidence_marker, answer)
     for marker in dict.fromkeys(re.findall(r'\[C(\d+)\]', answer)):
         index = int(marker) - 1
         if 0 <= index < len(kept):
@@ -219,7 +237,7 @@ def verified_excerpt_answer(selected: list, kept: list) -> tuple[str, list]:
         quotes, valid = checked_quotes([(index, quote)], kept)
         if valid and quotes and (index, quotes[0]) not in verified:
             verified.append((index, quotes[0]))
-            excerpts.append(f'- {quotes[0]} [C{index+1}]')
+            excerpts.append(f'- {quotes[0]} [E{len(verified)}]')
     if not verified:
         return UNVERIFIED_ANSWER, []
     return 'Supporting passages from your document:\n\n' + '\n\n'.join(excerpts), verified
@@ -235,7 +253,7 @@ def bounded_absence(answer: str, source_quotes: tuple[str, ...] = ()) -> str:
     evidence = tuple(_normalise_with_map(q)[0].strip().casefold() for q in source_quotes)
     for sentence in re.split(r'(?<=[.!?])\s+|\n', answer):
         if re.search(denial, sentence, re.I):
-            claim = re.sub(r'\[C\d+\]', '', sentence).strip().strip(' ."“”')
+            claim = re.sub(r'\[(?:C|E)\d+\]', '', sentence).strip().strip(' ."“”')
             normalized = _normalise_with_map(claim)[0].casefold()
             if not any(normalized in quote for quote in evidence):
                 return LIMITED_CONTEXT

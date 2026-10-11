@@ -278,3 +278,13 @@ class ProviderStreamTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_quote_specific_ids_never_leak_into_streamed_text():
+    from APP.rag.streaming import StreamGate
+    gate = StreamGate(json_mode=True, evidence=('Split the points.',))
+    raw = json.dumps({'answer': 'Split the points. [E12]\nThen continue. [E2]',
+                      'citations': [{'id': 'E12', 'passage_id': 'C1', 'quote': 'Split the points.'}]})
+    outputs = [gate.feed(raw[:i]) for i in range(1, len(raw) + 1)]
+    assert all('[E' not in text for text in outputs if text)
+    assert gate.shown == 'Split the points.\nThen continue.'

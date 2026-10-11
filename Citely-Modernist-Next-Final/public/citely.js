@@ -622,7 +622,7 @@ addEventListener('resize',()=>{if(deskId)dxSyncPanels()});
 // rebuilt, so nothing a model or a document says can add markup. Citation
 // chips are carried through as tokens so a "|" or a line break inside one
 // can never split a table cell or a list item.
-function mdInline(t){return t.replace(/\*\*([^*\n]+?)\*\*/g,'<strong>$1</strong>').replace(/(^|[\s(])\*(?!\s)([^*\n]+?)(?<!\s)\*(?=[\s).,;:!?]|$)/g,'$1<em>$2</em>')}
+function mdInline(t){return t.replace(/&lt;br\s*\/?\s*&gt;/gi,'<br>').replace(/\*\*([^*\n]+?)\*\*/g,'<strong>$1</strong>').replace(/(^|[\s(])\*(?!\s)([^*\n]+?)(?<!\s)\*(?=[\s).,;:!?]|$)/g,'$1<em>$2</em>')}
 function mdTable(rows){
  const cells=r=>r.trim().replace(/^\||\|$/g,'').split('|').map(c=>c.trim());
  if(rows.length<2||!/^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/.test(rows[1]))return null;
@@ -658,12 +658,19 @@ function mdBlocks(text){
 function messageHTML(m,i){
  if(m.role!=='assistant'){const own=m.name===directory[0].name;return `<article class="message ${own?'own':'peer'}" title="${esc(m.name)} · ${esc(m.time)}">${own?'':`<div class="message-meta"><strong>${esc(m.name)}</strong><time>${esc(m.time)}</time></div>`}<div class="message-body">${esc(m.text).replace(/\n/g,'<br>')}</div></article>`}
  const cs=m.citations||[],used=new Set();
- const chip=c=>{const name=doc(c.docId)?.name||'Source';return `<button class="dx-cite" data-citation="${esc(c.citation_id)}" data-turn="${esc(m.id)}" aria-pressed="${activeMessageId===m.id&&activeCitationId===c.citation_id}" aria-label="Open ${esc(name)}, ${esc(citeLong(c))}" title="${esc(name)} · ${esc(citeLong(c))}${c.quote?'&#10;'+esc(c.quote.replace(/\s+/g,' ').slice(0,140)):''}">${esc(citeShort(c))}</button>`};
+ const chip=c=>{const name=doc(c.docId)?.name||'Source',number=cs.indexOf(c)+1,label=esc(name)+' · '+esc(citeLong(c));return `<span class="dx-evidence"><button class="dx-cite" data-citation="${esc(c.citation_id)}" data-turn="${esc(m.id)}" aria-pressed="${activeMessageId===m.id&&activeCitationId===c.citation_id}" aria-label="Open source ${number}: ${label}" title="${label}">${number}</button><span class="dx-evidence-preview"><strong>${label}</strong><span>${esc(c.quote||'Open source for context.')}</span></span></span>`};
  const tokens=[],token=h=>{tokens.push(h);return '\u0001'+(tokens.length-1)+'\u0002'};
- const body=esc(m.text).replace(/\s*\[(\d+)\]/g,(_,k)=>{const c=cs[Number(k)-1];if(!c)return '';const first=!used.has(c);used.add(c);return first?' '+token(chip(c)):''});
+ // Deduplicate only within one citation group. Later claims must retain
+ // their references, even when they draw on the same source sentence.
+ const body=esc(m.text).replace(/\[\d+\](?:[ \t]*\[\d+\])*/g,group=>{
+  const seen=new Set();return [...group.matchAll(/\[(\d+)\]/g)].map((match)=>{
+   const c=cs[Number(match[1])-1];if(!c)return match[0];
+   const key=c.citation_id||c;used.add(c);if(seen.has(key))return '';seen.add(key);return token(chip(c));
+  }).join(' ');
+ });
  const rest=cs.filter(c=>!used.has(c));
  let blocks=mdBlocks(body).replace(/\u0001(\d+)\u0002/g,(_,n)=>tokens[Number(n)]);
- if(rest.length)blocks+=`<p class="citation-links-row"><span class="citation-links">${rest.map(chip).join('')}</span></p>`;
+ if(rest.length){const links=`<span class="citation-links">${rest.map(chip).join('')}</span>`;blocks+=used.size?`<details class="dx-answer-sources"><summary>More sources · ${rest.length}</summary>${links}</details>`:`<p class="citation-links-row">${links}</p>`;}
  const notes=[cs.some(c=>c.evidence_role==='legacy-context')?'Retrieved sources for this older answer; passage usage was not recorded.':'',...cs.filter(c=>citationUnavailable(c)).map(c=>`${citeLong(c)}: precise passage location unavailable.`)].filter(Boolean);
  return `<article class="message assistant"><div class="message-meta dx-who"><strong><img class="source-point-icon" src="${esc(window.CitelyAPI.asset('/branding/citely-04-app-tile.svg'))}" width="256" height="256" alt="" aria-hidden="true">CITELY</strong></div><div class="message-body">${blocks}</div>${notes.map(t=>`<small class="dx-cnote">${esc(t)}</small>`).join('')}<div class="dx-acts"><button class="dx-i" data-note-answer="${i}" data-tip="Save to note" aria-label="Save to note">${ms('note_add',17)}</button><button class="dx-i" data-copy-answer="${i}" data-tip="Copy" aria-label="Copy answer">${ms('content_copy',17)}</button></div></article>`}
 

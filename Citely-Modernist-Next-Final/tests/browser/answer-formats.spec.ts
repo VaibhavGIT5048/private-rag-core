@@ -80,3 +80,15 @@ test('there is no format button: the format is whatever the question asks for', 
   expect(body.answer_format).toBeUndefined();
   expect(body.target_words).toBeUndefined();
 });
+
+
+test('historical line breaks render safely inside table cells',async({page})=>{
+ await signedIn(page);
+ await mockApi(page,{answer:'| Step | Explanation |\n| --- | --- |\n| Divide | First<br>Second <img src=x onerror="window.__pwned=1"> |'});
+ await page.goto('studio.html?space=org');await ASK(page);
+ const answer=page.locator('.message.assistant .message-body').last();
+ await expect(answer.locator('tbody tr')).toHaveCount(1);
+ await expect(answer.locator('td br')).toHaveCount(1);
+ await expect(answer.locator('img')).toHaveCount(0);
+ expect(await page.evaluate(()=>(window as any).__pwned)).toBeUndefined();
+});
