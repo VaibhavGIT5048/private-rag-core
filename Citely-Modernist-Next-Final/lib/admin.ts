@@ -201,6 +201,7 @@ export const api = {
     call<any>(env, `/admin/users/${encodeURIComponent(id)}/delete`, { method: 'POST', body: { confirm } }),
   passwordReset: (env: AdminEnv, id: string) => call<any>(env, `/admin/users/${encodeURIComponent(id)}/password-reset`, { method: 'POST' }),
   limits: (env: AdminEnv) => call<any>(env, '/admin/limits'),
+  resetUsage: (env: AdminEnv, id: string) => call<{ id: string; email: string; cleared: any }>(env, `/admin/users/${encodeURIComponent(id)}/reset-usage`, { method: 'POST' }),
   saveLimits: (env: AdminEnv, limits: any) => call<any>(env, '/admin/limits', { method: 'PUT', body: limits }),
   revokeBrowsers: (env: AdminEnv, id: string) => call<any>(env, `/admin/users/${encodeURIComponent(id)}/revoke-browsers`, { method: 'POST' }),
   demoRequests: (env: AdminEnv) => call<{ items: any[] }>(env, '/admin/demo-requests'),

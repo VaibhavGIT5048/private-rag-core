@@ -20,6 +20,7 @@ async function adminApi(page: Page, opts: Opts = {}) {
   const log: {method: string; path: string; query: string; body?: any}[] = [];
   const LIMIT_DEFAULTS = {enabled: true, uploads: 3, questions: 5, period: 'total', daily_uploads: 3, daily_questions: 10, max_upload_mb: 10, max_pages: 200};
   let limits: any = LIMIT_DEFAULTS;
+  const usageOf: Record<string, Record<string, number>> = {'u-mem': {upload: 2, question: 4}, 'u-pend': {}, 'u-admin': {}};
   const ago = (min: number) => new Date(Date.now() - min * 60000).toISOString();
   const notified: any[] = opts.notices === 'failed' ? [
     {id: 31, at: ago(30), type: 'admin.notified', email: 'new.person@work.example', country: null, timezone: null, detail: {kind: 'new account', outcome: 'failed', reason: 'RuntimeError: status Failed: EmailDroppedAllRecipientsSuppressed', message_id: 'm2'}},
@@ -67,7 +68,7 @@ async function adminApi(page: Page, opts: Opts = {}) {
       const items = users.filter(u => u.email.includes(q) && (!s || u.status === s || (s === 'members' && ['approved', 'suspended'].includes(u.status))));
       return json(200, {total: items.length, items});
     }
-    const m = path.match(/^\/admin\/users\/([^/]+)(?:\/(status|delete|revoke-browsers|password-reset))?$/);
+    const m = path.match(/^\/admin\/users\/([^/]+)(?:\/(status|delete|revoke-browsers|password-reset|reset-usage))?$/);
     if (m) {
       const u = users.find(x => x.id === m[1]);
       if (!u) return json(404, {detail: 'User not found.'});
@@ -83,8 +84,10 @@ async function adminApi(page: Page, opts: Opts = {}) {
       }
       if (m[2] === 'revoke-browsers') return json(200, {id: u.id, removed: 1});
       if (m[2] === 'password-reset') return json(200, {id: u.id, sent_to: u.email});
+      if (m[2] === 'reset-usage') { const cleared = {total: {...usageOf[u.id]}, today: {upload: 1, question: 2}}; usageOf[u.id] = {}; return json(200, {id: u.id, email: u.email, cleared}); }
       return json(200, {user: {...u, status_reason: null}, providers: u.providers, documents: [{id: 'd1', filename: 'Annual report.pdf', pages: 12, ingested_at: '2026-10-01T09:00:00Z'}],
-        questions: u.questions, highlights: 2, notes: 1, usage: {}, storage_bytes: 2_400_000,
+        questions: u.questions, highlights: 2, notes: 1, storage_bytes: 2_400_000,
+        usage: {total: usageOf[u.id] || {}, today: Object.keys(usageOf[u.id] || {}).length ? {upload: 1, question: 2} : {}},
         trusted_browsers: [{id: 'b1', label: 'Chrome on macOS', expires_at: '2026-11-01T00:00:00Z'}],
         events: [{id: 9, at: '2026-10-08T10:00:00Z', type: 'auth.login', email: u.email, country: 'IN', timezone: 'Asia/Kolkata', detail: {method: 'password'}}]});
     }
@@ -611,4 +614,38 @@ test('Server: a test notification the email service refuses says why', async ({p
   const card = page.getByRole('region', {name: 'Notifications'});
   await card.getByRole('button', {name: 'Send test notification'}).click();
   await expect(card.getByRole('status')).toContainText('Not sent: Refused by the email service: RuntimeError: DomainNotLinked');
+});
+
+test("an account's panel shows what it has used, and Reset limits gives it back", async ({page}) => {
+  const api = await adminApi(page);
+  await signedIn(page);
+  await page.goto('admin/#this/users');
+  await page.getByRole('button', {name: 'member@example.org'}).click();
+  const drawer = page.getByRole('complementary', {name: 'Account member@example.org'});
+  await expect(drawer).toContainText('2 in total · 1 today');            // uploads
+  await expect(drawer).toContainText('4 in total · 2 today');            // questions
+  page.once('dialog', d => d.accept());
+  await drawer.getByRole('button', {name: 'Reset limits'}).click();
+  await expect(drawer.locator('.adm-note')).toHaveText('Limits reset: their uploads and questions are back.');
+  expect(api.log.some(r => r.path === '/admin/users/u-mem/reset-usage' && r.method === 'POST')).toBe(true);
+  await expect(drawer).toContainText('0 in total');
+});
+
+test('Limits: reset one account by email', async ({page}) => {
+  const api = await adminApi(page);
+  await signedIn(page);
+  await page.goto('admin/#this/limits');
+  const card = page.getByRole('region', {name: 'Reset one account'});
+  await card.getByLabel('Email address of the account to reset').fill('nobody@example.org');
+  await card.getByRole('button', {name: 'Reset their limits'}).click();
+  await expect(card.locator('.adm-note')).toHaveText('No account with the address nobody@example.org.');
+  await card.getByLabel('Email address of the account to reset').fill(ADMIN);
+  await card.getByRole('button', {name: 'Reset their limits'}).click();
+  await expect(card.locator('.adm-note')).toHaveText('The admin account has no limits to reset.');
+  expect(api.log.filter(r => r.path.endsWith('/reset-usage'))).toHaveLength(0);
+  page.once('dialog', d => d.accept());
+  await card.getByLabel('Email address of the account to reset').fill('Member@Example.org');
+  await card.getByRole('button', {name: 'Reset their limits'}).click();
+  await expect(card.locator('.adm-note')).toHaveText('Reset for member@example.org: 2 uploads and 4 questions given back.');
+  expect(api.log.filter(r => r.path === '/admin/users/u-mem/reset-usage')).toHaveLength(1);
 });

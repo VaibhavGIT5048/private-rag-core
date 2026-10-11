@@ -66,8 +66,14 @@ const outOf=kind=>{const a=allowance(kind);return !!a&&a.remaining<=0};
 // The upload allowance as a meter, shown in the Upload dialog: a bar of the
 // account's uploads plus the per-file limits, or the note once they're used up.
 function uploadMeter(){const a=allowance('uploads');if(!a)return '';
- const used=Math.min(a.used,a.limit),bar=Array.from({length:a.limit},(_,i)=>`<i class="${i<used?'used':''}"></i>`).join('');
- return `<div class="usage-meter${a.remaining<=0?' exhausted':''}" role="status" aria-label="${esc(usageNote('uploads'))}"><span class="usage-bar" aria-hidden="true">${bar}</span><span>${a.remaining>0?`<strong>${a.remaining} of ${a.limit}</strong> demo uploads left${dailyAllowance()?' today':''} · up to ${usageInfo.max_upload_mb} MB and ${usageInfo.max_pages} pages each`:esc(limitText('uploads'))}</span></div>`}
+ // The bar and the words must say the same thing. remaining is what is really
+ // left: the account's own uploads, further limited by the whole site's daily
+ // cap (shared by everyone). Boxes the account owns but the daily cap holds
+ // back are drawn dashed, and the words say why there are fewer.
+ const used=Math.min(a.used,a.limit),free=Math.max(0,Math.min(a.remaining,a.limit-used)),held=Math.max(0,a.limit-used-free);
+ const bar=Array.from({length:a.limit},(_,i)=>`<i class="${i<used?'used':i<used+free?'':'capped'}"></i>`).join('');
+ const words=a.remaining>0?`<strong>${free} of ${a.limit}</strong> demo uploads left${dailyAllowance()?' today':''}${held?` · ${held} held back by the live demo's shared daily limit`:''} · up to ${usageInfo.max_upload_mb} MB and ${usageInfo.max_pages} pages each`:esc(limitText('uploads'));
+ return `<div class="usage-meter${a.remaining<=0?' exhausted':''}" role="status" aria-label="${esc(usageNote('uploads'))}"><span class="usage-bar" aria-hidden="true">${bar}</span><span>${words}</span></div>`}
 let connecting=false,connectingSince=0,connectError='',connectTicker=0,snapshotTimer=0,lastSnapshotDesk=null,signedOut=false;
 const SERVER_ACTIONS='[data-upload],[data-new-folder],[data-group],[data-move],[data-bulk-delete],[data-delete-doc],[data-delete-conversation],[data-rename],[data-manage],[data-retry],[data-retry-page],[data-share],[data-share-notes],[data-export],[data-collaborate],[data-more],[data-citation],[data-annotation],[data-delete-annotation],#save-changes,#keep-citations,#highlight-tool,#notes-history,[data-prompt]';
 function connectingText(){return connectError?'Could not reach the server: '+connectError:window.CitelyAPI.wakingMessage(Date.now()-connectingSince)}
