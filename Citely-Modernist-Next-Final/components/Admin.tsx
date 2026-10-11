@@ -893,8 +893,12 @@ function Console() {
         for (const e of envs) {
           const signed = !!tokenFor(e.id);
           if (e.id !== current && signed) prefetch(e, current === "all" ? "overview" : s, 0);
-          // The one on screen: on opening, its signed-in check (or sign-in) wakes it.
-          else if (!first || !signed) api.health(e, 90_000).then(() => noteTrouble(e.id, ""), (err: AdminError) => noteTrouble(e.id, err.message));
+          // The one on screen is kept awake (on opening, its signed-in check
+          // wakes it). One you're not signed in to elsewhere gets a single
+          // wake-up when the console opens, not every few minutes: nobody is
+          // using it, and the servers are paid by the second.
+          else if (e.id === current ? !first || !signed : first)
+            api.health(e, 90_000).then(() => noteTrouble(e.id, ""), (err: AdminError) => noteTrouble(e.id, err.message));
         }
         first = false;
       },

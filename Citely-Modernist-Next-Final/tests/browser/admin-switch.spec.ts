@@ -118,3 +118,13 @@ test('keeps both servers awake while the console is in use, and lets them sleep 
   await pass(page, 30);
   expect([count('prod') - prod, count('dev') - dev]).toEqual([0, 0]);
 });
+
+test('an environment not signed in is woken once on opening, not kept awake while the console is used', async ({page}) => {
+  await page.clock.install();
+  const api = await twoEnvironments(page, ['prod']);
+  await page.goto('admin/#prod/overview');
+  await expect(membersTile(page)).toHaveText('120');
+  for (let i = 0; i < 3; i++) { await nudge(page); await pass(page, 3); }
+  expect(api.log.filter(c => c.env === 'dev').map(c => c.path)).toEqual(['/health']);
+  expect(api.log.filter(c => c.env === 'prod').length).toBeGreaterThanOrEqual(3);     // the one in use stays awake
+});
