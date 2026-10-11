@@ -2,11 +2,13 @@ import {test,expect,Page} from '@playwright/test';
 import {mkdir} from 'node:fs/promises';
 // Where the build under test is served: /dev/ for the dev build, / for production.
 const base=()=>new URL(test.info().project.use.baseURL!).pathname;
+// The preview server's own address (PREVIEW_PORT lets several checkouts test at once).
+const origin=()=>new URL(test.info().project.use.baseURL!).origin;
 async function start(page:Page,path='demo.html'){
  const traffic:string[]=[],errors:string[]=[];
  page.on('pageerror',e=>errors.push(e.message));
- page.on('request',r=>{if(!r.url().startsWith('http://127.0.0.1:4175/')&&!r.url().startsWith('data:')&&!r.url().startsWith('blob:'))traffic.push(r.url());});
- await page.route('**/*',r=>new URL(r.request().url()).origin==='http://127.0.0.1:4175'?r.continue():r.abort());
+ page.on('request',r=>{if(!r.url().startsWith(origin()+'/')&&!r.url().startsWith('data:')&&!r.url().startsWith('blob:'))traffic.push(r.url());});
+ await page.route('**/*',r=>new URL(r.request().url()).origin===origin()?r.continue():r.abort());
  await page.goto(path);await expect(page.locator('.lx-shell,.dx-shell')).toBeVisible();
  return {traffic,errors};
 }

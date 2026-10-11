@@ -14,6 +14,11 @@ Settings (environment):
   QUOTA_MAX_UPLOAD_MB     largest file a limited account may send (10)
   QUOTA_MAX_PAGES         most pages/slides/sheets per document   (30)
   QUOTA_TIMEZONE          when "a day" starts                     (Asia/Kolkata)
+
+These are defaults. Once the admin saves limits in the admin console they
+are kept in the database (app_settings "limits") and take precedence,
+including whether an account's limit is a total ("total") or resets every
+day ("daily").
 """
 
 from __future__ import annotations
@@ -21,6 +26,8 @@ from __future__ import annotations
 import io
 import os
 import re
+import threading
+import time
 import zipfile
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -38,23 +45,76 @@ def _int(name: str, default: int) -> int:
         return default
 
 
+PERIODS = ("total", "daily")
+SETTING_KEY = "limits"
+# Saved settings, per database file, re-read every few seconds.
+_saved: dict[str, tuple[float, dict]] = {}
+_cache_lock = threading.Lock()
+
+
+def defaults() -> dict:
+    """The limits from the environment, used until the admin saves others."""
+    return {
+        "enabled": os.getenv("QUOTA_ENABLED", "false").strip().lower() in ("1", "true", "yes"),
+        "uploads": _int("QUOTA_UPLOADS", 3),
+        "questions": _int("QUOTA_QUESTIONS", 5),
+        "period": "total",
+        "daily_uploads": _int("QUOTA_DAILY_UPLOADS", 3),
+        "daily_questions": _int("QUOTA_DAILY_QUESTIONS", 10),
+        "max_upload_mb": _int("QUOTA_MAX_UPLOAD_MB", 10),
+        "max_pages": _int("QUOTA_MAX_PAGES", 30),
+    }
+
+
+def _saved_settings() -> dict:
+    key = str(db.DB_PATH)
+    with _cache_lock:
+        hit = _saved.get(key)
+        if hit and time.monotonic() - hit[0] < 5:
+            return hit[1]
+    saved = db.get_setting(SETTING_KEY) or {}
+    with _cache_lock:
+        _saved[key] = (time.monotonic(), saved)
+    return saved
+
+
+def settings() -> dict:
+    """The limits in force: saved ones over the defaults. Saved settings are
+    re-read every few seconds (and right after a save), so a change applies
+    without a restart."""
+    return {**defaults(), **_saved_settings()}
+
+
+def save_settings(values: dict) -> dict:
+    db.set_setting(SETTING_KEY, values)
+    with _cache_lock:
+        _saved.pop(str(db.DB_PATH), None)
+    return settings()
+
+
 def enabled() -> bool:
-    return os.getenv("QUOTA_ENABLED", "false").strip().lower() in ("1", "true", "yes")
+    return bool(settings()["enabled"])
+
+
+def period() -> str:
+    """"total": an account's uploads/questions are for good; "daily": they reset each day."""
+    return settings()["period"] if settings()["period"] in PERIODS else "total"
 
 
 def limits() -> dict:
+    s = settings()
     return {
-        UPLOAD: {"account": _int("QUOTA_UPLOADS", 3), "daily": _int("QUOTA_DAILY_UPLOADS", 3)},
-        QUESTION: {"account": _int("QUOTA_QUESTIONS", 5), "daily": _int("QUOTA_DAILY_QUESTIONS", 10)},
+        UPLOAD: {"account": int(s["uploads"]), "daily": int(s["daily_uploads"])},
+        QUESTION: {"account": int(s["questions"]), "daily": int(s["daily_questions"])},
     }
 
 
 def max_upload_bytes() -> int:
-    return _int("QUOTA_MAX_UPLOAD_MB", 10) * 1024 * 1024
+    return int(settings()["max_upload_mb"]) * 1024 * 1024
 
 
 def max_pages() -> int:
-    return _int("QUOTA_MAX_PAGES", 30)
+    return int(settings()["max_pages"])
 
 
 def today() -> str:
@@ -77,6 +137,8 @@ def is_limited(user) -> bool:
 
 
 MESSAGES = {
+    (UPLOAD, "account_daily"): "You've used today's {limit} document uploads. They reset tomorrow.",
+    (QUESTION, "account_daily"): "You've used today's {limit} questions. They reset tomorrow.",
     (UPLOAD, "account"): "You've used all {limit} document uploads in this demo. Thank you for trying Citely!",
     (UPLOAD, "daily"): "The live demo has reached today's upload limit. Please try again tomorrow, or explore the guided demo.",
     (QUESTION, "account"): "You've used all {limit} questions in this demo. Thank you for trying Citely!",
@@ -85,7 +147,8 @@ MESSAGES = {
 
 
 def message(kind: str, scope: str) -> str:
-    return MESSAGES[(kind, scope)].format(limit=limits()[kind][scope])
+    key = "account_daily" if scope == "account" and period() == "daily" else scope
+    return MESSAGES[(kind, key)].format(limit=limits()[kind][scope])
 
 
 def reserve(user, kind: str) -> str | None:
@@ -96,7 +159,8 @@ def reserve(user, kind: str) -> str | None:
         return None
     day = today()
     lim = limits()[kind]
-    db.reserve_usage(user["id"], kind, per_account=lim["account"], daily=lim["daily"], day=day)
+    db.reserve_usage(user["id"], kind, per_account=lim["account"], daily=lim["daily"], day=day,
+                     account_resets_daily=period() == "daily")
     return day
 
 
@@ -112,9 +176,10 @@ def snapshot(user) -> dict:
     day = today()
     counts = db.usage_counts(user["id"], day)
     lim = limits()
-    out = {"limited": True, "max_upload_mb": max_upload_bytes() // (1024 * 1024), "max_pages": max_pages()}
+    daily_account = period() == "daily"
+    out = {"limited": True, "period": period(), "max_upload_mb": max_upload_bytes() // (1024 * 1024), "max_pages": max_pages()}
     for kind in (UPLOAD, QUESTION):
-        used = counts["account"].get(kind, 0)
+        used = (counts["account_today"] if daily_account else counts["account"]).get(kind, 0)
         daily_used = counts["daily"].get(kind, 0)
         out[kind + "s"] = {"used": used, "limit": lim[kind]["account"],
                            "remaining": max(0, min(lim[kind]["account"] - used, lim[kind]["daily"] - daily_used)),

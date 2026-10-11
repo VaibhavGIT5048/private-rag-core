@@ -18,7 +18,7 @@ from unittest.mock import Mock, patch
 from fastapi.testclient import TestClient
 
 import APP.rag  # noqa: F401 — import order the app uses
-from APP import activity, admin, auth, db
+from APP import activity, admin, auth, db, presence
 from APP.main import app, limiter
 
 STRONG = "Velvet-Harbor-73x"
@@ -47,7 +47,8 @@ class Base(unittest.TestCase):
         limiter.reset()
         import APP.main as main_module
         main_module._otp_last_sent.clear()
-        activity._last_seen.clear()
+        presence.reset()
+        admin.storage_walk.clear()
         self.service = Mock()
         # The real service's shape where the admin pages read it.
         self.service.settings = SimpleNamespace(qdrant_collection="chunks_test")
@@ -223,11 +224,12 @@ class ActivityTest(Base):
         self.admin = self.user(ADMIN)
         self.member = self.user("judge@example.org", password_hash=auth.hash_password(STRONG))
 
-    def test_heartbeat_marks_online_and_the_first_one_records_the_visit(self):
+    def test_presence_marks_online_and_the_first_signal_records_the_visit(self):
         h = self.headers(self.member)
+        tab = {"browser": "browser-1", "tab": "tab-00001"}
         with patch("APP.activity.country_of", return_value="IN"):
-            self.client.post("/me/heartbeat", headers=h, json={"first": True, "timezone": "Asia/Kolkata", "path": "/studio.html"})
-            self.client.post("/me/heartbeat", headers=h, json={"timezone": "Asia/Kolkata"})
+            self.client.post("/me/presence", headers=h, json={**tab, "state": "active", "seq": 1, "first": True, "timezone": "Asia/Kolkata", "path": "/studio.html"})
+            self.client.post("/me/presence", headers=h, json={**tab, "state": "active", "seq": 2, "timezone": "Asia/Kolkata"})
         visits = self.events("session.start")
         self.assertEqual(len(visits), 1)
         self.assertEqual((visits[0]["country"], visits[0]["timezone"], visits[0]["email"]), ("IN", "Asia/Kolkata", "judge@example.org"))

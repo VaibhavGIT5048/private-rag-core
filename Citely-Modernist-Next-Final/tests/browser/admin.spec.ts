@@ -8,15 +8,24 @@ const ADMIN = 'citelyapp.tech@gmail.com';
 const token = () => 'e30.' + Buffer.from(JSON.stringify({exp: 9999999999})).toString('base64') + '.t';
 const day = (back: number) => new Date(Date.now() - back * 86400000).toISOString().slice(0, 10);
 
-type Opts = {overviewStatus?: number; vectorsError?: boolean; traffic?: 'ok' | 'missing' | 'refused'; uptime?: boolean; healthDown?: boolean};
+type Opts = {overviewStatus?: number; vectorsError?: boolean; traffic?: 'ok' | 'missing' | 'refused'; uptime?: boolean; healthDown?: boolean; overviewDelayMs?: () => number;
+  notices?: 'ok' | 'failed' | 'absent'; testNotice?: 'sent' | 'failed' | 'refused'};
 
 async function adminApi(page: Page, opts: Opts = {}) {
-  const users = [
-    {id: 'u-admin', email: ADMIN, status: 'approved', created_at: '2026-09-01T10:00:00Z', last_seen_at: new Date().toISOString(), documents: 0, questions: 0, providers: [], has_password: true, is_admin: true, online: true},
-    {id: 'u-pend', email: 'waiting@example.org', status: 'pending', created_at: '2026-10-09T10:00:00Z', last_seen_at: null, documents: 0, questions: 0, providers: ['google'], has_password: false, is_admin: false, online: false},
-    {id: 'u-mem', email: 'member@example.org', status: 'approved', created_at: '2026-09-20T10:00:00Z', last_seen_at: '2026-10-08T10:00:00Z', documents: 3, questions: 12, providers: [], has_password: true, is_admin: false, online: false},
+  const users: any[] = [
+    {id: 'u-admin', email: ADMIN, status: 'approved', created_at: '2026-09-01T10:00:00Z', last_seen_at: new Date().toISOString(), documents: 0, questions: 0, providers: [], has_password: true, is_admin: true, online: true, presence: 'online'},
+    {id: 'u-pend', email: 'waiting@example.org', status: 'pending', created_at: '2026-10-09T10:00:00Z', last_seen_at: null, documents: 0, questions: 0, providers: ['google'], has_password: false, is_admin: false, online: false, presence: null},
+    {id: 'u-mem', email: 'member@example.org', status: 'approved', created_at: '2026-09-20T10:00:00Z', last_seen_at: '2026-10-08T10:00:00Z', documents: 3, questions: 12, providers: [], has_password: true, is_admin: false, online: false, presence: 'offline'},
   ];
   const log: {method: string; path: string; query: string; body?: any}[] = [];
+  const LIMIT_DEFAULTS = {enabled: true, uploads: 3, questions: 5, period: 'total', daily_uploads: 3, daily_questions: 10, max_upload_mb: 10, max_pages: 200};
+  let limits: any = LIMIT_DEFAULTS;
+  const ago = (min: number) => new Date(Date.now() - min * 60000).toISOString();
+  const notified: any[] = opts.notices === 'failed' ? [
+    {id: 31, at: ago(30), type: 'admin.notified', email: 'new.person@work.example', country: null, timezone: null, detail: {kind: 'new account', outcome: 'failed', reason: 'RuntimeError: status Failed: EmailDroppedAllRecipientsSuppressed', message_id: 'm2'}},
+    {id: 30, at: ago(600), type: 'admin.notified', email: 'asha@example.org', country: null, timezone: null, detail: {kind: 'demo request', outcome: 'sent', message_id: 'm1'}}]
+    : [{id: 30, at: ago(600), type: 'admin.notified', email: 'asha@example.org', country: null, timezone: null, detail: {kind: 'demo request', outcome: 'sent', message_id: 'm1'}}];
+  let testReads = 0;
   const perDay = Array.from({length: 14}, (_, i) => ({day: day(13 - i), uploads: i % 3, questions: i, signups: i === 13 ? 2 : 0, requests: 40 + i, errors: i === 12 ? 1 : 0}));
   await page.route(/127\.0\.0\.1:8000/, async route => {
     const req = route.request(), url = new URL(req.url()), path = url.pathname, method = req.method();
@@ -39,25 +48,32 @@ async function adminApi(page: Page, opts: Opts = {}) {
     if (path === '/health') return opts.healthDown ? json(503, {detail: 'Service unavailable'}) : json(200, {status: 'ok'});
     if (!path.startsWith('/admin/')) return json(404, {detail: 'Not Found'});
     if (!signedIn) return json(401, {detail: 'Not authenticated'});
+    if (path === '/admin/limits') {
+      if (method === 'PUT') { limits = body; return json(200, {limits, defaults: LIMIT_DEFAULTS, saved: true, max_upload_mb_cap: 50}); }
+      return json(200, {limits, defaults: LIMIT_DEFAULTS, saved: limits !== LIMIT_DEFAULTS, max_upload_mb_cap: 50});
+    }
     if (path === '/admin/overview') {
+      const wait = opts.overviewDelayMs?.() || 0;
+      if (wait) await new Promise(r => setTimeout(r, wait));
       if (opts.overviewStatus) return json(opts.overviewStatus, {detail: opts.overviewStatus === 403 ? 'Admin only.' : 'Not Found'});
       const by = (s: string) => users.filter(u => u.status === s).length;
-      return json(200, {environment: {name: 'local'}, users: {total: users.length, by_status: {approved: by('approved'), pending: by('pending'), declined: by('declined'), suspended: by('suspended')},
-        new_24h: 1, new_7d: 2, online_now: 1, active_24h: 2, documents: 3, questions: 12, demo_requests_pending: 1, demo_requests_total: 1},
-        per_day: perDay, limits: {enabled: true, uploads_per_account: 10, questions_per_account: 50, uploads_per_day: 200, questions_per_day: 1000, max_upload_mb: 50, max_pages: 300},
+      return json(200, {environment: {name: 'local'}, users: {total: users.length, members: users.filter(u => ['approved', 'suspended'].includes(u.status)).length, by_status: {approved: by('approved'), pending: by('pending'), declined: by('declined'), suspended: by('suspended')},
+        new_24h: 1, new_7d: 2, online_now: users.filter(u => u.presence === 'online').length, active_24h: 2, documents: 3, questions: 12, demo_requests_pending: 1, demo_requests_total: 1},
+        per_day: perDay, limits: {enabled: limits.enabled, period: limits.period, uploads_per_account: limits.uploads, questions_per_account: limits.questions, uploads_per_day: 200, questions_per_day: 1000, max_upload_mb: 50, max_pages: 300},
         usage_today: {upload: 1, question: 13}});
     }
     if (path === '/admin/users') {
       const q = url.searchParams.get('query') || '', s = url.searchParams.get('status') || '';
-      const items = users.filter(u => u.email.includes(q) && (!s || u.status === s));
+      const items = users.filter(u => u.email.includes(q) && (!s || u.status === s || (s === 'members' && ['approved', 'suspended'].includes(u.status))));
       return json(200, {total: items.length, items});
     }
-    const m = path.match(/^\/admin\/users\/([^/]+)(?:\/(status|delete|revoke-browsers))?$/);
+    const m = path.match(/^\/admin\/users\/([^/]+)(?:\/(status|delete|revoke-browsers|password-reset))?$/);
     if (m) {
       const u = users.find(x => x.id === m[1]);
       if (!u) return json(404, {detail: 'User not found.'});
       if (m[2] === 'status') {
         u.status = ({approve: 'approved', decline: 'declined', suspend: 'suspended', unsuspend: 'approved'} as any)[body.action];
+        u.presence = u.status === 'approved' ? (u.presence || 'offline') : u.status === 'suspended' ? 'offline' : null;   // as the server does
         return json(200, {id: u.id, status: u.status});
       }
       if (m[2] === 'delete') {
@@ -66,11 +82,35 @@ async function adminApi(page: Page, opts: Opts = {}) {
         return json(200, {id: u.id, deleted: true, documents: 3});
       }
       if (m[2] === 'revoke-browsers') return json(200, {id: u.id, removed: 1});
+      if (m[2] === 'password-reset') return json(200, {id: u.id, sent_to: u.email});
       return json(200, {user: {...u, status_reason: null}, providers: u.providers, documents: [{id: 'd1', filename: 'Annual report.pdf', pages: 12, ingested_at: '2026-10-01T09:00:00Z'}],
         questions: u.questions, highlights: 2, notes: 1, usage: {}, storage_bytes: 2_400_000,
         trusted_browsers: [{id: 'b1', label: 'Chrome on macOS', expires_at: '2026-11-01T00:00:00Z'}],
         events: [{id: 9, at: '2026-10-08T10:00:00Z', type: 'auth.login', email: u.email, country: 'IN', timezone: 'Asia/Kolkata', detail: {method: 'password'}}]});
     }
+    if (path === '/admin/notifications/test' && method === 'POST') {
+      if (opts.testNotice === 'refused') return json(502, {detail: 'Refused by the email service: RuntimeError: DomainNotLinked'});
+      return json(202, {test_id: 'tst1', state: 'accepted', recipient: 'c••••@gmail.com'});
+    }
+    if (path === '/admin/notifications') {
+      if (opts.notices === 'absent') return json(404, {detail: 'Not Found'});
+      const failed = notified.filter(e => e.detail.outcome === 'failed');
+      const data: any = {recipient: 'c••••@gmail.com', sender: 'hello@citelyapp.tech', recent: notified, days: 7, failed: failed.length,
+        last_failed: failed[0] || null, last_sent: notified.find(e => e.detail.outcome === 'sent') || null};
+      if (url.searchParams.get('test_id')) {
+        // The email service confirms on the second look.
+        if (++testReads < 2) data.test = null;
+        else {
+          data.test = {id: 40, at: new Date().toISOString(), type: 'admin.notified', email: null, detail: opts.testNotice === 'failed'
+            ? {kind: 'test', outcome: 'failed', reason: 'RuntimeError: status Failed: EmailDroppedAllRecipientsSuppressed', test_id: 'tst1'}
+            : {kind: 'test', outcome: 'sent', message_id: 'm3', test_id: 'tst1'}};
+          if (!notified.some(e => e.id === 40)) notified.unshift(data.test);
+          data.recent = notified;
+        }
+      }
+      return json(200, data);
+    }
+    if (path === '/admin/events' && url.searchParams.get('type') === 'admin.notified') return json(200, {items: notified});
     if (path === '/admin/events') return json(200, {items: [
       {id: 2, at: new Date().toISOString(), type: 'upload', email: 'member@example.org', country: 'IN', timezone: 'Asia/Kolkata', detail: {kind: 'pdf', pages: 12}},
       {id: 1, at: new Date().toISOString(), type: 'auth.login', email: 'member@example.org', country: 'DE', timezone: 'Europe/Berlin', detail: null}]});
@@ -170,7 +210,7 @@ test('approving and declining from Pending review', async ({page}) => {
   expect(api.log.find(r => r.path === '/admin/users/u-pend/status')!.body).toEqual({action: 'approve'});
 });
 
-test('an account: suspend with a reason, revoke browsers, delete only with the email typed', async ({page}) => {
+test('an approved account: revoke browsers, send a reset link, suspend with a reason, delete only with the email typed', async ({page}) => {
   const api = await adminApi(page);
   await signedIn(page);
   await page.goto('admin/#this/users');
@@ -179,13 +219,19 @@ test('an account: suspend with a reason, revoke browsers, delete only with the e
   await expect(drawer).toContainText('Annual report.pdf');
   await expect(drawer).toContainText('Chrome on macOS');
   await expect(drawer).toContainText('Signed in');
+  await drawer.getByRole('button', {name: 'Revoke trusted browsers'}).click();
+  await expect(drawer.locator('.adm-note')).toHaveText('Trusted browsers revoked.');
+  page.once('dialog', d => d.accept());
+  await drawer.getByRole('button', {name: 'Send password reset link'}).click();
+  await expect(drawer.locator('.adm-note')).toHaveText('Reset link sent to member@example.org.');
+  expect(api.log.some(r => r.path === '/admin/users/u-mem/password-reset' && r.method === 'POST')).toBe(true);
   page.once('dialog', d => d.accept('Spam uploads'));
   await drawer.getByRole('button', {name: 'Suspend'}).click();
   await expect(drawer.locator('.adm-note')).toContainText('Suspended');
   expect(api.log.find(r => r.path === '/admin/users/u-mem/status')!.body).toEqual({action: 'suspend', reason: 'Spam uploads'});
   await expect(drawer.getByRole('button', {name: 'Unsuspend'})).toBeVisible();
-  await drawer.getByRole('button', {name: 'Revoke trusted browsers'}).click();
-  await expect(drawer.locator('.adm-note')).toHaveText('Trusted browsers revoked.');
+  for (const gone of ['Suspend', 'Send password reset link', 'Revoke trusted browsers', 'Approve'])
+    await expect(drawer.getByRole('button', {name: gone, exact: true})).toHaveCount(0);   // only what fits a suspended account
   page.once('dialog', d => d.accept('someone-else@example.org'));
   await drawer.getByRole('button', {name: 'Delete account'}).click();
   await expect(drawer.locator('.adm-note')).toHaveText("Type the account's email address to confirm.");
@@ -199,6 +245,110 @@ test('an account: suspend with a reason, revoke browsers, delete only with the e
   await expect(page.getByRole('complementary').getByRole('button', {name: 'Suspend'})).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(page.getByRole('complementary')).toHaveCount(0);
+});
+
+test('declining leaves only Approve and Delete; declined accounts stay out of Members and show no online status', async ({page}) => {
+  await adminApi(page);
+  await signedIn(page);
+  await page.goto('admin/#this/pending');
+  await page.getByRole('button', {name: 'waiting@example.org'}).click();
+  const drawer = page.getByRole('complementary', {name: 'Account waiting@example.org'});
+  await drawer.getByRole('button', {name: 'Decline'}).click();
+  await expect(drawer.locator('.adm-note')).toHaveText("Declined. They've been sent a polite note.");
+  await expect(drawer.locator('.adm-actions button')).toHaveText(['Approve', 'Delete account']);
+  await page.keyboard.press('Escape');
+  await sections(page).getByRole('button', {name: 'Users'}).click();
+  await expect(page.getByRole('row').filter({hasText: 'member@example.org'})).toBeVisible();
+  await expect(page.getByRole('row').filter({hasText: 'waiting@example.org'})).toHaveCount(0);    // not a member
+  await page.getByRole('button', {name: 'Declined'}).click();
+  const declined = page.getByRole('row').filter({hasText: 'waiting@example.org'});
+  await expect(declined).toContainText('declined');
+  await expect(declined.locator('td').nth(3)).toHaveText('—');                                    // no "online"/"last seen"
+});
+
+test('presence: Online, Away and Last seen, in the list and the drawer, refreshed every 30 s while the console is in use', async ({page}) => {
+  await page.clock.install();
+  const api = await adminApi(page);
+  await signedIn(page);
+  await page.goto('admin/#this/users');
+  const cell = (email: string) => page.getByRole('row').filter({hasText: email}).locator('td').nth(3);
+  await expect(page.getByRole('columnheader', {name: 'Presence'})).toBeVisible();
+  await expect(cell(ADMIN)).toHaveText('Online');
+  await expect(cell('member@example.org')).toHaveText(/^Last seen \d+ d ago$/);
+  // The member opens the workspace, then switches to another tab.
+  const member = api.users.find(u => u.email === 'member@example.org');
+  Object.assign(member, {presence: 'away', online: false, last_seen_at: new Date(Date.now() - 3 * 60000).toISOString()});
+  const lists = () => api.log.filter(r => r.path === '/admin/users').length;
+  const before = lists();
+  await page.mouse.move(300, 300);
+  await page.clock.runFor(31_000);
+  await expect.poll(lists).toBeGreaterThan(before);
+  await expect(cell('member@example.org')).toHaveText('Away · 3 min ago');
+  // The drawer says the same, and refreshes too.
+  await page.getByRole('button', {name: 'member@example.org'}).click();
+  const drawer = page.getByRole('complementary', {name: 'Account member@example.org'});
+  await expect(drawer.locator('.adm-facts dd').nth(1)).toHaveText('Away · 3 min ago');
+  Object.assign(member, {presence: 'online', online: true, last_seen_at: new Date().toISOString()});
+  await page.mouse.move(320, 320);
+  await page.clock.runFor(31_000);
+  await expect(drawer.locator('.adm-facts dd').nth(1)).toHaveText('Online');
+  await expect(cell('member@example.org')).toHaveText('Online');
+  // Left alone, the console stops asking (and lets the server sleep).
+  await page.clock.runFor(11 * 60_000);
+  const settled = lists();
+  await page.clock.runFor(10 * 60_000);
+  expect(lists()).toBe(settled);
+});
+
+test('Overview: Online now refreshes every 30 s while the console is visible, and not while hidden', async ({page}) => {
+  await page.clock.install();
+  const api = await adminApi(page);
+  await signedIn(page);
+  await page.goto('admin/#this/overview');
+  await expect(tile(page, 'ONLINE NOW').locator('strong')).toHaveText('1');
+  api.users.find(u => u.email === 'member@example.org').presence = 'online';
+  await page.mouse.move(300, 300);
+  await page.clock.runFor(31_000);
+  await expect(tile(page, 'ONLINE NOW').locator('strong')).toHaveText('2');
+  const overviews = () => api.log.filter(r => r.path === '/admin/overview').length;
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', {configurable: true, get: () => 'hidden'});
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  const hidden = overviews();
+  await page.clock.runFor(5 * 60_000);
+  expect(overviews()).toBe(hidden);
+});
+
+test('limits: edit the numbers, one time or every day, and save', async ({page}) => {
+  const api = await adminApi(page);
+  await signedIn(page);
+  await page.goto('admin/#this/limits');
+  await expect(page.getByRole('heading', {name: 'Limits'})).toBeVisible();
+  const save = page.getByRole('button', {name: 'Save limits'});
+  await expect(save).toBeDisabled();                                                               // nothing changed yet
+  await page.getByLabel('Uploads', {exact: true}).fill('5');
+  await page.getByLabel('Questions', {exact: true}).fill('20');
+  await page.getByRole('button', {name: 'Every day'}).click();
+  await expect(page.locator('.adm-limits')).toContainText('Per account, each day.');
+  await save.click();
+  await expect(page.locator('.adm-note')).toHaveText('Saved. The new limits apply straight away.');
+  expect(api.log.find(r => r.path === '/admin/limits' && r.method === 'PUT')!.body).toMatchObject({uploads: 5, questions: 20, period: 'daily', enabled: true});
+  await sections(page).getByRole('button', {name: 'Overview'}).click();
+  await expect(page.locator('.adm-card').filter({hasText: 'LIMITS'})).toContainText('5 uploads and 20 questions a day');
+});
+
+test('switching back to a section shows what it last loaded at once, while it refreshes', async ({page}) => {
+  let calls = 0;
+  await adminApi(page, {overviewDelayMs: () => (++calls > 2 ? 4000 : 0)});
+  await signedIn(page);
+  await page.goto('admin/#this/overview');
+  await expect(page.locator('.adm-tile').filter({hasText: 'MEMBERS'})).toBeVisible();
+  await sections(page).getByRole('button', {name: 'Users'}).click();
+  await expect(page.getByRole('heading', {name: 'Users'})).toBeVisible();
+  await sections(page).getByRole('button', {name: 'Overview'}).click();
+  // The refresh is slow (a waking server), but the overview is there straight away.
+  await expect(page.locator('.adm-tile').filter({hasText: 'MEMBERS'})).toBeVisible({timeout: 1000});
 });
 
 test('activity filters, demo requests, and an unreachable vector store shown as such', async ({page}) => {
@@ -322,14 +472,17 @@ test('traffic: visits and page views per day, top lists, and the period', async 
   await expect(page.locator('.adm-chart').first().locator('table.sr-only tr')).toHaveCount(30);
 });
 
-test('traffic says what is missing, and shows a Cloudflare refusal', async ({page}) => {
+test('traffic says what is missing', async ({page}) => {
   await adminApi(page, {traffic: 'missing'});
   await signedIn(page);
   await page.goto('admin/#this/traffic');
   await expect(page.locator('.adm-problem')).toContainText('missing CLOUDFLARE_ANALYTICS_TOKEN');
-  await page.unrouteAll({behavior: 'ignoreErrors'});
+});
+
+test('traffic shows a Cloudflare refusal with its reason', async ({page}) => {
   await adminApi(page, {traffic: 'refused'});
-  await page.reload();
+  await signedIn(page);
+  await page.goto('admin/#this/traffic');
   await expect(page.locator('.adm-problem')).toContainText('not authorized for that account');
   await expect(page.getByRole('button', {name: 'Try again'})).toBeVisible();
 });
@@ -356,16 +509,106 @@ test('uptime: both checks with daily history and problems, and Check now', async
   expect(api.log.some(r => r.path === '/admin/uptime/check' && r.method === 'POST')).toBe(true);
 });
 
-test('uptime: Check now says so when the API does not answer; no card where uptime is not set up', async ({page}) => {
+test('uptime: Check now says so when the API does not answer', async ({page}) => {
   await adminApi(page, {uptime: true, healthDown: true});
   await signedIn(page);
   await page.goto('admin/#this/server');
   await page.getByRole('button', {name: 'Check now'}).click();
   await expect(page.locator('.adm-check-result')).toContainText("API didn’t answer: Service unavailable");
-  await page.unrouteAll({behavior: 'ignoreErrors'});
+});
+
+test('uptime: no card where uptime is not set up', async ({page}) => {
   await adminApi(page);
-  await page.reload();
+  await signedIn(page);
+  await page.goto('admin/#this/server');
   await expect(page.getByRole('heading', {name: 'Server'})).toBeVisible();
   await expect(page.locator('.adm-tile').first()).toBeVisible();
   await expect(page.getByRole('region', {name: 'Uptime'})).toHaveCount(0);   // only prod has uptime checks
+});
+
+test('failed admin notifications: a banner on Overview and Pending review, and the list in Activity', async ({page}) => {
+  const api = await adminApi(page, {notices: 'failed'});
+  await signedIn(page);
+  await page.goto('admin/#this/overview');
+  const banner = page.locator('.adm-banner');
+  await expect(banner).toContainText('1 admin notification failed in the last 7 days.');
+  await expect(banner).toContainText('new account for new.person@work.example');
+  await expect(banner).toContainText('EmailDroppedAllRecipientsSuppressed');
+  await sections(page).getByRole('button', {name: 'Pending review'}).click();
+  await expect(page.getByRole('heading', {name: 'Pending review'})).toBeVisible();
+  await expect(page.locator('.adm-banner')).toContainText('You may have missed a sign-up or a demo request.');
+  await page.locator('.adm-banner').getByRole('button', {name: 'See notifications in Activity'}).click();
+  await expect(page.getByRole('heading', {name: 'Activity'})).toBeVisible();
+  await expect(page.getByRole('button', {name: 'Notifications', exact: true})).toHaveAttribute('aria-pressed', 'true');
+  const failed = page.locator('.adm-event').filter({hasText: 'new.person@work.example'});
+  await expect(failed).toContainText('Admin notification');
+  await expect(failed).toContainText('outcome: failed');
+  expect(api.log.some(r => r.path === '/admin/events' && r.query.includes('type=admin.notified'))).toBe(true);
+});
+
+// Two tests, each with its own mock from the start: the console keeps working
+// in the background (keep-warm, prefetch, live refresh), so swapping the mock
+// mid-test could catch a request in flight with no server behind it.
+test('no notification banner when they all went out', async ({page}) => {
+  await adminApi(page, {notices: 'ok'});
+  await signedIn(page);
+  await page.goto('admin/#this/overview');
+  await expect(page.locator('.adm-tile').first()).toBeVisible();
+  await expect(page.locator('.adm-banner')).toHaveCount(0);
+  await expect(page.locator('.adm-error')).toHaveCount(0);
+});
+
+test('no notification banner or error on a server without the feature', async ({page}) => {
+  await adminApi(page, {notices: 'absent'});
+  await signedIn(page);
+  await page.goto('admin/#this/overview');
+  await expect(page.locator('.adm-tile').first()).toBeVisible();
+  await expect(page.locator('.adm-banner')).toHaveCount(0);
+  await expect(page.locator('.adm-error')).toHaveCount(0);
+});
+
+test('the Server page leaves out the Notifications card on a server without the feature, instead of an error', async ({page}) => {
+  await adminApi(page, {notices: 'absent'});
+  await signedIn(page);
+  await page.goto('admin/#this/server');
+  await expect(page.getByRole('heading', {name: 'Server'})).toBeVisible();
+  await expect(page.locator('.adm-tile').first()).toBeVisible();
+  await expect(page.getByRole('button', {name: 'Send test notification'})).toHaveCount(0);
+  await expect(page.locator('.adm-problem')).toHaveCount(0);
+  await expect(page.getByText('Not Found')).toHaveCount(0);
+});
+
+test('Server: Send test notification shows the masked address, accepted, then sent', async ({page}) => {
+  const api = await adminApi(page);
+  await signedIn(page);
+  await page.goto('admin/#this/server');
+  const card = page.getByRole('region', {name: 'Notifications'});
+  await expect(card).toContainText('emailed to c••••@gmail.com from hello@citelyapp.tech');
+  await expect(card).not.toContainText(ADMIN);
+  await expect(card.locator('.adm-list li')).toContainText(['Demo request · asha@example.org']);
+  await card.getByRole('button', {name: 'Send test notification'}).click();
+  await expect(card.getByRole('status')).toContainText('Accepted by the email service');
+  await expect(card.getByRole('status')).toContainText('Sent to c••••@gmail.com', {timeout: 10_000});
+  await expect(card.getByRole('status')).toContainText('Spam folder');
+  await expect(card.locator('.adm-list li').first()).toContainText('Test');
+  expect(api.log.filter(r => r.path === '/admin/notifications/test' && r.method === 'POST')).toHaveLength(1);
+  expect(api.log.some(r => r.path === '/admin/notifications' && r.query === '?test_id=tst1')).toBe(true);
+});
+
+test('Server: a test notification that fails later says why', async ({page}) => {
+  await adminApi(page, {testNotice: 'failed'});
+  await signedIn(page);
+  await page.goto('admin/#this/server');
+  const card = page.getByRole('region', {name: 'Notifications'});
+  await card.getByRole('button', {name: 'Send test notification'}).click();
+  await expect(card.getByRole('status')).toContainText('Not sent: RuntimeError: status Failed: EmailDroppedAllRecipientsSuppressed', {timeout: 10_000});
+});
+
+test('Server: a test notification the email service refuses says why', async ({page}) => {
+  await adminApi(page, {testNotice: 'refused'});
+  await signedIn(page);
+  await page.goto('admin/#this/server');
+  const card = page.getByRole('region', {name: 'Notifications'});
+  await card.getByRole('button', {name: 'Send test notification'}).click();
+  await expect(card.getByRole('status')).toContainText('Not sent: Refused by the email service: RuntimeError: DomainNotLinked');
 });

@@ -20,12 +20,17 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 from APP import access_control as ac
-from APP import activity, db, traffic, uptime, usage
-from APP.auth import get_current_user
+from APP import activity, db, presence, traffic, uptime, usage
+from APP.refreshing import Refreshing
+from APP.auth import generate_reset_token, get_current_user, hash_reset_token
 from APP.auth import email as mail
+from APP import demo_access
+from APP.account_access import mask_email
 from APP.demo_access import _send, approve_email
 from APP.rag import originals
 from APP.rag.vector_store import document_index_dir
@@ -37,7 +42,6 @@ logger = structlog.get_logger("rag_api.admin")
 SAMPLES_DIR = Path("data/samples")
 SAMPLE_KINDS = {".pdf": "PDF", ".docx": "DOCX", ".pptx": "PPTX", ".xlsx": "XLSX"}
 MAX_SAMPLE_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", str(50 * 1024 * 1024)))
-ONLINE_MINUTES = 5
 
 
 def require_admin(current_user=Depends(get_current_user)):
@@ -85,7 +89,7 @@ def overview(days: int = 14) -> dict:
     days = max(1, min(days, 90))
     now = datetime.now(timezone.utc)
     since_day = (now - timedelta(days=days - 1)).strftime("%Y-%m-%d")
-    counts = db.admin_user_counts(_iso(now - timedelta(minutes=ONLINE_MINUTES)), _iso(now - timedelta(days=1)),
+    counts = db.admin_user_counts(presence.online_user_ids(), _iso(now - timedelta(days=1)),
                                   _iso(now - timedelta(days=7)))
     per_day = db.per_day_counts(since_day)
     api_traffic: dict[str, dict] = {}
@@ -109,7 +113,7 @@ def overview(days: int = 14) -> dict:
         "users": counts,
         "per_day": series,
         "limits": {
-            "enabled": usage.enabled(),
+            "enabled": usage.enabled(), "period": usage.period(),
             "uploads_per_account": lim[usage.UPLOAD]["account"], "questions_per_account": lim[usage.QUESTION]["account"],
             "uploads_per_day": lim[usage.UPLOAD]["daily"], "questions_per_day": lim[usage.QUESTION]["daily"],
             "max_upload_mb": usage.max_upload_bytes() // (1024 * 1024), "max_pages": usage.max_pages(),
@@ -124,14 +128,15 @@ def overview(days: int = 14) -> dict:
 
 @router.get("/users")
 def users(query: str = "", status: str | None = None, limit: int = 50, offset: int = 0) -> dict:
-    if status and status not in db.ACCOUNT_STATUSES:
+    if status and status != "members" and status not in db.ACCOUNT_STATUSES:
         raise HTTPException(status_code=400, detail="Unknown status.")
     rows, total = db.admin_user_list(query, status, limit, offset)
-    online_since = _iso(datetime.now(timezone.utc) - timedelta(minutes=ONLINE_MINUTES))
     items = []
     for r in rows:
         item = _user_summary(r)
-        item["online"] = bool(item.get("last_seen_at")) and item["last_seen_at"] >= online_since
+        # online / away / offline from the workspace's presence signals; None
+        # (shown "—") for pending and declined accounts.
+        item.update(presence.describe(item))
         items.append(item)
     return {"total": total, "items": items}
 
@@ -144,6 +149,7 @@ def user_detail(user_id: str) -> dict:
     user = detail.pop("user")
     user["has_password"] = bool(user.pop("password_hash", None))
     user["is_admin"] = ac.is_admin_email(user["email"])
+    user.update(presence.describe(user))
     events = [_event(e) for e in db.list_events(user_id=user_id, limit=100)]
     browsers = [dict(b) for b in db.list_trusted_browsers(user_id)]
     return {"user": user, **detail, "trusted_browsers": browsers, "events": events}
@@ -180,6 +186,8 @@ def change_status(user_id: str, change: StatusChange, request: Request, admin=De
         _send(mail.send_account_declined_email, user["email"])
     elif change.action == "suspend":
         db.forget_trusted_browsers(user_id)
+    if status != "approved":
+        presence.end(user_id)                     # blocked from now on: offline at once
     activity.record(f"admin.{change.action}", request=request, user=admin,
                     detail={"target": user["email"], **({"reason": change.reason} if change.reason else {})})
     return {"id": user_id, "status": status}
@@ -193,6 +201,20 @@ def revoke_browsers(user_id: str, request: Request, admin=Depends(require_admin)
     removed = db.forget_trusted_browsers(user_id)
     activity.record("admin.revoke_browsers", request=request, user=admin, detail={"target": user["email"], "removed": removed})
     return {"id": user_id, "removed": removed}
+
+
+@router.post("/users/{user_id}/password-reset")
+def send_password_reset(user_id: str, request: Request, admin=Depends(require_admin)) -> dict:
+    """Emails the account a one-time link to choose a new password. Work
+    accounts can only reset this way; the admin never sees the password."""
+    user = _target(user_id, admin)
+    if not user["password_hash"]:
+        raise HTTPException(status_code=400, detail="This account signs in with Google or GitHub, so it has no password to reset.")
+    token = generate_reset_token()
+    db.create_password_reset_token(user_id, hash_reset_token(token))
+    mail.send_password_reset_email(user["email"], token)
+    activity.record("admin.password_reset", request=request, user=admin, detail={"target": user["email"]})
+    return {"id": user_id, "sent_to": user["email"]}
 
 
 class DeleteAccount(BaseModel):
@@ -216,6 +238,7 @@ def delete_account(user_id: str, body: DeleteAccount, request: Request, admin=De
     if owner_dir.exists():
         originals.remove_tree(owner_dir)
     db.delete_user_rows(user_id)
+    presence.forget(user_id)
     activity.record("admin.delete", request=request, user=admin, detail={"target": user["email"], "documents": removed})
     return {"id": user_id, "deleted": True, "documents": removed}
 
@@ -253,6 +276,48 @@ def events(type: str | None = None, user_id: str | None = None, since: str | Non
 
 
 # --------------------------------------------------------------------------- #
+# Admin notifications (new account, demo request): where they go, how the
+# recent ones went, and a test
+# --------------------------------------------------------------------------- #
+
+NOTICE_DAYS = 7
+
+
+@router.get("/notifications")
+def notifications(test_id: str | None = None) -> dict:
+    """The configured address (masked), the recent notifications with their
+    outcome, the failures in the last NOTICE_DAYS days (the console's warning
+    banner), and, with test_id, how that test went (null while the email
+    service hasn't confirmed it yet)."""
+    now = datetime.now(timezone.utc)
+    recipient = demo_access.admin_recipient()
+    recent = [_event(e) for e in db.list_events(types=["admin.notified"], since=_iso(now - timedelta(days=30)), limit=20)]
+    # The warning counts every failure in the window, not just the 20 shown:
+    # on a busy server an older failure must not drop out of sight.
+    failed, last_failed, last_sent = db.admin_notice_summary(_iso(now - timedelta(days=NOTICE_DAYS)))
+    out = {"recipient": mask_email(recipient) if recipient else None, "sender": os.getenv("ACS_SENDER_ADDRESS") or None,
+           "recent": recent, "days": NOTICE_DAYS, "failed": failed, "last_failed": _event(last_failed) if last_failed else None,
+           "last_sent": _event(last_sent) if last_sent else None}
+    if test_id:
+        found = [_event(e) for e in db.list_events(types=["admin.notified"], since=_iso(now - timedelta(days=1)), limit=200)]
+        out["test"] = next((e for e in found if (e["detail"] or {}).get("test_id") == test_id), None)
+    return out
+
+
+@router.post("/notifications/test", status_code=202)
+def test_notification(request: Request, admin=Depends(require_admin)) -> dict:
+    """Sends a sample "new account awaiting review" to the configured
+    address. 202 once the email service accepted it; poll GET
+    /admin/notifications?test_id=... for sent or failed."""
+    result = demo_access.send_test_notification()
+    activity.record("admin.notification_test", request=request, user=admin, detail={"test_id": result["test_id"]})
+    if result["failed"]:
+        raise HTTPException(status_code=502, detail=result["failed"])
+    recipient = demo_access.admin_recipient()
+    return {"test_id": result["test_id"], "state": "accepted", "recipient": mask_email(recipient) if recipient else None}
+
+
+# --------------------------------------------------------------------------- #
 # Website traffic (Cloudflare Web Analytics)
 # --------------------------------------------------------------------------- #
 
@@ -264,6 +329,37 @@ def site_traffic(days: int = 14) -> dict:
         # Shown on the page as the reason, and logged: never an empty chart.
         logger.warning("admin_traffic_unavailable", error=str(exc))
         raise HTTPException(status_code=502, detail=str(exc)) from None
+
+
+# --------------------------------------------------------------------------- #
+# Usage limits (editable; saved settings take precedence over the environment)
+# --------------------------------------------------------------------------- #
+
+class Limits(BaseModel):
+    enabled: bool
+    uploads: int = Field(ge=0, le=10_000)
+    questions: int = Field(ge=0, le=100_000)
+    period: Literal["total", "daily"]
+    daily_uploads: int = Field(ge=0, le=1_000_000)
+    daily_questions: int = Field(ge=0, le=1_000_000)
+    max_upload_mb: int = Field(ge=1, le=max(1, MAX_SAMPLE_BYTES // (1024 * 1024)))
+    max_pages: int = Field(ge=1, le=5_000)
+
+
+@router.get("/limits")
+def get_limits() -> dict:
+    saved = db.get_setting(usage.SETTING_KEY)
+    return {"limits": usage.settings(), "defaults": usage.defaults(), "saved": saved is not None,
+            "max_upload_mb_cap": MAX_SAMPLE_BYTES // (1024 * 1024)}
+
+
+@router.put("/limits")
+def put_limits(body: Limits, request: Request, admin=Depends(require_admin)) -> dict:
+    before = usage.settings()
+    after = usage.save_settings(body.model_dump())
+    changed = {k: [before.get(k), v] for k, v in after.items() if before.get(k) != v}
+    activity.record("admin.limits_changed", request=request, user=admin, detail={k: f"{a} → {b}" for k, (a, b) in changed.items()} or None)
+    return {"limits": after, "defaults": usage.defaults(), "saved": True, "max_upload_mb_cap": MAX_SAMPLE_BYTES // (1024 * 1024)}
 
 
 # --------------------------------------------------------------------------- #
@@ -305,16 +401,26 @@ def _tree_size(path: Path) -> tuple[int, int]:
     return total, files
 
 
-@router.get("/database")
-def database(request: Request) -> dict:
-    data_dir = db.DB_PATH.parent
-    stat = db.DB_PATH.stat() if db.DB_PATH.exists() else None
+def _storage_areas(data_dir: Path) -> dict:
     areas = {}
     if data_dir.exists():
         for child in sorted(data_dir.iterdir()):
             if child.is_dir():
                 size, files = _tree_size(child)
                 areas[child.name] = {"bytes": size, "files": files}
+    return areas
+
+
+# Walking every file on the share takes most of a second and the totals move
+# slowly: kept 5 minutes, then refreshed in the background (an hour at most).
+storage_walk = Refreshing("storage_walk", fresh_s=300, stale_s=3600)
+
+
+@router.get("/database")
+def database(request: Request) -> dict:
+    data_dir = db.DB_PATH.parent
+    stat = db.DB_PATH.stat() if db.DB_PATH.exists() else None
+    areas, walked = storage_walk.get(str(data_dir), lambda: _storage_areas(data_dir))
     disk = None
     try:
         du = shutil.disk_usage(data_dir if data_dir.exists() else ".")
@@ -339,7 +445,8 @@ def database(request: Request) -> dict:
         "database": {"engine": "SQLite", "path": str(db.DB_PATH), "bytes": stat.st_size if stat else 0,
                      "modified_at": _iso(datetime.fromtimestamp(stat.st_mtime, timezone.utc)) if stat else None,
                      "tables": db.table_counts()},
-        "storage": {"areas": areas, "disk": disk},
+        "storage": {"areas": areas, "disk": disk, "measured_at": walked["computed_at"],
+                    "refresh_error": walked["refresh_error"]},
         "vectors": vectors,
     }
 

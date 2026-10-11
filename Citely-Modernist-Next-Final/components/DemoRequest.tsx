@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import { Footer } from './Marketing';
-import { request } from '@/services/api';
+import { ApiError, request } from '@/services/api';
 import { ensureAwake } from '@/lib/wake';
 
 export function DemoRequest() {
@@ -32,9 +32,12 @@ export function DemoRequest() {
       }
       setSent(true);
       requestAnimationFrame(() => result.current?.focus());
-    } catch {
+    } catch (e) {
       if (signal.aborted) return;
-      setError('We could not confirm your request. Your details are still here. Please try again shortly.');
+      // A refusal of the details themselves (e.g. a temporary email address) says why;
+      // anything else is a delivery problem worth retrying.
+      setError(e instanceof ApiError && e.status === 400 ? e.detail
+        : 'We could not confirm your request. Your details are still here. Please try again shortly.');
     } finally { inFlight.current = false; if (!signal.aborted) { setBusy(false); setConnecting(false); } }
   }
   return <><section className="demo-request">

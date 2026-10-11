@@ -184,27 +184,5 @@ class RequestCounter:
 requests_counter = RequestCounter()
 
 
-# --------------------------------------------------------------------------- #
-# Last seen
-# --------------------------------------------------------------------------- #
-
-LAST_SEEN_EVERY_SECONDS = 60
-_last_seen: dict[str, float] = {}
-_last_seen_lock = threading.Lock()
-
-
-def seen(user_id: str, *, force: bool = False) -> None:
-    """Marks an account as active now, at most once a minute unless forced."""
-    now = time.monotonic()
-    with _last_seen_lock:
-        if not force and now - _last_seen.get(user_id, -1e9) < LAST_SEEN_EVERY_SECONDS:
-            return
-        _last_seen[user_id] = now
-    try:
-        db.touch_last_seen(user_id)
-    except Exception:
-        logger.exception("last_seen_failed")
-
-
 def uptime_seconds() -> int:
     return int(time.monotonic() - _STARTED_MONOTONIC)
