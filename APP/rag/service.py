@@ -25,7 +25,9 @@ from APP.rag.chunking import (EXTRACTION_VERSION, build_page_texts, chunk_docume
                               save_chunks_jsonl, extraction_version)
 from APP.rag.generator import SYSTEM_PROMPT
 from APP.rag import answer_style
+from APP.rag.streaming import StreamGate
 from APP.rag.evidence import (selected_evidence, source_for, bounded_absence, checked_quotes, verified_excerpt_answer, near_quote,
+                              pin_summary_citations,
                               LIMITED_CONTEXT, UNVERIFIED_ANSWER)
 from APP.parsers import parse_document
 from APP.providers import (
@@ -413,6 +415,20 @@ class RAGService:
                   'missing_evidence' if not selected else None)
         return answer, selected, reason
 
+    # Bump when the summary prompt changes, so remembered summaries are rewritten.
+    SUMMARY_PROMPT_VERSION = "1"
+
+    def _summary_cache_key(self, owner_id: str, document_ids: list[str], question: str) -> str:
+        """Same owner, same documents as currently indexed, same question
+        (case, spacing and punctuation aside), same prompt: same summary."""
+        stamps = []
+        for document_id in sorted(document_ids):
+            index = document_index_dir(owner_id, document_id) / 'bm25.pkl'
+            stat = index.stat() if index.exists() else None
+            stamps.append([document_id, stat.st_mtime_ns if stat else 0, stat.st_size if stat else 0])
+        words = " ".join(re.findall(r"\w+", question.casefold()))
+        return hashlib.sha256(json.dumps([owner_id, stamps, words, self.SUMMARY_PROMPT_VERSION, MAX_CONTEXT_TOKENS]).encode()).hexdigest()
+
     @staticmethod
     def _answer_tokens(question: str, overview: bool) -> int:
         return answer_style.max_tokens(question, 1600 if overview else 1200)
@@ -466,7 +482,11 @@ class RAGService:
             kept.append((doc, score))
         return "\n\n".join(contexts), kept
 
-    def answer(self, owner_id: str, request: QueryRequest, byo_openai_key: str | None = None) -> QueryResponse:
+    def answer(self, owner_id: str, request: QueryRequest, byo_openai_key: str | None = None, on_event=None) -> QueryResponse:
+        """The answer to one question. With on_event, progress is reported as
+        it happens: on_event("delta", text) with the answer so far (checked,
+        whole lines only), and on_event("reset", None) when that text is set
+        aside because the answer is being written again."""
         # BYO key swaps the CHAT model only — embeddings/retrieval always use
         # the default provider (self.embedding_provider, via
         # _load_document_artifacts), never the caller's key. A document's
@@ -539,6 +559,16 @@ class RAGService:
         # A question about the document as a whole is answered from passages
         # read across all of it, and written as a summary, not looked up.
         overview = answer_style.is_overview(clean_question)
+        cache_key = self._summary_cache_key(owner_id, [a[0] for a in artifacts], clean_question) \
+            if overview and question == clean_question and not byo_openai_key else None
+        if cache_key:
+            hit = db.cached_answer(cache_key, owner_id)
+            if hit is not None:
+                db.create_chat_turn(request.document_id, owner_id, request.question, hit["answer"], hit["sources_json"])
+                logger.info("query_timings", document_id=request.document_id, cached=True, **timings)
+                return QueryResponse(request_id=str(uuid4()), answer=hit["answer"],
+                                     sources=[SourceChunk(**s) for s in json.loads(hit["sources_json"])],
+                                     model=chat_provider.chat_model, collection_name=self.settings.qdrant_collection)
 
         # Retrieve and expand per document — neighbour expansion is only
         # meaningful within a document's own chunk sequence — then merge the
@@ -574,7 +604,14 @@ class RAGService:
         _mark("retrieve_ms")
 
         context_blob, kept = self._build_context_blob(expanded, MAX_CONTEXT_TOKENS)
-        raw_answer, generated_by_model = self._generate_answer(clean_question, context_blob, kept, chat_provider, overview)
+        on_delta = None
+        if on_event is not None:
+            gate = StreamGate(json_mode=not overview, evidence=tuple(doc.page_content for doc, _ in kept))
+            def on_delta(raw: str) -> None:
+                text = gate.feed(raw)
+                if text is not None:
+                    on_event("delta", text)
+        raw_answer, generated_by_model = self._generate_answer(clean_question, context_blob, kept, chat_provider, overview, on_delta)
         validation_reason = 'accepted'
         for attempt in range(2):
             answer, selected, reason = self._check_answer(raw_answer, kept)
@@ -590,10 +627,14 @@ class RAGService:
                 # suspected instructions into the trusted prompt.
                 messages = self._build_compact_messages(clean_question, context_blob, overview)
                 messages[0]['content'] += (
+                    ' A previous attempt did not mark which passages it used. Put the passage ID, such as [C3], after every point.'
+                    if overview else
                     ' A previous attempt failed evidence validation. Re-evaluate the question against the passages. '
                     'Every factual answer needs an exact supporting quote from an identified passage. '
                     'If the requested subject cannot be supported, use answer_status=insufficient_evidence. '
                     'Do not claim the entire document lacks information based on these excerpts.')
+                if on_event is not None:
+                    on_event("reset", None)
                 try:
                     raw_answer = chat_provider.complete_messages(messages, max_tokens=self._answer_tokens(clean_question, overview), temperature=0)
                     continue
@@ -614,9 +655,14 @@ class RAGService:
 
         if not re.search(r'\[C\d+\]|\[Source:', answer):
             selected = []
+        pins = [(str(index + 1), index, quote) for index, quote in selected]
+        if overview and validation_reason == 'accepted' and selected:
+            # A written summary cites passages; tie each point to the sentence
+            # it came from, so a citation opens at that sentence.
+            answer, pins = pin_summary_citations(answer, kept)
         pages_by_document = {}
         sources, replacements = [], {}
-        for index, quote in selected:
+        for key, index, quote in pins:
             doc, score = kept[index]
             ident = doc.metadata.get('document_id')
             if ident not in pages_by_document:
@@ -631,14 +677,14 @@ class RAGService:
             if existing is None:
                 sources.append(source)
             number = sources.index(existing or source) + 1
-            numbers = replacements.setdefault(str(index+1), [])
+            numbers = replacements.setdefault(key, [])
             if number not in numbers:
                 numbers.append(number)
-        answer = re.sub(r'\[C(\d+)\]', lambda m: ''.join(f'[{number}]' for number in replacements.get(m[1], [])), answer)
-        db.create_chat_turn(
-            request.document_id, owner_id, request.question, answer,
-            json.dumps([s.model_dump() for s in sources]),
-        )
+        answer = re.sub(r'\[C(p?\d+)\]', lambda m: ''.join(f'[{number}]' for number in replacements.get(m[1], [])), answer)
+        sources_json = json.dumps([s.model_dump() for s in sources])
+        db.create_chat_turn(request.document_id, owner_id, request.question, answer, sources_json)
+        if cache_key and validation_reason == 'accepted' and sources:
+            db.remember_answer(cache_key, owner_id, [a[0] for a in artifacts], answer, sources_json)
         logger.info(
             "query_timings",
             document_id=request.document_id,
@@ -1010,6 +1056,7 @@ class RAGService:
         kept: list[tuple[Document, float]],
         chat_provider: ChatProvider,
         overview: bool = False,
+        on_delta=None,
     ) -> tuple[str, bool]:
         """Generate an answer without exposing Azure filter trips to users.
 
@@ -1026,6 +1073,7 @@ class RAGService:
                 self._build_compact_messages(question, context_blob, overview),
                 max_tokens=self._answer_tokens(question, overview),
                 temperature=0,
+                **({"on_delta": on_delta} if on_delta else {}),
             ), True
         except ContentFilterError:
             logger.warning("azure_content_filter_using_extractive_grounded_answer")

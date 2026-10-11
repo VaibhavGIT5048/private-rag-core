@@ -138,8 +138,6 @@ export async function request<T>(path: string, opts: RequestOptions): Promise<T>
     opts.signal?.removeEventListener('abort', onExternalAbort)
   }
 
-  const headerRequestId = response.headers.get('X-Request-ID')
-
   let payload: unknown = null
   try {
     payload = await response.json()
@@ -147,36 +145,40 @@ export async function request<T>(path: string, opts: RequestOptions): Promise<T>
     // Some error paths return an empty body; fall through with payload = null.
   }
 
+  if (!response.ok) failFrom(response, payload, opts)
+  return payload as T
+}
+
+/** Throws the ApiError for a failed response, after the side effects every
+ *  caller needs: a 401 signs out, an account that can't use the workspace
+ *  is sent to the screen that says why. */
+function failFrom(response: Response, payload: unknown, opts: { skipAuthRedirect?: boolean }): never {
+  const headerRequestId = response.headers.get('X-Request-ID')
   const bodyRecord = (payload ?? {}) as Record<string, unknown>
   const bodyRequestId = typeof bodyRecord.request_id === 'string' ? bodyRecord.request_id : null
-
-  if (!response.ok) {
-    if (response.status === 401 && !opts.skipAuthRedirect) clearSession()
-    // The account can't use the workspace (any more): show why, instead of
-    // a broken page. Pending or declined -> the review screen; suspended ->
-    // signed out, with the reason on the sign-in page.
-    const account = response.headers.get('X-Citely-Account')
-    if (response.status === 403 && account && !opts.skipAuthRedirect && typeof window !== 'undefined') {
-      if (account === 'suspended') {
-        // One navigation only: the workspace's own sign-out listener already
-        // goes to /signin/ when the session is cleared, so the reason travels
-        // as a note the sign-in page reads. Elsewhere, navigate here.
-        try { sessionStorage.setItem(SIGNIN_NOTICE_KEY, 'suspended') } catch { /* private browsing */ }
-        clearSession()
-        // The workspace marks that its own listener redirects on sign-out (by
-        // flag, not by URL: hosts may serve studio.html as /studio).
-        if (!(window as any).__citelySignOutRedirects) window.location.assign(asset('/signin/') + '?reason=suspended')
-      }
-      else if (!window.location.pathname.includes('/review')) window.location.assign(asset('/review/'))
+  if (response.status === 401 && !opts.skipAuthRedirect) clearSession()
+  // The account can't use the workspace (any more): show why, instead of
+  // a broken page. Pending or declined -> the review screen; suspended ->
+  // signed out, with the reason on the sign-in page.
+  const account = response.headers.get('X-Citely-Account')
+  if (response.status === 403 && account && !opts.skipAuthRedirect && typeof window !== 'undefined') {
+    if (account === 'suspended') {
+      // One navigation only: the workspace's own sign-out listener already
+      // goes to /signin/ when the session is cleared, so the reason travels
+      // as a note the sign-in page reads. Elsewhere, navigate here.
+      try { sessionStorage.setItem(SIGNIN_NOTICE_KEY, 'suspended') } catch { /* private browsing */ }
+      clearSession()
+      // The workspace marks that its own listener redirects on sign-out (by
+      // flag, not by URL: hosts may serve studio.html as /studio).
+      if (!(window as any).__citelySignOutRedirects) window.location.assign(asset('/signin/') + '?reason=suspended')
     }
-    const detail =
-      typeof bodyRecord.detail === 'string'
-        ? bodyRecord.detail
-        : `HTTP ${response.status} ${response.statusText}`.trim()
-    throw new ApiError(response.status, detail, bodyRequestId ?? headerRequestId, response.headers.get('X-Citely-Limit'))
+    else if (!window.location.pathname.includes('/review')) window.location.assign(asset('/review/'))
   }
-
-  return payload as T
+  const detail =
+    typeof bodyRecord.detail === 'string'
+      ? bodyRecord.detail
+      : `HTTP ${response.status} ${response.statusText}`.trim()
+  throw new ApiError(response.status, detail, bodyRequestId ?? headerRequestId, response.headers.get('X-Citely-Limit'))
 }
 
 /** Bearer token on every authenticated route. Replaces the old X-Api-Key
@@ -551,6 +553,68 @@ export function query(documentId: string, question: string, topK: number, byoOpe
     body: JSON.stringify({ document_id: documentId, question, top_k: topK, document_ids: documentIds }),
     timeout: TIMEOUTS.query,
   })
+}
+
+/** What a streamed answer reports while it is written. `onDelta` gets the
+ *  checked answer so far (whole sentences; replace, don't append); `onReset`
+ *  means that text is set aside while the answer is written again. */
+export interface AnswerProgress { onDelta?: (text: string) => void; onReset?: () => void }
+
+/** The same answer as query(), shown while it is written. Falls back to
+ *  query() against a server without the streaming route. */
+export async function queryStream(documentId: string, question: string, topK: number, documentIds: string[] = [], progress: AnswerProgress = {}): Promise<QueryResponse> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), TIMEOUTS.query)
+  try {
+    let response: Response
+    try {
+      response = await fetch(`${API_BASE_URL}${ROUTES.query}/stream`, {
+        method: 'POST',
+        headers: authHeaders({ ...jsonHeaders }),
+        body: JSON.stringify({ document_id: documentId, question, top_k: topK, document_ids: documentIds }),
+        signal: controller.signal,
+      })
+    } catch (err) {
+      const aborted = err instanceof DOMException && err.name === 'AbortError'
+      throw new ApiError(null, aborted ? `Request timed out after ${Math.round(TIMEOUTS.query / 1000)}s`
+        : 'Could not reach the backend. It may be waking up — try again in a moment.', null)
+    }
+    if (!response.ok) {
+      let payload: unknown = null
+      try { payload = await response.json() } catch { /* empty body */ }
+      // An older server without the streaming route: ask the ordinary way.
+      if ((response.status === 404 || response.status === 405) && (payload as any)?.detail === (response.status === 404 ? 'Not Found' : 'Method Not Allowed')) {
+        clearTimeout(timer)
+        return query(documentId, question, topK, undefined, documentIds)
+      }
+      failFrom(response, payload, {})
+    }
+    if (!response.body) throw new ApiError(null, 'The answer could not be read. Please ask again.', null)
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    for (;;) {
+      let chunk: ReadableStreamReadResult<Uint8Array>
+      try { chunk = await reader.read() }
+      catch { throw new ApiError(null, controller.signal.aborted ? `Request timed out after ${Math.round(TIMEOUTS.query / 1000)}s` : 'The answer was interrupted. Please ask again.', null) }
+      if (chunk.done) break
+      buffer += decoder.decode(chunk.value, { stream: true })
+      let newline: number
+      while ((newline = buffer.indexOf('\n')) >= 0) {
+        const line = buffer.slice(0, newline).trim()
+        buffer = buffer.slice(newline + 1)
+        if (!line) continue
+        const event = JSON.parse(line)
+        if (event.type === 'delta') progress.onDelta?.(event.text)
+        else if (event.type === 'reset') progress.onReset?.()
+        else if (event.type === 'done') return event.response as QueryResponse
+        else if (event.type === 'error') throw new ApiError(event.status ?? null, event.detail || 'The question could not be answered.', response.headers.get('X-Request-ID'))
+      }
+    }
+    throw new ApiError(null, 'The answer was interrupted. Please ask again.', response.headers.get('X-Request-ID'))
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 /** `account`: the address already has an account (pending or declined) that approving lets in. */
