@@ -80,7 +80,7 @@ test('leaving while an answer is in flight reloads cleanly and never writes into
 
   await page.locator('#message-input').fill('Question asked in ALPHA');
   await page.getByRole('button', {name: 'Send message', exact: true}).click();
-  await expect.poll(() => api.log.some(r => r.path === '/query')).toBe(true);
+  await expect.poll(() => api.log.some(r => r.path === '/query/stream')).toBe(true);
 
   page.once('dialog', d => d.accept());           // the unsent turn makes the desk dirty
   await page.locator('.desk-back-home').click();

@@ -39,9 +39,9 @@ test('real legacy history: unavailable old anchor, independent backward Unicode 
 });
 for(const filename of ['Legacy-synopsis.txt','Disposable-synopsis.txt'])test(`real retrieval and page API: ${filename}, new question cites exact used passages`,async({page,request})=>{
  const d=docs.find(d=>d.filename===filename);await page.goto('studio.html?desk='+d.id+'&space=org');await expect(page.locator('#notes-editor')).toBeEnabled();
- const pending=page.waitForResponse(r=>r.url().endsWith('/query'));
+ const pending=page.waitForResponse(r=>r.url().endsWith('/query/stream'));
  await page.locator('#message-input').fill('Explain the quality gate.');await page.getByRole('button',{name:'Send message',exact:true}).click();
- const response=await pending;expect(response.status()).toBe(200);const answer=await response.json();expect(answer.answer).toContain('chunk length');expect(answer.sources.length).toBeGreaterThan(0);expect(answer.sources.length).toBeLessThan(10);
+ const response=await pending;expect(response.status()).toBe(200);const answer=(await response.text()).trim().split('\n').map(l=>JSON.parse(l)).find((e:any)=>e.type==='done').response;expect(answer.answer).toContain('chunk length');expect(answer.sources.length).toBeGreaterThan(0);expect(answer.sources.length).toBeLessThan(10);
  expect(answer.request_id).toBeTruthy();console.log('Integrated query',JSON.stringify({document_id:d.id,conversation_id:'org:'+d.id,request_id:answer.request_id,sources:answer.sources.map((s:any)=>({id:s.citation_id,start:s.page_char_start,end:s.page_char_end,version:s.extraction_version}))}));
  const pages=await (await request.get(api+'/documents/'+d.id+'/pages',{headers})).json();
  for(const source of answer.sources){const text=pages.find((p:any)=>p.page===source.page).text;expect(source.offset_unit).toBe('utf16');expect(text.slice(source.page_char_start,source.page_char_end)).toBe(source.quote);await page.locator('[data-citation="'+source.citation_id+'"]').last().click();expect((await page.locator('.current-citation').allTextContents()).join('')).toBe(source.quote);}

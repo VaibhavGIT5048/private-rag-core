@@ -130,7 +130,7 @@ test.describe('demo allowance in the workspace', () => {
     await expect(page.locator('#message-input')).toBeDisabled();
     await expect(page.locator('#message-input')).toHaveAttribute('placeholder', "You've used all 5 questions in this demo. Thank you for trying Citely!");
     await expect(page.locator('.usage-note.exhausted')).toContainText('Thank you for trying Citely');
-    expect(api.log.filter(r => r.path === '/query')).toHaveLength(0);
+    expect(api.log.filter(r => r.path.startsWith('/query'))).toHaveLength(0);
   });
 
   test("today's limit across everyone is explained", async ({page}) => {

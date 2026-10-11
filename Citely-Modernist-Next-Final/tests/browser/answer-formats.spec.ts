@@ -74,8 +74,8 @@ test('there is no format button: the format is whatever the question asks for', 
   await expect(page.getByRole('button', {name: /answer format/i})).toHaveCount(0);
   await page.locator('#message-input').fill('Summarise this in 200 words as a table');
   await page.locator('#message-input').press('Enter');
-  await expect.poll(() => api.log.filter(r => r.path === '/query').length).toBe(1);
-  const body = api.log.find(r => r.path === '/query')!.body;
+  await expect.poll(() => api.log.filter(r => r.path === '/query/stream').length).toBe(1);
+  const body = api.log.find(r => r.path === '/query/stream')!.body;
   expect(body.question).toBe('Summarise this in 200 words as a table');
   expect(body.answer_format).toBeUndefined();
   expect(body.target_words).toBeUndefined();

@@ -44,7 +44,7 @@ class ChatProvider:
             self._client = self._build_client()
         return self._client
 
-    def _create(self, **kwargs) -> str:
+    def _create(self, on_delta=None, **kwargs) -> str:
         """chat.completions.create with unsupported-param self-healing.
 
         Reasoning models reject params like `temperature` or
@@ -55,8 +55,10 @@ class ChatProvider:
         """
         for _ in range(len(kwargs)):
             try:
-                response = self.client.chat.completions.create(**kwargs)
-                return response.choices[0].message.content or ""
+                if on_delta is None:
+                    response = self.client.chat.completions.create(**kwargs)
+                    return response.choices[0].message.content or ""
+                return self._stream(on_delta, **kwargs)
             except BadRequestError as exc:
                 # The SDK sets .body to the *inner* error object already
                 # (openai._client.OpenAI._make_status_error unwraps
@@ -87,6 +89,23 @@ class ChatProvider:
                 raise
         return ""
 
+    def _stream(self, on_delta, **kwargs) -> str:
+        """The same completion, delivered as it is written: on_delta gets the
+        whole text so far after each piece. Returns the full text. A filter
+        that stops the answer part-way raises ContentFilterError, like a
+        refused request; anything on_delta raises is the caller's own."""
+        text = []
+        for chunk in self.client.chat.completions.create(stream=True, **kwargs):
+            # Azure sends a first chunk with no choices (prompt filter results).
+            for choice in chunk.choices or ():
+                piece = getattr(choice.delta, "content", None)
+                if piece:
+                    text.append(piece)
+                    on_delta("".join(text))
+                if choice.finish_reason == "content_filter":
+                    raise ContentFilterError("This question could not be answered: Azure's safety filter flagged the answer.")
+        return "".join(text)
+
     def complete(self, prompt: str, *, max_tokens: int = 512, temperature: float = 0) -> str:
         return self.complete_messages(
             [{"role": "user", "content": prompt}],
@@ -100,8 +119,10 @@ class ChatProvider:
         *,
         max_tokens: int = 512,
         temperature: float = 0,
+        on_delta=None,
     ) -> str:
-        """Complete an explicitly structured chat turn.
+        """Complete an explicitly structured chat turn. With on_delta, the
+        answer is streamed: on_delta(text_so_far) is called as it is written.
 
         Keeping system guidance in a system message is important for both
         instruction hierarchy and Azure's safety classifier: a long policy
@@ -120,7 +141,7 @@ class ChatProvider:
         }
         if self.reasoning_effort:
             kwargs["reasoning_effort"] = self.reasoning_effort
-        return self._create(**kwargs)
+        return self._create(on_delta, **kwargs)
 
     def is_healthy(self) -> bool:
         # A minimal real completion, not client.models.retrieve() — Azure's
