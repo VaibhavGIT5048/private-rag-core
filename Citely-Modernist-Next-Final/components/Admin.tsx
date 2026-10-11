@@ -4,7 +4,7 @@
 // console signs in to each separately and labels everything with where it
 // came from. Only the Citely admin account gets past the server's checks.
 
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ThemeButton } from "./Shell";
 import { asset } from "@/lib/config";
 import { AdminError, FRESH_MS, adminEnvs, api, cached, emailFor, enterCode, googleCallback, googleEnabled, googleUrl, load, remember, resendCode,
@@ -973,6 +973,9 @@ function Console() {
             {state === "error" && <Problem error={problem} retry={() => setTick((t) => t + 1)} />}
             {state === "ready" && (<>
               <div className="adm-head"><span className="adm-label">{env.name.toUpperCase()}{env.site ? " · " + env.site.replace(/^https?:\/\//, "") : ""}</span><h1>{SECTIONS.find(([id]) => id === section)?.[1]}</h1></div>
+              {/* Keyed by environment: switching mounts the section afresh, so its
+                  first paint is that environment's stored data, never a frame of the last one's. */}
+              <Fragment key={env.id}>
               {section === "overview" && <Overview env={env} />}
               {section === "traffic" && <Traffic env={env} />}
               {section === "limits" && <Limits env={env} />}
@@ -983,6 +986,7 @@ function Console() {
               {section === "samples" && <Samples env={env} />}
               {section === "database" && <Database env={env} />}
               {section === "server" && <Server env={env} />}
+              </Fragment>
             </>)}
             </>)}
             {problem && state !== "error" && <p className="adm-error" role="alert">{problem}</p>}
