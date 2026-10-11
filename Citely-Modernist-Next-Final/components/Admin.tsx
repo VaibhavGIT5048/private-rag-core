@@ -48,6 +48,7 @@ const EVENT_LABELS: Record<string, string> = {
   "admin.sample_added": "Sample added", "admin.sample_deleted": "Sample deleted", "email.failed": "Email not delivered",
   "auth.signup_refused": "Sign-up refused", "demo.request_refused": "Demo request refused", "admin.password_reset": "Reset link sent",
   "admin.limits_changed": "Limits changed", "admin.uptime_check": "Uptime checked",
+  "admin.notified": "Admin notification", "admin.notification_test": "Test notification requested",
 };
 const eventLabel = (t: string) => EVENT_LABELS[t] || t;
 const detailText = (d: any) => (d ? Object.entries(d).map(([k, v]) => `${k.replace(/_/g, " ")}: ${v}`).join(" · ") : "");
@@ -218,15 +219,113 @@ function useLoad<T>(load: () => Promise<T>, deps: unknown[], cacheKey?: string) 
   return { data, error, busy, reload, setData };
 }
 
+// ---- admin notifications ---------------------------------------------------------------
+
+const NOTICE_KIND: Record<string, string> = { "new account": "New account", "demo request": "Demo request", test: "Test" };
+const noticeKind = (e: any) => NOTICE_KIND[e?.detail?.kind] || e?.detail?.kind || "Notification";
+
+/** Admin notifications (new account, demo request) that failed in the last
+ *  days, on Overview and Pending review: a failed one means a sign-up or a
+ *  request may have gone unnoticed. Nothing when all went out; nothing on
+ *  a server without this feature yet (404). */
+function NotificationAlert({ env, onShow }: { env: AdminEnv; onShow: () => void }) {
+  const cacheKey = `notifications:${env.id}`;
+  const [data, setData] = useState<any>(() => loaded.get(cacheKey) ?? null), [error, setError] = useState("");
+  useEffect(() => {
+    let live = true;
+    api.notifications(env).then((d) => { loaded.set(cacheKey, d); if (live) { setData(d); setError(""); } })
+      .catch((e: AdminError) => { if (live && e.status !== 404) setError(e.message); });
+    return () => { live = false; };
+  }, [env, cacheKey]);
+  if (error) return <p className="adm-error" role="alert">Couldn&rsquo;t check admin notifications: {error}</p>;
+  if (!data || !data.failed) return null;
+  const last = data.last_failed;
+  return (
+    <div className="adm-banner" role="alert">
+      <p><strong>{data.failed === 1 ? "1 admin notification" : `${data.failed} admin notifications`} failed in the last {data.days} days.</strong>{" "}
+        You may have missed a sign-up or a demo request. Latest: {noticeKind(last).toLowerCase()}{last.email ? ` for ${last.email}` : ""}, {when(last.at)}
+        {last.detail?.reason ? <> &mdash; {last.detail.reason}</> : null}.
+        {data.last_sent && new Date(data.last_sent.at) > new Date(last.at) ? <> A later one was sent fine ({when(data.last_sent.at)}).</> : null}</p>
+      <button className="adm-btn small" onClick={onShow}>See notifications in Activity</button>
+    </div>
+  );
+}
+
+/** Server → Notifications: where admin notifications go, how the recent
+ *  ones went, and a test: accepted by the email service, then sent or
+ *  failed. "Sent" is as far as the service can see; whether the inbox
+ *  provider filed it as spam isn't reported back. */
+function NotificationsCard({ env }: { env: AdminEnv }) {
+  const { data, error, reload, setData } = useLoad(() => api.notifications(env), [env.id], `notifications:${env.id}`);
+  const [test, setTest] = useState<{ state: "sending" | "accepted" | "sent" | "failed" | "unconfirmed"; recipient?: string | null; reason?: string; at?: string } | null>(null);
+  const live = useRef(true);
+  useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
+  const send = async () => {
+    setTest({ state: "sending" });
+    let id: string;
+    try {
+      const r = await api.testNotification(env);
+      id = r.test_id;
+      setTest({ state: "accepted", recipient: r.recipient });
+    } catch (e) { setTest({ state: "failed", reason: (e as Error).message }); void reload(); return; }
+    // The service confirms within seconds; the server gives up after 3 minutes.
+    const until = Date.now() + 200_000;
+    while (live.current && Date.now() < until) {
+      await new Promise((r) => setTimeout(r, 1500));
+      try {
+        const d = await api.notifications(env, id);
+        if (d.test) {
+          setData(d);
+          const ok = d.test.detail?.outcome === "sent";
+          setTest((t) => ({ ...t, state: ok ? "sent" : "failed", reason: d.test.detail?.reason, at: d.test.at }));
+          return;
+        }
+      } catch (e) { setTest((t) => ({ ...t, state: "failed", reason: "Couldn't read the result: " + (e as Error).message })); return; }
+    }
+    if (live.current) setTest((t) => ({ ...t, state: "unconfirmed" }));
+  };
+  if (error) return <Problem error={"Notifications: " + error} retry={reload} />;
+  if (!data) return <Loading />;
+  return (
+    <section className="adm-card" aria-label="Notifications">
+      <div className="adm-row spread">
+        <span className="adm-label">ADMIN NOTIFICATIONS</span>
+        <button className="adm-btn small" onClick={send} disabled={!data.recipient || test?.state === "sending" || test?.state === "accepted"}>
+          {test?.state === "sending" ? "Sending…" : test?.state === "accepted" ? "Waiting for the email service…" : "Send test notification"}</button>
+      </div>
+      <p className="adm-muted">New accounts awaiting review and demo requests are emailed to{" "}
+        {data.recipient ? <strong>{data.recipient}</strong> : <span className="adm-error">nobody: no address is set on this server (CITELY_DEMO_RECIPIENT)</span>}
+        {data.sender ? <> from {data.sender}</> : null}.</p>
+      {test && test.state !== "sending" && (
+        <div className="adm-check-result" role="status">
+          {test.state === "accepted" && <span><Status value="accepted" /> Accepted by the email service. Waiting for it to confirm the send…</span>}
+          {test.state === "sent" && <span><Status value="sent" /> Sent to {test.recipient} {when(test.at)}. Check that inbox, and its Spam folder: the email service can&rsquo;t see where the inbox files it.</span>}
+          {test.state === "failed" && <span><Status value="failed" /> Not sent: {test.reason || "unknown reason"}</span>}
+          {test.state === "unconfirmed" && <span><Status value="unconfirmed" /> Accepted, but the email service hasn&rsquo;t confirmed it yet. It will appear under Activity → Notifications.</span>}
+        </div>
+      )}
+      {data.recent.length === 0 ? <p className="adm-muted">No admin notifications in the last 30 days.</p> : (
+        <ul className="adm-list">{data.recent.slice(0, 5).map((e: any) => (
+          <li key={e.id}>
+            <span><Status value={e.detail?.outcome === "sent" ? "sent" : "failed"} /> {noticeKind(e)}{e.email ? ` · ${e.email}` : ""}</span>
+            <small>{e.detail?.outcome === "sent" ? "" : (e.detail?.reason || "unknown reason") + " · "}{when(e.at)}</small>
+          </li>))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
 // ---- sections ---------------------------------------------------------------
 
-function Overview({ env }: { env: AdminEnv }) {
+function Overview({ env, onNotices }: { env: AdminEnv; onNotices: () => void }) {
   const { data, error, busy, reload } = useLoad(() => api.overview(env), [env.id], `overview:${env.id}`);
   if (error) return <Problem error={error} retry={reload} />;
   if (!data) return <Loading />;
   const u = data.users, days = data.per_day as any[], today = days[days.length - 1] || {}, lim = data.limits;
   return (
     <div className="adm-stack" aria-busy={busy}>
+      <NotificationAlert key={env.id} env={env} onShow={onNotices} />
       <div className="adm-tiles">
         <Tile label="MEMBERS" value={u.members ?? u.total} note={`${u.new_24h} new today · ${u.new_7d} this week`} />
         <Tile label="ONLINE NOW" value={u.online_now} note={`${u.active_24h} active in 24 h`} />
@@ -447,7 +546,7 @@ function EventRow({ e }: { e: any }) {
   );
 }
 
-function Users({ env, pendingOnly = false }: { env: AdminEnv; pendingOnly?: boolean }) {
+function Users({ env, pendingOnly = false, onNotices }: { env: AdminEnv; pendingOnly?: boolean; onNotices?: () => void }) {
   const [query, setQuery] = useState(""), [status, setStatus] = useState(pendingOnly ? "pending" : "members"), [open, setOpen] = useState<string | null>(null);
   const [debounced, setDebounced] = useState("");
   useEffect(() => { const t = setTimeout(() => setDebounced(query), 300); return () => clearTimeout(t); }, [query]);
@@ -459,6 +558,7 @@ function Users({ env, pendingOnly = false }: { env: AdminEnv; pendingOnly?: bool
   };
   return (
     <div className="adm-stack">
+      {pendingOnly && onNotices && <NotificationAlert key={env.id} env={env} onShow={onNotices} />}
       {!pendingOnly && (
         <div className="adm-filters">
           <input className="adm-search" type="search" placeholder="Search by email" aria-label="Search users" value={query} onChange={(e) => setQuery(e.target.value)} />
@@ -499,10 +599,10 @@ function Users({ env, pendingOnly = false }: { env: AdminEnv; pendingOnly?: bool
 }
 
 const ACTIVITY_FILTERS: [string, string][] = [["", "All"], ["auth.login,auth.login_failed,auth.login_blocked", "Sign-ins"], ["auth.signup", "Sign-ups"],
-  ["upload", "Uploads"], ["question", "Questions"], ["session.start", "Visits"], ["demo.request", "Demo requests"], ["admin.", "Admin"], ["auth.signup_refused,demo.request_refused", "Refused"], ["email.failed", "Email problems"], ["server.start", "Server"]];
+  ["upload", "Uploads"], ["question", "Questions"], ["session.start", "Visits"], ["demo.request", "Demo requests"], ["admin.", "Admin"], ["auth.signup_refused,demo.request_refused", "Refused"], ["admin.notified", "Notifications"], ["email.failed", "Email problems"], ["server.start", "Server"]];
 
-function Activity({ env }: { env: AdminEnv }) {
-  const [type, setType] = useState("");
+/** The filter is kept by the console, so a banner can open Activity on Notifications. */
+function Activity({ env, type, setType }: { env: AdminEnv; type: string; setType: (t: string) => void }) {
   const { data, error, busy, reload, setData } = useLoad(() => api.events(env, { type }), [env.id, type], `events:${env.id}:${type}`);
   const [more, setMore] = useState(false);
   const loadMore = async () => {
@@ -708,6 +808,7 @@ function Server({ env }: { env: AdminEnv }) {
   return (
     <div className="adm-stack">
       <UptimeCard env={env} />
+      <NotificationsCard env={env} />
       <div className="adm-tiles">
         <Tile label="STATUS" value={<Status value={data.readiness === "ready" ? "ready" : data.readiness || "up"} />} note={`up ${duration(data.uptime_seconds)}`} />
         <Tile label="COLD STARTS" value={data.cold_starts_24h} note={`${data.cold_starts_7d} in 7 days · avg start ${data.average_startup_ms != null ? (data.average_startup_ms / 1000).toFixed(1) + " s" : "—"}`} />
@@ -778,6 +879,8 @@ function Console() {
   const [problem, setProblem] = useState(""), [tick, setTick] = useState(0);
   const [googleCode, setGoogleCode] = useState<{ env: string; challenge: Challenge } | null>(null);
   const [finishing, setFinishing] = useState<string | null>(null);
+  const [activityType, setActivityType] = useState("");
+  const showNotices = () => { setActivityType("admin.notified"); setSection("activity"); };
   const env = envs.find((e) => e.id === envId) || envs[0];
   const all = envId === "all";
   // Confirmed as this environment's admin earlier in this tab: show it at once
@@ -896,12 +999,12 @@ function Console() {
             {state === "error" && <Problem error={problem} retry={() => setTick((t) => t + 1)} />}
             {state === "ready" && (<>
               <div className="adm-head"><span className="adm-label">{env.name.toUpperCase()}{env.site ? " · " + env.site.replace(/^https?:\/\//, "") : ""}</span><h1>{SECTIONS.find(([id]) => id === section)?.[1]}</h1></div>
-              {section === "overview" && <Overview env={env} />}
+              {section === "overview" && <Overview env={env} onNotices={showNotices} />}
               {section === "traffic" && <Traffic env={env} />}
               {section === "limits" && <Limits env={env} />}
-              {section === "pending" && <Users env={env} pendingOnly />}
+              {section === "pending" && <Users env={env} pendingOnly onNotices={showNotices} />}
               {section === "users" && <Users env={env} />}
-              {section === "activity" && <Activity env={env} />}
+              {section === "activity" && <Activity env={env} type={activityType} setType={setActivityType} />}
               {section === "requests" && <Requests env={env} />}
               {section === "samples" && <Samples env={env} />}
               {section === "database" && <Database env={env} />}
