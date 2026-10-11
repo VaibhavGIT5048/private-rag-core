@@ -341,14 +341,14 @@ def access_request_subject(name: str) -> str:
     return f"New Citely access request from {name}"[:150]
 
 
-def access_request_plaintext(*, name: str, email: str, phone: str, reason: str, approve_url: str | None) -> str:
+def access_request_plaintext(*, name: str, email: str, phone: str, reason: str, review_url: str | None) -> str:
     text = f"New access request\n\nName: {name}\nEmail: {email}\nPhone: {phone}\n\nWhy Citely:\n{reason}\n"
-    if approve_url:
-        text += f"\nReview and approve (opens a confirmation page; the link works for 14 days):\n{approve_url}\n"
+    if review_url:
+        text += f"\nReview it in the admin console:\n{review_url}\n"
     return text + _plain_footer("You're receiving this because you're the Citely admin.")
 
 
-def access_request_html(*, name: str, email: str, phone: str, reason: str, approve_url: str | None) -> str:
+def access_request_html(*, name: str, email: str, phone: str, reason: str, review_url: str | None) -> str:
     def row(label: str, value: str) -> str:
         return f"""
     <tr>
@@ -357,11 +357,11 @@ def access_request_html(*, name: str, email: str, phone: str, reason: str, appro
     </tr>"""
     action = (f"""
 <tr><td style="padding:0 0 4px;">
-  {_button(approve_url, "Review and approve")}
+  {_button(review_url, "Review in admin")}
 </td></tr>
 <tr><td style="padding:14px 0 30px;">
-  {_p("Opens a confirmation page first. Approving emails them the sign-up link. The link works for 14 days.", size=13)}
-</td></tr>""" if approve_url else "")
+  {_p("Opens Demo requests in the admin console. Approving there emails them the sign-up link.", size=13)}
+</td></tr>""" if review_url else "")
     body = f"""
 <tr><td>
   {_eyebrow("New access request")}
@@ -504,16 +504,15 @@ def new_account_subject(email: str) -> str:
     return f"New account awaiting review: {email}"
 
 
-def new_account_plaintext(*, email: str, method: str, approve_url: str) -> str:
+def new_account_plaintext(*, email: str, method: str, review_url: str) -> str:
     return (
         f"{email} created a Citely account ({method}) and is waiting for review.\n\n"
-        f"Approve: {approve_url}\n\n"
-        "Or open the admin console to approve or decline."
+        f"Approve or decline it in the admin console: {review_url}\n"
         + _plain_footer("You're receiving this because you're the Citely admin.")
     )
 
 
-def new_account_html(*, email: str, method: str, approve_url: str) -> str:
+def new_account_html(*, email: str, method: str, review_url: str) -> str:
     body = f"""
 <tr><td>
   {_eyebrow("Review")}
@@ -529,10 +528,10 @@ def new_account_html(*, email: str, method: str, approve_url: str) -> str:
   </tr></table>
 </td></tr>
 <tr><td style="padding:0 0 30px;">
-  {_button(approve_url, "Approve account")}
-  {_link_fallback(approve_url)}
+  {_button(review_url, "Review in admin")}
+  {_link_fallback(review_url)}
 </td></tr>
-{_note("Not sure?", "Leave it pending, or decline it from the admin console. They'll get a polite note either way.")}"""
+{_note("Not sure?", "Leave it pending, or decline it there. They'll get a polite note either way.")}"""
     return _layout(title=new_account_subject(email), preheader=f"{email} is waiting for approval.",
                    section="Account review", body=body, reason="You're receiving this because you're the Citely admin.")
 

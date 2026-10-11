@@ -72,12 +72,13 @@ test.describe('demo allowance in the workspace', () => {
   test('questions and uploads left are shown', async ({page}) => {
     await mockApi(page, {usage: limited(4, 2)});
     await page.goto('studio.html?space=org');
-    const meter = page.locator('.lx-side .usage-meter');
+    await expect(page.locator('#file-search')).toBeVisible();
+    await expect(page.locator('.lx-side .usage-meter')).toHaveCount(0);       // shown in the Upload dialog, not the sidebar
+    await page.locator('[data-upload]').first().click();
+    const meter = page.locator('#modal .usage-meter');
     await expect(meter).toHaveText('2 of 3 demo uploads left · up to 10 MB and 30 pages each');
     await expect(meter.locator('.usage-bar i.used')).toHaveCount(1);
     await expect(meter.locator('.usage-bar i:not(.used)')).toHaveCount(2);
-    await page.locator('[data-upload]').first().click();
-    await expect(page.locator('#modal .usage-meter')).toContainText('2 of 3');   // the dialog says it too
     await page.keyboard.press('Escape');
     await openDoc(page);
     await expect(page.locator('.usage-note')).toHaveText('4 of 5 demo questions left');
@@ -115,7 +116,6 @@ test.describe('demo allowance in the workspace', () => {
   test('with no uploads left, Upload explains instead of opening', async ({page}) => {
     await mockApi(page, {usage: limited(3, 0)});
     await page.goto('studio.html?space=org');
-    await expect(page.locator('.lx-side .usage-meter.exhausted')).toHaveText("You've used all 3 document uploads in this demo. Thank you for trying Citely!");
     await expect(page.locator('[data-upload]').first()).toHaveAttribute('data-exhausted', '');
     await page.locator('[data-upload]').first().click();
     await expect(page.locator('#toast')).toHaveText("You've used all 3 document uploads in this demo. Thank you for trying Citely!");

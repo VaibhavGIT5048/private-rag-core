@@ -32,7 +32,16 @@ class DemoRequest(BaseModel):
         return value
 
 
-def deliver_demo_request(payload, approve_url=None):
+def admin_console_link(section: str) -> str:
+    """The admin console, opened on this environment's section (e.g.
+    https://admin.citelyapp.tech/#prod/pending): no page in between."""
+    from APP.admin import _environment
+    base = os.getenv("ADMIN_CONSOLE_URL", "https://admin.citelyapp.tech/").rstrip("/") + "/"
+    env = _environment()["name"]
+    return f"{base}#{'this' if env == 'local' else env}/{section}"
+
+
+def deliver_demo_request(payload):
     recipient = os.getenv("CITELY_DEMO_RECIPIENT", "").strip()
     sender = os.getenv("ACS_SENDER_ADDRESS", "")
     if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", recipient) or not sender:
@@ -41,19 +50,15 @@ def deliver_demo_request(payload, approve_url=None):
     # escaped by the template; no PII logging, account creation or automatic
     # approval. Replying answers the person who asked.
     from APP.auth import email_templates as t
-    fields = dict(name=payload.name, email=payload.email, phone=payload.phone, reason=payload.comment, approve_url=approve_url)
-    message = {
-        "senderAddress": sender,
-        "recipients": {"to": [{"address": recipient}]},
-        "replyTo": [{"address": payload.email}],
-        "content": {"subject": t.access_request_subject(payload.name),
-                    "plainText": t.access_request_plaintext(**fields),
-                    "html": t.access_request_html(**fields)},
-    }
+    fields = dict(name=payload.name, email=payload.email, phone=payload.phone, reason=payload.comment,
+                  review_url=admin_console_link("requests"))
+    # The request is already stored (the admin console lists it), so the
+    # email is the notice: sent without waiting for the service's
+    # confirmation; a refused send still fails here, a later failure is
+    # logged and shown in the admin activity feed.
     try:
-        result = mail._get_client().begin_send(message).result()
-        if result.get("status") != "Succeeded":
-            raise RuntimeError("Email service did not accept request")
+        mail.send_message(recipient, t.access_request_subject(payload.name), t.access_request_plaintext(**fields),
+                          t.access_request_html(**fields), reply_to=payload.email, wait=False, kind="demo request (to admin)")
     except Exception:
         raise HTTPException(status_code=503, detail="We could not confirm your request. Please try again later.") from None
 
@@ -68,11 +73,11 @@ def send_access_approved_email(email_address: str) -> None:
     if usage.enabled():
         lim = usage.limits()
         allowance = (f"{lim[usage.UPLOAD]['account']} uploads (up to {usage.max_upload_bytes() // (1024 * 1024)} MB "
-                     f"and {usage.max_pages()} pages each) and {lim[usage.QUESTION]['account']} questions")
+                     f"and {usage.max_pages()} pages each) and {lim[usage.QUESTION]['account']} questions" + (" a day" if usage.period() == "daily" else ""))
     try:
         mail.send_message(email_address, t.ACCESS_APPROVED_SUBJECT,
                           t.access_approved_plaintext(email=email_address, allowance=allowance),
-                          t.access_approved_html(email=email_address, allowance=allowance))
+                          t.access_approved_html(email=email_address, allowance=allowance), wait=False, kind="access approved")
     except Exception:  # noqa: BLE001
         structlog.get_logger("rag_api").warning("approval_email_failed")
 
@@ -96,16 +101,12 @@ def approve_email(email_address: str) -> dict:
 
 
 def notify_admin_of_pending_account(email_address: str, method: str) -> None:
-    """"New account awaiting review" to the admin inbox, with a one-click
-    approve link on Citely's own site. Best effort."""
-    from urllib.parse import quote
-    from APP import access_control as ac
-    from APP.auth.email_templates import APP_PUBLIC_URL
+    """"New account awaiting review" to the admin inbox, linking straight to
+    Pending review in the admin console. Best effort."""
     recipient = os.getenv("CITELY_DEMO_RECIPIENT", "").strip()
     if not recipient:
         return
-    approve_url = APP_PUBLIC_URL.rstrip("/") + "/approve/?token=" + quote(ac.approval_token(email_address))
-    _send(mail.send_new_account_review_email, recipient, email_address, method, approve_url)
+    _send(mail.send_new_account_review_email, recipient, email_address, method, admin_console_link("pending"))
 
 
 def _send(fn, *args) -> None:

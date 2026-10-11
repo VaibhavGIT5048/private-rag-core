@@ -86,7 +86,7 @@ export const adapter = {
   await adapter.signOut();
  },
  signUp: async (email: string, password: string, turnstileToken?: string) => { await api.signUpEmail(email.trim(),password,turnstileToken); },
- signOut: async () => { localStorage.removeItem(STORAGE_KEYS.jwt); localStorage.removeItem(STORAGE_KEYS.user); clearSnapshots(); window.dispatchEvent(new Event('rag:signed-out')); },
+ signOut: async () => { api.markAway(); localStorage.removeItem(STORAGE_KEYS.jwt); localStorage.removeItem(STORAGE_KEYS.user); clearSnapshots(); window.dispatchEvent(new Event('rag:signed-out')); },
  oauthStart: async (provider: 'google' | 'github') => {
   const clientId = provider === 'google' ? GOOGLE_CLIENT_ID : GITHUB_CLIENT_ID;
   if (!clientId) throw Error(`${provider} authentication is not configured.`);
@@ -108,7 +108,7 @@ export const adapter = {
   return result;
  },
  resendCode: async (email: string) => { await api.resendOtp(email); },
- forgotPassword: async (email: string) => { await api.requestPasswordReset(email); },
+ forgotPassword: (email: string) => api.requestPasswordReset(email),
  resetPassword: async (email: string, token: string, password: string) => { await api.resetPassword(email,token,password); },
  acceptPrivacy: async (_version: string) => {
   await api.acceptPrivacyPolicy();

@@ -10,8 +10,8 @@ import { asset } from "@/lib/config";
 import { AdminError, adminEnvs, api, emailFor, enterCode, googleCallback, googleEnabled, googleUrl, resendCode,
   signIn, signOutOf, tokenFor, type AdminEnv } from "@/lib/admin";
 
-type Section = "overview" | "traffic" | "pending" | "users" | "activity" | "requests" | "samples" | "database" | "server";
-const SECTIONS: [Section, string][] = [["overview", "Overview"], ["traffic", "Traffic"], ["pending", "Pending review"], ["users", "Users"], ["activity", "Activity"],
+type Section = "overview" | "traffic" | "limits" | "pending" | "users" | "activity" | "requests" | "samples" | "database" | "server";
+const SECTIONS: [Section, string][] = [["overview", "Overview"], ["traffic", "Traffic"], ["limits", "Limits"], ["pending", "Pending review"], ["users", "Users"], ["activity", "Activity"],
   ["requests", "Demo requests"], ["samples", "Samples"], ["database", "Database"], ["server", "Server"]];
 
 // ---- formatting ---------------------------------------------------------------
@@ -46,6 +46,8 @@ const EVENT_LABELS: Record<string, string> = {
   "server.start": "Server started", "admin.approve": "Approved", "admin.decline": "Declined", "admin.suspend": "Suspended", "admin.unsuspend": "Unsuspended",
   "admin.delete": "Account deleted", "admin.approve_request": "Request approved", "admin.revoke_browsers": "Browsers revoked",
   "admin.sample_added": "Sample added", "admin.sample_deleted": "Sample deleted", "email.failed": "Email not delivered",
+  "auth.signup_refused": "Sign-up refused", "demo.request_refused": "Demo request refused", "admin.password_reset": "Reset link sent",
+  "admin.limits_changed": "Limits changed", "admin.uptime_check": "Uptime checked",
 };
 const eventLabel = (t: string) => EVENT_LABELS[t] || t;
 const detailText = (d: any) => (d ? Object.entries(d).map(([k, v]) => `${k.replace(/_/g, " ")}: ${v}`).join(" · ") : "");
@@ -61,7 +63,13 @@ function Tile({ label, value, note }: { label: string; value: ReactNode; note?: 
 function Problem({ error, retry }: { error: string; retry?: () => void }) {
   return <div className="adm-problem" role="alert"><p>{error}</p>{retry && <button className="adm-btn" onClick={retry}>Try again</button>}</div>;
 }
-function Loading() { return <p className="adm-muted" role="status">Loading…</p>; }
+/** "Loading…", and after a few seconds the likely reason: a server that
+ *  sleeps when idle is starting (~30 s). */
+function Loading() {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => { const t = setTimeout(() => setSlow(true), 2500); return () => clearTimeout(t); }, []);
+  return <p className="adm-muted" role="status">{slow ? "Waking the server… this usually takes under a minute." : "Loading…"}</p>;
+}
 
 /** One series of daily counts as thin bars, with a hover readout and a table
  *  for screen readers. Each chart is its own measure (no shared scale). */
@@ -188,16 +196,24 @@ function SignInPanel({ env, onDone, initial = null }: { env: AdminEnv; onDone: (
 
 // ---- data hook ---------------------------------------------------------------
 
-function useLoad<T>(load: () => Promise<T>, deps: unknown[]) {
-  const [data, setData] = useState<T | null>(null), [error, setError] = useState(""), [busy, setBusy] = useState(true);
+/** What each section last loaded, per environment, for this tab: switching
+ *  back (or between environments) shows it at once while it refreshes. */
+const loaded = new Map<string, unknown>();
+export const rememberLoaded = (key: string, value: unknown) => { loaded.set(key, value); };
+
+function useLoad<T>(load: () => Promise<T>, deps: unknown[], cacheKey?: string) {
+  const [data, setDataState] = useState<T | null>(() => (cacheKey && loaded.has(cacheKey) ? (loaded.get(cacheKey) as T) : null));
+  const [error, setError] = useState(""), [busy, setBusy] = useState(true);
   const seq = useRef(0);
+  const setData = useCallback((d: T) => { if (cacheKey) loaded.set(cacheKey, d); setDataState(d); }, [cacheKey]);
   const reload = useCallback(async () => {
     const n = ++seq.current; setBusy(true); setError("");
+    if (cacheKey) setDataState(loaded.has(cacheKey) ? (loaded.get(cacheKey) as T) : null);
     try { const d = await load(); if (n === seq.current) setData(d); }
     catch (e) { if (n === seq.current) setError((e as Error).message); }
     finally { if (n === seq.current) setBusy(false); }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, deps);
+  }, [...deps, cacheKey]);
   useEffect(() => { void reload(); }, [reload]);
   return { data, error, busy, reload, setData };
 }
@@ -205,14 +221,14 @@ function useLoad<T>(load: () => Promise<T>, deps: unknown[]) {
 // ---- sections ---------------------------------------------------------------
 
 function Overview({ env }: { env: AdminEnv }) {
-  const { data, error, busy, reload } = useLoad(() => api.overview(env), [env.id]);
+  const { data, error, busy, reload } = useLoad(() => api.overview(env), [env.id], `overview:${env.id}`);
   if (error) return <Problem error={error} retry={reload} />;
   if (!data) return <Loading />;
   const u = data.users, days = data.per_day as any[], today = days[days.length - 1] || {}, lim = data.limits;
   return (
     <div className="adm-stack" aria-busy={busy}>
       <div className="adm-tiles">
-        <Tile label="USERS" value={u.total} note={`${u.new_24h} new today · ${u.new_7d} this week`} />
+        <Tile label="MEMBERS" value={u.members ?? u.total} note={`${u.new_24h} new today · ${u.new_7d} this week`} />
         <Tile label="ONLINE NOW" value={u.online_now} note={`${u.active_24h} active in 24 h`} />
         <Tile label="PENDING REVIEW" value={u.by_status.pending} note={`${u.by_status.declined} declined · ${u.by_status.suspended} suspended`} />
         <Tile label="DEMO REQUESTS" value={u.demo_requests_pending} note={`${u.demo_requests_total} in total`} />
@@ -227,7 +243,7 @@ function Overview({ env }: { env: AdminEnv }) {
       </div>
       <div className="adm-card">
         <span className="adm-label">LIMITS · {lim.enabled ? "ON" : "OFF"}</span>
-        <p className="adm-muted">Each account: {lim.uploads_per_account} uploads, {lim.questions_per_account} questions, files up to {lim.max_upload_mb} MB and {lim.max_pages} pages.
+        <p className="adm-muted">Each account: {lim.uploads_per_account} uploads and {lim.questions_per_account} questions {lim.period === "daily" ? "a day" : "in total"}, files up to {lim.max_upload_mb} MB and {lim.max_pages} pages.
           Everyone together, per day: {lim.uploads_per_day} uploads ({data.usage_today?.upload ?? 0} used today) and {lim.questions_per_day} questions ({data.usage_today?.question ?? 0} used today).</p>
         <p className="adm-muted">API errors today: {today.errors || 0}.</p>
       </div>
@@ -261,7 +277,7 @@ function Ranked({ title, rows, label = (n: string) => n }: { title: string; rows
 
 function Traffic({ env }: { env: AdminEnv }) {
   const [days, setDays] = useState(14);
-  const { data, error, busy, reload } = useLoad(() => api.traffic(env, days), [env.id, days]);
+  const { data, error, busy, reload } = useLoad(() => api.traffic(env, days), [env.id, days], `traffic:${env.id}:${days}`);
   const range = (
     <div className="adm-seg" role="group" aria-label="Period">
       {[7, 14, 30].map((d) => <button key={d} className={days === d ? "on" : ""} aria-pressed={days === d} onClick={() => setDays(d)}>{d} days</button>)}
@@ -301,6 +317,64 @@ function Traffic({ env }: { env: AdminEnv }) {
   );
 }
 
+/** The usage limits, editable. Saved limits apply straight away. */
+function Limits({ env }: { env: AdminEnv }) {
+  const { data, error, reload, setData } = useLoad(() => api.limits(env), [env.id], `limits:${env.id}`);
+  const [form, setForm] = useState<any>(null), [saving, setSaving] = useState(false), [note, setNote] = useState("");
+  useEffect(() => { if (data) setForm(data.limits); }, [data]);
+  if (error) return <Problem error={error} retry={reload} />;
+  if (!data || !form) return <Loading />;
+  const changed = JSON.stringify(form) !== JSON.stringify(data.limits);
+  const num = (key: string, label: string, hint: string, max?: number) => (
+    <div className="adm-field">
+      <label htmlFor={`limit-${key}`}>{label}</label>
+      <input id={`limit-${key}`} type="number" min={key.startsWith("max") ? 1 : 0} max={max} required value={form[key]} aria-describedby={`limit-${key}-hint`}
+        onChange={(e) => setForm({ ...form, [key]: e.target.value === "" ? "" : Number(e.target.value) })} />
+      <small id={`limit-${key}-hint`} className="adm-muted">{hint}</small>
+    </div>
+  );
+  const save = async (e: FormEvent) => {
+    e.preventDefault(); setSaving(true); setNote("");
+    try { const r = await api.saveLimits(env, form); setData(r); setNote("Saved. The new limits apply straight away."); }
+    catch (err) { setNote((err as Error).message); } finally { setSaving(false); }
+  };
+  const daily = form.period === "daily";
+  return (
+    <form className="adm-stack adm-limits" onSubmit={save}>
+      <section className="adm-card">
+        <label className="adm-check"><input type="checkbox" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} /> Limits are on <small className="adm-muted">(the admin account is never limited)</small></label>
+      </section>
+      <section className="adm-card">
+        <span className="adm-label">EACH ACCOUNT</span>
+        <div className="adm-seg" role="group" aria-label="Account limit period">
+          <button type="button" className={!daily ? "on" : ""} aria-pressed={!daily} onClick={() => setForm({ ...form, period: "total" })}>One time (in total)</button>
+          <button type="button" className={daily ? "on" : ""} aria-pressed={daily} onClick={() => setForm({ ...form, period: "daily" })}>Every day</button>
+        </div>
+        <div className="adm-form-grid">
+          {num("uploads", "Uploads", daily ? "Per account, each day." : "Per account, ever.")}
+          {num("questions", "Questions", daily ? "Per account, each day." : "Per account, ever.")}
+          {num("max_upload_mb", "Largest file (MB)", `Up to ${data.max_upload_mb_cap} MB.`, data.max_upload_mb_cap)}
+          {num("max_pages", "Most pages per file", "Pages, slides or sheets.")}
+        </div>
+      </section>
+      <section className="adm-card">
+        <span className="adm-label">EVERYONE TOGETHER, PER DAY</span>
+        <p className="adm-muted">A safety cap on the whole site, so a burst of sign-ups can't run up costs. When it's reached, everyone waits until tomorrow.</p>
+        <div className="adm-form-grid">
+          {num("daily_uploads", "Uploads per day", "Across all accounts.")}
+          {num("daily_questions", "Questions per day", "Across all accounts.")}
+        </div>
+      </section>
+      <div className="adm-row">
+        <button className="adm-btn primary" disabled={saving || !changed}>{saving ? "Saving…" : "Save limits"}</button>
+        {changed && <button type="button" className="adm-link" onClick={() => setForm(data.limits)}>Undo changes</button>}
+        {!data.saved && <small className="adm-muted">Using the defaults from the server's settings until you save.</small>}
+      </div>
+      {note && <p className="adm-note" role="status">{note}</p>}
+    </form>
+  );
+}
+
 function UserDetail({ env, id, onClose, onChanged }: { env: AdminEnv; id: string; onClose: () => void; onChanged: () => void }) {
   const { data, error, reload } = useLoad(() => api.user(env, id), [env.id, id]);
   const [busy, setBusy] = useState(false), [note, setNote] = useState("");
@@ -325,13 +399,16 @@ function UserDetail({ env, id, onClose, onChanged }: { env: AdminEnv; id: string
       <div className="adm-drawer-head"><div><span className="adm-label">ACCOUNT · {env.name.toUpperCase()}</span><h2>{u.email}</h2></div><button className="adm-link" onClick={onClose}>Close</button></div>
       <div className="adm-row"><Status value={u.status} />{u.status_reason && <small className="adm-muted">Reason: {u.status_reason}</small>}</div>
       {!isAdmin && (
+        // Only what makes sense for the account's state. Pending: approve or
+        // decline. Declined: approve after all, or delete. Approved: suspend,
+        // browsers, password. Suspended: unsuspend.
         <div className="adm-actions">
-          {u.status !== "approved" && u.status !== "suspended" && <button className="adm-btn primary" disabled={busy} onClick={() => act(() => api.setStatus(env, id, "approve"), "Approved. They've been emailed.")}>Approve</button>}
+          {(u.status === "pending" || u.status === "declined") && <button className="adm-btn primary" disabled={busy} onClick={() => act(() => api.setStatus(env, id, "approve"), "Approved. They've been emailed.")}>Approve</button>}
           {u.status === "pending" && <button className="adm-btn" disabled={busy} onClick={() => act(() => api.setStatus(env, id, "decline"), "Declined. They've been sent a polite note.")}>Decline</button>}
-          {u.status === "suspended"
-            ? <button className="adm-btn" disabled={busy} onClick={() => act(() => api.setStatus(env, id, "unsuspend"), "Unsuspended.")}>Unsuspend</button>
-            : <button className="adm-btn" disabled={busy} onClick={() => { const reason = prompt("Reason for suspending (shown to you only):") ?? ""; act(() => api.setStatus(env, id, "suspend", reason || undefined), "Suspended. They're signed out everywhere."); }}>Suspend</button>}
-          <button className="adm-btn" disabled={busy || !data.trusted_browsers?.length} onClick={() => act(() => api.revokeBrowsers(env, id), "Trusted browsers revoked.")}>Revoke trusted browsers</button>
+          {u.status === "approved" && <button className="adm-btn" disabled={busy} onClick={() => { const reason = prompt("Reason for suspending (shown to you only):"); if (reason !== null) act(() => api.setStatus(env, id, "suspend", reason || undefined), "Suspended. They're signed out everywhere."); }}>Suspend</button>}
+          {u.status === "suspended" && <button className="adm-btn" disabled={busy} onClick={() => act(() => api.setStatus(env, id, "unsuspend"), "Unsuspended.")}>Unsuspend</button>}
+          {u.status === "approved" && u.has_password && <button className="adm-btn" disabled={busy} onClick={() => { if (confirm(`Email ${u.email} a link to choose a new password?`)) act(() => api.passwordReset(env, id), `Reset link sent to ${u.email}.`); }}>Send password reset link</button>}
+          {u.status === "approved" && data.trusted_browsers?.length > 0 && <button className="adm-btn" disabled={busy} onClick={() => act(() => api.revokeBrowsers(env, id), "Trusted browsers revoked.")}>Revoke trusted browsers</button>}
           <button className="adm-btn danger" disabled={busy} onClick={() => { const typed = prompt(`This permanently deletes ${u.email} and all their documents, chats, notes and highlights.\n\nType their email to confirm:`); if (typed) remove(typed); }}>Delete account</button>
         </div>
       )}
@@ -371,10 +448,10 @@ function EventRow({ e }: { e: any }) {
 }
 
 function Users({ env, pendingOnly = false }: { env: AdminEnv; pendingOnly?: boolean }) {
-  const [query, setQuery] = useState(""), [status, setStatus] = useState(pendingOnly ? "pending" : ""), [open, setOpen] = useState<string | null>(null);
+  const [query, setQuery] = useState(""), [status, setStatus] = useState(pendingOnly ? "pending" : "members"), [open, setOpen] = useState<string | null>(null);
   const [debounced, setDebounced] = useState("");
   useEffect(() => { const t = setTimeout(() => setDebounced(query), 300); return () => clearTimeout(t); }, [query]);
-  const { data, error, busy, reload } = useLoad(() => api.users(env, { query: debounced, status }), [env.id, debounced, status]);
+  const { data, error, busy, reload } = useLoad(() => api.users(env, { query: debounced, status }), [env.id, debounced, status], `users:${env.id}:${debounced}:${status}`);
   const [rowBusy, setRowBusy] = useState<string | null>(null), [note, setNote] = useState("");
   const quick = async (id: string, action: string, done: string) => {
     setRowBusy(id); setNote("");
@@ -386,7 +463,8 @@ function Users({ env, pendingOnly = false }: { env: AdminEnv; pendingOnly?: bool
         <div className="adm-filters">
           <input className="adm-search" type="search" placeholder="Search by email" aria-label="Search users" value={query} onChange={(e) => setQuery(e.target.value)} />
           <div className="adm-seg" role="group" aria-label="Status">
-            {[["", "All"], ["approved", "Approved"], ["pending", "Pending"], ["declined", "Declined"], ["suspended", "Suspended"]].map(([v, n]) =>
+            {/* Pending accounts live in Pending review; declined ones only under Declined. */}
+            {[["members", "Members"], ["approved", "Approved"], ["suspended", "Suspended"], ["declined", "Declined"]].map(([v, n]) =>
               <button key={v} className={status === v ? "on" : ""} aria-pressed={status === v} onClick={() => setStatus(v)}>{n}</button>)}
           </div>
         </div>
@@ -403,7 +481,7 @@ function Users({ env, pendingOnly = false }: { env: AdminEnv; pendingOnly?: bool
                 <td><button className="adm-link strong" onClick={() => setOpen(u.id)}>{u.email}</button>{u.is_admin && <span className="adm-tag">admin</span>}</td>
                 <td><Status value={u.status} /></td>
                 <td>{when(u.created_at)}</td>
-                <td>{u.online ? <span className="adm-online">online</span> : ago(u.last_seen_at)}</td>
+                <td>{u.status === "pending" || u.status === "declined" ? <span className="adm-muted">—</span> : u.online ? <span className="adm-online">online</span> : ago(u.last_seen_at)}</td>
                 <td className="num">{u.documents}</td><td className="num">{u.questions}</td>
                 <td>{pendingOnly
                   ? <span className="adm-row"><button className="adm-btn primary small" disabled={rowBusy === u.id} onClick={() => quick(u.id, "approve", `${u.email} approved and emailed.`)}>Approve</button>
@@ -421,11 +499,11 @@ function Users({ env, pendingOnly = false }: { env: AdminEnv; pendingOnly?: bool
 }
 
 const ACTIVITY_FILTERS: [string, string][] = [["", "All"], ["auth.login,auth.login_failed,auth.login_blocked", "Sign-ins"], ["auth.signup", "Sign-ups"],
-  ["upload", "Uploads"], ["question", "Questions"], ["session.start", "Visits"], ["demo.request", "Demo requests"], ["admin.", "Admin"], ["email.failed", "Email problems"], ["server.start", "Server"]];
+  ["upload", "Uploads"], ["question", "Questions"], ["session.start", "Visits"], ["demo.request", "Demo requests"], ["admin.", "Admin"], ["auth.signup_refused,demo.request_refused", "Refused"], ["email.failed", "Email problems"], ["server.start", "Server"]];
 
 function Activity({ env }: { env: AdminEnv }) {
   const [type, setType] = useState("");
-  const { data, error, busy, reload, setData } = useLoad(() => api.events(env, { type }), [env.id, type]);
+  const { data, error, busy, reload, setData } = useLoad(() => api.events(env, { type }), [env.id, type], `events:${env.id}:${type}`);
   const [more, setMore] = useState(false);
   const loadMore = async () => {
     if (!data?.items.length) return;
@@ -448,7 +526,7 @@ function Activity({ env }: { env: AdminEnv }) {
 }
 
 function Requests({ env }: { env: AdminEnv }) {
-  const { data, error, reload } = useLoad(() => api.demoRequests(env), [env.id]);
+  const { data, error, reload } = useLoad(() => api.demoRequests(env), [env.id], `requests:${env.id}`);
   const [busy, setBusy] = useState<string | null>(null), [note, setNote] = useState("");
   if (error) return <Problem error={error} retry={reload} />;
   if (!data) return <Loading />;
@@ -474,7 +552,7 @@ function Requests({ env }: { env: AdminEnv }) {
 }
 
 function Samples({ env }: { env: AdminEnv }) {
-  const { data, error, reload } = useLoad(() => api.samples(env), [env.id]);
+  const { data, error, reload } = useLoad(() => api.samples(env), [env.id], `samples:${env.id}`);
   const [busy, setBusy] = useState(false), [note, setNote] = useState("");
   const input = useRef<HTMLInputElement>(null);
   const upload = async (files: FileList | null) => {
@@ -522,7 +600,7 @@ function Samples({ env }: { env: AdminEnv }) {
 }
 
 function Database({ env }: { env: AdminEnv }) {
-  const { data, error, reload } = useLoad(() => api.database(env), [env.id]);
+  const { data, error, reload } = useLoad(() => api.database(env), [env.id], `database:${env.id}`);
   if (error) return <Problem error={error} retry={reload} />;
   if (!data) return <Loading />;
   const d = data.database, v = data.vectors, disk = data.storage.disk;
@@ -558,7 +636,7 @@ const dayClass = (u: number | null) => (u == null ? "none" : u >= 99.995 ? "ok" 
 
 /** Production uptime from UptimeRobot, with an on-demand check. */
 function UptimeCard({ env }: { env: AdminEnv }) {
-  const { data, error, reload } = useLoad(() => api.uptime(env), [env.id]);
+  const { data, error, reload } = useLoad(() => api.uptime(env), [env.id], `uptime:${env.id}`);
   const [check, setCheck] = useState<any>(null), [checking, setChecking] = useState(false);
   const runCheck = async () => {
     setChecking(true); setCheck(null);
@@ -623,7 +701,7 @@ function UptimeCard({ env }: { env: AdminEnv }) {
 }
 
 function Server({ env }: { env: AdminEnv }) {
-  const { data, error, reload } = useLoad(() => api.server(env), [env.id]);
+  const { data, error, reload } = useLoad(() => api.server(env), [env.id], `server:${env.id}`);
   if (error) return <Problem error={error} retry={reload} />;
   if (!data) return <Loading />;
   const deps = Object.entries(data.dependencies || {}) as [string, any][];
@@ -695,16 +773,21 @@ export default function AdminApp() {
 function Console() {
   const envs = useMemo(() => adminEnvs(), []);
   const [envId, setEnvId] = useState<string>(envs[0].id), [section, setSection] = useState<Section>("overview");
-  // The state belongs to the environment it was checked for, so switching
-  // never shows one environment's sections before the next is checked.
-  const [checked, setChecked] = useState<{ env: string; state: EnvState }>({ env: "", state: "checking" });
+  // Each environment's state is kept separately, so switching back is instant.
+  const [states, setStates] = useState<Record<string, EnvState>>({});
   const [problem, setProblem] = useState(""), [tick, setTick] = useState(0);
   const [googleCode, setGoogleCode] = useState<{ env: string; challenge: Challenge } | null>(null);
   const [finishing, setFinishing] = useState<string | null>(null);
   const env = envs.find((e) => e.id === envId) || envs[0];
   const all = envId === "all";
-  const state: EnvState = checked.env === env.id ? checked.state : "checking";
-  const setState = useCallback((value: EnvState) => setChecked({ env: env.id, state: value }), [env.id]);
+  // Confirmed as this environment's admin earlier in this tab: show it at once
+  // (the check still runs, and a refusal still signs out or explains).
+  const confirmed = (id: string) => { try { return !!tokenFor(id) && sessionStorage.getItem(`citely.admin.${id}.ok`) === "1"; } catch { return false; } };
+  const state: EnvState = states[env.id] ?? (confirmed(env.id) ? "ready" : "checking");
+  const setState = useCallback((value: EnvState) => {
+    try { value === "ready" ? sessionStorage.setItem(`citely.admin.${env.id}.ok`, "1") : sessionStorage.removeItem(`citely.admin.${env.id}.ok`); } catch { /* private browsing */ }
+    setStates((all) => ({ ...all, [env.id]: value }));
+  }, [env.id]);
 
   // #dev/users style links keep the place across reloads, and a typed or
   // linked address (or back/forward) moves to that place.
@@ -745,25 +828,25 @@ function Console() {
     }).catch((e) => { setFinishing(null); setProblem(e.message); history.replaceState(null, "", location.pathname); });
   }, [envs]);
 
-  // Start waking this environment's server the moment it's shown: it sleeps
-  // when idle and takes ~30 s to start, so by the time the password (or the
-  // Google round trip) is done it is usually up. A health read, nothing more.
+  // Start waking every environment's server as soon as the console opens:
+  // each sleeps when idle and takes ~30 s to start, so switching to one, or
+  // signing in, finds it up. A health read each, nothing more.
   useEffect(() => {
-    if (all) return;
-    api.health(env).catch(() => { /* still waking; the sign-in waits for it */ });
-  }, [env, all]);
+    for (const e of envs) api.health(e).catch(() => { /* still waking; its sections wait for it */ });
+  }, [envs]);
 
   // Is this environment signed in, and is the account its admin?
   useEffect(() => {
     if (all) return;
     let live = true;
     if (!tokenFor(env.id)) { setState("signin"); return; }
-    setState("checking");
-    api.overview(env).then(() => live && setState("ready")).catch((e: AdminError) => {
+    if (!confirmed(env.id)) setState("checking");
+    api.overview(env).then((d) => { rememberLoaded(`overview:${env.id}`, d); if (live) setState("ready"); }).catch((e: AdminError) => {
       if (!live) return;
       if (e.status === 401) setState("signin");
       else if (e.status === 403) setState("notadmin");
       else if (e.status === 404) setState("unavailable");
+      else if (e.status === null && confirmed(env.id)) { /* unreachable for now: keep what's shown; sections report their own errors */ }
       else { setState("error"); setProblem(e.message); }
     });
     return () => { live = false; };
@@ -815,6 +898,7 @@ function Console() {
               <div className="adm-head"><span className="adm-label">{env.name.toUpperCase()}{env.site ? " · " + env.site.replace(/^https?:\/\//, "") : ""}</span><h1>{SECTIONS.find(([id]) => id === section)?.[1]}</h1></div>
               {section === "overview" && <Overview env={env} />}
               {section === "traffic" && <Traffic env={env} />}
+              {section === "limits" && <Limits env={env} />}
               {section === "pending" && <Users env={env} pendingOnly />}
               {section === "users" && <Users env={env} />}
               {section === "activity" && <Activity env={env} />}

@@ -15,7 +15,7 @@ import structlog
 import uvicorn
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
@@ -25,7 +25,7 @@ import sqlite3
 
 from APP import access_control as ac
 from APP import account_access as access
-from APP import activity, auth, db, jobs, usage
+from APP import activity, auth, db, email_policy, jobs, usage
 from APP.health import DependencyMonitor
 from APP.demo_access import DemoRequest, approve_email, deliver_demo_request, notify_admin_of_pending_account
 from APP.rag import originals
@@ -462,9 +462,17 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=404, detail="Not found.")
         return {"removed": True}
 
+    @app.post("/me/away", status_code=204)
+    def away(current_user=Depends(get_current_user)) -> Response:
+        """The workspace tab was closed or hidden, or the account is signing
+        out: shown offline straight away. The next heartbeat brings it back."""
+        db.mark_away(current_user["id"])
+        return Response(status_code=204)
+
     @app.post("/me/sign-out-everywhere")
     def sign_out_everywhere(request: Request, current_user=Depends(get_current_user)) -> dict:
         db.end_all_sessions(current_user["id"])
+        db.mark_away(current_user["id"])
         activity.record("auth.signed_out_everywhere", request=request, user=current_user)
         return {"signed_out": True}
 
@@ -698,14 +706,15 @@ def create_app() -> FastAPI:
     @app.post("/demo-requests", status_code=202)
     @limiter.limit("3/hour")
     def demo_request(request: Request, payload: DemoRequest) -> dict:
-        # The button opens Citely's own site (citelyapp.tech/approve/), not this
-        # API's Azure address: a link on the sender's own domain scores better
-        # with spam filters. That page calls /access/approval below.
-        from APP.auth.email_templates import APP_PUBLIC_URL
-        approve_url = APP_PUBLIC_URL.rstrip("/") + "/approve/?token=" + quote(ac.approval_token(payload.email))
+        try:
+            ac.check_signup_email(payload.email)
+        except ac.EmailRejected as exc:
+            activity.record("demo.request_refused", request=request, email=ac.normalize_email(payload.email),
+                            detail={"reason": "disposable" if email_policy.is_disposable(payload.email) else "invalid"})
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         db.create_demo_request(payload.name, payload.email, payload.phone, payload.comment)
         activity.record("demo.request", request=request, email=ac.normalize_email(payload.email))
-        deliver_demo_request(payload, approve_url=approve_url)
+        deliver_demo_request(payload)
         return {"detail": "Demo request sent for review"}
 
     def _public_url(request: Request, path: str) -> str:
@@ -789,6 +798,9 @@ button{{font:inherit;font-weight:600;color:#fff;background:#e32c12;border:0;bord
 
         existed = (db.get_user_by_identity("github", result["provider_user_id"]) is not None
                    or db.get_user_by_email(result["email"]) is not None)
+        if not existed and email_policy.is_disposable(result["email"]):
+            activity.record("auth.signup_refused", request=request, email=result["email"], detail={"method": "github", "reason": "disposable"})
+            raise HTTPException(status_code=400, detail=email_policy.DISPOSABLE_MESSAGE)
         user_id = db.get_or_create_user_for_oauth(result["email"], "github", result["provider_user_id"],
                                                   status=access.initial_status(result["email"]))
         user = db.get_user_by_id(user_id)
@@ -807,6 +819,9 @@ button{{font:inherit;font-weight:600;color:#fff;background:#e32c12;border:0;bord
 
         existed = (db.get_user_by_identity("google", result["provider_user_id"]) is not None
                    or db.get_user_by_email(result["email"]) is not None)
+        if not existed and email_policy.is_disposable(result["email"]):
+            activity.record("auth.signup_refused", request=request, email=result["email"], detail={"method": "google", "reason": "disposable"})
+            raise HTTPException(status_code=400, detail=email_policy.DISPOSABLE_MESSAGE)
         user_id = db.get_or_create_user_for_oauth(result["email"], "google", result["provider_user_id"],
                                                   status=access.initial_status(result["email"]))
         user = db.get_user_by_id(user_id)
@@ -867,7 +882,12 @@ button{{font:inherit;font-weight:600;color:#fff;background:#e32c12;border:0;bord
         try:
             email_address = ac.check_signup_email(payload.email)
         except ac.EmailRejected as exc:
+            activity.record("auth.signup_refused", request=request, email=ac.normalize_email(payload.email),
+                            detail={"method": "email", "reason": "disposable" if email_policy.is_disposable(payload.email) else "invalid"})
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if email_policy.is_personal(email_address):
+            # Personal mailboxes sign up with Google or GitHub; passwords are for work addresses.
+            raise HTTPException(status_code=400, detail=email_policy.PERSONAL_PASSWORD_MESSAGE)
         problem = ac.password_problem(payload.password, email_address)
         if problem:
             raise HTTPException(status_code=400, detail=problem)
@@ -1027,6 +1047,12 @@ button{{font:inherit;font-weight:600;color:#fff;background:#e32c12;border:0;bord
         if last_sent is not None and (time.monotonic() - last_sent) < RESET_RESEND_COOLDOWN_SECONDS:
             raise HTTPException(status_code=429, detail="Please wait before requesting another reset email")
         _reset_last_sent[payload.email] = time.monotonic()
+
+        if email_policy.is_work(payload.email):
+            # Work accounts are reset by the admin (a link sent from the admin
+            # console). Decided by the address alone, so this says nothing
+            # about whether an account exists.
+            return {"detail": email_policy.WORK_RESET_MESSAGE, "admin_reset": True}
 
         # Every branch below returns the exact same response. What actually
         # happens server-side (a real reset link, an "use your provider"

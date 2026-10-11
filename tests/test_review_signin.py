@@ -14,6 +14,8 @@ from urllib.parse import unquote
 from fastapi.testclient import TestClient
 
 import APP.rag  # noqa: F401 — import order the app uses
+from APP import access_control as ac
+from APP import account_access as access
 from APP import activity, auth, db
 from APP.main import app, limiter
 
@@ -74,7 +76,7 @@ class Base(unittest.TestCase):
 
 class ReviewTest(Base):
     def test_anyone_can_sign_up_and_the_account_waits_for_review(self):
-        r = self.signup_and_verify("new.person@gmail.com")
+        r = self.signup_and_verify("new.person@example.org")
         self.assertEqual(r.status_code, 200)
         body = r.json()
         self.assertEqual((body["status"], body["code_required"]), ("pending", False))
@@ -84,9 +86,8 @@ class ReviewTest(Base):
         blocked = self.client.get("/documents", headers=h)
         self.assertEqual((blocked.status_code, blocked.headers["X-Citely-Account"]), (403, "pending"))
         kind, to, (email, method, url) = self.last("review")
-        self.assertEqual((to, email, method), (ADMIN, "new.person@gmail.com", "email"))
-        from APP.auth.email_templates import APP_PUBLIC_URL      # read once at startup (the deploy sets it)
-        self.assertTrue(url.startswith(APP_PUBLIC_URL.rstrip("/") + "/approve/?token="))
+        self.assertEqual((to, email, method), (ADMIN, "new.person@example.org", "email"))
+        self.assertEqual(url, "https://admin.citelyapp.tech/#dev/pending")   # straight to Pending review, this environment
 
     def test_a_pending_account_signs_in_without_a_code(self):
         self.member(status="pending")
@@ -95,22 +96,23 @@ class ReviewTest(Base):
         self.assertIsNone(self.last("login-code"))
 
     def test_the_approve_link_approves_the_account_and_tells_them(self):
-        self.signup_and_verify("new.person@gmail.com")
-        token = unquote(self.last("review")[2][2].split("token=", 1)[1])
+        self.signup_and_verify("new.person@example.org")
+        token = ac.approval_token("new.person@example.org")       # links in emails sent before the admin console
         self.assertEqual(self.client.get("/access/approval", params={"token": token}).json(),
-                         {"email": "new.person@gmail.com", "approved": False, "account": True})
+                         {"email": "new.person@example.org", "approved": False, "account": True})
         r = self.client.post("/access/approval", json={"token": token}).json()
         self.assertEqual((r["newly"], r["account"]), (True, True))
-        self.assertEqual(db.get_user_by_email("new.person@gmail.com")["status"], "approved")
-        self.assertEqual(self.last("approved")[1], "new.person@gmail.com")
+        self.assertEqual(db.get_user_by_email("new.person@example.org")["status"], "approved")
+        self.assertEqual(self.last("approved")[1], "new.person@example.org")
         self.assertIsNone(self.last("invite"))                          # not the "create your account" email
 
     def test_pre_approved_addresses_and_the_admin_start_approved(self):
-        db.approve_access("asked.first@gmail.com")
-        with patch.dict(os.environ, {"CITELY_APPROVED_EMAILS": "listed@gmail.com"}):
-            for email in ("asked.first@gmail.com", "listed@gmail.com", ADMIN):
+        db.approve_access("asked.first@example.org")
+        with patch.dict(os.environ, {"CITELY_APPROVED_EMAILS": "listed@example.org"}):
+            for email in ("asked.first@example.org", "listed@example.org"):
                 with self.subTest(email):
                     self.assertEqual(self.signup_and_verify(email).json()["status"], "approved")
+        self.assertEqual(access.initial_status(ADMIN), "approved")
         self.assertIsNone(self.last("review"))
 
     def test_admin_approve_and_decline_send_their_emails(self):
@@ -130,10 +132,10 @@ class OpenModeTest(Base):
     env = {"ACCESS_MODE": "open", "LOGIN_EMAIL_CODE": "off"}
 
     def test_open_mode_approves_everyone_and_asks_for_no_code(self):
-        r = self.signup_and_verify("judge.one@gmail.com").json()
+        r = self.signup_and_verify("judge.one@example.org").json()
         self.assertEqual(r["status"], "approved")
         self.assertIsNone(self.last("review"))
-        r = self.login("judge.one@gmail.com").json()
+        r = self.login("judge.one@example.org").json()
         self.assertEqual((r["code_required"], bool(r["access_token"])), (False, True))
 
 
@@ -259,7 +261,7 @@ class EmailTemplatesTest(unittest.TestCase):
         from APP.auth import email_templates as t
         cases = {
             "login": (t.login_code_html("482913"), "482913", "Confirm it"),
-            "review": (t.new_account_html(email="a@b.com", method="Google", approve_url="https://citelyapp.tech/approve/?token=x"), "Approve account", "a@b.com"),
+            "review": (t.new_account_html(email="a@b.com", method="Google", review_url="https://admin.citelyapp.tech/#prod/pending"), "Review in admin", "a@b.com"),
             "approved": (t.account_approved_html(email="a@b.com"), "You're in.", "Sign in to Citely"),
             "declined": (t.account_declined_html(email="a@b.com"), "Thank you for your interest.", "Try the demo"),
         }

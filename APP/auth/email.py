@@ -119,17 +119,19 @@ def send_login_code_email(to_address: str, code: str) -> None:
                  wait=False, kind="sign-in code")
 
 
-def send_new_account_review_email(admin_address: str, email: str, method: str, approve_url: str) -> None:
+def send_new_account_review_email(admin_address: str, email: str, method: str, review_url: str) -> None:
     from APP.auth import email_templates as t
-    send_message(admin_address, t.new_account_subject(email), t.new_account_plaintext(email=email, method=method, approve_url=approve_url),
-                 t.new_account_html(email=email, method=method, approve_url=approve_url), reply_to=email)
+    send_message(admin_address, t.new_account_subject(email), t.new_account_plaintext(email=email, method=method, review_url=review_url),
+                 t.new_account_html(email=email, method=method, review_url=review_url), reply_to=email, wait=False, kind="new account (to admin)")
 
 
 def send_account_approved_email(to_address: str) -> None:
     from APP.auth import email_templates as t
-    send_message(to_address, t.ACCOUNT_APPROVED_SUBJECT, t.account_approved_plaintext(email=to_address), t.account_approved_html(email=to_address))
+    send_message(to_address, t.ACCOUNT_APPROVED_SUBJECT, t.account_approved_plaintext(email=to_address), t.account_approved_html(email=to_address),
+                 wait=False, kind="account approved")
 
 
 def send_account_declined_email(to_address: str) -> None:
     from APP.auth import email_templates as t
-    send_message(to_address, t.ACCOUNT_DECLINED_SUBJECT, t.account_declined_plaintext(email=to_address), t.account_declined_html(email=to_address))
+    send_message(to_address, t.ACCOUNT_DECLINED_SUBJECT, t.account_declined_plaintext(email=to_address), t.account_declined_html(email=to_address),
+                 wait=False, kind="account declined")

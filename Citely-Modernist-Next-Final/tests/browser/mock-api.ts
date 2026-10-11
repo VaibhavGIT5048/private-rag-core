@@ -34,6 +34,7 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
     {id: 'doc2', filename: 'Beta report.txt', pages: 1, ingested_at: '2026-10-01'},
   ];
   const heartbeats: any[] = [];
+  const aways: number[] = [];                                   // POST /me/away (tab hidden/closed, sign-out)
   const account = {status: opts.account?.status || 'approved', trusted: [] as any[], signedOutEverywhere: 0};
   const token = () => 'e30.' + Buffer.from(JSON.stringify({exp: 9999999999})).toString('base64') + '.t';
   const signedInAs = (email: string, extra: any = {}) => ({access_token: token(), user_id: 'u1', email, privacy_policy_accepted: true, status: account.status, ...extra});
@@ -153,6 +154,7 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
       else data = {conversation_id: conv, workspace_id: 'org', ...(notes.get(conv) || {content: '', revision: 0})};
     }
     else if (path === '/me/heartbeat') { heartbeats.push(req.postDataJSON()); data = {ok: true, status: 'approved'}; }
+    else if (path === '/me/away') { aways.push(Date.now() - t0); data = {}; }
     else if (path === '/me/usage') {
       if (opts.usage) data = opts.usage; else { status = 404; data = {detail: 'Not found'}; }
     }
@@ -166,7 +168,7 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
     else { status = 404; data = {detail: 'Unexpected mock path ' + path}; }
     await route.fulfill({status, contentType: 'application/json', headers, body: JSON.stringify(data)});
   });
-  return {log, records, notes, ingested, heartbeats, account};
+  return {log, records, notes, ingested, heartbeats, aways, account};
 }
 
 export async function signedIn(page: Page) {

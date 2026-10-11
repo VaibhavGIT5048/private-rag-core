@@ -22,6 +22,7 @@ async function setup(page:Page,sources=[range('first',0,327),range('second',328,
   else if(path.endsWith('/notes')){if(state.failNotes){status=503;data={detail:'Notes loading failed'}}else if(req.method()==='PUT'){const body=req.postDataJSON();state.writes.push(body);if(body.expected_revision!==state.note.revision){status=409;data={detail:'These notes were changed elsewhere'}}else{state.note={...state.note,content:body.content,revision:state.note.revision+1};state.versions.unshift({...state.note,created_at:'2026-09-19',created_by:'test-owner'});data=state.note}}else data=state.note;}
   else if(path==='/me/usage')data={limited:false};
   else if(path==='/me/heartbeat')data={ok:true,status:'approved'};
+  else if(path==='/me/away')data={};
   else throw Error('Unexpected API request '+path);
   await route.fulfill({status,contentType:'application/json',body:JSON.stringify(data)});
  });

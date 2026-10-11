@@ -64,11 +64,11 @@ class PasswordResetTestBase(unittest.TestCase):
         db.DB_PATH = self._original_db_path
         self._tmpdir.cleanup()
 
-    def _create_password_user(self, email="user@example.com", password="hunter2222"):
+    def _create_password_user(self, email="user@gmail.com", password="hunter2222"):
         user_id = db.create_user(email, password_hash=auth.hash_password(password), email_verified=True)
         return user_id
 
-    def _create_oauth_user(self, email="oauth@example.com"):
+    def _create_oauth_user(self, email="oauth@gmail.com"):
         return db.get_or_create_user_for_oauth(email, "github", "gh-provider-id-123")
 
     def _request_reset(self, email):
@@ -208,51 +208,66 @@ class SessionInvalidationTests(PasswordResetTestBase):
 
 class RouteEnumerationSafetyTests(PasswordResetTestBase):
     def test_unknown_and_oauth_only_responses_are_identical(self):
-        self._create_oauth_user("oauthonly@example.com")
+        self._create_oauth_user("oauthonly@gmail.com")
 
-        unknown_resp = self._request_reset("no-such-account@example.com")
+        unknown_resp = self._request_reset("no-such-account@gmail.com")
         main_module._reset_last_sent.clear()
         main_module.limiter.reset()
-        oauth_resp = self._request_reset("oauthonly@example.com")
+        oauth_resp = self._request_reset("oauthonly@gmail.com")
 
         self.assertEqual(unknown_resp.status_code, oauth_resp.status_code)
         self.assertEqual(unknown_resp.json(), oauth_resp.json())
 
     def test_password_account_gets_same_response_shape(self):
-        self._create_password_user("haspassword@example.com")
-        resp = self._request_reset("haspassword@example.com")
+        self._create_password_user("haspassword@gmail.com")
+        resp = self._request_reset("haspassword@gmail.com")
         self.assertEqual(resp.status_code, 202)
         self.assertEqual(resp.json(), {"detail": "If that account exists, a password reset email has been sent"})
 
     def test_password_account_actually_gets_a_reset_email_oauth_does_not(self):
-        self._create_password_user("realuser@example.com")
-        self._create_oauth_user("oauthuser@example.com")
+        self._create_password_user("realuser@gmail.com")
+        self._create_oauth_user("oauthuser@gmail.com")
 
-        self._request_reset("realuser@example.com")
+        self._request_reset("realuser@gmail.com")
         main_module._reset_last_sent.clear()
         main_module.limiter.reset()
-        self._request_reset("oauthuser@example.com")
+        self._request_reset("oauthuser@gmail.com")
 
         self.assertEqual(len(self.sent_reset_emails), 1)
-        self.assertEqual(self.sent_reset_emails[0][0], "realuser@example.com")
-        self.assertEqual(self.sent_oauth_notices, ["oauthuser@example.com"])
+        self.assertEqual(self.sent_reset_emails[0][0], "realuser@gmail.com")
+        self.assertEqual(self.sent_oauth_notices, ["oauthuser@gmail.com"])
+
+    def test_work_addresses_are_reset_by_the_admin_and_the_answer_reveals_nothing(self):
+        # Self-service reset is for personal addresses; a work account's
+        # password is reset from the admin console. The answer depends only
+        # on the address, so it says nothing about whether an account exists.
+        self._create_password_user("member@acme-corp.example")
+        existing = self._request_reset("member@acme-corp.example")
+        main_module._reset_last_sent.clear()
+        main_module.limiter.reset()
+        unknown = self._request_reset("nobody@acme-corp.example")
+        self.assertEqual(existing.status_code, 202)
+        self.assertEqual(existing.json(), unknown.json())
+        self.assertTrue(existing.json()["admin_reset"])
+        self.assertIn("Citely administrator", existing.json()["detail"])
+        self.assertEqual(self.sent_reset_emails, [])
 
     def test_unknown_email_sends_nothing(self):
-        self._request_reset("nobody@example.com")
+        self._request_reset("nobody@gmail.com")
         self.assertEqual(self.sent_reset_emails, [])
         self.assertEqual(self.sent_oauth_notices, [])
 
 
 class RateLimitingTests(PasswordResetTestBase):
     def test_repeated_requests_are_rate_limited(self):
-        self._create_password_user("ratelimited@example.com")
-        statuses = [self._request_reset("ratelimited@example.com").status_code for _ in range(8)]
+        self._create_password_user("ratelimited@gmail.com")
+        statuses = [self._request_reset("ratelimited@gmail.com").status_code for _ in range(8)]
         self.assertIn(429, statuses)
 
 
 class FullRoundTripTests(PasswordResetTestBase):
     def test_request_then_reset_then_sign_in_with_new_password(self):
-        email = "roundtrip@example.com"
+        email = "roundtrip@gmail.com"
         self._create_password_user(email, password="originalpass1")
 
         req = self._request_reset(email)
@@ -275,7 +290,7 @@ class FullRoundTripTests(PasswordResetTestBase):
         self.assertIn("access_token", new_login.json())
 
     def test_reused_token_rejected_via_http(self):
-        email = "reuse@example.com"
+        email = "reuse@gmail.com"
         self._create_password_user(email, password="originalpass1")
         self._request_reset(email)
         token = self._latest_token_for(email)
@@ -290,7 +305,7 @@ class FullRoundTripTests(PasswordResetTestBase):
         self.assertEqual(second.status_code, 400)
 
     def test_expired_token_rejected_via_http(self):
-        email = "expired@example.com"
+        email = "expired@gmail.com"
         user_id = self._create_password_user(email, password="originalpass1")
         token = auth.generate_reset_token()
         db.create_password_reset_token(user_id, auth.hash_reset_token(token), ttl_minutes=0)

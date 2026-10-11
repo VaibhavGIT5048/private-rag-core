@@ -20,11 +20,13 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 from APP import access_control as ac
 from APP import activity, db, traffic, uptime, usage
-from APP.auth import get_current_user
+from APP.auth import generate_reset_token, get_current_user, hash_reset_token
 from APP.auth import email as mail
 from APP.demo_access import _send, approve_email
 from APP.rag import originals
@@ -109,7 +111,7 @@ def overview(days: int = 14) -> dict:
         "users": counts,
         "per_day": series,
         "limits": {
-            "enabled": usage.enabled(),
+            "enabled": usage.enabled(), "period": usage.period(),
             "uploads_per_account": lim[usage.UPLOAD]["account"], "questions_per_account": lim[usage.QUESTION]["account"],
             "uploads_per_day": lim[usage.UPLOAD]["daily"], "questions_per_day": lim[usage.QUESTION]["daily"],
             "max_upload_mb": usage.max_upload_bytes() // (1024 * 1024), "max_pages": usage.max_pages(),
@@ -124,14 +126,18 @@ def overview(days: int = 14) -> dict:
 
 @router.get("/users")
 def users(query: str = "", status: str | None = None, limit: int = 50, offset: int = 0) -> dict:
-    if status and status not in db.ACCOUNT_STATUSES:
+    if status and status != "members" and status not in db.ACCOUNT_STATUSES:
         raise HTTPException(status_code=400, detail="Unknown status.")
     rows, total = db.admin_user_list(query, status, limit, offset)
     online_since = _iso(datetime.now(timezone.utc) - timedelta(minutes=ONLINE_MINUTES))
     items = []
     for r in rows:
         item = _user_summary(r)
-        item["online"] = bool(item.get("last_seen_at")) and item["last_seen_at"] >= online_since
+        # Online only means something for members, and only until they leave
+        # (tab closed or hidden, or signed out).
+        item["online"] = (item["status"] in ("approved", "suspended") and bool(item.get("last_seen_at"))
+                          and item["last_seen_at"] >= online_since
+                          and (not item.get("away_at") or item["away_at"] < item["last_seen_at"]))
         items.append(item)
     return {"total": total, "items": items}
 
@@ -193,6 +199,20 @@ def revoke_browsers(user_id: str, request: Request, admin=Depends(require_admin)
     removed = db.forget_trusted_browsers(user_id)
     activity.record("admin.revoke_browsers", request=request, user=admin, detail={"target": user["email"], "removed": removed})
     return {"id": user_id, "removed": removed}
+
+
+@router.post("/users/{user_id}/password-reset")
+def send_password_reset(user_id: str, request: Request, admin=Depends(require_admin)) -> dict:
+    """Emails the account a one-time link to choose a new password. Work
+    accounts can only reset this way; the admin never sees the password."""
+    user = _target(user_id, admin)
+    if not user["password_hash"]:
+        raise HTTPException(status_code=400, detail="This account signs in with Google or GitHub, so it has no password to reset.")
+    token = generate_reset_token()
+    db.create_password_reset_token(user_id, hash_reset_token(token))
+    mail.send_password_reset_email(user["email"], token)
+    activity.record("admin.password_reset", request=request, user=admin, detail={"target": user["email"]})
+    return {"id": user_id, "sent_to": user["email"]}
 
 
 class DeleteAccount(BaseModel):
@@ -264,6 +284,37 @@ def site_traffic(days: int = 14) -> dict:
         # Shown on the page as the reason, and logged: never an empty chart.
         logger.warning("admin_traffic_unavailable", error=str(exc))
         raise HTTPException(status_code=502, detail=str(exc)) from None
+
+
+# --------------------------------------------------------------------------- #
+# Usage limits (editable; saved settings take precedence over the environment)
+# --------------------------------------------------------------------------- #
+
+class Limits(BaseModel):
+    enabled: bool
+    uploads: int = Field(ge=0, le=10_000)
+    questions: int = Field(ge=0, le=100_000)
+    period: Literal["total", "daily"]
+    daily_uploads: int = Field(ge=0, le=1_000_000)
+    daily_questions: int = Field(ge=0, le=1_000_000)
+    max_upload_mb: int = Field(ge=1, le=max(1, MAX_SAMPLE_BYTES // (1024 * 1024)))
+    max_pages: int = Field(ge=1, le=5_000)
+
+
+@router.get("/limits")
+def get_limits() -> dict:
+    saved = db.get_setting(usage.SETTING_KEY)
+    return {"limits": usage.settings(), "defaults": usage.defaults(), "saved": saved is not None,
+            "max_upload_mb_cap": MAX_SAMPLE_BYTES // (1024 * 1024)}
+
+
+@router.put("/limits")
+def put_limits(body: Limits, request: Request, admin=Depends(require_admin)) -> dict:
+    before = usage.settings()
+    after = usage.save_settings(body.model_dump())
+    changed = {k: [before.get(k), v] for k, v in after.items() if before.get(k) != v}
+    activity.record("admin.limits_changed", request=request, user=admin, detail={k: f"{a} → {b}" for k, (a, b) in changed.items()} or None)
+    return {"limits": after, "defaults": usage.defaults(), "saved": True, "max_upload_mb_cap": MAX_SAMPLE_BYTES // (1024 * 1024)}
 
 
 # --------------------------------------------------------------------------- #

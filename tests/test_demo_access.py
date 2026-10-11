@@ -84,7 +84,7 @@ class DemoAccessTests(unittest.TestCase):
 class DesignedEmailTest(unittest.TestCase):
     def test_request_email_has_html_reply_to_and_escapes_visitor_text(self):
         from APP.auth import email_templates as t
-        html = t.access_request_html(name='<b>Eve</b>', email='eve@example.org', phone='+1 555', reason='<script>x</script>', approve_url='https://citelyapp.tech/a?t=1')
+        html = t.access_request_html(name='<b>Eve</b>', email='eve@example.org', phone='+1 555', reason='<script>x</script>', review_url='https://admin.citelyapp.tech/#prod/requests')
         self.assertNotIn('<script>x</script>', html)
         self.assertNotIn('<b>Eve</b>', html)
         self.assertIn('&lt;b&gt;Eve&lt;/b&gt;', html)
@@ -95,6 +95,6 @@ class DesignedEmailTest(unittest.TestCase):
     def test_every_email_has_a_plain_text_part_and_location(self):
         from APP.auth import email_templates as t
         for text in (t.otp_plaintext('123456'), t.reset_password_plaintext('https://x/r'), t.oauth_only_reset_plaintext(),
-                     t.access_approved_plaintext(email='a@b.co'), t.access_request_plaintext(name='A', email='a@b.co', phone='1', reason='r', approve_url=None)):
+                     t.access_approved_plaintext(email='a@b.co'), t.access_request_plaintext(name='A', email='a@b.co', phone='1', reason='r', review_url=None)):
             self.assertIn('Dwarka, New Delhi', text)
             self.assertNotIn('MRIIRS', text)

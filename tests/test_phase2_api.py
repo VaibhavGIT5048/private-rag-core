@@ -1,7 +1,11 @@
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+from APP import db
 from APP.auth import get_current_user
 from APP.main import app
 from APP.schemas import HealthStatus, QueryResponse, SourceChunk
@@ -25,6 +29,13 @@ class FakeService:
 
 class Phase2ApiTests(unittest.TestCase):
     def setUp(self):
+        # Its own database: the question limits are read from it.
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        p = patch.object(db, "DB_PATH", Path(tmp.name) / "rag.db")
+        p.start()
+        self.addCleanup(p.stop)
+        db.init_db()
         app.state.rag_service = FakeService()
         # Auth is exercised separately (OAuth exchange, OTP flow, JWT
         # decoding) — these route-level tests stub the identity so they

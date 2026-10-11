@@ -181,6 +181,17 @@ export async function request<T>(path: string, opts: RequestOptions): Promise<T>
 
 /** Bearer token on every authenticated route. Replaces the old X-Api-Key
  *  shared secret, which was a static string rather than real auth. */
+/** Tells the server this tab has gone (closed, hidden, or signing out), so
+ *  the admin console shows the account offline straight away. keepalive lets
+ *  the request finish while the page unloads; nothing waits for it. */
+export function markAway() {
+  const token = getToken()
+  if (!token) return
+  try {
+    void fetch(API_BASE_URL + '/me/away', { method: 'POST', keepalive: true, headers: { Authorization: 'Bearer ' + token } }).catch(() => {})
+  } catch { /* unloading: best effort */ }
+}
+
 export function authHeaders(extra?: Record<string, string>): Record<string, string> {
   const token = getToken()
   return token ? { ...extra, Authorization: `Bearer ${token}` } : { ...extra }
@@ -257,7 +268,7 @@ export function resendOtp(email: string) {
 }
 
 export function requestPasswordReset(email: string) {
-  return request<{ detail: string }>(ROUTES.authRequestPasswordReset, {
+  return request<{ detail: string; admin_reset?: boolean }>(ROUTES.authRequestPasswordReset, {
     method: 'POST',
     headers: jsonHeaders,
     body: JSON.stringify({ email }),

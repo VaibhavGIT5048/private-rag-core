@@ -67,6 +67,14 @@ const bridge = {
   const beat = () => send('/me/heartbeat', 'POST', {first: firstBeat, timezone, path: location.pathname})
     .then(() => { firstBeat = false; markServerReady(); }, health);
   whilePresent({ run: () => { void (awake ? beat() : health()); } });
+  // Online means the workspace is open and in front of someone: hiding or
+  // closing the tab marks the account away at once, coming back marks it
+  // online again (instead of waiting minutes for the next heartbeat).
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') api.markAway();
+    else if (awake) void beat();
+  });
+  addEventListener('pagehide', () => api.markAway());
   // Wait for a scale-to-zero backend before the first read, instead of letting
   // that read time out mid-wake. Bounded; a timeout reaches boot()'s Retry.
   let ticker: ReturnType<typeof setInterval> | undefined;

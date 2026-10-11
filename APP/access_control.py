@@ -121,6 +121,10 @@ def _domain_receives_mail(domain: str) -> bool:
     return False
 
 
+DISPOSABLE_MESSAGE = ("Temporary or disposable email addresses can't be used with Citely. "
+                      "Please use your work email, or continue with Google or GitHub.")
+
+
 def check_signup_email(email: str) -> str:
     """Returns the normalized email, or raises EmailRejected with a message
     that can be shown to the person."""
@@ -130,7 +134,7 @@ def check_signup_email(email: str) -> str:
         raise EmailRejected("Enter a valid email address.")
     domain = match.group("domain")
     if is_disposable(domain):
-        raise EmailRejected("Temporary or disposable email addresses can't be used. Please use your regular email.")
+        raise EmailRejected(DISPOSABLE_MESSAGE)
     if not _domain_receives_mail(domain):
         raise EmailRejected("That email domain doesn't receive mail. Check the address and try again.")
     return email

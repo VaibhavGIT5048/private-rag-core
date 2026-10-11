@@ -187,16 +187,31 @@ class SignupApiTest(Isolated):
         self.sent.assert_not_called()
 
     def test_the_admin_needs_no_approval(self):
-        self.assertEqual(self.signup("citelyapp.tech@gmail.com").status_code, 201)
+        with patch.dict(os.environ, {"CITELY_ADMIN_EMAILS": "admin@citely-test.org"}):
+            self.assertEqual(self.signup("admin@citely-test.org").status_code, 201)
         self.sent.assert_called_once()
 
+    def test_personal_addresses_sign_up_with_google_or_github(self):
+        r = self.signup("john.doe@gmail.com")
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("Google or GitHub", r.json()["detail"])
+        self.sent.assert_not_called()
+        with db._connect() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM pending_signups").fetchone()[0], 0)
+
+    def test_temporary_addresses_are_refused_before_any_code(self):
+        r = self.signup("sociro8819@calirona.com")
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("Temporary or disposable", r.json()["detail"])
+        self.sent.assert_not_called()
+
     def test_one_inbox_cannot_hold_two_accounts(self):
-        db.approve_access("john.doe@gmail.com")
+        db.approve_access("john.doe@example.org")
         with patch("APP.main.auth.generate_otp_code", return_value="123456"):
-            self.assertEqual(self.signup("john.doe@gmail.com").status_code, 201)
-        self.assertEqual(self.client.post("/auth/verify-otp", json={"email": "john.doe@gmail.com", "code": "123456"}).status_code, 200)
+            self.assertEqual(self.signup("john.doe@example.org").status_code, 201)
+        self.assertEqual(self.client.post("/auth/verify-otp", json={"email": "john.doe@example.org", "code": "123456"}).status_code, 200)
         self.sent.reset_mock()
-        r = self.signup("johndoe+again@gmail.com")
+        r = self.signup("john.doe+again@example.org")
         self.assertEqual(r.status_code, 201)               # same answer, so it can't probe which inboxes exist
         self.sent.assert_not_called()                      # but no code, and no second account
         with db._connect() as conn:
@@ -224,13 +239,13 @@ class SignupApiTest(Isolated):
                 self.assertEqual(self.signup("judge@example.org", turnstile_token="ok").status_code, 201)
 
     def test_verification_and_sign_in_work_however_the_address_is_spelled(self):
-        db.approve_access("john.doe@gmail.com")
+        db.approve_access("john.doe@example.org")
         with patch("APP.main.auth.generate_otp_code", return_value="123456"):
-            self.signup("john.doe@gmail.com")
-        r = self.client.post("/auth/verify-otp", json={"email": "JohnDoe@Gmail.com", "code": "123456"})
+            self.signup("john.doe@example.org")
+        r = self.client.post("/auth/verify-otp", json={"email": "John.Doe@Example.org", "code": "123456"})
         self.assertEqual(r.status_code, 200)
-        self.assertEqual(r.json()["email"], "john.doe@gmail.com")
-        r = self.client.post("/auth/login", json={"email": "johndoe@gmail.com", "password": STRONG})
+        self.assertEqual(r.json()["email"], "john.doe@example.org")
+        r = self.client.post("/auth/login", json={"email": "john.doe+work@example.org", "password": STRONG})
         self.assertEqual(r.status_code, 200)
 
     def test_resetting_to_a_weak_password_is_refused(self):
@@ -255,19 +270,32 @@ class ApprovalFlowTest(Isolated):
         self.addCleanup(p.stop)
 
     def request_access(self):
+        """Sends a demo request; returns the approval token older emails carried
+        (the /approve links in emails already sent keep working)."""
         r = self.client.post("/demo-requests", json={"name": "Judge", "email": "judge@example.org", "phone": "+91 9876543210", "comment": "Hackathon judging"})
         self.assertEqual(r.status_code, 202)
         message = self.mail.begin_send.call_args.args[0]
         self.assertEqual(message["recipients"]["to"], [{"address": "citelyapp.tech@gmail.com"}])
-        return re.search(r"(https://citelyapp\.tech/approve/\?token=\S+)", message["content"]["plainText"]).group(1)
+        return ac.approval_token("judge@example.org")
 
-    def test_the_approve_button_opens_citelys_own_site(self):
-        link = self.request_access()
-        self.assertTrue(link.startswith("https://citelyapp.tech/approve/?token="))
-        self.assertNotIn("azurecontainerapps", self.mail.begin_send.call_args.args[0]["content"]["html"])
+    def test_the_request_email_links_straight_to_the_admin_console(self):
+        with patch.dict(os.environ, {"APP_PUBLIC_URL": "https://dev.citelyapp.tech/"}):
+            self.request_access()
+        message = self.mail.begin_send.call_args.args[0]
+        self.assertIn("https://admin.citelyapp.tech/#dev/requests", message["content"]["plainText"])
+        self.assertIn("https://admin.citelyapp.tech/#dev/requests", message["content"]["html"])
+        self.assertNotIn("/approve/?token=", message["content"]["plainText"])
+        self.assertNotIn("azurecontainerapps", message["content"]["html"])
+
+    def test_temporary_addresses_cannot_request_a_demo(self):
+        r = self.client.post("/demo-requests", json={"name": "X", "email": "sociro8819@calirona.com", "phone": "+91 9876543210", "comment": "hi"})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("Temporary or disposable", r.json()["detail"])
+        self.mail.begin_send.assert_not_called()
+        self.assertEqual(db.list_demo_requests(None), [])
 
     def test_site_approval_end_to_end(self):
-        token = unquote(self.request_access().split("token=", 1)[1])
+        token = self.request_access()
         status = self.client.get("/access/approval", params={"token": token})
         self.assertEqual(status.json(), {"email": "judge@example.org", "approved": False, "account": False})
         self.assertFalse(db.is_access_approved("judge@example.org"))       # looking approves nobody
@@ -285,7 +313,7 @@ class ApprovalFlowTest(Isolated):
 
     def test_one_click_approval_end_to_end(self):
         # Links already sent before the move to the site still work.
-        token = unquote(self.request_access().split("token=", 1)[1])
+        token = self.request_access()
         page = self.client.get("/access/approve", params={"token": token})
         self.assertEqual(page.status_code, 200)
         self.assertIn("Approve access?", page.text)

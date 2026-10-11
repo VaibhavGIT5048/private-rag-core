@@ -1,3 +1,4 @@
+# Disposable email domains: union of earlier snapshots and disposable-email-domains (CC0), 2026-10-11.
 0-mail.com
 0-mailer.dynv6.net
 000-webmail.myhome-server.de
@@ -120,6 +121,7 @@
 17tb.io.vn
 1820mail.vip
 189.email
+18lover.com
 18t5b.shop
 191117636.cfd
 191mariobet.com
@@ -380,6 +382,7 @@ aaago.cyou
 aabkmail.com
 aachendate.de
 aaconservation.org
+aahzz.com
 aakingcompany.shop
 aakk.link
 aakkmail.com
@@ -577,6 +580,7 @@ aifreeuk.com
 aifreeuk.info
 aifreeuk.net
 aifreeuk.store
+aigcdog.com
 aihubtools.space
 aihuohua.online
 aikunkun.com
@@ -881,6 +885,7 @@ atmemail.top
 atnet.top
 atnetcloud.space
 atnextmail.com
+atomauto.vn
 atombomb.online
 attnetwork.com
 atxc.space
@@ -1458,6 +1463,7 @@ calendro.fr.nf
 california.edu.pl
 californiafitnessdeals.com
 calima.asso.st
+calirona.com
 calmriver.info
 calvarystreetisa.org
 cam4you.cc
@@ -1755,6 +1761,7 @@ completegolfswing.com
 compressjpg.io
 comwest.de
 comyze.org
+comzx.com
 concu.net
 conf.work
 confmin.com
@@ -1779,6 +1786,7 @@ coolandwacky.us
 coolimpool.org
 cooljump.org
 copyhome.win
+copytosh.com
 coralhost.my
 corbyrise.com
 coreclip.com
@@ -3542,6 +3550,7 @@ gs-arc.org
 gsoleyfoyle.org.uk
 gsredcross.org
 gsrv.co.uk
+gsttony.shop
 gsxstring.ga
 gthyjuytr.dynv6.net
 gts.cc.cd
@@ -3662,6 +3671,7 @@ helpinghandtaxcenter.org
 helpjobs.ru
 helpthechildren.uk
 heocondeisng.cc
+herclan.com
 herilev.top
 herlan.co.uk
 heros3.com
@@ -4361,6 +4371,7 @@ kakaveo3.io.vn
 kakslsie.store
 kalapi.org
 kalquoris.cfd
+kalwa.fun
 kamen-market.ru
 kamete.org
 kampret.asia
@@ -4650,6 +4661,7 @@ ldop.com
 ldtp.com
 le-tim.ru
 leadwizzer.com
+leafflip.com
 lebetrust.org
 lecn.beer
 lee.mx
@@ -4709,6 +4721,7 @@ lillemap.net
 lilo.me
 lilspam.com
 lilsuite.id
+limcil.cyou
 lindenbaumjapan.com
 link2mail.net
 linkcoll.my.id
@@ -5913,6 +5926,7 @@ notsharingmy.info
 novacontigencia.xyz
 novaemail.com
 novaprime.vip
+novaspherelabs.store
 novasub.click
 novyrix.cfd
 now.im
@@ -7996,6 +8010,7 @@ tqosi.com
 trackden.com
 tradermail.info
 tradingview.my.id
+tradr.space
 trainthem2fish.co.uk
 tramynguyen.net
 tranceversal.com
@@ -8085,6 +8100,7 @@ trustcheck.cc
 trustdomainvn.us
 trustedadmin2.shop
 trustedadmindns.site
+trusteddns.online
 trustguru.vip
 trusticloud.us
 trustmailold.us
@@ -8404,6 +8420,7 @@ viralplays.com
 virelio.cfd
 virgilian.com
 virginsrus.xyz
+virtual-hipster.com
 virtualemail.info
 virtualminerals.com
 visal007.tk
@@ -8672,6 +8689,7 @@ willselfdestruct.com
 wimsg.com
 windsurfcom.shop
 winemaven.info
+wingsai.online
 winocs.com
 wins.com.br
 wintersgf.store
@@ -9110,6 +9128,7 @@ zhizhiwei.fun
 zhjjq.tech
 zhorachu.com
 zhousj.eu.org
+ziell.my.id
 zik.dj
 zikzak.site
 zimf.hair
@@ -9138,6 +9157,7 @@ zoemail.com
 zoemail.net
 zoemail.org
 zoetropes.org
+zohobillings.com
 zolamin.com
 zolmiu.cfd
 zombie-hive.com
