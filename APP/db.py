@@ -64,6 +64,19 @@ CREATE TABLE IF NOT EXISTS documents (
     indexed_chunks INTEGER
 );
 
+-- Summaries already written, so asking again is instant. The key covers the
+-- owner, the documents and their current index, the question and the prompt
+-- version, so a re-uploaded file or a changed prompt never gets an old answer.
+CREATE TABLE IF NOT EXISTS answer_cache (
+    cache_key TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
+    document_ids TEXT NOT NULL,
+    answer TEXT NOT NULL,
+    sources_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_answer_cache_owner ON answer_cache(owner_id);
+
 CREATE TABLE IF NOT EXISTS chat_turns (
     id TEXT PRIMARY KEY,
     document_id TEXT NOT NULL REFERENCES documents(id),
@@ -765,6 +778,8 @@ def delete_document(document_id: str, owner_id: str) -> bool:
                 (row["original_bytes"], owner_id),
             )
         conn.execute("DELETE FROM chat_turns WHERE document_id = ? AND owner_id = ?", (document_id, owner_id))
+        conn.execute("DELETE FROM answer_cache WHERE owner_id = ? AND (',' || document_ids || ',') LIKE ?",
+                     (owner_id, f"%,{document_id},%"))
         # Highlights anchor into this document's text; keeping them would leave
         # saved evidence pointing at a document that no longer exists.
         conn.execute("DELETE FROM annotations WHERE document_id = ? AND owner_id = ?", (document_id, owner_id))
@@ -772,6 +787,28 @@ def delete_document(document_id: str, owner_id: str) -> bool:
             "DELETE FROM documents WHERE id = ? AND owner_id = ?", (document_id, owner_id)
         )
         return cur.rowcount > 0
+
+
+# --------------------------------------------------------------------------- #
+# Remembered summaries
+# --------------------------------------------------------------------------- #
+
+ANSWER_CACHE_DAYS = 30
+
+
+def cached_answer(cache_key: str, owner_id: str):
+    with _connect() as conn:
+        return conn.execute("SELECT answer, sources_json FROM answer_cache WHERE cache_key = ? AND owner_id = ? AND created_at >= ?",
+                            (cache_key, owner_id, (datetime.now(timezone.utc) - timedelta(days=ANSWER_CACHE_DAYS)).isoformat())).fetchone()
+
+
+def remember_answer(cache_key: str, owner_id: str, document_ids: list[str], answer: str, sources_json: str) -> None:
+    now = datetime.now(timezone.utc)
+    with _connect() as conn:
+        conn.execute("INSERT INTO answer_cache (cache_key, owner_id, document_ids, answer, sources_json, created_at) VALUES (?, ?, ?, ?, ?, ?) "
+                     "ON CONFLICT(cache_key) DO UPDATE SET answer = excluded.answer, sources_json = excluded.sources_json, created_at = excluded.created_at",
+                     (cache_key, owner_id, ",".join(document_ids), answer, sources_json, now.isoformat()))
+        conn.execute("DELETE FROM answer_cache WHERE created_at < ?", ((now - timedelta(days=ANSWER_CACHE_DAYS)).isoformat(),))
 
 
 # --------------------------------------------------------------------------- #
@@ -1243,7 +1280,7 @@ ACCOUNT_STATUSES = ("pending", "approved", "declined", "suspended")
 
 # Tables holding one owner's data, child tables before their parents so a
 # delete never trips a foreign key.
-_OWNER_TABLES = ("annotations", "chat_turns", "user_state", "usage_totals", "storage_reservations",
+_OWNER_TABLES = ("annotations", "chat_turns", "answer_cache", "user_state", "usage_totals", "storage_reservations",
                  "storage_ledger", "documents")
 _USER_TABLES = ("otp_codes", "password_reset_tokens", "auth_identities", "trusted_browsers")
 
@@ -1399,6 +1436,15 @@ def reset_user_usage(owner_id: str, day: str) -> dict:
         conn.execute("DELETE FROM usage_totals WHERE owner_id = ?", (owner_id,))
         conn.execute("DELETE FROM usage_account_daily WHERE owner_id = ?", (owner_id,))
     return {"total": totals, "today": today}
+
+
+def reset_daily_usage(day: str) -> dict:
+    """Sets the site-wide count for one day back to zero; returns what it was.
+    Accounts' own counts are untouched."""
+    with _immediate() as conn:
+        before = {r["kind"]: r["used"] for r in conn.execute("SELECT kind, used FROM usage_daily WHERE day = ?", (day,))}
+        conn.execute("DELETE FROM usage_daily WHERE day = ?", (day,))
+    return before
 
 
 def count_events(type: str, since: str) -> int:

@@ -135,10 +135,10 @@ const bridge = {
   ]);
  },
  deleteState: (key:string) => request(statePath(key),'DELETE'),
- async ask(ids:string[],question:string,style:api.AnswerStyleChoice={}) {
+ async ask(ids:string[],question:string,progress:api.AnswerProgress={}) {
   if (!ids.length) throw Error('Add a ready document before asking a question.');
   if (ids.length > 25) throw Error('Folder conversations support up to 25 connected documents.');
-  return trackWrite(api.query(ids[0],question,INGEST_DEFAULTS.topK,undefined,ids.slice(1),style));
+  return trackWrite(api.queryStream(ids[0],question,INGEST_DEFAULTS.topK,ids.slice(1),progress));
  },
  startUpload: (file:File,signal?:AbortSignal,clientUploadId?:string,onWait?:(text:string)=>void) => trackWrite(startUploadSafely(
   s => api.ingestAsync({file,...INGEST_DEFAULTS,clientUploadId},s),

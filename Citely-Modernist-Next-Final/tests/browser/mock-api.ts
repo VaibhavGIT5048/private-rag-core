@@ -158,12 +158,18 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
     else if (path === '/me/usage') {
       if (opts.usage) data = opts.usage; else { status = 404; data = {detail: 'Not found'}; }
     }
-    else if (path === '/query' && opts.queryLimit) {
+    else if ((path === '/query' || path === '/query/stream') && opts.queryLimit) {
       return route.fulfill({status: 429, contentType: 'application/json', headers: {'X-Citely-Limit': opts.queryLimit.header, 'Access-Control-Expose-Headers': 'X-Citely-Limit'}, body: JSON.stringify({detail: opts.queryLimit.message})});
     }
-    else if (path === '/query') {
+    else if (path === '/query' || path === '/query/stream') {
       if (opts.queryDelayMs) await new Promise(r => setTimeout(r, opts.queryDelayMs));
       data = {request_id: 'q', answer: opts.answer ?? 'ANSWER FOR ' + body.document_id, sources: [], model: 'm', collection_name: 'c'};
+      if (path === '/query/stream') {
+        // The whole stream at once (a route can't send it in pieces): the
+        // answer so far, then the final answer, one JSON object per line.
+        const lines = [{type: 'delta', text: data.answer.split('\n')[0]}, {type: 'done', response: data}];
+        return route.fulfill({status: 200, contentType: 'application/x-ndjson', headers, body: lines.map(l => JSON.stringify(l)).join('\n') + '\n'});
+      }
     }
     else { status = 404; data = {detail: 'Unexpected mock path ' + path}; }
     await route.fulfill({status, contentType: 'application/json', headers, body: JSON.stringify(data)});

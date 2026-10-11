@@ -183,6 +183,31 @@ def checked_quotes(selected: list, kept: list) -> tuple[tuple[str, ...], bool]:
     return tuple(quotes), valid
 
 
+def near_quote(text: str, quote: str, share: float = 0.85) -> bool:
+    """True when a quote is not exact but nearly is: at least `share` of its
+    words appear in the passage in the same order (punctuation, case and a
+    changed word or two aside), and it has at least four words. Exact quotes
+    are False here: they are checked, and used, as they are."""
+    words = lambda t: re.findall(r"[\w'’]+", _normalise_with_map(t)[0].casefold())
+    q, p = words(quote), words(text)
+    if len(q) < 4 or checked_quotes_exact(text, quote):
+        return False
+    # Longest common subsequence of words, bounded: quotes are short.
+    q = q[:60]
+    prev = [0] * (len(q) + 1)
+    for w in p:
+        cur = [0]
+        for j, qw in enumerate(q, 1):
+            cur.append(prev[j - 1] + 1 if w == qw else max(prev[j], cur[j - 1]))
+        prev = cur
+    return prev[-1] >= share * len(q)
+
+
+def checked_quotes_exact(text: str, quote: str) -> bool:
+    needle = _normalise_with_map(quote)[0].strip()
+    return bool(needle) and needle in _normalise_with_map(text)[0]
+
+
 def verified_excerpt_answer(selected: list, kept: list) -> tuple[str, list]:
     """After one failed repair, return only verified, selected source excerpts.
 
@@ -215,3 +240,77 @@ def bounded_absence(answer: str, source_quotes: tuple[str, ...] = ()) -> str:
             if not any(normalized in quote for quote in evidence):
                 return LIMITED_CONTEXT
     return answer
+
+
+# --------------------------------------------------------------------------- #
+# Pinning a written summary to the sentences it came from
+# --------------------------------------------------------------------------- #
+
+_STOP = frozenset("""a an the and or but if then than of to in on at by for with from as is are was were be been being it its this that these those
+which who whom what when where how why not no can could will would should may might must do does did done has have had having
+into over under about across after before between during each per such their there they them our we you your his her also more most
+other some any all both only very same so up out one two three""".split())
+
+
+def _content_words(text: str) -> set[str]:
+    words = re.findall(r"[a-z0-9][a-z0-9'’-]*", _normalise_with_map(text)[0].casefold())
+    return {w[:-1] if len(w) > 4 and w.endswith("s") else w for w in words if len(w) > 2 and w not in _STOP}
+
+
+def _passage_sentences(text: str) -> list[str]:
+    """The passage's sentences (and lines), exactly as written, long enough to cite."""
+    found = []
+    for match in re.finditer(r"[^.!?\n]+(?:[.!?]+|$)", text, re.M):
+        sentence = match.group().strip()
+        if len(sentence.split()) >= 4:
+            found.append(sentence)
+    return found
+
+
+def best_sentence(passage: str, claim: str) -> str | None:
+    """The sentence of the passage a written claim most plainly draws on, or
+    None when no sentence shares enough with it (or the best one appears more
+    than once, so it couldn't be located). Plain word overlap, no model call."""
+    claim_words = _content_words(claim)
+    if len(claim_words) < 2:
+        return None
+    best, best_score = None, 0.0
+    for sentence in _passage_sentences(passage):
+        words = _content_words(sentence)
+        shared = len(claim_words & words)
+        if shared < 2 or not words:
+            continue
+        score = shared / len(words) + shared / len(claim_words)
+        if score > best_score:
+            best, best_score = sentence, score
+    if best is None or best_score < 0.5 or unique_quote_range(passage, best) is None:
+        return None
+    return best
+
+
+def pin_summary_citations(answer: str, kept: list) -> tuple[str, list[tuple[str, int, str | None]]]:
+    """For a written summary: each passage marker is tied to the sentence of
+    that passage closest to the text just before the marker, so a citation
+    opens at that sentence. Markers get their own keys ([Cp1], [Cp2], ...)
+    because the same passage can back different points with different
+    sentences. Returns the re-keyed answer and (key, passage index, sentence
+    or None for the whole passage)."""
+    pins: list[tuple[str, int, str | None]] = []
+    out, last = [], 0
+    for group in re.finditer(r"(?:\s*\[C\d+\])+", answer):
+        before = answer[last:group.start()]
+        claim = re.split(r"\n|(?<=[.!?])\s+", before.strip())[-1] if before.strip() else ""
+        keys = []
+        for number in re.findall(r"\[C(\d+)\]", group.group()):
+            index = int(number) - 1
+            if not 0 <= index < len(kept):
+                continue
+            sentence = best_sentence(kept[index][0].page_content, claim)
+            key = f"p{len(pins) + 1}"
+            pins.append((key, index, sentence))
+            keys.append(f"[C{key}]")
+        out.append(before)
+        out.append(re.match(r"\s*", group.group()).group() + "".join(keys) if keys else "")
+        last = group.end()
+    out.append(answer[last:])
+    return "".join(out), pins

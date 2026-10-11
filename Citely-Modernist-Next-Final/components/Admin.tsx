@@ -8,7 +8,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormE
 import { ThemeButton } from "./Shell";
 import { asset } from "@/lib/config";
 import { AdminError, FRESH_MS, adminEnvs, api, cached, emailFor, enterCode, googleCallback, googleEnabled, googleUrl, load, remember, resendCode,
-  signIn, signOutOf, tokenFor, type AdminEnv } from "@/lib/admin";
+  signIn, signOutOf, tokenFor, sharedNote, type AdminEnv } from "@/lib/admin";
 import { whilePresent } from "@/lib/presence.mjs";
 
 type Section = "overview" | "traffic" | "limits" | "pending" | "users" | "activity" | "requests" | "samples" | "database" | "server";
@@ -58,7 +58,7 @@ const EVENT_LABELS: Record<string, string> = {
   "admin.delete": "Account deleted", "admin.approve_request": "Request approved", "admin.revoke_browsers": "Browsers revoked",
   "admin.sample_added": "Sample added", "admin.sample_deleted": "Sample deleted", "email.failed": "Email not delivered",
   "auth.signup_refused": "Sign-up refused", "demo.request_refused": "Demo request refused", "admin.password_reset": "Reset link sent",
-  "admin.limits_changed": "Limits changed", "admin.usage_reset": "Account limits reset", "question.unanswered": "Not enough information (not counted)", "question.unverified": "Answer not verified (not counted)", "admin.uptime_check": "Uptime checked",
+  "admin.limits_changed": "Limits changed", "admin.usage_reset": "Account limits reset", "admin.daily_reset": "Today's shared count cleared", "question.unanswered": "Not enough information (not counted)", "question.unverified": "Answer not verified (not counted)", "admin.uptime_check": "Uptime checked",
   "admin.notified": "Admin notification", "admin.notification_test": "Test notification requested",
 };
 const eventLabel = (t: string) => EVENT_LABELS[t] || t;
@@ -540,7 +540,7 @@ function ResetOneAccount({ env }: { env: AdminEnv }) {
       if (!confirm(`Give ${found.email} their uploads and questions back?\n\nEverything they have used is cleared (in total and today).`)) return;
       const r = await api.resetUsage(env, found.id);
       const n = (k: string) => r.cleared.total?.[k] ?? 0;
-      setNote(`Reset for ${r.email}: ${n("upload")} upload${n("upload") === 1 ? "" : "s"} and ${n("question")} question${n("question") === 1 ? "" : "s"} given back.`);
+      setNote(`Reset for ${r.email}: ${n("upload")} upload${n("upload") === 1 ? "" : "s"} and ${n("question")} question${n("question") === 1 ? "" : "s"} given back.` + sharedNote(r.shared));
       setEmail("");
     } catch (e) { setNote((e as Error).message); } finally { setBusy(false); }
   };
@@ -554,7 +554,29 @@ function ResetOneAccount({ env }: { env: AdminEnv }) {
         <button type="button" className="adm-btn" disabled={busy || !email.trim()} onClick={run}>{busy ? "Working…" : "Reset their limits"}</button>
       </div>
       {note && <p className="adm-note" role="status">{note}</p>}
+      <ClearSharedToday env={env} />
     </section>
+  );
+}
+
+/** Starts the site-wide daily count (shared by everyone) again from zero. */
+function ClearSharedToday({ env }: { env: AdminEnv }) {
+  const [busy, setBusy] = useState(false), [note, setNote] = useState("");
+  const run = async () => {
+    if (!confirm("Clear today's shared count?\n\nThe live demo's daily limit starts again from zero for everyone. Each account's own limit is unchanged.")) return;
+    setBusy(true); setNote("");
+    try {
+      const r = await api.resetToday(env);
+      setNote(`Today's shared count is cleared (it was ${r.cleared.question ?? 0} question${r.cleared.question === 1 ? "" : "s"} and ${r.cleared.upload ?? 0} upload${r.cleared.upload === 1 ? "" : "s"}). Everyone can use their own allowance again today.`);
+    } catch (e) { setNote((e as Error).message); } finally { setBusy(false); }
+  };
+  return (
+    <div className="adm-subsection">
+      <span className="adm-label">TODAY&rsquo;S SHARED COUNT</span>
+      <p className="adm-muted">The daily limit is shared by everyone. When it is nearly used, people see fewer than their own allowance (&ldquo;3 of 5 left&rdquo;) even after a reset. Clearing it starts today&rsquo;s count again from zero.</p>
+      <button type="button" className="adm-btn" disabled={busy} onClick={run}>{busy ? "Working…" : "Clear today's shared count"}</button>
+      {note && <p className="adm-note" role="status">{note}</p>}
+    </div>
   );
 }
 
@@ -567,9 +589,9 @@ function UserDetail({ env, id, onClose, onChanged }: { env: AdminEnv; id: string
     addEventListener("keydown", esc);
     return () => removeEventListener("keydown", esc);
   }, [onClose]);
-  const act = async (fn: () => Promise<any>, done: string) => {
+  const act = async (fn: () => Promise<any>, done: string | ((result: any) => string)) => {
     setBusy(true); setNote("");
-    try { await fn(); setNote(done); await reload(); onChanged(); } catch (e) { setNote((e as Error).message); } finally { setBusy(false); }
+    try { const result = await fn(); setNote(typeof done === "function" ? done(result) : done); await reload(); onChanged(); } catch (e) { setNote((e as Error).message); } finally { setBusy(false); }
   };
   const remove = async (typed: string) => {
     setBusy(true); setNote("");
@@ -592,7 +614,7 @@ function UserDetail({ env, id, onClose, onChanged }: { env: AdminEnv; id: string
           {u.status === "approved" && <button className="adm-btn" disabled={busy} onClick={() => { const reason = prompt("Reason for suspending (shown to you only):"); if (reason !== null) act(() => api.setStatus(env, id, "suspend", reason || undefined), "Suspended. They're signed out everywhere."); }}>Suspend</button>}
           {u.status === "suspended" && <button className="adm-btn" disabled={busy} onClick={() => act(() => api.setStatus(env, id, "unsuspend"), "Unsuspended.")}>Unsuspend</button>}
           {u.status === "approved" && u.has_password && <button className="adm-btn" disabled={busy} onClick={() => { if (confirm(`Email ${u.email} a link to choose a new password?`)) act(() => api.passwordReset(env, id), `Reset link sent to ${u.email}.`); }}>Send password reset link</button>}
-          {(u.status === "approved" || u.status === "suspended") && <button className="adm-btn" disabled={busy} onClick={() => { if (confirm(`Give ${u.email} their uploads and questions back?\n\nEverything they have used is cleared (in total and today).`)) act(() => api.resetUsage(env, id), "Limits reset: their uploads and questions are back."); }}>Reset limits</button>}
+          {(u.status === "approved" || u.status === "suspended") && <button className="adm-btn" disabled={busy} onClick={() => { if (confirm(`Give ${u.email} their uploads and questions back?\n\nEverything they have used is cleared (in total and today).`)) act(() => api.resetUsage(env, id), (r) => "Limits reset: their uploads and questions are back." + sharedNote(r?.shared)); }}>Reset limits</button>}
           {u.status === "approved" && data.trusted_browsers?.length > 0 && <button className="adm-btn" disabled={busy} onClick={() => act(() => api.revokeBrowsers(env, id), "Trusted browsers revoked.")}>Revoke trusted browsers</button>}
           <button className="adm-btn danger" disabled={busy} onClick={() => { const typed = prompt(`This permanently deletes ${u.email} and all their documents, chats, notes and highlights.\n\nType their email to confirm:`); if (typed) remove(typed); }}>Delete account</button>
         </div>

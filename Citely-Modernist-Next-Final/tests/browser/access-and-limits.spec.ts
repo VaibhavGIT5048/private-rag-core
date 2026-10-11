@@ -100,6 +100,17 @@ test.describe('demo allowance in the workspace', () => {
     await expect(meter.locator('.usage-bar i:not(.used):not(.capped)')).toHaveCount(2);
   });
 
+  test('after a reset, the questions counter says the shared daily limit is what holds it to 3', async ({page}) => {
+    await mockApi(page, {usage: {...limited(5, 3), questions: {used: 0, limit: 5, remaining: 3, daily_exhausted: false}}});
+    await page.goto('studio.html?space=org');
+    await expect(page.locator('#file-search')).toBeVisible();
+    await page.locator('.lx-tabs').getByRole('button', {name: 'Overview'}).click();
+    await expect(page.locator('.ov-meter').filter({hasText: 'questions left'})).toContainText("2 held back by the live demo's shared daily limit");
+    await page.locator('.lx-tabs').getByRole('button', {name: 'Files'}).click();
+    await openDoc(page);
+    await expect(page.locator('.usage-note')).toHaveText("3 of 5 demo questions left · 2 held back by the live demo's shared daily limit");
+  });
+
   test('used, free and held back add up to the limit', async ({page}) => {
     await mockApi(page, {usage: {...limited(5, 3), uploads: {used: 1, limit: 3, remaining: 1, daily_exhausted: false}}});
     await page.goto('studio.html?space=org');
@@ -119,7 +130,7 @@ test.describe('demo allowance in the workspace', () => {
     await expect(page.locator('#message-input')).toBeDisabled();
     await expect(page.locator('#message-input')).toHaveAttribute('placeholder', "You've used all 5 questions in this demo. Thank you for trying Citely!");
     await expect(page.locator('.usage-note.exhausted')).toContainText('Thank you for trying Citely');
-    expect(api.log.filter(r => r.path === '/query')).toHaveLength(0);
+    expect(api.log.filter(r => r.path.startsWith('/query'))).toHaveLength(0);
   });
 
   test("today's limit across everyone is explained", async ({page}) => {

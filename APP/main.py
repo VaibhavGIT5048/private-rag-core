@@ -15,7 +15,7 @@ import structlog
 import uvicorn
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
@@ -690,6 +690,35 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=404, detail="Job not found")
         return IngestJobStatus(**job.to_dict())
 
+    async def _finish_answer(request: Request, payload: QueryRequest, current_user, day, response: QueryResponse) -> QueryResponse:
+        """What happens after every answer, streamed or not: an answer the
+        system couldn't give is not counted (up to a daily cap), and each
+        question is recorded for the admin console."""
+        documents = len({payload.document_id, *payload.document_ids})
+        if response.answer in (UNVERIFIED_ANSWER, LIMITED_CONTEXT):
+            # The system couldn't produce an answer (the check failed, or the
+            # passages didn't hold one): not something the person used up, so
+            # the question is given back and the attempt recorded for the
+            # admin console. Capped per account per day, so asking things the
+            # document can't answer is not a way to ask without limit.
+            kind = "question.unverified" if response.answer == UNVERIFIED_ANSWER else "question.unanswered"
+            day_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+            free = await asyncio.to_thread(db.count_user_events, current_user["id"], ["question.unverified", "question.unanswered"], day_start)
+            if free < FREE_UNANSWERED_PER_DAY:
+                await asyncio.to_thread(usage.release, current_user, usage.QUESTION, day)
+            await asyncio.to_thread(activity.record, kind, request=request, user=current_user,
+                                    detail={"documents": documents, "refunded": free < FREE_UNANSWERED_PER_DAY})
+        else:
+            await asyncio.to_thread(activity.record, "question", request=request, user=current_user, detail={"documents": documents})
+        return response.model_copy(update={"request_id": getattr(request.state, "request_id", response.request_id)})
+
+    def _answer_error(exc: BaseException) -> HTTPException | None:
+        if isinstance(exc, FileNotFoundError):
+            return HTTPException(status_code=404, detail=str(exc))
+        if isinstance(exc, RuntimeError):
+            return HTTPException(status_code=422, detail=str(exc))
+        return None
+
     @app.post("/query", response_model=QueryResponse)
     @limiter.limit(QUERY_RATE_LIMIT)
     async def query(
@@ -706,29 +735,65 @@ def create_app() -> FastAPI:
             response = await asyncio.to_thread(service.answer, current_user["id"], payload, x_openai_api_key)
         except BaseException as exc:
             await asyncio.to_thread(usage.release, current_user, usage.QUESTION, day)
-            if isinstance(exc, FileNotFoundError):
-                raise HTTPException(status_code=404, detail=str(exc)) from exc
-            if isinstance(exc, RuntimeError):
-                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            mapped = _answer_error(exc)
+            if mapped is not None:
+                raise mapped from exc
             raise
+        return await _finish_answer(request, payload, current_user, day, response)
 
-        if response.answer in (UNVERIFIED_ANSWER, LIMITED_CONTEXT):
-            # The system couldn't produce an answer (the check failed, or the
-            # passages didn't hold one): not something the person used up, so
-            # the question is given back and the attempt recorded for the
-            # admin console. Capped per account per day, so asking things the
-            # document can't answer is not a way to ask without limit.
-            kind = "question.unverified" if response.answer == UNVERIFIED_ANSWER else "question.unanswered"
-            day_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
-            free = await asyncio.to_thread(db.count_user_events, current_user["id"], ["question.unverified", "question.unanswered"], day_start)
-            if free < FREE_UNANSWERED_PER_DAY:
+    @app.post("/query/stream")
+    @limiter.limit(QUERY_RATE_LIMIT)
+    async def query_stream(
+        request: Request,
+        payload: QueryRequest,
+        current_user=Depends(get_current_user),
+        x_openai_api_key: str | None = Header(default=None, alias="X-OpenAI-Api-Key"),
+    ) -> StreamingResponse:
+        """The same answer as /query, shown while it is written: one JSON
+        object per line. {"type": "delta", "text"} is the checked answer so
+        far (replace, don't append); {"type": "reset"} sets it aside while
+        the answer is written again; then exactly one {"type": "done",
+        "response"} with the final, checked answer, or {"type": "error",
+        "status", "detail"}. Limits are checked before the stream starts, so
+        "limit reached" is still an ordinary 429."""
+        service = get_service(request)
+        day = await asyncio.to_thread(_reserve_or_429, current_user, usage.QUESTION)
+        loop = asyncio.get_running_loop()
+        events: asyncio.Queue = asyncio.Queue()
+
+        def on_event(kind: str, text: str | None) -> None:
+            loop.call_soon_threadsafe(events.put_nowait, {"type": kind, **({"text": text} if text is not None else {})})
+
+        async def run() -> None:
+            try:
+                response = await asyncio.to_thread(service.answer, current_user["id"], payload, x_openai_api_key, on_event)
+            except BaseException as exc:  # noqa: BLE001 — reported in the stream, never swallowed
                 await asyncio.to_thread(usage.release, current_user, usage.QUESTION, day)
-            await asyncio.to_thread(activity.record, kind, request=request, user=current_user,
-                                    detail={"documents": len({payload.document_id, *payload.document_ids}), "refunded": free < FREE_UNANSWERED_PER_DAY})
-            return response.model_copy(update={"request_id": getattr(request.state, "request_id", response.request_id)})
-        await asyncio.to_thread(activity.record, "question", request=request, user=current_user,
-                                detail={"documents": len({payload.document_id, *payload.document_ids})})
-        return response.model_copy(update={"request_id": getattr(request.state, "request_id", response.request_id)})
+                mapped = _answer_error(exc)
+                if mapped is None:
+                    logger.exception("query_stream_failed")
+                await events.put({"type": "error", "status": mapped.status_code if mapped else 500,
+                                  "detail": mapped.detail if mapped else "Internal server error"})
+                return
+            final = await _finish_answer(request, payload, current_user, day, response)
+            await events.put({"type": "done", "response": final.model_dump(mode="json")})
+
+        async def lines():
+            task = asyncio.create_task(run())
+            try:
+                while True:
+                    event = await events.get()
+                    yield json.dumps(event, ensure_ascii=False) + "\n"
+                    if event["type"] in ("done", "error"):
+                        break
+            finally:
+                # The reader left early: the answer still finishes (and is
+                # saved to the conversation), it just isn't sent.
+                if not task.done():
+                    task.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
+
+        return StreamingResponse(lines(), media_type="application/x-ndjson",
+                                 headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"})
 
     # ----------------------------------------------------------------- #
     # Auth — GitHub/Google OAuth, email+password+OTP. None of these
