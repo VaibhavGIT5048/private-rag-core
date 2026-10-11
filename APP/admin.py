@@ -28,6 +28,8 @@ from APP import access_control as ac
 from APP import activity, db, traffic, uptime, usage
 from APP.auth import generate_reset_token, get_current_user, hash_reset_token
 from APP.auth import email as mail
+from APP import demo_access
+from APP.account_access import mask_email
 from APP.demo_access import _send, approve_email
 from APP.rag import originals
 from APP.rag.vector_store import document_index_dir
@@ -270,6 +272,48 @@ def events(type: str | None = None, user_id: str | None = None, since: str | Non
     types = [t.strip() for t in type.split(",") if t.strip()] if type else None
     rows = db.list_events(types=types, user_id=user_id, since=since, before_id=before_id, limit=limit)
     return {"items": [_event(r) for r in rows]}
+
+
+# --------------------------------------------------------------------------- #
+# Admin notifications (new account, demo request): where they go, how the
+# recent ones went, and a test
+# --------------------------------------------------------------------------- #
+
+NOTICE_DAYS = 7
+
+
+@router.get("/notifications")
+def notifications(test_id: str | None = None) -> dict:
+    """The configured address (masked), the recent notifications with their
+    outcome, the failures in the last NOTICE_DAYS days (the console's warning
+    banner), and, with test_id, how that test went (null while the email
+    service hasn't confirmed it yet)."""
+    now = datetime.now(timezone.utc)
+    recipient = demo_access.admin_recipient()
+    recent = [_event(e) for e in db.list_events(types=["admin.notified"], since=_iso(now - timedelta(days=30)), limit=20)]
+    window = _iso(now - timedelta(days=NOTICE_DAYS))
+    failed = [e for e in recent if e["at"] >= window and (e["detail"] or {}).get("outcome") == "failed"]
+    sent = [e for e in recent if (e["detail"] or {}).get("outcome") == "sent"]
+    out = {"recipient": mask_email(recipient) if recipient else None, "sender": os.getenv("ACS_SENDER_ADDRESS") or None,
+           "recent": recent, "days": NOTICE_DAYS, "failed": len(failed), "last_failed": failed[0] if failed else None,
+           "last_sent": sent[0] if sent else None}
+    if test_id:
+        found = [_event(e) for e in db.list_events(types=["admin.notified"], since=_iso(now - timedelta(days=1)), limit=200)]
+        out["test"] = next((e for e in found if (e["detail"] or {}).get("test_id") == test_id), None)
+    return out
+
+
+@router.post("/notifications/test", status_code=202)
+def test_notification(request: Request, admin=Depends(require_admin)) -> dict:
+    """Sends a sample "new account awaiting review" to the configured
+    address. 202 once the email service accepted it; poll GET
+    /admin/notifications?test_id=... for sent or failed."""
+    result = demo_access.send_test_notification()
+    activity.record("admin.notification_test", request=request, user=admin, detail={"test_id": result["test_id"]})
+    if result["failed"]:
+        raise HTTPException(status_code=502, detail=result["failed"])
+    recipient = demo_access.admin_recipient()
+    return {"test_id": result["test_id"], "state": "accepted", "recipient": mask_email(recipient) if recipient else None}
 
 
 # --------------------------------------------------------------------------- #

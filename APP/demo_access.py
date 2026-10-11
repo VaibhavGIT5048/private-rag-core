@@ -42,25 +42,19 @@ def admin_console_link(section: str) -> str:
 
 
 def deliver_demo_request(payload):
-    recipient = os.getenv("CITELY_DEMO_RECIPIENT", "").strip()
-    sender = os.getenv("ACS_SENDER_ADDRESS", "")
-    if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", recipient) or not sender:
-        raise HTTPException(status_code=503, detail="Demo requests are temporarily unavailable. Please try again later.")
-    # Recipient and subject are server-controlled. The visitor's text is
-    # escaped by the template; no PII logging, account creation or automatic
-    # approval. Replying answers the person who asked.
+    # The request is already stored (the admin console lists it), so the
+    # email is the notice: sent without waiting for the service's
+    # confirmation. A missing address or a refused send fails here (and is
+    # recorded); the outcome of the rest is recorded when it is known.
+    # Recipient and subject are server-controlled; the visitor's text is
+    # escaped by the template. No account creation or automatic approval.
     from APP.auth import email_templates as t
     fields = dict(name=payload.name, email=payload.email, phone=payload.phone, reason=payload.comment,
                   review_url=admin_console_link("requests"))
-    # The request is already stored (the admin console lists it), so the
-    # email is the notice: sent without waiting for the service's
-    # confirmation; a refused send still fails here, a later failure is
-    # logged and shown in the admin activity feed.
-    try:
-        mail.send_message(recipient, t.access_request_subject(payload.name), t.access_request_plaintext(**fields),
-                          t.access_request_html(**fields), reply_to=payload.email, wait=False, kind="demo request (to admin)")
-    except Exception:
-        raise HTTPException(status_code=503, detail="We could not confirm your request. Please try again later.") from None
+    if notify_admin(DEMO_REQUEST, payload.email, lambda recipient, on_outcome: mail.send_message(
+            recipient, t.access_request_subject(), t.access_request_plaintext(**fields), t.access_request_html(**fields),
+            wait=False, kind="demo request (to admin)", on_outcome=on_outcome)) is not None:
+        raise HTTPException(status_code=503, detail="We could not confirm your request. Please try again later.")
 
 
 def send_access_approved_email(email_address: str) -> None:
@@ -100,13 +94,75 @@ def approve_email(email_address: str) -> dict:
     return {"newly": newly, "account": False}
 
 
-def notify_admin_of_pending_account(email_address: str, method: str) -> None:
-    """"New account awaiting review" to the admin inbox, linking straight to
-    Pending review in the admin console. Best effort."""
+# --------------------------------------------------------------------------- #
+# Admin notifications: "new account awaiting review", "new demo request" and
+# the admin console's test. Each one's outcome is recorded as an
+# "admin.notified" event (sent or failed, with the reason), so a notice that
+# never went out shows in the admin console instead of passing unnoticed.
+# --------------------------------------------------------------------------- #
+
+NEW_ACCOUNT, DEMO_REQUEST, TEST = "new account", "demo request", "test"
+
+
+def admin_recipient() -> str | None:
+    """Where admin notifications go (CITELY_DEMO_RECIPIENT), if it's a usable address."""
     recipient = os.getenv("CITELY_DEMO_RECIPIENT", "").strip()
-    if not recipient:
-        return
-    _send(mail.send_new_account_review_email, recipient, email_address, method, admin_console_link("pending"))
+    return recipient if re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", recipient) else None
+
+
+def _record_notice(kind: str, about: str | None, sent: bool, reason: str | None = None, message_id: str | None = None,
+                   test_id: str | None = None) -> None:
+    from APP import activity
+    detail = {"kind": kind, "outcome": "sent" if sent else "failed"}
+    if reason:
+        detail["reason"] = reason
+    if message_id:
+        detail["message_id"] = message_id
+    if test_id:
+        detail["test_id"] = test_id
+    activity.record("admin.notified", email=about, detail=detail)
+
+
+def notify_admin(kind: str, about: str | None, send, *, test_id: str | None = None) -> str | None:
+    """Sends one admin notification with send(recipient, on_outcome). Returns
+    why it failed (also logged and recorded) when there is no recipient or
+    the email service refuses the send, or None once the service accepted it;
+    the result, sent or failed, is then recorded when the service confirms."""
+    import structlog
+    log = structlog.get_logger("rag_api")
+    recipient = admin_recipient()
+    if recipient is None:
+        reason = "No admin notification address is set (CITELY_DEMO_RECIPIENT)."
+        log.error("admin_notification_failed", kind=kind, error=reason)
+        _record_notice(kind, about, False, reason, test_id=test_id)
+        return reason
+    try:
+        send(recipient, lambda sent, reason, message_id: _record_notice(kind, about, sent, reason, message_id, test_id))
+    except Exception as exc:  # noqa: BLE001 — recorded and logged; the caller decides what the visitor sees
+        reason = f"Refused by the email service: {type(exc).__name__}: {exc}"[:300]
+        log.error("admin_notification_failed", kind=kind, error=reason)
+        _record_notice(kind, about, False, reason, test_id=test_id)
+        return reason
+    return None
+
+
+def notify_admin_of_pending_account(email_address: str, method: str) -> str | None:
+    """"New account awaiting review" to the admin inbox, linking straight to
+    Pending review in the admin console. Never fails the sign-up (the account
+    exists and Pending review lists it); a failure is recorded instead."""
+    return notify_admin(NEW_ACCOUNT, email_address, lambda recipient, on_outcome: mail.send_new_account_review_email(
+        recipient, email_address, method, admin_console_link("pending"), on_outcome=on_outcome))
+
+
+def send_test_notification() -> dict:
+    """The admin console's "Send test notification": a sample "new account
+    awaiting review" to the configured address. Returns its test id, to
+    look up the outcome by, and why it failed if the service refused it."""
+    import uuid
+    test_id = uuid.uuid4().hex[:12]
+    failed = notify_admin(TEST, None, lambda recipient, on_outcome: mail.send_new_account_review_email(
+        recipient, "sample.person@example.com", "email", admin_console_link("pending"), test=True, on_outcome=on_outcome), test_id=test_id)
+    return {"test_id": test_id, "failed": failed}
 
 
 def _send(fn, *args) -> None:

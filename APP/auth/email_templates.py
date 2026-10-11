@@ -337,15 +337,21 @@ def oauth_only_reset_html() -> str:
 # Access request (to the admin)
 # ---------------------------------------------------------------------------
 
-def access_request_subject(name: str) -> str:
-    return f"New Citely access request from {name}"[:150]
+# Fixed, like the new-account notice: the visitor's text stays in the body,
+# escaped, and never reaches the subject line.
+ACCESS_REQUEST_SUBJECT = "New Citely demo request"
+_ADMIN_REASON = "You're receiving this because you're the Citely admin."
+
+
+def access_request_subject() -> str:
+    return ACCESS_REQUEST_SUBJECT
 
 
 def access_request_plaintext(*, name: str, email: str, phone: str, reason: str, review_url: str | None) -> str:
     text = f"New access request\n\nName: {name}\nEmail: {email}\nPhone: {phone}\n\nWhy Citely:\n{reason}\n"
     if review_url:
         text += f"\nReview it in the admin console:\n{review_url}\n"
-    return text + _plain_footer("You're receiving this because you're the Citely admin.")
+    return text + _plain_footer(_ADMIN_REASON)
 
 
 def access_request_html(*, name: str, email: str, phone: str, reason: str, review_url: str | None) -> str:
@@ -379,9 +385,9 @@ def access_request_html(*, name: str, email: str, phone: str, reason: str, revie
     <td class="c-tint c-ink" bgcolor="{TINT}" style="background-color:{TINT}; border-left:4px solid {RED}; padding:16px 20px; font-family:{FONT}; font-size:15px; line-height:1.6; color:{INK};">{_e(reason).replace(chr(10), "<br>")}</td>
   </tr></table>
 </td></tr>{action}
-{_note("Not expecting this?", f"Ignore it and nothing happens. Reply to this email to answer {_e(name)} directly.")}"""
-    return _layout(title=access_request_subject(name), preheader=f"{name} ({email}) asked for access to Citely.",
-                   section="Access request", body=body, reason="You're receiving this because you're the Citely admin.")
+{_note("Not expecting this?", f"Ignore it and nothing happens. To answer {_e(name)}, write to the address above.")}"""
+    return _layout(title=access_request_subject(), preheader=f"{name} asked for access to Citely.",
+                   section="Access request", body=body, reason=_ADMIN_REASON)
 
 
 # ---------------------------------------------------------------------------
@@ -500,20 +506,32 @@ def login_code_html(code: str, expiry_minutes: int = 10) -> str:
 # New account awaiting review (to the admin)
 # ---------------------------------------------------------------------------
 
-def new_account_subject(email: str) -> str:
-    return f"New account awaiting review: {email}"
+# The subject is fixed: no address or visitor text in it. A stranger's
+# address (often a temporary one) in the subject or as Reply-To is a strong
+# spam signal, and it hid this notice in the admin's spam folder once.
+NEW_ACCOUNT_SUBJECT = "New Citely account awaiting review"
+_TEST_NOTE = "This is a test from the admin console. Nobody signed up; the address above is a sample."
 
 
-def new_account_plaintext(*, email: str, method: str, review_url: str) -> str:
+def new_account_subject(*, test: bool = False) -> str:
+    return ("Test: " if test else "") + NEW_ACCOUNT_SUBJECT
+
+
+def new_account_plaintext(*, email: str, method: str, review_url: str, test: bool = False) -> str:
     return (
-        f"{email} created a Citely account ({method}) and is waiting for review.\n\n"
+        (f"{_TEST_NOTE}\n\n" if test else "")
+        + f"{email} created a Citely account ({method}) and is waiting for review.\n\n"
         f"Approve or decline it in the admin console: {review_url}\n"
-        + _plain_footer("You're receiving this because you're the Citely admin.")
+        + _plain_footer(_ADMIN_REASON)
     )
 
 
-def new_account_html(*, email: str, method: str, review_url: str) -> str:
-    body = f"""
+def new_account_html(*, email: str, method: str, review_url: str, test: bool = False) -> str:
+    test_row = f"""
+<tr><td style="padding:0 0 22px;">
+  {_p(f"<strong class='c-ink' style='color:{INK};'>Test.</strong> {_e(_TEST_NOTE)}", size=14)}
+</td></tr>""" if test else ""
+    body = f"""{test_row}
 <tr><td>
   {_eyebrow("Review")}
   {_h1("A new account is waiting.")}
@@ -532,8 +550,8 @@ def new_account_html(*, email: str, method: str, review_url: str) -> str:
   {_link_fallback(review_url)}
 </td></tr>
 {_note("Not sure?", "Leave it pending, or decline it there. They'll get a polite note either way.")}"""
-    return _layout(title=new_account_subject(email), preheader=f"{email} is waiting for approval.",
-                   section="Account review", body=body, reason="You're receiving this because you're the Citely admin.")
+    return _layout(title=new_account_subject(test=test), preheader=f"Someone signed up with {method} and is waiting for approval.",
+                   section="Account review", body=body, reason=_ADMIN_REASON)
 
 
 # ---------------------------------------------------------------------------
