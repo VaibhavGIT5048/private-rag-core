@@ -8,6 +8,7 @@ export type MockOptions = {
   failOnce?: string[];               // path prefixes answering 503 the first time
   delayMs?: Record<string, number>;  // path prefix -> artificial latency
   queryDelayMs?: number;
+  answer?: string;                  // the text every /query answers with (default 'ANSWER FOR <document>')
   loginFailures?: number;            // leading /auth/login calls answering 503
   signupStatus?: number;
   /** What happens to each POST /ingest/async attempt, in order (then success):
@@ -162,7 +163,7 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
     }
     else if (path === '/query') {
       if (opts.queryDelayMs) await new Promise(r => setTimeout(r, opts.queryDelayMs));
-      data = {request_id: 'q', answer: 'ANSWER FOR ' + body.document_id, sources: [], model: 'm', collection_name: 'c'};
+      data = {request_id: 'q', answer: opts.answer ?? 'ANSWER FOR ' + body.document_id, sources: [], model: 'm', collection_name: 'c'};
     }
     else { status = 404; data = {detail: 'Unexpected mock path ' + path}; }
     await route.fulfill({status, contentType: 'application/json', headers, body: JSON.stringify(data)});

@@ -104,6 +104,11 @@ class QueryRequest(BaseModel):
     # `document_id` stays the primary document — it anchors stored history and
     # the saved turn — while retrieval runs over this whole set.
     document_ids: list[str] = Field(default_factory=list, max_length=25)
+    # How the answer should look, chosen with the format controls (a question
+    # can also ask in its own words, "in 200 words", "as a table"). Never free
+    # text: a layout from a fixed set, and a bounded number.
+    answer_format: Literal["bullets", "numbered", "table", "paragraphs"] | None = None
+    target_words: int | None = Field(default=None, ge=20, le=800)
 
 
 class QueryResponse(BaseModel):
