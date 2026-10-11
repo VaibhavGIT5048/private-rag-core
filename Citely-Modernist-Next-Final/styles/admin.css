@@ -36,6 +36,7 @@ html[data-theme="dark"] .adm {
 .adm-envtabs button:hover { background: var(--a-hover); color: var(--a-text); }
 .adm-envtabs button.on { background: var(--a-tint); color: var(--a-accent); }
 .adm-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--a-green); }
+.adm-dot.warn { background: var(--a-amber); }
 .adm-top-end { margin-left: auto; display: flex; align-items: center; gap: 12px; }
 .adm-account { position: relative; }
 .adm-avatar { width: 32px; height: 32px; border-radius: 50%; border: 0; background: var(--a-fill); color: #fff; font-weight: 700; cursor: pointer; }

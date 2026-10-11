@@ -295,6 +295,10 @@ def create_app() -> FastAPI:
         allow_headers=["Content-Type", "Authorization", "X-Request-ID", "X-OpenAI-Api-Key"],
         # Lets the workspace tell a demo limit apart from a rate limit (both 429).
         expose_headers=["X-Citely-Limit", "X-Citely-Account", "X-Request-ID"],
+        # Every authenticated call needs a preflight, cached per address; the
+        # default 10 minutes meant one extra round trip per view after a short
+        # break. Two hours is the most Chrome keeps one.
+        max_age=7200,
     )
 
     @app.exception_handler(HTTPException)

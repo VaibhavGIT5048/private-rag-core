@@ -7,8 +7,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ThemeButton } from "./Shell";
 import { asset } from "@/lib/config";
-import { AdminError, adminEnvs, api, emailFor, enterCode, googleCallback, googleEnabled, googleUrl, resendCode,
+import { AdminError, FRESH_MS, adminEnvs, api, cached, emailFor, enterCode, googleCallback, googleEnabled, googleUrl, load, remember, resendCode,
   signIn, signOutOf, tokenFor, type AdminEnv } from "@/lib/admin";
+import { whilePresent } from "@/lib/presence.mjs";
 
 type Section = "overview" | "traffic" | "limits" | "pending" | "users" | "activity" | "requests" | "samples" | "database" | "server";
 const SECTIONS: [Section, string][] = [["overview", "Overview"], ["traffic", "Traffic"], ["limits", "Limits"], ["pending", "Pending review"], ["users", "Users"], ["activity", "Activity"],
@@ -196,32 +197,59 @@ function SignInPanel({ env, onDone, initial = null }: { env: AdminEnv; onDone: (
 
 // ---- data hook ---------------------------------------------------------------
 
-/** What each section last loaded, per environment, for this tab: switching
- *  back (or between environments) shows it at once while it refreshes. */
-const loaded = new Map<string, unknown>();
-export const rememberLoaded = (key: string, value: unknown) => { loaded.set(key, value); };
+/** One view's data: its key in the shared store (environment first, so
+ *  signing out of one forgets only its views) and how to load it. Sections
+ *  and the background prefetch build views the same way, so a prefetched
+ *  answer is the one the section looks for. */
+type View<T = any> = { key: string; load: () => Promise<T> };
+const view = {
+  overview: (env: AdminEnv): View => ({ key: `${env.id}:overview`, load: () => api.overview(env) }),
+  traffic: (env: AdminEnv, days: number): View => ({ key: `${env.id}:traffic:${days}`, load: () => api.traffic(env, days) }),
+  limits: (env: AdminEnv): View => ({ key: `${env.id}:limits`, load: () => api.limits(env) }),
+  users: (env: AdminEnv, query: string, status: string): View<{ total: number; items: any[] }> =>
+    ({ key: `${env.id}:users:${status}:${query}`, load: () => api.users(env, { query, status }) }),
+  user: (env: AdminEnv, id: string): View => ({ key: `${env.id}:user:${id}`, load: () => api.user(env, id) }),
+  events: (env: AdminEnv, type: string): View<{ items: any[] }> => ({ key: `${env.id}:events:${type}`, load: () => api.events(env, { type }) }),
+  requests: (env: AdminEnv): View<{ items: any[] }> => ({ key: `${env.id}:requests`, load: () => api.demoRequests(env) }),
+  samples: (env: AdminEnv): View<{ items: any[] }> => ({ key: `${env.id}:samples`, load: () => api.samples(env) }),
+  database: (env: AdminEnv): View => ({ key: `${env.id}:database`, load: () => api.database(env) }),
+  server: (env: AdminEnv): View => ({ key: `${env.id}:server`, load: () => api.server(env) }),
+  uptime: (env: AdminEnv): View => ({ key: `${env.id}:uptime`, load: () => api.uptime(env) }),
+};
+/** What each section shows first, for prefetching it in the other environments. */
+const SECTION_VIEWS: Record<Section, (env: AdminEnv) => View[]> = {
+  overview: (e) => [view.overview(e)], traffic: (e) => [view.traffic(e, 14)], limits: (e) => [view.limits(e)],
+  pending: (e) => [view.users(e, "", "pending")], users: (e) => [view.users(e, "", "members")], activity: (e) => [view.events(e, "")],
+  requests: (e) => [view.requests(e)], samples: (e) => [view.samples(e)], database: (e) => [view.database(e)],
+  server: (e) => [view.server(e), view.uptime(e)],
+};
 
-function useLoad<T>(load: () => Promise<T>, deps: unknown[], cacheKey?: string) {
-  const [data, setDataState] = useState<T | null>(() => (cacheKey && loaded.has(cacheKey) ? (loaded.get(cacheKey) as T) : null));
+/** Loads a view: its last answer (prefetched, or from an earlier visit) shows
+ *  at once; it is refreshed unless it is only seconds old; an identical
+ *  request already in flight is shared. reload() always asks the server. */
+function useLoad<T>(v: View<T>, deps: unknown[]) {
+  const key = v.key;
+  const [data, setDataState] = useState<T | null>(() => cached<T>(key)?.data ?? null);
   const [error, setError] = useState(""), [busy, setBusy] = useState(true);
   const seq = useRef(0);
-  const setData = useCallback((d: T) => { if (cacheKey) loaded.set(cacheKey, d); setDataState(d); }, [cacheKey]);
-  const reload = useCallback(async () => {
+  const setData = useCallback((d: T) => { remember(key, d); setDataState(d); }, [key]);
+  const run = useCallback(async (force: boolean) => {
     const n = ++seq.current; setBusy(true); setError("");
-    if (cacheKey) setDataState(loaded.has(cacheKey) ? (loaded.get(cacheKey) as T) : null);
-    try { const d = await load(); if (n === seq.current) setData(d); }
+    setDataState(cached<T>(key)?.data ?? null);
+    try { const d = await load(key, v.load, { maxAgeMs: FRESH_MS, force }); if (n === seq.current) setDataState(d); }
     catch (e) { if (n === seq.current) setError((e as Error).message); }
     finally { if (n === seq.current) setBusy(false); }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [...deps, cacheKey]);
-  useEffect(() => { void reload(); }, [reload]);
+  }, [...deps, key]);
+  const reload = useCallback(() => run(true), [run]);
+  useEffect(() => { void run(false); }, [run]);
   return { data, error, busy, reload, setData };
 }
 
 // ---- sections ---------------------------------------------------------------
 
 function Overview({ env }: { env: AdminEnv }) {
-  const { data, error, busy, reload } = useLoad(() => api.overview(env), [env.id], `overview:${env.id}`);
+  const { data, error, busy, reload } = useLoad(view.overview(env), [env.id]);
   if (error) return <Problem error={error} retry={reload} />;
   if (!data) return <Loading />;
   const u = data.users, days = data.per_day as any[], today = days[days.length - 1] || {}, lim = data.limits;
@@ -277,7 +305,7 @@ function Ranked({ title, rows, label = (n: string) => n }: { title: string; rows
 
 function Traffic({ env }: { env: AdminEnv }) {
   const [days, setDays] = useState(14);
-  const { data, error, busy, reload } = useLoad(() => api.traffic(env, days), [env.id, days], `traffic:${env.id}:${days}`);
+  const { data, error, busy, reload } = useLoad(view.traffic(env, days), [env.id, days]);
   const range = (
     <div className="adm-seg" role="group" aria-label="Period">
       {[7, 14, 30].map((d) => <button key={d} className={days === d ? "on" : ""} aria-pressed={days === d} onClick={() => setDays(d)}>{d} days</button>)}
@@ -319,7 +347,7 @@ function Traffic({ env }: { env: AdminEnv }) {
 
 /** The usage limits, editable. Saved limits apply straight away. */
 function Limits({ env }: { env: AdminEnv }) {
-  const { data, error, reload, setData } = useLoad(() => api.limits(env), [env.id], `limits:${env.id}`);
+  const { data, error, reload, setData } = useLoad(view.limits(env), [env.id]);
   const [form, setForm] = useState<any>(null), [saving, setSaving] = useState(false), [note, setNote] = useState("");
   useEffect(() => { if (data) setForm(data.limits); }, [data]);
   if (error) return <Problem error={error} retry={reload} />;
@@ -376,7 +404,7 @@ function Limits({ env }: { env: AdminEnv }) {
 }
 
 function UserDetail({ env, id, onClose, onChanged }: { env: AdminEnv; id: string; onClose: () => void; onChanged: () => void }) {
-  const { data, error, reload } = useLoad(() => api.user(env, id), [env.id, id]);
+  const { data, error, reload } = useLoad(view.user(env, id), [env.id, id]);
   const [busy, setBusy] = useState(false), [note, setNote] = useState("");
   useEffect(() => {
     const esc = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
@@ -451,7 +479,7 @@ function Users({ env, pendingOnly = false }: { env: AdminEnv; pendingOnly?: bool
   const [query, setQuery] = useState(""), [status, setStatus] = useState(pendingOnly ? "pending" : "members"), [open, setOpen] = useState<string | null>(null);
   const [debounced, setDebounced] = useState("");
   useEffect(() => { const t = setTimeout(() => setDebounced(query), 300); return () => clearTimeout(t); }, [query]);
-  const { data, error, busy, reload } = useLoad(() => api.users(env, { query: debounced, status }), [env.id, debounced, status], `users:${env.id}:${debounced}:${status}`);
+  const { data, error, busy, reload } = useLoad(view.users(env, debounced, status), [env.id, debounced, status]);
   const [rowBusy, setRowBusy] = useState<string | null>(null), [note, setNote] = useState("");
   const quick = async (id: string, action: string, done: string) => {
     setRowBusy(id); setNote("");
@@ -503,7 +531,7 @@ const ACTIVITY_FILTERS: [string, string][] = [["", "All"], ["auth.login,auth.log
 
 function Activity({ env }: { env: AdminEnv }) {
   const [type, setType] = useState("");
-  const { data, error, busy, reload, setData } = useLoad(() => api.events(env, { type }), [env.id, type], `events:${env.id}:${type}`);
+  const { data, error, busy, reload, setData } = useLoad(view.events(env, type), [env.id, type]);
   const [more, setMore] = useState(false);
   const loadMore = async () => {
     if (!data?.items.length) return;
@@ -526,7 +554,7 @@ function Activity({ env }: { env: AdminEnv }) {
 }
 
 function Requests({ env }: { env: AdminEnv }) {
-  const { data, error, reload } = useLoad(() => api.demoRequests(env), [env.id], `requests:${env.id}`);
+  const { data, error, reload } = useLoad(view.requests(env), [env.id]);
   const [busy, setBusy] = useState<string | null>(null), [note, setNote] = useState("");
   if (error) return <Problem error={error} retry={reload} />;
   if (!data) return <Loading />;
@@ -552,7 +580,7 @@ function Requests({ env }: { env: AdminEnv }) {
 }
 
 function Samples({ env }: { env: AdminEnv }) {
-  const { data, error, reload } = useLoad(() => api.samples(env), [env.id], `samples:${env.id}`);
+  const { data, error, reload } = useLoad(view.samples(env), [env.id]);
   const [busy, setBusy] = useState(false), [note, setNote] = useState("");
   const input = useRef<HTMLInputElement>(null);
   const upload = async (files: FileList | null) => {
@@ -600,7 +628,7 @@ function Samples({ env }: { env: AdminEnv }) {
 }
 
 function Database({ env }: { env: AdminEnv }) {
-  const { data, error, reload } = useLoad(() => api.database(env), [env.id], `database:${env.id}`);
+  const { data, error, reload } = useLoad(view.database(env), [env.id]);
   if (error) return <Problem error={error} retry={reload} />;
   if (!data) return <Loading />;
   const d = data.database, v = data.vectors, disk = data.storage.disk;
@@ -617,6 +645,9 @@ function Database({ env }: { env: AdminEnv }) {
         </section>
         <section className="adm-card"><span className="adm-label">STORAGE BY AREA</span>
           <table className="adm-table compact"><tbody>{Object.entries(data.storage.areas).map(([a, s]: [string, any]) => <tr key={a}><td>{a}</td><td className="num">{bytes(s.bytes)}</td><td className="num">{s.files} files</td></tr>)}</tbody></table>
+          {/* Walking every file is slow, so the server keeps the totals a few minutes. */}
+          {data.storage.measured_at && <p className="adm-fine">Measured {ago(data.storage.measured_at)}; refreshed every few minutes.</p>}
+          {data.storage.refresh_error && <p className="adm-error">Couldn&rsquo;t measure again: {data.storage.refresh_error}</p>}
         </section>
       </div>
     </div>
@@ -636,7 +667,7 @@ const dayClass = (u: number | null) => (u == null ? "none" : u >= 99.995 ? "ok" 
 
 /** Production uptime from UptimeRobot, with an on-demand check. */
 function UptimeCard({ env }: { env: AdminEnv }) {
-  const { data, error, reload } = useLoad(() => api.uptime(env), [env.id], `uptime:${env.id}`);
+  const { data, error, reload } = useLoad(view.uptime(env), [env.id]);
   const [check, setCheck] = useState<any>(null), [checking, setChecking] = useState(false);
   const runCheck = async () => {
     setChecking(true); setCheck(null);
@@ -701,7 +732,7 @@ function UptimeCard({ env }: { env: AdminEnv }) {
 }
 
 function Server({ env }: { env: AdminEnv }) {
-  const { data, error, reload } = useLoad(() => api.server(env), [env.id], `server:${env.id}`);
+  const { data, error, reload } = useLoad(view.server(env), [env.id]);
   if (error) return <Problem error={error} retry={reload} />;
   if (!data) return <Loading />;
   const deps = Object.entries(data.dependencies || {}) as [string, any][];
@@ -739,7 +770,8 @@ function AllEnvironments({ envs, onOpen }: { envs: AdminEnv[]; onOpen: (env: str
 }
 function EnvCard({ env, onOpen }: { env: AdminEnv; onOpen: () => void }) {
   const signedIn = !!tokenFor(env.id);
-  const { data, error } = useLoad(async () => (signedIn ? api.overview(env) : null), [env.id, signedIn]);
+  const overview = view.overview(env);
+  const { data, error } = useLoad<any>(signedIn ? overview : { key: `${env.id}:signed-out`, load: async () => null }, [env.id, signedIn]);
   const days = (data?.per_day as any[]) || [], today = days[days.length - 1] || {};
   return (
     <section className="adm-card adm-env">
@@ -784,10 +816,15 @@ function Console() {
   // (the check still runs, and a refusal still signs out or explains).
   const confirmed = (id: string) => { try { return !!tokenFor(id) && sessionStorage.getItem(`citely.admin.${id}.ok`) === "1"; } catch { return false; } };
   const state: EnvState = states[env.id] ?? (confirmed(env.id) ? "ready" : "checking");
-  const setState = useCallback((value: EnvState) => {
-    try { value === "ready" ? sessionStorage.setItem(`citely.admin.${env.id}.ok`, "1") : sessionStorage.removeItem(`citely.admin.${env.id}.ok`); } catch { /* private browsing */ }
-    setStates((all) => ({ ...all, [env.id]: value }));
-  }, [env.id]);
+  const setStateOf = useCallback((id: string, value: EnvState) => {
+    try { value === "ready" ? sessionStorage.setItem(`citely.admin.${id}.ok`, "1") : sessionStorage.removeItem(`citely.admin.${id}.ok`); } catch { /* private browsing */ }
+    setStates((all) => (all[id] === value ? all : { ...all, [id]: value }));
+  }, []);
+  const setState = useCallback((value: EnvState) => setStateOf(env.id, value), [env.id, setStateOf]);
+  // A background request to another environment that failed, by environment:
+  // shown on its tab, so a server that can't be reached is visible before switching.
+  const [trouble, setTrouble] = useState<Record<string, string>>({});
+  const noteTrouble = useCallback((id: string, message: string) => setTrouble((t) => ((t[id] || "") === message ? t : { ...t, [id]: message })), []);
 
   // #dev/users style links keep the place across reloads, and a typed or
   // linked address (or back/forward) moves to that place.
@@ -828,12 +865,51 @@ function Console() {
     }).catch((e) => { setFinishing(null); setProblem(e.message); history.replaceState(null, "", location.pathname); });
   }, [envs]);
 
-  // Start waking every environment's server as soon as the console opens:
-  // each sleeps when idle and takes ~30 s to start, so switching to one, or
-  // signing in, finds it up. A health read each, nothing more.
+  // Loads what `s` shows first for another environment, into the shared
+  // store, so switching there shows it straight away. Any /admin answer also
+  // proves this browser holds that environment's admin session.
+  const prefetch = useCallback((e: AdminEnv, s: Section, maxAgeMs: number) => {
+    for (const v of SECTION_VIEWS[s](e)) {
+      load(v.key, v.load, { maxAgeMs }).then(() => { noteTrouble(e.id, ""); if (tokenFor(e.id)) setStateOf(e.id, "ready"); },
+        (err: AdminError) => noteTrouble(e.id, err.message));
+    }
+  }, [noteTrouble, setStateOf]);
+
+  // Keep every signed-in environment's server awake while the console is in
+  // use: each sleeps ~5 minutes after its last request and takes ~30 s to
+  // start again. Every 3 minutes, only while this tab is visible and has had
+  // input in the last 10 minutes (then they are left to sleep): the
+  // environment on screen gets a health read, the others a refresh of the
+  // section on screen, which keeps them awake and their data ready. On
+  // opening, servers not signed in to are woken once too, so signing in to
+  // one finds it up.
+  const where = useRef({ envId, section });
+  where.current = { envId, section };
   useEffect(() => {
-    for (const e of envs) api.health(e).catch(() => { /* still waking; its sections wait for it */ });
-  }, [envs]);
+    let first = true;
+    const presence = whilePresent({
+      run: () => {
+        const { envId: current, section: s } = where.current;
+        for (const e of envs) {
+          const signed = !!tokenFor(e.id);
+          if (e.id !== current && signed) prefetch(e, current === "all" ? "overview" : s, 0);
+          // The one on screen: on opening, its signed-in check (or sign-in) wakes it.
+          else if (!first || !signed) api.health(e, 90_000).then(() => noteTrouble(e.id, ""), (err: AdminError) => noteTrouble(e.id, err.message));
+        }
+        first = false;
+      },
+    });
+    return () => presence.stop();
+  }, [envs, prefetch, noteTrouble]);
+
+  // A new section or environment on screen: get the same section ready in
+  // the other signed-in environments (skipped where it was just loaded).
+  useEffect(() => {
+    const t = setTimeout(() => {
+      for (const e of envs) if (e.id !== envId && tokenFor(e.id)) prefetch(e, all ? "overview" : section, FRESH_MS);
+    }, 500);
+    return () => clearTimeout(t);
+  }, [envs, envId, section, all, prefetch]);
 
   // Is this environment signed in, and is the account its admin?
   useEffect(() => {
@@ -841,7 +917,8 @@ function Console() {
     let live = true;
     if (!tokenFor(env.id)) { setState("signin"); return; }
     if (!confirmed(env.id)) setState("checking");
-    api.overview(env).then((d) => { rememberLoaded(`overview:${env.id}`, d); if (live) setState("ready"); }).catch((e: AdminError) => {
+    const overview = view.overview(env);   // shared with the Overview section's own request
+    load(overview.key, overview.load, { maxAgeMs: FRESH_MS }).then(() => { if (live) setState("ready"); }).catch((e: AdminError) => {
       if (!live) return;
       if (e.status === 401) setState("signin");
       else if (e.status === 403) setState("notadmin");
@@ -860,7 +937,7 @@ function Console() {
       <header className="adm-top">
         <div className="adm-brand"><img src={asset("/branding/citely-04-app-tile.svg")} alt="" width="28" height="28" /><span>Citely <b>Admin</b></span></div>
         <nav className="adm-envtabs" aria-label="Environment">
-          {envs.map((e) => <button key={e.id} className={envId === e.id ? "on" : ""} aria-current={envId === e.id ? "page" : undefined} onClick={() => pick(e.id)}>{e.name}{tokenFor(e.id) ? <i className="adm-dot" aria-label="signed in" /> : null}</button>)}
+          {envs.map((e) => <button key={e.id} className={envId === e.id ? "on" : ""} aria-current={envId === e.id ? "page" : undefined} onClick={() => pick(e.id)}>{e.name}{tokenFor(e.id) ? <i className={"adm-dot" + (trouble[e.id] ? " warn" : "")} aria-label={trouble[e.id] ? `signed in; last check failed: ${trouble[e.id]}` : "signed in"} title={trouble[e.id] || undefined} /> : null}</button>)}
           {envs.length > 1 && <button className={all ? "on" : ""} aria-current={all ? "page" : undefined} onClick={() => pick("all")}>All environments</button>}
         </nav>
         <div className="adm-top-end">
