@@ -224,6 +224,13 @@ export function CodeStep({ challenge, onDone, onCancel }: {
   );
 }
 
+// A quick, on-the-page hint for the most common personal mailboxes; the
+// server decides with the full list (APP/auth/lists/personal_domains.txt).
+const PERSONAL_DOMAINS = new Set(["gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "msn.com", "yahoo.com",
+  "yahoo.co.in", "yahoo.co.uk", "ymail.com", "rocketmail.com", "icloud.com", "me.com", "mac.com", "aol.com", "proton.me", "protonmail.com",
+  "pm.me", "rediffmail.com", "zoho.com", "zohomail.in", "gmx.com", "mail.com", "yandex.com", "tutanota.com"]);
+const looksPersonal = (email: string) => PERSONAL_DOMAINS.has(email.trim().toLowerCase().split("@")[1] || "");
+
 export function SignIn() {
   const query = useSearchParams(),
     router = useRouter();
@@ -348,6 +355,12 @@ export function SignIn() {
                 ? "Create your account. We review new accounts and email you as soon as you’re in."
                 : "Sign in to your Citely account."}
             </p>
+            {signup && (
+              <p className="auth-policy">
+                <strong>Personal email</strong> (Gmail, Outlook, iCloud…)? Continue with Google or GitHub.{" "}
+                <strong>Work email?</strong> Create an account with your email and a password below.
+              </p>
+            )}
             {suspended && !signup && (
               <p className="auth-result" role="alert">
                 This account is suspended. If you think this is a mistake, contact hello@citelyapp.tech.
@@ -391,11 +404,17 @@ export function SignIn() {
               </button>
             </div>
             <div className="auth-divider">
-              <span>or continue with email</span>
+              <span>{signup ? "or sign up with a work email" : "or continue with email"}</span>
             </div>
             <form onSubmit={submit}>
               <fieldset disabled={busy}>
                 <EmailField value={email} onChange={setEmail} />
+                {signup && looksPersonal(email) && (
+                  <p className="auth-hint" role="status">
+                    That&rsquo;s a personal address: please use <strong>Continue with Google</strong> or <strong>GitHub</strong> above.
+                    Email and password sign-up is for work addresses.
+                  </p>
+                )}
                 <PasswordField
                   value={password}
                   onChange={setPassword}
@@ -414,7 +433,7 @@ export function SignIn() {
                 <button
                   className="btn primary submit-button"
                   type="submit"
-                  disabled={signup && (passwordStrength(password, email) === "weak" || (!!TURNSTILE_SITE_KEY && !captcha))}
+                  disabled={signup && (looksPersonal(email) || passwordStrength(password, email) === "weak" || (!!TURNSTILE_SITE_KEY && !captcha))}
                 >
                   {busy
                     ? wake.waking
@@ -467,6 +486,7 @@ export function AccountPage({
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [sent, setSent] = useState(false),
+    [sentNote, setSentNote] = useState(""),
     [cooldown, setCooldown] = useState(kind === "verify" ? 60 : 0);
   const token = query.get("token");
   const started = useRef(false);
@@ -533,7 +553,9 @@ export function AccountPage({
         router.push(landingFor(session));
       }
       if (kind === "forgot") {
-        await adapter.forgotPassword(email);
+        const answer = await adapter.forgotPassword(email);
+        // Work accounts are reset by the admin; the server says so.
+        setSentNote(answer?.admin_reset ? answer.detail : "");
         setSent(true);
       }
       if (kind === "reset") {
@@ -590,8 +612,7 @@ export function AccountPage({
       </p>
       {sent ? (
         <div role="status" className="auth-result">
-          If an account can receive a reset email, instructions will arrive
-          shortly. Check your inbox and spam folder.
+          {sentNote || "If an account can receive a reset email, instructions will arrive shortly. Check your inbox and spam folder."}
         </div>
       ) : (
         <form onSubmit={submit}>

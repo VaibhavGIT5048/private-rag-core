@@ -582,3 +582,7 @@
 /* Review screen: the demo button sits on its own line, actions under it. */
 .review-page .submit-button { margin: 8px 0 6px; }
 .review-page a:not(.btn) { color: var(--red); }
+
+/* Who signs up how: personal mailboxes with Google/GitHub, work with a password. */
+.auth-policy { margin: 0 0 16px; padding: 10px 12px; border-left: 3px solid var(--red, #e52b15); background: color-mix(in srgb, var(--red, #e52b15) 6%, transparent); font-size: .875rem; line-height: 1.5; }
+.auth-hint { margin: -4px 0 12px; font-size: .8125rem; line-height: 1.45; color: var(--red, #c52a19); }

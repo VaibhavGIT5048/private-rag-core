@@ -57,6 +57,10 @@ function finish(payload: AuthTokenResponse): SignInResult {
   return { codeRequired: true, ticket: payload.ticket, sentTo: payload.sent_to || payload.email, email: payload.email };
  return store(payload);
 }
+function endSession() {
+ localStorage.removeItem(STORAGE_KEYS.jwt); localStorage.removeItem(STORAGE_KEYS.user); clearSnapshots();
+ window.dispatchEvent(new Event('rag:signed-out'));
+}
 export const adapter = {
  session,
  /** Reports `online | waking | degraded | offline` through `report`, which may
@@ -81,12 +85,14 @@ export const adapter = {
  /** Signs this account out on every device and forgets every trusted browser. */
  signOutEverywhere: async () => {
   const user = JSON.parse(localStorage.getItem(STORAGE_KEYS.user) || 'null');
-  await api.signOutEverywhere();
+  await api.signOutEverywhere();          // the server ends presence on every device itself
   if (user?.email) saveTrusted(user.email, null);
-  await adapter.signOut();
+  endSession();
  },
  signUp: async (email: string, password: string, turnstileToken?: string) => { await api.signUpEmail(email.trim(),password,turnstileToken); },
- signOut: async () => { localStorage.removeItem(STORAGE_KEYS.jwt); localStorage.removeItem(STORAGE_KEYS.user); clearSnapshots(); window.dispatchEvent(new Event('rag:signed-out')); },
+ /** Every sign-out on this device (workspace, site header, review page,
+  *  privacy prompt) comes here: the admin console shows it offline at once. */
+ signOut: async () => { api.sendSignedOut(); endSession(); },
  oauthStart: async (provider: 'google' | 'github') => {
   const clientId = provider === 'google' ? GOOGLE_CLIENT_ID : GITHUB_CLIENT_ID;
   if (!clientId) throw Error(`${provider} authentication is not configured.`);
@@ -108,7 +114,7 @@ export const adapter = {
   return result;
  },
  resendCode: async (email: string) => { await api.resendOtp(email); },
- forgotPassword: async (email: string) => { await api.requestPasswordReset(email); },
+ forgotPassword: (email: string) => api.requestPasswordReset(email),
  resetPassword: async (email: string, token: string, password: string) => { await api.resetPassword(email,token,password); },
  acceptPrivacy: async (_version: string) => {
   await api.acceptPrivacyPolicy();

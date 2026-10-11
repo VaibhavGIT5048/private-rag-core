@@ -209,6 +209,8 @@ _bearer_scheme = HTTPBearer(auto_error=False)
 
 # Paths a signed-in account may reach before it is approved (or after it is
 # declined): enough to see its own status, nothing that touches documents.
+# Not /me/presence: only an approved account can be in the workspace, so a
+# pending, declined or suspended one never reports presence.
 ACCOUNT_OPEN_PATHS = frozenset({"/me", "/me/usage", "/me/heartbeat", "/me/sign-out-everywhere", "/auth/accept-privacy-policy"})
 
 SUSPENDED_DETAIL = "This account is suspended. If you think this is a mistake, contact hello@citelyapp.tech."
@@ -273,6 +275,6 @@ def get_current_user(request: Request, credentials: HTTPAuthorizationCredentials
     blocked = account_block(user, request.url.path)
     if blocked is not None:
         raise blocked
-    from APP import activity
-    activity.seen(user["id"])
+    # No "last seen" here: presence comes only from the workspace's own
+    # signals (POST /me/presence), not from any authenticated request.
     return user

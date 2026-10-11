@@ -5,6 +5,7 @@ so no new Azure resource. Single-writer is fine given maxReplicas: 1.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import uuid
 from contextlib import contextmanager
@@ -187,6 +188,24 @@ CREATE TABLE IF NOT EXISTS usage_daily (
     PRIMARY KEY (day, kind)
 );
 
+-- Per account per day, for when the account limit resets daily (set in the
+-- admin console). usage_totals keeps counting every use either way.
+CREATE TABLE IF NOT EXISTS usage_account_daily (
+    owner_id TEXT NOT NULL,
+    day TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    used INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (owner_id, day, kind)
+);
+
+-- Settings changed from the admin console (e.g. the usage limits), as JSON.
+-- Environment variables are the defaults until a setting is saved here.
+CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 -- A sign-up waiting for its email code. No account exists until the code is
 -- entered; a row older than its expiry is discarded and never becomes one.
 CREATE TABLE IF NOT EXISTS pending_signups (
@@ -335,6 +354,8 @@ _MIGRATIONS = (
     "ALTER TABLE users ADD COLUMN status TEXT NOT NULL DEFAULT 'approved'",
     "ALTER TABLE users ADD COLUMN status_reason TEXT",
     "ALTER TABLE users ADD COLUMN status_changed_at TEXT",
+    # The last moment the account was working in the workspace (presence
+    # signals only, see APP/presence.py).
     "ALTER TABLE users ADD COLUMN last_seen_at TEXT",
     # Wrong guesses at a code (sign-in codes allow five).
     "ALTER TABLE otp_codes ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0",
@@ -444,12 +465,17 @@ class UsageLimitReached(Exception):
         self.kind, self.scope = kind, scope
 
 
-def reserve_usage(owner_id: str, kind: str, *, per_account: int, daily: int, day: str) -> None:
+def reserve_usage(owner_id: str, kind: str, *, per_account: int, daily: int, day: str, account_resets_daily: bool = False) -> None:
     """Counts one use, or raises UsageLimitReached without counting. The
     check and the increment happen in one write transaction, so simultaneous
-    requests can never exceed either limit."""
+    requests can never exceed either limit. The account limit is a total, or
+    per day when account_resets_daily."""
     with _immediate() as conn:
-        mine = conn.execute("SELECT used FROM usage_totals WHERE owner_id = ? AND kind = ?", (owner_id, kind)).fetchone()
+        if account_resets_daily:
+            mine = conn.execute("SELECT used FROM usage_account_daily WHERE owner_id = ? AND day = ? AND kind = ?",
+                                (owner_id, day, kind)).fetchone()
+        else:
+            mine = conn.execute("SELECT used FROM usage_totals WHERE owner_id = ? AND kind = ?", (owner_id, kind)).fetchone()
         today = conn.execute("SELECT used FROM usage_daily WHERE day = ? AND kind = ?", (day, kind)).fetchone()
         if (mine["used"] if mine else 0) >= per_account:
             raise UsageLimitReached(kind, "account")
@@ -457,6 +483,8 @@ def reserve_usage(owner_id: str, kind: str, *, per_account: int, daily: int, day
             raise UsageLimitReached(kind, "daily")
         conn.execute("INSERT INTO usage_totals (owner_id, kind, used) VALUES (?, ?, 1) "
                      "ON CONFLICT(owner_id, kind) DO UPDATE SET used = used + 1", (owner_id, kind))
+        conn.execute("INSERT INTO usage_account_daily (owner_id, day, kind, used) VALUES (?, ?, ?, 1) "
+                     "ON CONFLICT(owner_id, day, kind) DO UPDATE SET used = used + 1", (owner_id, day, kind))
         conn.execute("INSERT INTO usage_daily (day, kind, used) VALUES (?, ?, 1) "
                      "ON CONFLICT(day, kind) DO UPDATE SET used = used + 1", (day, kind))
 
@@ -479,6 +507,7 @@ def release_usage(owner_id: str, kind: str, *, day: str) -> None:
     """Gives back one use counted by reserve_usage (the work failed)."""
     with _immediate() as conn:
         conn.execute("UPDATE usage_totals SET used = MAX(used - 1, 0) WHERE owner_id = ? AND kind = ?", (owner_id, kind))
+        conn.execute("UPDATE usage_account_daily SET used = MAX(used - 1, 0) WHERE owner_id = ? AND day = ? AND kind = ?", (owner_id, day, kind))
         conn.execute("UPDATE usage_daily SET used = MAX(used - 1, 0) WHERE day = ? AND kind = ?", (day, kind))
 
 
@@ -486,7 +515,22 @@ def usage_counts(owner_id: str, day: str) -> dict:
     with _connect() as conn:
         mine = {r["kind"]: r["used"] for r in conn.execute("SELECT kind, used FROM usage_totals WHERE owner_id = ?", (owner_id,))}
         today = {r["kind"]: r["used"] for r in conn.execute("SELECT kind, used FROM usage_daily WHERE day = ?", (day,))}
-    return {"account": mine, "daily": today}
+        mine_today = {r["kind"]: r["used"] for r in conn.execute(
+            "SELECT kind, used FROM usage_account_daily WHERE owner_id = ? AND day = ?", (owner_id, day))}
+    return {"account": mine, "account_today": mine_today, "daily": today}
+
+
+def get_setting(key: str) -> dict | None:
+    with _connect() as conn:
+        row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (key,)).fetchone()
+    return json.loads(row["value"]) if row else None
+
+
+def set_setting(key: str, value: dict) -> None:
+    with _connect() as conn:
+        conn.execute("INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?) "
+                     "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                     (key, json.dumps(value), _now()))
 
 
 def set_email_verified(user_id: str) -> None:
@@ -1224,9 +1268,9 @@ def set_user_status(user_id: str, status: str, reason: str | None = None) -> boo
         return cursor.rowcount == 1
 
 
-def touch_last_seen(user_id: str) -> None:
+def touch_last_seen(user_id: str, at: str | None = None) -> None:
     with _connect() as conn:
-        conn.execute("UPDATE users SET last_seen_at = ? WHERE id = ?", (_now(), user_id))
+        conn.execute("UPDATE users SET last_seen_at = ? WHERE id = ?", (at or _now(), user_id))
 
 
 def save_pending_signup(email: str, password_hash: str, code_hash: str, *, ttl_minutes: int = 10) -> None:
@@ -1323,6 +1367,17 @@ def list_events(*, types: list[str] | None = None, user_id: str | None = None, s
         return conn.execute(sql, (*args, max(1, min(limit, 500)))).fetchall()
 
 
+def admin_notice_summary(since: str) -> tuple[int, sqlite3.Row | None, sqlite3.Row | None]:
+    """Admin notifications since `since`: how many failed (all of them, not a
+    page), the latest failed one and the latest sent one."""
+    outcome = "json_extract(detail, '$.outcome')"
+    with _connect() as conn:
+        failed = conn.execute(f"SELECT COUNT(*) FROM events WHERE type = 'admin.notified' AND at >= ? AND {outcome} = 'failed'", (since,)).fetchone()[0]
+        last = lambda o: conn.execute(f"SELECT * FROM events WHERE type = 'admin.notified' AND at >= ? AND {outcome} = ? ORDER BY id DESC LIMIT 1",
+                                      (since, o)).fetchone()
+        return failed, last("failed"), last("sent")
+
+
 def count_events(type: str, since: str) -> int:
     with _connect() as conn:
         return conn.execute("SELECT COUNT(*) FROM events WHERE type = ? AND at >= ?", (type, since)).fetchone()[0]
@@ -1390,7 +1445,9 @@ def admin_user_list(query: str = "", status: str | None = None, limit: int = 50,
     where, args = [], []
     if query:
         where.append("u.email LIKE ?"); args.append(f"%{query.strip().lower()}%")
-    if status:
+    if status == "members":
+        where.append("u.status IN ('approved', 'suspended')")
+    elif status:
         where.append("u.status = ?"); args.append(status)
     clause = (" WHERE " + " AND ".join(where)) if where else ""
     with _connect() as conn:
@@ -1407,7 +1464,9 @@ def admin_user_list(query: str = "", status: str | None = None, limit: int = 50,
     return rows, total
 
 
-def admin_user_counts(online_since: str, day_ago: str, week_ago: str) -> dict:
+def admin_user_counts(online_ids: set[str], day_ago: str, week_ago: str) -> dict:
+    """`online_ids`: accounts with a workspace tab active right now (from
+    APP/presence.py); only approved ones count."""
     with _connect() as conn:
         one = lambda sql, *a: conn.execute(sql, a).fetchone()[0]
         by_status = {r["status"]: r["n"] for r in conn.execute("SELECT status, COUNT(*) AS n FROM users GROUP BY status")}
@@ -1416,7 +1475,9 @@ def admin_user_counts(online_since: str, day_ago: str, week_ago: str) -> dict:
             "by_status": {s: by_status.get(s, 0) for s in ACCOUNT_STATUSES},
             "new_24h": one("SELECT COUNT(*) FROM users WHERE created_at >= ?", day_ago),
             "new_7d": one("SELECT COUNT(*) FROM users WHERE created_at >= ?", week_ago),
-            "online_now": one("SELECT COUNT(*) FROM users WHERE last_seen_at >= ?", online_since),
+            "members": one("SELECT COUNT(*) FROM users WHERE status IN ('approved', 'suspended')"),
+            "online_now": (one(f"SELECT COUNT(*) FROM users WHERE status = 'approved' AND id IN ({','.join('?' * len(online_ids))})", *online_ids)
+                           if online_ids else 0),
             "active_24h": one("SELECT COUNT(*) FROM users WHERE last_seen_at >= ?", day_ago),
             "documents": one("SELECT COUNT(*) FROM documents"),
             "questions": one("SELECT COUNT(*) FROM chat_turns"),

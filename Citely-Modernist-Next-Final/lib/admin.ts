@@ -20,6 +20,9 @@ export function adminEnvs(): AdminEnv[] {
   return [{ id: 'this', name: 'This site', site: '', api: API_BASE_URL }]
 }
 
+/** The API origins the admin site talks to, for preconnect hints. */
+export const adminApiOrigins = () => [...new Set(adminEnvs().map(e => { try { return new URL(e.api).origin } catch { return '' } }).filter(Boolean))]
+
 // Google returns to /auth/callback/, which is the console only on the admin build.
 export const googleEnabled = () => !!GOOGLE_CLIENT_ID && process.env.NEXT_PUBLIC_ADMIN_SITE === 'true'
 const callbackUrl = () => location.origin + asset('/auth/callback/')
@@ -39,7 +42,7 @@ export const tokenFor = (env: string) => {
   } catch { return null }
   return t
 }
-export const signOutOf = (env: string) => { write(key(env, 'token'), null); write(key(env, 'email'), null) }
+export const signOutOf = (env: string) => { write(key(env, 'token'), null); write(key(env, 'email'), null); forgetEnv(env) }
 export const emailFor = (env: string) => read(key(env, 'email'))
 const trustedFor = (env: string) => read(key(env, 'trusted'))
 
@@ -69,7 +72,66 @@ async function call<T>(env: AdminEnv, path: string, init: { method?: string; bod
     const detail = typeof data?.detail === 'string' ? data.detail : `HTTP ${response.status}`
     throw new AdminError(response.status, detail)
   }
+  // A change (approve, save limits, delete…) can alter any of this
+  // environment's views: keep showing them, but load each afresh on its next view.
+  if ((init.method ?? 'GET') !== 'GET' && init.auth !== false) markStale(env.id)
   return data as T
+}
+
+// ---- shared answers ---------------------------------------------------------
+// What the console has loaded, per environment and view ("dev:overview"), for
+// this tab. A view shows its last answer at once while it refreshes; identical
+// requests in flight are one request (the signed-in check and the Overview
+// share theirs); and the background prefetch fills it for the other signed-in
+// environments, so switching to one shows its data without waiting.
+
+type Entry = { data?: unknown; at?: number; pending?: Promise<unknown>; seq: number }
+const store = new Map<string, Entry>()
+
+/** An answer this young is used as it is: no request (it was just prefetched). */
+export const FRESH_MS = 15_000
+
+export function cached<T>(key: string): { data: T; at: number } | undefined {
+  const e = store.get(key)
+  return e && e.at !== undefined ? { data: e.data as T, at: e.at } : undefined
+}
+
+/** The answer for `key`: the request already in flight for it, or the stored
+ *  answer if it is younger than maxAgeMs, or a new request. `force` always
+ *  sends a new request (after a change); a slower, older one then can't
+ *  overwrite its answer. */
+export function load<T>(key: string, fetcher: () => Promise<T>, { maxAgeMs = 0, force = false } = {}): Promise<T> {
+  const e = store.get(key) ?? { seq: 0 }
+  if (!force && e.pending) return e.pending as Promise<T>
+  if (!force && e.at !== undefined && Date.now() - e.at < maxAgeMs) return Promise.resolve(e.data as T)
+  const seq = e.seq + 1
+  const pending = fetcher().then(data => {
+    const now = store.get(key)
+    if (now && now.seq === seq) store.set(key, { data, at: Date.now(), seq })
+    return data
+  }, err => {
+    const now = store.get(key)
+    if (now && now.seq === seq) store.set(key, { data: now.data, at: now.at, seq })
+    throw err
+  })
+  store.set(key, { data: e.data, at: e.at, pending, seq })
+  return pending
+}
+
+/** Store an answer the page already has (a save's reply, a longer list). */
+export function remember(key: string, data: unknown) {
+  const e = store.get(key)
+  store.set(key, { data, at: Date.now(), seq: (e?.seq ?? 0) + 1 })
+}
+
+/** Everything of one environment loads afresh next time (still shown meanwhile). */
+export function markStale(envId: string) {
+  for (const [k, e] of store) if (k.startsWith(envId + ':') && e.at !== undefined) store.set(k, { ...e, at: 0 })
+}
+
+/** Signed out of an environment: nothing of it stays on this page. */
+export function forgetEnv(envId: string) {
+  for (const k of [...store.keys()]) if (k.startsWith(envId + ':')) store.delete(k)
 }
 
 // ---- sign-in ----------------------------------------------------------------
@@ -137,6 +199,9 @@ export const api = {
     call<any>(env, `/admin/users/${encodeURIComponent(id)}/status`, { method: 'POST', body: { action, ...(reason ? { reason } : {}) } }),
   deleteUser: (env: AdminEnv, id: string, confirm: string) =>
     call<any>(env, `/admin/users/${encodeURIComponent(id)}/delete`, { method: 'POST', body: { confirm } }),
+  passwordReset: (env: AdminEnv, id: string) => call<any>(env, `/admin/users/${encodeURIComponent(id)}/password-reset`, { method: 'POST' }),
+  limits: (env: AdminEnv) => call<any>(env, '/admin/limits'),
+  saveLimits: (env: AdminEnv, limits: any) => call<any>(env, '/admin/limits', { method: 'PUT', body: limits }),
   revokeBrowsers: (env: AdminEnv, id: string) => call<any>(env, `/admin/users/${encodeURIComponent(id)}/revoke-browsers`, { method: 'POST' }),
   demoRequests: (env: AdminEnv) => call<{ items: any[] }>(env, '/admin/demo-requests'),
   approveRequest: (env: AdminEnv, id: string) => call<any>(env, `/admin/demo-requests/${encodeURIComponent(id)}/approve`, { method: 'POST' }),
@@ -144,6 +209,9 @@ export const api = {
     call<{ items: any[] }>(env, '/admin/events?' + new URLSearchParams(
       Object.entries({ type: q.type || '', user_id: q.user_id || '', before_id: q.before_id ? String(q.before_id) : '', limit: '50' }).filter(([, v]) => v !== '') as [string, string][])),
   database: (env: AdminEnv) => call<any>(env, '/admin/database'),
+  // Admin notifications: the address (masked), recent outcomes, failures; with testId, how that test went.
+  notifications: (env: AdminEnv, testId?: string) => call<any>(env, '/admin/notifications' + (testId ? '?test_id=' + encodeURIComponent(testId) : '')),
+  testNotification: (env: AdminEnv) => call<{ test_id: string; state: string; recipient: string | null }>(env, '/admin/notifications/test', { method: 'POST' }),
   server: (env: AdminEnv) => call<any>(env, '/admin/server'),
   uptime: (env: AdminEnv) => call<any>(env, '/admin/uptime', { timeout: 40_000 }),
   uptimeCheck: (env: AdminEnv) => call<any>(env, '/admin/uptime/check', { method: 'POST', timeout: 40_000 }),
