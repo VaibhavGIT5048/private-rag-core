@@ -92,3 +92,32 @@ test('historical line breaks render safely inside table cells',async({page})=>{
  await expect(answer.locator('img')).toHaveCount(0);
  expect(await page.evaluate(()=>(window as any).__pwned)).toBeUndefined();
 });
+
+test('a tall answer starts at the top of the chat so the reader begins at its beginning; a short one follows the bottom', async ({page}) => {
+  await signedIn(page);
+  const tall = ['Here is the full list:', ...Array.from({length: 60}, (_, i) => `- Item number ${i + 1} with some descriptive words to take up room`)].join('\n');
+  await mockApi(page, {answer: tall});
+  await page.goto('studio.html?space=org');
+  await ASK(page, 'List everything');
+  const region = page.locator('#messages');
+  await expect(page.locator('.message.assistant:not(.message-thinking)').last()).toContainText('Here is the full list');
+  await expect(page.locator('#thinking')).toHaveCount(0);
+  const where = () => page.evaluate(() => {
+    const r = document.querySelector('#messages')!.getBoundingClientRect(), a = [...document.querySelectorAll('.message.assistant:not(.message-thinking)')].pop()!.getBoundingClientRect();
+    return {answerTop: Math.round(a.top - r.top), answerHeight: Math.round(a.height), paneHeight: Math.round(r.height)};
+  });
+  await expect.poll(async () => (await where()).answerTop).toBeGreaterThanOrEqual(0);       // its first line is in view, not cut off above
+  const tallNow = await where();
+  expect(tallNow.answerHeight).toBeGreaterThan(tallNow.paneHeight);                           // it really is taller than the pane
+  expect(tallNow.answerTop).toBeLessThan(40);                                                 // and sits at the top of it
+  await expect(region.getByText('Here is the full list')).toBeInViewport();
+});
+
+test('a short answer still follows the bottom of the chat', async ({page}) => {
+  await signedIn(page);
+  await mockApi(page, {answer: 'A short reply.'});
+  await page.goto('studio.html?space=org');
+  await ASK(page, 'Say something short');
+  await expect(page.locator('.message.assistant:not(.message-thinking)').last()).toContainText('A short reply.');
+  await expect.poll(() => page.evaluate(() => { const r = document.querySelector('#messages')!; return Math.round(r.scrollHeight - r.scrollTop - r.clientHeight); })).toBeLessThan(4);
+});
