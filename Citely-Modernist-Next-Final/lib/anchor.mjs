@@ -13,6 +13,12 @@ const FOLD = new Map([
   ['‘', "'"], ['’', "'"], ['“', '"'], ['”', '"'],
   ['‐', '-'], ['‑', '-'], ['‒', '-'], ['–', '-'], ['—', '-'], ['―', '-'],
 ]);
+// A soft hyphen is a hyphenation mark that PDFs (and PowerPoint exports) often draw as a
+// real hyphen, and that a PDF text layer then reports as a space: "machine\u00adlevel" is
+// "machine level" on the rendered page. Treating it as a separator makes both sides agree.
+FOLD.set('\u00ad', ' ');
+// Typographic ligatures are one character in some extractions and their letters in others.
+for (const [ligature, letters] of [['\ufb00', 'ff'], ['\ufb01', 'fi'], ['\ufb02', 'fl'], ['\ufb03', 'ffi'], ['\ufb04', 'ffl'], ['\ufb05', 'st'], ['\ufb06', 'st']]) FOLD.set(ligature, letters);
 const isSpace = c => /\s/.test(c);
 const isMark = c => /\p{M}/u.test(c);
 

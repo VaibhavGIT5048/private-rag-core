@@ -67,3 +67,23 @@ test('a selection in the original is placed on exactly one extracted page', () =
   assert.equal(pages[1].text.slice(r.start, r.end), 'Unique sentence on page two.');
   assert.notEqual(locateOnPages({ quote: 'Shared line here.', before: '', after: '' }, pages).status, 'resolved');
 });
+
+test('a soft hyphen the PDF draws as a hyphen matches the space its text layer reports', () => {
+  const extracted = 'Data structures that are directly operated upon the machine\u00adlevel instructions.';
+  const rendered = 'Data structures that are directly operated upon the machine level instructions.';
+  assert.equal(normalize(extracted), normalize(rendered));
+  const map = normalizeWithMap(extracted);
+  assert.ok(!map.text.includes('\u00ad'));
+  assert.equal(map.text.length, map.start.length);               // every kept character still maps back to the raw text
+  const i = map.text.indexOf('level'), raw = toRaw(map, i, i + 5);
+  assert.equal(extracted.slice(raw.start, raw.end), 'level');
+});
+
+test('a ligature in the extracted text matches its letters on the rendered page, and maps back to the raw character', () => {
+  const extracted = 'This procedure \ufb01nds the o\ufb03cial \ufb02oor.';
+  assert.equal(normalize(extracted), normalize('This procedure finds the official floor.'));
+  const map = normalizeWithMap(extracted);
+  assert.equal(map.text.length, map.start.length);
+  const i = map.text.indexOf('finds'), raw = toRaw(map, i, i + 5);
+  assert.equal(extracted.slice(raw.start, raw.end), '\ufb01nds');       // the whole ligature is covered, never half of it
+});

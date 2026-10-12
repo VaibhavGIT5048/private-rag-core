@@ -20,3 +20,5 @@ structlog
 requests
 tiktoken
 azure-ai-documentintelligence
+pyyaml
+pillow

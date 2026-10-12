@@ -281,8 +281,8 @@ function patchNode(a,b){
 // the original file through the same viewers the reader uses; other files
 // show the start of their first page's text.
 const thumbs=new Map(),thumbJobs=new Map();let thumbQueue=[],thumbActive=0,thumbObserver=null,thumbResize=null;
-function thumbSource(d){const ext=(d.name.split('.').pop()||'').toLowerCase(),v=window.CitelyAPI.viewers||{};if(['docx','xlsx','pptx'].includes(ext)&&v[ext]&&originalInfo.get(d.id)?.has)return ext;return 'text'}
-const officeThumb=d=>{const ext=(d.name.split('.').pop()||'').toLowerCase();return ['docx','xlsx','pptx'].includes(ext)&&!!(window.CitelyAPI.viewers||{})[ext]};
+function thumbSource(d){const ext=(d.name.split('.').pop()||'').toLowerCase(),v=window.CitelyAPI.viewers||{};if(['docx','xlsx','pptx','pdf'].includes(ext)&&v[ext]&&originalInfo.get(d.id)?.has)return ext;return 'text'}
+const officeThumb=d=>{const ext=(d.name.split('.').pop()||'').toLowerCase();return ['docx','xlsx','pptx','pdf'].includes(ext)&&!!(window.CitelyAPI.viewers||{})[ext]};
 async function buildThumb(d){if(officeThumb(d)&&!originalInfo.has(d.id))await refreshOriginalInfo();const kind=thumbSource(d);
  if(kind!=='text'){const [mod,bytes]=await Promise.all([window.CitelyAPI.loadViewer(kind),window.CitelyAPI.originalFile(d.id)]);if(!mod.thumbnail)throw Error('No thumbnail');const t=await mod.thumbnail(bytes);return {...t,kind}}
  if(!pageCache.get(d.id))await window.CitelyAPI.loadPages(d.id);
@@ -680,7 +680,7 @@ function sourceTabs(){let ds=[...new Map([...scopeDocs(),...tempCitations.map(c=
 // Which viewer a file's original would open in, if that viewer is enabled.
 function viewerFor(d){
  const v=window.CitelyAPI.viewers||{},name=d?.name||'';
- return v.docx&&/\.docx$/i.test(name)?'docx':v.xlsx&&/\.xlsx$/i.test(name)?'xlsx':v.pptx&&/\.pptx$/i.test(name)?'pptx':null;
+ return v.docx&&/\.docx$/i.test(name)?'docx':v.pdf&&/\.pdf$/i.test(name)?'pdf':v.xlsx&&/\.xlsx$/i.test(name)?'xlsx':v.pptx&&/\.pptx$/i.test(name)?'pptx':null;
 }
 function viewerKind(d){
  if(!d||viewerFailed.has(d.id)||!originalInfo.get(d.id)?.has)return null;
@@ -1049,12 +1049,15 @@ function paintOriginal(id){
   if(!originalInfo.get(id)?.compatible){mod.setTargets(root,[]);setHint('Highlights from the extracted text are not shown on this original because it differs from it.');return}
   return paintPaged(id,root,mod);
  }
- mod.clearMarks(root);
+ mod.clearMarks(root);mod.clearRegions?.(root);
  // An original attached despite not matching the stored extraction: its
  // offsets describe other text. Never move highlights onto it.
  if(!originalInfo.get(id)?.compatible){setHint('Highlights from the extracted text are not shown on this original because it differs from it.');return}
- const collected=mod.collectText(root),targets=[];let activeMissing=false;
+ const collected=mod.collectText(root),targets=[],regions=[];let activeMissing=false;
  const place=(item,classes,active)=>{
+  // Text read from a picture or a scanned page has no text in the original to find:
+  // it is shown as a marked region of its page.
+  if(item.anchor?.evidence_region&&mod.paintRegions){if(active)regions.push({page:Number(item.anchor.page??item.page??item.page_number),box:item.anchor.box,classes:['pdf-region-citation','current-citation'],id:'citation-'+encodeURIComponent(activeCitationId)});return}
   const page=pageFor(id,item.page??item.page_number);if(!page)return;
   const c=R.browserCitation(page,item);
   if(!R.locatable(page,c)){if(active)activeMissing=true;return}
@@ -1064,7 +1067,7 @@ function paintOriginal(id){
  };
  for(const c of tempCitations.filter(c=>c.docId===id&&(c.evidence_role==='cited'||c.citation_id===activeCitationId))){const active=c.citation_id===activeCitationId;place(c,active?['citation-range','current-citation']:['citation-range'],active)}
  for(const a of savedAnnotations.filter(a=>a.document_id===id)){const active=activeCitationId==='saved:'+a.id;place(a,active?['permanent-mark','current-citation']:['permanent-mark'],active)}
- mod.paintMarks(root,collected,targets);
+ mod.paintMarks(root,collected,targets);mod.paintRegions?.(root,regions);
  if(activeMissing)setHint('This passage could not be placed precisely in the original. It is highlighted in the extracted text.');
 }
 function setHint(message){statusMessage=message;const hint=$('#highlight-hint');if(hint)hint.textContent=message}
