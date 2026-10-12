@@ -202,7 +202,23 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     db.init_db()
     service = RAGService()
     app.state.rag_service = service
+    from APP.extraction.worker import Worker, enabled
+    app.state.evidence_worker = Worker(service) if enabled() else None
+    if app.state.evidence_worker:
+        app.state.evidence_worker.start()
     app.state.collection_exists = service.collection_exists()
+    if app.state.collection_exists:
+        # The search filters need their payload indexes before the first
+        # question, including indexes added by this release.
+        from APP.rag.vector_store import ensure_payload_indexes
+
+        async def _ensure_indexes() -> None:
+            try:
+                await asyncio.to_thread(ensure_payload_indexes, service.qdrant, service.settings.qdrant_collection)
+            except Exception:  # noqa: BLE001 — never block or fail startup over it; searches recover on their own
+                logger.exception("payload_indexes_not_ensured")
+        # In the background: it must not add to the cold start.
+        app.state.ensure_indexes_task = asyncio.create_task(_ensure_indexes())
     # Dependency probes run on their own thread from the start, so the first
     # /ready after a cold start reflects a real check rather than a guess.
     app.state.dependency_monitor = DependencyMonitor(service.settings.chat_health_ttl)
@@ -220,6 +236,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        if app.state.evidence_worker:
+            app.state.evidence_worker.stop()
         app.state.dependency_monitor.stop()
         activity.requests_counter.stop()
         logger.info("shutdown_complete")
@@ -1489,6 +1507,60 @@ button{{font:inherit;font-weight:600;color:#fff;background:#e32c12;border:0;bord
                 **result,
             })
         return result
+
+    @app.get("/documents/{document_id}/evidence")
+    def evidence_status(document_id: str, current_user=Depends(get_current_user)):
+        from APP.extraction import store
+        from APP.extraction.worker import enabled, paid_enabled
+        if db.get_document(document_id, current_user['id']) is None:
+            raise HTTPException(status_code=404, detail="Document not found")
+        result = store.status(current_user['id'], document_id)
+        result.update(enabled=enabled(), paid_enabled=paid_enabled())
+        result['records'] = [{k: r[k] for k in ('id','region_id','provenance','content_type','text','extractor')}
+                             for r in store.records(current_user['id'], document_id) if r['provenance'] != 'native']
+        return result
+
+    @app.get("/documents/{document_id}/evidence/{record_id}/asset")
+    def evidence_asset(document_id: str, record_id: str, current_user=Depends(get_current_user)):
+        from APP.extraction import store
+        from fastapi.responses import FileResponse
+        record = next((r for r in store.records(current_user['id'], document_id) if r['id'] == record_id), None)
+        if not record or not record['asset_path'] or not Path(record['asset_path']).is_file():
+            raise HTTPException(status_code=404, detail="Evidence asset not found")
+        return FileResponse(record['asset_path'], media_type='application/pdf' if record['asset_path'].endswith('.pdf') else 'image/png',
+                            headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'})
+
+    @app.post("/documents/{document_id}/evidence")
+    def queue_evidence(request: Request, document_id: str, mode: str = 'read', region_id: str | None = None,
+                       current_user=Depends(get_current_user)):
+        from APP.extraction import store
+        from APP.extraction.inventory import inspect, persist
+        from APP.extraction.worker import enabled
+        if not enabled():
+            raise HTTPException(status_code=409, detail="Image enrichment is disabled on this server")
+        if mode not in ('read','layout','formulas','vision'):
+            raise HTTPException(status_code=422, detail="Unknown extraction mode")
+        row=db.get_document(document_id,current_user['id'])
+        if row is None: raise HTTPException(status_code=404, detail="Document not found")
+        service=get_service(request)
+        service.backfill_evidence(current_user['id'],document_id)
+        if not store.has_inventory(current_user['id'],document_id):
+            if not row['original_path']:
+                raise HTTPException(status_code=409, detail="Re-upload this file to process images; its original was not retained")
+            raw=Path(row['original_path']).read_bytes()
+            inventory=inspect(raw,row['filename'])
+            _,_,chunks=service._load_document_artifacts(document_id,current_user['id'])
+            persist(current_user['id'],document_id,raw,row['filename'],inventory,chunks)
+        with db._immediate() as conn:
+            # A request whose bill is uncertain must never be automatically retried.
+            query="SELECT j.id,r.id AS region FROM evidence_jobs j JOIN evidence_regions r ON r.id=j.region_id WHERE j.document_id=? AND j.state IN ('queued','blocked','done')"
+            args=[document_id]
+            if region_id: query+=' AND r.id=?'; args.append(region_id)
+            rows=conn.execute(query,args).fetchall()
+            for item in rows:
+                conn.execute("UPDATE evidence_jobs SET state='queued',error=NULL WHERE id=?",(item['id'],))
+                conn.execute("UPDATE evidence_regions SET state='queued',mode=?,error=NULL WHERE id=?",(mode,item['region']))
+        return store.status(current_user['id'],document_id)
 
     @app.get("/documents/{document_id}/pages", response_model=list[DocumentPage])
     def document_pages(request: Request, document_id: str, current_user=Depends(get_current_user)) -> list[DocumentPage]:

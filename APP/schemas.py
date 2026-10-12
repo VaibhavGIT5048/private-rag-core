@@ -6,6 +6,11 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class SourceChunk(BaseModel):
+    region_id: str | None = None
+    evidence_record_id: str | None = None
+    provenance: Literal['native', 'ocr', 'generated'] = 'native'
+    content_type: str = 'text'
+    evidence_location: dict[str, Any] | None = None
     chunk_id: int | str | None = None
     source: str = "unknown"
     page: int | str | None = None

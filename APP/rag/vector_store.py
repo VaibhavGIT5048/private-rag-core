@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 import pickle
 import re
@@ -59,14 +60,15 @@ except Exception:
 
 
 class QdrantVectorStore:
-    def __init__(self, client, collection_name: str, embeddings, document_id: str | None = None, owner_id: str | None = None):
+    def __init__(self, client, collection_name: str, embeddings, document_id: str | None = None, owner_id: str | None = None, revision: int = 0):
+        self.revision = revision
         self.client = client
         self.collection_name = collection_name
         self.embeddings = embeddings
         self.document_id = document_id
         self.owner_id = owner_id
 
-    def _scope_filter(self):
+    def _scope_filter(self, with_revision: bool = True):
         """Every query is scoped to one document/owner now — this is what
         replaces "one collection per document" with "one shared collection,
         filtered per query," and is why EF_SEARCH exists (filtered HNSW
@@ -77,7 +79,25 @@ class QdrantVectorStore:
         conditions = [qdrant_models.FieldCondition(key="document_id", match=qdrant_models.MatchValue(value=self.document_id))]
         if self.owner_id is not None:
             conditions.append(qdrant_models.FieldCondition(key="owner_id", match=qdrant_models.MatchValue(value=self.owner_id)))
-        return qdrant_models.Filter(must=conditions)
+        # Vectors keep the revision they were published in, and a later publish
+        # adds only its new vectors. A search sees every vector up to the
+        # published revision and none staged beyond it. "Not newer than" (rather
+        # than "at most") so vectors indexed before revisions existed, which
+        # have no such field, are still found.
+        if not with_revision:
+            return qdrant_models.Filter(must=conditions)
+        return qdrant_models.Filter(must=conditions, must_not=[
+            qdrant_models.FieldCondition(key="evidence_revision", range=qdrant_models.Range(gt=self.revision))])
+
+    def _query_points(self, qvec, query_filter, search_params, k):
+        return self.client.query_points(
+            collection_name=self.collection_name,
+            query=qvec,
+            query_filter=query_filter,
+            search_params=search_params,
+            limit=k,
+            with_payload=True,
+        ).points
 
     def similarity_search(self, query: str, k: int = 5):
         qvec = None
@@ -96,16 +116,18 @@ class QdrantVectorStore:
 
         hits = None
         try:
-            hits = self.client.query_points(
-                collection_name=self.collection_name,
-                query=qvec,
-                query_filter=query_filter,
-                search_params=search_params,
-                limit=k,
-                with_payload=True,
-            ).points
+            hits = self._query_points(qvec, query_filter, search_params, k)
         except AttributeError:
             pass
+        except Exception as exc:
+            # The revision filter needs its payload index. If a deployment reaches a search
+            # before that index exists, a question must not fail: create it, and for a document
+            # with no published picture evidence (nothing to hide) search without that condition.
+            if "index required" not in str(exc).lower() or self.revision:
+                raise
+            logging.getLogger(__name__).warning("evidence_revision index missing; searching without it", exc_info=True)
+            ensure_payload_indexes(self.client, self.collection_name)
+            hits = self._query_points(qvec, self._scope_filter(with_revision=False), search_params, k)
 
         if hits is None:
             try:
@@ -220,22 +242,23 @@ def _collection_exists(client, collection_name: str) -> bool:
 # already exists is a no-op, so this runs on every ingest rather than only at
 # collection creation: collections built before these filters existed have to
 # pick the indexes up too.
-_INDEXED_PAYLOAD_KEYS = ("document_id", "owner_id")
+# evidence_revision is filtered on every search too (published image evidence
+# versus the original text index), so it needs its own index, as an integer.
+_INDEXED_PAYLOAD_KEYS = (("document_id", "keyword"), ("owner_id", "keyword"), ("evidence_revision", "integer"))
 
 
-def _ensure_payload_indexes(client, collection_name: str) -> None:
-    for key in _INDEXED_PAYLOAD_KEYS:
+def ensure_payload_indexes(client, collection_name: str) -> None:
+    """Creates every index the search filters need. Run at startup as well as
+    on ingest: a filter added in a new release must work on the very first
+    question after deploy, not only after the next upload."""
+    _CONFIRMED_INDEXES.add(collection_name)
+    for key, kind in _INDEXED_PAYLOAD_KEYS:
         try:
             if qdrant_models is not None:
-                client.create_payload_index(
-                    collection_name=collection_name,
-                    field_name=key,
-                    field_schema=qdrant_models.PayloadSchemaType.KEYWORD,
-                )
+                schema = qdrant_models.PayloadSchemaType.INTEGER if kind == "integer" else qdrant_models.PayloadSchemaType.KEYWORD
+                client.create_payload_index(collection_name=collection_name, field_name=key, field_schema=schema)
             else:
-                client.create_payload_index(
-                    collection_name=collection_name, field_name=key, field_schema="keyword"
-                )
+                client.create_payload_index(collection_name=collection_name, field_name=key, field_schema=kind)
         except Exception:
             # Already-indexed is the common case and reports as an error on
             # some server versions; a genuine failure surfaces on the next
@@ -243,7 +266,80 @@ def _ensure_payload_indexes(client, collection_name: str) -> None:
             pass
 
 
-def build_hybrid_indices(chunks, document_id: str, owner_id: str, vectors: list[list[float]] | None = None, embeddings=None, client=None):
+_ensure_payload_indexes = ensure_payload_indexes
+
+
+# A distant Qdrant (the cluster is far from the API) costs seconds per request, so
+# vectors go up several batches at once. Measured on 128 vectors: one batch at a
+# time 17 s, four at once 3 s. Uploads are idempotent (the same point ids), so a
+# failed batch is simply sent again.
+UPSERT_BATCH = int(os.getenv("QDRANT_UPSERT_BATCH", "64"))
+UPSERT_WORKERS = int(os.getenv("QDRANT_UPSERT_WORKERS", "4"))
+UPSERT_ATTEMPTS = 3
+
+# Collections and search indexes already confirmed in this process: checking them
+# on every upload costs several round trips each time for no new information.
+_CONFIRMED_COLLECTIONS: set[str] = set()
+_CONFIRMED_INDEXES: set[str] = set()
+
+
+def _upsert_all(client, collection_name: str, points: list) -> None:
+    """Uploads every point, UPSERT_BATCH per request, UPSERT_WORKERS requests at
+    once, retrying a batch that fails up to UPSERT_ATTEMPTS times. Raises the last
+    error if a batch still fails, so an upload is never reported as indexed when
+    part of it is missing."""
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    batches = [points[i:i + UPSERT_BATCH] for i in range(0, len(points), UPSERT_BATCH)]
+
+    def send(batch):
+        for attempt in range(1, UPSERT_ATTEMPTS + 1):
+            try:
+                client.upsert(collection_name=collection_name, points=batch, wait=True)
+                return
+            except Exception as exc:
+                # A missing collection will not appear by waiting: let the caller recreate it.
+                if attempt == UPSERT_ATTEMPTS or _collection_missing(exc):
+                    raise
+                time.sleep(attempt)          # 1 s, then 2 s
+
+    if len(batches) <= 1:
+        for batch in batches:
+            send(batch)
+        return
+    with ThreadPoolExecutor(max_workers=min(UPSERT_WORKERS, len(batches))) as pool:
+        for future in [pool.submit(send, batch) for batch in batches]:
+            future.result()
+
+
+def _collection_missing(exc: Exception) -> bool:
+    text = str(exc).lower()
+    return any(phrase in text for phrase in ("not found", "doesn't exist", "does not exist"))
+
+
+def _prepare_collection(client, collection_name: str, vector_size: int) -> None:
+    """Creates the collection and its search indexes if needed, once per process."""
+    if collection_name not in _CONFIRMED_COLLECTIONS and not _collection_exists(client, collection_name):
+        try:
+            if qdrant_models is not None:
+                client.create_collection(
+                    collection_name=collection_name,
+                    vectors_config=qdrant_models.VectorParams(size=vector_size, distance=qdrant_models.Distance.COSINE),
+                )
+            else:
+                client.create_collection(collection_name=collection_name, vectors_config={"size": vector_size, "distance": "Cosine"})
+        except Exception:
+            pass
+    _CONFIRMED_COLLECTIONS.add(collection_name)
+    if collection_name not in _CONFIRMED_INDEXES:
+        _ensure_payload_indexes(client, collection_name)
+        _CONFIRMED_INDEXES.add(collection_name)
+
+
+
+def build_hybrid_indices(chunks, document_id: str, owner_id: str, vectors: list[list[float]] | None = None, embeddings=None, client=None, revision: int = 0,
+                         vector_chunks=None):
     """Indexes one document's chunks into the shared Qdrant collection
     (create-if-missing + upsert — never destructive, unlike the old
     per-ingest recreate_collection) and writes that document's own BM25
@@ -262,7 +358,13 @@ def build_hybrid_indices(chunks, document_id: str, owner_id: str, vectors: list[
     RAGService instance to borrow from) when not given.
     """
     if not chunks:
-        print("⚠️ No chunks to index. Skipping build.")
+        doc_dir = document_index_dir(owner_id, document_id)
+        doc_dir.mkdir(parents=True, exist_ok=True)
+        target = doc_dir / (f"bm25.r{revision}.pkl" if revision else "bm25.pkl")
+        temporary = target.with_suffix('.tmp')
+        with temporary.open('wb') as handle:
+            pickle.dump({'bm25': BM25Okapi([['__no_native_text__']]), 'chunks': []}, handle)
+        os.replace(temporary, target)
         return None, None
 
     print("🧠 Indexing into Qdrant (Dense)...")
@@ -283,7 +385,7 @@ def build_hybrid_indices(chunks, document_id: str, owner_id: str, vectors: list[
     collection_name = os.getenv("QDRANT_COLLECTION", DEFAULT_COLLECTION)
 
     if vectors is None:
-        texts = [c.page_content for c in chunks]
+        texts = [c.page_content for c in (vector_chunks if vector_chunks is not None else chunks)]
         batch_size = 64
         batches = [texts[i:i + batch_size] for i in range(0, len(texts), batch_size)]
         print(f"   Embedding {len(texts)} chunks in {len(batches)} batches (parallel)...")
@@ -293,34 +395,36 @@ def build_hybrid_indices(chunks, document_id: str, owner_id: str, vectors: list[
 
     vector_size = len(vectors[0]) if vectors else 0
 
-    if not _collection_exists(client, collection_name):
-        try:
-            if qdrant_models is not None:
-                client.create_collection(
-                    collection_name=collection_name,
-                    vectors_config=qdrant_models.VectorParams(size=vector_size, distance=qdrant_models.Distance.COSINE),
-                )
-            else:
-                client.create_collection(collection_name=collection_name, vectors_config={"size": vector_size, "distance": "Cosine"})
-        except Exception:
-            pass
-
-    _ensure_payload_indexes(client, collection_name)
+    _prepare_collection(client, collection_name, vector_size)
 
     points = []
-    for c, v in zip(chunks, vectors):
+    # vector_chunks: only these are embedded and uploaded (a later publish adds
+    # new vectors without re-sending the document); the keyword index below is
+    # always built over every chunk.
+    for c, v in zip(vector_chunks if vector_chunks is not None else chunks, vectors):
         chunk_index = int(c.metadata.get("chunk_id", len(points)))
-        pid = qdrant_point_id(document_id, chunk_index)
-        payload = {"text": c.page_content, "metadata": c.metadata, "document_id": document_id, "owner_id": owner_id}
+        pid = (str(uuid.uuid5(uuid.UUID(document_id), f"{revision}:{chunk_index}")) if revision else qdrant_point_id(document_id, chunk_index))
+        payload = {"text": c.page_content, "metadata": c.metadata, "document_id": document_id, "owner_id": owner_id, "evidence_revision": revision}
         if qdrant_models is not None:
             points.append(qdrant_models.PointStruct(id=pid, vector=v, payload=payload))
         else:
             points.append({"id": pid, "vector": v, "payload": payload})
 
-    client.upsert(collection_name=collection_name, points=points)
+    try:
+        _upsert_all(client, collection_name, points)
+    except Exception as exc:
+        # The collection was confirmed earlier in this process but is gone now (wiped
+        # or recreated while the server kept running): forget the confirmation, set it
+        # up again and retry once, instead of failing every upload until a restart.
+        if not _collection_missing(exc):
+            raise
+        _CONFIRMED_COLLECTIONS.discard(collection_name)
+        _CONFIRMED_INDEXES.discard(collection_name)
+        _prepare_collection(client, collection_name, vector_size)
+        _upsert_all(client, collection_name, points)
     vectorstore = QdrantVectorStore(
         client=client, collection_name=collection_name, embeddings=embeddings,
-        document_id=document_id, owner_id=owner_id,
+        document_id=document_id, owner_id=owner_id, revision=revision,
     )
 
     print("📝 Building this document's BM25 Keyword Index (Sparse)...")
@@ -329,14 +433,19 @@ def build_hybrid_indices(chunks, document_id: str, owner_id: str, vectors: list[
 
     doc_dir = document_index_dir(owner_id, document_id)
     doc_dir.mkdir(parents=True, exist_ok=True)
-    with open(doc_dir / "bm25.pkl", "wb") as f:
+    target = doc_dir / (f"bm25.r{revision}.pkl" if revision else "bm25.pkl")
+    temporary = target.with_suffix(".tmp")
+    with open(temporary, "wb") as f:
         pickle.dump({"bm25": bm25, "chunks": chunks}, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(temporary, target)
 
     print(f"✅ Document indexed. BM25 saved to: {doc_dir.absolute()}")
     return vectorstore, bm25
 
 
-def load_document_index(document_id: str, owner_id: str, embeddings=None, client=None) -> tuple[QdrantVectorStore | None, object | None, list[Document] | None]:
+def load_document_index(document_id: str, owner_id: str, embeddings=None, client=None, revision: int = 0) -> tuple[QdrantVectorStore | None, object | None, list[Document] | None]:
     """Loads the pieces needed for /query on one document: a document-scoped
     QdrantVectorStore plus that document's own BM25 index and chunks.
 
@@ -344,7 +453,7 @@ def load_document_index(document_id: str, owner_id: str, embeddings=None, client
     docstring for why (same pooled-client rationale, same CLI/eval fallback).
     """
     doc_dir = document_index_dir(owner_id, document_id)
-    bm25_path = doc_dir / "bm25.pkl"
+    bm25_path = doc_dir / (f"bm25.r{revision}.pkl" if revision else "bm25.pkl")
     if not bm25_path.exists():
         return None, None, None
 
@@ -364,7 +473,7 @@ def load_document_index(document_id: str, owner_id: str, embeddings=None, client
     collection_name = os.getenv("QDRANT_COLLECTION", DEFAULT_COLLECTION)
     vectorstore = QdrantVectorStore(
         client=client, collection_name=collection_name, embeddings=embeddings,
-        document_id=document_id, owner_id=owner_id,
+        document_id=document_id, owner_id=owner_id, revision=revision,
     )
     return vectorstore, bm25, chunks
 

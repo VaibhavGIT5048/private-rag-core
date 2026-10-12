@@ -79,7 +79,10 @@ class ParseWorkbookTest(unittest.TestCase):
             "Row 4: Metric: Gross margin | Actual: 41.2% | Target: 0.4",
         ])
         self.assertIn("Row 6: Metric: As of | Actual: 2026-03-31", doc.page_content)
-        self.assertNotIn("B4*2", doc.page_content)
+        # A formula with no saved value is recorded, not guessed, and is not an anchored unit.
+        self.assertIn("[formula =B4*2; no saved value]", doc.page_content)
+        self.assertEqual(doc.metadata["formula_values"], "saved_not_recalculated")
+        self.assertNotIn("B5", [span[2]["range"] for span in doc.metadata["anchor_spans"]])
         spans = _span_texts(doc)
         self.assertEqual(spans["A1:C1"], "Quarterly summary")  # merge anchored on its top-left
         self.assertEqual(spans["B4"], "Actual: 41.2%")
@@ -276,6 +279,19 @@ class CellHighlightApiTest(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(self.client.post(self.url, json=body).status_code, status)
         self.assertEqual(self.client.get(self.url).json(), [])
+
+
+class FormulaRecordTest(unittest.TestCase):
+    def test_a_formula_with_a_saved_value_keeps_the_value_as_its_anchor_and_the_expression_beside_it(self):
+        from pathlib import Path
+        fixtures = Path(__file__).resolve().parents[1] / "Citely-Modernist-Next-Final" / "tests" / "fixtures" / "xlsx"
+        docs = parse_workbook((fixtures / "merge_formula_cached.xlsx").read_bytes(), "merge_formula_cached.xlsx")
+        formula_docs = [d for d in docs if " [formula =" in d.page_content]
+        self.assertTrue(formula_docs)
+        for doc in formula_docs:
+            self.assertEqual(doc.metadata["formula_values"], "saved_not_recalculated")
+            for start, end, _ref in doc.metadata["anchor_spans"]:
+                self.assertNotIn("[formula", doc.page_content[start:end])      # the anchor is the value alone, as the browser shows it
 
 
 class IdentityContractTest(unittest.TestCase):

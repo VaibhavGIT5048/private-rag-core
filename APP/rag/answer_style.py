@@ -44,7 +44,7 @@ def requested_words(question: str) -> int | None:
 def max_tokens(question: str, default: int) -> int:
     """Room for the answer asked for: about 1.4 tokens a word, plus citations."""
     words = requested_words(question)
-    return min(3000, max(default, int(words * 1.6) + 300)) if words else default
+    return min(4500, max(default, int(words * 1.6) + 600)) if words else default
 
 
 def spread_indices(total: int, pick: int) -> list[int]:

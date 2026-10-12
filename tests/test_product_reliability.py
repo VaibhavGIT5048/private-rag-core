@@ -89,7 +89,13 @@ class EvidenceRegressionTests(unittest.TestCase):
         self.assertEqual(selected,[(0,'First.'),(0,'Second.')])
 
     def test_truncated_structured_response_is_not_displayed_as_json(self):
-        self.assertEqual(selected_evidence('{"answer": "Incomplete', []), (LIMITED_CONTEXT, []))
+        # Nothing of the cut-off reply is shown, and it is not reported as "the document
+        # lacks this" (LIMITED_CONTEXT): it has no usable answer, so it is retried, and if the
+        # retry fails too the reader is told the answer could not be verified.
+        answer, selected = selected_evidence('{"answer": "Incomplete', [])
+        self.assertEqual((answer, selected), ('', []))
+        self.assertNotIn('{', answer)
+        self.assertNotEqual(answer, LIMITED_CONTEXT)
 
     def test_only_answer_cited_passages_are_returned(self):
         kept=[(doc('First.',0),1),(doc('Second.',1),.9),(doc('Unused.',2),.8)]

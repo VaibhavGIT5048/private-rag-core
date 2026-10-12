@@ -15,8 +15,8 @@ import re
 
 from APP.security import validate_output
 
-_MARKER = re.compile(r"\s*\[C\d+\]")
-_PARTIAL_MARKER = re.compile(r"\s*\[C?\d*$")
+_MARKER = re.compile(r"\s*\[(?:C|E)\d+\]")
+_PARTIAL_MARKER = re.compile(r"\s*\[(?:C|E)?\d*$")
 # The last place it is safe to cut: after a line, or after a sentence's end.
 _BOUNDARY = re.compile(r"\n|[.!?:;](?=\s)")
 

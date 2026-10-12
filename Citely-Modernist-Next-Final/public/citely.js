@@ -281,8 +281,8 @@ function patchNode(a,b){
 // the original file through the same viewers the reader uses; other files
 // show the start of their first page's text.
 const thumbs=new Map(),thumbJobs=new Map();let thumbQueue=[],thumbActive=0,thumbObserver=null,thumbResize=null;
-function thumbSource(d){const ext=(d.name.split('.').pop()||'').toLowerCase(),v=window.CitelyAPI.viewers||{};if(['docx','xlsx','pptx'].includes(ext)&&v[ext]&&originalInfo.get(d.id)?.has)return ext;return 'text'}
-const officeThumb=d=>{const ext=(d.name.split('.').pop()||'').toLowerCase();return ['docx','xlsx','pptx'].includes(ext)&&!!(window.CitelyAPI.viewers||{})[ext]};
+function thumbSource(d){const ext=(d.name.split('.').pop()||'').toLowerCase(),v=window.CitelyAPI.viewers||{};if(['docx','xlsx','pptx','pdf'].includes(ext)&&v[ext]&&originalInfo.get(d.id)?.has)return ext;return 'text'}
+const officeThumb=d=>{const ext=(d.name.split('.').pop()||'').toLowerCase();return ['docx','xlsx','pptx','pdf'].includes(ext)&&!!(window.CitelyAPI.viewers||{})[ext]};
 async function buildThumb(d){if(officeThumb(d)&&!originalInfo.has(d.id))await refreshOriginalInfo();const kind=thumbSource(d);
  if(kind!=='text'){const [mod,bytes]=await Promise.all([window.CitelyAPI.loadViewer(kind),window.CitelyAPI.originalFile(d.id)]);if(!mod.thumbnail)throw Error('No thumbnail');const t=await mod.thumbnail(bytes);return {...t,kind}}
  if(!pageCache.get(d.id))await window.CitelyAPI.loadPages(d.id);
@@ -622,7 +622,7 @@ addEventListener('resize',()=>{if(deskId)dxSyncPanels()});
 // rebuilt, so nothing a model or a document says can add markup. Citation
 // chips are carried through as tokens so a "|" or a line break inside one
 // can never split a table cell or a list item.
-function mdInline(t){return t.replace(/\*\*([^*\n]+?)\*\*/g,'<strong>$1</strong>').replace(/(^|[\s(])\*(?!\s)([^*\n]+?)(?<!\s)\*(?=[\s).,;:!?]|$)/g,'$1<em>$2</em>')}
+function mdInline(t){return t.replace(/&lt;br\s*\/?\s*&gt;/gi,'<br>').replace(/\*\*([^*\n]+?)\*\*/g,'<strong>$1</strong>').replace(/(^|[\s(])\*(?!\s)([^*\n]+?)(?<!\s)\*(?=[\s).,;:!?]|$)/g,'$1<em>$2</em>')}
 function mdTable(rows){
  const cells=r=>r.trim().replace(/^\||\|$/g,'').split('|').map(c=>c.trim());
  if(rows.length<2||!/^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/.test(rows[1]))return null;
@@ -658,12 +658,19 @@ function mdBlocks(text){
 function messageHTML(m,i){
  if(m.role!=='assistant'){const own=m.name===directory[0].name;return `<article class="message ${own?'own':'peer'}" title="${esc(m.name)} · ${esc(m.time)}">${own?'':`<div class="message-meta"><strong>${esc(m.name)}</strong><time>${esc(m.time)}</time></div>`}<div class="message-body">${esc(m.text).replace(/\n/g,'<br>')}</div></article>`}
  const cs=m.citations||[],used=new Set();
- const chip=c=>{const name=doc(c.docId)?.name||'Source';return `<button class="dx-cite" data-citation="${esc(c.citation_id)}" data-turn="${esc(m.id)}" aria-pressed="${activeMessageId===m.id&&activeCitationId===c.citation_id}" aria-label="Open ${esc(name)}, ${esc(citeLong(c))}" title="${esc(name)} · ${esc(citeLong(c))}${c.quote?'&#10;'+esc(c.quote.replace(/\s+/g,' ').slice(0,140)):''}">${esc(citeShort(c))}</button>`};
+ const chip=c=>{const name=doc(c.docId)?.name||'Source',number=cs.indexOf(c)+1,label=esc(name)+' · '+esc(citeLong(c));return `<span class="dx-evidence"><button class="dx-cite" data-citation="${esc(c.citation_id)}" data-turn="${esc(m.id)}" aria-pressed="${activeMessageId===m.id&&activeCitationId===c.citation_id}" aria-label="Open source ${number}: ${label}" title="${label}">${number}</button><span class="dx-evidence-preview"><strong>${label}</strong><span>${esc(c.quote||'Open source for context.')}</span></span></span>`};
  const tokens=[],token=h=>{tokens.push(h);return '\u0001'+(tokens.length-1)+'\u0002'};
- const body=esc(m.text).replace(/\s*\[(\d+)\]/g,(_,k)=>{const c=cs[Number(k)-1];if(!c)return '';const first=!used.has(c);used.add(c);return first?' '+token(chip(c)):''});
+ // Deduplicate only within one citation group. Later claims must retain
+ // their references, even when they draw on the same source sentence.
+ const body=esc(m.text).replace(/\[\d+\](?:[ \t]*\[\d+\])*/g,group=>{
+  const seen=new Set();return [...group.matchAll(/\[(\d+)\]/g)].map((match)=>{
+   const c=cs[Number(match[1])-1];if(!c)return match[0];
+   const key=c.citation_id||c;used.add(c);if(seen.has(key))return '';seen.add(key);return token(chip(c));
+  }).join(' ');
+ });
  const rest=cs.filter(c=>!used.has(c));
  let blocks=mdBlocks(body).replace(/\u0001(\d+)\u0002/g,(_,n)=>tokens[Number(n)]);
- if(rest.length)blocks+=`<p class="citation-links-row"><span class="citation-links">${rest.map(chip).join('')}</span></p>`;
+ if(rest.length){const links=`<span class="citation-links">${rest.map(chip).join('')}</span>`;blocks+=used.size?`<details class="dx-answer-sources"><summary>More sources · ${rest.length}</summary>${links}</details>`:`<p class="citation-links-row">${links}</p>`;}
  const notes=[cs.some(c=>c.evidence_role==='legacy-context')?'Retrieved sources for this older answer; passage usage was not recorded.':'',...cs.filter(c=>citationUnavailable(c)).map(c=>`${citeLong(c)}: precise passage location unavailable.`)].filter(Boolean);
  return `<article class="message assistant"><div class="message-meta dx-who"><strong><img class="source-point-icon" src="${esc(window.CitelyAPI.asset('/branding/citely-04-app-tile.svg'))}" width="256" height="256" alt="" aria-hidden="true">CITELY</strong></div><div class="message-body">${blocks}</div>${notes.map(t=>`<small class="dx-cnote">${esc(t)}</small>`).join('')}<div class="dx-acts"><button class="dx-i" data-note-answer="${i}" data-tip="Save to note" aria-label="Save to note">${ms('note_add',17)}</button><button class="dx-i" data-copy-answer="${i}" data-tip="Copy" aria-label="Copy answer">${ms('content_copy',17)}</button></div></article>`}
 
@@ -673,7 +680,7 @@ function sourceTabs(){let ds=[...new Map([...scopeDocs(),...tempCitations.map(c=
 // Which viewer a file's original would open in, if that viewer is enabled.
 function viewerFor(d){
  const v=window.CitelyAPI.viewers||{},name=d?.name||'';
- return v.docx&&/\.docx$/i.test(name)?'docx':v.xlsx&&/\.xlsx$/i.test(name)?'xlsx':v.pptx&&/\.pptx$/i.test(name)?'pptx':null;
+ return v.docx&&/\.docx$/i.test(name)?'docx':v.pdf&&/\.pdf$/i.test(name)?'pdf':v.xlsx&&/\.xlsx$/i.test(name)?'xlsx':v.pptx&&/\.pptx$/i.test(name)?'pptx':null;
 }
 function viewerKind(d){
  if(!d||viewerFailed.has(d.id)||!originalInfo.get(d.id)?.has)return null;
@@ -1042,12 +1049,15 @@ function paintOriginal(id){
   if(!originalInfo.get(id)?.compatible){mod.setTargets(root,[]);setHint('Highlights from the extracted text are not shown on this original because it differs from it.');return}
   return paintPaged(id,root,mod);
  }
- mod.clearMarks(root);
+ mod.clearMarks(root);mod.clearRegions?.(root);
  // An original attached despite not matching the stored extraction: its
  // offsets describe other text. Never move highlights onto it.
  if(!originalInfo.get(id)?.compatible){setHint('Highlights from the extracted text are not shown on this original because it differs from it.');return}
- const collected=mod.collectText(root),targets=[];let activeMissing=false;
+ const collected=mod.collectText(root),targets=[],regions=[];let activeMissing=false;
  const place=(item,classes,active)=>{
+  // Text read from a picture or a scanned page has no text in the original to find:
+  // it is shown as a marked region of its page.
+  if(item.anchor?.evidence_region&&mod.paintRegions){if(active)regions.push({page:Number(item.anchor.page??item.page??item.page_number),box:item.anchor.box,classes:['pdf-region-citation','current-citation'],id:'citation-'+encodeURIComponent(activeCitationId)});return}
   const page=pageFor(id,item.page??item.page_number);if(!page)return;
   const c=R.browserCitation(page,item);
   if(!R.locatable(page,c)){if(active)activeMissing=true;return}
@@ -1057,7 +1067,7 @@ function paintOriginal(id){
  };
  for(const c of tempCitations.filter(c=>c.docId===id&&(c.evidence_role==='cited'||c.citation_id===activeCitationId))){const active=c.citation_id===activeCitationId;place(c,active?['citation-range','current-citation']:['citation-range'],active)}
  for(const a of savedAnnotations.filter(a=>a.document_id===id)){const active=activeCitationId==='saved:'+a.id;place(a,active?['permanent-mark','current-citation']:['permanent-mark'],active)}
- mod.paintMarks(root,collected,targets);
+ mod.paintMarks(root,collected,targets);mod.paintRegions?.(root,regions);
  if(activeMissing)setHint('This passage could not be placed precisely in the original. It is highlighted in the extracted text.');
 }
 function setHint(message){statusMessage=message;const hint=$('#highlight-hint');if(hint)hint.textContent=message}
