@@ -19,8 +19,13 @@ Identifiers match what SheetJS reports in the browser (same sheet order, same
 A1 addresses, merges anchored on their top-left cell), so the viewer can
 highlight a citation without re-deriving anything.
 
-Formulas use the value Excel cached when the file was saved. A formula with no
-cached value is skipped rather than guessed; the viewer shows it as "—".
+A formula cell keeps its saved value as the cell's own anchored text (what the
+browser viewer shows, so both sides still address the same units), and its
+expression is recorded beside it, outside the anchor: "41.2% [formula =B4*2]".
+A formula with no saved value is recorded as "[formula =B4*2; no saved value]"
+and is not an anchored unit, since the viewer shows nothing in that cell. No
+formula is recalculated: a saved value is whatever the spreadsheet program
+stored, and its freshness is not verified (chunks say so in their metadata).
 """
 
 from __future__ import annotations
@@ -131,11 +136,12 @@ def _check_size(raw_bytes: bytes) -> None:
         raise WorkbookTooLarge(f"worksheets expand to {total} bytes")
 
 
-def _header_row(rows: list[tuple[int, list[tuple[int, str, str]]]]) -> int | None:
+def _header_row(rows: list[tuple[int, list[tuple[int, str, str, str | None]]]]) -> int | None:
     """The first row that looks like column headings: at least two filled
     cells, none of them numeric, with data below it."""
     for position, (row_number, cells) in enumerate(rows[:-1]):
-        if len(cells) >= 2 and all(not re.fullmatch(r"[-+]?[\d.,%€$£¥₹ ]+", text) for _, text, _ in cells):
+        valued = [text for _, text, _, _ in cells if text]
+        if len(valued) >= 2 and all(not re.fullmatch(r"[-+]?[\d.,%€$£¥₹ ]+", text) for text in valued):
             return row_number
     return None
 
@@ -154,8 +160,10 @@ def bounding_range(ranges: list[str]) -> str:
     return start if start == end else f"{start}:{end}"
 
 
-def _sheet_rows(ws) -> list[tuple[int, list[tuple[int, str, str]]]]:
-    """Non-empty rows as (row_number, [(column, text, a1_or_merge_range)])."""
+def _sheet_rows(ws, formulas=None) -> list[tuple[int, list[tuple[int, str, str, str | None]]]]:
+    """Non-empty rows as (row_number, [(column, text, a1_or_merge_range, formula_note)]).
+    text is the saved value (empty for a formula with none); formula_note is
+    None for an ordinary cell."""
     from openpyxl.utils.cell import get_column_letter
 
     merge_at: dict[tuple[int, int], str] = {}
@@ -173,13 +181,19 @@ def _sheet_rows(ws) -> list[tuple[int, list[tuple[int, str, str]]]]:
         for cell in row:
             # openpyxl already blanks merge-covered cells on load; checked
             # anyway so a covered value can never become a second unit.
-            if cell.value is None or (cell.row, cell.column) in covered:
+            formula = formulas.cell(cell.row, cell.column) if formulas is not None else None
+            is_formula = formula is not None and formula.data_type == "f"
+            if (cell.value is None and not is_formula) or (cell.row, cell.column) in covered:
                 continue
-            text = cell_text(cell.value, cell.number_format)
-            if not text:
+            text = cell_text(cell.value, cell.number_format) if cell.value is not None else ""
+            note = None
+            if is_formula:
+                expression = getattr(formula.value, "text", formula.value)
+                note = f"formula {expression}" if text else f"formula {expression}; no saved value"
+            if not text and note is None:
                 continue
             address = merge_at.get((cell.row, cell.column)) or f"{get_column_letter(cell.column)}{cell.row}"
-            cells.append((cell.column, text, address))
+            cells.append((cell.column, text, address, note))
         if cells:
             rows.append((row[0].row, cells))
     return rows
@@ -190,16 +204,20 @@ def _row_lines(row_number: int, cells, labels: dict[int, str], is_header: bool, 
     line). A row too long for a chunk is split between cells."""
     prefix = f"Row {row_number}{' (headers)' if is_header else ''}: "
     line, spans = prefix, []
-    for column, text, address in cells:
-        piece = text if is_header or column not in labels else f"{labels[column]}: {text}"
+    for column, text, address, note in cells:
+        lead = "" if is_header or column not in labels else f"{labels[column]}: "
+        piece = f"{lead}{text}" if text else f"{lead}[{note}]"
+        tail = f" [{note}]" if note and text else ""
         separator = "" if line == prefix else " | "
-        if spans and len(line) + len(separator) + len(piece) > budget:
+        if spans and len(line) + len(separator) + len(piece) + len(tail) > budget:
             yield line, spans
             line, spans, separator = prefix, [], ""
         start = len(line) + len(separator)
         line = f"{line}{separator}{piece}"
-        spans.append([start, len(line), {"range": address}])
-    if spans:
+        if text:
+            spans.append([start, len(line), {"range": address}])
+        line += tail          # the formula is recorded beside the value, outside its anchor
+    if spans or line != prefix:
         yield line, spans
 
 
@@ -209,6 +227,7 @@ def parse_workbook(raw_bytes: bytes, filename: str, chunk_chars: int = CHUNK_CHA
 
     _check_size(raw_bytes)
     wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), data_only=True, read_only=False)
+    formula_wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), data_only=False, read_only=False)
     documents: list[Document] = []
     seen_cells = 0
     try:
@@ -216,7 +235,7 @@ def parse_workbook(raw_bytes: bytes, filename: str, chunk_chars: int = CHUNK_CHA
             ws = wb[sheet_name]
             if not isinstance(ws, Worksheet):  # chartsheets carry no cells
                 continue
-            rows = _sheet_rows(ws)
+            rows = _sheet_rows(ws, formula_wb[sheet_name])
             seen_cells += sum(len(cells) for _, cells in rows)
             if seen_cells > MAX_CELLS:
                 raise WorkbookTooLarge(f"more than {MAX_CELLS} filled cells")
@@ -225,7 +244,7 @@ def parse_workbook(raw_bytes: bytes, filename: str, chunk_chars: int = CHUNK_CHA
             header = _header_row(rows)
             labels = {}
             if header is not None:
-                labels = {column: text for column, text, _ in dict(rows)[header]}
+                labels = {column: text for column, text, _, _ in dict(rows)[header] if text}
 
             heading = f"Sheet: {sheet_name}\n"
             text, spans = heading, []
@@ -242,6 +261,7 @@ def parse_workbook(raw_bytes: bytes, filename: str, chunk_chars: int = CHUNK_CHA
                         "native_anchor": {"format": "xlsx", "sheet_name": sheet_name, "sheet_index": sheet_index,
                                           "range": bounding_range([s[2]["range"] for s in spans])},
                         "anchor_spans": spans,
+                        **({"formula_values": "saved_not_recalculated"} if " [formula " in text or "[formula " in text else {}),
                     }))
                 text, spans = heading, []
 
@@ -258,6 +278,7 @@ def parse_workbook(raw_bytes: bytes, filename: str, chunk_chars: int = CHUNK_CHA
             flush()
     finally:
         wb.close()
+        formula_wb.close()
     return documents
 
 

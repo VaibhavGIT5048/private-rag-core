@@ -2,7 +2,7 @@ import {test,expect,Page} from '@playwright/test';
 import realIngest from '../fixtures/real-ingest.json';
 const text=('Revenue grew through enterprise expansion. Operating cash flow supported product development.\n').repeat(8)+'End of page.';
 const range=(id:string,start:number|null,end:number|null,extra={})=>({citation_id:id,document_id:'doc1',evidence_role:'cited',page:1,page_char_start:start,page_char_end:end,quote:start===null||end===null?null:text.slice(start,end),content:'Evidence',extraction_version:'v1',...extra});
-async function setup(page:Page,sources=[range('first',0,327),range('second',328,528)],pageText=text){
+async function setup(page:Page,sources=[range('first',0,327),range('second',328,528)],pageText=text,answer='Two merged supporting citations.'){
  const state:any={annotations:[],note:{content:'',revision:0,conversation_id:'org:doc1',workspace_id:'org'},versions:[],writes:[],creates:0,failAnnotation:false,failDelete:false,failPages:false,failNotes:false};
  const docs=[{id:'doc1',filename:'Citation acceptance.txt',pages:2,ingested_at:'2026-09-19'},{id:'doc2',filename:'Second source.txt',pages:2,ingested_at:'2026-09-19'}];
  const records=new Map<string,any>([['catalog',{value:{orgs:[{id:'personal',name:'Personal',spaces:[{id:'org',name:'My workspace',folders:[],docs:docs.map(d=>({...d,name:d.filename,status:'Ready'}))}]}]},revision:1}]]);
@@ -13,7 +13,7 @@ async function setup(page:Page,sources=[range('first',0,327),range('second',328,
   else if(path==='/warmup')data={status:'ok'};
   else if(path==='/documents')data=docs;
   else if(path.endsWith('/pages')){if(state.failPages){status=503;data={detail:'Page loading failed'}}else data=[1,2].map(page=>({page,text:pageText,extraction_version:sources[0]?.extraction_version==='1'?'1':'v1'}));}
-  else if(path.endsWith('/history'))data=[{id:'answer-turn',question:'Summarize the evidence',answer:'Two merged supporting citations.',sources,created_at:'2026-09-19T00:00:00Z'}];
+  else if(path.endsWith('/history'))data=[{id:'answer-turn',question:'Summarize the evidence',answer,sources,created_at:'2026-09-19T00:00:00Z'}];
   else if(path.startsWith('/state/')){const key=path.slice(7),record=records.get(key)||{value:null,revision:0};if(req.method()==='PUT'){const body=req.postDataJSON();if(body.revision!==record.revision){status=409;data={detail:'State conflict'}}else{data={revision:record.revision+1};records.set(key,{...data,value:body.value})}}else data=record;}
   else if(path.endsWith('/annotations')){if(req.method()==='POST'){if(state.failAnnotation){status=503;data={detail:'Annotation service unavailable'}}else{state.creates++;data={...req.postDataJSON(),id:'a'+state.creates,conversation_id:'org:doc1',created_at:'2026-09-19',updated_at:'2026-09-19'};state.annotations.push(data)}}else data=state.annotations;}
   else if(path.startsWith('/annotations/')){if(state.failDelete){status=503;data={detail:'Deletion failed'}}else{state.annotations=state.annotations.filter((a:any)=>a.id!==path.split('/').at(-1));data={deleted:true}}}
@@ -128,4 +128,18 @@ test('select first then Highlighter preserves selection until acknowledgement',a
  await page.evaluate(()=>{const node=document.querySelector('[data-page-text]')!.firstChild!;const range=document.createRange();range.setStart(node,5);range.setEnd(node,27);const selection=getSelection()!;selection.removeAllRanges();selection.addRange(range)});
  await page.locator('[data-dx-pop="tools"]').click();await page.locator('#highlight-tool').click();await expect(page.locator('#highlight-hint')).toHaveText('Highlight saved.');expect(state.annotations[0].quote).toBe(text.slice(5,27));
  await page.reload();await expect(page.locator('.permanent-mark')).toHaveText(text.slice(5,27));
+});
+
+
+test('citations deduplicate locally, remain beside later claims and open exact evidence',async({page})=>{
+ const {errors}=await setup(page,[range('first',0,39),range('second',40,91)],text,
+   '**Revenue** grew. [1] [1]\n\n- Development continued. [2]\n- Revenue remains relevant. [1]');
+ await expect(page.locator('.message-body strong').first()).toHaveText('Revenue');
+ await expect(page.locator('.dx-cite')).toHaveCount(3);
+ await expect(page.locator('.dx-cite')).toHaveText(['1','2','1']);
+ await page.locator('.dx-cite').first().focus();
+ await expect(page.locator('.dx-evidence-preview').first()).toBeVisible();
+ await page.locator('.dx-cite[data-citation="second"]').click();
+ await expect(page.locator('#citation-second')).toBeFocused();
+ expect(errors).toEqual([]);
 });

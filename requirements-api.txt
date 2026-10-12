@@ -36,3 +36,5 @@ maxminddb==3.2.0
 # Optional cache tier in front of the per-query BM25 read off Azure Files.
 # The app runs fine without REDIS_URL set — see APP/rag/cache.py.
 redis
+pyyaml
+pillow

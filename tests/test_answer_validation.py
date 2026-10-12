@@ -79,6 +79,35 @@ class FinalAnswerValidationTests(unittest.TestCase):
             self.assertEqual(self.page.encode('utf-16-le')[2*start:2*end].decode('utf-16-le'), source['quote'])
         self.assertEqual(self.provider.complete_messages.call_count, 1)
 
+    def test_quote_specific_references_do_not_expand_into_every_quote(self):
+        source = 'Choose the leftmost point. Split the points into two sets.'
+        raw = json.dumps({'answer_status': 'supported',
+            'answer': '**Start:** choose an extreme point. [E7]\n\n**Divide:** split the set. [E2]',
+            'citations': [
+                {'id': 'E2', 'passage_id': 'C1', 'quote': 'Split the points into two sets.'},
+                {'id': 'E7', 'passage_id': 'C1', 'quote': 'Choose the leftmost point.'}]})
+        result = self.ask(source, [raw])
+        self.assertEqual(result['answer'], '**Start:** choose an extreme point. [1]\n\n**Divide:** split the set. [2]')
+        self.assertEqual([s['quote'] for s in result['sources']],
+                         ['Choose the leftmost point.', 'Split the points into two sets.'])
+        self.assert_supported(result, '**Start:**')
+
+    def test_unknown_evidence_reference_repairs_before_display(self):
+        source = 'Known evidence.'
+        bad = json.dumps({'answer': 'Claim [E9]', 'citations': []})
+        result = self.ask(source, [bad, output(source, source)])
+        self.assertNotIn('[E9]', result['answer'])
+        self.assertEqual(self.provider.complete_messages.call_count, 2)
+
+    def test_unused_evidence_is_not_returned(self):
+        source = 'First fact. Second fact.'
+        raw = json.dumps({'answer': 'First fact. [E1]', 'citations': [
+            {'id': 'E1', 'passage_id': 'C1', 'quote': 'First fact.'},
+            {'id': 'E2', 'passage_id': 'C1', 'quote': 'Second fact.'}]})
+        result = self.ask(source, [raw])
+        self.assertEqual(len(result['sources']), 1)
+        self.assertEqual(result['sources'][0]['quote'], 'First fact.')
+
     def test_supported_technical_facts_survive_api_and_history(self):
         for fact in ['The embedding model is BAAI/bge-m3 with 1024 dimensions.',
                      'Hybrid retrieval uses Qdrant, BM25, RRF and FlashRank.',

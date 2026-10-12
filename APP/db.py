@@ -378,6 +378,8 @@ _MIGRATIONS = (
 def init_db() -> None:
     with _connect() as conn:
         conn.executescript(SCHEMA)
+        from APP.extraction.store import SCHEMA as EVIDENCE_SCHEMA
+        conn.executescript(EVIDENCE_SCHEMA)
         for migration in _MIGRATIONS:
             try:
                 conn.execute(migration)

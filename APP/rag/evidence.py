@@ -85,12 +85,47 @@ def native_anchor_for(meta: dict, text: str, quote: str | None) -> dict | None:
     return anchor
 
 
+def _reply_payload(raw: str):
+    """The model's reply as a dict. JSON, as asked; but the model sometimes
+    answers in YAML-style text ("answer_status: supported / answer: | ..."),
+    which used to be shown to the reader verbatim, header and all. Raises
+    ValueError when the reply is neither."""
+    text = re.sub(r'^```(?:json|yaml)?\s*|\s*```$', '', raw.strip())
+    if not re.match(r'answer_status\s*:', text):
+        return json.loads(text)
+    import textwrap
+    import yaml
+    try:
+        loaded = yaml.safe_load(text)
+    except yaml.YAMLError:
+        loaded = None
+    if isinstance(loaded, dict) and isinstance(loaded.get('answer'), str):
+        return loaded
+    # A quote with a colon in it can break the YAML: take the answer text between
+    # its header and any citations block, and the citations that can be read.
+    body = re.search(r'\n\s*answer\s*:\s*[|>]?[-+]?[ \t]*\n?(.*?)(?:\n\s*citations\s*:|\Z)', text, re.S)
+    if not body:
+        raise ValueError('unreadable reply')
+    status = re.match(r'answer_status\s*:\s*["\']?(\w+)', text)
+    citations = [{'id': m[1], 'quote': m[2].strip().strip('"\'')}
+                 for m in re.finditer(r'id\s*:\s*["\']?(C\d+)["\']?\s*\n\s*quote\s*:\s*(.+)', text)]
+    return {'answer_status': status[1] if status else 'supported', 'answer': textwrap.dedent(body[1]).strip(), 'citations': citations}
+
+
 def selected_evidence(raw: str, kept: list) -> tuple[str, list[tuple[int, str | None]]]:
     """Never mistake the context inventory for evidence cited by the answer."""
     quotes = {}
+    references = {}
+    # The model sometimes puts its status on a line of its own ahead of ordinary prose:
+    # "supported\n\n**Answer:** ...". That word is bookkeeping, never part of the answer.
+    status_line = re.match(r'\s*(supported|insufficient_evidence)[ \t]*\n', raw)
+    if status_line:
+        if status_line[1] == 'insufficient_evidence':
+            return LIMITED_CONTEXT, []
+        raw = raw[status_line.end():].lstrip()
     answer = raw
     try:
-        payload = json.loads(re.sub(r'^```(?:json)?\s*|\s*```$', '', raw.strip()))
+        payload = _reply_payload(raw)
         if isinstance(payload, dict) and isinstance(payload.get('answer'), str):
             if payload.get('answer_status') == 'insufficient_evidence':
                 return LIMITED_CONTEXT, []
@@ -98,21 +133,42 @@ def selected_evidence(raw: str, kept: list) -> tuple[str, list[tuple[int, str | 
             for citation in payload.get('citations', []) or []:
                 if isinstance(citation, dict) and isinstance(citation.get('quote'), str) and citation['quote'].strip():
                     ident = str(citation.get('id', ''))
+                    if re.fullmatch(r'E[1-9]\d*', ident):
+                        passage = re.fullmatch(r'C([1-9]\d*)', str(citation.get('passage_id', '')))
+                        if ident in references or not passage or int(passage[1]) > len(kept):
+                            return UNVERIFIED_ANSWER, []
+                        references[ident] = (int(passage[1]) - 1, citation['quote'])
+                        continue
                     quotes.setdefault(ident, [])
                     if citation['quote'] not in quotes[ident]:
                         quotes[ident].append(citation['quote'])
             # Some providers explicitly select evidence in the JSON array
             # but omit inline markers. Attach those selected IDs, never the
             # retrieval inventory, as answer-level references.
-            if not re.search(r'\[C\d+\]', answer):
+            if not re.search(r'\[(?:C|E)\d+\]', answer):
                 markers = [ident for ident in quotes if re.fullmatch(r'C[1-9]\d*', ident)
                            and int(ident[1:]) <= len(kept)]
                 if markers:
                     answer += ' ' + ''.join(f'[{ident}]' for ident in markers)
     except (ValueError, TypeError):
         if raw.lstrip().startswith(('{', '```')):
-            return LIMITED_CONTEXT, []
+            # A reply that looks like JSON but can't be read (usually cut off by the
+            # output limit) says nothing about the document. It is not "the document
+            # lacks this": it has no usable answer, so it is retried, and if that fails
+            # too the reader is told the answer couldn't be verified.
+            return '', []
     chosen = []
+    # Evidence IDs identify individual quotes, independently of passage IDs.
+    reference_numbers = {}
+    def evidence_marker(match):
+        ident = match[1]
+        if ident not in reference_numbers:
+            chosen.append(references[ident])
+            reference_numbers[ident] = len(chosen)
+        return f"[E{reference_numbers[ident]}]"
+    if any(ident not in references for ident in re.findall(r'\[(E\d+)\]', answer)):
+        return UNVERIFIED_ANSWER, []
+    answer = re.sub(r'\[(E\d+)\]', evidence_marker, answer)
     for marker in dict.fromkeys(re.findall(r'\[C(\d+)\]', answer)):
         index = int(marker) - 1
         if 0 <= index < len(kept):
@@ -134,6 +190,17 @@ def source_for(document, score, page: dict | None, quote: str | None = None) -> 
                          source=meta.get('source', 'unknown'), page=meta.get('page'), score=score,
                          content=document.page_content, quote=quote or document.page_content,
                          extraction_version=meta.get('extraction_version'), offset_unit='utf16', evidence_role='cited')
+    source.region_id = meta.get('region_id')
+    source.evidence_record_id = meta.get('evidence_record_id')
+    source.provenance = meta.get('provenance', 'native')
+    source.content_type = meta.get('content_type', 'text')
+    source.evidence_location = meta.get('evidence_location')
+    if source.evidence_record_id and source.provenance != 'native':
+        location = source.evidence_location or {}
+        if location.get('format') in ('pptx', 'pdf'):
+            source.anchor = dict(location, evidence_region=True)
+        source.citation_id = str(uuid5(NAMESPACE_URL, json.dumps([source.evidence_record_id, source.quote])))
+        return source
     preview = bool(page and page.get('extraction_version', '').startswith('legacy-preview-'))
     if page and page.get('extraction_version') and (preview or meta.get('extraction_version') in (None, '', page['extraction_version'])):
         text = page['text']
@@ -219,7 +286,7 @@ def verified_excerpt_answer(selected: list, kept: list) -> tuple[str, list]:
         quotes, valid = checked_quotes([(index, quote)], kept)
         if valid and quotes and (index, quotes[0]) not in verified:
             verified.append((index, quotes[0]))
-            excerpts.append(f'- {quotes[0]} [C{index+1}]')
+            excerpts.append(f'- {quotes[0]} [E{len(verified)}]')
     if not verified:
         return UNVERIFIED_ANSWER, []
     return 'Supporting passages from your document:\n\n' + '\n\n'.join(excerpts), verified
@@ -235,7 +302,7 @@ def bounded_absence(answer: str, source_quotes: tuple[str, ...] = ()) -> str:
     evidence = tuple(_normalise_with_map(q)[0].strip().casefold() for q in source_quotes)
     for sentence in re.split(r'(?<=[.!?])\s+|\n', answer):
         if re.search(denial, sentence, re.I):
-            claim = re.sub(r'\[C\d+\]', '', sentence).strip().strip(' ."“”')
+            claim = re.sub(r'\[(?:C|E)\d+\]', '', sentence).strip().strip(' ."“”')
             normalized = _normalise_with_map(claim)[0].casefold()
             if not any(normalized in quote for quote in evidence):
                 return LIMITED_CONTEXT

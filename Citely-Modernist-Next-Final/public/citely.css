@@ -1615,3 +1615,13 @@ body[data-theme] .dx-shell .dx-resize{min-width:0;width:9px}
 .message-drafting .message-body{display:block}
 .message-drafting .thinking-dots{display:flex;width:max-content;margin-top:6px}
 .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+
+/* Claim-local evidence, within the existing conversation desk. */
+.dx-evidence{position:relative;display:inline-block}
+.dx-evidence-preview{display:none;position:absolute;bottom:100%;left:0;width:260px;max-width:65vw;max-height:220px;overflow:auto;padding:12px;background:var(--dx-bg,var(--bg));color:var(--dx-text,var(--ink));border:1px solid var(--line);border-radius:6px;box-shadow:0 6px 20px #0003;z-index:30;font-size:12px;line-height:1.5;white-space:normal}
+.dx-evidence-preview strong,.dx-evidence-preview span{display:block;margin-bottom:5px}
+.dx-evidence:hover .dx-evidence-preview,.dx-evidence:focus-within .dx-evidence-preview{display:block}
+.dx-cite:focus-visible{outline:2px solid var(--dx-blue);outline-offset:2px}
+.dx-answer-sources{margin-top:.8em;color:var(--muted);font-size:.85em}
+.dx-answer-sources summary{cursor:pointer}
+@media(max-width:640px){.dx-evidence-preview{position:fixed;left:16px;right:16px;bottom:24px;width:auto;max-width:none;max-height:35vh}}
