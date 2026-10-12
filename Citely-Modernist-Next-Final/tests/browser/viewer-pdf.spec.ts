@@ -129,3 +129,32 @@ test('the file list shows the first page of the PDF as its thumbnail', async ({p
   await expect(page.locator('.thumb-pdf canvas').first()).toBeVisible({timeout: 20000});
   expect(state.errors).toEqual([]);
 });
+
+test('the page itself never scrolls: only the document pane does, and the top bar stays in view', async ({page}) => {
+  const state = await setup(page);
+  await open(page, state);
+  const windowState = () => page.evaluate(() => ({y: window.scrollY, spare: document.documentElement.scrollHeight - window.innerHeight}));
+  expect(await windowState()).toEqual({y: 0, spare: 0});                                    // pdf.js's measuring canvas is hidden, so the page is exactly the window's height
+  await expect(page.locator('body > canvas.hiddenCanvasElement')).toBeHidden();
+  for (const id of ['t2', 'pic', 't1']) {
+    await page.locator(`[data-citation="${id}"]`).last().click();
+    await page.waitForTimeout(700);
+    expect((await windowState()).y, id).toBe(0);
+  }
+  // The app's frame starts at the very top of the window, so nothing of its top bar is cut off.
+  expect(await page.evaluate(() => Math.round(document.querySelector('.dx-shell')!.getBoundingClientRect().top))).toBe(0);
+});
+
+test('the document keeps its place when the workspace redraws', async ({page}) => {
+  const state = await setup(page);
+  await open(page, state);
+  await page.evaluate(() => { const v = document.querySelector('#paper-viewport') as HTMLElement; v.style.scrollBehavior = 'auto'; v.scrollTop = 1500; });
+  const top = () => page.evaluate(() => Math.round((document.querySelector('#paper-viewport') as HTMLElement).scrollTop));
+  expect(await top()).toBe(1500);
+  await page.locator('[data-dx-hl]').first().click();                                          // any redraw of the workspace
+  await page.waitForTimeout(500);
+  expect(await top()).toBe(1500);
+  await page.locator('[data-dx-hl]').first().click();
+  await page.waitForTimeout(500);
+  expect(await top()).toBe(1500);
+});
