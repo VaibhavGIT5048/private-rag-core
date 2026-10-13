@@ -1,0 +1,46 @@
+name: Delete hack environment
+
+# Deletes the WHOLE hackathon environment: its server (rag-api-hack and every
+# judge account and document on it), its storage share, its Qdrant collection
+# and its Cloudflare Pages site. Production and dev are not touched.
+# It is addressed by fixed names inside scripts/hack_env.sh, never by an input.
+#
+# Opened from the "Delete environment" button in the admin console's Hack tab.
+# Type  hack  in the box to confirm. Manual only.
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Type "hack" to delete the whole hack environment'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hack-environment
+  cancel-in-progress: false
+
+jobs:
+  delete:
+    name: Delete hack environment
+    runs-on: ubuntu-latest
+    steps:
+      - name: Confirmed?
+        run: |
+          [ "${{ inputs.confirm }}" = "hack" ] || { echo '::error::You must type "hack" to confirm. Nothing was deleted.'; exit 1; }
+
+      - uses: actions/checkout@v4
+
+      - name: Azure login
+        uses: azure/login@v2
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+
+      - name: Delete it
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PAGES_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: ./scripts/hack_env.sh delete --yes
