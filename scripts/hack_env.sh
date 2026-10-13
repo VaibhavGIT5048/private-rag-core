@@ -31,6 +31,7 @@ PAGES_PROJECT=citely-hack
 DOMAIN=hack.citelyapp.tech
 SITE=https://$DOMAIN
 CF=https://api.cloudflare.com/client/v4
+TMP=""
 
 cd "$(dirname "$0")/.."
 
@@ -107,7 +108,7 @@ create() {
   if az_exists; then
     echo "    $APP already exists: leaving it as it is (deploy with: gh workflow run deploy-backend.yml --ref develop -f target=hack)"
   else
-    local TMP; TMP=$(mktemp -d); chmod 700 "$TMP"; trap 'rm -rf "$TMP"' EXIT
+    TMP=$(mktemp -d); chmod 700 "$TMP"; trap '[ -n "${TMP:-}" ] && rm -rf -- "$TMP"' EXIT
     az containerapp show -n "$SOURCE_APP" -g "$RG" -o json > "$TMP/app.json"
     # Secret values go straight from one app to the other through a private temp file, never to the screen.
     az containerapp secret list -n "$SOURCE_APP" -g "$RG" --show-values -o json > "$TMP/secrets.json"
@@ -149,6 +150,7 @@ json.dump(body, open(out, "w"))
 PY
     az containerapp create -n "$APP" -g "$RG" --yaml "$TMP/hack.json" --only-show-errors >/dev/null
     echo "    $APP created ($(az containerapp show -n "$APP" -g "$RG" --query properties.configuration.ingress.fqdn -o tsv))"
+    rm -rf -- "$TMP"; TMP=""      # held copied secrets: gone as soon as the server exists
   fi
 
   say "3/4  Site: Cloudflare Pages project $PAGES_PROJECT"
