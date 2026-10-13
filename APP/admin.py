@@ -75,7 +75,7 @@ def _user_summary(row) -> dict:
 def _environment() -> dict:
     url = os.getenv("APP_PUBLIC_URL", "")
     host_path = url.split("://", 1)[-1]
-    name = ("hack" if "/hack" in host_path else "dev" if host_path.startswith("dev.") or "/dev" in host_path
+    name = ("hack" if "/hack" in host_path or host_path.startswith("hack.") else "dev" if host_path.startswith("dev.") or "/dev" in host_path
             else "prod" if url else "local")
     return {"name": name, "public_url": url or None}
 

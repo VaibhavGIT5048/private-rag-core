@@ -2,7 +2,7 @@ name: Clean up old API images
 
 # Deletes API images nothing will deploy again, so the registry doesn't grow
 # with every pull request. Never deletes:
-#   - an image tagged latest or staging (what production and dev run);
+#   - an image tagged latest, staging or hack (what production, dev and the hackathon environment run);
 #   - the 5 newest content-* images and the 3 newest older-style (commit-id)
 #     images, kept for rollback;
 #   - anything younger than 14 days;

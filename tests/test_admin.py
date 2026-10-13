@@ -317,7 +317,7 @@ class DatabaseAndServerTest(Base):
 
     def test_each_environment_names_itself_from_its_public_address(self):
         for url, name in (("https://citelyapp.tech/", "prod"), ("https://dev.citelyapp.tech/", "dev"),
-                          ("https://citelyapp.tech/dev/", "dev"), ("https://citelyapp.tech/hack/", "hack"), ("", "local")):
+                          ("https://citelyapp.tech/dev/", "dev"), ("https://citelyapp.tech/hack/", "hack"), ("https://hack.citelyapp.tech/", "hack"), ("", "local")):
             with patch.dict(os.environ, {"APP_PUBLIC_URL": url}):
                 self.assertEqual(admin._environment()["name"], name, url)
 

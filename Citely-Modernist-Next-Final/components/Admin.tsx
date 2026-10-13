@@ -155,6 +155,7 @@ function AccountMenu({ env, email, onSignOut }: { env: AdminEnv; email: string; 
           <span className="adm-label">SIGNED IN TO {env.name.toUpperCase()}</span>
           <span className="adm-menu-email">{maskEmail(email)}</span>
           <button role="menuitem" onClick={() => { setOpen(false); onSignOut(); }}>Sign out of {env.name}</button>
+          {deletable(env) && <a role="menuitem" className="adm-danger-item" href={DELETE_HACK_URL} target="_blank" rel="noreferrer">Delete {env.name} environment…</a>}
         </div>
       )}
     </div>
@@ -944,6 +945,18 @@ function Server({ env }: { env: AdminEnv }) {
   );
 }
 
+// The hack environment can be deleted whole (its server, storage, vectors and site).
+// The browser holds no cloud credentials: the button opens the GitHub workflow page,
+// where the delete is run and must be confirmed by typing the environment's name.
+const DELETE_HACK_URL = process.env.NEXT_PUBLIC_DELETE_HACK_URL || "";
+const deletable = (env: AdminEnv) => env.id === "hack" && /^https:\/\//.test(DELETE_HACK_URL);
+function DeleteEnvLink({ env }: { env: AdminEnv }) {
+  return deletable(env)
+    ? <a className="adm-btn small danger" href={DELETE_HACK_URL} target="_blank" rel="noreferrer"
+        title="Opens the Delete hack environment workflow. Deletes this environment's server, storage, vectors and site; prod and dev are not touched.">Delete environment</a>
+    : null;
+}
+
 // ---- all environments ---------------------------------------------------------------
 
 function AllEnvironments({ envs, onOpen }: { envs: AdminEnv[]; onOpen: (env: string) => void }) {
@@ -962,7 +975,7 @@ function EnvCard({ env, onOpen }: { env: AdminEnv; onOpen: () => void }) {
   return (
     <section className="adm-card adm-env">
       <div className="adm-row spread"><div><span className="adm-label">{env.id.toUpperCase()}</span><h2>{env.name}</h2>{env.site && <a className="adm-muted" href={env.site} target="_blank" rel="noreferrer">{env.site.replace(/^https?:\/\//, "")}</a>}</div>
-        <button className="adm-btn small" onClick={onOpen}>{signedIn ? "Open" : "Sign in"}</button></div>
+        <div className="adm-row"><button className="adm-btn small" onClick={onOpen}>{signedIn ? "Open" : "Sign in"}</button><DeleteEnvLink env={env} /></div></div>
       {!signedIn ? <p className="adm-muted">Not signed in to this environment.</p>
         : error ? <p className="adm-error">{error}</p>
         : !data ? <Loading />
