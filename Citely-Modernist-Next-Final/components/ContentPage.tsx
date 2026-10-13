@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import { OPEN_SIGNUP } from '@/config';
 import { Footer } from './Marketing';
 import { StructuredData } from './StructuredData';
 import { absolute } from '@/lib/seo';
@@ -18,7 +19,7 @@ export function ContentPage({title, intro, sections, route}: {title:string; intr
         <p>{intro}</p>
         {screenshots[route] && <ProductScreenshot {...screenshots[route]} />}
         {sections.map((s,index)=><section key={s.heading} style={{marginTop:40}}><h2 style={{fontSize:'clamp(1.5rem,3vw,2rem)'}}>{s.heading}</h2><p>{s.body}</p>{route==='/how-it-works/' && index===2 && <ProductScreenshot {...screenshots['/features/source-citations/']} />}</section>)}
-        <p><Link className="text-link" href="/try-demo/">Try demo ↗</Link></p>
+        <p>{OPEN_SIGNUP ? <Link className="text-link" href="/signin/?mode=signup">Create an account ↗</Link> : <Link className="text-link" href="/try-demo/">Try demo ↗</Link>}</p>
       </div>
     </article><Footer /></>;
 }

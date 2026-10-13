@@ -172,6 +172,8 @@ jobs:
           NEXT_PUBLIC_VIEWER_PPTX: 'true'
           NEXT_PUBLIC_VIEWER_PDF: 'true'
           NEXT_PUBLIC_SITE_URL: https://hack.citelyapp.tech
+          # Every new account is approved at once here: no demo-request flow.
+          NEXT_PUBLIC_OPEN_SIGNUP: 'true'
           NEXT_PUBLIC_TURNSTILE_SITE_KEY: ${{ vars.TURNSTILE_SITE_KEY }}
           BASE_PATH: ''
           NEXT_PUBLIC_NOINDEX: 'true'

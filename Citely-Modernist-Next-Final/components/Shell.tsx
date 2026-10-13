@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import Link from "next/link";
+import { OPEN_SIGNUP } from "@/config";
 import { Brand } from "./Brand";
 import { usePathname, useRouter } from "next/navigation";
 import { adapter, type Session } from "@/lib/adapter";
@@ -111,7 +112,7 @@ export function MarketingHeader() {
       </nav>
       <div className="nav-actions">
         <ThemeButton />
-        <Link className="btn outline small nav-request" href="/try-demo/">Request demo <span>↗</span></Link>
+        {!OPEN_SIGNUP && <Link className="btn outline small nav-request" href="/try-demo/">Request demo <span>↗</span></Link>}
         <Link className="btn primary small" href="/signin/?mode=signup">Sign up <span>↗</span></Link>
       </div>
     </header>
@@ -211,9 +212,11 @@ export function Shell({ children }: { children: ReactNode }) {
           ) : null}
           {!session && (
             <>
-              <Link className="btn outline small nav-request" href="/try-demo/">
-                Request demo <span>↗</span>
-              </Link>
+              {!OPEN_SIGNUP && (
+                <Link className="btn outline small nav-request" href="/try-demo/">
+                  Request demo <span>↗</span>
+                </Link>
+              )}
               <Link className="btn primary small" href="/signin/?mode=signup">
                 Sign up <span>↗</span>
               </Link>

@@ -1,6 +1,7 @@
 "use client";
 import { useEffect } from "react";
 import { asset } from "@/lib/config";
+import { OPEN_SIGNUP } from "@/config";
 import { Film, ProductDemo, Workflow, FAQ, Footer } from "./Marketing";
 import { MarketingHeader } from "./Shell";
 export default function Landing() {
@@ -56,9 +57,11 @@ export default function Landing() {
               <a className="btn primary" href={asset("/signin/") + "?mode=signup"}>
                 Sign up <span>↗</span>
               </a>
-              <a className="btn outline" href={asset("/try-demo/")}>
-                Request demo <span>↗</span>
-              </a>
+              {!OPEN_SIGNUP && (
+                <a className="btn outline" href={asset("/try-demo/")}>
+                  Request demo <span>↗</span>
+                </a>
+              )}
               <a className="text-link" href="#film">
                 Watch the demo <span>▷</span>
               </a>
@@ -105,9 +108,15 @@ export default function Landing() {
             For the finance review, the research project, the next big decision.
             <br />A workspace that keeps your answers close to their evidence.
           </p>
-          <a className="btn light" href={asset("/try-demo/")}>
-            Request demo access <span>↗</span>
-          </a>
+          {OPEN_SIGNUP ? (
+            <a className="btn light" href={asset("/signin/") + "?mode=signup"}>
+              Create an account <span>↗</span>
+            </a>
+          ) : (
+            <a className="btn light" href={asset("/try-demo/")}>
+              Request demo access <span>↗</span>
+            </a>
+          )}
         </div>
         <div className="manifesto-side" aria-hidden="true">
           <span>[</span>
@@ -137,15 +146,17 @@ export default function Landing() {
             <a className="btn primary" href={asset("/signin/") + "?mode=signup"}>
               Sign up <span>↗</span>
             </a>
-            <a className="btn outline" href={asset("/try-demo/")}>
-              Request demo <span>↗</span>
-            </a>
+            {!OPEN_SIGNUP && (
+              <a className="btn outline" href={asset("/try-demo/")}>
+                Request demo <span>↗</span>
+              </a>
+            )}
           </div>
         </div>
         <a
           className="closing-arrow"
-          href={asset("/try-demo/")}
-          aria-label="Try demo"
+          href={OPEN_SIGNUP ? asset("/signin/") + "?mode=signup" : asset("/try-demo/")}
+          aria-label={OPEN_SIGNUP ? "Create an account" : "Try demo"}
         >
           ↗
         </a>
