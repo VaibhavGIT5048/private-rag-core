@@ -195,7 +195,24 @@ function render(){if(!catalog)return;
  if(viewerFocus&&document.activeElement===document.body)viewerModule(viewerFocus)?.restoreFocus?.(viewerRoots.get(viewerFocus));
  if(focusId){const el=document.getElementById(focusId);if(el&&el!==document.activeElement&&!el.disabled){el.focus({preventScroll:true});if(caret&&el.setSelectionRange){try{el.setSelectionRange(caret[0],caret[1]);el.scrollTop=caret[2]}catch{}}}}
 }
-function renderNow(){syncUploadScope();if(!deskId&&!guest)syncLibraryHistory();const oldFiles=$('#file-items');if(oldFiles)fileScrollPositions.set(oldFiles.dataset.scrollKey,oldFiles.scrollTop);const old=$('#messages');if(old)chatScroll=old.scrollTop;document.body.dataset.theme=theme;document.body.dataset.mode=dark?'dark':'light';document.body.className=deskId?'desk-body':!guest?'library-files':'';const markup=background()+(deskId&&desk?deskHTML():libraryHTML())+(connecting?`<div class="connecting-pill" id="connecting-pill" role="status"><span>${esc(connectingText())}</span>${connectError?'<button class="text-button" onclick="location.reload()">Retry</button>':''}</div>`:''),rootEl=$('#root');if(!(deskId&&desk)&&rootEl.querySelector(':scope>.lx-shell'))morph(rootEl,markup);else rootEl.innerHTML=markup;if(!connecting)scheduleSnapshot();if(deskId&&desk){paintPageText();mountOriginal();const ne=$('#notes-editor');if(ne)ne.value=work.notes;}bindCommon();if(deskId&&desk)bindDesk();else{bindLibrary();paintThumbs()}const files=$('#file-items');if(files)files.scrollTop=fileScrollPositions.get(files.dataset.scrollKey)||0}
+// A redraw replaces the whole workspace, including the document pane, which used to snap
+// back to its first page while the page counter still said otherwise (every saved highlight,
+// answer or tool toggle did it). The pane's scroll position is kept across a redraw, but only
+// for the same document on the same page: opening another page or citation scrolls on its own.
+function paperScrollState(){const v=$('#paper-viewport');return v&&deskId&&desk?{doc:activeDoc()?.id,page:currentPage,top:v.scrollTop}:null}
+function restorePaperScroll(keep){
+ if(!keep||!keep.top||!deskId||!desk||activeDoc()?.id!==keep.doc||currentPage!==keep.page)return;
+ const put=()=>{const v=$('#paper-viewport');if(!v)return;const before=v.style.scrollBehavior;v.style.scrollBehavior='auto';v.scrollTop=keep.top;v.style.scrollBehavior=before};
+ put();requestAnimationFrame(put);   // again once the original has laid itself out
+}
+// Scrolls the document pane only. scrollIntoView also scrolls every ancestor, the window included,
+// which pushed the top of the app out of view whenever the page had any spare height.
+function scrollPaperTo(target,block='start',behavior='auto'){
+ const v=$('#paper-viewport');if(!v||!target||!v.contains(target))return;
+ const t=target.getBoundingClientRect(),r=v.getBoundingClientRect();
+ let top=v.scrollTop+(t.top-r.top);if(block==='center')top-=(v.clientHeight-t.height)/2;
+ v.scrollTo({top:Math.max(0,top),behavior})}
+function renderNow(){syncUploadScope();if(!deskId&&!guest)syncLibraryHistory();const oldFiles=$('#file-items');if(oldFiles)fileScrollPositions.set(oldFiles.dataset.scrollKey,oldFiles.scrollTop);const old=$('#messages');if(old)chatScroll=old.scrollTop;const paperKeep=paperScrollState();document.body.dataset.theme=theme;document.body.dataset.mode=dark?'dark':'light';document.body.className=deskId?'desk-body':!guest?'library-files':'';const markup=background()+(deskId&&desk?deskHTML():libraryHTML())+(connecting?`<div class="connecting-pill" id="connecting-pill" role="status"><span>${esc(connectingText())}</span>${connectError?'<button class="text-button" onclick="location.reload()">Retry</button>':''}</div>`:''),rootEl=$('#root');if(!(deskId&&desk)&&rootEl.querySelector(':scope>.lx-shell'))morph(rootEl,markup);else rootEl.innerHTML=markup;if(!connecting)scheduleSnapshot();if(deskId&&desk){paintPageText();mountOriginal();restorePaperScroll(paperKeep);const ne=$('#notes-editor');if(ne)ne.value=work.notes;}bindCommon();if(deskId&&desk)bindDesk();else{bindLibrary();paintThumbs()}const files=$('#file-items');if(files)files.scrollTop=fileScrollPositions.get(files.dataset.scrollKey)||0}
 // ---- Library (Files / Overview / Team) -----------------------------------
 // One shell: top bar (brand, workspace menu, sections, account menu), a side
 // bar (upload, folder, places, folders) and the main panel. Every change is
@@ -786,13 +803,20 @@ function hideThinking(){clearInterval(thinkingTimer);thinkingTimer=0;$('#thinkin
 // The answer as it is being written (checked, whole sentences, from the
 // server's stream) shown in the same bubble. The final answer, with its
 // citations, replaces it when it arrives.
+// Where to scroll when an answer appears. One taller than the chat area starts at the TOP of the
+// view, so the reader begins at its beginning (scrolling to the bottom left the first part, and
+// the question, cut off above). One that fits follows the bottom, as before.
+function followMessage(region,el){
+ if(!region||!el)return;
+ if(el.offsetHeight>region.clientHeight-24){region.scrollTop=Math.max(0,el.getBoundingClientRect().top-region.getBoundingClientRect().top+region.scrollTop-12);return}
+ region.scrollTop=region.scrollHeight}
 function showDraft(text){if(!$('#thinking'))showThinking();clearInterval(thinkingTimer);thinkingTimer=0;const box=$('#thinking'),body=box?.querySelector('.message-body');if(!body)return;
  const region=$('#messages'),atEnd=region&&region.scrollHeight-region.scrollTop-region.clientHeight<80;
  box.classList.add('message-drafting');box.setAttribute('aria-busy','true');
  body.innerHTML=`<div class="draft-text">${mdBlocks(esc(text))}</div><span class="thinking-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="sr-only">Citely is writing the answer.</span>`;
- if(atEnd)region.scrollTop=region.scrollHeight}
+ if(atEnd)followMessage(region,box)}
 function draftReset(){showThinking();const el=$('#thinking .thinking-text');if(el)el.textContent='Checking the answer against the sources…';clearInterval(thinkingTimer);thinkingTimer=0}
-function appendMessage(m){m.id ||= uid();const region=$('#messages'),near=region.scrollHeight-region.scrollTop-region.clientHeight<100;work.messages.push(m);region.insertAdjacentHTML('beforeend',messageHTML(m,work.messages.length-1));if(near){region.scrollTop=region.scrollHeight;chatScroll=region.scrollTop}else{unreadMessages=true;$('#new-messages').hidden=false}}
+function appendMessage(m){m.id ||= uid();const region=$('#messages'),near=region.scrollHeight-region.scrollTop-region.clientHeight<100;work.messages.push(m);region.insertAdjacentHTML('beforeend',messageHTML(m,work.messages.length-1));if(near){followMessage(region,region.lastElementChild);chatScroll=region.scrollTop}else{unreadMessages=true;$('#new-messages').hidden=false}}
 async function showCitation(turnId,citationId){
  const m=work.messages.find(m=>m.id===turnId),c=m?.citations.find(c=>c.citation_id===citationId);if(!c)return;
  const navigation=++citationNavigation;flashCitation();activeMessageId=m.id;activeCitationId=c.citation_id;tempCitations=m.citations;docFilter='cited';activeDocId=c.docId;currentPage=c.page;mobilePane='document';setActiveView();currentPage=c.page;statusMessage='';render();
@@ -802,7 +826,7 @@ async function showCitation(turnId,citationId){
  // (and says so itself if it can't); the text-offset check is for text views.
  const placedByAnchor=c.anchor?.format&&viewerKind(doc(c.docId))===c.anchor.format;
  if(!placedByAnchor&&!R.locatable(pageFor(c.docId,c.page),c)){warnCitation(c);notifyStatus('Precise passage location unavailable.');render();return}
- render();requestAnimationFrame(()=>{if(navigation!==citationNavigation)return;const target=document.getElementById('citation-'+encodeURIComponent(c.citation_id));target?.scrollIntoView({block:'center',behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'});target?.focus({preventScroll:true})});
+ render();requestAnimationFrame(()=>{if(navigation!==citationNavigation)return;const target=document.getElementById('citation-'+encodeURIComponent(c.citation_id));scrollPaperTo(target,'center',matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth');target?.focus({preventScroll:true})});
 }
 
 function updatePreviewSettings(){if(!activeDoc())return;annotationRecords[activeDocId]={...annotations(activeDocId),layout:landscape?'landscape':'portrait',zoom};dirtyAnn.add(activeDocId);markDirty();render()}
@@ -1077,7 +1101,7 @@ function scrollOriginalToPage(id,root){
  const mod=viewerModule(id);
  if(viewerKinds.get(id)==='xlsx'){mod.showSheet(root,currentPage-1);return}
  if(viewerKinds.get(id)==='pptx'){mod.showSlide(root,currentPage-1);return}
- const pages=mod?.pages?.(root)||[];pages[currentPage-1]?.scrollIntoView({block:'start'});
+ const pages=mod?.pages?.(root)||[];scrollPaperTo(pages[currentPage-1],'start');
 }
 async function captureOriginalHighlight(id,range,selection){
  // Spreadsheet highlights come from cell selection (viewer-select), not text;
@@ -1132,7 +1156,7 @@ async function openAnnotation(id){
  if(!pageCache.has(a.document_id))await loadPageText(a.document_id);
  if(epoch!==deskEpoch)return;
  if(annotationUnavailable(a)||(!a.anchor&&!R.locatable(pageFor(a.document_id,a.page_number),a))){notifyStatus('This highlight belongs to an older extraction or its precise passage location is unavailable.');render();return}
- render();requestAnimationFrame(()=>{const target=document.getElementById('citation-'+encodeURIComponent(activeCitationId));target?.scrollIntoView({block:'center'});target?.focus({preventScroll:true})});
+ render();requestAnimationFrame(()=>{const target=document.getElementById('citation-'+encodeURIComponent(activeCitationId));scrollPaperTo(target,'center');target?.focus({preventScroll:true})});
 }
 async function copyNote(text,selector){try{await navigator.clipboard.writeText(text);toast('Copied.')}catch{const el=$(selector);el.focus();el.select();toast('Select and copy this text.')}}
 async function noteConflict(){
