@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Brand } from "./Brand";
 import { asset, siteConfig } from "@/lib/config";
+import { OPEN_SIGNUP } from "@/config";
 import { FAQ_CONTENT } from '@/lib/faq';
 import { PRODUCT_DEFINITION } from '@/lib/seo-data.mjs';
 
@@ -139,7 +140,7 @@ export function Film() {
         <a href={FILM_URL} download>
           Download the film ↓
         </a>
-        <a href={asset("/try-demo/")}>Request demo access ↗</a>
+        {!OPEN_SIGNUP && <a href={asset("/try-demo/")}>Request demo access ↗</a>}
       </div>
       <details className="film-transcript">
         <summary>

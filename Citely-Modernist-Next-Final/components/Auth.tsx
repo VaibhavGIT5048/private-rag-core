@@ -5,7 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import Editorial from "./Editorial";
 import { adapter, landingFor, needsCode, type CodeChallenge, type Session } from "@/lib/adapter";
 import { ApiError, getMe, SIGNIN_NOTICE_KEY } from "@/services/api";
-import { asset } from "@/config";
+import { OPEN_SIGNUP, asset } from "@/config";
 import { ensureAwake, markServerUnknown, wakingMessage, WakeCancelledError } from "@/lib/wake";
 import { ThemeButton, useSession } from "./Shell";
 import { Turnstile, TURNSTILE_SITE_KEY } from "./Turnstile";
@@ -352,7 +352,9 @@ export function SignIn() {
             </h2>
             <p className="auth-subtitle">
               {signup
-                ? "Create your account. We review new accounts and email you as soon as you’re in."
+                ? OPEN_SIGNUP
+                  ? "Create your account and start right away."
+                  : "Create your account. We review new accounts and email you as soon as you’re in."
                 : "Sign in to your Citely account."}
             </p>
             {signup && (
@@ -457,7 +459,7 @@ export function SignIn() {
                 <button className="switch-mode" disabled={busy} onClick={() => switchMode("signup")}>
                   New here? Create an account
                 </button>
-                <Link className="switch-mode" href="/try-demo/">Prefer a guided look? Request demo access ↗</Link>
+                {!OPEN_SIGNUP && <Link className="switch-mode" href="/try-demo/">Prefer a guided look? Request demo access ↗</Link>}
               </>
             )}
             </>)}
