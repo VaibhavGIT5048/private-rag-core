@@ -23,6 +23,10 @@ export function asset(path: string): string {
 // OAuth client IDs are public by design — they identify the app to the
 // provider and appear in the redirect URL anyway. The *secrets* live only on
 // the backend, which is what performs the code-for-token exchange.
+// The hackathon environment approves every new account at once, so it has no
+// demo-request flow: those links become "create an account" (set in its build).
+export const OPEN_SIGNUP = process.env.NEXT_PUBLIC_OPEN_SIGNUP === 'true'
+
 export const GITHUB_CLIENT_ID = process.env.NEXT_PUBLIC_GITHUB_CLIENT_ID || ''
 export const GOOGLE_CLIENT_ID = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID || ''
 
