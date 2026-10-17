@@ -1,9 +1,9 @@
 # Citely GEO implementation and dev handoff
 
-**Date:** 18 October 2026  
-**Scope:** Generative Engine Optimization (GEO) foundation for Citely  
-**Repository:** `VaibhavGIT5048/private-rag-core`  
-**Production domain:** <https://citelyapp.tech/>  
+**Date:** 18 October 2026
+**Scope:** Generative Engine Optimization (GEO) foundation for Citely
+**Repository:** `VaibhavGIT5048/private-rag-core`
+**Production domain:** <https://citelyapp.tech/>
 **Dev domain:** <https://dev.citelyapp.tech/>
 
 ## Executive summary
@@ -195,6 +195,235 @@ approved on dev:
 Google Search Console and Bing Webmaster Tools require account or domain
 ownership verification. Those account actions cannot be completed from this
 repository without the site owner's authenticated session.
+
+## Detailed execution plan
+
+### Phase 0: Review the dev release
+
+**Owner:** Product owner and engineering
+**When:** Before production promotion
+**Goal:** Confirm that the public claims and user experience are ready to
+publish.
+
+1. Open every dev URL listed in the deployment section.
+2. Read each page as a first-time visitor. Confirm that the first paragraph
+   answers the page's question without requiring JavaScript.
+3. Check desktop and mobile layouts.
+4. Follow every internal link and confirm that it reaches the intended page.
+5. Confirm that product wording accurately reflects the current beta product.
+6. Specifically check that the pages do not promise:
+   - Perfect accuracy
+   - Hallucination-free answers
+   - Complete document extraction
+   - Security certifications
+   - Pricing or availability that has not been published
+7. Confirm that private routes are not linked from public GEO content.
+8. Record any wording changes as a separate review commit. Do not edit
+   production directly.
+
+### Phase 1: Promote to production
+
+**Owner:** Repository maintainer
+**Goal:** Publish the approved GEO content at the canonical domain.
+
+1. Confirm that the GEO commit and handoff documentation are present on
+   `develop`.
+2. Review the complete `origin/develop..origin/main` and
+   `origin/main..origin/develop` differences before merging. The promotion
+   must not accidentally include unrelated work.
+3. Confirm that `PROJECT_DOCUMENTATION.txt` is not part of the intended GEO
+   promotion unless separately reviewed.
+4. Merge the approved development changes into `main` using the repository's
+   normal pull-request process.
+5. Wait for the production frontend workflow to complete successfully.
+6. Record the production commit SHA and deployment workflow URL in this file.
+7. Do not submit URLs to search engines until the production smoke checks pass.
+
+### Phase 2: Run production smoke checks
+
+**Owner:** Engineering
+**Goal:** Ensure crawlers and users see the intended canonical site.
+
+Check these response-level properties:
+
+1. `https://citelyapp.tech/robots.txt` returns successfully and allows public
+   marketing and documentation pages.
+2. `https://citelyapp.tech/sitemap.xml` returns successfully and contains the
+   five GEO pages.
+3. `https://citelyapp.tech/llms.txt` returns successfully as plain text.
+4. Each GEO page returns successfully without requiring client-side
+   rendering.
+5. Each page has:
+   - One useful title
+   - A distinct meta description
+   - An absolute canonical URL on `citelyapp.tech`
+   - Open Graph metadata
+   - Twitter card metadata
+   - `index, follow` directives
+6. The homepage and public documentation pages remain reachable.
+7. Sign-in, workspace, admin, password-reset, and other private pages remain
+   excluded from the sitemap and are not accidentally indexed.
+8. JSON-LD parses successfully and does not contain malformed JSON or private
+   URLs.
+9. The production site does not accidentally retain the dev `noindex` setting.
+10. Check the browser console and server response for broken asset, font, or
+    image requests.
+
+Save the checked URLs, timestamp, production SHA, and any failures in the
+release record.
+
+### Phase 3: Configure Google Search Console
+
+**Owner:** Site owner
+**Requirement:** Authenticated Google account and domain verification
+**Goal:** Make the canonical production site discoverable and measurable.
+
+1. Add `citelyapp.tech` as a Domain property where possible. A Domain
+   property covers protocol and subdomain variations; a URL-prefix property
+   is an alternative if DNS verification is not available.
+2. Complete ownership verification through DNS or another supported method.
+3. Submit exactly:
+
+   ```text
+   https://citelyapp.tech/sitemap.xml
+   ```
+
+4. Use URL Inspection for:
+   - `https://citelyapp.tech/`
+   - `/ai-document-question-answering/`
+   - `/document-chat-source-citations/`
+   - `/evidence-grounded-research-assistant/`
+   - `/verify-ai-answers/`
+   - `/rag-vs-chatbot/`
+   - `/documentation/`
+5. Request indexing for the homepage and the most important public pages.
+   Requesting indexing is a signal, not a guarantee or a replacement for
+   crawlable content.
+6. Check the Page Indexing report for blocked URLs, duplicate canonicals,
+   crawled-but-not-indexed pages, and server errors.
+7. Check Enhancements and Core Web Vitals reports as data becomes available.
+8. Review Search results after data accumulates. Record queries, impressions,
+   clicks, average position, and pages receiving traffic.
+
+Do not submit dev URLs. They are intentionally noindex and are only for
+review.
+
+### Phase 4: Configure Bing Webmaster Tools
+
+**Owner:** Site owner
+**Requirement:** Authenticated Microsoft account and domain verification
+**Goal:** Add a second crawl and search measurement source.
+
+1. Add and verify `citelyapp.tech`.
+2. Submit:
+
+   ```text
+   https://citelyapp.tech/sitemap.xml
+   ```
+
+3. Inspect the homepage and GEO pages.
+4. Review crawl errors, blocked resources, indexing status, and search
+   queries.
+5. If the account supports IndexNow, enable it only after confirming the
+   production URLs are final. IndexNow can notify participating engines of
+   changes but does not guarantee indexing or ranking.
+
+### Phase 5: Establish the AI visibility baseline
+
+**Owner:** Product and marketing
+**Goal:** Measure accurate product understanding, not just brand mentions.
+
+1. Run the baseline prompts in a fresh session on each available platform:
+   Google Search, Google AI features where available, Gemini, ChatGPT with
+   browsing/search, Perplexity, and Claude web search where available.
+2. Run the prompts without adding a leading description of Citely. This
+   prevents the test from measuring information supplied by the tester.
+3. Repeat each prompt at least twice on different dates because AI answers
+   can vary by time, location, model, and search context.
+4. Record:
+   - Date and platform
+   - Exact prompt
+   - Whether Citely was mentioned
+   - Whether `citelyapp.tech` was linked
+   - Description accuracy
+   - Citely features claimed
+   - Unsupported claims or omissions
+   - Competitors mentioned
+   - Cited sources
+   - Screenshot or transcript reference
+5. Classify results as:
+   - Accurate and cited
+   - Accurate but uncited
+   - Mentioned with incorrect facts
+   - Not mentioned
+   - Confused with another product
+6. Do not repeatedly prompt systems to mention Citely or treat one response as
+   proof of visibility.
+
+### Phase 6: Build independent authority
+
+**Owner:** Product, engineering, and marketing
+**Goal:** Give search engines and AI systems trustworthy sources beyond
+Citely's own website.
+
+Prioritize useful, technically specific references:
+
+1. Publish a technical article explaining how Citely connects answers to
+   document passages.
+2. Publish a transparent product launch or beta announcement.
+3. Add a clear GitHub project overview that links to the canonical site.
+4. Publish a case study using fictional or permissioned documents and label
+   examples accurately.
+5. Share genuine engineering lessons about retrieval, citation validation,
+   document extraction, or source viewers.
+6. Seek legitimate mentions from project, hackathon, community, academic, or
+   industry pages where Citely is actually relevant.
+7. Keep the product name, domain, description, logo, and beta status
+   consistent across every profile.
+
+Avoid paid link schemes, fake reviews, automated directory spam, copied
+articles, keyword stuffing, and fabricated customer or performance claims.
+
+### Phase 7: Operate and improve GEO monthly
+
+**Owner:** Product and engineering
+**Goal:** Keep public facts accurate as Citely changes.
+
+Every month:
+
+1. Run the AI visibility prompt set again.
+2. Review Google and Bing query data.
+3. Identify questions where the product is misunderstood.
+4. Improve the page that should answer that question rather than creating
+   duplicate pages.
+5. Check that page metadata, structured data, sitemap entries, and
+   `/llms.txt` still match the product.
+6. Remove or revise stale claims.
+7. Record changes, deployment SHA, and validation results.
+8. Re-run the production smoke checks after every SEO/content deployment.
+
+Every quarter:
+
+1. Review the public route inventory.
+2. Check for broken links and redirect chains.
+3. Reassess whether private or beta-only information is exposed.
+4. Review independent references for accuracy.
+5. Compare branded search demand, organic visits, AI citations, and
+   conversion quality against the previous quarter.
+
+## Completion criteria
+
+The GEO rollout is complete for a release when all of the following are true:
+
+- Approved GEO pages are on production.
+- Production robots and sitemap responses are healthy.
+- Production canonical and indexing directives are correct.
+- Google Search Console ownership and sitemap submission are complete.
+- Bing Webmaster Tools ownership and sitemap submission are complete.
+- A baseline AI visibility record exists.
+- At least one independent, legitimate reference points to the canonical
+  Citely domain.
+- The owner has recorded the production SHA and deployment result.
 
 ## AI visibility baseline prompts
 
