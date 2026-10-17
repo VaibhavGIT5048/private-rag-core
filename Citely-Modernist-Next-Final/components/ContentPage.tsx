@@ -11,7 +11,8 @@ const screenshots: Record<string, {name:string;alt:string;caption:string}> = {
   '/about/': {name:'workspace',alt:'Citely workspace showing a source document, a cited conversation and working notes together.',caption:'Your sources, conversation and working notes, together.'},
 };
 export function ContentPage({title, intro, sections, route}: {title:string; intro:string; sections:{heading:string;body:string}[];route:string}) {
-  return <>{route.startsWith('/features/') && <StructuredData data={{'@context':'https://schema.org','@type':'BreadcrumbList',itemListElement:[{'@type':'ListItem',position:1,name:'Citely',item:absolute('/')},{'@type':'ListItem',position:2,name:title,item:absolute(route)}]}} />}
+  return <><StructuredData data={{'@context':'https://schema.org','@type':'WebPage',name:title,description:intro,url:absolute(route),isPartOf:{'@type':'WebSite',name:'Citely',url:absolute('/')}}} />
+    <StructuredData data={{'@context':'https://schema.org','@type':'BreadcrumbList',itemListElement:[{'@type':'ListItem',position:1,name:'Citely',item:absolute('/')},{'@type':'ListItem',position:2,name:title,item:absolute(route)}]}} />
     <article className="workflow-section content-page">
       <div className="section-label"><span>CITELY / IN PRACTICE</span><span>BETA</span></div>
       <div className="workflow-intro">
