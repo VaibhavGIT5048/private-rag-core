@@ -27,7 +27,7 @@ test('invalid and conflicting deployment settings fail explicitly',()=>{
 });
 test('sitemap allowlist excludes privacy and all private routes',()=>{
   const documentationRoutes=['/documentation/','/documentation/architecture/','/documentation/ingestion-pipeline/','/documentation/retrieval/','/documentation/answer-generation/','/documentation/source-viewers/','/documentation/citations-annotations/','/documentation/security-privacy/','/documentation/interactive-demo/'];
-  assert.deepEqual(PUBLIC_ROUTES,['/','/how-it-works/','/features/document-chat/','/features/source-citations/','/about/',...documentationRoutes]);
+  assert.deepEqual(PUBLIC_ROUTES,['/','/how-it-works/','/features/document-chat/','/features/source-citations/','/about/','/ai-document-question-answering/','/document-chat-source-citations/','/evidence-grounded-research-assistant/','/verify-ai-answers/','/rag-vs-chatbot/',...documentationRoutes]);
   for(const route of PUBLIC_ROUTES.filter(route=>!route.startsWith('/documentation/'))) assert.ok(readFileSync(new URL(`../app${route}page.tsx`,import.meta.url),'utf8'));
   assert.match(readFileSync(new URL('../app/documentation/[slug]/page.tsx',import.meta.url),'utf8'),/generateStaticParams/);
   assert.ok(!PUBLIC_ROUTES.some(route=>['/privacy/','/signin/','/home/','/workbench/'].includes(route)));
@@ -44,4 +44,31 @@ test('FAQ schema has the same questions and answers as the shared visible data',
   const faq=Function(src.replace('export const FAQ_CONTENT =','return'))();
   assert.deepEqual(faqSchema(faq).mainEntity.map(q=>({q:q.name,a:q.acceptedAnswer.text})),faq);
   assert.match(readFileSync(new URL('../components/Marketing.tsx',import.meta.url),'utf8'),/import \{ FAQ_CONTENT \} from '@\/lib\/faq'/);
+});
+test('GEO knowledge surface is explicit and public-only',()=>{
+  const llms=readFileSync(new URL('../app/llms.txt/route.ts',import.meta.url),'utf8');
+  assert.match(llms,/## Core capabilities/);
+  assert.match(llms,/## Important limitations/);
+  assert.match(llms,/\/documentation\/security-privacy\//);
+  for(const route of ['/signin/','/home/','/workbench/','/privacy/'])
+    assert.doesNotMatch(llms,new RegExp(route.replaceAll('/','\\/')));
+});
+test('public content pages expose WebPage and breadcrumb relationships',()=>{
+  const src=readFileSync(new URL('../components/ContentPage.tsx',import.meta.url),'utf8');
+  assert.match(src,/'@type':'WebPage'/);
+  assert.match(src,/'@type':'BreadcrumbList'/);
+  assert.match(src,/isPartOf/);
+});
+test('every GEO guide is linked from the footer and answers questions with FAQ markup',()=>{
+  const footer=readFileSync(new URL('../components/Marketing.tsx',import.meta.url),'utf8');
+  for (const route of ['/ai-document-question-answering/','/document-chat-source-citations/','/evidence-grounded-research-assistant/','/verify-ai-answers/','/rag-vs-chatbot/']) {
+    assert.ok(PUBLIC_ROUTES.includes(route));
+    assert.match(footer,new RegExp(`href="${route}"`));
+    assert.match(readFileSync(new URL(`../app${route}page.tsx`,import.meta.url),'utf8'),/faq=\{\[/);
+  }
+  assert.match(readFileSync(new URL('../components/ContentPage.tsx',import.meta.url),'utf8'),/faqSchema\(faq\)/);
+});
+test('the organization entity names its official profiles',()=>{
+  assert.match(readFileSync(new URL('../app/page.tsx',import.meta.url),'utf8'),/sameAs:SOCIAL_PROFILES/);
+  assert.match(readFileSync(new URL('../app/llms.txt/route.ts',import.meta.url),'utf8'),/## Official identity/);
 });
