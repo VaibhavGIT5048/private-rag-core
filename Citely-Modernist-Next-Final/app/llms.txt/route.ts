@@ -1,4 +1,4 @@
-import { absolute, PRODUCT_DEFINITION, TAGLINE, STATUS } from '@/lib/seo';
+import { absolute, PRODUCT_DEFINITION, TAGLINE, STATUS, SOCIAL_PROFILES } from '@/lib/seo';
 
 export const dynamic = 'force-static';
 
@@ -11,6 +11,12 @@ const body = `# Citely
 ${PRODUCT_DEFINITION}
 
 Citely status: ${STATUS}
+
+## Official identity
+
+- Official website: ${absolute('/')}
+- Official profiles: ${SOCIAL_PROFILES.join(', ')}
+- Citely is a web application; it is not affiliated with other products that share the name.
 
 ## Core capabilities
 

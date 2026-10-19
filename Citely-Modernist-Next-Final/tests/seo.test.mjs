@@ -59,3 +59,16 @@ test('public content pages expose WebPage and breadcrumb relationships',()=>{
   assert.match(src,/'@type':'BreadcrumbList'/);
   assert.match(src,/isPartOf/);
 });
+test('every GEO guide is linked from the footer and answers questions with FAQ markup',()=>{
+  const footer=readFileSync(new URL('../components/Marketing.tsx',import.meta.url),'utf8');
+  for (const route of ['/ai-document-question-answering/','/document-chat-source-citations/','/evidence-grounded-research-assistant/','/verify-ai-answers/','/rag-vs-chatbot/']) {
+    assert.ok(PUBLIC_ROUTES.includes(route));
+    assert.match(footer,new RegExp(`href="${route}"`));
+    assert.match(readFileSync(new URL(`../app${route}page.tsx`,import.meta.url),'utf8'),/faq=\{\[/);
+  }
+  assert.match(readFileSync(new URL('../components/ContentPage.tsx',import.meta.url),'utf8'),/faqSchema\(faq\)/);
+});
+test('the organization entity names its official profiles',()=>{
+  assert.match(readFileSync(new URL('../app/page.tsx',import.meta.url),'utf8'),/sameAs:SOCIAL_PROFILES/);
+  assert.match(readFileSync(new URL('../app/llms.txt/route.ts',import.meta.url),'utf8'),/## Official identity/);
+});

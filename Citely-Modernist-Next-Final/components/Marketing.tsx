@@ -289,6 +289,11 @@ export function Footer() {
         <Link href="/features/source-citations/">Source citations</Link>
         <Link href="/documentation/">Documentation</Link>
         <Link href="/about/">About</Link>
+        <Link href="/ai-document-question-answering/">AI document Q&amp;A</Link>
+        <Link href="/document-chat-source-citations/">Chat with citations</Link>
+        <Link href="/evidence-grounded-research-assistant/">Research assistant</Link>
+        <Link href="/verify-ai-answers/">Verify AI answers</Link>
+        <Link href="/rag-vs-chatbot/">RAG vs chatbot</Link>
         <a className="social-link" href="https://www.instagram.com/citelyapp.tech/" target="_blank" rel="noopener noreferrer"><InstagramIcon/><span>Instagram</span><i>↗</i></a>
         <a className="social-link" href="https://x.com/Citelyapp26" target="_blank" rel="noopener noreferrer" aria-label="Citely on X (Twitter)"><XIcon/><span>Twitter</span><i>↗</i></a>
       </div>

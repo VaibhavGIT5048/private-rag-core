@@ -5,6 +5,8 @@ export const HOME_DESCRIPTION = 'Upload documents, ask questions, and inspect th
 export const PRODUCT_DEFINITION = 'Citely is an AI document chat workspace that helps people ask questions about their files and inspect the source excerpts behind each answer.';
 export const TAGLINE = 'Grounded answers, cited.';
 export const STATUS = 'Currently in beta testing and refinement.';
+// Official profiles, linked from the footer. Search engines use these to tie the brand together.
+export const SOCIAL_PROFILES = ['https://www.instagram.com/citelyapp.tech/', 'https://x.com/Citelyapp26'];
 // Approval of the policy has not been established. Keep it accessible but unindexed.
 export const PUBLIC_ROUTES = ['/', '/how-it-works/', '/features/document-chat/', '/features/source-citations/', '/about/', '/ai-document-question-answering/', '/document-chat-source-citations/', '/evidence-grounded-research-assistant/', '/verify-ai-answers/', '/rag-vs-chatbot/', '/documentation/', '/documentation/architecture/', '/documentation/ingestion-pipeline/', '/documentation/retrieval/', '/documentation/answer-generation/', '/documentation/source-viewers/', '/documentation/citations-annotations/', '/documentation/security-privacy/', '/documentation/interactive-demo/'];
 export function absoluteFor(site, route) {
