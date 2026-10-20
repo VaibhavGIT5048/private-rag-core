@@ -63,6 +63,7 @@ def defaults() -> dict:
         "daily_questions": _int("QUOTA_DAILY_QUESTIONS", 10),
         "max_upload_mb": _int("QUOTA_MAX_UPLOAD_MB", 10),
         "max_pages": _int("QUOTA_MAX_PAGES", 30),
+        "storage_mb": None,  # None preserves the original-file storage default.
     }
 
 
@@ -111,6 +112,21 @@ def limits() -> dict:
 
 def max_upload_bytes() -> int:
     return int(settings()["max_upload_mb"]) * 1024 * 1024
+
+
+def storage_limit_bytes() -> int:
+    """Retained-source cap per account, independent of daily usage quotas."""
+    from APP.rag import originals
+    value = settings().get("storage_mb")
+    return originals.ORIGINALS_MAX_BYTES_PER_OWNER if value is None else int(value) * 1024 * 1024
+
+
+def storage_snapshot(user) -> dict:
+    from APP.rag import originals
+    used, reserved = db.storage_usage(user["id"])
+    cap = storage_limit_bytes()
+    return {"used_bytes": used, "reserved_bytes": reserved, "limit_bytes": cap,
+            "remaining_bytes": max(0, cap - used - reserved), "enabled": originals.ORIGINALS_ENABLED}
 
 
 def max_pages() -> int:
@@ -172,12 +188,12 @@ def release(user, kind: str, day: str | None) -> None:
 def snapshot(user) -> dict:
     """What the workspace shows: remaining uses, or unlimited."""
     if not is_limited(user):
-        return {"limited": False}
+        return {"limited": False, "storage": storage_snapshot(user)}
     day = today()
     counts = db.usage_counts(user["id"], day)
     lim = limits()
     daily_account = period() == "daily"
-    out = {"limited": True, "period": period(), "max_upload_mb": max_upload_bytes() // (1024 * 1024), "max_pages": max_pages()}
+    out = {"storage": storage_snapshot(user), "limited": True, "period": period(), "max_upload_mb": max_upload_bytes() // (1024 * 1024), "max_pages": max_pages()}
     for kind in (UPLOAD, QUESTION):
         used = (counts["account_today"] if daily_account else counts["account"]).get(kind, 0)
         daily_used = counts["daily"].get(kind, 0)

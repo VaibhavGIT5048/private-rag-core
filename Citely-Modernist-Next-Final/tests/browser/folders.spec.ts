@@ -18,7 +18,7 @@ test('pressing Create twice during a slow save makes one folder and closes the d
   await expect(page.locator('#folder-form button.primary')).toHaveText('Creating…');
   await expect(page.locator('#modal')).not.toBeVisible({timeout: 10000});
   await expect(page.locator('#folder-error')).toHaveText('');
-  await expect(page.locator('#toast')).toHaveText('Collection created.');
+  await expect(page.locator('#toast')).toHaveText('Folder created.');
   expect(savedFolders(api)).toEqual(['aiml']);
   expect(api.log.filter(r => r.method === 'PUT' && r.path === '/state/catalog').length - putsBefore).toBe(1);
 });
@@ -33,8 +33,8 @@ test('a save that landed although its response was lost counts as created, not a
   await page.locator('#folder-name').fill('aiml');
   await page.locator('#folder-form button.primary').click();
   await expect(page.locator('#modal')).not.toBeVisible({timeout: 10000});
-  await expect(page.locator('#toast')).toHaveText('Collection created.');
-  await expect(page.locator('.original-collection-strip')).toContainText('aiml');
+  await expect(page.locator('#toast')).toHaveText('Folder created.');
+  await expect(page.locator('.lx-folders')).toContainText('aiml');
   expect(savedFolders(api)).toEqual(['aiml']);
 });
 
@@ -47,7 +47,7 @@ test('a save that really failed restores the dialog with an error', async ({page
   await page.locator('#folder-name').fill('aiml');
   await page.locator('#folder-form button.primary').click();
   await expect(page.locator('#folder-error')).toHaveText('Catalog is too large.');
-  await expect(page.locator('#folder-form button.primary')).toHaveText('Create collection');
+  await expect(page.locator('#folder-form button.primary')).toHaveText('Create folder');
   await expect(page.locator('#folder-form button.primary')).toBeEnabled();
   expect(savedFolders(api)).toEqual([]);
 });

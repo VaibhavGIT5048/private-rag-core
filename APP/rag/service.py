@@ -18,7 +18,7 @@ from langchain_core.documents import Document
 from qdrant_client import QdrantClient
 from qdrant_client import models as qdrant_models
 
-from APP import db
+from APP import db, usage
 from APP.rag import cache as doc_cache
 from APP.rag import originals
 from APP.rag.chunking import (EXTRACTION_VERSION, build_page_texts, chunk_documents, finalize_native_chunks,
@@ -243,10 +243,10 @@ class RAGService:
         # clearly cannot be stored. The binding check is the reservation below.
         if originals.ORIGINALS_ENABLED:
             committed, reserved = db.storage_usage(owner_id)
-            if committed + reserved + len(raw_bytes) > originals.ORIGINALS_MAX_BYTES_PER_OWNER:
+            if committed + reserved + len(raw_bytes) > usage.storage_limit_bytes():
                 raise db.StorageQuotaExceeded(
                     f"Storing this file would exceed your "
-                    f"{originals.ORIGINALS_MAX_BYTES_PER_OWNER // (1024 * 1024)} MB storage limit."
+                    f"{usage.storage_limit_bytes() // (1024 * 1024)} MB storage limit."
                 )
 
         inventory = None
@@ -317,7 +317,7 @@ class RAGService:
                 persist(owner_id, document_id, raw_bytes, filename, inventory, retrieval_chunks)
             if originals.ORIGINALS_ENABLED:
                 reservation_id = db.reserve_storage(
-                    owner_id, document_id, len(raw_bytes), originals.ORIGINALS_MAX_BYTES_PER_OWNER
+                    owner_id, document_id, len(raw_bytes), usage.storage_limit_bytes()
                 )
                 path = originals.write_atomic(
                     document_index_dir(owner_id, document_id), originals.extension_of(filename), raw_bytes
@@ -1055,7 +1055,7 @@ class RAGService:
         if not compatible and not confirm:
             return result
 
-        reservation_id = db.reserve_storage(owner_id, document_id, len(raw_bytes), originals.ORIGINALS_MAX_BYTES_PER_OWNER)
+        reservation_id = db.reserve_storage(owner_id, document_id, len(raw_bytes), usage.storage_limit_bytes())
         path: Path | None = None
         try:
             path = originals.write_atomic(

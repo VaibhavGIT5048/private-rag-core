@@ -176,8 +176,8 @@ test('a .docx uploaded during the session opens as a document without a reload',
   expect(await page.evaluate(() => (window as any).__sameDocument)).toBe(true);
 });
 
-test('a new DOCX upload appears as a source tile with its indexed page count', async ({page}) => {
-  // Original+ uses compact format tiles in the library; the reader still renders the original.
+test('a .docx uploaded during the session gets a thumbnail of the original, not its text', async ({page}) => {
+  // Live report: the card showed the extracted-text fallback while the reader showed the original.
   await setup(page, {uploadLater: true});
   await page.goto('studio.html?space=org');
   await expect(page.locator('#file-search')).toBeVisible();
@@ -185,8 +185,8 @@ test('a new DOCX upload appears as a source tile with its indexed page count', a
   await page.locator('#upload-input').setInputFiles({name: 'Alpha report.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: DOCX});
   const row = page.locator('[data-file-id]').filter({hasText: 'Alpha report.docx'});
   await expect(row.locator('.status')).toHaveText('Ready', {timeout: 15000});
-  await expect(row.locator('.original-file-tile')).toHaveText('DOCX');
-  await expect(row.locator('[data-thumb]')).toHaveCount(0);
+  await expect(row.locator('.lx-thumb-stage.kind-docx')).toBeVisible({timeout: 15000});
+  await expect(row.locator('.lx-thumb-stage.kind-text')).toHaveCount(0);
   await expect(row).toContainText('1 page ·');
   await expect(row).not.toContainText('0.0 MB');
 });
