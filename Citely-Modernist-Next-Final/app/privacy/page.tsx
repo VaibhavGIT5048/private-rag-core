@@ -3,6 +3,7 @@
 // Uses the existing approved policy configuration; does not change consent rules.
 // Inherits the application shell and its theme. Do not add a second global header.
 import Link from "next/link";
+import {PublicNav, Footer} from "@/components/original-plus/Public";
 import { siteConfig } from "@/lib/config";
 
 export default function PrivacyPage() {
@@ -13,7 +14,7 @@ export default function PrivacyPage() {
     [version, effectiveDate, ...sections.map(s => s.heading)].join(" ")
   );
   return (
-    <article className="citely-policy" id="policy-top" aria-labelledby="policy-title">
+    <div className="original-plus" data-design="d"><PublicNav/><article className="citely-policy" id="policy-top" aria-labelledby="policy-title">
       <div className="policy-inner">
         <div className="policy-topline">
           <Link href="/" className="policy-back">← Back to Citely</Link>
@@ -82,6 +83,6 @@ export default function PrivacyPage() {
         @media(max-width:720px){.policy-inner{padding-inline:20px}.policy-topline>span{display:none}.policy-hero{padding-top:36px}.policy-meta{gap:20px;width:100%}.policy-meta>div{flex:1 1 135px}button{margin:0}.policy-layout{grid-template-columns:1fr;gap:36px;padding-top:36px}.policy-index{position:static}.policy-reading p{font-size:1rem;line-height:1.8}.policy-intro{font-size:1.125rem}.policy-footer{align-items:flex-start;flex-direction:column}}
         @media print{.citely-policy{--p-bg:white!important;--p-text:black!important;--p-muted:#444!important;--p-line:#aaa!important;--p-accent:#222!important;background:white!important;color:black!important}.policy-topline,.policy-index,button,.policy-end,.policy-footer{display:none}.policy-inner{padding:0;max-width:none}.policy-hero{padding:0}h1{font-size:36pt}.policy-intro{font-size:12pt}.policy-meta{border-top:2px solid black}.policy-layout{display:block;padding-top:24px}.policy-reading{max-width:none}.policy-reading section{margin-bottom:18px;padding-bottom:18px}.policy-reading h2{break-after:avoid}.policy-reading p{font-size:11pt;orphans:3;widows:3}}
       `}</style>
-    </article>
+    </article><Footer/></div>
   );
 }

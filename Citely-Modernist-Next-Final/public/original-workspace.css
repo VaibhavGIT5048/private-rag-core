@@ -1,0 +1,52 @@
+/* Original+ research library. The chat uses desk-body and is deliberately outside this scope. */
+body.library-files[data-theme=modernist] {--bg:#f0efeb;--surface:#faf9f6;--raised:#e6e4de;--ink:#20201e;--muted:#6f6f68;--line:#cecec5;--accent:#e52b15;--accent-ink:#fff;--soft:#f8e2da;--r-card:0px;--r-button:0px;font-size:16px;}
+body.library-files[data-theme=modernist][data-mode=dark] {--bg:#1d1e1b;--surface:#262722;--raised:#30312c;--ink:#f1f0e8;--muted:#b5b6aa;--line:#44453e;--accent:#ff6448;--accent-ink:#1d1e1b;--soft:#422c24;}
+.library-files .lx-top {min-height:76px;background:var(--surface);border-bottom:1px solid var(--line);}
+.library-files .lx-palette {display:none;}
+.library-files .lx-side {flex-basis:244px;background:var(--surface);padding:24px 18px;}
+.library-files .lx-tabs {display:flex;flex-direction:column;width:100%;gap:6px;margin:0 0 24px;align-items:stretch;}
+.library-files .lx-tab {min-height:44px;text-align:left;border:0;padding:12px 14px;font-size:14px;border-radius:0;}
+.library-files .lx-tab.active {background:var(--soft);color:var(--accent);}
+.library-files .lx-tab.active:after {display:none;}
+.library-files .lx-main {padding:clamp(20px,3vw,40px);background:var(--bg);}
+.library-files .lx-files,.library-files .ov {width:100%;max-width:1280px;margin-inline:auto;}
+.library-files .lx-files {gap:24px;}
+.library-files .lx-panel {border:1px solid var(--line);border-radius:0;box-shadow:none;}
+.library-files .lx-toolbar {background:var(--surface);}
+.library-files .lx-item {min-height:76px;}
+.library-files .lx-name strong {font-size:15px;}
+.library-files .lx-place {font-size:14px;min-height:44px;border-radius:0;}
+.library-files .original-workspace-heading {display:flex;justify-content:space-between;align-items:center;gap:24px;flex-shrink:0;}
+.library-files .original-workspace-heading h1,.library-files .ov-head h1 {font-family:Archivo,'DM Sans',sans-serif;font-size:clamp(28px,3vw,40px);line-height:1.12;letter-spacing:-.04em;margin:10px 0;}
+.library-files .original-workspace-heading p {color:var(--muted);margin:0;font-size:16px;}
+.library-files .original-workspace-heading .eyebrow {font-size:12px;}
+.library-files .ov-tiles {gap:0;border:1px solid var(--line);}
+.library-files .ov-tile {border:0;border-right:1px solid var(--line);box-shadow:none;border-radius:0;}
+.library-files .ov-tile:last-child {border-right:0;}
+.library-files .ov-card {border-radius:0;box-shadow:none;}
+.library-files .original-continue-card {display:flex;flex-direction:column;align-items:flex-start;text-align:left;gap:16px;padding:28px;background:var(--soft);color:var(--ink);border:1px solid var(--line);}
+.library-files .original-continue-card strong {font-family:Archivo,sans-serif;font-size:clamp(22px,2.5vw,32px);overflow-wrap:anywhere;}
+.library-files .original-continue-card span {display:flex;align-items:center;gap:12px;font-size:14px;}
+.library-files .lx-shell.side-collapsed .lx-tabs {display:none;}
+@media(max-width:760px){
+ .library-files .lx-side {flex-basis:auto;padding:12px 16px;}
+ .library-files .lx-tabs {flex-direction:row;margin:0;flex:1 0 100%;}
+ .library-files .lx-tab {flex:1;text-align:center;padding:10px;}
+ .library-files .lx-main {padding:20px 16px;}
+ .library-files .original-workspace-heading {align-items:flex-start;flex-direction:column;gap:16px;}
+ .library-files .original-workspace-heading p {font-size:15px;}
+ .library-files .ov-tiles {grid-template-columns:repeat(2,minmax(0,1fr));}
+ .library-files .ov-tile {padding:16px 12px;border-bottom:1px solid var(--line);}
+}
+.library-files .lx-main:has(.lx-files) {padding:clamp(20px,3vw,40px);}
+.library-files .lx-files .lx-panel {border:1px solid var(--line);}
+@media(max-width:760px){.library-files .lx-main:has(.lx-files) {padding:20px 16px;}}
+.library-files .lx-account {margin-left:auto;}
+.library-files .lx-tab:after {display:none;}
+@media(max-width:760px){
+ .library-files .lx-tabs {order:-1;}
+ .library-files .lx-ws-avatar {display:none;}
+ .library-files .lx-ws-text {min-width:0;}
+ .library-files .lx-ws-text strong {max-width:100%;}
+ .library-files .lx-ws-btn {padding:4px;gap:4px;min-width:0;width:100%;}
+}

@@ -36,8 +36,8 @@ test('server-rendered wordmark is visible without hydration',async ({browser,bas
   const context=await browser.newContext({javaScriptEnabled:false});
   const page=await context.newPage();
   await page.goto(baseURL!);
-  await expect(page.locator('.marketing-header .source-point-light')).toBeVisible();
-  await expect(page.locator('.marketing-header .source-point-dark')).toBeHidden();
+  await expect(page.locator('.public-nav .theme-light')).toBeVisible();
+  await expect(page.locator('.public-nav .theme-dark')).toBeHidden();
   await context.close();
 });
 

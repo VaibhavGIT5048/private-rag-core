@@ -106,7 +106,7 @@ test.describe('demo allowance in the workspace', () => {
     await expect(page.locator('#file-search')).toBeVisible();
     await page.locator('.lx-tabs').getByRole('button', {name: 'Overview'}).click();
     await expect(page.locator('.ov-meter').filter({hasText: 'questions left'})).toContainText("2 held back by the live demo's shared daily limit");
-    await page.locator('.lx-tabs').getByRole('button', {name: 'Files'}).click();
+    await page.locator('.lx-tabs').getByRole('button', {name: 'Library'}).click();
     await openDoc(page);
     await expect(page.locator('.usage-note')).toHaveText("3 of 5 demo questions left · 2 held back by the live demo's shared daily limit");
   });

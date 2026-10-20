@@ -112,13 +112,12 @@ test('a suspended account is signed out and told why', async ({page}) => {
   expect(await page.evaluate(() => localStorage.getItem('rag.jwt'))).toBeNull();
 });
 
-test('the landing page offers Sign up and Request demo, in the hero and the header', async ({page}) => {
+test('the landing page offers the supplied demo action and preserves account access', async ({page}) => {
   await mockApi(page);
   await page.goto('');
-  const hero = page.locator('.hero-ctas').first();
-  await expect(hero.getByRole('link', {name: /Sign up/})).toHaveAttribute('href', /signin\/\?mode=signup$/);
+  const hero = page.locator('.hero-actions').first();
   await expect(hero.getByRole('link', {name: /Request demo/})).toHaveAttribute('href', /try-demo\/$/);
-  const header = page.locator('.marketing-header');
+  const header = page.locator('.public-nav');
   await expect(header.getByRole('link', {name: /Sign up/})).toHaveAttribute('href', /signin\/\?mode=signup/);
   await expect(header.getByRole('link', {name: /Request demo/})).toHaveAttribute('href', /try-demo/);
 });

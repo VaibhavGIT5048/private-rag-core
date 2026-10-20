@@ -6,13 +6,13 @@ for(const width of [320,390,768,1024,1366,1440,1920,2560]) for(const theme of ['
   await page.setViewportSize({width,height:width===1366?768:900});
   await page.addInitScript(theme=>localStorage.setItem('citely-modernist-mode',theme),theme);
   const results=[];
-  for(const route of ['', 'how-it-works/','features/document-chat/','features/source-citations/','about/','privacy/','try-demo/','signin/']) {
+  for(const route of ['', 'how-it-works/','features/document-chat/','features/source-citations/','about/','privacy/','try-demo/','signin/','blog/','blog/verify-ai-answers/','documentation/','faq/']) {
    await page.goto(new URL(route,baseURL!).href);
    await page.evaluate(()=>document.fonts.ready);
    const dims=await page.evaluate(()=>{
     // Do not let the body's overflow rule hide an actual layout problem.
     document.body.style.overflowX='visible';
-    const hero=document.querySelector('.hero');const player=document.querySelector('.film-player');
+    const hero=document.querySelector('.original-hero');const player=document.querySelector('.film-screen');
     return {viewport:innerWidth,scroll:document.documentElement.scrollWidth,zoom:getComputedStyle(document.body).zoom,
      hero:hero?.getBoundingClientRect().width,headline:hero?parseFloat(getComputedStyle(hero.querySelector('h1')!).fontSize):undefined,
      film:player?.getBoundingClientRect().width,bodyFont:parseFloat(getComputedStyle(document.body).fontSize)};
@@ -20,12 +20,12 @@ for(const width of [320,390,768,1024,1366,1440,1920,2560]) for(const theme of ['
    expect(dims.scroll,route).toBeLessThanOrEqual(width+1);expect(dims.zoom).toBe('1');expect(dims.bodyFont).toBeGreaterThanOrEqual(16);
    if(route===''){
     expect(dims.hero!).toBeLessThanOrEqual(1280);expect(dims.film!).toBeLessThanOrEqual(1024);expect(dims.headline!).toBeLessThanOrEqual(104);
-    if(width<=760){expect(await page.locator('.hero-divider').evaluate(el=>parseFloat(getComputedStyle(el).letterSpacing))).toBeGreaterThanOrEqual(0);}
-    if(width>=1024){const heroCta=page.locator('.hero-ctas');expect((await heroCta.boundingBox())!.y+(await heroCta.boundingBox())!.height).toBeLessThan(768);}
+    if(width<=760){expect(await page.locator('.original-topline').evaluate(el=>parseFloat(getComputedStyle(el).letterSpacing))).toBeGreaterThanOrEqual(0);}
+    if(width>=1024){const heroCta=page.locator('.hero-actions');expect((await heroCta.boundingBox())!.y+(await heroCta.boundingBox())!.height).toBeLessThan(768);}
    }
    if(route!=='signin/'){
-    await expect(page.locator('.marketing-header')).toBeVisible();
-    const cta=page.locator('.marketing-header').getByRole('link',{name:'Sign up'});await expect(cta).toBeInViewport();
+    await expect(page.locator('.marketing-header, .public-nav')).toBeVisible();
+    const cta=page.locator('.marketing-header, .public-nav').getByRole('link',{name:'Sign up'});await expect(cta).toBeInViewport();
    }
    results.push({route,...dims});
    if(['','try-demo/','how-it-works/'].includes(route)){

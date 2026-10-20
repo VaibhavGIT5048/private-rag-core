@@ -10,14 +10,14 @@ for (const width of [1440,390]) for (const theme of ['light','dark']) {
     await page.route('**/*',route=>new URL(route.request().url()).origin===new URL(baseURL!).origin?route.continue():route.abort());
     await mockApi(page);
     await page.goto(baseURL!);
-    await expect(page.locator('.marketing-header').getByRole('link',{name:'Log in'})).toHaveCount(0);
+    await expect(page.locator('.public-nav').getByRole('link',{name:'Log in'})).toHaveCount(0);
     // Anyone may create an account (it's reviewed), so the landing page offers Sign up.
     const signups = page.locator('a[href*="signin"]');
     expect(await signups.count()).toBeGreaterThan(0);
     for (const href of await signups.evaluateAll(as => as.map(a => a.getAttribute('href')))) expect(href).toMatch(/signin\/\?mode=signup$/);
     await mkdir('/tmp/citely-demo-preview',{recursive:true});
     await page.screenshot({path:`/tmp/citely-demo-preview/landing-${width}-${theme}.png`});
-    await page.locator('.marketing-header').getByRole('link',{name:'Request demo'}).click();
+    await page.locator('.public-nav').getByRole('link',{name:'Request demo'}).click();
     await expect(page.getByRole('heading',{name:'Try Citely.'})).toBeVisible();
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
     await page.screenshot({path:`/tmp/citely-demo-preview/request-${width}-${theme}.png`,fullPage:true});
@@ -97,6 +97,6 @@ test('leaving a demo request during wake-up cancels before sending email',async(
   await page.getByRole('button',{name:'Request demo access'}).click();
   await expect(page.getByRole('button',{name:'Connecting to Citely…'})).toBeVisible();
   await page.getByRole('link',{name:'Citely home',exact:true}).first().click();
-  await expect(page.locator('.hero')).toBeVisible();
+  await expect(page.locator('.original-hero')).toBeVisible();
   expect(sends).toBe(0);
 });

@@ -1,0 +1,564 @@
+export const papers = [
+  {
+    id: "rag",
+    title: "Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks",
+    authors: "Lewis, P., et al.",
+    year: 2020,
+    doi: "10.48550/arXiv.2005.11401",
+    type: "PDF",
+    collection: "Retrieval & reasoning",
+    pages: 19,
+    tag: "Retrieval",
+    abstract:
+      "A research paper exploring the combination of parametric generation and non-parametric retrieval for knowledge-intensive tasks.",
+    passages: [
+      "Retrieval-augmented generation combines a language model with an external document index. Relevant passages are retrieved before an answer is generated.",
+      "An evidence-grounded workflow keeps the supporting passage beside each claim. Readers can inspect whether the evidence actually supports the answer.",
+      "Retrieval quality and generation quality should be evaluated separately. Finding a relevant passage does not guarantee that a generated answer will use it correctly.",
+    ],
+  },
+  {
+    id: "attention",
+    title: "Attention Is All You Need",
+    authors: "Vaswani, A., et al.",
+    year: 2017,
+    doi: "10.48550/arXiv.1706.03762",
+    type: "PDF",
+    collection: "Language models",
+    pages: 15,
+    tag: "Architecture",
+    abstract:
+      "The Transformer architecture uses attention mechanisms to model relationships across a sequence.",
+    passages: [
+      "The Transformer uses attention to represent relationships between tokens without relying on recurrence.",
+      "Multi-head attention lets a model attend to information from different representation subspaces.",
+      "Model architecture and evaluation settings matter when comparing results across tasks.",
+    ],
+  },
+  {
+    id: "bert",
+    title:
+      "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding",
+    authors: "Devlin, J., et al.",
+    year: 2018,
+    doi: "10.48550/arXiv.1810.04805",
+    type: "PDF",
+    collection: "Language models",
+    pages: 16,
+    tag: "Embeddings",
+    abstract:
+      "Bidirectional pre-training learns contextual representations for language understanding tasks.",
+    passages: [
+      "Bidirectional representations consider surrounding context when modelling language.",
+      "Pre-training and task-specific fine-tuning play different roles in the learning process.",
+      "Evaluation needs to reflect the intended downstream task.",
+    ],
+  },
+  {
+    id: "sbert",
+    title: "Sentence-BERT: Sentence Embeddings using Siamese BERT-Networks",
+    authors: "Reimers, N., & Gurevych, I.",
+    year: 2019,
+    doi: "10.48550/arXiv.1908.10084",
+    type: "PDF",
+    collection: "Retrieval & reasoning",
+    pages: 11,
+    tag: "Embeddings",
+    abstract:
+      "Sentence embeddings enable efficient semantic comparison and retrieval.",
+    passages: [
+      "Sentence embeddings represent sentences in a vector space for semantic similarity search.",
+      "Efficient retrieval can reduce the amount of text that needs to be examined for each question.",
+      "Similarity is a retrieval signal, not proof that a passage supports a particular claim.",
+    ],
+  },
+  {
+    id: "synopsis",
+    title: "Citely research synopsis",
+    authors: "Citely design team",
+    year: 2026,
+    doi: "",
+    type: "DOCX",
+    collection: "Product research",
+    pages: 4,
+    tag: "Product",
+    abstract:
+      "Illustrative project report covering retrieval, quality checks and evidence anchoring.",
+    passages: [
+      "The quality gate scores chunks on length, sentence completeness, alphanumeric ratio, and section membership. Weak chunks are penalized at retrieval, not deleted.",
+      "Source citations preserve an exact passage anchor, along with the document identity and extraction version. Ambiguous anchors must not be guessed.",
+      "Notes and highlights should remain available after reload. Updates to notes create a revision so earlier thinking can be restored.",
+    ],
+  },
+  {
+    id: "evaluation",
+    title: "Retrieval evaluation workbook",
+    authors: "Citely design team",
+    year: 2026,
+    doi: "",
+    type: "XLSX",
+    collection: "Product research",
+    pages: 3,
+    tag: "Evaluation",
+    abstract:
+      "Synthetic experiment results for comparing retrieval strategies.",
+    passages: [
+      "Hybrid retrieval: recall 0.86, precision 0.79.",
+      "Dense retrieval: recall 0.78, precision 0.73.",
+      "Keyword retrieval: recall 0.69, precision 0.81.",
+    ],
+  },
+  {
+    id: "review",
+    title: "Evidence-first product review",
+    authors: "Citely design team",
+    year: 2026,
+    doi: "",
+    type: "PPTX",
+    collection: "Product research",
+    pages: 6,
+    tag: "Product",
+    abstract:
+      "Synthetic presentation about connecting questions to inspectable evidence.",
+    passages: [
+      "From a question to a source: retrieve, explain, verify.",
+      "Keep the answer and its supporting passage visible together.",
+      "A citation is useful when a reader can inspect its exact context.",
+    ],
+  },
+];
+export const initialCollections = [
+  "Retrieval & reasoning",
+  "Language models",
+  "Product research",
+];
+export function citation(p, format = "APA") {
+  const url = p.doi ? `https://doi.org/${p.doi}` : "";
+  if (format === "BibTeX")
+    return `@article{${p.id}${p.year},\n  title = {${p.title}},\n  author = {${p.authors}},\n  year = {${p.year}},\n  doi = {${p.doi}}\n}`;
+  if (format === "MLA") return `${p.authors} “${p.title}.” ${p.year}. ${url}`;
+  if (format === "IEEE")
+    return `${p.authors}, “${p.title},” ${p.year}${p.doi ? `, doi: ${p.doi}` : ""}.`;
+  return `${p.authors} (${p.year}). ${p.title}. ${url}`;
+}
+export function filterPapers(items, q = "", type = "All", collection = "All") {
+  return items.filter(
+    (p) =>
+      (type === "All" || p.type === type) &&
+      (collection === "All" || p.collection === collection) &&
+      `${p.title} ${p.authors} ${p.tag} ${p.doi}`
+        .toLowerCase()
+        .includes(q.toLowerCase()),
+  );
+}
+export const faqs = [
+  [
+    "What is Citely?",
+    "Citely is a document question-answering workspace. It brings answers, source passages, and research notes together so you can check the evidence behind a response.",
+  ],
+  [
+    "How are answers connected to sources?",
+    "Citely retrieves relevant passages from your documents and associates answers with source references. Open a citation to inspect its context; a citation does not by itself guarantee that a claim is correct.",
+  ],
+  [
+    "Can I try Citely without creating an account?",
+    "Prepared sources, conversations, citations and notes demonstrate the complete review workflow. Request demo access to try the actual product.",
+  ],
+  [
+    "Which files can I work with?",
+    "The product supports document uploads including PDF, DOCX, XLSX and PPTX. Preview fidelity and exact anchors vary by format.",
+  ],
+  [
+    "Can I save notes and highlights?",
+    "Yes. The workspace is designed to keep working notes and passage highlights together.",
+  ],
+  [
+    "Does Citely replace checking the original document?",
+    "No. Always compare important claims with the source. Retrieval can miss context, and a generated answer can misinterpret a passage. Citely makes that checking step easier to perform.",
+  ],
+];
+export const docTopics = [
+  [
+    "getting-started",
+    "Your first evidence trail",
+    "Upload a source, ask a focused question, and inspect the supporting passage.",
+  ],
+  [
+    "architecture",
+    "How Citely fits together",
+    "Understand ingestion, retrieval, generation, and the reading workspace.",
+  ],
+  [
+    "ingestion-pipeline",
+    "Documents & ingestion",
+    "Follow a file from upload to searchable content.",
+  ],
+  [
+    "retrieval",
+    "Search & retrieval",
+    "See why relevant evidence comes before an answer.",
+  ],
+  [
+    "answer-generation",
+    "Answer generation",
+    "Understand grounded responses and their limits.",
+  ],
+  [
+    "citations-annotations",
+    "Citations & annotations",
+    "Keep exact source context connected to your thinking.",
+  ],
+  [
+    "source-viewers",
+    "Source viewers",
+    "Read documents, sheets and slides in context.",
+  ],
+  [
+    "security-privacy",
+    "Security & privacy",
+    "Understand ownership boundaries.",
+  ],
+  [
+    "interactive-demo",
+    "Interactive walkthrough",
+    "Try the sample workflow without uploading private documents.",
+  ],
+];
+export const articles = [
+  {
+    slug: "verify-ai-answers",
+    title: "An answer is a starting point. The source is the test.",
+    category: "Research practice",
+    read: 6,
+    summary:
+      "A practical way to check AI-generated answers without losing your train of thought.",
+    sections: [
+      [
+        "What should you check first?",
+        "Start with the claim that matters most to your decision. Open its citation and read the surrounding paragraph. Check whether the source supports the entire claim, only one part of it, or a different statement.",
+      ],
+      [
+        "Separate retrieval from reasoning",
+        "A system can retrieve the correct passage and still produce an incorrect answer. Compare the wording, quantities, dates and exceptions in the response with the evidence. Do not treat a long list of references as a quality score.",
+      ],
+      [
+        "Keep a record of uncertainty",
+        "Save the useful passage and add your interpretation as a separate note. Record missing context and conflicting sources. This makes your reasoning visible when you return to the project.",
+      ],
+    ],
+  },
+  {
+    slug: "rag-vs-chatbot",
+    title: "Document search is not the same as a chatbot.",
+    category: "Explainers",
+    read: 5,
+    summary:
+      "Where retrieval helps, where it can fail, and why inspectable evidence matters.",
+    sections: [
+      [
+        "What is retrieval-augmented generation?",
+        "Retrieval-augmented generation supplies a model with relevant external material before it produces an answer. In a document workspace, that material comes from the sources selected for the conversation.",
+      ],
+      [
+        "What changes for the reader?",
+        "The answer can point back to a specific source. You can follow that reference and inspect its context rather than relying only on the model’s wording.",
+      ],
+      [
+        "What does retrieval not solve?",
+        "It does not guarantee complete coverage or correct interpretation. Chunking, ranking, context limits and generation all affect the result. Evaluate these stages separately when an answer is wrong.",
+      ],
+    ],
+  },
+  {
+    slug: "build-a-research-library",
+    title: "A smaller, better-organized research library.",
+    category: "Workflow",
+    read: 4,
+    summary:
+      "Organize by the question you are trying to answer, rather than by file type.",
+    sections: [
+      [
+        "Begin with a research question",
+        "Create a collection around a concrete question. Add the few sources that can answer it and describe what you expect each one to contribute.",
+      ],
+      [
+        "Use notes to preserve decisions",
+        "A highlight records a passage. A note records why it matters. Keep both so your future self can follow the reasoning instead of repeating the same search.",
+      ],
+      [
+        "Revisit the evidence",
+        "When your question changes, review the collection. Remove irrelevant material and keep a short list of unresolved questions.",
+      ],
+    ],
+  },
+  {
+    slug: "ai-document-question-answering",
+    title: "How to ask better questions of your documents.",
+    category: "Guides",
+    read: 5,
+    summary:
+      "Give your question a scope, a task and a way to verify the answer.",
+    sections: [
+      [
+        "What makes a useful document question?",
+        "Ask for a specific explanation, comparison or fact. Name the section or time period when it matters. “What does the quality gate measure?” is easier to verify than “Tell me everything.”",
+      ],
+      [
+        "Ask for the evidence",
+        "Follow up with a request for the supporting passage. Read nearby text for exceptions, definitions and assumptions.",
+      ],
+      [
+        "Treat missing evidence honestly",
+        "If the selected sources do not support an answer, record that gap. A statement that the evidence was not found is more useful than a confident guess.",
+      ],
+    ],
+  },
+  {
+    slug: "document-chat-source-citations",
+    title: "What makes a source citation useful?",
+    category: "Guides",
+    read: 4,
+    summary:
+      "A document name is a beginning. A precise passage is much more helpful.",
+    sections: [
+      [
+        "What should a citation identify?",
+        "A useful citation identifies the source and a location inside it. For text this may be a passage; for a workbook, a sheet and cell; for slides, a slide and text region.",
+      ],
+      [
+        "Why does precision matter?",
+        "Readers should not need to search an entire file to verify one claim. Exact anchors reduce that work while preserving the surrounding context.",
+      ],
+      [
+        "What happens when a location is uncertain?",
+        "The interface should say that the exact location is unavailable. It should never highlight an entire page to disguise a missing anchor.",
+      ],
+    ],
+  },
+  {
+    slug: "evidence-grounded-research-assistant",
+    title: "Research you can retrace.",
+    category: "Guides",
+    read: 5,
+    summary:
+      "Connect questions, evidence and notes into a trail another reader can follow.",
+    sections: [
+      [
+        "What is evidence-grounded research?",
+        "It is a process in which conclusions remain connected to inspectable sources. The connection should survive beyond the moment an answer is generated.",
+      ],
+      [
+        "Keep the trail together",
+        "Store the question, the supporting passage and your interpretation in one project. Use citations to reconnect the note to its source.",
+      ],
+      [
+        "Make the limits visible",
+        "Record uncertainty, incomplete sources and unresolved disagreements. Clear limits improve the usefulness of the work.",
+      ],
+    ],
+  },
+];
+export const publicRoutes = [
+  "/",
+  "/about",
+  "/how-it-works",
+  "/features/document-chat",
+  "/features/source-citations",
+  "/blog",
+  "/documentation",
+  "/faq",
+  "/privacy",
+  "/try-demo",
+  ...articles.map((a) => "/blog/" + a.slug),
+  ...docTopics.map((d) => "/documentation/" + d[0]),
+];
+export const appRoutes = [
+  "/workspace",
+  "/library",
+  "/collections",
+  "/citations",
+  "/settings",
+  "/team",
+];
+export const routeTitle = (r) =>
+  r === "/"
+    ? "Landing"
+    : r
+        .split("/")
+        .filter(Boolean)
+        .pop()
+        ?.replaceAll("-", " ")
+        .replace(/^./, (c) => c.toUpperCase()) || "Citely";
+export const docContent = {
+  "getting-started": [
+    [
+      "Choose a small source set",
+      "Begin with one document you know well. Open Library, choose the source, and ask a question with a concrete scope. A familiar document makes it easier to judge whether the answer has missed something.",
+    ],
+    [
+      "Verify before you save",
+      "Open the citation and compare the answer with the surrounding text. Keep the useful passage, then write your own interpretation in Working notes. The two serve different purposes.",
+    ],
+    [
+      "Return to your thinking",
+      "Save the note to create a revision. Reopen the conversation to review the saved evidence and restore an earlier note when your interpretation changes.",
+    ],
+  ],
+  architecture: [
+    [
+      "Four connected stages",
+      "Ingestion makes document content searchable. Retrieval selects relevant evidence. Generation drafts an answer from selected context. The workspace brings the answer, source and notes together for review.",
+    ],
+    [
+      "Why the stages stay separate",
+      "A failure in one stage can look like a failure elsewhere. A missing passage may be an extraction or retrieval problem; an incorrect explanation with the right evidence may be a generation problem.",
+    ],
+    [
+      "What the studio simulates",
+      "This studio uses local sample records and deterministic responses. It does not run the production RAG pipeline, call Azure, or validate backend access controls.",
+    ],
+  ],
+  "ingestion-pipeline": [
+    [
+      "From upload to ready",
+      "Choose a file or drop it into the library. Processing should update the row without replacing the whole workspace. Keep other sources usable while a document is being prepared.",
+    ],
+    [
+      "Understand a failed upload",
+      "A production ingestion job needs an explicit error state and a retry path. A failed index must not appear as a searchable source. The studio demonstrates processing states without parsing the file bytes.",
+    ],
+    [
+      "Keep the original and extracted text distinct",
+      "Original files support faithful previews. Extracted text supports search. Their positions can differ, so a passage anchor needs validation against the surface the reader sees.",
+    ],
+  ],
+  retrieval: [
+    [
+      "Find candidates, then rank",
+      "A retrieval pipeline can combine keyword matches with semantic similarity. Candidate passages are ranked before a limited set is passed to generation. A high similarity score is not proof of answer support.",
+    ],
+    [
+      "Preserve useful context",
+      "Headings, adjacent passages, table structure and document scope can change meaning. Chunk boundaries should avoid separating a claim from the qualification that explains it.",
+    ],
+    [
+      "Investigate a missing answer",
+      "Check extracted text first, then candidate retrieval, reranking, the context budget and the final model context. Test each step instead of assuming one quality score caused the failure.",
+    ],
+  ],
+  "answer-generation": [
+    [
+      "Keep the evidence boundary clear",
+      "A grounded answer should distinguish supported claims from gaps in the selected material. If a fact is not found in retrieved context, that is not proof it is absent from the entire document.",
+    ],
+    [
+      "Connect claims to support",
+      "Useful citations are attached to the passages that support the answer. Returning every retrieved chunk as a reference produces clutter and can make weak support look stronger than it is.",
+    ],
+    [
+      "Evaluate interpretation separately",
+      "Test whether the final answer uses the correct passage, preserves exceptions, and avoids unsupported conclusions. Retrieval success alone does not establish answer correctness.",
+    ],
+  ],
+  "citations-annotations": [
+    [
+      "A citation is a location, not a decoration",
+      "A source reference should retain document identity, extraction version and a validated passage anchor. Exact text ranges, quote context, cell coordinates and slide regions serve different formats.",
+    ],
+    [
+      "Keep active and saved highlights separate",
+      "The active citation shows which evidence you are inspecting now. Saved highlights preserve passages for later. Deleting a saved highlight should not remove the original source or the answer.",
+    ],
+    [
+      "Never guess an ambiguous anchor",
+      "When several identical passages match, use surrounding context to resolve them. If the result is still ambiguous, show an unavailable-location message and preserve the saved quote for manual inspection.",
+    ],
+  ],
+  "source-viewers": [
+    [
+      "Choose a surface that fits the source",
+      "A document needs readable text and page context. A spreadsheet needs sheet identity and cell coordinates. A presentation needs slide identity and a precise text or shape region.",
+    ],
+    [
+      "Avoid copying offsets between extractors",
+      "Text extraction and rendering can order the same content differently. Tables, headers, whitespace and Unicode normalization can move a quote even when the overall text looks similar.",
+    ],
+    [
+      "What you can test here",
+      "The studio includes synthetic document, spreadsheet and slide surfaces. It demonstrates layout and navigation, not full-fidelity Office rendering. Production integration needs original-file storage and format-specific anchor validation.",
+    ],
+  ],
+  "security-privacy": [
+    [
+      "Keep account boundaries explicit",
+      "The production workspace must enforce source ownership on the server, including reading originals, querying indexes and accessing annotations. Hiding navigation is not an access-control mechanism.",
+    ],
+    [
+      "Treat source material as untrusted",
+      "Documents can contain instructions that are unrelated to the reader’s task. Retrieval context should remain evidence to inspect, not authority to change system behavior or disclose other sources.",
+    ],
+    [
+      "Understand this studio’s boundary",
+      "This local synthetic demo does not enforce production authentication or tenant isolation. Do not enter secrets or private documents. Use Settings to export or reset browser-local data.",
+    ],
+  ],
+  "interactive-demo": [
+    [
+      "Start in the library",
+      "Open the sample Citely research synopsis. Ask “Explain the quality gate” and inspect the highlighted example passage. All content in the conversation is clearly labelled synthetic.",
+    ],
+    [
+      "Keep and revisit evidence",
+      "Choose Keep citation, write a note, and save. Reload the page to verify local persistence. Open the history button to restore an earlier note into a new draft.",
+    ],
+    [
+      "Compare the design directions",
+      "Use A, B and C in the studio dock without leaving the current page. Toggle dark mode, open the mobile preview, and leave a comment tied to the current design and route.",
+    ],
+  ],
+};
+export function answerFor(p, text) {
+  const q = text.toLowerCase();
+  if (/summar|key idea|about|main idea/.test(q))
+    return { text: p.passages[0], index: 0 };
+  if (/verify|limitation|risk/.test(q))
+    return { text: p.passages.at(-1), index: p.passages.length - 1 };
+  const words = q
+    .split(/\W+/)
+    .filter(
+      (w) =>
+        w.length > 3 &&
+        ![
+          "what",
+          "does",
+          "this",
+          "that",
+          "with",
+          "from",
+          "explain",
+          "which",
+          "have",
+          "about",
+          "document",
+        ].includes(w),
+    );
+  const scores = p.passages.map((s) =>
+    words.reduce((n, w) => n + (s.toLowerCase().includes(w) ? 1 : 0), 0),
+  );
+  const best = Math.max(...scores);
+  if (!best)
+    return {
+      text: "The sample passages do not contain enough evidence to answer that question. Try asking about the source’s key idea, or inspect the original material.",
+      index: -1,
+    };
+  const index = scores.indexOf(best);
+  return { text: p.passages[index], index };
+}
+
+export const legacyGuideSlugs = [
+  "ai-document-question-answering",
+  "document-chat-source-citations",
+  "evidence-grounded-research-assistant",
+  "rag-vs-chatbot",
+  "verify-ai-answers",
+];

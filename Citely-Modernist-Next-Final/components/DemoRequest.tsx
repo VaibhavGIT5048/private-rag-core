@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import Link from 'next/link';
-import { Footer } from './Marketing';
+import {PublicNav, Footer} from './original-plus/Public';
 import { ApiError, request } from '@/services/api';
 import { ensureAwake } from '@/lib/wake';
 
@@ -40,7 +40,7 @@ export function DemoRequest() {
         : 'We could not confirm your request. Your details are still here. Please try again shortly.');
     } finally { inFlight.current = false; if (!signal.aborted) { setBusy(false); setConnecting(false); } }
   }
-  return <><section className="demo-request">
+  return <div className="original-plus" data-design="d"><PublicNav/><section className="demo-request">
     <div className="section-label"><span>CITELY / EARLY ACCESS</span><span>KNOWLEDGE, WITH RECEIPTS.</span></div>
     <div className="demo-request-grid">
       <div className="demo-request-story">
@@ -73,5 +73,5 @@ export function DemoRequest() {
         </>}
       </div>
     </div>
-  </section><Footer /></>;
+  </section><Footer /></div>;
 }

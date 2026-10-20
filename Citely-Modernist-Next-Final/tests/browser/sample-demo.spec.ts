@@ -71,6 +71,6 @@ for(const width of [390,1440])for(const mode of ['light','dark'])test(`real demo
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);expect(audit.errors).toEqual([]);expect(audit.traffic).toEqual([]);
 });
 
-test('homepage embeds the shared app and offers an uncluttered full-size demo',async({page})=>{
- await page.goto('');await page.getByTestId('sample-demo').scrollIntoViewIfNeeded();await page.getByRole('button',{name:'Open full demo ↗'}).click();await expect(page.getByRole('dialog')).toContainText('synthetic documents');await expect(page.getByRole('link',{name:'Continue to full demo →'})).toHaveAttribute('href',base()+'demo.html');
+test('homepage links to the real workspace and journal',async({page})=>{
+ await page.goto('');await expect(page.getByRole('link',{name:'Explore the workspace'})).toHaveAttribute('href',base()+'home/');await expect(page.getByRole('link',{name:'Explore all 16 posters'})).toHaveAttribute('href',base()+'blog/');
 });
