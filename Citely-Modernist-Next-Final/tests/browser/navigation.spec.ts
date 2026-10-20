@@ -72,7 +72,8 @@ test('refreshing a conversation URL still opens that conversation', async ({page
 });
 
 test('leaving while an answer is in flight reloads cleanly and never writes into another conversation', async ({page}) => {
-  const api = await mockApi(page, {queryDelayMs: 2500});
+  const reconnectDelay: Record<string, number> = {};
+  const api = await mockApi(page, {queryDelayMs: 2500, delayMs: reconnectDelay});
   await page.goto('studio.html?space=org');
   await openDoc(page, 'doc1');
   await expect(page.locator('#notes-editor')).toBeEnabled();
@@ -82,10 +83,15 @@ test('leaving while an answer is in flight reloads cleanly and never writes into
   await page.getByRole('button', {name: 'Send message', exact: true}).click();
   await expect.poll(() => api.log.some(r => r.path === '/query/stream')).toBe(true);
 
+  // Reproduce a slower CI reconnect: the cached library appears before the server is ready.
+  reconnectDelay['/state/catalog'] = 1000;
   page.once('dialog', d => d.accept());           // the unsent turn makes the desk dirty
   await page.locator('.desk-back-home').click();
   await expect(page.locator('#file-search')).toBeVisible();
   expect(await isSameDocument(page)).toBe(false);  // fell back to a full reload
+  // Cached rows are visible while reconnecting, but opening another document is
+  // intentionally held until boot finishes. Visibility alone is not readiness.
+  await expect(page.locator('#connecting-pill')).toHaveCount(0);
 
   await openDoc(page, 'doc2');
   await expect(deskName(page)).toHaveText('Beta report.txt');

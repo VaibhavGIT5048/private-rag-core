@@ -366,6 +366,7 @@ def site_traffic(days: int = 14) -> dict:
 # --------------------------------------------------------------------------- #
 
 class Limits(BaseModel):
+    storage_mb: int | None = Field(default=None, ge=0, le=1_048_576)
     enabled: bool
     uploads: int = Field(ge=0, le=10_000)
     questions: int = Field(ge=0, le=100_000)
@@ -380,16 +381,18 @@ class Limits(BaseModel):
 def get_limits() -> dict:
     saved = db.get_setting(usage.SETTING_KEY)
     return {"limits": usage.settings(), "defaults": usage.defaults(), "saved": saved is not None,
-            "max_upload_mb_cap": MAX_SAMPLE_BYTES // (1024 * 1024)}
+            "max_upload_mb_cap": MAX_SAMPLE_BYTES // (1024 * 1024),
+            "storage_default_mb": usage.storage_limit_bytes() / (1024 * 1024)}
 
 
 @router.put("/limits")
 def put_limits(body: Limits, request: Request, admin=Depends(require_admin)) -> dict:
     before = usage.settings()
-    after = usage.save_settings(body.model_dump())
+    after = usage.save_settings({**before, **body.model_dump(exclude_unset=True)})
     changed = {k: [before.get(k), v] for k, v in after.items() if before.get(k) != v}
     activity.record("admin.limits_changed", request=request, user=admin, detail={k: f"{a} → {b}" for k, (a, b) in changed.items()} or None)
-    return {"limits": after, "defaults": usage.defaults(), "saved": True, "max_upload_mb_cap": MAX_SAMPLE_BYTES // (1024 * 1024)}
+    return {"limits": after, "defaults": usage.defaults(), "saved": True, "max_upload_mb_cap": MAX_SAMPLE_BYTES // (1024 * 1024),
+            "storage_default_mb": usage.storage_limit_bytes() / (1024 * 1024)}
 
 
 # --------------------------------------------------------------------------- #

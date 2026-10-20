@@ -479,7 +479,7 @@ function Limits({ env }: { env: AdminEnv }) {
   const num = (key: string, label: string, hint: string, max?: number) => (
     <div className="adm-field">
       <label htmlFor={`limit-${key}`}>{label}</label>
-      <input id={`limit-${key}`} type="number" min={key.startsWith("max") ? 1 : 0} max={max} required value={form[key]} aria-describedby={`limit-${key}-hint`}
+      <input id={`limit-${key}`} type="number" min={key.startsWith("max") ? 1 : 0} max={max} required value={form[key] ?? (key === "storage_mb" ? data.storage_default_mb ?? 1024 : "")} aria-describedby={`limit-${key}-hint`}
         onChange={(e) => setForm({ ...form, [key]: e.target.value === "" ? "" : Number(e.target.value) })} />
       <small id={`limit-${key}-hint`} className="adm-muted">{hint}</small>
     </div>
@@ -493,7 +493,7 @@ function Limits({ env }: { env: AdminEnv }) {
   return (
     <form className="adm-stack adm-limits" onSubmit={save}>
       <section className="adm-card">
-        <label className="adm-check"><input type="checkbox" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} /> Limits are on <small className="adm-muted">(the admin account is never limited)</small></label>
+        <label className="adm-check"><input type="checkbox" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} /> Limits are on <small className="adm-muted">(the admin account is exempt from upload and question limits)</small></label>
       </section>
       <section className="adm-card">
         <span className="adm-label">EACH ACCOUNT</span>
@@ -507,6 +507,11 @@ function Limits({ env }: { env: AdminEnv }) {
           {num("max_upload_mb", "Largest file (MB)", `Up to ${data.max_upload_mb_cap} MB.`, data.max_upload_mb_cap)}
           {num("max_pages", "Most pages per file", "Pages, slides or sheets.")}
         </div>
+      </section>
+      <section className="adm-card">
+        <span className="adm-label">STORAGE PER ACCOUNT</span>
+        <p className="adm-muted">Stored source files, including uploads in progress. This cap applies to every account independently of the daily limits. Lowering it keeps existing files and blocks uploads until there is room.</p>
+        {num("storage_mb", "Storage allowance (MB)", "Set 0 to block new stored files. Deleting a source frees its storage.", 1048576)}
       </section>
       <section className="adm-card">
         <span className="adm-label">EVERYONE TOGETHER, PER DAY</span>

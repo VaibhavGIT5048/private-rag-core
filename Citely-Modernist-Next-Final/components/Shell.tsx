@@ -127,11 +127,12 @@ export function Shell({ children }: { children: ReactNode }) {
     [error, setError] = useState("");
   const path = usePathname();
   const normalizedPath = path.replace(/\/$/, '');
+  const originalPage = normalizedPath === '' || ['/privacy', '/try-demo', '/verify-ai-answers', '/rag-vs-chatbot', '/ai-document-question-answering', '/document-chat-source-citations', '/evidence-grounded-research-assistant', '/about', '/how-it-works', '/features/document-chat', '/features/source-citations', '/faq', '/blog', '/documentation'].includes(normalizedPath) || normalizedPath.startsWith('/blog/') || normalizedPath.startsWith('/documentation/');
   const marketingPage = ['/try-demo', '/privacy', '/how-it-works', '/features/document-chat', '/features/source-citations', '/about'].includes(normalizedPath) || normalizedPath === '/documentation' || normalizedPath.startsWith('/documentation/');
   // The admin console (admin.citelyapp.tech, or /admin locally) runs its own
   // sessions per environment: no site header, no session read, no wake checks.
   const adminPage = ADMIN_SITE || normalizedPath === '/admin' || normalizedPath.startsWith('/admin/');
-  const publicPage = path === "/" || marketingPage || adminPage;
+  const publicPage = path === "/" || marketingPage || originalPage || adminPage;
   const hasOwnHeader = path === "/" || ["/signin", "/verify-email", "/forgot-password", "/reset-password", "/auth/callback", "/home", "/workbench", "/review"].includes(path.replace(/\/$/, ""));
   const router = useRouter();
   useEffect(() => {
@@ -187,8 +188,8 @@ export function Shell({ children }: { children: ReactNode }) {
       <a className="skip-link" href="#main-content">
         Skip to content
       </a>
-      {marketingPage && <MarketingHeader />}
-      {!hasOwnHeader && !marketingPage && <header className="site-header">
+      {marketingPage && !originalPage && <MarketingHeader />}
+      {!hasOwnHeader && !marketingPage && !originalPage && <header className="site-header">
         <Logo />
         <nav aria-label="Main navigation">
           <Link href="/#product">Product</Link>

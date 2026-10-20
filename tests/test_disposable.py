@@ -64,6 +64,11 @@ MAINSTREAM = {
 
 
 class Layered(unittest.TestCase):
+    def setUp(self):
+        # unittest does not run the pytest autouse fixture in conftest.py.
+        disposable.clear_cache()
+        self.addCleanup(disposable.clear_cache)
+
     def dns(self, table):
         fake = FakeDNS({**MAINSTREAM, **table})
         p = patch.object(disposable, "_resolve", fake)

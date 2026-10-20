@@ -30,7 +30,7 @@ test('the second visit opens instantly from this device while the server wakes, 
   await expect(page.locator('#file-search')).toBeVisible({timeout: 2000});   // no waiting screen
   await expect(page.locator('#file-items')).toContainText('Alpha report.txt');
   await expect(page.locator('#connecting-pill')).toContainText('Waking up the server');
-  await expect(page.locator('#file-items')).not.toContainText('Made on another device');
+  await expect(page.locator('.lx-folders')).not.toContainText('Made on another device');
 
   // Actions that need the server are held, not sent.
   await page.locator('[data-upload]').first().click();
@@ -41,7 +41,7 @@ test('the second visit opens instantly from this device while the server wakes, 
 
   server.asleep = false;                                             // it wakes
   await expect(page.locator('#connecting-pill')).toHaveCount(0, {timeout: 20000});
-  await expect(page.locator('#file-items')).toContainText('Made on another device');
+  await expect(page.locator('.lx-folders')).toContainText('Made on another device');
   // Once awake, the first presence signal records the visit (and who is online, for the admin console).
   await expect.poll(() => api.presence.some(b => b.state === 'active' && b.first === true && typeof b.timezone === 'string')).toBe(true);
 });

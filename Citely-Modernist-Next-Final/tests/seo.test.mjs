@@ -27,8 +27,8 @@ test('invalid and conflicting deployment settings fail explicitly',()=>{
 });
 test('sitemap allowlist excludes privacy and all private routes',()=>{
   const documentationRoutes=['/documentation/','/documentation/architecture/','/documentation/ingestion-pipeline/','/documentation/retrieval/','/documentation/answer-generation/','/documentation/source-viewers/','/documentation/citations-annotations/','/documentation/security-privacy/','/documentation/interactive-demo/'];
-  assert.deepEqual(PUBLIC_ROUTES,['/','/how-it-works/','/features/document-chat/','/features/source-citations/','/about/','/ai-document-question-answering/','/document-chat-source-citations/','/evidence-grounded-research-assistant/','/verify-ai-answers/','/rag-vs-chatbot/',...documentationRoutes]);
-  for(const route of PUBLIC_ROUTES.filter(route=>!route.startsWith('/documentation/'))) assert.ok(readFileSync(new URL(`../app${route}page.tsx`,import.meta.url),'utf8'));
+  assert.deepEqual(PUBLIC_ROUTES,['/blog/', '/faq/', '/documentation/getting-started/', '/blog/verify-ai-answers/', '/blog/rag-vs-chatbot/', '/blog/build-a-research-library/', '/blog/ai-document-question-answering/', '/blog/document-chat-source-citations/', '/blog/evidence-grounded-research-assistant/','/','/how-it-works/','/features/document-chat/','/features/source-citations/','/about/','/ai-document-question-answering/','/document-chat-source-citations/','/evidence-grounded-research-assistant/','/verify-ai-answers/','/rag-vs-chatbot/',...documentationRoutes]);
+  for(const route of PUBLIC_ROUTES.filter(route=>!route.startsWith('/documentation/') && !route.startsWith('/blog/'))) assert.ok(readFileSync(new URL(`../app${route}page.tsx`,import.meta.url),'utf8'));
   assert.match(readFileSync(new URL('../app/documentation/[slug]/page.tsx',import.meta.url),'utf8'),/generateStaticParams/);
   assert.ok(!PUBLIC_ROUTES.some(route=>['/privacy/','/signin/','/home/','/workbench/'].includes(route)));
 });
@@ -59,14 +59,17 @@ test('public content pages expose WebPage and breadcrumb relationships',()=>{
   assert.match(src,/'@type':'BreadcrumbList'/);
   assert.match(src,/isPartOf/);
 });
-test('every GEO guide is linked from the footer and answers questions with FAQ markup',()=>{
-  const footer=readFileSync(new URL('../components/Marketing.tsx',import.meta.url),'utf8');
+test('legacy GEO guides retain public routes and canonical journal articles with FAQ markup',()=>{
+  const wrapper=readFileSync(new URL('../components/original-plus/Page.jsx',import.meta.url),'utf8');
+  assert.match(wrapper,/faqSchema/);
+  assert.match(wrapper,/faqs.slice\(1,3\)/);
   for (const route of ['/ai-document-question-answering/','/document-chat-source-citations/','/evidence-grounded-research-assistant/','/verify-ai-answers/','/rag-vs-chatbot/']) {
     assert.ok(PUBLIC_ROUTES.includes(route));
-    assert.match(footer,new RegExp(`href="${route}"`));
-    assert.match(readFileSync(new URL(`../app${route}page.tsx`,import.meta.url),'utf8'),/faq=\{\[/);
+    assert.ok(PUBLIC_ROUTES.includes('/blog'+route));
+    const source=readFileSync(new URL(`../app${route}page.tsx`,import.meta.url),'utf8');
+    assert.ok(source.includes(`route:'/blog${route}'`));
+    assert.match(source,/page="article"/);
   }
-  assert.match(readFileSync(new URL('../components/ContentPage.tsx',import.meta.url),'utf8'),/faqSchema\(faq\)/);
 });
 test('the organization entity names its official profiles',()=>{
   assert.match(readFileSync(new URL('../app/page.tsx',import.meta.url),'utf8'),/sameAs:SOCIAL_PROFILES/);

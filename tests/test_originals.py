@@ -17,7 +17,7 @@ from unittest import mock
 from fastapi.testclient import TestClient
 from langchain_core.documents import Document
 
-from APP import db
+from APP import db, usage
 from APP.auth import get_current_user
 from APP.main import app
 from APP.rag import originals
@@ -83,6 +83,31 @@ class OriginalsTestCase(unittest.TestCase):
 
 
 class IngestStorageTests(OriginalsTestCase):
+    def test_admin_storage_cap_applies_immediately_and_deletion_frees_it(self):
+        usage.save_settings({**usage.settings(), "storage_mb": 2})
+        doc = self.ingest(os.urandom(MB)).document_id
+        owner = db.get_user_by_id(self.owner)
+        snapshot = usage.storage_snapshot(owner)
+        self.assertEqual((snapshot["used_bytes"], snapshot["limit_bytes"], snapshot["remaining_bytes"]), (MB, 2 * MB, MB))
+        usage.save_settings({**usage.settings(), "storage_mb": 0})
+        parsed = self.service.parse_calls
+        with self.assertRaises(db.StorageQuotaExceeded):
+            self.ingest(b"another file")
+        self.assertEqual(self.service.parse_calls, parsed)
+        self.assertEqual(usage.storage_snapshot(owner)["remaining_bytes"], 0)
+        self.assertIsNotNone(self.service.get_original(doc, self.owner))
+        self.service.remove_document(doc, self.owner)
+        usage.save_settings({**usage.settings(), "storage_mb": 1})
+        self.assertEqual(usage.storage_snapshot(owner)["remaining_bytes"], MB)
+        self.ingest(os.urandom(MB))
+        self.assertClean(self.owner)
+
+    def test_storage_snapshot_counts_in_flight_uploads(self):
+        usage.save_settings({**usage.settings(), "storage_mb": 3})
+        db.reserve_storage(self.owner, "in-flight", MB, usage.storage_limit_bytes())
+        snapshot = usage.storage_snapshot(db.get_user_by_id(self.owner))
+        self.assertEqual((snapshot["used_bytes"], snapshot["reserved_bytes"], snapshot["remaining_bytes"]), (0, MB, 2 * MB))
+
     def test_original_is_stored_byte_identical_and_listed(self):
         raw = os.urandom(MB)
         doc = self.ingest(raw).document_id
@@ -128,7 +153,7 @@ class IngestStorageTests(OriginalsTestCase):
         self.assertClean(self.owner)
 
     def test_concurrent_ingests_never_exceed_the_cap(self):
-        self.enable(True, cap=3 * MB)
+        usage.save_settings({**usage.settings(), "storage_mb": 3})
         ok, rejected, errors = [], [], []
         barrier = threading.Barrier(6)
         def run():

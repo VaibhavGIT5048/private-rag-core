@@ -10,6 +10,7 @@ deterministic stand-in) and Qdrant (its in-memory mode)."""
 
 import hashlib
 import io
+import os
 import re
 import tempfile
 import unittest
@@ -93,6 +94,10 @@ class PowerPointWithAPictureTest(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.temp = Path(temp.name)
+        # Ingest also writes debug snapshots; keep those out of real app data.
+        previous_directory = os.getcwd()
+        os.chdir(self.temp)
+        self.addCleanup(os.chdir, previous_directory)
         for module in (db,):
             p = patch.object(module, "DB_PATH", self.temp / "test.db")
             p.start()

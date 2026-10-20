@@ -28,7 +28,7 @@ class LimitsTest(Base):
         self.assertFalse(body["saved"])
         self.assertEqual(body["limits"]["period"], "total")
         saved = self.client.put("/admin/limits", headers=h, json=LIMITS).json()
-        self.assertEqual(saved["limits"], LIMITS)
+        self.assertEqual(saved["limits"], {**LIMITS, "storage_mb": None})
         self.assertTrue(self.client.get("/admin/limits", headers=h).json()["saved"])
         self.assertEqual(usage.limits()[usage.UPLOAD]["account"], 2)          # no restart needed
         change = json.loads(self.events("admin.limits_changed")[0]["detail"])
