@@ -48,10 +48,10 @@ for (const width of [1440, 390]) test(`workspace brand switches both directions 
   await page.goto('studio.html?space=org');
   await expect(page.locator('#file-search')).toBeVisible();
   for (const mode of ['dark','light','dark']) {
-    if (await page.locator('body').getAttribute('data-mode') !== mode) { await page.locator('[data-menu="avatar"]').click(); await page.locator(`[data-theme-choice="${mode}"]`).click(); await page.keyboard.press('Escape'); }
-    await expect(page.locator('.brand .source-point-'+mode)).toBeVisible();
-    await expect(page.locator('.brand .source-point img:visible')).toHaveCount(1);
-    expect(await page.locator('.brand .source-point img:visible').evaluate((el:HTMLImageElement)=>el.naturalWidth)).toBe(674);
+    if (await page.locator('body').getAttribute('data-mode') !== mode) { if(width<760)await page.locator('.original-mobile-toggle').click(); await page.locator('[data-menu="avatar"]').click(); await page.locator(`[data-theme-choice="${mode}"]`).click(); await page.keyboard.press('Escape');if(width<760)await page.locator('.lx-side-toggle').click(); }
+    await expect(page.locator('.brand:visible .source-point-'+mode)).toBeVisible();
+    await expect(page.locator('.brand:visible .source-point img:visible')).toHaveCount(1);
+    expect(await page.locator('.brand:visible .source-point img:visible').evaluate((el:HTMLImageElement)=>el.naturalWidth)).toBe(674);
     await page.screenshot({path:`/tmp/citely-branding-previews/library-${width}-${mode}.png`});
   }
   await page.locator('button.lx-name[data-open="doc1"]').click();

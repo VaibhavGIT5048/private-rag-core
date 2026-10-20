@@ -123,10 +123,15 @@ test('opening another citation clears the previous mark instead of stacking them
   await expect.poll(() => marked(page)).toBe('Enterprise sales led the growth.');
 });
 
-test('the file list shows the first page of the PDF as its thumbnail', async ({page}) => {
+test('the library shows a PDF format tile and loads the original when opened', async ({page}) => {
   const state = await setup(page);
   await page.goto('studio.html?space=org');
-  await expect(page.locator('.thumb-pdf canvas').first()).toBeVisible({timeout: 20000});
+  const row = page.locator('[data-file-id="doc1"]');
+  await expect(row.locator('.original-file-tile')).toHaveText('PDF');
+  expect(state.viewerRequests).toBe(0);
+  await row.locator('button.lx-name').click();
+  await expect(viewer(page).locator('section.pdf-page')).toHaveCount(3);
+  expect(state.viewerRequests).toBe(1);
   expect(state.errors).toEqual([]);
 });
 

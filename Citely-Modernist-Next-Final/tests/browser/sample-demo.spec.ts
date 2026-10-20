@@ -28,7 +28,7 @@ test('the real library and original Word viewer work without the live bridge or 
 });
 
 test('Upload uses a bundled original through queued, processing and ready, then opens in chat',async({page})=>{
- const audit=await start(page);await page.getByRole('button',{name:'Upload',exact:true}).first().click();await expect(page.locator('input[type=file]')).toHaveCount(0);
+ const audit=await start(page);await page.getByRole('button',{name:'Upload files',exact:true}).first().click();await expect(page.locator('input[type=file]')).toHaveCount(0);
  await page.locator('[data-sample-file=memo]').click();const row=page.locator('[data-file-id]').filter({hasText:'Customer research memo.docx'});
  await expect(row).toContainText('Queued');await expect(row).toContainText('Processing');await expect(row).toContainText('Ready');
  await page.reload();await page.locator('[data-open=memo]').first().click();await expect(page.locator('.original-docx section.docx')).toBeVisible();
@@ -40,7 +40,7 @@ test('Excel and PowerPoint load their real original-file renderers with precise 
  const audit=await start(page,'demo.html?desk=cash&space=org');
  await expect(page.locator('.original-xlsx')).toBeVisible();await expect(page.locator('#paper-viewport')).not.toContainText('EXTRACTED DOCUMENT TEXT');
  await page.getByRole('button',{name:'Cash position',exact:true}).click();await page.locator('[data-citation]').first().click();await expect(page.locator('.original-xlsx .current-citation').first()).toBeVisible();
- await page.getByRole('link',{name:'Back to Home',exact:true}).click();await page.locator('button.lx-name[data-folder=review]').click();await page.locator('[data-open=board]').first().click();
+ await page.getByRole('link',{name:'Back to Home',exact:true}).click();await page.locator('button.lx-place[data-folder=review]').click();await page.locator('[data-open=board]').first().click();
  await expect(page.locator('.original-pptx')).toBeVisible();await page.getByRole('button',{name:'Board decision',exact:true}).click();await page.locator('[data-citation]').first().click();await expect(page.locator('.original-pptx .current-citation').first()).toBeVisible();
  expect(audit.traffic).toEqual([]);expect(audit.errors).toEqual([]);
 });
@@ -64,7 +64,7 @@ test('personal files and arbitrary questions cannot invoke a backend; reset pres
 });
 
 for(const width of [390,1440])for(const mode of ['light','dark'])test(`real demo layout and original viewer at ${width}px ${mode}`,async({page})=>{
- await page.setViewportSize({width,height:1000});await page.addInitScript(t=>localStorage.setItem('citely-modernist-mode',t),mode);const audit=await start(page);await expect(page.getByRole('button',{name:'Grid view',exact:true})).toBeInViewport();expect(await page.getByRole('button',{name:'Grid view',exact:true}).evaluate(e=>e.getBoundingClientRect().right<=innerWidth)).toBe(true);await mkdir('/tmp/citely-real-demo-preview',{recursive:true});await page.screenshot({path:`/tmp/citely-real-demo-preview/home-${width}-${mode}.png`});
+ await page.setViewportSize({width,height:1000});await page.addInitScript(t=>localStorage.setItem('citely-modernist-mode',t),mode);const audit=await start(page);await page.getByRole('button',{name:'Grid view',exact:true}).scrollIntoViewIfNeeded();await expect(page.getByRole('button',{name:'Grid view',exact:true})).toBeInViewport();expect(await page.getByRole('button',{name:'Grid view',exact:true}).evaluate(e=>e.getBoundingClientRect().right<=innerWidth)).toBe(true);await mkdir('/tmp/citely-real-demo-preview',{recursive:true});await page.screenshot({path:`/tmp/citely-real-demo-preview/home-${width}-${mode}.png`});
  await annual(page);if(width<760)await page.locator('#dx-tgl-left').click();await page.getByRole('button',{name:'Revenue growth',exact:true}).click();await page.locator('[data-citation]').first().click();await expect(page.locator('.original-docx mark.current-citation')).toBeVisible();
  await page.screenshot({path:`/tmp/citely-real-demo-preview/workspace-${width}-${mode}.png`});
  if(width<760){await page.locator('#dx-tgl-right').click();await expect(page.locator('#notes-editor')).toBeVisible();await page.locator('#dx-tgl-left').click();await expect(page.locator('#message-input')).toBeVisible();}
