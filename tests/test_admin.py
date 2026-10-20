@@ -92,6 +92,25 @@ class AdminOnlyTest(Base):
         self.assertEqual(self.client.get("/admin/overview", headers=self.headers(row)).status_code, 403)
 
 
+class StorageLimitsTest(Base):
+    def test_storage_limit_can_be_saved_and_old_clients_preserve_it(self):
+        headers = self.headers(self.user(ADMIN))
+        before = self.client.get("/admin/limits", headers=headers).json()
+        self.assertIn("storage_default_mb", before)
+        values = {**before["limits"], "storage_mb": 25}
+        response = self.client.put("/admin/limits", headers=headers, json=values)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["limits"]["storage_mb"], 25)
+        values.pop("storage_mb")
+        values["uploads"] = 7
+        self.assertEqual(self.client.put("/admin/limits", headers=headers, json=values).json()["limits"]["storage_mb"], 25)
+        for invalid in [-1, 1048577]:
+            self.assertEqual(self.client.put("/admin/limits", headers=headers, json={**values, "storage_mb": invalid}).status_code, 422)
+        self.assertEqual(self.client.get("/admin/limits", headers=headers).json()["limits"]["storage_mb"], 25)
+        member = self.user("storage-member@example.org")
+        self.assertEqual(self.client.put("/admin/limits", headers=self.headers(member), json={**values, "storage_mb": 0}).status_code, 403)
+
+
 class HeldSignupTest(Base):
     def setUp(self):
         super().setUp()

@@ -396,7 +396,8 @@ class UsageLimitsTest(Isolated):
         admin = db.get_user_by_id(db.create_user("citelyapp.tech@gmail.com", email_verified=True))
         for _ in range(50):
             self.assertIsNone(usage.reserve(admin, usage.QUESTION))
-        self.assertEqual(usage.snapshot(admin), {"limited": False})
+        self.assertFalse(usage.snapshot(admin)["limited"])
+        self.assertEqual(usage.snapshot(admin)["storage"]["used_bytes"], 0)
         with patch.dict(os.environ, {"QUOTA_ENABLED": "false"}):
             self.assertIsNone(usage.reserve(self.user, usage.UPLOAD))
 
@@ -496,7 +497,9 @@ class UsageApiTest(Isolated):
         self.user = db.get_user_by_id(db.create_user("citelyapp.tech@gmail.com", email_verified=True))
         for _ in range(8):
             self.assertEqual(self.ask().status_code, 200)
-        self.assertEqual(self.client.get("/me/usage").json(), {"limited": False})
+        snapshot = self.client.get("/me/usage").json()
+        self.assertFalse(snapshot["limited"])
+        self.assertEqual(snapshot["storage"]["remaining_bytes"], snapshot["storage"]["limit_bytes"])
 
 
 if __name__ == "__main__":

@@ -34,7 +34,7 @@ test('a save that landed although its response was lost counts as created, not a
   await page.locator('#folder-form button.primary').click();
   await expect(page.locator('#modal')).not.toBeVisible({timeout: 10000});
   await expect(page.locator('#toast')).toHaveText('Folder created.');
-  await expect(page.locator('#file-items')).toContainText('aiml');
+  await expect(page.locator('.lx-folders')).toContainText('aiml');
   expect(savedFolders(api)).toEqual(['aiml']);
 });
 

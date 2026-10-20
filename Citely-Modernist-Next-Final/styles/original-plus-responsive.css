@@ -1,0 +1,73 @@
+/* Retain the site's normal-zoom, 80rem canvas after applying the selected design. */
+.original-plus { font-family:'DM Sans',sans-serif; font-size:16px; line-height:1.55; min-height:100vh; color:var(--ink); background:var(--bg); }
+.original-plus .public-nav,
+.original-plus .original-hero,
+.original-plus .flow-showcase,
+.original-plus .film-editorial,
+.original-plus .journal-teaser,
+.original-plus .experience-faq,
+.original-plus .experience-close,
+.original-plus .public-content,
+.original-plus .footer,
+.original-plus .docs-layout,
+.original-plus .article-layout { width:100%; max-width:80rem; margin-inline:auto; padding-inline:clamp(1.25rem,3vw,2rem); }
+.original-plus .public-nav { height:auto; min-height:4.75rem; gap:1rem; }
+.original-plus .public-nav nav { margin-left:auto; }
+.original-plus .public-nav .mode-switch { flex-shrink:0; color:var(--ink); border-color:var(--line); }
+.original-plus .original-hero h1 { font-size:clamp(2.625rem,7.5vw,6.5rem); }
+.original-plus .original-hero-bottom { padding-block:1.75rem 2rem; }
+.original-plus .original-hero-bottom>p { font-size:1.125rem; }
+.original-plus .flow-showcase,
+.original-plus .film-editorial,
+.original-plus .journal-teaser,
+.original-plus .experience-faq,
+.original-plus .experience-close { padding-block:clamp(2.5rem,5vw,4.5rem); }
+.original-plus .flow-copy h2,
+.original-plus .film-heading h2,
+.original-plus .journal-teaser h2,
+.original-plus .experience-faq h2,
+.original-plus .exhibition-heading h2 { font-size:clamp(2rem,3.8vw,3.25rem); }
+.original-plus .experience-close h2 {font-size:clamp(2.75rem,6vw,5rem);}
+.original-plus .public-content .page-intro h1 {font-size:clamp(2.25rem,4.5vw,4rem)!important;}
+.original-plus .evidence-manifesto {padding:clamp(2.5rem,5vw,4.5rem) max(1.25rem,calc((100% - 76rem)/2));}
+.original-plus .evidence-manifesto h2 {font-size:clamp(2.25rem,4.5vw,3.75rem);}
+.original-plus .original-topline,
+.original-plus .chapter-band,
+.original-plus .image-caption,
+.original-plus .film-meta,
+.original-plus .poster-piece small,
+.original-plus .section-caption {font-size:.75rem;}
+.original-plus .poster-piece strong,
+.original-plus .poster-filters button {font-size:.875rem;}
+.original-plus .original-preview .original-product img {width:100%;height:auto;max-height:none;object-fit:contain;}
+.original-plus .original-preview .preview-open {position:static;width:100%;min-height:3.75rem;}
+.original-plus .original-preview {max-height:none;overflow:visible;}
+.original-plus .original-product .theme-dark {display:none;}
+[data-theme=dark] .original-plus .original-product .theme-light {display:none;}
+[data-theme=dark] .original-plus .original-product .theme-dark {display:block;}
+.original-plus :focus-visible {outline:2px solid var(--accent);outline-offset:4px;}
+.original-plus .public-nav {position:relative;z-index:30;}
+@media(max-width:760px){
+ .original-plus .public-nav {gap:.65rem;flex-wrap:wrap;}
+ .original-plus .public-nav .original-logo {width:110px;margin-right:auto;}
+ .original-plus .public-nav .button {font-size:.8125rem;padding:.65rem;}
+ .original-plus .public-nav nav.open {top:100%;left:0;right:0;}
+ .original-plus .original-hero h1 {font-size:clamp(2.5rem,8.7vw,3.75rem);}
+ .original-plus .original-hero-bottom>p {font-size:1rem;}
+ .original-plus .original-hero-bottom .hero-actions {flex-wrap:wrap;}
+ .original-plus .chapter-band {flex-wrap:wrap;gap:.65rem;}
+ .original-plus .poster-piece strong {font-size:.875rem;}
+ .original-plus .film-meta {flex-wrap:wrap;}
+ .original-plus .docs-layout {display:block;}
+ .original-plus .article-layout {display:block;}
+ .original-plus .footer-top {gap:1.5rem;}
+}
+@media(prefers-reduced-motion:reduce){.original-plus *, .original-plus *::before, .original-plus *::after {animation:none!important;transition:none!important;scroll-behavior:auto!important;}}
+.original-plus .film-screen {max-width:64rem;margin-inline:auto;}
+.original-plus .signup-link {white-space:nowrap;font-size:.875rem;}
+@media(max-width:400px){.original-plus .public-nav {padding-inline:.75rem;gap:.5rem;}.original-plus .public-nav .original-logo {width:88px;}.original-plus .public-nav .button {font-size:.75rem;padding:.6rem;}.original-plus .signup-link {font-size:.75rem;}}
+.original-plus .small-closing {display:flex;flex-direction:column;align-items:center;gap:1.5rem;text-align:center;max-width:100%;}
+.original-plus .small-closing h2,.original-plus .small-closing p {max-width:100%;margin:0;}
+.original-plus .eyebrow {font-size:.75rem!important;}
+.original-plus .badge,.original-plus .article-art small {font-size:.75rem;}
+.original-plus .searchbox input,.original-plus input,.original-plus textarea,.original-plus select {font-size:1rem;}

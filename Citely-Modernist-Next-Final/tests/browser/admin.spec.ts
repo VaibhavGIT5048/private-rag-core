@@ -332,11 +332,12 @@ test('limits: edit the numbers, one time or every day, and save', async ({page})
   await expect(save).toBeDisabled();                                                               // nothing changed yet
   await page.getByLabel('Uploads', {exact: true}).fill('5');
   await page.getByLabel('Questions', {exact: true}).fill('20');
+  await page.getByLabel('Storage allowance (MB)', {exact: true}).fill('256');
   await page.getByRole('button', {name: 'Every day'}).click();
   await expect(page.locator('.adm-limits')).toContainText('Per account, each day.');
   await save.click();
   await expect(page.locator('.adm-note')).toHaveText('Saved. The new limits apply straight away.');
-  expect(api.log.find(r => r.path === '/admin/limits' && r.method === 'PUT')!.body).toMatchObject({uploads: 5, questions: 20, period: 'daily', enabled: true});
+  expect(api.log.find(r => r.path === '/admin/limits' && r.method === 'PUT')!.body).toMatchObject({uploads: 5, questions: 20, period: 'daily', enabled: true, storage_mb: 256});
   await sections(page).getByRole('button', {name: 'Overview'}).click();
   await expect(page.locator('.adm-card').filter({hasText: 'LIMITS'})).toContainText('5 uploads and 20 questions a day');
 });
