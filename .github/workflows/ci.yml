@@ -102,6 +102,7 @@ jobs:
     needs: changes
     if: always()
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       RUN: ${{ needs.changes.outputs.backend == 'true' && needs.changes.outputs.verified != 'true' }}
     steps:
@@ -144,6 +145,7 @@ jobs:
     needs: changes
     if: always()
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     env:
       RUN: ${{ needs.changes.outputs.frontend == 'true' && needs.changes.outputs.verified != 'true' }}
     defaults:
@@ -193,19 +195,18 @@ jobs:
           NEXT_PUBLIC_VIEWER_PPTX: 'true'
           NEXT_PUBLIC_VIEWER_PDF: 'true'
 
-      # This normally takes about 25 seconds. Ubuntu's package mirror sometimes stalls on a download
-      # and then nothing ends the step for many minutes, so each try has a time limit and there is
-      # one more try (a step timeout stops the whole process tree). Two failures still fail the job.
-      - name: Install browser for citation tests
-        id: browser
+      # The browser's system packages come from Ubuntu's mirror, which now and then stalls on a
+      # download (the step normally takes about 25 seconds). A stalled connection must end and be
+      # retried by apt itself, not by killing the install halfway, which leaves apt half-configured.
+      - name: Make package downloads give up on a stalled connection and retry
         if: env.RUN == 'true'
-        timeout-minutes: 4
-        continue-on-error: true
-        run: npx playwright install --with-deps chromium
+        run: |
+          printf '%s\n' 'Acquire::http::Timeout "30";' 'Acquire::https::Timeout "30";' 'Acquire::Retries "5";' \
+            | sudo tee /etc/apt/apt.conf.d/99ci-network >/dev/null
 
-      - name: Install browser for citation tests (second try)
-        if: env.RUN == 'true' && steps.browser.outcome != 'success'
-        timeout-minutes: 6
+      - name: Install browser for citation tests
+        if: env.RUN == 'true'
+        timeout-minutes: 10     # only a backstop: a hung step must end the job, never hold it for hours
         run: npx playwright install --with-deps chromium
 
       - name: Citation and notes browser tests
