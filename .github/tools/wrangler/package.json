@@ -1,0 +1,8 @@
+{
+  "name": "citely-deploy-tools",
+  "private": true,
+  "description": "The Cloudflare Pages publish tool the deploy workflow uses. Kept apart from the site's dependencies so ordinary installs and tests never download it. Exact version, installed with npm ci from the lockfile.",
+  "devDependencies": {
+    "wrangler": "3.114.17"
+  }
+}
