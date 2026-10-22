@@ -13,7 +13,7 @@ html[data-mode="dark"] .ct-root, html[data-mode="dark"] .ct-pill {
 .ct-block { position: absolute; inset: 0; }
 /* The highlight is a hole in a dimmed screen: a huge shadow around a transparent box. */
 .ct-spot { position: fixed; display: none; border-radius: 12px; box-shadow: 0 0 0 100vmax var(--ct-shade); outline: 2px solid var(--ct-fill); outline-offset: 0; pointer-events: none; transition: left .22s ease, top .22s ease, width .22s ease, height .22s ease; }
-.ct-centered .ct-block { background: var(--ct-shade); }
+.ct-centered .ct-block, .ct-nospot .ct-block { background: var(--ct-shade); }
 .ct-card { position: fixed; box-sizing: border-box; width: min(360px, calc(100vw - 28px)); padding: 20px 22px 16px; background: var(--ct-card); color: var(--ct-text);
   border: 1px solid var(--ct-rule); border-radius: 14px; box-shadow: var(--ct-shadow); outline: none; }
 .ct-centered .ct-card { width: min(440px, calc(100vw - 28px)); padding: 28px 30px 20px; }
@@ -45,3 +45,20 @@ html[data-mode="dark"] .ct-root, html[data-mode="dark"] .ct-pill {
 .ct-pill:hover { background: color-mix(in srgb, var(--ct-text) 5%, var(--ct-card)); }
 @media (max-width: 720px) { .ct-pill { right: 12px; bottom: 76px; height: 36px; } }
 @media (prefers-reduced-motion: reduce) { .ct-spot { transition: none; } }
+/* Steps where the visitor acts: sample questions to click, a waiting hint, and a "do it for me" button. */
+.ct-chips { display: grid; gap: 8px; margin-top: 14px; }
+.ct-chips[hidden], .ct-hint[hidden], .ct-actions .ct-assist[hidden] { display: none; }
+.ct-chips button { font: inherit; font-size: 14px; line-height: 1.35; text-align: left; padding: 10px 12px; border: 1px solid var(--ct-rule); border-radius: 10px; background: transparent; color: var(--ct-text); cursor: pointer; }
+.ct-chips button::before { content: "“"; color: var(--ct-fill); font-weight: 800; margin-right: 2px; }
+.ct-chips button::after { content: "”"; color: var(--ct-fill); font-weight: 800; margin-left: 2px; }
+.ct-chips button:hover { border-color: var(--ct-fill); background: color-mix(in srgb, var(--ct-fill) 8%, transparent); }
+.ct-hint { margin: 12px 0 0; font-size: 13px; color: var(--ct-muted); }
+.ct-hint::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 8px; border-radius: 50%; background: var(--ct-fill); animation: ct-pulse 1.2s ease-in-out infinite; }
+@keyframes ct-pulse { 50% { opacity: .25; } }
+@media (prefers-reduced-motion: reduce) { .ct-hint::before { animation: none; } }
+.ct-actions .ct-assist { border-color: var(--ct-fill); color: var(--ct-fill); }
+.ct-actions .ct-assist:hover:not(:disabled) { background: color-mix(in srgb, var(--ct-fill) 10%, transparent); }
+.ct-foot { flex-wrap: wrap; row-gap: 10px; }
+.ct-next:disabled { opacity: .45; cursor: not-allowed; }
+.ct-actions { flex-wrap: wrap; justify-content: flex-end; }
+.ct-actions button { white-space: nowrap; }
