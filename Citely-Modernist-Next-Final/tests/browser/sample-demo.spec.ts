@@ -9,6 +9,7 @@ async function start(page:Page,path='demo.html'){
  page.on('pageerror',e=>errors.push(e.message));
  page.on('request',r=>{if(!r.url().startsWith(origin()+'/')&&!r.url().startsWith('data:')&&!r.url().startsWith('blob:'))traffic.push(r.url());});
  await page.route('**/*',r=>new URL(r.request().url()).origin===origin()?r.continue():r.abort());
+ await page.addInitScript(()=>{try{localStorage.setItem('citely.tutorial.seen','1')}catch{}});   // a first-time visitor sees the tutorial overlay; these tests are about the workspace itself
  await page.goto(path);await expect(page.locator('.lx-shell,.dx-shell')).toBeVisible();
  return {traffic,errors};
 }

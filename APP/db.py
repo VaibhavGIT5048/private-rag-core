@@ -341,6 +341,9 @@ _MIGRATIONS = (
     # treated as version 0 by the caller — matching this DEFAULT exactly, so
     # every pre-existing session keeps working until its owner resets.
     "ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0",
+    # Hash of the private token a demo requester is handed, so they can ask later
+    # whether their request was approved without an account. Only the hash is kept.
+    "ALTER TABLE demo_requests ADD COLUMN check_token_hash TEXT",
     # Lifecycle of a document row. Every pre-existing row was fully indexed, so
     # the default marks them ready. New ingests move ingesting -> ready, and a
     # failed ingest removes its row entirely rather than leaving an orphan.
@@ -1458,16 +1461,31 @@ def count_events(type: str, since: str) -> int:
 # Demo requests
 # --------------------------------------------------------------------------- #
 
-def create_demo_request(name: str, email: str, phone: str | None, comment: str | None) -> str:
+def create_demo_request(name: str, email: str, phone: str | None, comment: str | None,
+                        check_token_hash: str | None = None) -> str:
     from APP.access_control import canonical_email, normalize_email
     request_id = _new_id()
     approved = is_access_approved(email)
     with _connect() as conn:
         conn.execute(
-            "INSERT INTO demo_requests (id, at, name, email, email_canonical, phone, comment, status, decided_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO demo_requests (id, at, name, email, email_canonical, phone, comment, status, decided_at, check_token_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (request_id, _now(), name, normalize_email(email), canonical_email(email), phone, comment,
-             "approved" if approved else "pending", _now() if approved else None))
+             "approved" if approved else "pending", _now() if approved else None, check_token_hash))
     return request_id
+
+
+def demo_request_status(request_id: str, check_token_hash: str) -> str | None:
+    """pending / approved / declined for a request whose private token matches, else None.
+    A wrong token and an unknown request look identical to the caller."""
+    import hmac
+    row = get_demo_request(request_id)
+    if row is None or not row["check_token_hash"] or not hmac.compare_digest(row["check_token_hash"], check_token_hash):
+        return None
+    status = row["status"]
+    # An address approved after the request was filed (by its email) counts as approved at once.
+    if status == "pending" and is_access_approved(row["email"]):
+        return "approved"
+    return status
 
 
 def list_demo_requests(status: str | None = None, limit: int = 200) -> list[sqlite3.Row]:

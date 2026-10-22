@@ -52,6 +52,57 @@ class DemoAccessTests(unittest.TestCase):
         with patch.dict(os.environ, {'CITELY_APPROVED_EMAILS':'visitor@example.com'}), patch('APP.main.auth.exchange_google_code',return_value={'email':'visitor@example.com','provider_user_id':'123'}):
             self.assertEqual(self.client.post('/auth/google/callback',json={'code':'test','redirect_uri':'http://localhost/callback'}).status_code,200)
 
+    def _file_request(self, **over):
+        with patch('APP.main.deliver_demo_request'):
+            response = self.client.post('/demo-requests', json={**self.payload, **over})
+        self.assertEqual(response.status_code, 202)
+        return response.json()
+
+    def test_a_request_hands_back_a_private_token_and_stores_only_its_hash(self):
+        body = self._file_request()
+        self.assertTrue(body['request_id']); self.assertGreaterEqual(len(body['check_token']), 24)
+        row = db.get_demo_request(body['request_id'])
+        self.assertNotEqual(row['check_token_hash'], body['check_token'])   # never the token itself
+        self.assertEqual(len(row['check_token_hash']), 64)
+
+    def test_the_requester_can_check_status_and_sees_it_change_on_approval(self):
+        body = self._file_request()
+        url, headers = f"/demo-requests/{body['request_id']}/status", {'X-Check-Token': body['check_token']}
+        self.assertEqual(self.client.get(url, headers=headers).json(), {'status': 'pending'})
+        with patch('APP.demo_access.send_access_approved_email'):
+            from APP.demo_access import approve_email
+            approve_email('visitor@example.com')
+        self.assertEqual(self.client.get(url, headers=headers).json(), {'status': 'approved'})
+
+    def test_a_declined_request_reports_declined(self):
+        body = self._file_request()
+        db.mark_demo_requests('visitor@example.com', 'declined')
+        self.assertEqual(self.client.get(f"/demo-requests/{body['request_id']}/status", headers={'X-Check-Token': body['check_token']}).json(), {'status': 'declined'})
+
+    def test_an_already_approved_address_is_approved_at_once(self):
+        db.approve_access('visitor@example.com')
+        body = self._file_request()
+        self.assertEqual(self.client.get(f"/demo-requests/{body['request_id']}/status", headers={'X-Check-Token': body['check_token']}).json(), {'status': 'approved'})
+
+    def test_the_browser_may_send_the_check_token_header(self):
+        # The site calls this from another origin, so the server must allow the custom header
+        # in its CORS preflight; without it the browser blocks the request before it is sent.
+        r = self.client.options('/demo-requests/anything/status', headers={
+            'Origin': 'http://localhost:3000', 'Access-Control-Request-Method': 'GET', 'Access-Control-Request-Headers': 'x-check-token'})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertIn('x-check-token', r.headers['access-control-allow-headers'].lower())
+
+    def test_wrong_missing_and_unknown_look_identical(self):
+        body = self._file_request()
+        url = f"/demo-requests/{body['request_id']}/status"
+        other = self._file_request(email='other@example.com')
+        results = [self.client.get(url),                                                           # no token
+                   self.client.get(url, headers={'X-Check-Token': 'wrong'}),                        # wrong token
+                   self.client.get(url, headers={'X-Check-Token': other['check_token']}),           # another request's token
+                   self.client.get('/demo-requests/does-not-exist/status', headers={'X-Check-Token': body['check_token']})]
+        for r in results:
+            self.assertEqual((r.status_code, r.json()['detail']), (404, 'Not found'))   # the body also carries the log id the app adds to every error
+
     def test_demo_delivery_never_creates_user(self):
         client = Mock(); client.begin_send.return_value.result.return_value = {'status':'Succeeded'}
         with patch('APP.demo_access.mail._get_client',return_value=client):

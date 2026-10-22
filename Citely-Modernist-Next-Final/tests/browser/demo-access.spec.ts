@@ -100,3 +100,87 @@ test('leaving a demo request during wake-up cancels before sending email',async(
   await expect(page.locator('.original-hero')).toBeVisible();
   expect(sends).toBe(0);
 });
+
+// ---- after a request is sent: check approval, try it out, go back -------------------------------------------
+const cors = {'access-control-allow-origin': '*', 'access-control-allow-headers': '*'};
+async function requestApi(page: any, opts: {status?: () => string; statusFails?: boolean; unknown?: boolean} = {}) {
+  const log: {path: string; token: string | null}[] = [];
+  await page.route('**/demo-requests', (route: any) => route.fulfill({status: 202, contentType: 'application/json', headers: cors, body: JSON.stringify({detail: 'sent', request_id: 'r1', check_token: 'tok-1'})}));
+  await page.route('**/demo-requests/*/status', (route: any) => {
+    const req = route.request();
+    if (req.method() === 'OPTIONS') return route.fulfill({status: 204, headers: cors});
+    log.push({path: new URL(req.url()).pathname, token: req.headers()['x-check-token'] ?? null});
+    if (opts.unknown || req.headers()['x-check-token'] !== 'tok-1') return route.fulfill({status: 404, contentType: 'application/json', headers: cors, body: '{"detail":"Not found"}'});
+    if (opts.statusFails) return route.abort();
+    return route.fulfill({status: 200, contentType: 'application/json', headers: cors, body: JSON.stringify({status: opts.status ? opts.status() : 'pending'})});
+  });
+  return log;
+}
+async function sendRequest(page: any) {
+  await page.goto('try-demo/');
+  await page.getByLabel('Full name').fill('Preview Visitor');
+  await page.getByLabel('Email address').fill('visitor@example.com');
+  await page.getByLabel('Phone number').fill('+91 9876543210');
+  await page.getByLabel('Why would you like').fill('Explore citations across research documents.');
+  await page.getByRole('button', {name: 'Request demo access'}).click();
+  await expect(page.locator('.demo-request-success')).toBeVisible();     // its heading depends on the status found at once
+}
+const actions = (page: any) => page.locator('.demo-request-actions').getByRole('link').or(page.locator('.demo-request-actions').getByRole('button')).allInnerTexts();
+
+test('a sent request offers Check approval, Try it out and Back to Citely, and approval turns into Create your account', async ({page}) => {
+  let status = 'pending';
+  await mockApi(page);
+  const log = await requestApi(page, {status: () => status});
+  await sendRequest(page);
+  await expect(page.getByRole('heading', {name: 'Thanks for the context.'})).toBeVisible();
+  expect((await actions(page)).map((t: string) => t.replace(/[↗↻]/g, '').trim())).toEqual(['Check approval', 'Try it out', 'Back to Citely']);
+  await expect(page.getByText('visitor@example.com')).toBeVisible();                       // says where the email will go
+  await expect(page.locator('.demo-request-checked')).toContainText('Still under review');
+  expect(log.length).toBeGreaterThan(0); expect(log.every(r => r.token === 'tok-1' && r.path === '/demo-requests/r1/status')).toBe(true);
+  await expect(page.getByRole('link', {name: /Try it out/})).toHaveAttribute('href', /demo\.html$/);
+  const before = log.length;
+  await page.getByRole('button', {name: /Check approval/}).click();
+  await expect.poll(() => log.length).toBeGreaterThan(before);
+  await expect(page.locator('.demo-request-checked')).toContainText('Still under review');
+  status = 'approved';                                                                       // the admin approves it
+  await page.getByRole('button', {name: /Check approval/}).click();
+  await expect(page.getByRole('heading', {name: 'Welcome to Citely.'})).toBeVisible();
+  await expect(page.getByRole('link', {name: /Create your account/})).toHaveAttribute('href', /signin\/\?mode=signup$/);
+  await expect(page.getByRole('button', {name: /Check approval/})).toHaveCount(0);
+});
+
+test('a declined request says so and keeps the sample workspace available', async ({page}) => {
+  await mockApi(page);
+  await requestApi(page, {status: () => 'declined'});
+  await sendRequest(page);
+  await expect(page.getByRole('heading', {name: 'Not this time.'})).toBeVisible();
+  await expect(page.getByRole('link', {name: /Try it out/})).toBeVisible();
+  await expect(page.getByRole('button', {name: /Check approval/})).toHaveCount(0);
+});
+
+test('coming back later shows the same request and its status instead of an empty form', async ({page}) => {
+  await mockApi(page);
+  const log = await requestApi(page);
+  await sendRequest(page);
+  await page.reload();
+  await expect(page.getByRole('heading', {name: 'Thanks for the context.'})).toBeVisible();
+  await expect(page.getByRole('button', {name: /Check approval/})).toBeVisible();
+  await expect.poll(() => log.length).toBeGreaterThan(1);                                    // it looked at once after reload
+});
+
+test('a request the server no longer knows brings the form back with a reason', async ({page}) => {
+  await mockApi(page);
+  await requestApi(page, {unknown: true});
+  await sendRequest(page).catch(() => {});                                                  // the first check already finds nothing
+  await expect(page.getByRole('button', {name: 'Request demo access'})).toBeVisible();
+  await expect(page.locator('.demo-request [role=alert]').first()).toContainText('couldn’t find that request any more');
+  expect(await page.evaluate(() => localStorage.getItem('citely.demoRequest'))).toBeNull();
+});
+
+test('if the check cannot reach the server the button stays and says why', async ({page}) => {
+  await mockApi(page);
+  await requestApi(page, {statusFails: true});
+  await sendRequest(page);
+  await expect(page.locator('.demo-request-success [role=alert]')).toContainText('couldn’t reach Citely');
+  await expect(page.getByRole('button', {name: /Check approval/})).toBeEnabled();
+});
