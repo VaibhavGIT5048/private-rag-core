@@ -193,8 +193,19 @@ jobs:
           NEXT_PUBLIC_VIEWER_PPTX: 'true'
           NEXT_PUBLIC_VIEWER_PDF: 'true'
 
+      # This normally takes about 25 seconds. Ubuntu's package mirror sometimes stalls on a download
+      # and then nothing ends the step for many minutes, so each try has a time limit and there is
+      # one more try (a step timeout stops the whole process tree). Two failures still fail the job.
       - name: Install browser for citation tests
+        id: browser
         if: env.RUN == 'true'
+        timeout-minutes: 4
+        continue-on-error: true
+        run: npx playwright install --with-deps chromium
+
+      - name: Install browser for citation tests (second try)
+        if: env.RUN == 'true' && steps.browser.outcome != 'success'
+        timeout-minutes: 6
         run: npx playwright install --with-deps chromium
 
       - name: Citation and notes browser tests
