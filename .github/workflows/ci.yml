@@ -280,8 +280,14 @@ jobs:
           provenance: false
           tags: ${{ env.IMAGE }}:${{ steps.tag.outputs.tag }}
           build-args: IMAGE_VERSION=${{ steps.tag.outputs.tag }}
-          cache-from: type=gha,scope=api
-          cache-to: type=gha,scope=api,mode=max
+          # Layers are cached in the registry, shared by every pull request and by develop (the
+          # GitHub Actions cache is per branch, so most pull requests started from nothing). Read
+          # by every run; written only by trusted ones (same repository, not Dependabot), like the
+          # image push below. The cache never changes what is built: the image tag is a content hash.
+          cache-from: |
+            type=registry,ref=${{ env.IMAGE }}:buildcache
+            type=gha,scope=api
+          cache-to: ${{ (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]') && format('type=registry,ref={0}:buildcache,mode=max,image-manifest=true,oci-mediatypes=true', env.IMAGE) || '' }}
 
       - name: Prove the image works
         if: env.RUN == 'true' && steps.exists.outputs.exists != 'true'

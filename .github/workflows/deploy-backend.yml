@@ -105,8 +105,11 @@ jobs:
           provenance: false
           tags: ${{ env.IMAGE }}:${{ steps.tag.outputs.tag }}
           build-args: IMAGE_VERSION=${{ steps.tag.outputs.tag }}
-          cache-from: type=gha,scope=api
-          cache-to: type=gha,scope=api,mode=max
+          # Shared registry layer cache (see ci.yml); the triggers of this workflow are all trusted.
+          cache-from: |
+            type=registry,ref=${{ env.IMAGE }}:buildcache
+            type=gha,scope=api
+          cache-to: type=registry,ref=${{ env.IMAGE }}:buildcache,mode=max,image-manifest=true,oci-mediatypes=true
 
       - name: Prove the image works
         if: steps.exists.outputs.exists != 'true'
@@ -137,11 +140,37 @@ jobs:
         with:
           creds: ${{ secrets.AZURE_CREDENTIALS }}
 
-      - name: Check the environment can run this image
-        # The image embeds with bge-m3 on Cloudflare (no local model inside).
-        # An environment without the Cloudflare token would fail on its first
-        # upload, so refuse to deploy there instead of finding out from users.
+      - name: Never put an older commit over a newer one (dev)
+        # Two pull requests can merge back to back and their deploys can finish in either order.
+        # If the commit already running on dev is NEWER than this one, this deploy is stale: skip
+        # it (the newer commit's deploy is, or was, the one that matters). Only dev is guarded:
+        # production is promoted by hand from main. If the live commit cannot be read, deploy.
+        id: guard
+        if: inputs.target == 'staging'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          LIVE=$(az containerapp show --name "$APP_NAME" --resource-group "$RESOURCE_GROUP" \
+            --query "properties.template.containers[0].env[?name=='DEPLOYED_COMMIT'].value | [0]" -o tsv 2>/dev/null || true)
+          if ! [[ "$LIVE" =~ ^[0-9a-f]{40}$ ]]; then echo "The live commit is not known ('$LIVE'): deploying"; exit 0; fi
+          STATUS=$(gh api "repos/${{ github.repository }}/compare/$LIVE...${{ github.sha }}" --jq .status 2>/dev/null || echo unknown)
+          echo "This commit compared with the live one ($LIVE): $STATUS"
+          if [ "$STATUS" = "behind" ]; then
+            echo "::notice::Dev already runs a newer commit ($LIVE), so this older deploy is skipped."
+            echo "stale=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check the environment, then store its secrets
+        # The image embeds with bge-m3 on Cloudflare (no local model inside). An environment
+        # without the Cloudflare token would fail on its first upload, so refuse to deploy there
+        # instead of finding out from users. The check comes first, so nothing is written to an
+        # environment that is going to be refused. The optional secrets (analytics read token for
+        # the admin Traffic page; the UptimeRobot read-only key, production only) are set in one call.
+        if: steps.guard.outputs.stale != 'true'
         uses: azure/cli@v2
+        env:
+          CF_ANALYTICS_TOKEN: ${{ secrets.CLOUDFLARE_ANALYTICS_TOKEN }}
+          UPTIME_KEY: ${{ secrets.UPTIMEROBOT_READONLY_KEY }}
         with:
           azcliversion: latest
           inlineScript: |
@@ -153,35 +182,16 @@ jobs:
             fi
             [ -n "${{ vars.CLOUDFLARE_ACCOUNT_ID }}" ] || { echo "::error::Repository variable CLOUDFLARE_ACCOUNT_ID is not set"; exit 1; }
             echo "Cloudflare token present"
-
-      - name: Analytics read token (admin Traffic page)
-        # A Cloudflare token that can only read analytics, kept as a Container
-        # App secret like the other credentials. Without it the admin page
-        # says the token is missing; nothing else depends on it.
-        if: env.HAS_ANALYTICS_TOKEN == 'true'
-        uses: azure/cli@v2
-        env:
-          CF_ANALYTICS_TOKEN: ${{ secrets.CLOUDFLARE_ANALYTICS_TOKEN }}
-        with:
-          azcliversion: latest
-          inlineScript: |
-            az containerapp secret set --name "$APP_NAME" --resource-group "$RESOURCE_GROUP" \
-              --secrets "cloudflare-analytics-token=$CF_ANALYTICS_TOKEN" --output none
-            echo "Analytics token stored"
-
-      - name: UptimeRobot read-only key (admin Uptime card, production)
-        if: env.HAS_UPTIME_KEY == 'true'
-        uses: azure/cli@v2
-        env:
-          UPTIME_KEY: ${{ secrets.UPTIMEROBOT_READONLY_KEY }}
-        with:
-          azcliversion: latest
-          inlineScript: |
-            az containerapp secret set --name "$APP_NAME" --resource-group "$RESOURCE_GROUP" \
-              --secrets "uptimerobot-readonly-key=$UPTIME_KEY" --output none
-            echo "Uptime key stored"
+            SECRETS=()
+            if [ "$HAS_ANALYTICS_TOKEN" = "true" ]; then SECRETS+=("cloudflare-analytics-token=$CF_ANALYTICS_TOKEN"); fi
+            if [ "$HAS_UPTIME_KEY" = "true" ]; then SECRETS+=("uptimerobot-readonly-key=$UPTIME_KEY"); fi
+            if [ "${#SECRETS[@]}" -gt 0 ]; then
+              az containerapp secret set --name "$APP_NAME" --resource-group "$RESOURCE_GROUP" --secrets "${SECRETS[@]}" --output none
+              echo "Stored ${#SECRETS[@]} secret(s)"
+            fi
 
       - name: Deploy image to Container App
+        if: steps.guard.outputs.stale != 'true'
         uses: azure/cli@v2
         with:
           azcliversion: latest
@@ -206,12 +216,14 @@ jobs:
                 "DEPLOYED_COMMIT=${{ github.sha }}"
 
       - uses: docker/login-action@v3
+        if: steps.guard.outputs.stale != 'true'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Label the image with its environment
+        if: steps.guard.outputs.stale != 'true'
         # :staging / :latest point at whatever each environment runs (a copy
         # inside the registry, nothing is rebuilt or downloaded). The cleanup
         # job never deletes an image carrying one of these.
@@ -221,6 +233,7 @@ jobs:
 
       - name: Get app URL
         id: url
+        if: steps.guard.outputs.stale != 'true'
         uses: azure/cli@v2
         with:
           azcliversion: latest
@@ -231,6 +244,7 @@ jobs:
             echo "Deployed to https://$FQDN"
 
       - name: Smoke test the deployment
+        if: steps.guard.outputs.stale != 'true'
         # Fails the workflow if the new revision doesn't actually come up
         # healthy — a green deploy step alone doesn't prove the app works.
         run: |
@@ -240,30 +254,30 @@ jobs:
           # /health reports this deployment's commit.
           echo "Waiting for $URL/health to report commit ${{ github.sha }} ..."
           LIVE=""
-          for i in $(seq 1 42); do
+          for i in $(seq 1 140); do
             CODE=$(curl -s -o /tmp/health.json -w "%{http_code}" --max-time 30 "$URL/health" || echo "000")
             if [ "$CODE" = "200" ] && grep -q '"commit":"${{ github.sha }}"' /tmp/health.json; then
               LIVE=1; echo "New revision live after ${i} attempt(s)"; break; fi
             echo "  attempt $i: HTTP $CODE $(grep -o '"commit":"[^"]*"' /tmp/health.json 2>/dev/null)"
-            sleep 10
+            sleep 3
           done
           [ -n "$LIVE" ] || { echo "::error::The new revision never started answering"; exit 1; }
           # /ready is the dependency gate (Qdrant + chat model probed and fresh).
           echo "Waiting for $URL/ready (dependencies) ..."
-          for i in $(seq 1 18); do
+          for i in $(seq 1 60); do
             CODE=$(curl -s -o /tmp/ready.json -w "%{http_code}" --max-time 30 "$URL/ready" || echo "000")
             if [ "$CODE" = "200" ]; then echo "Ready after ${i} attempt(s)"; break; fi
             echo "  attempt $i: HTTP $CODE"; cat /tmp/ready.json 2>/dev/null; echo
-            sleep 10
+            sleep 3
           done
           [ "$CODE" = "200" ] || { echo "::error::Backend is live but dependencies never became ready"; cat /tmp/ready.json 2>/dev/null; exit 1; }
           # One embedding through Cloudflare and the reranker, end to end: the
           # warm-up only reports "warm" once both worked.
           echo "Checking embeddings and the reranker via /warmup ..."
-          for i in $(seq 1 12); do
+          for i in $(seq 1 30); do
             STATUS=$(curl -s -X POST --max-time 30 "$URL/warmup" | grep -o '"status":"[a-z]*"')
             [ "$STATUS" = '"status":"warm"' ] && { echo "Embeddings and reranker work"; exit 0; }
-            echo "  attempt $i: $STATUS"; sleep 5
+            echo "  attempt $i: $STATUS"; sleep 2
           done
           echo "::error::Warm-up never completed: embeddings (Cloudflare) or the reranker are failing"
           exit 1
