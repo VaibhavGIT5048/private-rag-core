@@ -664,3 +664,23 @@ test("Limits: clear today's shared count", async ({page}) => {
   await expect(card.getByText("Today's shared count is cleared (it was 7 questions and 1 upload)")).toBeVisible();
   void api;
 });
+
+test('an address changed right after the console moved is followed, never overwritten by the move', async ({page}) => {
+  // On a slow machine the console used to write the address of its previous move after a newer
+  // address (typed, a link, Back) had already arrived, and then followed its own stale address.
+  await adminApi(page);
+  await signedIn(page);
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Emulation.setCPUThrottlingRate', {rate: 8});
+  await page.goto('admin/#this/server');
+  await expect(page.getByRole('heading', {name: 'Server'})).toBeVisible();
+  for (const [hash, name] of [['activity', 'Activity'], ['database', 'Database'], ['users', 'Users'], ['traffic', 'Traffic'], ['server', 'Server']]) {
+    await page.goto(`admin/#this/${hash}`);                                   // straight away, as a link or Back would
+    await expect(page.getByRole('heading', {name, exact: true})).toBeVisible();
+    await expect(page).toHaveURL(new RegExp(`#this/${hash}$`));
+  }
+  await page.reload();                                                          // and a reload keeps the place, without a detour
+  await expect(page.getByRole('heading', {name: 'Server', exact: true})).toBeVisible();
+  await page.goto('admin/#this/activity');
+  await expect(page.getByRole('heading', {name: 'Activity', exact: true})).toBeVisible();
+});
