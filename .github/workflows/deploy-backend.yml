@@ -49,6 +49,7 @@ jobs:
   image:
     name: Find or build the image
     runs-on: ubuntu-latest
+    timeout-minutes: 25      # backstop: a normal run takes 1-5 minutes
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
     steps:
@@ -122,6 +123,7 @@ jobs:
   deploy:
     name: Deploy to ${{ inputs.target }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30      # backstop: a normal run takes 2-3 minutes; the smoke test may wait up to about 11
     needs: image
     # Attach to a GitHub Environment so production can require manual approval
     # (Settings → Environments → production → required reviewers).
