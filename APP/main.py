@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import hashlib
 import os
+import secrets
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -147,6 +149,11 @@ def _checked_upload_size(file: UploadFile) -> None:
             status_code=413,
             detail=f"File exceeds the {MAX_UPLOAD_BYTES // (1024 * 1024)}MB upload limit",
         )
+
+
+def _hash_check_token(token: str) -> str:
+    """The stored form of a demo request's private status token."""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
 def _rate_limit_key(request: Request) -> str:
@@ -316,7 +323,7 @@ def create_app() -> FastAPI:
         # PUT is what the workspace state store writes with; without it the
         # browser's preflight fails before the request is ever sent.
         allow_methods=["GET", "POST", "PUT", "DELETE"],
-        allow_headers=["Content-Type", "Authorization", "X-Request-ID", "X-OpenAI-Api-Key"],
+        allow_headers=["Content-Type", "Authorization", "X-Request-ID", "X-OpenAI-Api-Key", "X-Check-Token"],
         # Lets the workspace tell a demo limit apart from a rate limit (both 429).
         expose_headers=["X-Citely-Limit", "X-Citely-Account", "X-Request-ID"],
         # Every authenticated call needs a preflight, cached per address; the
@@ -828,10 +835,24 @@ def create_app() -> FastAPI:
             activity.record("demo.request_refused", request=request, email=ac.normalize_email(payload.email),
                             detail={"reason": exc.reason})
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        db.create_demo_request(payload.name, payload.email, payload.phone, payload.comment)
+        # A private token lets the requester ask later whether it was approved, without
+        # an account. Only its hash is stored; the token is shown to them once, here.
+        check_token = secrets.token_urlsafe(24)
+        request_id = db.create_demo_request(payload.name, payload.email, payload.phone, payload.comment,
+                                            check_token_hash=_hash_check_token(check_token))
         activity.record("demo.request", request=request, email=ac.normalize_email(payload.email))
         deliver_demo_request(payload)
-        return {"detail": "Demo request sent for review"}
+        return {"detail": "Demo request sent for review", "request_id": request_id, "check_token": check_token}
+
+    @app.get("/demo-requests/{request_id}/status")
+    @limiter.limit("120/hour")
+    def demo_request_status(request: Request, request_id: str, x_check_token: str | None = Header(default=None)) -> dict:
+        # Same 404 for an unknown request, a wrong token and a missing token: nothing here
+        # tells a stranger whether a request, or an email, exists.
+        status = db.demo_request_status(request_id, _hash_check_token(x_check_token or "")) if x_check_token else None
+        if status is None:
+            raise HTTPException(status_code=404, detail="Not found")
+        return {"status": status}
 
     def _public_url(request: Request, path: str) -> str:
         # This API's own address as the browser sees it (TLS ends at the

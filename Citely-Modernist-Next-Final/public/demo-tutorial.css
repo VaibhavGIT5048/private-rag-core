@@ -1,0 +1,47 @@
+/* Guided tutorial for the sample workspace (loaded by demo.html only). Colours are defined here,
+   not borrowed from the workspace, because the overlay lives outside the workspace's own containers. */
+.ct-root, .ct-pill {
+  --ct-card: #FFFFFF; --ct-text: #161616; --ct-muted: #5E5E58; --ct-rule: #E1E1DC; --ct-fill: #EF4D38; --ct-fillh: #D9412D; --ct-on-fill: #FFFFFF;
+  --ct-shade: rgba(16, 16, 14, .62); --ct-shadow: 0 24px 60px rgba(16, 16, 14, .35);
+  font-family: Archivo, Arial, sans-serif;
+}
+html[data-mode="dark"] .ct-root, html[data-mode="dark"] .ct-pill {
+  --ct-card: #242424; --ct-text: #EDEDEA; --ct-muted: #A9A9A3; --ct-rule: #3A3A38; --ct-shade: rgba(0, 0, 0, .7); --ct-shadow: 0 24px 60px rgba(0, 0, 0, .6);
+}
+.ct-root { position: fixed; inset: 0; z-index: 2147483000; display: none; }
+.ct-root.ct-open { display: block; }
+.ct-block { position: absolute; inset: 0; }
+/* The highlight is a hole in a dimmed screen: a huge shadow around a transparent box. */
+.ct-spot { position: fixed; display: none; border-radius: 12px; box-shadow: 0 0 0 100vmax var(--ct-shade); outline: 2px solid var(--ct-fill); outline-offset: 0; pointer-events: none; transition: left .22s ease, top .22s ease, width .22s ease, height .22s ease; }
+.ct-centered .ct-block { background: var(--ct-shade); }
+.ct-card { position: fixed; box-sizing: border-box; width: min(360px, calc(100vw - 28px)); padding: 20px 22px 16px; background: var(--ct-card); color: var(--ct-text);
+  border: 1px solid var(--ct-rule); border-radius: 14px; box-shadow: var(--ct-shadow); outline: none; }
+.ct-centered .ct-card { width: min(440px, calc(100vw - 28px)); padding: 28px 30px 20px; }
+.ct-eyebrow { display: block; font-size: 11.5px; font-weight: 700; letter-spacing: .12em; color: var(--ct-fill); }
+.ct-title { margin: 8px 0 8px; font-size: 22px; line-height: 1.2; font-weight: 800; letter-spacing: -.02em; }
+.ct-centered .ct-title { font-size: 28px; }
+.ct-body { margin: 0; font-size: 14.5px; line-height: 1.6; color: var(--ct-muted); }
+.ct-link { display: inline-block; margin-top: 14px; font-size: 14px; font-weight: 600; color: var(--ct-fill); text-decoration: underline; text-underline-offset: 3px; }
+.ct-link[hidden] { display: none; }
+.ct-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 18px; }
+.ct-count { font-size: 12.5px; color: var(--ct-muted); font-variant-numeric: tabular-nums; }
+.ct-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.ct-actions button { font: inherit; font-size: 14px; font-weight: 600; height: 36px; padding: 0 14px; border-radius: 9px; cursor: pointer; border: 1px solid var(--ct-rule); background: transparent; color: var(--ct-text); }
+.ct-actions button:hover:not(:disabled) { background: color-mix(in srgb, var(--ct-text) 7%, transparent); }
+.ct-actions .ct-skip { border-color: transparent; color: var(--ct-muted); }
+.ct-actions .ct-next { background: var(--ct-fill); border-color: var(--ct-fill); color: var(--ct-on-fill); }
+.ct-actions .ct-next:hover:not(:disabled) { background: var(--ct-fillh); border-color: var(--ct-fillh); }
+.ct-actions button:disabled { opacity: .6; cursor: progress; }
+.ct-actions button[hidden] { display: none; }
+.ct-root button:focus-visible, .ct-root a:focus-visible, .ct-pill:focus-visible { outline: 2px solid var(--ct-fill); outline-offset: 2px; }
+/* On a phone the card sits along the bottom edge instead of floating beside the highlight. */
+.ct-card.ct-dock { left: 12px; right: 12px; top: auto; bottom: 12px; width: auto; transform: none; }
+.ct-centered .ct-card.ct-dock { top: 50%; bottom: auto; transform: translateY(-50%); }
+/* "See tutorial": always available once the tour has been seen or skipped. */
+.ct-pill { position: fixed; right: 20px; bottom: 84px; z-index: 2147482000; display: inline-flex; align-items: center; gap: 8px; height: 40px; padding: 0 16px 0 10px;
+  border: 1px solid var(--ct-rule); border-radius: 999px; background: var(--ct-card); color: var(--ct-text); font-size: 14px; font-weight: 600; cursor: pointer; box-shadow: 0 8px 24px rgba(16, 16, 14, .18); }
+.ct-pill[hidden] { display: none; }
+.ct-pill span { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--ct-fill); color: var(--ct-on-fill); font-size: 13px; font-weight: 800; }
+.ct-pill:hover { background: color-mix(in srgb, var(--ct-text) 5%, var(--ct-card)); }
+@media (max-width: 720px) { .ct-pill { right: 12px; bottom: 76px; height: 36px; } }
+@media (prefers-reduced-motion: reduce) { .ct-spot { transition: none; } }
