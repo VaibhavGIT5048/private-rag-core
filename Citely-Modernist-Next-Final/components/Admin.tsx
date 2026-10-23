@@ -1008,7 +1008,16 @@ export default function AdminApp() {
 
 function Console() {
   const envs = useMemo(() => adminEnvs(), []);
-  const [envId, setEnvId] = useState<string>(envs[0].id), [section, setSection] = useState<Section>("overview");
+  // The place in the address (#dev/users), if it names a real environment and section.
+  const readPlace = useCallback(() => {
+    const [e, s] = location.hash.replace(/^#/, "").split("/");
+    return { env: e && (e === "all" || envs.some((x) => x.id === e)) ? e : null,
+      section: s && SECTIONS.some(([id]) => id === s) ? (s as Section) : null };
+  }, [envs]);
+  // Start where the address says, so the first render is already the right place (no detour
+  // through Overview whose address write could land after a newer one).
+  const [envId, setEnvId] = useState<string>(() => readPlace().env ?? envs[0].id),
+    [section, setSection] = useState<Section>(() => readPlace().section ?? "overview");
   // Each environment's state is kept separately, so switching back is instant.
   const [states, setStates] = useState<Record<string, EnvState>>({});
   const [problem, setProblem] = useState(""), [tick, setTick] = useState(0);
@@ -1035,16 +1044,21 @@ function Console() {
   // #dev/users style links keep the place across reloads, and a typed or
   // linked address (or back/forward) moves to that place.
   useEffect(() => {
-    const follow = () => {
-      const [e, s] = location.hash.replace(/^#/, "").split("/");
-      if (e && (e === "all" || envs.some((x) => x.id === e))) setEnvId(e);
-      if (s && SECTIONS.some(([id]) => id === s)) setSection(s as Section);
-    };
-    follow();
+    const follow = () => { const p = readPlace(); if (p.env) setEnvId(p.env); if (p.section) setSection(p.section); };
     addEventListener("hashchange", follow);
     return () => removeEventListener("hashchange", follow);
-  }, [envs]);
-  useEffect(() => { history.replaceState(null, "", "#" + envId + (all ? "" : "/" + section)); }, [envId, section, all]);
+  }, [readPlace]);
+  // The address follows a move made in the console. It is only rewritten while it still holds what
+  // the console itself last wrote: an address the person typed, followed or reached with Back is
+  // newer than the state this effect sees, and its hashchange brings the state to it. Rewriting it
+  // here (effects can run late on a slow machine) used to send the console back to the old place.
+  const written = useRef<string | null>(null);
+  const writeAddress = useCallback((address: string) => { history.replaceState(null, "", address); written.current = location.hash; }, []);
+  useEffect(() => {
+    const want = "#" + envId + (all ? "" : "/" + section);
+    if (location.hash === want) { written.current = want; return; }
+    if (written.current === null || location.hash === written.current) writeAddress(want);
+  }, [envId, section, all, writeAddress]);
 
   // Back from Google: drop its one-time code from the address (staying on
   // this page, so nothing navigates) and show that the sign-in is being finished (the server
@@ -1056,20 +1070,22 @@ function Console() {
     if (envs.some((e) => e.id === target)) setEnvId(target);
     if (params.get("error")) {
       setProblem(params.get("error") === "access_denied" ? "Google sign-in was cancelled." : "Google sign-in didn't complete: " + params.get("error"));
-      history.replaceState(null, "", location.pathname + "#" + target + "/overview");
+      setSection("overview");
+      writeAddress(location.pathname + "#" + target + "/overview");
       return;
     }
     if (!params.get("code")) return;
     setFinishing(target);
     googleCallback(params).then((r) => {
-      history.replaceState(null, "", location.pathname + (r ? "#" + r.env.id + "/overview" : ""));
+      if (r) setSection("overview");
+      writeAddress(location.pathname + (r ? "#" + r.env.id + "/overview" : ""));
       setFinishing(null);
       if (!r) return;
       setEnvId(r.env.id);
       if (!r.step.done) setGoogleCode({ env: r.env.id, challenge: { ticket: r.step.ticket, sentTo: r.step.sentTo } });
       setTick((t) => t + 1);
-    }).catch((e) => { setFinishing(null); setProblem(e.message); history.replaceState(null, "", location.pathname); });
-  }, [envs]);
+    }).catch((e) => { setFinishing(null); setProblem(e.message); writeAddress(location.pathname); });
+  }, [envs, writeAddress]);
 
   // Loads what `s` shows first for another environment, into the shared
   // store, so switching there shows it straight away. Any /admin answer also

@@ -23,7 +23,7 @@ test('all supplied posters load uncropped and open a keyboard-dismissable lightb
  await page.keyboard.press('Escape');await expect(page.getByRole('dialog')).toHaveCount(0);
 });
 test('full demo retains a same-tab route back to Citely',async({page})=>{
- await page.goto('demo.html');await page.locator('[data-menu="avatar"]').click();
+ await page.addInitScript(()=>{try{localStorage.setItem('citely.tutorial.seen','1')}catch{}});await page.goto('demo.html');await page.locator('[data-menu="avatar"]').click();
  await expect(page.getByRole('link',{name:'Back to Citely'})).toHaveAttribute('href',base());
 });
 test('landing screenshot preserves its aspect ratio and separate CTA in both themes',async({page})=>{
