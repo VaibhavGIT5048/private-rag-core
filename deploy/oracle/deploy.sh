@@ -14,6 +14,9 @@ set -euo pipefail
 TARGET="${1:?usage: deploy.sh <dev|prod> <image>}"
 IMAGE="${2:?usage: deploy.sh <dev|prod> <image>}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Work from here: Compose reads the current folder, and a caller's folder (say
+# /home/ubuntu, via sudo -u github-runner) may not be readable by this user.
+cd "$HERE"
 
 case "$TARGET" in
   # Dev is capped below prod so a heavy test can never starve production.
