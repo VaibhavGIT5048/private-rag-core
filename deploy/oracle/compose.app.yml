@@ -49,8 +49,8 @@ services:
       - settings/${CITELY_ENV:?}.env
       - ${CONFIG_ROOT:?}/runtime.env
     volumes:
-      # rag.db, documents/{owner}/{doc}/ (BM25, page texts, originals). The image's
-      # appuser is uid 1000, like the VM's ubuntu user that owns this folder.
+      # rag.db, documents/{owner}/{doc}/ (BM25, page texts, originals). Owned by uid 1000,
+      # the image's appuser (on the VM that uid is opc, not ubuntu); deploy.sh checks it.
       - ${DATA_ROOT:?}/app-data:/home/appuser/app/data
     mem_limit: ${API_MEM_LIMIT:?}
     # Health comes from the image's own HEALTHCHECK (/health).

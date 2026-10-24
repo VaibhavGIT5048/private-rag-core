@@ -34,8 +34,10 @@ on the VM, or the workflow from an older commit.
 ## One-time setup on the VM (already done unless noted)
 1. Docker, firewall (80/443 open in the security list and in iptables, saved
    with `netfilter-persistent`), swap, the LVM volumes in `/etc/fstab` (`nofail`),
-   and `/srv/citely-<env>/{app-data,qdrant,backups}` owned by `ubuntu` (uid 1000,
-   the image's appuser).
+   and `/srv/citely-<env>/{app-data,qdrant,backups}`. `app-data` must be owned by
+   **uid 1000**, the image's appuser (`sudo chown -R 1000:1000 .../app-data`). On this
+   VM uid 1000 is Oracle's `opc` account and `ubuntu` is 1001, so a folder owned by
+   `ubuntu` is not writable by the app; `deploy.sh` refuses to start in that case.
 2. **Config folders** (owned by the runner user, which runs `deploy.sh`):
    ```
    sudo mkdir -p /opt/citely/env/dev /opt/citely/env/prod /opt/citely/caddy

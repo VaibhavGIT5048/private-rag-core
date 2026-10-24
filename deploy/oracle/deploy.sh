@@ -37,6 +37,10 @@ mountpoint -q "$DATA_ROOT" || fail "$DATA_ROOT is not mounted"
 for dir in app-data qdrant; do
   [ -d "$DATA_ROOT/$dir" ] || fail "$DATA_ROOT/$dir is missing"
 done
+# The API runs as the image's appuser, uid 1000 (on this VM that uid is opc, not
+# ubuntu). Otherwise the app could not write rag.db or a single upload.
+[ "$(stat -c %u "$DATA_ROOT/app-data")" = 1000 ] \
+  || fail "$DATA_ROOT/app-data must be owned by uid 1000 (sudo chown -R 1000:1000 $DATA_ROOT/app-data)"
 [ -r "$CONFIG_ROOT/app.env" ] || fail "$CONFIG_ROOT/app.env is missing (the environment's settings and secrets)"
 [ "$(stat -c %a "$CONFIG_ROOT/app.env")" = 600 ] || fail "$CONFIG_ROOT/app.env must be mode 600"
 
