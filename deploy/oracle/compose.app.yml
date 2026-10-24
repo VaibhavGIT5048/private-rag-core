@@ -1,0 +1,67 @@
+# One Citely environment on the Oracle VM: the API and its own Qdrant.
+# deploy.sh runs it as project citely-dev or citely-prod with these set:
+#   CITELY_ENV        dev | prod (picks settings/<env>.env)
+#   API_IMAGE         the arm64 image to run
+#   API_ALIAS         the API's name on the citely-edge network (api-dev, api-prod),
+#                     which is how Caddy (compose.edge.yml) reaches it
+#   DATA_ROOT         /srv/citely-<env>, the environment's own block volume
+#   CONFIG_ROOT       /opt/citely/env/<env>, holding app.env (secrets, mode 600)
+#                     and runtime.env (written by deploy.sh)
+#   API_MEM_LIMIT, QDRANT_MEM_LIMIT
+# The API's port is not published: only Caddy faces the internet.
+
+x-logging: &logging
+  # Container logs are capped so they can never fill the boot disk.
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+  qdrant:
+    # The same version as the Qdrant Cloud cluster the data comes from.
+    image: qdrant/qdrant:v1.19.0
+    restart: unless-stopped
+    environment:
+      QDRANT__TELEMETRY_DISABLED: "true"
+    volumes:
+      - ${DATA_ROOT:?}/qdrant:/qdrant/storage
+    mem_limit: ${QDRANT_MEM_LIMIT:?}
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/6333' || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 10s
+    logging: *logging
+    networks: [internal]
+
+  api:
+    image: ${API_IMAGE:?}
+    restart: unless-stopped
+    depends_on:
+      qdrant:
+        condition: service_healthy
+    # Later files win: app.env holds what the Azure app had (secrets included),
+    # settings/<env>.env what every deploy sets, runtime.env this deploy's values.
+    env_file:
+      - ${CONFIG_ROOT:?}/app.env
+      - settings/${CITELY_ENV:?}.env
+      - ${CONFIG_ROOT:?}/runtime.env
+    volumes:
+      # rag.db, documents/{owner}/{doc}/ (BM25, page texts, originals). The image's
+      # appuser is uid 1000, like the VM's ubuntu user that owns this folder.
+      - ${DATA_ROOT:?}/app-data:/home/appuser/app/data
+    mem_limit: ${API_MEM_LIMIT:?}
+    # Health comes from the image's own HEALTHCHECK (/health).
+    logging: *logging
+    networks:
+      internal: {}
+      edge:
+        aliases: ["${API_ALIAS:?}"]
+
+networks:
+  internal: {}
+  edge:
+    external: true
+    name: citely-edge

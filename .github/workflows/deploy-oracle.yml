@@ -1,0 +1,149 @@
+name: Deploy backend to Oracle
+
+# The Oracle Cloud VM (Frankfurt, arm64) runs dev and prod side by side, each
+# with its own Qdrant and data volume, behind one Caddy (deploy/oracle/).
+#   dev  → https://dev-api.citelyapp.tech
+#   prod → https://api.citelyapp.tech   MANUAL ONLY, after the change has been checked on dev:
+#          gh workflow run deploy-oracle.yml --ref main -f target=prod
+#
+# The image is the arm64 build of CI's content tag (content-<hash>-arm64):
+# reused when a pull request already built and checked it, built here
+# otherwise. The deploy job runs on the self-hosted runner on the VM, which
+# only connects out to GitHub, so nothing has to reach into the VM.
+
+on:
+  workflow_call:
+    inputs:
+      target:
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      target:
+        description: 'Which environment to deploy'
+        required: true
+        default: dev
+        type: choice
+        options: [dev, prod]
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  # One deploy per environment at a time; a newer one waits.
+  group: deploy-oracle-${{ inputs.target }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/vaibhavgit5048/private-rag-core-api
+
+jobs:
+  image:
+    name: Find or build the arm64 image
+    runs-on: ubuntu-24.04-arm
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Image tag
+        id: tag
+        run: echo "tag=$(.github/scripts/image-tag.sh)-arm64" | tee -a "$GITHUB_OUTPUT"
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Already built?
+        id: exists
+        run: |
+          if docker buildx imagetools inspect "$IMAGE:${{ steps.tag.outputs.tag }}" >/dev/null 2>&1; then
+            echo "Reusing ${{ steps.tag.outputs.tag }}, built and checked earlier: no build"
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No arm64 image for these files yet: building it"
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Builder image from a mirror, with one retry (see ci.yml).
+      - uses: docker/setup-buildx-action@v3
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+        id: buildx
+        if: steps.exists.outputs.exists != 'true'
+        continue-on-error: true
+      - name: Wait before retrying buildx setup
+        if: steps.buildx.outcome == 'failure'
+        run: sleep 30
+      - uses: docker/setup-buildx-action@v3
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+        if: steps.buildx.outcome == 'failure'
+
+      - name: Build the arm64 API image
+        if: steps.exists.outputs.exists != 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile.api
+          platforms: linux/arm64
+          load: true
+          push: false
+          provenance: false
+          tags: ${{ env.IMAGE }}:${{ steps.tag.outputs.tag }}
+          build-args: IMAGE_VERSION=${{ steps.tag.outputs.tag }}
+          cache-from: |
+            type=registry,ref=${{ env.IMAGE }}:buildcache-arm64
+            type=gha,scope=api-arm64
+          cache-to: type=registry,ref=${{ env.IMAGE }}:buildcache-arm64,mode=max,image-manifest=true,oci-mediatypes=true
+
+      - name: Prove the image works
+        if: steps.exists.outputs.exists != 'true'
+        run: .github/scripts/image-check.sh "$IMAGE:${{ steps.tag.outputs.tag }}"
+
+      - name: Push it
+        if: steps.exists.outputs.exists != 'true'
+        run: docker push "$IMAGE:${{ steps.tag.outputs.tag }}"
+
+  deploy:
+    name: Deploy to ${{ inputs.target }} on Oracle
+    needs: image
+    # The runner on the VM (deploy/oracle/README.md); builds never run there.
+    runs-on: [self-hosted, linux, ARM64, citely-oracle]
+    # Production can require approval: Settings → Environments → oracle-prod.
+    environment:
+      name: oracle-${{ inputs.target }}
+      url: ${{ inputs.target == 'prod' && 'https://api.citelyapp.tech' || 'https://dev-api.citelyapp.tech' }}
+    env:
+      TAG: ${{ needs.image.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Deploy
+        env:
+          DEPLOYED_COMMIT: ${{ github.sha }}
+          CITELY_ADMIN_EMAILS: ${{ vars.CITELY_ADMIN_EMAILS }}
+          CITELY_DEMO_RECIPIENT: ${{ vars.CITELY_DEMO_RECIPIENT }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_ANALYTICS_TOKEN: ${{ secrets.CLOUDFLARE_ANALYTICS_TOKEN }}
+          # Uptime checks watch production only, so only it reads them.
+          UPTIMEROBOT_READONLY_KEY: ${{ inputs.target == 'prod' && secrets.UPTIMEROBOT_READONLY_KEY || '' }}
+        run: deploy/oracle/deploy.sh "${{ inputs.target }}" "$IMAGE:$TAG"
+
+      - name: Label the image with its environment
+        # :oracle-dev / :oracle-prod point at what each environment runs; the
+        # cleanup job never deletes an image carrying a label like this.
+        run: docker buildx imagetools create -t "$IMAGE:oracle-${{ inputs.target }}" "$IMAGE:$TAG"
+
+      - name: Sign out of the registry
+        if: always()
+        run: docker logout ghcr.io

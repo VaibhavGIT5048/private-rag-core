@@ -3,7 +3,8 @@ name: Clean up old API images
 # Deletes API images nothing will deploy again, so the registry doesn't grow
 # with every pull request. Never deletes:
 #   - an image tagged latest, staging or hack (what production, dev and the hackathon environment run),
-#     or buildcache (the layers CI reuses to build quickly);
+#     oracle-dev or oracle-prod (what the Oracle VM runs, deploy-oracle.yml),
+#     or buildcache / buildcache-arm64 (the layers CI reuses to build quickly);
 #   - the 5 newest content-* images and the 3 newest older-style (commit-id)
 #     images, kept for rollback;
 #   - anything younger than 14 days;

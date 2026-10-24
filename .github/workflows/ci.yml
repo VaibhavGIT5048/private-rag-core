@@ -314,6 +314,98 @@ jobs:
           && github.actor != 'dependabot[bot]'
         run: docker push "$IMAGE:${{ steps.tag.outputs.tag }}"
 
+  image-arm64:
+    # The same image for the Oracle VM (arm64), built natively on GitHub's arm64
+    # runner and tagged content-<hash>-arm64, so deploy-oracle.yml reuses it
+    # instead of building. Not a required check: the Azure (amd64) image above is.
+    name: Docker image builds (arm64)
+    needs: changes
+    if: always()
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+      packages: write
+    env:
+      RUN: ${{ needs.changes.outputs.image == 'true' && github.event_name != 'push' }}
+    steps:
+      - name: Change detection and secret scan passed
+        if: needs.changes.result != 'success'
+        run: echo "::error::Detect changes failed (see that job, e.g. a secret found)"; exit 1
+
+      - name: Nothing to build
+        if: env.RUN != 'true'
+        run: echo "No change to the API image here (pushes to develop build in the deploy, if needed)"
+
+      - uses: actions/checkout@v4
+        if: env.RUN == 'true'
+
+      - name: Image tag
+        id: tag
+        if: env.RUN == 'true'
+        run: echo "tag=$(.github/scripts/image-tag.sh)-arm64" | tee -a "$GITHUB_OUTPUT"
+
+      - uses: docker/login-action@v3
+        if: env.RUN == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Already built?
+        id: exists
+        if: env.RUN == 'true'
+        run: |
+          if docker buildx imagetools inspect "$IMAGE:${{ steps.tag.outputs.tag }}" >/dev/null 2>&1; then
+            echo "Image ${{ steps.tag.outputs.tag }} was already built and checked: nothing to do"
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Builder image from a mirror, with one retry (as in the job above).
+      - uses: docker/setup-buildx-action@v3
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+        id: buildx
+        if: env.RUN == 'true' && steps.exists.outputs.exists != 'true'
+        continue-on-error: true
+      - name: Wait before retrying buildx setup
+        if: steps.buildx.outcome == 'failure'
+        run: sleep 30
+      - uses: docker/setup-buildx-action@v3
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+        if: steps.buildx.outcome == 'failure'
+
+      - name: Build the arm64 API image
+        if: env.RUN == 'true' && steps.exists.outputs.exists != 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile.api
+          platforms: linux/arm64
+          load: true
+          push: false
+          provenance: false
+          tags: ${{ env.IMAGE }}:${{ steps.tag.outputs.tag }}
+          build-args: IMAGE_VERSION=${{ steps.tag.outputs.tag }}
+          # Its own layer cache (an arm64 layer is not an amd64 one), written by trusted runs only.
+          cache-from: |
+            type=registry,ref=${{ env.IMAGE }}:buildcache-arm64
+            type=gha,scope=api-arm64
+          cache-to: ${{ (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]') && format('type=registry,ref={0}:buildcache-arm64,mode=max,image-manifest=true,oci-mediatypes=true', env.IMAGE) || '' }}
+
+      - name: Prove the image works
+        if: env.RUN == 'true' && steps.exists.outputs.exists != 'true'
+        run: .github/scripts/image-check.sh "$IMAGE:${{ steps.tag.outputs.tag }}"
+
+      - name: Push it for the Oracle deploys to reuse
+        if: >-
+          env.RUN == 'true' && steps.exists.outputs.exists != 'true'
+          && github.event.pull_request.head.repo.full_name == github.repository
+          && github.actor != 'dependabot[bot]'
+        run: docker push "$IMAGE:${{ steps.tag.outputs.tag }}"
+
   deploy-dev:
     name: Deploy backend to dev
     needs: [changes, backend-tests]

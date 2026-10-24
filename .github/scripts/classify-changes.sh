@@ -2,7 +2,7 @@
 # Reads changed paths (one per line on stdin) and prints which checks they
 # need, as GitHub output lines:
 #   backend=true|false   unit tests: APP/, tests/, prompts/, requirements-api.txt, and the
-#                        frontend's tests/fixtures/ (the backend tests read them)
+#                        frontend's tests/fixtures/ and deploy/oracle/ (the backend tests read them)
 #   frontend=true|false  typecheck, build and browser tests: Citely-Modernist-Next-Final/
 #   image=true|false     what goes into the API image: APP/, prompts/, docker/,
 #                        requirements-api.txt, .dockerignore
@@ -28,6 +28,9 @@ while IFS= read -r f; do
     Citely-Modernist-Next-Final/*|.github/workflows/deploy-frontend.yml) frontend=true ;;
     # The frontend's unit tests read this workflow (viewer switches per environment).
     .github/workflows/deploy-backend.yml) image=true; frontend=true ;;
+    # The Oracle VM's deploy files: tests/test_oracle_deploy.py reads them; nothing builds from them.
+    deploy/oracle/*) backend=true ;;
+    .github/workflows/deploy-oracle.yml) image=true ;;
     *) backend=true; frontend=true; image=true      # incl. ci.yml and these scripts
        echo "unrecognised path, running every check: $f" >&2 ;;
   esac
