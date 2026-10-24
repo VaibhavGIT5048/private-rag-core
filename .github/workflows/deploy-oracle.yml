@@ -2,14 +2,20 @@ name: Deploy backend to Oracle
 
 # The Oracle Cloud VM (Frankfurt, arm64) runs dev and prod side by side, each
 # with its own Qdrant and data volume, behind one Caddy (deploy/oracle/).
-#   dev  → https://dev-api.citelyapp.tech
-#   prod → https://api.citelyapp.tech   MANUAL ONLY, after the change has been checked on dev:
-#          gh workflow run deploy-oracle.yml --ref main -f target=prod
+# CI calls this on every merge that changes what the VM runs; nobody has to:
+#   merge to develop → dev  (https://dev-api.citelyapp.tech)
+#   merge to main    → prod (https://api.citelyapp.tech)
+# A manual run (Actions → Run workflow) is only for emergencies, such as
+# redeploying the same version.
 #
-# The image is the arm64 build of CI's content tag (content-<hash>-arm64):
-# reused when a pull request already built and checked it, built here
-# otherwise. The deploy job runs on the self-hosted runner on the VM, which
-# only connects out to GitHub, so nothing has to reach into the VM.
+# Dev is optimistic: it reuses the arm64 image the pull request built and checked
+# (content-<hash>-arm64), or builds it if a direct push left none. Once dev is
+# healthy, the image is also tagged <tag>-devok.
+# Prod is pessimistic: it never builds, and refuses any image without that
+# -devok tag, so prod only ever runs an image that already ran on dev. deploy.sh
+# puts the previous version back by itself if the new one does not come up.
+# The deploy job runs on the self-hosted runner on the VM, which only connects
+# out to GitHub, so nothing has to reach into the VM.
 
 on:
   workflow_call:
@@ -31,7 +37,7 @@ permissions:
   packages: write
 
 concurrency:
-  # One deploy per environment at a time; a newer one waits.
+  # One deploy per environment at a time; a newer one waits, and none is cancelled halfway.
   group: deploy-oracle-${{ inputs.target }}
   cancel-in-progress: false
 
@@ -40,8 +46,9 @@ env:
 
 jobs:
   image:
-    name: Find or build the arm64 image
+    name: Find the arm64 image${{ inputs.target == 'dev' && ' (or build it)' || ' tested on dev' }}
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
     steps:
@@ -57,14 +64,25 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Prod takes only an image that already ran on dev
+        if: inputs.target == 'prod'
+        run: |
+          TAG="${{ steps.tag.outputs.tag }}"
+          if ! docker buildx imagetools inspect "$IMAGE:$TAG-devok" >/dev/null 2>&1; then
+            echo "::error::$TAG has not run on dev yet ($TAG-devok is missing). Merge it to develop and let the dev deploy finish first; prod never builds or runs an untested image."
+            exit 1
+          fi
+          echo "$TAG ran healthy on dev: promoting it to prod"
+
       - name: Already built?
         id: exists
+        if: inputs.target == 'dev'
         run: |
           if docker buildx imagetools inspect "$IMAGE:${{ steps.tag.outputs.tag }}" >/dev/null 2>&1; then
-            echo "Reusing ${{ steps.tag.outputs.tag }}, built and checked earlier: no build"
+            echo "Reusing ${{ steps.tag.outputs.tag }}, built and checked on its pull request: no build"
             echo "exists=true" >> "$GITHUB_OUTPUT"
           else
-            echo "No arm64 image for these files yet: building it"
+            echo "No arm64 image for these files yet (a direct push): building it"
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -73,7 +91,7 @@ jobs:
         with:
           driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
         id: buildx
-        if: steps.exists.outputs.exists != 'true'
+        if: inputs.target == 'dev' && steps.exists.outputs.exists != 'true'
         continue-on-error: true
       - name: Wait before retrying buildx setup
         if: steps.buildx.outcome == 'failure'
@@ -84,7 +102,7 @@ jobs:
         if: steps.buildx.outcome == 'failure'
 
       - name: Build the arm64 API image
-        if: steps.exists.outputs.exists != 'true'
+        if: inputs.target == 'dev' && steps.exists.outputs.exists != 'true'
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -101,34 +119,60 @@ jobs:
           cache-to: type=registry,ref=${{ env.IMAGE }}:buildcache-arm64,mode=max,image-manifest=true,oci-mediatypes=true
 
       - name: Prove the image works
-        if: steps.exists.outputs.exists != 'true'
+        if: inputs.target == 'dev' && steps.exists.outputs.exists != 'true'
         run: .github/scripts/image-check.sh "$IMAGE:${{ steps.tag.outputs.tag }}"
 
       - name: Push it
-        if: steps.exists.outputs.exists != 'true'
+        if: inputs.target == 'dev' && steps.exists.outputs.exists != 'true'
         run: docker push "$IMAGE:${{ steps.tag.outputs.tag }}"
 
   deploy:
     name: Deploy to ${{ inputs.target }} on Oracle
     needs: image
-    # The runner on the VM (deploy/oracle/README.md); builds never run there.
+    # The runner on the VM (deploy/oracle/README.md). It only ever runs code that is
+    # already on develop or main: never a pull request's code.
+    if: github.event_name != 'pull_request'
     runs-on: [self-hosted, linux, ARM64, citely-oracle]
-    # Production can require approval: Settings → Environments → oracle-prod.
+    timeout-minutes: 20
+    # Production can also require approval: Settings → Environments → oracle-prod.
     environment:
       name: oracle-${{ inputs.target }}
       url: ${{ inputs.target == 'prod' && 'https://api.citelyapp.tech' || 'https://dev-api.citelyapp.tech' }}
     env:
       TAG: ${{ needs.image.outputs.tag }}
+      HOST: ${{ inputs.target == 'prod' && 'api.citelyapp.tech' || 'dev-api.citelyapp.tech' }}
     steps:
       - uses: actions/checkout@v4
 
+      - name: Never put an older commit over a newer one
+        # Two merges can finish their deploys in either order. If the commit already live
+        # is NEWER than this one, this deploy is stale: skip it. If the live commit cannot
+        # be read (first deploy, or the app is down), deploy.
+        id: guard
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          LIVE=$(curl -fsS --max-time 15 "https://$HOST/health" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("commit",""))' 2>/dev/null || true)
+          if ! [[ "$LIVE" =~ ^[0-9a-f]{40}$ ]]; then echo "The live commit is not known ('$LIVE'): deploying"; exit 0; fi
+          # The VM has curl and python3, not the gh CLI.
+          STATUS=$(curl -fsS --max-time 15 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/compare/$LIVE...${{ github.sha }}" 2>/dev/null \
+            | python3 -c 'import json,sys; print(json.load(sys.stdin).get("status","unknown"))' 2>/dev/null || echo unknown)
+          echo "This commit compared with the live one ($LIVE): $STATUS"
+          if [ "$STATUS" = "behind" ]; then
+            echo "::notice::${{ inputs.target }} already runs a newer commit ($LIVE), so this older deploy is skipped."
+            echo "stale=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: docker/login-action@v3
+        if: steps.guard.outputs.stale != 'true'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Deploy
+      - name: Deploy (rolls back by itself if the new version is not healthy)
+        if: steps.guard.outputs.stale != 'true'
         env:
           DEPLOYED_COMMIT: ${{ github.sha }}
           CITELY_ADMIN_EMAILS: ${{ vars.CITELY_ADMIN_EMAILS }}
@@ -140,9 +184,13 @@ jobs:
         run: deploy/oracle/deploy.sh "${{ inputs.target }}" "$IMAGE:$TAG"
 
       - name: Label the image with its environment
-        # :oracle-dev / :oracle-prod point at what each environment runs; the
-        # cleanup job never deletes an image carrying a label like this.
-        run: docker buildx imagetools create -t "$IMAGE:oracle-${{ inputs.target }}" "$IMAGE:$TAG"
+        # :oracle-dev / :oracle-prod point at what each environment runs, and <tag>-devok
+        # marks an image that came up healthy on dev, the one thing prod accepts. The
+        # cleanup job never deletes an image labelled oracle-dev or oracle-prod.
+        if: steps.guard.outputs.stale != 'true'
+        run: |
+          docker buildx imagetools create -t "$IMAGE:oracle-${{ inputs.target }}" "$IMAGE:$TAG"
+          if [ "${{ inputs.target }}" = dev ]; then docker buildx imagetools create -t "$IMAGE:$TAG-devok" "$IMAGE:$TAG"; fi
 
       - name: Sign out of the registry
         if: always()

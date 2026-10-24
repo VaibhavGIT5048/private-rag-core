@@ -5,6 +5,8 @@ name: Clean up old API images
 #   - an image tagged latest, staging or hack (what production, dev and the hackathon environment run),
 #     oracle-dev or oracle-prod (what the Oracle VM runs, deploy-oracle.yml),
 #     or buildcache / buildcache-arm64 (the layers CI reuses to build quickly);
+#     (an image's <tag>-devok marker, which lets prod take it, is on the same version as the
+#     image itself, so it goes only when that image goes)
 #   - the 5 newest content-* images and the 3 newest older-style (commit-id)
 #     images, kept for rollback;
 #   - anything younger than 14 days;
@@ -27,6 +29,7 @@ permissions:
 jobs:
   cleanup:
     runs-on: ubuntu-latest
+    timeout-minutes: 10     # backstop: a hung run must end, not hold a runner for hours
     steps:
       - name: Delete old images
         env:
