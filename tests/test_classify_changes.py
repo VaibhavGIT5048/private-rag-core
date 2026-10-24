@@ -43,6 +43,13 @@ class ClassifyChangesTests(unittest.TestCase):
     def test_the_cleanup_workflow_and_deploy_tooling_do_not_build_anything(self):
         self.assertEqual(classify(".github/workflows/ghcr-cleanup.yml"), {"backend": False, "frontend": False, "image": False})
 
+    def test_the_oracle_deploy_files_need_only_their_backend_test(self):
+        # tests/test_oracle_deploy.py reads deploy/oracle/; nothing is built from it.
+        self.assertEqual(classify("deploy/oracle/settings/dev.env", "deploy/oracle/deploy.sh"), {"backend": True, "frontend": False, "image": False})
+
+    def test_the_oracle_deploy_workflow_builds_the_image(self):
+        self.assertEqual(classify(".github/workflows/deploy-oracle.yml"), {"backend": False, "frontend": False, "image": True})
+
     def test_checks_add_up_across_files(self):
         self.assertEqual(classify("APP/db.py", "Citely-Modernist-Next-Final/config.ts"), {"backend": True, "frontend": True, "image": True})
 
