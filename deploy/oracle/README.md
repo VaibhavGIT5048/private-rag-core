@@ -19,10 +19,21 @@ Files here:
 - `deploy.sh`: checks, pull, start, Caddy site, public health check.
 - `migrate_qdrant.py`: copies a collection from Qdrant Cloud, same ids.
 
-Deploys: **Actions → Deploy backend to Oracle → Run workflow** (`dev` or `prod`).
-The arm64 image is built on GitHub's arm64 runner; the deploy itself runs on the
-self-hosted runner on the VM. Roll back by running `deploy.sh <env> <older image>`
-on the VM, or the workflow from an older commit.
+## How changes reach the VM (nothing is run by hand)
+1. **Pull request** (to `develop` or `main`): CI scans the new commits for secrets
+   (gitleaks), lints the workflows, and runs the checks the change needs; the
+   arm64 image is built and checked once on GitHub's arm64 runner.
+2. **Merge to `develop`**: dev updates itself (CI → `deploy-oracle.yml`, target `dev`).
+   The deploy runs on the self-hosted runner on the VM, and once dev is healthy the
+   image is tagged `<tag>-devok`. The dev website rebuilds when the frontend changed.
+3. **Merge `develop` → `main`**: prod updates itself, but only with an image that has
+   the `-devok` tag (it ran on dev); prod never builds. The prod website rebuilds too.
+4. **Every deploy** counts only once the public address reports its commit and `/ready`
+   is 200. If not, `deploy.sh` puts the previous image back and the run fails.
+   An older commit never overwrites a newer one.
+
+Manual run (emergencies only): Actions → Deploy backend to Oracle → Run workflow.
+Rolling back by hand: `deploy.sh <env> <older image>` on the VM.
 
 ## Free-tier rules (Oracle Always Free)
 - Never upgrade the account to Pay As You Go: that is what keeps it unbillable.

@@ -1,28 +1,34 @@
 name: CI
 
-# The gate for pull requests and for pushes to develop.
+# The gate for pull requests, and the deploy for merges. Nothing is run by hand:
+#   pull request  → secret scan + the checks the change needs
+#   merge to develop → dev on the Oracle VM updates itself      (optimistic: every merge ships to dev)
+#   merge to main    → prod on the Oracle VM updates itself     (pessimistic: only an image that
+#                      already ran on dev, with automatic rollback if prod does not come up)
+# The websites follow the same merges (deploy-frontend.yml).
 #
 # Each change runs only the checks it can affect (.github/scripts/classify-changes.sh):
 #   backend  → unit tests              frontend → typecheck, build, browser tests
 #   image    → build the API image once, prove it starts, push it
+#   deploy   → what the Oracle VM runs changed (the image or deploy/oracle/)
 # The three required checks always report; one with nothing to do passes in
 # seconds. They never "skip": branch protection counts a skipped check as
 # passing, so a failed change detection or secret scan must fail them instead.
 #
-# The API image is built once, on the pull request, tagged by the hash of the
-# files it is built from (.github/scripts/image-tag.sh). Merging to develop
-# deploys that same image to dev, and production later deploys it again, so
-# a feature is built one time, not on every branch it passes through.
+# The API image is built once, on the pull request, for the VM's arm64, tagged by
+# the hash of the files it is built from (.github/scripts/image-tag.sh). Merging to
+# develop deploys that same image to dev, and merging to main deploys it again to
+# prod, so a feature is built one time, not on every branch it passes through.
 
 on:
   push:
-    branches: [develop]
+    branches: [develop, main]
   pull_request:
   workflow_dispatch:
 
 concurrency:
-  # A new push to a pull request cancels its previous run. Pushes to develop
-  # each get their own run: every one may carry something to deploy.
+  # A new push to a pull request cancels its previous run. Pushes to develop and
+  # main each get their own run: every one may carry something to deploy.
   group: ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
@@ -33,6 +39,7 @@ jobs:
   changes:
     name: Detect changes
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: read
@@ -41,6 +48,7 @@ jobs:
       backend: ${{ steps.classify.outputs.backend }}
       frontend: ${{ steps.classify.outputs.frontend }}
       image: ${{ steps.classify.outputs.image }}
+      deploy: ${{ steps.classify.outputs.deploy }}
       verified: ${{ steps.verified.outputs.verified }}
     steps:
       - uses: actions/checkout@v4
@@ -58,7 +66,7 @@ jobs:
           if [ "$EVENT" = "pull_request" ]; then base="$PR_BASE"; elif [ "$EVENT" = "push" ]; then base="$BEFORE"; fi
           if [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
             echo "No comparable base (manual run, new branch, force push): running every check"
-            printf 'backend=true\nfrontend=true\nimage=true\n' >> "$GITHUB_OUTPUT"
+            printf 'backend=true\nfrontend=true\nimage=true\ndeploy=true\n' >> "$GITHUB_OUTPUT"
             echo "range=-1" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -67,10 +75,20 @@ jobs:
           echo "$changed" | .github/scripts/classify-changes.sh | tee -a "$GITHUB_OUTPUT"
           echo "range=$base..HEAD" >> "$GITHUB_OUTPUT"
 
+      - name: Install gitleaks (checksum verified)
+        run: .github/scripts/install-gitleaks.sh
+
       - name: Secret scan (new commits)
+        # A secret anywhere in the change fails this job, and with it every required
+        # check and every deploy. The whole history is scanned weekly (secret-scan.yml).
+        run: ./gitleaks detect --no-banner --redact -c .gitleaks.toml --log-opts="${{ steps.classify.outputs.range }}"
+
+      - name: Lint the workflows (actionlint, checksum verified)
+        # A broken workflow (a bad expression, a missing input) fails here, on its
+        # pull request, instead of failing a deploy after the merge.
         run: |
-          curl -sSL https://github.com/gitleaks/gitleaks/releases/download/v8.18.4/gitleaks_8.18.4_linux_x64.tar.gz | tar -xz gitleaks
-          ./gitleaks detect --no-banner --redact -c .gitleaks.toml --log-opts="${{ steps.classify.outputs.range }}"
+          .github/scripts/install-actionlint.sh
+          ./actionlint -shellcheck= .github/workflows/*.yml
 
       - name: Already checked on its pull request?
         # A push to develop that is exactly a merged pull request whose checks
@@ -214,16 +232,19 @@ jobs:
         run: npm run test:browser
 
   image:
+    # The image the Oracle VM runs: arm64, built natively on GitHub's arm64 runner.
+    # Keeps the required check's name, so branch protection needs no change.
     name: Docker image builds
     needs: changes
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
     permissions:
       contents: read
       packages: write
     env:
-      # Built on pull requests only. A push to develop deploys, and the deploy
-      # builds only if no pull request already did (a direct push).
+      # Built on pull requests only. A merge deploys, and the dev deploy builds only
+      # if no pull request already did (a direct push); prod never builds.
       RUN: ${{ needs.changes.outputs.image == 'true' && github.event_name != 'push' }}
     steps:
       - name: Change detection and secret scan passed
@@ -232,7 +253,7 @@ jobs:
 
       - name: Nothing to build
         if: env.RUN != 'true'
-        run: echo "No change to the API image here (pushes to develop build in the deploy, if needed)"
+        run: echo "No change to the API image here (a merge deploys the image its pull request built)"
 
       - uses: actions/checkout@v4
         if: env.RUN == 'true'
@@ -240,7 +261,7 @@ jobs:
       - name: Image tag
         id: tag
         if: env.RUN == 'true'
-        run: echo "tag=$(.github/scripts/image-tag.sh)" | tee -a "$GITHUB_OUTPUT"
+        run: echo "tag=$(.github/scripts/image-tag.sh)-arm64" | tee -a "$GITHUB_OUTPUT"
 
       - uses: docker/login-action@v3
         if: env.RUN == 'true'
@@ -276,108 +297,10 @@ jobs:
         run: sleep 30
       - uses: docker/setup-buildx-action@v3
         with:
-          # The builder image from Google's Docker Hub mirror (same digest as
-          # moby/buildkit on Docker Hub, whose token service keeps timing out).
           driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
         if: steps.buildx.outcome == 'failure'
 
       - name: Build the API image
-        if: env.RUN == 'true' && steps.exists.outputs.exists != 'true'
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: docker/Dockerfile.api
-          load: true
-          push: false
-          provenance: false
-          tags: ${{ env.IMAGE }}:${{ steps.tag.outputs.tag }}
-          build-args: IMAGE_VERSION=${{ steps.tag.outputs.tag }}
-          # Layers are cached in the registry, shared by every pull request and by develop (the
-          # GitHub Actions cache is per branch, so most pull requests started from nothing). Read
-          # by every run; written only by trusted ones (same repository, not Dependabot), like the
-          # image push below. The cache never changes what is built: the image tag is a content hash.
-          cache-from: |
-            type=registry,ref=${{ env.IMAGE }}:buildcache
-            type=gha,scope=api
-          cache-to: ${{ (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]') && format('type=registry,ref={0}:buildcache,mode=max,image-manifest=true,oci-mediatypes=true', env.IMAGE) || '' }}
-
-      - name: Prove the image works
-        if: env.RUN == 'true' && steps.exists.outputs.exists != 'true'
-        run: .github/scripts/image-check.sh "$IMAGE:${{ steps.tag.outputs.tag }}"
-
-      - name: Push it for dev and production to reuse
-        # Pull requests from forks and Dependabot get a read-only token; their
-        # image is still built and checked, and the deploy builds it after merge.
-        if: >-
-          env.RUN == 'true' && steps.exists.outputs.exists != 'true'
-          && github.event.pull_request.head.repo.full_name == github.repository
-          && github.actor != 'dependabot[bot]'
-        run: docker push "$IMAGE:${{ steps.tag.outputs.tag }}"
-
-  image-arm64:
-    # The same image for the Oracle VM (arm64), built natively on GitHub's arm64
-    # runner and tagged content-<hash>-arm64, so deploy-oracle.yml reuses it
-    # instead of building. Not a required check: the Azure (amd64) image above is.
-    name: Docker image builds (arm64)
-    needs: changes
-    if: always()
-    runs-on: ubuntu-24.04-arm
-    permissions:
-      contents: read
-      packages: write
-    env:
-      RUN: ${{ needs.changes.outputs.image == 'true' && github.event_name != 'push' }}
-    steps:
-      - name: Change detection and secret scan passed
-        if: needs.changes.result != 'success'
-        run: echo "::error::Detect changes failed (see that job, e.g. a secret found)"; exit 1
-
-      - name: Nothing to build
-        if: env.RUN != 'true'
-        run: echo "No change to the API image here (pushes to develop build in the deploy, if needed)"
-
-      - uses: actions/checkout@v4
-        if: env.RUN == 'true'
-
-      - name: Image tag
-        id: tag
-        if: env.RUN == 'true'
-        run: echo "tag=$(.github/scripts/image-tag.sh)-arm64" | tee -a "$GITHUB_OUTPUT"
-
-      - uses: docker/login-action@v3
-        if: env.RUN == 'true'
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Already built?
-        id: exists
-        if: env.RUN == 'true'
-        run: |
-          if docker buildx imagetools inspect "$IMAGE:${{ steps.tag.outputs.tag }}" >/dev/null 2>&1; then
-            echo "Image ${{ steps.tag.outputs.tag }} was already built and checked: nothing to do"
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      # Builder image from a mirror, with one retry (as in the job above).
-      - uses: docker/setup-buildx-action@v3
-        with:
-          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
-        id: buildx
-        if: env.RUN == 'true' && steps.exists.outputs.exists != 'true'
-        continue-on-error: true
-      - name: Wait before retrying buildx setup
-        if: steps.buildx.outcome == 'failure'
-        run: sleep 30
-      - uses: docker/setup-buildx-action@v3
-        with:
-          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
-        if: steps.buildx.outcome == 'failure'
-
-      - name: Build the arm64 API image
         if: env.RUN == 'true' && steps.exists.outputs.exists != 'true'
         uses: docker/build-push-action@v6
         with:
@@ -389,7 +312,10 @@ jobs:
           provenance: false
           tags: ${{ env.IMAGE }}:${{ steps.tag.outputs.tag }}
           build-args: IMAGE_VERSION=${{ steps.tag.outputs.tag }}
-          # Its own layer cache (an arm64 layer is not an amd64 one), written by trusted runs only.
+          # Layers are cached in the registry, shared by every pull request and by develop (the
+          # GitHub Actions cache is per branch, so most pull requests started from nothing). Read
+          # by every run; written only by trusted ones (same repository, not Dependabot), like the
+          # image push below. The cache never changes what is built: the image tag is a content hash.
           cache-from: |
             type=registry,ref=${{ env.IMAGE }}:buildcache-arm64
             type=gha,scope=api-arm64
@@ -399,7 +325,9 @@ jobs:
         if: env.RUN == 'true' && steps.exists.outputs.exists != 'true'
         run: .github/scripts/image-check.sh "$IMAGE:${{ steps.tag.outputs.tag }}"
 
-      - name: Push it for the Oracle deploys to reuse
+      - name: Push it for dev and production to reuse
+        # Pull requests from forks and Dependabot get a read-only token; their
+        # image is still built and checked, and the dev deploy builds it after merge.
         if: >-
           env.RUN == 'true' && steps.exists.outputs.exists != 'true'
           && github.event.pull_request.head.repo.full_name == github.repository
@@ -407,16 +335,35 @@ jobs:
         run: docker push "$IMAGE:${{ steps.tag.outputs.tag }}"
 
   deploy-dev:
+    # Every merge to develop that changes what the VM runs ships to dev on its own.
     name: Deploy backend to dev
     needs: [changes, backend-tests]
     if: >-
       always() && github.event_name == 'push' && github.ref == 'refs/heads/develop'
-      && needs.changes.result == 'success' && needs.changes.outputs.image == 'true'
+      && needs.changes.result == 'success' && needs.changes.outputs.deploy == 'true'
       && needs.backend-tests.result == 'success'
     permissions:
       contents: read
       packages: write
-    uses: ./.github/workflows/deploy-backend.yml
+    uses: ./.github/workflows/deploy-oracle.yml
     with:
-      target: staging
+      target: dev
+    secrets: inherit
+
+  deploy-prod:
+    # A merge to main ships to prod on its own, but only an image that already ran on
+    # dev (deploy-oracle.yml refuses anything else), and it rolls back by itself if prod
+    # does not come up healthy.
+    name: Deploy backend to prod
+    needs: [changes, backend-tests]
+    if: >-
+      always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+      && needs.changes.result == 'success' && needs.changes.outputs.deploy == 'true'
+      && needs.backend-tests.result == 'success'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/deploy-oracle.yml
+    with:
+      target: prod
     secrets: inherit

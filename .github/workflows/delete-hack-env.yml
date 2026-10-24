@@ -27,6 +27,7 @@ jobs:
   delete:
     name: Delete hack environment
     runs-on: ubuntu-latest
+    timeout-minutes: 20     # backstop: a hung run must end, not hold a runner for hours
     steps:
       - name: Confirmed?
         run: |

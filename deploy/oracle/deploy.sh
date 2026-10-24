@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
 # Deploys one Citely environment on the Oracle VM: its API and Qdrant
 # (compose.app.yml) and its site on the shared Caddy (compose.edge.yml).
-# Run by the self-hosted runner from .github/workflows/deploy-oracle.yml, or by
-# hand on the VM from a checkout of the repo (roll back by passing an older image).
+# Run by the self-hosted runner from .github/workflows/deploy-oracle.yml (CI calls
+# it on every merge), or by hand on the VM from a checkout of the repo.
+#
+# A deploy counts only once the public address reports its commit and /ready is 200.
+# If the new image does not get there, the previous image comes back by itself and
+# the deploy still fails, so a broken version is never left running.
 #
 # Usage: deploy.sh <dev|prod> <image>
 #   e.g. deploy.sh dev ghcr.io/vaibhavgit5048/private-rag-core-api:content-0123abcd-arm64
@@ -47,8 +51,12 @@ done
 [ -r "$CONFIG_ROOT/app.env" ] || fail "$CONFIG_ROOT/app.env is missing (the environment's settings and secrets)"
 [ "$(stat -c %a "$CONFIG_ROOT/app.env")" = 600 ] || fail "$CONFIG_ROOT/app.env must be mode 600"
 
-# This deploy's values, written whole and then moved into place.
+# What runs now, so a deploy that does not come up healthy can put it back.
+PREVIOUS_IMAGE="$(docker inspect -f '{{.Config.Image}}' "$PROJECT-api-1" 2>/dev/null || true)"
 umask 077
+if [ -f "$CONFIG_ROOT/runtime.env" ]; then cp -p "$CONFIG_ROOT/runtime.env" "$CONFIG_ROOT/runtime.env.previous"; fi
+
+# This deploy's values, written whole and then moved into place.
 runtime="$(mktemp "$CONFIG_ROOT/runtime.env.XXXXXX")"
 for name in DEPLOYED_COMMIT CITELY_ADMIN_EMAILS CITELY_DEMO_RECIPIENT CLOUDFLARE_ACCOUNT_ID \
             CLOUDFLARE_ANALYTICS_TOKEN UPTIMEROBOT_READONLY_KEY; do
@@ -58,14 +66,66 @@ mv "$runtime" "$CONFIG_ROOT/runtime.env"
 
 docker network inspect citely-edge >/dev/null 2>&1 || docker network create citely-edge >/dev/null
 
+# Starts the environment with an image and waits for the API's own health check.
+start() {
+  API_IMAGE="$1" docker compose -p "$PROJECT" -f "$HERE/compose.app.yml" \
+    up -d --remove-orphans --wait --wait-timeout 240
+}
+
+# The version an image reports on /health (its baked-in IMAGE_VERSION), so the check
+# proves the new image itself runs, not just a container given the new commit.
+image_version() {
+  docker image inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$1" 2>/dev/null | sed -n 's/^IMAGE_VERSION=//p'
+}
+
+# Proof from outside, through Caddy and the public address: /health reports the
+# expected commit and image version (each if known), then /ready answers 200
+# (Qdrant and the chat model reachable).
+public_check() {
+  local commit="$1" version="$2" body attempt
+  echo "Waiting for https://$HOST/health${commit:+ to report $commit}${version:+ on $version}"
+  for attempt in $(seq 1 60); do
+    if body="$(curl -fsS --max-time 10 "https://$HOST/health" 2>/dev/null)" \
+       && { [ -z "$commit" ] || grep -q "\"commit\":\"$commit\"" <<<"$body"; } \
+       && { [ -z "$version" ] || grep -q "\"version\":\"$version\"" <<<"$body"; }; then
+      echo "Live after $attempt attempt(s): $(head -c 300 <<<"$body")"
+      break
+    fi
+    [ "$attempt" -lt 60 ] || return 1
+    sleep 5
+  done
+  for attempt in $(seq 1 24); do
+    if [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "https://$HOST/ready")" = 200 ]; then
+      echo "Ready after $attempt attempt(s)"
+      return 0
+    fi
+    sleep 5
+  done
+  return 1
+}
+
+# A deploy that is not healthy is never left running: the previous image (and the
+# values it ran with) comes back, and the deploy still fails so it is seen.
+rollback_and_fail() {
+  local reason="$1" previous_commit
+  docker compose -p "$PROJECT" -f "$HERE/compose.app.yml" logs --tail 80 api qdrant || true
+  if [ -z "$PREVIOUS_IMAGE" ] || [ "$PREVIOUS_IMAGE" = "$IMAGE" ]; then
+    fail "$reason (no earlier image to roll back to)"
+  fi
+  echo "::warning::Rolling $TARGET back to $PREVIOUS_IMAGE"
+  if [ -f "$CONFIG_ROOT/runtime.env.previous" ]; then cp -p "$CONFIG_ROOT/runtime.env.previous" "$CONFIG_ROOT/runtime.env"; fi
+  previous_commit="$(sed -n 's/^DEPLOYED_COMMIT=//p' "$CONFIG_ROOT/runtime.env" 2>/dev/null || true)"
+  if start "$PREVIOUS_IMAGE" && public_check "$previous_commit" "$(image_version "$PREVIOUS_IMAGE")"; then
+    fail "$reason. Rolled back: $TARGET runs $PREVIOUS_IMAGE again."
+  fi
+  fail "$reason. The rollback to $PREVIOUS_IMAGE did not come up healthy either: $TARGET needs attention."
+}
+
 echo "Pulling $IMAGE"
 docker pull --quiet "$IMAGE"
 
 echo "Starting $PROJECT (waits for the API's own health check)"
-if ! docker compose -p "$PROJECT" -f "$HERE/compose.app.yml" up -d --remove-orphans --wait --wait-timeout 240; then
-  docker compose -p "$PROJECT" -f "$HERE/compose.app.yml" logs --tail 80 api qdrant || true
-  fail "$PROJECT did not become healthy"
-fi
+start "$IMAGE" || rollback_and_fail "$PROJECT did not become healthy"
 
 # This environment's site on the shared Caddy, then a reload (certificates
 # are kept in Caddy's data folder, so nothing is requested again).
@@ -86,17 +146,7 @@ docker compose -p citely-edge -f "$HERE/compose.edge.yml" up -d
 docker compose -p citely-edge -f "$HERE/compose.edge.yml" exec -T caddy \
   caddy reload --config /etc/caddy/Caddyfile --force
 
-# Proof from outside: the public address answers, with this deploy's commit.
-echo "Waiting for https://$HOST/health${DEPLOYED_COMMIT:+ to report $DEPLOYED_COMMIT}"
-for attempt in $(seq 1 60); do
-  if body="$(curl -fsS --max-time 10 "https://$HOST/health" 2>/dev/null)" \
-     && { [ -z "${DEPLOYED_COMMIT:-}" ] || grep -q "\"commit\":\"$DEPLOYED_COMMIT\"" <<<"$body"; }; then
-    echo "Live after $attempt attempt(s): $(head -c 300 <<<"$body")"
-    break
-  fi
-  [ "$attempt" -lt 60 ] || fail "https://$HOST/health never reported this deployment"
-  sleep 5
-done
+public_check "${DEPLOYED_COMMIT:-}" "$(image_version "$IMAGE")" || rollback_and_fail "https://$HOST did not come up healthy with this deployment"
 
 # Old images the containers no longer use (a month's worth stays for rollback).
 docker image prune -af --filter "until=720h" >/dev/null

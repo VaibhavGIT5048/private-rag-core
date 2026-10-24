@@ -1,0 +1,5 @@
+# actionlint (run in CI's Detect changes job) checks every workflow before it can run.
+# The Oracle VM's self-hosted runner carries this custom label (deploy-oracle.yml).
+self-hosted-runner:
+  labels:
+    - citely-oracle

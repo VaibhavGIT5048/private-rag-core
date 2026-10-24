@@ -25,10 +25,12 @@ name: Deploy frontend to GitHub Pages
 # Consequence worth understanding: a push to develop does republish prod, but
 # it rebuilds prod *from main*, so the live content only changes when main
 # changes. Merging to main is the promotion step — nothing ships to prod
-# merely because dev moved.
+# merely because dev moved — and a merge to main runs this workflow too, so
+# prod's site updates by itself, with no manual run.
 #
-# Each environment points at its own backend (Azure Container Apps):
-#   dev  -> rag-api-staging     prod -> rag-api
+# Each environment points at its own backend on the Oracle VM (repository
+# variables DEV_API_BASE_URL / PROD_API_BASE_URL):
+#   dev  -> https://dev-api.citelyapp.tech     prod -> https://api.citelyapp.tech
 # See docs/deployment.md.
 #
 # The custom domain (repo Settings -> Pages -> citelyapp.tech) puts prod at
@@ -37,7 +39,7 @@ name: Deploy frontend to GitHub Pages
 
 on:
   push:
-    branches: [develop]
+    branches: [develop, main]
     paths:
       - 'frontend/**'
       - 'Citely-Modernist-Next-Final/**'
