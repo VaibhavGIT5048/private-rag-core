@@ -1046,6 +1046,9 @@ function Console() {
   useEffect(() => {
     const follow = () => { const p = readPlace(); if (p.env) setEnvId(p.env); if (p.section) setSection(p.section); };
     addEventListener("hashchange", follow);
+    // An address that changed after the first render but before this listener existed (a slow
+    // start) fired its hashchange to nobody: follow it now.
+    follow();
     return () => removeEventListener("hashchange", follow);
   }, [readPlace]);
   // The address follows a move made in the console. It is only rewritten while it still holds what
@@ -1057,8 +1060,15 @@ function Console() {
   useEffect(() => {
     const want = "#" + envId + (all ? "" : "/" + section);
     if (location.hash === want) { written.current = want; return; }
+    if (written.current === null) {
+      // The console has written nothing yet, so an address naming another place is newer than this
+      // state (it changed before the console was listening): follow() is moving there, and writing
+      // now would undo it. The next run, at that place, writes or keeps the address.
+      const p = readPlace();
+      if ((p.env && p.env !== envId) || (!all && p.section && p.section !== section)) return;
+    }
     if (written.current === null || location.hash === written.current) writeAddress(want);
-  }, [envId, section, all, writeAddress]);
+  }, [envId, section, all, writeAddress, readPlace]);
 
   // Back from Google: drop its one-time code from the address (staying on
   // this page, so nothing navigates) and show that the sign-in is being finished (the server
