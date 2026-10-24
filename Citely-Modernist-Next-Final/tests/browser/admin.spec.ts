@@ -8,7 +8,7 @@ const ADMIN = 'citelyapp.tech@gmail.com';
 const token = () => 'e30.' + Buffer.from(JSON.stringify({exp: 9999999999})).toString('base64') + '.t';
 const day = (back: number) => new Date(Date.now() - back * 86400000).toISOString().slice(0, 10);
 
-type Opts = {overviewStatus?: number; vectorsError?: boolean; traffic?: 'ok' | 'missing' | 'refused'; uptime?: boolean; healthDown?: boolean; overviewDelayMs?: () => number;
+type Opts = {overviewStatus?: number; vectorsError?: boolean; vectorsEmpty?: boolean; traffic?: 'ok' | 'missing' | 'refused'; uptime?: boolean; healthDown?: boolean; overviewDelayMs?: () => number;
   notices?: 'ok' | 'failed' | 'absent'; testNotice?: 'sent' | 'failed' | 'refused'};
 
 async function adminApi(page: Page, opts: Opts = {}) {
@@ -121,7 +121,8 @@ async function adminApi(page: Page, opts: Opts = {}) {
     if (path === '/admin/demo-requests/r1/approve') return json(200, {email: 'asha@example.org', approved: true});
     if (path === '/admin/database') return json(200, {database: {engine: 'SQLite', bytes: 1_200_000, modified_at: new Date().toISOString(), tables: {users: 3, documents: 3, events: 40}},
       storage: {areas: {originals: {bytes: 9_000_000, files: 3}}, disk: {total_bytes: 100e9, used_bytes: 1e9, free_bytes: 99e9}},
-      vectors: opts.vectorsError ? {collection: 'chunks_dev', status: 'error', error: 'ResponseHandlingException: connection refused'} : {collection: 'chunks_dev', status: 'green', points: 420}});
+      vectors: opts.vectorsError ? {collection: 'chunks_dev', status: 'error', error: 'ResponseHandlingException: connection refused'}
+        : opts.vectorsEmpty ? {collection: 'chunks_dev', status: 'empty', points: 0, indexed: 0, segments: 0} : {collection: 'chunks_dev', status: 'green', points: 420}});
     if (path === '/admin/server') return json(200, {status: 'up', readiness: 'ready', dependencies: {qdrant: {state: 'up'}}, started_at: new Date().toISOString(), uptime_seconds: 3700,
       version: 'abc1234', commit: 'abc1234def', revision: 'rag-api-staging--r1', cold_starts_7d: 4, cold_starts_24h: 1, average_startup_ms: 9500,
       requests_since_start: {requests: 120, errors: 0}, errors_24h: 1, country_lookup: {loaded: true}, python: '3.11.9', memory_peak_mb: 812});
@@ -368,6 +369,16 @@ test('activity filters, demo requests, and an unreachable vector store shown as 
   await expect(page.locator('.adm-note')).toHaveText('asha@example.org approved and emailed.');
   await sections(page).getByRole('button', {name: 'Database'}).click();
   await expect(page.locator('.adm-tile').filter({hasText: 'VECTORS'})).toContainText('connection refused');
+});
+
+test('a new environment, before its first upload, shows an empty vector store rather than an error', async ({page}) => {
+  await adminApi(page, {vectorsEmpty: true});
+  await signedIn(page);
+  await page.goto('admin/#this/database');
+  const tile = page.locator('.adm-tile').filter({hasText: 'VECTORS'});
+  await expect(tile).toContainText('chunks_dev · no documents yet; created on the first upload');
+  await expect(tile.locator('strong')).toHaveText('0');
+  await expect(tile).not.toContainText('unavailable');
 });
 
 test("someone who isn't the admin, and an environment without the admin features yet", async ({page}) => {

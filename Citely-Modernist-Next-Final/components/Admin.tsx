@@ -827,7 +827,9 @@ function Database({ env }: { env: AdminEnv }) {
       <div className="adm-tiles">
         <Tile label="DATABASE" value={bytes(d.bytes)} note={`${d.engine} · last write ${ago(d.modified_at)}`} />
         <Tile label="FILE STORAGE" value={disk ? bytes(disk.used_bytes) : "—"} note={disk ? `of ${bytes(disk.total_bytes)} (${Math.round((disk.used_bytes / disk.total_bytes) * 100)}% used)` : "unknown"} />
-        <Tile label="VECTORS" value={v?.error ? "unavailable" : v?.points ?? "—"} note={v?.error ? v.error : `${v?.collection} · ${v?.status}`} />
+        {/* "empty": a new environment, whose collection the first upload creates. */}
+        <Tile label="VECTORS" value={v?.error ? "unavailable" : v?.points ?? "—"}
+          note={v?.error ? v.error : v?.status === "empty" ? `${v.collection} · no documents yet; created on the first upload` : `${v?.collection} · ${v?.status}`} />
       </div>
       <div className="adm-two">
         <section className="adm-card"><span className="adm-label">TABLES</span>
