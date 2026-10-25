@@ -465,9 +465,15 @@ def database(request: Request) -> dict:
     if service is not None:
         name = service.settings.qdrant_collection
         try:
-            info = service.qdrant.get_collection(name)
-            vectors = {"collection": name, "status": str(info.status), "points": info.points_count,
-                       "indexed": info.indexed_vectors_count, "segments": info.segments_count}
+            # A new environment has no collection until its first upload creates
+            # it; that is an empty store, not a fault. An unreachable Qdrant still
+            # raises here and is reported below.
+            if not service.qdrant.collection_exists(name):
+                vectors = {"collection": name, "status": "empty", "points": 0, "indexed": 0, "segments": 0}
+            else:
+                info = service.qdrant.get_collection(name)
+                vectors = {"collection": name, "status": str(info.status), "points": info.points_count,
+                           "indexed": info.indexed_vectors_count, "segments": info.segments_count}
         except Exception as exc:  # noqa: BLE001
             # Qdrant down or unreachable is exactly what this page must show,
             # so it is reported (and logged) rather than failing the whole page.
