@@ -137,7 +137,7 @@ MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", str(50 * 1024 * 1024)))
 # Bump this to re-prompt every signed-in user for consent, even ones who
 # already accepted an older version — db.has_accepted_privacy_policy compares
 # against this exact string, not just "accepted at all".
-PRIVACY_POLICY_VERSION = os.getenv("PRIVACY_POLICY_VERSION", "1.1")
+PRIVACY_POLICY_VERSION = os.getenv("PRIVACY_POLICY_VERSION", "1.2")
 
 
 def _checked_upload_size(file: UploadFile) -> None:
@@ -236,6 +236,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         collection_exists=app.state.collection_exists,
     )
     activity.requests_counter.start()
+    # Tags documents uploaded before automatic tagging, once, in the background.
+    from APP.categorize import backlog as categorize_backlog
+    app.state.categorize_backlog = categorize_backlog.start(service)
     activity.record("server.start", detail={
         "startup_ms": round((datetime.now(timezone.utc) - activity.STARTED_AT).total_seconds() * 1000),
         "revision": os.getenv("CONTAINER_APP_REVISION"), "commit": os.getenv("DEPLOYED_COMMIT"),
@@ -246,6 +249,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if app.state.evidence_worker:
             app.state.evidence_worker.stop()
         app.state.dependency_monitor.stop()
+        if app.state.categorize_backlog:
+            app.state.categorize_backlog.stop()
         activity.requests_counter.stop()
         logger.info("shutdown_complete")
 

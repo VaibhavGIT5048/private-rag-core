@@ -24,15 +24,18 @@ export type MockOptions = {
   /** Account behaviour: its status, whether sign-in asks for the emailed code
    *  (123456 is right; TRUSTED skips it), and a workspace refusing it (403). */
   account?: {status?: 'approved' | 'pending' | 'declined'; codeRequired?: boolean; blocked?: 'pending' | 'declined' | 'suspended'};
+  /** The server's automatic category tag by file name, as /documents and a finished upload report it. */
+  categories?: Record<string, string>;
 };
 
 /** The trusted-browser token the mock hands out and accepts. */
 export const TRUSTED = 'trusted-browser-token-0123456789abcdef';
 
 export async function mockApi(page: Page, opts: MockOptions = {}) {
-  const docs = [
-    {id: 'doc1', filename: 'Alpha report.txt', pages: 1, ingested_at: '2026-10-01'},
-    {id: 'doc2', filename: 'Beta report.txt', pages: 1, ingested_at: '2026-10-01'},
+  const tagged = (filename: string) => opts.categories?.[filename] ? {category_label: opts.categories[filename]} : {};
+  const docs: {id: string; filename: string; pages: number; ingested_at: string; category_label?: string}[] = [
+    {id: 'doc1', filename: 'Alpha report.txt', pages: 1, ingested_at: '2026-10-01', ...tagged('Alpha report.txt')},
+    {id: 'doc2', filename: 'Beta report.txt', pages: 1, ingested_at: '2026-10-01', ...tagged('Beta report.txt')},
   ];
   // POST /me/presence, in arrival order: {state, browser, tab, seq, first?, timezone?, path?}.
   const presence: any[] = [];
@@ -44,7 +47,7 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
     : signedInAs(email);
   const records = new Map<string, {value: any; revision: number}>([
     ['catalog', {value: {orgs: [{id: 'personal', name: 'Personal', spaces: [{id: 'org', name: 'My workspace', folders: [],
-      docs: docs.map(d => ({...d, name: d.filename, status: 'Ready', folder: null}))}]}]}, revision: 1}],
+      docs: docs.map(({category_label, ...d}) => ({...d, name: d.filename, status: 'Ready', folder: null}))}]}]}, revision: 1}],
   ]);
   const notes = new Map<string, {content: string; revision: number}>([
     ['org:doc1', {content: 'Notes for ALPHA', revision: 1}],
@@ -94,8 +97,8 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
     if (path.startsWith('/ingest/jobs/')) {
       const job = [...jobs.values()].find(j => j.id === path.slice('/ingest/jobs/'.length));
       if (!job) return route.fulfill({status: 404, json: {detail: 'Job not found'}});
-      if (!docs.some(d => d.id === job.doc)) docs.push({id: job.doc, filename: job.filename, pages: 1, ingested_at: '2026-10-04'});
-      return route.fulfill({status: 200, json: {job_id: job.id, status: 'succeeded', filename: job.filename, result: {document_id: job.doc, pages: 1}, created_at: 0, updated_at: 0}});
+      if (!docs.some(d => d.id === job.doc)) docs.push({id: job.doc, filename: job.filename, pages: 1, ingested_at: '2026-10-04', ...tagged(job.filename)});
+      return route.fulfill({status: 200, json: {job_id: job.id, status: 'succeeded', filename: job.filename, result: {document_id: job.doc, pages: 1, ...tagged(job.filename)}, created_at: 0, updated_at: 0}});
     }
     if (path === '/state/catalog' && method === 'PUT' && opts.catalogPutDelayMs) await new Promise(r => setTimeout(r, opts.catalogPutDelayMs));
     if (path === '/state/catalog' && method === 'PUT' && opts.catalogPutLostOnce && !failed.has('lost-catalog')) {
