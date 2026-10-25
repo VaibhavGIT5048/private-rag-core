@@ -187,8 +187,8 @@ test('signs in with the emailed code, keeps this browser trusted, and shows the 
   await questions.locator('svg g').nth(5).hover();
   await expect(questions.locator('.adm-chart-read')).toContainText(': 5');
   await expect(questions.locator('table.sr-only tr')).toHaveCount(14);
-  // Only the admin sign-in and API were called, plus one health read on opening that starts
-  // waking a sleeping server while the password is typed (no session reads, no polling).
+  // Only the admin sign-in and API were called, plus one health read on opening that checks
+  // the server can be reached while the password is typed (no session reads, no polling).
   expect(api.log.filter(r => !r.path.startsWith('/admin/') && !r.path.startsWith('/auth/login')).map(r => r.path)).toEqual(['/health']);
   expect(api.log[0].path).toBe('/health');
   // The place is kept across reloads.
@@ -200,7 +200,7 @@ test('signs in with the emailed code, keeps this browser trusted, and shows the 
   await expect(page.getByRole('heading', {name: 'Activity'})).toBeVisible();
   await page.goBack();
   await expect(page.getByRole('heading', {name: 'Server'})).toBeVisible();
-  await expect(page.locator('.adm-tile').filter({hasText: 'COLD STARTS'})).toContainText('4 in 7 days');
+  await expect(page.locator('.adm-tile').filter({hasText: 'SERVER STARTS'})).toContainText('4 in 7 days');
 });
 
 test('approving and declining from Pending review', async ({page}) => {
@@ -352,7 +352,7 @@ test('switching back to a section shows what it last loaded at once, while it re
   await sections(page).getByRole('button', {name: 'Users'}).click();
   await expect(page.getByRole('heading', {name: 'Users'})).toBeVisible();
   await sections(page).getByRole('button', {name: 'Overview'}).click();
-  // The refresh is slow (a waking server), but the overview is there straight away.
+  // The refresh is slow, but the overview is there straight away.
   await expect(page.locator('.adm-tile').filter({hasText: 'MEMBERS'})).toBeVisible({timeout: 1000});
 });
 
@@ -512,7 +512,8 @@ test('uptime: both checks with daily history and problems, and Check now', async
   await expect(site).toContainText('87 ms');
   await expect(site).toContainText('Connection Timeout');
   await expect(apiBox).toContainText('100% up · checked daily');
-  await expect(apiBox).toContainText('29.4 s (includes waking the server)');
+  await expect(apiBox).toContainText('29.4 s');
+  await expect(card).not.toContainText(/wak/i);
   await expect(apiBox).toContainText('No problems in 30 days.');
   await expect(site.locator('.adm-days i')).toHaveCount(30);
   await expect(site.locator('.adm-days i.none')).toHaveCount(27);             // before the checks existed: no data, not "up"
@@ -694,4 +695,14 @@ test('an address changed right after the console moved is followed, never overwr
   await expect(page.getByRole('heading', {name: 'Server', exact: true})).toBeVisible();
   await page.goto('admin/#this/activity');
   await expect(page.getByRole('heading', {name: 'Activity', exact: true})).toBeVisible();
+});
+
+test('the console opens under the Citely loader, which leaves once the overview is there', async ({page}) => {
+  await adminApi(page);
+  await signedIn(page);
+  await page.route(/\/admin\/overview/, async r => { await new Promise(res => setTimeout(res, 800)); return r.fallback(); });
+  await page.goto('admin/');
+  await expect(page.locator('[data-citely-loader="admin"]')).toBeVisible();
+  await expect(page.locator('.adm-tile').filter({hasText: 'MEMBERS'})).toBeVisible();
+  await expect(page.locator('[data-citely-loader]')).toHaveCount(0, {timeout: 5000});
 });

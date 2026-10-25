@@ -6,10 +6,12 @@
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ThemeButton } from "./Shell";
+import CitelyLoader from "./CitelyLoader";
 import { asset } from "@/lib/config";
 import { AdminError, FRESH_MS, adminEnvs, api, cached, emailFor, enterCode, googleCallback, googleEnabled, googleUrl, load, remember, resendCode,
   signIn, signOutOf, tokenFor, sharedNote, type AdminEnv } from "@/lib/admin";
 import { whilePresent } from "@/lib/presence.mjs";
+import { capacityGuide, formatMb } from "@/lib/capacity.mjs";
 
 type Section = "overview" | "traffic" | "limits" | "pending" | "users" | "activity" | "requests" | "samples" | "database" | "server";
 const SECTIONS: [Section, string][] = [["overview", "Overview"], ["traffic", "Traffic"], ["limits", "Limits"], ["pending", "Pending review"], ["users", "Users"], ["activity", "Activity"],
@@ -75,12 +77,8 @@ function Tile({ label, value, note }: { label: string; value: ReactNode; note?: 
 function Problem({ error, retry }: { error: string; retry?: () => void }) {
   return <div className="adm-problem" role="alert"><p>{error}</p>{retry && <button className="adm-btn" onClick={retry}>Try again</button>}</div>;
 }
-/** "Loading…", and after a few seconds the likely reason: a server that
- *  sleeps when idle is starting (~30 s). */
 function Loading() {
-  const [slow, setSlow] = useState(false);
-  useEffect(() => { const t = setTimeout(() => setSlow(true), 2500); return () => clearTimeout(t); }, []);
-  return <p className="adm-muted" role="status">{slow ? "Waking the server… this usually takes under a minute." : "Loading…"}</p>;
+  return <p className="adm-muted" role="status">Loading…</p>;
 }
 
 /** One series of daily counts as thin bars, with a hover readout and a table
@@ -233,7 +231,8 @@ const view = {
 };
 /** What each section shows first, for prefetching it in the other environments. */
 const SECTION_VIEWS: Record<Section, (env: AdminEnv) => View[]> = {
-  overview: (e) => [view.overview(e), view.notifications(e)], traffic: (e) => [view.traffic(e, 14)], limits: (e) => [view.limits(e)],
+  overview: (e) => [view.overview(e), view.notifications(e)], traffic: (e) => [view.traffic(e, 14)],
+  limits: (e) => [view.limits(e), ...(e.id === "prod" ? [view.overview(e), view.database(e)] : [])],
   pending: (e) => [view.users(e, "", "pending"), view.notifications(e)], users: (e) => [view.users(e, "", "members")], activity: (e) => [view.events(e, "")],
   requests: (e) => [view.requests(e)], samples: (e) => [view.samples(e)], database: (e) => [view.database(e)],
   server: (e) => [view.server(e), view.uptime(e), view.notifications(e)],
@@ -355,7 +354,7 @@ function NotificationsCard({ env }: { env: AdminEnv }) {
 
 /** Reloads every 30 s while the console is visible and in use (who is
  *  online changes by the minute). Stops 10 minutes after the last input, so
- *  a console left open never keeps a server awake. */
+ *  a console left open doesn't keep polling. */
 function useLiveRefresh(reload: () => unknown, enabled = true) {
   const latest = useRef(reload);
   latest.current = reload;
@@ -528,6 +527,7 @@ function Limits({ env }: { env: AdminEnv }) {
       </div>
       {note && <p className="adm-note" role="status">{note}</p>}
       <ResetOneAccount env={env} />
+      {env.id === "prod" && <CapacityGuide env={env} limitMb={data.limits.storage_mb ?? data.storage_default_mb ?? null} largestFileMb={data.limits.max_upload_mb} />}
     </form>
   );
 }
@@ -583,6 +583,55 @@ function ClearSharedToday({ env }: { env: AdminEnv }) {
       <button type="button" className="adm-btn" disabled={busy} onClick={run}>{busy ? "Working…" : "Clear today's shared count"}</button>
       {note && <p className="adm-note" role="status">{note}</p>}
     </div>
+  );
+}
+
+/** Production only (dev and hack are for testing): how much storage each
+ *  account can be allowed for a number of accounts, from the size of this
+ *  server's volume (lib/capacity.mjs has the reasoning). Read-only. */
+function CapacityGuide({ env, limitMb, largestFileMb }: { env: AdminEnv; limitMb: number | null; largestFileMb?: number }) {
+  const overview = useLoad(view.overview(env), [env.id]), database = useLoad(view.database(env), [env.id]);
+  const users: number | null = overview.data ? overview.data.users.members ?? overview.data.users.total : null;
+  const guide = capacityGuide({ totalBytes: database.data?.storage?.disk?.total_bytes ?? null, users, limitMb, largestFileMb: largestFileMb ?? null });
+  const measuring = !database.data && !database.error;
+  return (
+    <section className="adm-card" aria-label="Capacity guide">
+      <span className="adm-label">CAPACITY GUIDE</span>
+      <p className="adm-muted">
+        {measuring ? "Reading this server’s volume… " : guide.volume.source === "server" ? `Based on this server’s ${guide.volume.gb} GB volume` : `Based on the planned ${guide.volume.gb} GB volume`}
+        {measuring ? null : <>, with a quarter kept free: {formatMb(guide.budgetBytes / 1048576)} for people&rsquo;s data. The storage allowance counts original files only; with their extracted text, search index and vectors, documents take about 3&times; that.</>}
+        {users != null && <> This server has <strong>{users} {users === 1 ? "account" : "accounts"}</strong>.</>}
+      </p>
+      {database.error && <p className="adm-error">Couldn&rsquo;t read this server&rsquo;s volume ({database.error}), so this uses the planned size.</p>}
+      {overview.error && <p className="adm-error">Couldn&rsquo;t count the accounts: {overview.error}</p>}
+      {guide.warning && (
+        <div className="adm-banner" role="alert">
+          <p><strong>Your current limit ({formatMb(guide.warning.limitMb)}) is above the safe value for {guide.warning.users} {guide.warning.users === 1 ? "user" : "users"} ({formatMb(guide.warning.safeMb)}).</strong>{" "}
+            That is fine while most people use a fraction of their allowance; if everyone filled it, the disk would run out.</p>
+        </div>
+      )}
+      <div className="adm-table-wrap">
+        <table className="adm-table">
+          <thead><tr><th scope="col">Users</th><th scope="col" className="num">Minimum</th><th scope="col">Safe range</th><th scope="col" className="num">Maximum</th><th scope="col" className="num">Suggested</th></tr></thead>
+          <tbody>{guide.rows.map((r, i) => (
+            <tr key={r.users} className={guide.nearest === i ? "on" : undefined} aria-current={guide.nearest === i ? "true" : undefined}>
+              <td>{r.users}{guide.nearest === i && <span className="adm-tag">closest to now</span>}</td>
+              <td className="num">{formatMb(r.minimumMb)}</td>
+              <td>{r.belowMinimum ? <span className="adm-error" title="Even the minimum isn't safe for this many accounts if everyone fills it">up to {formatMb(r.safeMb)} (below the minimum)</span> : `${formatMb(r.minimumMb)} – ${formatMb(r.safeMb)}`}</td>
+              <td className="num">{formatMb(r.maximumMb)}</td>
+              <td className="num" title={`${Math.floor(r.suggestedMb)} MB in the storage allowance`}><strong>{formatMb(r.suggestedMb)}</strong></td>
+            </tr>))}
+          </tbody>
+        </table>
+      </div>
+      <p className="adm-fine">
+        Minimum: room for ten files at the largest size an account may upload{largestFileMb ? ` (${largestFileMb} MB)` : ""}, and never under 100 MB; less and the workspace can&rsquo;t hold a real set of documents.
+        Safe range: from the minimum up to what everyone can have even if every account fills it.
+        Maximum: what the disk holds if people use about a fifth of their allowance on average, as accounts typically do; above it is overcommitting.
+        Suggested: the safe value, or twice it above 50 accounts (everyone filling their allowance at once is unlikely). The storage allowance above is in MB (1 GB = 1024 MB).
+      </p>
+      <p className="adm-fine">Uploads and questions are limited by the Cloudflare daily embedding allowance and the Azure OpenAI cost, not by disk: set those with the daily limits above.</p>
+    </section>
   );
 }
 
@@ -849,11 +898,10 @@ function Database({ env }: { env: AdminEnv }) {
 const every = (s: number) => (s === 3600 ? "checked hourly" : s === 86400 ? "checked daily" : s % 3600 === 0 ? `checked every ${s / 3600} h` : `checked every ${Math.round(s / 60)} min`);
 const STATUS_CLASS: Record<string, string> = { up: "up", down: "down", "seems down": "degraded", paused: "pending", "not checked yet": "pending" };
 const pct = (v?: number | null) => (v == null ? "—" : (v >= 99.995 ? "100" : v.toFixed(2)) + "%");
-/** A response time; an API answer over a few seconds was a sleeping server waking. */
-const responseText = (ms: number | null | undefined, kind: string) => {
+const responseText = (ms: number | null | undefined) => {
   if (ms == null) return "no result yet";
   if (ms < 1000) return `${ms} ms`;
-  return `${(ms / 1000).toFixed(1)} s${kind === "api" && ms > 5000 ? " (includes waking the server)" : ""}`;
+  return `${(ms / 1000).toFixed(1)} s`;
 };
 const dayClass = (u: number | null) => (u == null ? "none" : u >= 99.995 ? "ok" : u >= 95 ? "warn" : "bad");
 
@@ -866,14 +914,13 @@ function UptimeCard({ env }: { env: AdminEnv }) {
     const started = performance.now();
     let apiResult: any, site: any;
     try {
-      await api.health(env, 90_000);
+      await api.health(env, 30_000);
       apiResult = { ok: true, ms: Math.round(performance.now() - started) };
     } catch (e) { apiResult = { ok: false, ms: Math.round(performance.now() - started), error: (e as Error).message }; }
     if (apiResult.ok) {
       try {
         const r = await api.uptimeCheck(env);
         site = { ...r.website, from: "the server" };
-        apiResult.woke = r.api.uptime_seconds < apiResult.ms / 1000 + 60 && apiResult.ms > 5000;
       } catch (e) { site = { ok: false, error: (e as Error).message, from: "the server" }; }
     } else if (env.site) {
       // The API is unreachable, so check the website from this browser instead.
@@ -893,13 +940,13 @@ function UptimeCard({ env }: { env: AdminEnv }) {
     <section className="adm-card adm-uptime" aria-label="Uptime">
       <div className="adm-row spread">
         <span className="adm-label">UPTIME · CHECKED BY UPTIMEROBOT · LAST {data.days} DAYS</span>
-        <button className="adm-btn small" onClick={runCheck} disabled={checking}>{checking ? "Checking… (a sleeping server takes ~30 s)" : "Check now"}</button>
+        <button className="adm-btn small" onClick={runCheck} disabled={checking}>{checking ? "Checking…" : "Check now"}</button>
       </div>
       {check && (
         <div className="adm-check-result" role="status">
           <strong>Checked {when(check.at)}</strong>
-          <span><Status value={check.api.ok ? "up" : "down"} /> API {check.api.ok ? `answered in ${responseText(check.api.ms, "api")}` : `didn’t answer: ${check.api.error}`}{check.api.woke ? " — it was asleep, so this included the wake-up" : ""}</span>
-          {check.website && <span><Status value={check.website.ok ? "up" : "down"} /> Website {check.website.ok ? `answered in ${responseText(check.website.ms, "website")}${check.website.status_code ? ` (HTTP ${check.website.status_code})` : ""}` : `failed: ${check.website.error}`} · checked from {check.website.from}</span>}
+          <span><Status value={check.api.ok ? "up" : "down"} /> API {check.api.ok ? `answered in ${responseText(check.api.ms)}` : `didn’t answer: ${check.api.error}`}</span>
+          {check.website && <span><Status value={check.website.ok ? "up" : "down"} /> Website {check.website.ok ? `answered in ${responseText(check.website.ms)}${check.website.status_code ? ` (HTTP ${check.website.status_code})` : ""}` : `failed: ${check.website.error}`} · checked from {check.website.from}</span>}
         </div>
       )}
       <div className="adm-two">
@@ -907,7 +954,7 @@ function UptimeCard({ env }: { env: AdminEnv }) {
           <div key={m.id} className="adm-monitor">
             <div className="adm-row spread"><div><strong>{m.kind === "api" ? "API" : "Website"}</strong> <span className="adm-muted">{m.url.replace(/^https?:\/\//, "").replace(/\/$/, "")}</span></div><Status value={STATUS_CLASS[m.status] || m.status} /></div>
             <p className="adm-big">{pct(m.uptime_30d)} <small>up · {every(m.interval_s)}</small></p>
-            <p className="adm-muted">Last check {ago(m.last_check_at)} · {responseText(m.last_response_ms, m.kind)}</p>
+            <p className="adm-muted">Last check {ago(m.last_check_at)} · {responseText(m.last_response_ms)}</p>
             <div className="adm-days" role="img" aria-label={`${m.kind === "api" ? "API" : "Website"} uptime per day: ${m.daily.filter((d: any) => d.uptime != null).length} days with data`}>
               {m.daily.map((d: any) => <i key={d.day} className={dayClass(d.uptime)} title={`${new Date(d.day).toLocaleDateString([], { day: "numeric", month: "short" })}: ${d.uptime == null ? "no data (not checked yet)" : pct(d.uptime) + " up"}`} />)}
             </div>
@@ -918,7 +965,7 @@ function UptimeCard({ env }: { env: AdminEnv }) {
           </div>
         ))}
       </div>
-      <p className="adm-fine">Alerts go to the Citely inbox. The API is checked once a day because each check can wake the server; use Check now for an immediate look.</p>
+      <p className="adm-fine">Alerts go to the Citely inbox. Use Check now for an immediate look.</p>
     </section>
   );
 }
@@ -934,7 +981,7 @@ function Server({ env }: { env: AdminEnv }) {
       <NotificationsCard key={env.id} env={env} />
       <div className="adm-tiles">
         <Tile label="STATUS" value={<Status value={data.readiness === "ready" ? "ready" : data.readiness || "up"} />} note={`up ${duration(data.uptime_seconds)}`} />
-        <Tile label="COLD STARTS" value={data.cold_starts_24h} note={`${data.cold_starts_7d} in 7 days · avg start ${data.average_startup_ms != null ? (data.average_startup_ms / 1000).toFixed(1) + " s" : "—"}`} />
+        <Tile label="SERVER STARTS" value={data.cold_starts_24h} note={`${data.cold_starts_7d} in 7 days · avg start ${data.average_startup_ms != null ? (data.average_startup_ms / 1000).toFixed(1) + " s" : "—"}`} />
         <Tile label="ERRORS (24 H)" value={data.errors_24h} note={`${data.requests_since_start.requests} requests since start`} />
         <Tile label="MEMORY PEAK" value={data.memory_peak_mb + " MB"} note={`Python ${data.python}`} />
       </div>
@@ -1005,10 +1052,18 @@ export default function AdminApp() {
   // theme included).
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
-  return mounted ? <Console /> : <div className="adm" aria-busy="true" />;
+  // The loader covers the console until it knows what to show for the
+  // environment on screen (its data, the sign-in form, or why it can't);
+  // the console renders underneath, so fading the loader reveals it.
+  const [settled, setSettled] = useState(false), [loaderGone, setLoaderGone] = useState(false);
+  const settle = useCallback(() => setSettled(true), []);
+  return <>
+    {mounted ? <Console onSettled={settle} /> : <div className="adm" aria-busy="true" />}
+    {!loaderGone && <CitelyLoader kind="admin" ready={settled} onDone={() => setLoaderGone(true)} />}
+  </>;
 }
 
-function Console() {
+function Console({ onSettled }: { onSettled: () => void }) {
   const envs = useMemo(() => adminEnvs(), []);
   // The place in the address (#dev/users), if it names a real environment and section.
   const readPlace = useCallback(() => {
@@ -1024,7 +1079,11 @@ function Console() {
   const [states, setStates] = useState<Record<string, EnvState>>({});
   const [problem, setProblem] = useState(""), [tick, setTick] = useState(0);
   const [googleCode, setGoogleCode] = useState<{ env: string; challenge: Challenge } | null>(null);
-  const [finishing, setFinishing] = useState<string | null>(null);
+  // Back from Google with a code: finishing that sign-in starts at once.
+  const [finishing, setFinishing] = useState<string | null>(() => {
+    const p = new URLSearchParams(location.search), st = p.get("state") || "";
+    return st.startsWith("admin:") && p.get("code") && !p.get("error") ? st.split(":")[1] : null;
+  });
   const [activityType, setActivityType] = useState("");
   const showNotices = () => { setActivityType("admin.notified"); setSection("activity"); };
   const env = envs.find((e) => e.id === envId) || envs[0];
@@ -1109,14 +1168,12 @@ function Console() {
     }
   }, [noteTrouble, setStateOf]);
 
-  // Keep every signed-in environment's server awake while the console is in
-  // use: each sleeps ~5 minutes after its last request and takes ~30 s to
-  // start again. Every 3 minutes, only while this tab is visible and has had
-  // input in the last 10 minutes (then they are left to sleep): the
-  // environment on screen gets a health read, the others a refresh of the
-  // section on screen, which keeps them awake and their data ready. On
-  // opening, servers not signed in to are woken once too, so signing in to
-  // one finds it up.
+  // Keep every signed-in environment's data ready and its reachability shown
+  // while the console is in use. Every 3 minutes, only while this tab is
+  // visible and has had input in the last 10 minutes: the environment on
+  // screen gets a health read, the others a refresh of the section on screen.
+  // On opening, servers not signed in to are checked once too, so a server
+  // that can't be reached shows on its tab.
   const where = useRef({ envId, section });
   where.current = { envId, section };
   useEffect(() => {
@@ -1127,12 +1184,11 @@ function Console() {
         for (const e of envs) {
           const signed = !!tokenFor(e.id);
           if (e.id !== current && signed) prefetch(e, current === "all" ? "overview" : s, 0);
-          // The one on screen is kept awake (on opening, its signed-in check
-          // wakes it). One you're not signed in to elsewhere gets a single
-          // wake-up when the console opens, not every few minutes: nobody is
-          // using it, and the servers are paid by the second.
+          // The one on screen is checked (on opening, its signed-in check
+          // covers it). One you're not signed in to elsewhere gets a single
+          // check when the console opens, not every few minutes: nobody is using it.
           else if (e.id === current ? !first || !signed : first)
-            api.health(e, 90_000).then(() => noteTrouble(e.id, ""), (err: AdminError) => noteTrouble(e.id, err.message));
+            api.health(e, 30_000).then(() => noteTrouble(e.id, ""), (err: AdminError) => noteTrouble(e.id, err.message));
         }
         first = false;
       },
@@ -1166,6 +1222,8 @@ function Console() {
     });
     return () => { live = false; };
   }, [env, all, tick, setState]);
+
+  useEffect(() => { if (all || (state !== "checking" && !finishing)) onSettled(); }, [all, state, finishing, onSettled]);
 
   const pick = (id: string) => { setEnvId(id); setProblem(""); };
   const signOut = () => { signOutOf(env.id); setState("signin"); };
