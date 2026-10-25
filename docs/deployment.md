@@ -2,33 +2,51 @@
 
 | | dev (review) | prod (live) |
 |---|---|---|
-| **Frontend** | `https://citelyapp.tech/dev/` | `https://citelyapp.tech/` |
-| **Backend** | `rag-api-staging` (Azure Container Apps) | `rag-api` (Azure Container Apps) |
+| **Frontend** | `https://dev.citelyapp.tech/` (Cloudflare Pages) | `https://citelyapp.tech/` (GitHub Pages) |
+| **Backend** | `https://dev-api.citelyapp.tech` | `https://api.citelyapp.tech` |
 | **Built from** | `develop` | `main` |
 
-Frontend is on **GitHub Pages**, served from the custom domain `citelyapp.tech`
-(repo Settings → Pages → Custom domain); backend is on **Azure Container Apps**.
-DNS lives at Name.com — 4 apex A-records to GitHub's Pages IPs, plus a `www`
-CNAME to `<owner>.github.io.` (kept for anyone who types `www.`; GitHub
-redirects it to the apex).
+Both backends run side by side on one **Oracle Cloud Infrastructure** Always
+Free VM in **eu-frankfurt-1 (Frankfurt, Germany)**, each with its own data
+volume (SQLite database, uploaded originals, extracted text and BM25 indexes),
+its own self-hosted Qdrant and its own in-memory Redis cache, behind one Caddy
+for HTTPS. How the VM is set up and deployed is in
+[`deploy/oracle/README.md`](../deploy/oracle/README.md).
 
-## How the two frontend URLs work
+Azure Container Apps, Azure Files, Qdrant Cloud and Upstash Redis no longer
+hold dev or prod data and are being retired. The hackathon environment
+(`hack.citelyapp.tech`, created by `scripts/hack_env.sh`) still runs on Azure
+Container Apps with Azure Files and a Qdrant Cloud collection until it is
+deleted.
 
-GitHub Pages publishes exactly **one artifact per repository**, so both
-environments are produced in a single workflow run: it checks out `main` and
-`develop` separately, builds each with its own `BASE_PATH` (empty for prod —
-the custom domain puts it at the site root — and `/dev` for dev), and
-publishes them together.
+External services the backend still calls: Azure OpenAI (answers),
+Azure Communication Services (email), Azure AI Document Intelligence and, if
+`MISTRAL_API_KEY` is set, Mistral OCR (text from scans and images), and
+Cloudflare Workers AI (bge-m3 embeddings).
+
+The prod frontend is on **GitHub Pages**, served from the custom domain
+`citelyapp.tech` (repo Settings → Pages → Custom domain); dev and the admin
+console (`admin.citelyapp.tech`) are on **Cloudflare Pages**. DNS lives at
+Name.com — 4 apex A-records to GitHub's Pages IPs, plus a `www` CNAME to
+`<owner>.github.io.` (kept for anyone who types `www.`; GitHub redirects it to
+the apex).
+
+## How the frontends are published
+
+GitHub Pages publishes exactly **one artifact per repository**, so a single
+workflow run (`deploy-frontend.yml`) checks out `main` and `develop`
+separately and builds each from its own source: prod from `main` for GitHub
+Pages, dev (and the admin console) from `develop` for Cloudflare Pages. Old
+`citelyapp.tech/dev/` links forward to the same page on `dev.citelyapp.tech`.
 
 The consequence to understand: a push to `develop` *does* republish prod — but
 it rebuilds prod **from `main`**, so live content only changes when `main`
 changes. **Merging to `main` is the promotion step.** Nothing reaches prod
 merely because dev moved.
 
-The backend has no such constraint (two independent Container Apps), so there
-production is strictly manual: `develop` auto-deploys to `rag-api-staging`,
-and `rag-api` only moves via Actions → *Deploy backend to Azure* → Run
-workflow → `target: production`.
+The backend follows the same merges (`deploy-oracle.yml`): a merge to
+`develop` deploys dev, and a merge to `main` deploys prod, using only an image
+that already ran on dev.
 
 ---
 
@@ -39,56 +57,38 @@ scheme, no trailing slash:
 
 | Variable | Value |
 |---|---|
-| `DEV_API_BASE_URL` | `https://rag-api-staging.<...>.azurecontainerapps.io` |
-| `PROD_API_BASE_URL` | `https://rag-api.<...>.azurecontainerapps.io` |
-
-Get the backend FQDNs:
-
-```bash
-az login
-for app in rag-api-staging rag-api; do
-  az containerapp show -n $app -g rag-api-rg \
-    --query properties.configuration.ingress.fqdn -o tsv
-done
-```
+| `DEV_API_BASE_URL` | `https://dev-api.citelyapp.tech` |
+| `PROD_API_BASE_URL` | `https://api.citelyapp.tech` |
 
 Pages must be set to **GitHub Actions** as its source (Settings → Pages →
 Build and deployment → Source), not "Deploy from a branch".
 
 ## 2. Backend CORS — do this before testing sign-in
 
-The browser calls the API from the Pages origin. Both environments share the
-*same* origin (`https://citelyapp.tech`) because they differ only by path, and
-CORS is origin-based — paths are not part of an origin. So each backend allows
-that one origin (the old `github.io` origin is kept temporarily too, since it
-still 301-redirects there and some cached links/bookmarks will hit it first):
+The browser calls the API from the site's origin, so each backend allows its
+own site's origin. `CORS_ALLOWED_ORIGINS` is set in
+`deploy/oracle/settings/<env>.env`, which every deploy applies:
 
-```bash
-az containerapp update -n rag-api-staging -g rag-api-rg \
-  --set-env-vars CORS_ALLOWED_ORIGINS="https://vaibhavgit5048.github.io,http://localhost:3000,https://citelyapp.tech,http://citelyapp.tech"
-
-az containerapp update -n rag-api -g rag-api-rg \
-  --set-env-vars CORS_ALLOWED_ORIGINS="https://vaibhavgit5048.github.io,https://citelyapp.tech,http://citelyapp.tech"
+```
+dev   https://dev.citelyapp.tech,https://citelyapp.tech,https://admin.citelyapp.tech,http://localhost:3000
+prod  https://vaibhavgit5048.github.io,https://citelyapp.tech,http://citelyapp.tech,https://admin.citelyapp.tech
 ```
 
-The `http://citelyapp.tech` entry is temporary: GitHub hasn't issued the
-domain's HTTPS certificate yet, so the site briefly serves over plain HTTP.
-Remove it once "Enforce HTTPS" is on in Settings → Pages.
+The admin console calls each environment's API, so both allow
+`https://admin.citelyapp.tech`. `localhost:3000` stays on dev only, so local
+work talks to the dev backend.
 
-Note this means CORS alone cannot keep the dev site off the prod API — the
-separation comes from each build being compiled with its own
-`NEXT_PUBLIC_API_BASE_URL`, not from the browser refusing the call.
-
-`localhost:3000` stays on dev only, so local work talks to the dev backend.
+Note that CORS alone cannot keep a site off the wrong API — the separation
+comes from each build being compiled with its own `NEXT_PUBLIC_API_BASE_URL`.
 
 ## 3. OAuth — sign-in breaks the moment a redirect URL is wrong
 
 Providers only redirect to **registered** URLs. Because dev and prod are
-different *paths* on the same host, they need different callback URLs:
+different hosts, they need different callback URLs:
 
 ```
 prod  https://citelyapp.tech/auth/callback/
-dev   https://citelyapp.tech/dev/auth/callback/
+dev   https://dev.citelyapp.tech/auth/callback/
 ```
 
 A mismatch fails at the provider's consent screen with
@@ -100,7 +100,7 @@ A mismatch fails at the provider's consent screen with
 | App | Homepage | Authorization callback URL |
 |---|---|---|
 | prod | `https://citelyapp.tech/` | `https://citelyapp.tech/auth/callback/` |
-| dev | `https://citelyapp.tech/dev/` | `https://citelyapp.tech/dev/auth/callback/` |
+| dev | `https://dev.citelyapp.tech/` | `https://dev.citelyapp.tech/auth/callback/` |
 
 Local development also uses the **dev** app, and GitHub permits only one
 callback per app — so swap in `http://localhost:3000/auth/callback/` while
@@ -112,7 +112,7 @@ Authorised redirect URIs):
 
 ```
 https://citelyapp.tech/auth/callback/
-https://citelyapp.tech/dev/auth/callback/
+https://dev.citelyapp.tech/auth/callback/
 http://localhost:3000/auth/callback/
 ```
 
@@ -122,20 +122,22 @@ dev GitHub app's pair, prod uses the prod app's: `GITHUB_CLIENT_ID`,
 
 ## 4. Remaining backend secrets
 
-From the local `.env` (the reconciled source of truth):
+Secrets live only on the VM, in `/opt/citely/env/<env>/app.env` (owned by
+`github-runner`, mode 600, never committed); `settings/<env>.env` is applied
+over it on every deploy. Among them:
 
-```bash
-az containerapp update -n rag-api-staging -g rag-api-rg --set-env-vars \
-  JWT_SECRET_KEY="..." \
-  ACS_PRIMARY_CONNECTION_STRING="..." \
-  ACS_SENDER_ADDRESS="..." \
-  AZURE_OPENAI_API_KEY="..." \
-  AZURE_OPENAI_ENDPOINT="..." \
-  AZURE_OPENAI_MODEL="gpt-5-mini"
+```
+JWT_SECRET_KEY=...
+ACS_PRIMARY_CONNECTION_STRING=...
+ACS_SENDER_ADDRESS=...
+AZURE_OPENAI_API_KEY=...
+AZURE_OPENAI_ENDPOINT=...
+AZURE_OPENAI_MODEL=gpt-5-mini
+CLOUDFLARE_ACCOUNT_ID=...
+CLOUDFLARE_API_TOKEN=...
 ```
 
-Without the `AZURE_OPENAI_*` trio, `/health` reports `degraded` and the deploy
-workflow's own smoke test fails the run.
+Without the `AZURE_OPENAI_*` trio, `/health` reports `degraded`.
 
 Use a **different `JWT_SECRET_KEY` for prod than dev** — sharing it means a
 token minted on dev is accepted by production.
@@ -143,9 +145,9 @@ token minted on dev is accepted by production.
 ## 5. Verify
 
 ```bash
-curl -s https://<dev-api-fqdn>/health      # expect "status":"ok"
-curl -s -o /dev/null -w "%{http_code}\n" https://<owner>.github.io/private-rag-core/
-curl -s -o /dev/null -w "%{http_code}\n" https://<owner>.github.io/private-rag-core/dev/
+curl -s https://dev-api.citelyapp.tech/health      # expect "status":"ok"
+curl -s -o /dev/null -w "%{http_code}\n" https://dev.citelyapp.tech/
+curl -s -o /dev/null -w "%{http_code}\n" https://citelyapp.tech/
 ```
 
 Then sign in on the **dev** site with GitHub, Google, and email/OTP. Sign-in
@@ -154,13 +156,7 @@ callback registrations, and the backend secrets to all agree.
 
 ## Notes
 
-- **`EMBEDDING_BACKEND=onnx` is unvalidated.** INT8 gains depend on
-  AVX512-VNNI (x86-only); the dev Mac is arm64, so it can only be benchmarked
-  meaningfully on Container Apps. Try it on `rag-api-staging` first — it falls
-  back to torch automatically if the ONNX artifact won't load.
-- **Ingest**: `POST /ingest` is synchronous (~93s for 44 pages), inside the
-  ~240s ingress timeout. Use `POST /ingest/async` + `GET /ingest/jobs/{id}`
-  for larger documents.
-- **OTP email lands in spam** from the `*.azurecomm.net` managed domain, which
-  Microsoft documents as testing-only. Accepted deliberately to avoid buying a
-  domain; the Phase 4 verify-email page carries "check your spam folder" copy.
+- **Ingest**: `POST /ingest` is synchronous. Use `POST /ingest/async` +
+  `GET /ingest/jobs/{id}` for larger documents.
+- **Email** is sent by Azure Communication Services from
+  `hello@citelyapp.tech`.
