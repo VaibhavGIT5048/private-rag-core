@@ -102,8 +102,14 @@ body.library-files[data-theme=modernist][data-mode=dark]{--bg:#1d1e1b;--surface:
 .library-files .lx-name strong{font-size:14px;line-height:1.4}
 .library-files .lx-name-text small{font-size:12px}
 .library-files .original-file-tile{display:flex;align-items:center;justify-content:center;width:36px;height:44px;flex:none;border:1px solid var(--line);background:var(--bg);border-radius:3px;font-size:8px;color:var(--accent)}
-.library-files .original-source-labels{display:grid;gap:6px;font-size:12px;overflow-wrap:anywhere}
-.library-files .original-source-labels .text-button{padding:0;text-align:left;font-size:11px;color:var(--muted);text-decoration:underline dotted;text-underline-offset:3px}
+.library-files .original-source-labels{display:grid;min-width:0;font-size:12px;overflow-wrap:anywhere}
+.library-files .original-source-labels .category-cell{display:grid;gap:2px;justify-items:start;min-width:0;padding:2px 0;text-align:left;color:var(--ink)}
+.library-files .category-cell .cat-main{font-size:12px;font-weight:500;line-height:1.35;text-decoration:underline dotted;text-underline-offset:3px}
+.library-files .category-cell .cat-sub{font-size:11px;line-height:1.35;color:var(--muted)}
+.library-files .category-cell.loading{gap:7px;padding:5px 0;width:100%}
+.library-files .cat-skel{display:block;width:min(100%,92px);height:9px;border-radius:99px;background:linear-gradient(90deg,var(--line) 25%,var(--tint) 50%,var(--line) 75%) 0 0/200% 100%;animation:cat-shimmer 1.4s ease-in-out infinite}
+.library-files .cat-skel.short{width:min(70%,64px);height:8px}
+@keyframes cat-shimmer{to{background-position:-200% 0}}
 .library-files .lx-item .status{font-size:12px;font-weight:400}
 .library-files .lx-item .status.ready{color:var(--accent)}
 .library-files .lx-dot{width:6px;height:6px}

@@ -26,6 +26,8 @@ export type MockOptions = {
   account?: {status?: 'approved' | 'pending' | 'declined'; codeRequired?: boolean; blocked?: 'pending' | 'declined' | 'suspended'};
   /** The server's automatic category tag by file name, as /documents and a finished upload report it. */
   categories?: Record<string, string>;
+  /** Each upload job answers 'running' (no result yet) for this many status checks before it succeeds. */
+  jobRunningPolls?: number;
 };
 
 /** The trusted-browser token the mock hands out and accepts. */
@@ -56,7 +58,7 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
   const log: {method: string; path: string; body?: any; t: number; status?: number}[] = [];
   const failed = new Set<string>();
   let readyCalls = 0, loginCalls = 0, uploadCalls = 0;
-  const jobs = new Map<string, {id: string; filename: string; doc: string}>();   // by client_upload_id
+  const jobs = new Map<string, {id: string; filename: string; doc: string; polls?: number}>();   // by client_upload_id
   const ingested: string[] = [];
   const t0 = Date.now();
 
@@ -97,6 +99,7 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
     if (path.startsWith('/ingest/jobs/')) {
       const job = [...jobs.values()].find(j => j.id === path.slice('/ingest/jobs/'.length));
       if (!job) return route.fulfill({status: 404, json: {detail: 'Job not found'}});
+      if ((job.polls = (job.polls || 0) + 1) <= (opts.jobRunningPolls || 0)) return route.fulfill({status: 200, json: {job_id: job.id, status: 'running', filename: job.filename, created_at: 0, updated_at: 0}});
       if (!docs.some(d => d.id === job.doc)) docs.push({id: job.doc, filename: job.filename, pages: 1, ingested_at: '2026-10-04', ...tagged(job.filename)});
       return route.fulfill({status: 200, json: {job_id: job.id, status: 'succeeded', filename: job.filename, result: {document_id: job.doc, pages: 1, ...tagged(job.filename)}, created_at: 0, updated_at: 0}});
     }
