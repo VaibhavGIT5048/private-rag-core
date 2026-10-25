@@ -1,0 +1,359 @@
+{
+  "jev_flat": {
+    "documents": 129,
+    "errors": 0,
+    "subcategory": "129/129 (100.0%)",
+    "category": "129/129 (100.0%)",
+    "hard_cases_subcategory": "29/29 (100.0%)",
+    "latency_ms_median": 375,
+    "latency_ms_p95": 733,
+    "input_tokens_mean": 3089,
+    "output_tokens_mean": 0,
+    "usd_per_1000_uploads": 0.1297,
+    "misses": [],
+    "confidence_median": 1.0,
+    "confidence_min": 0.51,
+    "at_confidence_0.5": {
+      "kept": "129/129 (100.0%)",
+      "correct_of_kept": "129/129 (100.0%)"
+    },
+    "at_confidence_0.7": {
+      "kept": "128/129 (99.2%)",
+      "correct_of_kept": "128/128 (100.0%)"
+    },
+    "at_confidence_0.9": {
+      "kept": "125/129 (96.9%)",
+      "correct_of_kept": "125/125 (100.0%)"
+    },
+    "least_confident": [
+      [
+        "doc_104",
+        "insurance_quote",
+        "insurance_quote",
+        0.51,
+        [
+          [
+            "insurance_quote",
+            0.51
+          ],
+          [
+            "insurance_policy",
+            0.48
+          ],
+          [
+            "invoice",
+            0.01
+          ]
+        ]
+      ],
+      [
+        "doc_103",
+        "medical_bill",
+        "medical_bill",
+        0.73,
+        [
+          [
+            "medical_bill",
+            0.73
+          ],
+          [
+            "invoice",
+            0.27
+          ],
+          [
+            "medical_record",
+            0.0
+          ]
+        ]
+      ],
+      [
+        "doc_127",
+        "vehicle_service_record",
+        "vehicle_service_record",
+        0.79,
+        [
+          [
+            "vehicle_service_record",
+            0.79
+          ],
+          [
+            "vehicle_registration",
+            0.1
+          ],
+          [
+            "permit_license",
+            0.06
+          ]
+        ]
+      ],
+      [
+        "doc_081",
+        "vehicle_service_record",
+        "vehicle_service_record",
+        0.89,
+        [
+          [
+            "vehicle_service_record",
+            0.89
+          ],
+          [
+            "invoice",
+            0.11
+          ],
+          [
+            "medical_record",
+            0.0
+          ]
+        ]
+      ],
+      [
+        "doc_108",
+        "job_offer_letter",
+        "job_offer_letter",
+        0.93,
+        [
+          [
+            "job_offer_letter",
+            0.93
+          ],
+          [
+            "email_correspondence",
+            0.07
+          ],
+          [
+            "medical_record",
+            0.0
+          ]
+        ]
+      ]
+    ]
+  },
+  "jev_fanout": {
+    "documents": 129,
+    "errors": 0,
+    "subcategory": "116/129 (89.9%)",
+    "category": "116/129 (89.9%)",
+    "hard_cases_subcategory": "24/29 (82.8%)",
+    "latency_ms_median": 464,
+    "latency_ms_p95": 534,
+    "input_tokens_mean": 5308,
+    "output_tokens_mean": 0,
+    "usd_per_1000_uploads": 0.2229,
+    "misses": [
+      [
+        "doc_013",
+        "receipt",
+        "order_confirmation"
+      ],
+      [
+        "doc_014",
+        "purchase_order",
+        "request_for_proposal"
+      ],
+      [
+        "doc_029",
+        "lease_agreement",
+        "service_agreement"
+      ],
+      [
+        "doc_039",
+        "transcript",
+        "certificate_diploma"
+      ],
+      [
+        "doc_063",
+        "incident_report",
+        "technical_documentation"
+      ],
+      [
+        "doc_078",
+        "construction_contract",
+        "service_agreement"
+      ],
+      [
+        "doc_079",
+        "building_inspection",
+        "property_listing"
+      ],
+      [
+        "doc_092",
+        "email_correspondence",
+        "job_offer_letter"
+      ],
+      [
+        "doc_110",
+        "incident_report",
+        "technical_documentation"
+      ],
+      [
+        "doc_117",
+        "lease_agreement",
+        "service_agreement"
+      ],
+      [
+        "doc_123",
+        "receipt",
+        "order_confirmation"
+      ],
+      [
+        "doc_125",
+        "transcript",
+        "certificate_diploma"
+      ],
+      [
+        "doc_129",
+        "email_correspondence",
+        "lease_agreement"
+      ]
+    ],
+    "confidence_median": 0.99,
+    "confidence_min": 0.42,
+    "at_confidence_0.5": {
+      "kept": "128/129 (99.2%)",
+      "correct_of_kept": "115/128 (89.8%)"
+    },
+    "at_confidence_0.7": {
+      "kept": "119/129 (92.2%)",
+      "correct_of_kept": "110/119 (92.4%)"
+    },
+    "at_confidence_0.9": {
+      "kept": "104/129 (80.6%)",
+      "correct_of_kept": "102/104 (98.1%)"
+    },
+    "least_confident": [
+      [
+        "doc_053",
+        "annual_report",
+        "annual_report",
+        0.42,
+        [
+          [
+            "corporate_governance",
+            0.43
+          ],
+          [
+            "energy",
+            0.36
+          ],
+          [
+            "utilities",
+            0.21
+          ]
+        ]
+      ],
+      [
+        "doc_010",
+        "loan_agreement",
+        "loan_agreement",
+        0.52,
+        [
+          [
+            "banking",
+            0.53
+          ],
+          [
+            "legal_contracts",
+            0.47
+          ],
+          [
+            "healthcare",
+            0.0
+          ]
+        ]
+      ],
+      [
+        "doc_117",
+        "lease_agreement",
+        "service_agreement",
+        0.59,
+        [
+          [
+            "legal_contracts",
+            0.6
+          ],
+          [
+            "real_estate",
+            0.4
+          ],
+          [
+            "healthcare",
+            0.0
+          ]
+        ]
+      ],
+      [
+        "doc_080",
+        "vehicle_registration",
+        "vehicle_registration",
+        0.6,
+        [
+          [
+            "automotive",
+            0.61
+          ],
+          [
+            "government",
+            0.39
+          ],
+          [
+            "healthcare",
+            0.0
+          ]
+        ]
+      ],
+      [
+        "doc_110",
+        "incident_report",
+        "technical_documentation",
+        0.6,
+        [
+          [
+            "software_technology",
+            0.61
+          ],
+          [
+            "it_security",
+            0.37
+          ],
+          [
+            "policies_compliance",
+            0.01
+          ]
+        ]
+      ]
+    ]
+  },
+  "gpt5mini": {
+    "documents": 129,
+    "errors": 0,
+    "subcategory": "126/129 (97.7%)",
+    "category": "128/129 (99.2%)",
+    "hard_cases_subcategory": "26/29 (89.7%)",
+    "latency_ms_median": 1979,
+    "latency_ms_p95": 10457,
+    "input_tokens_mean": 2354,
+    "output_tokens_mean": 20,
+    "usd_per_1000_uploads": 0.6277,
+    "misses": [
+      [
+        "doc_104",
+        "insurance_quote",
+        "insurance_policy"
+      ],
+      [
+        "doc_114",
+        "board_minutes",
+        "articles_of_incorporation"
+      ],
+      [
+        "doc_103",
+        "medical_bill",
+        "invoice"
+      ]
+    ]
+  },
+  "order_check": {
+    "re_asked": 33,
+    "answer_changed": 0
+  }
+}
