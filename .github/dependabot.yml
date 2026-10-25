@@ -1,36 +1,55 @@
 version: 2
 # One grouped pull request per ecosystem per week instead of one per package:
 # each pull request runs CI, so fewer of them means fewer runs.
+# Every update targets develop; changes reach main only through the normal
+# develop -> main promotion. (Security updates ignore target-branch and the
+# settings below; GitHub raises them against main.)
+# Only what is live is watched: frontend/ is a legacy copy nothing builds or
+# deploys, so it has no entry here.
 updates:
+  # requirements-api.txt is what the API image installs.
   - package-ecosystem: pip
     directory: "/"
+    target-branch: develop
     schedule:
       interval: weekly
+    open-pull-requests-limit: 3
     groups:
       python:
         patterns: ["*"]
 
-  # The live frontend. (frontend/ is a legacy copy nothing builds or deploys.)
+  # The live frontend.
   - package-ecosystem: npm
     directory: "/Citely-Modernist-Next-Final"
+    target-branch: develop
     schedule:
       interval: weekly
+    open-pull-requests-limit: 3
     groups:
       npm:
         patterns: ["*"]
 
   - package-ecosystem: docker
     directory: "/docker"
+    target-branch: develop
     schedule:
       interval: weekly
+    open-pull-requests-limit: 3
+    # Dockerfile.api is the deployed image. node and nginx only appear in
+    # Dockerfile.frontend, which builds the legacy frontend/ for local compose.
+    ignore:
+      - dependency-name: "node"
+      - dependency-name: "nginx"
     groups:
       docker:
         patterns: ["*"]
 
   - package-ecosystem: github-actions
     directory: "/"
+    target-branch: develop
     schedule:
       interval: weekly
+    open-pull-requests-limit: 3
     groups:
       actions:
         patterns: ["*"]
