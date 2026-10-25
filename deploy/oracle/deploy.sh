@@ -24,13 +24,14 @@ cd "$HERE"
 
 case "$TARGET" in
   # Dev is capped below prod so a heavy test can never starve production.
-  dev)  HOST=dev-api.citelyapp.tech; API_MEM=2g; QDRANT_MEM=768m ;;
-  prod) HOST=api.citelyapp.tech;     API_MEM=4g; QDRANT_MEM=2g ;;
+  # Redis: a hard ceiling for the cache (maxmemory) and a container cap just above it.
+  dev)  HOST=dev-api.citelyapp.tech; API_MEM=2g; QDRANT_MEM=768m; REDIS_MAX=128mb; REDIS_MEM=192m ;;
+  prod) HOST=api.citelyapp.tech;     API_MEM=4g; QDRANT_MEM=2g;   REDIS_MAX=768mb; REDIS_MEM=1g ;;
   *) echo "Unknown environment '$TARGET' (expected dev or prod)" >&2; exit 2 ;;
 esac
 
 export CITELY_ENV="$TARGET" API_IMAGE="$IMAGE" API_ALIAS="api-$TARGET"
-export API_MEM_LIMIT="$API_MEM" QDRANT_MEM_LIMIT="$QDRANT_MEM"
+export API_MEM_LIMIT="$API_MEM" QDRANT_MEM_LIMIT="$QDRANT_MEM" REDIS_MAXMEMORY="$REDIS_MAX" REDIS_MEM_LIMIT="$REDIS_MEM"
 export DATA_ROOT="/srv/citely-$TARGET" CONFIG_ROOT="/opt/citely/env/$TARGET"
 PROJECT="citely-$TARGET"
 CADDY_CONF=/opt/citely/caddy/conf
