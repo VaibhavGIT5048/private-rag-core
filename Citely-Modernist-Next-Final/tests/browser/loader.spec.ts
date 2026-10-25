@@ -121,3 +121,23 @@ test('the built site says nothing about waking a server', () => {
   walk(root);
   expect(hits).toEqual([]);
 });
+
+test('no page is prerendered with its loader twice', () => {
+  // A Suspense boundary that React streams leaves a hidden second copy of its content
+  // (id="S:0") beside the visible one until hydration clears it; the loader must not be in it.
+  const root = join(__dirname, '..', '..', 'out');
+  const bad: string[] = [];
+  const walk = (dir: string) => {
+    for (const name of readdirSync(dir)) {
+      const p = join(dir, name);
+      if (statSync(p).isDirectory()) { if (!['demo-files', 'fonts', 'viewers', '_next'].includes(name)) walk(p); continue; }
+      if (!name.endsWith('.html')) continue;
+      const html = readFileSync(p, 'utf8');
+      const loaders = (html.match(/data-citely-loader=/g) || []).length;
+      if (loaders > 1) bad.push(`${p.slice(root.length)}: ${loaders} loaders`);
+      if (loaders && /id="S:\d+"/.test(html)) bad.push(`${p.slice(root.length)}: a loader beside a streamed Suspense copy`);
+    }
+  };
+  walk(root);
+  expect(bad).toEqual([]);
+});
