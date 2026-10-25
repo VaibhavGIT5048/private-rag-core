@@ -33,10 +33,10 @@ jobs:
         run: |
           [ "${{ inputs.confirm }}" = "hack" ] || { echo '::error::You must type "hack" to confirm. Nothing was deleted.'; exit 1; }
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Azure login
-        uses: azure/login@v2
+        uses: azure/login@v3
         with:
           creds: ${{ secrets.AZURE_CREDENTIALS }}
 

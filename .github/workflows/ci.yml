@@ -51,7 +51,7 @@ jobs:
       deploy: ${{ steps.classify.outputs.deploy }}
       verified: ${{ steps.verified.outputs.verified }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -132,10 +132,10 @@ jobs:
         if: env.RUN != 'true'
         run: echo "No backend changes (or already checked on the pull request)"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: env.RUN == 'true'
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         if: env.RUN == 'true'
         with:
           python-version: '3.11'
@@ -180,10 +180,10 @@ jobs:
         working-directory: .
         run: echo "No frontend changes (or already checked on the pull request)"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: env.RUN == 'true'
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         if: env.RUN == 'true'
         with:
           node-version: 20
@@ -255,7 +255,7 @@ jobs:
         if: env.RUN != 'true'
         run: echo "No change to the API image here (a merge deploys the image its pull request built)"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: env.RUN == 'true'
 
       - name: Image tag
@@ -284,7 +284,7 @@ jobs:
       # Setting up buildx pulls its builder image; it comes from a mirror (see
       # driver-opts), with one retry after a pause in case that blips too. A
       # second failure still fails the job.
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
         with:
           # The builder image from Google's Docker Hub mirror (same digest as
           # moby/buildkit on Docker Hub, whose token service keeps timing out).
@@ -295,14 +295,14 @@ jobs:
       - name: Wait before retrying buildx setup
         if: steps.buildx.outcome == 'failure'
         run: sleep 30
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
         with:
           driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
         if: steps.buildx.outcome == 'failure'
 
       - name: Build the API image
         if: env.RUN == 'true' && steps.exists.outputs.exists != 'true'
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: docker/Dockerfile.api

@@ -63,18 +63,18 @@ jobs:
       hack: ${{ steps.hack.outputs.present }}
     steps:
       - name: Checkout main (prod source)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: main
           path: prod-src
 
       - name: Checkout develop (dev source)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: develop
           path: dev-src
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 20
           # One download cache for every install below (both sites and the publish tool).
@@ -269,7 +269,7 @@ jobs:
           echo "::error::Publishing to citely-admin failed three times"; exit 1
 
       - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           path: site
 
@@ -283,7 +283,7 @@ jobs:
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
 
       - name: Smoke test both environments
         # A green deploy step doesn't prove either URL actually serves.
