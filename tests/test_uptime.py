@@ -62,6 +62,12 @@ class UptimeTest(Base):
         self.assertEqual(site["daily"][-1]["uptime"], 98.0)
         self.assertEqual((api_["kind"], api_["status"], api_["last_check_at"]), ("api", "down", None))
 
+    def test_an_api_watched_on_ready_or_health_is_the_api_and_anything_else_the_website(self):
+        labels = ["2026-10-01"]
+        for url, kind in (("https://api.citelyapp.tech/ready", "api"), ("https://api.citelyapp.tech/health", "api"),
+                          ("https://citelyapp.tech/", "website")):
+            self.assertEqual(uptime._monitor(monitor(url=url), labels)["kind"], kind, url)
+
     def test_answers_are_kept_briefly(self):
         with patch("httpx.post", return_value=ur_answer([monitor()])) as post:
             self.get(); self.get()
