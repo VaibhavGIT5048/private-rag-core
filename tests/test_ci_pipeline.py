@@ -60,6 +60,53 @@ class MergesDeployByThemselves(unittest.TestCase):
         self.assertEqual(build["with"]["platforms"], "linux/arm64")
 
 
+class ActionsMinutesAreNotWasted(unittest.TestCase):
+    """Billed per job, a job with nothing to do still costs a minute. On a merge the three
+    checks are therefore left out when there is nothing for them to do; a pull request must
+    always run them, because branch protection requires them by name."""
+
+    def setUp(self):
+        self.ci = workflow("ci.yml")
+
+    def test_a_pull_request_always_runs_the_three_required_checks(self):
+        for job in ("backend-tests", "frontend-checks", "image"):
+            condition = flat(self.ci["jobs"][job]["if"])
+            self.assertIn("github.event_name != 'push'", condition, job)
+
+    def test_a_failed_change_detection_still_fails_the_checks_on_a_merge(self):
+        # Leaving a job out must never hide that change detection or the secret scan failed.
+        for job in ("backend-tests", "frontend-checks", "image"):
+            self.assertIn("needs.changes.result != 'success'", flat(self.ci["jobs"][job]["if"]), job)
+
+    def test_a_merge_runs_a_check_only_when_it_has_work(self):
+        backend = flat(self.ci["jobs"]["backend-tests"]["if"])
+        self.assertIn("needs.changes.outputs.backend == 'true' && needs.changes.outputs.verified != 'true'", backend)
+        frontend = flat(self.ci["jobs"]["frontend-checks"]["if"])
+        self.assertIn("needs.changes.outputs.frontend == 'true' && needs.changes.outputs.verified != 'true'", frontend)
+
+    def test_a_deploy_accepts_tests_that_were_left_out_but_never_failed_ones(self):
+        for job in ("deploy-dev", "deploy-prod"):
+            condition = flat(self.ci["jobs"][job]["if"])
+            self.assertIn("(needs.backend-tests.result == 'success' || needs.backend-tests.result == 'skipped')", condition, job)
+            self.assertNotIn("'failure'", condition, job)
+            self.assertIn("needs.changes.result == 'success'", condition, job)
+
+    def test_the_frontend_job_restores_the_build_and_browser_caches(self):
+        steps = self.ci["jobs"]["frontend-checks"]["steps"]
+        paths = [s["with"]["path"] for s in steps if s.get("uses", "").startswith("actions/cache")]
+        self.assertIn("Citely-Modernist-Next-Final/.next/cache", paths)
+        self.assertIn("~/.cache/ms-playwright", paths)
+        names = [s.get("name") or s.get("run", "") for s in steps]
+        build = next(i for i, n in enumerate(names) if n == "Build static export")
+        restore = next(i for i, n in enumerate(names) if n == "Restore the Next.js build cache")
+        self.assertLess(restore, build)
+
+    def test_the_websites_rebuild_only_for_changes_to_the_websites(self):
+        paths = workflow("deploy-frontend.yml")["on"]["push"]["paths"]
+        self.assertIn("Citely-Modernist-Next-Final/**", paths)
+        self.assertNotIn("APP/**", paths)
+
+
 class ProdTakesOnlyWhatRanOnDev(unittest.TestCase):
     def setUp(self):
         self.oracle = workflow("deploy-oracle.yml")
