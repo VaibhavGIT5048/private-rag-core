@@ -82,7 +82,9 @@ def _monitor(m: dict, day_labels: list[str]) -> dict:
         "id": m.get("id"),
         "name": m.get("friendly_name"),
         "url": url,
-        "kind": "api" if "/health" in url else "website",
+        # The API is watched on /ready (Qdrant and the chat model reachable) or /health
+        # (the server answers); any other address is the website.
+        "kind": "api" if any(path in url for path in ("/ready", "/health")) else "website",
         "status": STATUS.get(int(m.get("status", 1)), "unknown"),
         "interval_s": int(m.get("interval") or 0),
         "created": created,
