@@ -11,9 +11,10 @@ each with its own Qdrant and data volume, behind one Caddy.
 | Settings and secrets | `/opt/citely/env/dev/app.env` | `/opt/citely/env/prod/app.env` |
 | Compose project | `citely-dev` | `citely-prod` |
 | Memory caps (API / Qdrant) | 2 GB / 768 MB | 4 GB / 2 GB |
+| Redis document cache (ceiling / container cap) | 128 MB / 192 MB | 768 MB / 1 GB |
 
 Files here:
-- `compose.app.yml`: one environment (API + Qdrant). The API port is never published.
+- `compose.app.yml`: one environment (API + Qdrant + Redis document cache). No port is published.
 - `compose.edge.yml`, `Caddyfile`: the shared Caddy (HTTPS for every host).
 - `settings/<env>.env`: what every deploy sets (no secrets).
 - `deploy.sh`: checks, pull, start, Caddy site, public health check.

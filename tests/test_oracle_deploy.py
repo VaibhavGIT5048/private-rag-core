@@ -54,5 +54,41 @@ class OracleFilesTests(unittest.TestCase):
         subprocess.run(["bash", "-n", str(ORACLE / "deploy.sh")], check=True)
 
 
+
+class OracleRedisCacheTests(unittest.TestCase):
+    """Each environment's document cache (APP/rag/cache.py) is its own Redis: reachable only
+    from its API (values are pickled), capped in memory, and never written to disk."""
+
+    def setUp(self):
+        self.compose = yaml.safe_load((ORACLE / "compose.app.yml").read_text())
+        self.redis = self.compose["services"]["redis"]
+
+    def test_every_environment_points_at_its_own_redis(self):
+        for env in ("dev", "prod"):
+            self.assertEqual(settings(env)["REDIS_URL"], "redis://redis:6379/0", env)
+
+    def test_redis_is_reachable_only_inside_the_environment(self):
+        self.assertNotIn("ports", self.redis)
+        self.assertEqual(self.redis["networks"], ["internal"])
+
+    def test_redis_is_a_capped_cache_that_is_never_saved(self):
+        command = self.redis["command"]
+        self.assertIn("--maxmemory", command)
+        self.assertEqual(command[command.index("--maxmemory-policy") + 1], "allkeys-lru")
+        self.assertEqual(command[command.index("--save") + 1], "")
+        self.assertEqual(command[command.index("--appendonly") + 1], "no")
+        self.assertIn("mem_limit", self.redis)
+
+    def test_the_api_waits_for_a_healthy_redis(self):
+        self.assertEqual(self.compose["services"]["api"]["depends_on"]["redis"], {"condition": "service_healthy"})
+
+    def test_deploy_sets_a_redis_size_for_every_environment(self):
+        script = (ORACLE / "deploy.sh").read_text()
+        for env in ("dev", "prod"):
+            line = next(l for l in script.splitlines() if l.strip().startswith(f"{env})"))
+            self.assertIn("REDIS_MAX=", line, env)
+            self.assertIn("REDIS_MEM=", line, env)
+
+
 if __name__ == "__main__":
     unittest.main()
