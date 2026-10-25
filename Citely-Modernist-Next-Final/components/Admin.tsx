@@ -10,6 +10,7 @@ import { asset } from "@/lib/config";
 import { AdminError, FRESH_MS, adminEnvs, api, cached, emailFor, enterCode, googleCallback, googleEnabled, googleUrl, load, remember, resendCode,
   signIn, signOutOf, tokenFor, sharedNote, type AdminEnv } from "@/lib/admin";
 import { whilePresent } from "@/lib/presence.mjs";
+import { capacityGuide, formatMb } from "@/lib/capacity.mjs";
 
 type Section = "overview" | "traffic" | "limits" | "pending" | "users" | "activity" | "requests" | "samples" | "database" | "server";
 const SECTIONS: [Section, string][] = [["overview", "Overview"], ["traffic", "Traffic"], ["limits", "Limits"], ["pending", "Pending review"], ["users", "Users"], ["activity", "Activity"],
@@ -233,7 +234,8 @@ const view = {
 };
 /** What each section shows first, for prefetching it in the other environments. */
 const SECTION_VIEWS: Record<Section, (env: AdminEnv) => View[]> = {
-  overview: (e) => [view.overview(e), view.notifications(e)], traffic: (e) => [view.traffic(e, 14)], limits: (e) => [view.limits(e)],
+  overview: (e) => [view.overview(e), view.notifications(e)], traffic: (e) => [view.traffic(e, 14)],
+  limits: (e) => [view.limits(e), ...(e.id === "prod" ? [view.overview(e), view.database(e)] : [])],
   pending: (e) => [view.users(e, "", "pending"), view.notifications(e)], users: (e) => [view.users(e, "", "members")], activity: (e) => [view.events(e, "")],
   requests: (e) => [view.requests(e)], samples: (e) => [view.samples(e)], database: (e) => [view.database(e)],
   server: (e) => [view.server(e), view.uptime(e), view.notifications(e)],
@@ -528,6 +530,7 @@ function Limits({ env }: { env: AdminEnv }) {
       </div>
       {note && <p className="adm-note" role="status">{note}</p>}
       <ResetOneAccount env={env} />
+      {env.id === "prod" && <CapacityGuide env={env} limitMb={data.limits.storage_mb ?? data.storage_default_mb ?? null} largestFileMb={data.limits.max_upload_mb} />}
     </form>
   );
 }
@@ -583,6 +586,55 @@ function ClearSharedToday({ env }: { env: AdminEnv }) {
       <button type="button" className="adm-btn" disabled={busy} onClick={run}>{busy ? "Working…" : "Clear today's shared count"}</button>
       {note && <p className="adm-note" role="status">{note}</p>}
     </div>
+  );
+}
+
+/** Production only (dev and hack are for testing): how much storage each
+ *  account can be allowed for a number of accounts, from the size of this
+ *  server's volume (lib/capacity.mjs has the reasoning). Read-only. */
+function CapacityGuide({ env, limitMb, largestFileMb }: { env: AdminEnv; limitMb: number | null; largestFileMb?: number }) {
+  const overview = useLoad(view.overview(env), [env.id]), database = useLoad(view.database(env), [env.id]);
+  const users: number | null = overview.data ? overview.data.users.members ?? overview.data.users.total : null;
+  const guide = capacityGuide({ totalBytes: database.data?.storage?.disk?.total_bytes ?? null, users, limitMb, largestFileMb: largestFileMb ?? null });
+  const measuring = !database.data && !database.error;
+  return (
+    <section className="adm-card" aria-label="Capacity guide">
+      <span className="adm-label">CAPACITY GUIDE</span>
+      <p className="adm-muted">
+        {measuring ? "Reading this server’s volume… " : guide.volume.source === "server" ? `Based on this server’s ${guide.volume.gb} GB volume` : `Based on the planned ${guide.volume.gb} GB volume`}
+        {measuring ? null : <>, with a quarter kept free: {formatMb(guide.budgetBytes / 1048576)} for people&rsquo;s data. The storage allowance counts original files only; with their extracted text, search index and vectors, documents take about 3&times; that.</>}
+        {users != null && <> This server has <strong>{users} {users === 1 ? "account" : "accounts"}</strong>.</>}
+      </p>
+      {database.error && <p className="adm-error">Couldn&rsquo;t read this server&rsquo;s volume ({database.error}), so this uses the planned size.</p>}
+      {overview.error && <p className="adm-error">Couldn&rsquo;t count the accounts: {overview.error}</p>}
+      {guide.warning && (
+        <div className="adm-banner" role="alert">
+          <p><strong>Your current limit ({formatMb(guide.warning.limitMb)}) is above the safe value for {guide.warning.users} {guide.warning.users === 1 ? "user" : "users"} ({formatMb(guide.warning.safeMb)}).</strong>{" "}
+            That is fine while most people use a fraction of their allowance; if everyone filled it, the disk would run out.</p>
+        </div>
+      )}
+      <div className="adm-table-wrap">
+        <table className="adm-table">
+          <thead><tr><th scope="col">Users</th><th scope="col" className="num">Minimum</th><th scope="col">Safe range</th><th scope="col" className="num">Maximum</th><th scope="col" className="num">Suggested</th></tr></thead>
+          <tbody>{guide.rows.map((r, i) => (
+            <tr key={r.users} className={guide.nearest === i ? "on" : undefined} aria-current={guide.nearest === i ? "true" : undefined}>
+              <td>{r.users}{guide.nearest === i && <span className="adm-tag">closest to now</span>}</td>
+              <td className="num">{formatMb(r.minimumMb)}</td>
+              <td>{r.belowMinimum ? <span className="adm-error" title="Even the minimum isn't safe for this many accounts if everyone fills it">up to {formatMb(r.safeMb)} (below the minimum)</span> : `${formatMb(r.minimumMb)} – ${formatMb(r.safeMb)}`}</td>
+              <td className="num">{formatMb(r.maximumMb)}</td>
+              <td className="num" title={`${Math.floor(r.suggestedMb)} MB in the storage allowance`}><strong>{formatMb(r.suggestedMb)}</strong></td>
+            </tr>))}
+          </tbody>
+        </table>
+      </div>
+      <p className="adm-fine">
+        Minimum: room for ten files at the largest size an account may upload{largestFileMb ? ` (${largestFileMb} MB)` : ""}, and never under 100 MB; less and the workspace can&rsquo;t hold a real set of documents.
+        Safe range: from the minimum up to what everyone can have even if every account fills it.
+        Maximum: what the disk holds if people use about a fifth of their allowance on average, as accounts typically do; above it is overcommitting.
+        Suggested: the safe value, or twice it above 50 accounts (everyone filling their allowance at once is unlikely). The storage allowance above is in MB (1 GB = 1024 MB).
+      </p>
+      <p className="adm-fine">Uploads and questions are limited by the Cloudflare daily embedding allowance and the Azure OpenAI cost, not by disk: set those with the daily limits above.</p>
+    </section>
   );
 }
 
