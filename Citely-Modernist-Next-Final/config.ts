@@ -74,39 +74,17 @@ export const ROUTES = {
 // embedding call per chunk and legitimately takes minutes on a real PDF.
 export const TIMEOUTS = {
   health: 8_000,
-  // The backend scales to zero when idle, and Container Apps holds the first
-  // request open while it activates a replica — which takes far longer than the
-  // 8s a warm probe needs. Aborting at 8s is what made a normal wake render as
-  // "Backend unavailable", so the probe that might be waking it gets its own,
-  // much longer budget.
-  healthCold: 60_000,
-  // Every auth call (sign-in, sign-up, OTP, OAuth callback, privacy-policy
-  // acceptance) can just as easily land on a cold container as /health can —
-  // measured cold start on staging is ~59s. 30s aborted these mid-wake, which
-  // is exactly what made the consent modal's "Agree and continue" hang and
-  // then report a timeout right as the backend was about to answer.
-  auth: 75_000,
+  // Auth calls (sign-in, sign-up, OTP, OAuth callback, privacy-policy
+  // acceptance) can send an email or hash a password; a few seconds is normal.
+  auth: 30_000,
   query: 120_000,
   // Sending a file to /ingest/async (which answers as soon as the file has
-  // arrived). Sized for a 50 MB upload on a slow connection; the server is
-  // already awake by then, so this is transfer time, not a cold start.
+  // arrived). Sized for a 50 MB upload on a slow connection.
   upload: 300_000,
   ingest: 600_000,
-  // Total time we'll wait for a scale-to-zero backend to answer before giving
-  // up. Over 21 dev cold starts, scale-up to container start took 126–184 s
-  // (pulling the 1.9 GB image to a fresh node), before the platform's own
-  // activation delay and ~12 s of boot — 240 s was too tight. Individual
-  // requests keep their own timeouts above; this bounds the wait for the
-  // server, not each request.
-  wake: Number(process.env.NEXT_PUBLIC_WAKE_BUDGET_MS) || 420_000,
-} as const
-
-export const POLL_MS = {
-  other: 20_000,
-  // While offline, check back quickly: the backend usually returns within a
-  // minute of being woken, and waiting a full 20s to notice adds delay that
-  // isn't the cold start's fault.
-  offline: 3_000,
+  // How long to keep quietly retrying a server that doesn't answer before
+  // saying it is down (lib/reach.ts): covers a restart during a deploy.
+  reach: 30_000,
 } as const
 
 export const INGEST_DEFAULTS = {

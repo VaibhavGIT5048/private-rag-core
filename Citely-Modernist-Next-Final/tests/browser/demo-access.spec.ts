@@ -84,7 +84,7 @@ test('live form retains details on failure and submits once on retry',async({pag
   expect(attempts).toBe(2);
 });
 
-test('leaving a demo request during wake-up cancels before sending email',async({page})=>{
+test('leaving a demo request while the server restarts cancels before sending email',async({page})=>{
   await mockApi(page, {readySequence:[503,503,503,503,503,503,503]});
   await page.goto('try-demo/');
   test.skip(await page.getByText('Preview only · This form will not send or save your details.').count()>0, 'Real request path requires the non-preview build');
@@ -95,7 +95,7 @@ test('leaving a demo request during wake-up cancels before sending email',async(
   await page.getByLabel('Phone number').fill('+91 9876543210');
   await page.getByLabel('Why would you like').fill('Research');
   await page.getByRole('button',{name:'Request demo access'}).click();
-  await expect(page.getByRole('button',{name:'Connecting to Citely…'})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Sending request…'})).toBeVisible();
   await page.getByRole('link',{name:'Citely home',exact:true}).first().click();
   await expect(page.locator('.original-hero')).toBeVisible();
   expect(sends).toBe(0);

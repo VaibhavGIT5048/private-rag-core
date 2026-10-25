@@ -1,7 +1,7 @@
 "use client";
 // Cloudflare Web Analytics: page views and visits without cookies or any
 // account data. Loaded once per page load, in the browser, so a visitor
-// never wakes the API. Pages whose address can carry a one-time code or
+// never calls the API. Pages whose address can carry a one-time code or
 // token (sign-in return, password reset, email links) are never counted, and
 // neither is the admin console.
 import { useEffect } from "react";

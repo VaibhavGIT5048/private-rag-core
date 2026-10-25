@@ -54,7 +54,7 @@ export class AdminError extends Error {
 
 async function call<T>(env: AdminEnv, path: string, init: { method?: string; body?: unknown; form?: FormData; auth?: boolean; timeout?: number } = {}): Promise<T> {
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), init.timeout ?? 90_000)   // a sleeping server takes a while to wake
+  const timer = setTimeout(() => controller.abort(), init.timeout ?? 30_000)
   const headers: Record<string, string> = {}
   if (init.auth !== false) { const t = tokenFor(env.id); if (t) headers.Authorization = 'Bearer ' + t }
   if (init.body !== undefined) headers['Content-Type'] = 'application/json'
@@ -63,7 +63,7 @@ async function call<T>(env: AdminEnv, path: string, init: { method?: string; bod
     response = await fetch(env.api + path, { method: init.method ?? 'GET', headers, signal: controller.signal,
       body: init.form ?? (init.body !== undefined ? JSON.stringify(init.body) : undefined) })
   } catch {
-    throw new AdminError(null, `Couldn't reach ${env.name}'s server. It may be waking up; try again in a moment.`)
+    throw new AdminError(null, `Couldn't reach ${env.name}'s server. Check your connection and try again.`)
   } finally { clearTimeout(timer) }
   let data: any = null
   try { data = await response.json() } catch { /* empty body */ }
