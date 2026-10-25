@@ -1,0 +1,14 @@
+Larkspur Mutual Insurance plc
+Home Insurance Policy Schedule
+
+Policy number: HM-55-902114
+Policyholder: Taylor Testcase
+Insured address: 8 Elm Close, Bristol, United Kingdom
+Period of cover: 1 June 2026 to 31 May 2027
+
+Buildings cover: GBP 350,000
+Contents cover: GBP 45,000
+Annual premium: GBP 612.40
+Excess: GBP 250 per claim
+
+This schedule must be read together with the policy wording. Claims must be notified within 30 days of the incident.

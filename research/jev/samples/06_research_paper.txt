@@ -1,0 +1,13 @@
+Sparse Retrieval Signals Improve Calibration of Small Rerankers
+
+Mira Exemplar (Department of Computer Science, University of Northfield)
+Tomas Placeholder (Institute for Information Systems, Southbay Technical University)
+
+Proceedings of the Workshop on Efficient Retrieval, 2026
+DOI: 10.55555/ewr.2026.0142
+
+Abstract
+We study whether adding BM25 features to a 4-layer cross-encoder improves calibration on out-of-domain question answering. On three synthetic benchmarks the hybrid reranker reduces expected calibration error by a third while keeping latency under 20 ms per pair on a CPU.
+
+1 Introduction
+Neural rerankers are typically overconfident outside their training domain...

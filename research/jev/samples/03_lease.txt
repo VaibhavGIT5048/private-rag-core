@@ -1,0 +1,11 @@
+RESIDENTIAL TENANCY AGREEMENT
+
+Landlord: Hollowbrook Property Holdings BV
+Tenant: Jordan Placeholder
+Property: Flat 3B, 27 Kanaalweg, 3526 Utrecht, Netherlands
+
+Term: The tenancy begins on 1 May 2026 and ends on 30 April 2027.
+Rent: EUR 1,450.00 per month, payable in advance on the first day of each month.
+Deposit: EUR 2,900.00, held for the duration of the tenancy and returned within 14 days after the end of the term, less any deductions for damage.
+
+The Tenant may not sublet without written consent. Pets are permitted with prior approval. This agreement is governed by Dutch law.

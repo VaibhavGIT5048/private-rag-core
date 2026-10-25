@@ -1,0 +1,9 @@
+Privacy Notice - Pebblestone Learning App
+
+Effective date: 1 July 2026
+
+Pebblestone Learning Ltd ("we") is the controller of the personal data described in this notice. We process account details, learning progress and device identifiers to provide the service, on the basis of contract performance and legitimate interests, in accordance with the General Data Protection Regulation (GDPR).
+
+Data is hosted in the European Union. We use processors for hosting and email delivery, bound by data processing agreements. You may request access, correction or deletion of your data by contacting privacy@pebblestone.example.
+
+We keep account data for as long as your account is active and delete it within 30 days of closure. This notice is reviewed annually; next review: 1 July 2027.

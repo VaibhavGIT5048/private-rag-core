@@ -1,0 +1,12 @@
+MUTUAL NON-DISCLOSURE AGREEMENT
+
+This Mutual Non-Disclosure Agreement is entered into on 14 January 2026 (the "Effective Date") between Quillfeather Robotics Inc, a Delaware corporation ("Quillfeather"), and Marrow & Pike LLC, a New York limited liability company ("Marrow & Pike").
+
+1. Purpose. The parties wish to evaluate a possible joint development of warehouse picking arms and will exchange Confidential Information for that purpose only.
+2. Obligations. Each party shall protect the other's Confidential Information with at least reasonable care and shall not disclose it to third parties.
+3. Term. This Agreement remains in force until 14 January 2029. Obligations survive for two years after termination.
+4. Governing law. This Agreement is governed by the laws of the State of New York, and the courts of New York County have exclusive jurisdiction.
+5. No licence. Nothing in this Agreement grants any licence under any patent or copyright.
+
+Signed for Quillfeather Robotics Inc: A. Example, CEO
+Signed for Marrow & Pike LLC: B. Sample, Managing Member

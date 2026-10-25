@@ -1,0 +1,387 @@
+# Proposed document taxonomy and metadata schema for Citely (research only).
+#
+# Shape constraints that come from Jev's API (https://api.typesafe.ai/openapi.json):
+#   - A `choice` question takes 1..255 options, so 22 categories fit in one question,
+#     and each category's subcategory list also fits in one question.
+#   - Jev cannot write free text ("Generation" in
+#     https://docs.typesafe.ai/model-jaggedness/jev-1.13.md). Each metadata field therefore
+#     carries an `extract` method that says how the value is obtained:
+#       closed_choice   - Jev `choice` over a fixed enum defined here
+#       candidate_pick  - regex/parser over-finds candidate spans, Jev `choice` picks one
+#                         (or "none"); code copies the span verbatim and normalises it
+#       boolean         - Jev `noul` (probability of yes)
+#       generative      - needs a generative LLM (Jev cannot produce it)
+#   - Dates and amounts: Jev picks the span; parsing, arithmetic and comparison stay in code.
+#
+# `family` links each category to a metadata family (see `metadata_families` below).
+
+version: 0.1.0
+
+categories:
+  financial:
+    description: Money movement, statements and financial reporting for a business or person.
+    family: financial
+    subcategories:
+      invoice: A bill requesting payment for goods or services, with line items and a total.
+      receipt: Proof that a payment was made.
+      bank_statement: Periodic account statement from a bank or card issuer.
+      financial_statement: Balance sheet, income statement, cash-flow statement or annual accounts.
+      annual_report: Company annual or quarterly report to shareholders or regulators.
+      budget_forecast: Budget, forecast, or financial plan.
+      loan_credit_agreement: Loan, mortgage, credit line or repayment schedule.
+      investment_document: Prospectus, fund factsheet, brokerage or portfolio statement.
+      payroll_payslip: Payslip or payroll summary.
+      expense_report: Employee expense claim or reimbursement report.
+
+  tax:
+    description: Tax returns, assessments and tax correspondence.
+    family: financial
+    subcategories:
+      tax_return: Filed or draft personal or corporate tax return.
+      tax_assessment: Notice of assessment, demand or refund from a tax authority.
+      vat_sales_tax: VAT/GST/sales tax filing or invoice-level tax summary.
+      withholding_form: Withholding or information form (e.g. W-2, 1099, P60 style forms).
+      tax_advice_memo: Tax opinion or planning memo from an adviser.
+
+  legal:
+    description: Contracts, court documents and other legal instruments.
+    family: legal
+    subcategories:
+      contract_agreement: General commercial contract or agreement between parties.
+      nda: Non-disclosure or confidentiality agreement.
+      terms_of_service: Terms of service, terms and conditions, end-user licence.
+      court_filing: Pleading, motion, brief, complaint or other court submission.
+      judgment_opinion: Court judgment, order or judicial opinion.
+      power_of_attorney: Power of attorney or mandate.
+      will_trust: Will, testament or trust deed.
+      legal_notice: Cease-and-desist, demand letter or formal legal notice.
+      intellectual_property: Patent, trademark, copyright filing or licence.
+
+  regulatory_compliance:
+    description: Policies, audits and filings demonstrating compliance with laws or standards.
+    family: compliance
+    subcategories:
+      privacy_policy: Privacy notice or data-protection policy.
+      data_processing_agreement: DPA or data-sharing agreement between controller and processor.
+      audit_report: Internal or external audit report or attestation (e.g. SOC 2).
+      regulatory_filing: Filing submitted to a regulator.
+      internal_policy: Corporate policy or code of conduct.
+      risk_assessment: Risk assessment, DPIA or impact assessment.
+
+  healthcare:
+    description: Clinical and medical records, prescriptions and health administration.
+    family: healthcare
+    subcategories:
+      clinical_note: Visit note, discharge summary or progress note.
+      lab_result: Laboratory or pathology result.
+      imaging_report: Radiology or imaging report.
+      prescription: Prescription or medication list.
+      referral_letter: Referral between clinicians.
+      medical_bill: Medical invoice, statement of charges or explanation of benefits.
+      clinical_guideline: Clinical protocol, guideline or care pathway.
+      vaccination_record: Immunisation record or certificate.
+
+  insurance:
+    description: Insurance policies, claims and related correspondence.
+    family: insurance
+    subcategories:
+      policy_document: Insurance policy wording or schedule.
+      certificate_of_insurance: Certificate or proof of cover.
+      claim_form: Claim submission or first notice of loss.
+      claim_decision: Claim approval, denial or settlement letter.
+      quote_proposal: Insurance quote or proposal form.
+      renewal_notice: Renewal or premium change notice.
+
+  government:
+    description: Documents issued by or submitted to a public authority.
+    family: government
+    subcategories:
+      permit_licence: Permit, licence or registration issued by an authority.
+      official_notice: Official notice, fine or decision letter.
+      application_form: Application to a public body.
+      legislation_regulation: Statute, regulation, bill or official gazette text.
+      public_report: Government report, white paper or statistics release.
+      procurement_tender: Public tender, RFP or award notice.
+      immigration_document: Visa, residence permit or immigration correspondence.
+
+  education:
+    description: Teaching, learning and academic administration material.
+    family: education
+    subcategories:
+      lecture_notes: Lecture notes or slides for a course.
+      textbook_chapter: Textbook or course-reader chapter.
+      syllabus: Course syllabus or curriculum.
+      assignment_exam: Assignment, problem set, exam or answer key.
+      thesis_dissertation: Thesis, dissertation or capstone report.
+      transcript_certificate: Academic transcript, diploma or certificate.
+      admission_document: Admission letter, application or enrolment record.
+
+  scientific_research:
+    description: Research papers and research outputs.
+    family: research
+    subcategories:
+      journal_article: Peer-reviewed journal article.
+      conference_paper: Conference or workshop paper.
+      preprint: Preprint or working paper.
+      review_article: Literature review, survey or meta-analysis.
+      grant_proposal: Research grant proposal or funding application.
+      dataset_documentation: Dataset card, codebook or data descriptor.
+      clinical_trial_protocol: Clinical trial protocol or study report.
+
+  technical:
+    description: Engineering and product documentation.
+    family: technical
+    subcategories:
+      user_manual: User guide or product manual.
+      api_documentation: API or SDK reference.
+      specification: Technical specification, datasheet or requirements document.
+      design_document: Architecture or design document, RFC.
+      standard: Industry or formal standard (ISO, IEEE, etc.).
+      maintenance_procedure: Maintenance, installation or troubleshooting procedure.
+      safety_data_sheet: Material or product safety data sheet.
+
+  information_technology:
+    description: IT operations and security documents.
+    family: technical
+    subcategories:
+      incident_report: Security or operational incident report or postmortem.
+      runbook: Operational runbook or playbook.
+      security_policy: Information-security policy or standard.
+      service_level_agreement: SLA or service description.
+      software_licence: Software licence or subscription agreement.
+      release_notes: Release notes or changelog.
+
+  human_resources:
+    description: Employment and people-management documents.
+    family: hr
+    subcategories:
+      employment_contract: Employment contract or offer letter.
+      job_description: Job description or job posting.
+      employee_handbook: Employee handbook or HR policy collection.
+      performance_review: Performance review or appraisal.
+      resume_cv: Resume or curriculum vitae.
+      termination_letter: Termination, resignation or separation agreement.
+      benefits_document: Benefits guide, pension or leave policy.
+      training_material: Onboarding or training material.
+
+  real_estate:
+    description: Property ownership, leasing and valuation.
+    family: real_estate
+    subcategories:
+      lease_agreement: Residential or commercial lease or tenancy agreement.
+      purchase_agreement: Property purchase or sale agreement.
+      deed_title: Deed, title or land-registry extract.
+      appraisal_valuation: Appraisal or valuation report.
+      property_listing: Listing or sales brochure.
+      inspection_report: Building, survey or inspection report.
+      mortgage_document: Mortgage offer or mortgage statement.
+
+  corporate_governance:
+    description: Corporate structure, board and shareholder documents.
+    family: corporate
+    subcategories:
+      articles_bylaws: Articles of association, bylaws or charter.
+      board_minutes: Board or committee meeting minutes.
+      shareholder_agreement: Shareholder or investor agreement.
+      business_plan: Business plan or strategy document.
+      merger_acquisition: M&A, due diligence or term sheet.
+      company_registration: Certificate of incorporation or registry extract.
+
+  sales_marketing:
+    description: Customer-facing commercial and marketing material.
+    family: corporate
+    subcategories:
+      brochure: Product brochure, flyer or one-pager.
+      case_study: Customer case study or testimonial.
+      press_release: Press release or announcement.
+      sales_proposal: Sales proposal, quote or pitch deck.
+      market_research: Market research or competitive analysis.
+      campaign_plan: Marketing plan or campaign brief.
+
+  procurement_supply_chain:
+    description: Purchasing, orders and logistics between businesses.
+    family: financial
+    subcategories:
+      purchase_order: Purchase order.
+      request_for_proposal: RFP, RFQ or tender response (private sector).
+      delivery_note: Delivery note, packing slip or bill of lading.
+      supplier_agreement: Supply or vendor agreement.
+      customs_document: Customs declaration, certificate of origin or commercial invoice for export.
+
+  personal:
+    description: Personal documents belonging to an individual.
+    family: personal
+    subcategories:
+      identity_document: Passport, ID card or driving licence (handle as highly sensitive).
+      utility_bill: Utility, phone or internet bill.
+      personal_letter: Personal correspondence.
+      certificate_life_event: Birth, marriage or death certificate.
+      personal_notes: Notes, journals or to-do lists.
+      vehicle_document: Vehicle registration, title or service record.
+
+  correspondence:
+    description: Business letters, memos and email threads not better classified elsewhere.
+    family: correspondence
+    subcategories:
+      business_letter: Formal letter between organisations.
+      internal_memo: Internal memo or announcement.
+      email_thread: Exported email or message thread.
+      meeting_notes: Meeting notes or minutes (non-board).
+      complaint: Customer complaint or grievance.
+
+  media_publishing:
+    description: Published editorial and creative content.
+    family: research
+    subcategories:
+      news_article: News or magazine article.
+      book_chapter: Book or e-book chapter (non-textbook).
+      blog_post: Blog post or web article.
+      transcript: Interview, podcast or speech transcript.
+      creative_work: Script, story, poetry or other creative writing.
+
+  travel_transport:
+    description: Travel bookings and transport documents.
+    family: financial
+    subcategories:
+      booking_confirmation: Flight, hotel or rental booking confirmation.
+      itinerary: Travel itinerary or schedule.
+      boarding_pass_ticket: Boarding pass or ticket.
+      travel_policy: Corporate travel policy.
+
+  nonprofit_grants:
+    description: Charity, foundation and grant-making documents.
+    family: research
+    subcategories:
+      grant_application: Application to a funder (non-research).
+      grant_award_letter: Award or funding agreement.
+      impact_report: Annual impact or programme report.
+      donation_receipt: Donation acknowledgement or receipt.
+
+  other:
+    description: Anything that does not fit the categories above.
+    family: common
+    subcategories:
+      unclassified: Content that matches no category with useful confidence.
+
+# Metadata families. Every family includes `common` implicitly.
+metadata_families:
+  common:
+    title: {type: string, extract: candidate_pick, candidates: "first non-empty short lines + heading lines"}
+    document_type: {type: enum, extract: closed_choice, source: "the subcategory chosen above"}
+    language: {type: enum, extract: closed_choice, values: [en, de, fr, es, it, nl, pt, pl, other]}
+    document_date: {type: date, extract: candidate_pick, candidates: "date regex", note: "code parses the picked span"}
+    jurisdiction: {type: enum, extract: closed_choice, values_ref: jurisdictions}
+    contains_personal_data: {type: boolean, extract: boolean}
+    summary: {type: string, extract: generative, note: "Jev cannot do this; use gpt-5-mini if wanted"}
+
+  financial:
+    issuer: {type: org, extract: candidate_pick, candidates: "organisation-name regex (Inc|LLC|Ltd|GmbH|AG|SA|BV|plc)"}
+    recipient: {type: org_or_person, extract: candidate_pick}
+    reference_number: {type: string, extract: candidate_pick, candidates: "alphanumeric id regex (INV-, PO-, No.)"}
+    total_amount: {type: money, extract: candidate_pick, candidates: "currency amount regex"}
+    currency: {type: enum, extract: closed_choice, values: [EUR, USD, GBP, CHF, INR, JPY, other, not_stated]}
+    issue_date: {type: date, extract: candidate_pick}
+    due_date: {type: date, extract: candidate_pick}
+    period_start: {type: date, extract: candidate_pick}
+    period_end: {type: date, extract: candidate_pick}
+
+  legal:
+    parties: {type: "list[org_or_person]", extract: candidate_pick, note: "one choice per role: party_a, party_b"}
+    effective_date: {type: date, extract: candidate_pick}
+    expiration_date: {type: date, extract: candidate_pick}
+    governing_law: {type: enum, extract: closed_choice, values_ref: jurisdictions}
+    case_number: {type: string, extract: candidate_pick}
+    court: {type: org, extract: candidate_pick}
+    contract_value: {type: money, extract: candidate_pick}
+    auto_renews: {type: boolean, extract: boolean}
+
+  compliance:
+    organisation: {type: org, extract: candidate_pick}
+    framework: {type: enum, extract: closed_choice, values: [gdpr, ccpa, hipaa, soc2, iso27001, pci_dss, other, not_stated]}
+    effective_date: {type: date, extract: candidate_pick}
+    review_date: {type: date, extract: candidate_pick}
+
+  healthcare:
+    provider: {type: org_or_person, extract: candidate_pick}
+    facility: {type: org, extract: candidate_pick}
+    date_of_service: {type: date, extract: candidate_pick}
+    patient_reference: {type: string, extract: candidate_pick, note: "store pseudonymised only; special-category data under GDPR Art. 9"}
+    specialty: {type: enum, extract: closed_choice, values: [general_practice, cardiology, oncology, radiology, pathology, paediatrics, orthopaedics, psychiatry, other]}
+
+  insurance:
+    insurer: {type: org, extract: candidate_pick}
+    insured: {type: org_or_person, extract: candidate_pick}
+    policy_number: {type: string, extract: candidate_pick}
+    claim_number: {type: string, extract: candidate_pick}
+    line_of_business: {type: enum, extract: closed_choice, values: [health, life, motor, home_property, travel, liability, cyber, other]}
+    coverage_amount: {type: money, extract: candidate_pick}
+    premium: {type: money, extract: candidate_pick}
+    effective_date: {type: date, extract: candidate_pick}
+    expiration_date: {type: date, extract: candidate_pick}
+
+  government:
+    agency: {type: org, extract: candidate_pick}
+    reference_number: {type: string, extract: candidate_pick}
+    issue_date: {type: date, extract: candidate_pick}
+    response_deadline: {type: date, extract: candidate_pick}
+    requires_action: {type: boolean, extract: boolean}
+
+  education:
+    institution: {type: org, extract: candidate_pick}
+    course: {type: string, extract: candidate_pick}
+    authors: {type: "list[person]", extract: candidate_pick}
+    academic_term: {type: string, extract: candidate_pick}
+    level: {type: enum, extract: closed_choice, values: [primary, secondary, undergraduate, postgraduate, professional, not_stated]}
+
+  research:
+    authors: {type: "list[person]", extract: candidate_pick, note: "one noul per person candidate: is this person an author?"}
+    affiliations: {type: "list[org]", extract: candidate_pick}
+    venue: {type: string, extract: candidate_pick}
+    publication_date: {type: date, extract: candidate_pick}
+    doi: {type: string, extract: candidate_pick, candidates: "DOI regex 10.\\d{4,9}/..."}
+    field_of_study: {type: enum, extract: closed_choice, values: [computer_science, medicine, biology, physics, chemistry, economics, social_science, engineering, mathematics, humanities, other]}
+    keywords: {type: "list[string]", extract: generative}
+
+  technical:
+    product: {type: string, extract: candidate_pick}
+    version: {type: string, extract: candidate_pick, candidates: "version regex v?\\d+(\\.\\d+)+"}
+    vendor: {type: org, extract: candidate_pick}
+    standard_id: {type: string, extract: candidate_pick}
+    severity: {type: enum, extract: closed_choice, values: [low, medium, high, critical, not_applicable]}
+
+  hr:
+    employer: {type: org, extract: candidate_pick}
+    role_title: {type: string, extract: candidate_pick}
+    start_date: {type: date, extract: candidate_pick}
+    salary: {type: money, extract: candidate_pick}
+    employment_type: {type: enum, extract: closed_choice, values: [full_time, part_time, contractor, internship, not_stated]}
+    work_location: {type: string, extract: candidate_pick}
+
+  real_estate:
+    property_address: {type: string, extract: candidate_pick, candidates: "address lines regex"}
+    landlord_or_seller: {type: org_or_person, extract: candidate_pick}
+    tenant_or_buyer: {type: org_or_person, extract: candidate_pick}
+    rent_or_price: {type: money, extract: candidate_pick}
+    deposit: {type: money, extract: candidate_pick}
+    term_start: {type: date, extract: candidate_pick}
+    term_end: {type: date, extract: candidate_pick}
+
+  corporate:
+    company: {type: org, extract: candidate_pick}
+    meeting_date: {type: date, extract: candidate_pick}
+    deal_value: {type: money, extract: candidate_pick}
+
+  personal:
+    owner_name: {type: person, extract: candidate_pick, note: "sensitive; consider not extracting at all"}
+    issuer: {type: org, extract: candidate_pick}
+    expiry_date: {type: date, extract: candidate_pick}
+
+  correspondence:
+    sender: {type: org_or_person, extract: candidate_pick}
+    recipient: {type: org_or_person, extract: candidate_pick}
+    subject: {type: string, extract: candidate_pick}
+    requires_reply: {type: boolean, extract: boolean}
+
+jurisdictions: [eu, germany, france, netherlands, ireland, spain, italy, united_kingdom, united_states,
+  us_california, us_new_york, us_delaware, us_texas, canada, india, singapore, australia, switzerland,
+  japan, other, not_stated]

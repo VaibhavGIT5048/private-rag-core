@@ -1,0 +1,20 @@
+INVOICE
+
+Brightline Analytics GmbH
+Musterstrasse 12, 10115 Berlin, Germany
+VAT ID: DE000000001
+
+Bill to: Northwind Fabrication Ltd, 4 Harbour Road, Leeds, United Kingdom
+
+Invoice number: INV-2026-0417
+Invoice date: 3 March 2026
+Payment due: 2 April 2026
+
+Description                         Qty   Unit price   Amount
+Data pipeline audit (days)           6     EUR 950.00   EUR 5,700.00
+Dashboard licence, annual            1     EUR 1,200.00 EUR 1,200.00
+Subtotal                                               EUR 6,900.00
+VAT 19%                                                EUR 1,311.00
+Total due                                              EUR 8,211.00
+
+Please pay by bank transfer quoting INV-2026-0417. Late payments accrue interest of EUR 40.00 per month.

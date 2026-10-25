@@ -1,0 +1,15 @@
+Riverside Diagnostic Laboratory
+Laboratory Report
+
+Patient ID: PSEUDO-77310 (synthetic)
+Ordering clinician: Dr. Casey Fictional, General Practice
+Date of collection: 9 February 2026
+Date reported: 10 February 2026
+
+Test                      Result     Reference range
+Haemoglobin               13.9 g/dL  12.0 - 15.5
+White cell count          6.2 x10^9/L 4.0 - 11.0
+HbA1c                     6.1 %      < 5.7
+TSH                       2.4 mU/L   0.4 - 4.0
+
+Comment: HbA1c is above the reference range and consistent with prediabetes. Repeat in three months is suggested.

@@ -1,0 +1,13 @@
+Northfield Community College
+Course Syllabus - STAT 210: Introduction to Statistical Inference
+Term: Spring 2027
+Instructor: Prof. Alex Sampleton
+
+Course description
+An introductory undergraduate course covering sampling distributions, confidence intervals, hypothesis testing and simple linear regression.
+
+Assessment
+Weekly problem sets 30%, midterm exam 30%, final project 40%.
+
+Schedule
+Week 1: Descriptive statistics. Week 2: Probability review. Week 3: Sampling distributions. Week 6: Midterm exam. Week 12: Final project presentations.

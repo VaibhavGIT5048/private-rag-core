@@ -1,0 +1,12 @@
+Lumen Queue API Reference - v3.2.0
+
+Authentication
+All requests require a bearer token in the Authorization header. Tokens are created in the Lumen console and expire after 90 days.
+
+POST /v3/queues/{queue_id}/messages
+Publishes a message to a queue. Body fields: payload (string, required, max 256 KB), delay_seconds (integer, optional, 0-900).
+
+GET /v3/queues/{queue_id}/messages
+Receives up to 10 messages. Messages become invisible for the visibility timeout (default 30 seconds) and must be acknowledged.
+
+Rate limits: 300 requests per second per project. Responses over the limit return HTTP 429 with a Retry-After header.

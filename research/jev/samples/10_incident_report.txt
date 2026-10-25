@@ -1,0 +1,16 @@
+Postmortem: Checkout latency incident
+
+Service: Payments gateway (internal)
+Date of incident: 11 October 2026
+Severity: High
+Author: Platform Reliability Team, Cobaltwave Systems Ltd
+
+Summary
+Between 14:05 and 14:52 UTC, p99 checkout latency rose from 400 ms to 9 s after a connection-pool setting was reduced during a routine deploy of gateway v5.14.1. About 3% of checkouts timed out.
+
+Root cause
+The pool size was lowered from 200 to 20 by a configuration template change that was not reviewed.
+
+Action items
+1. Add a config diff check to the deploy pipeline.
+2. Alert on pool saturation above 80%.

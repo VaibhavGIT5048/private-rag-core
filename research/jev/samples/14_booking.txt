@@ -1,0 +1,11 @@
+Booking confirmation
+
+Thank you for booking with Skylark Air.
+Booking reference: SKL7Q2
+Passenger: Morgan Notreal
+
+Flight SK 482, Frankfurt (FRA) to Lisbon (LIS)
+Departure: 12 November 2026, 07:40
+Arrival: 12 November 2026, 09:55
+
+Fare paid: EUR 189.00 including taxes and fees. One cabin bag included. Changes are permitted up to 24 hours before departure for a fee of EUR 50.00.

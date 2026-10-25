@@ -1,0 +1,33 @@
+{
+  "_note": "All documents in this folder are synthetic and written for this POC. Names, companies, IDs and numbers are fictional.",
+  "documents": [
+    {"file": "01_invoice.txt", "category": "financial", "subcategory": "invoice",
+     "metadata": {"issuer": "Brightline Analytics GmbH", "reference_number": "INV-2026-0417", "total_amount": "EUR 8,211.00", "currency": "EUR", "issue_date": "2026-03-03", "due_date": "2026-04-02"}},
+    {"file": "02_nda.txt", "category": "legal", "subcategory": "nda",
+     "metadata": {"party_a": "Quillfeather Robotics Inc", "party_b": "Marrow & Pike LLC", "effective_date": "2026-01-14", "expiration_date": "2029-01-14", "governing_law": "us_new_york"}},
+    {"file": "03_lease.txt", "category": "real_estate", "subcategory": "lease_agreement",
+     "metadata": {"landlord_or_seller": "Hollowbrook Property Holdings BV", "rent_or_price": "EUR 1,450.00", "deposit": "EUR 2,900.00", "term_start": "2026-05-01", "term_end": "2027-04-30", "jurisdiction": "netherlands"}},
+    {"file": "04_lab_result.txt", "category": "healthcare", "subcategory": "lab_result",
+     "metadata": {"date_of_service": "2026-02-09", "specialty": "general_practice"}},
+    {"file": "05_insurance_policy.txt", "category": "insurance", "subcategory": "policy_document",
+     "metadata": {"insurer": "Larkspur Mutual Insurance plc", "policy_number": "HM-55-902114", "premium": "GBP 612.40", "effective_date": "2026-06-01", "expiration_date": "2027-05-31", "line_of_business": "home_property"}},
+    {"file": "06_research_paper.txt", "category": "scientific_research", "subcategory": "conference_paper",
+     "metadata": {"doi": "10.55555/ewr.2026.0142", "field_of_study": "computer_science"}},
+    {"file": "07_employment_contract.txt", "category": "human_resources", "subcategory": "employment_contract",
+     "metadata": {"employer": "Fernhill Software SAS", "salary": "EUR 72,000", "start_date": "2026-09-01", "employment_type": "full_time"}},
+    {"file": "08_tax_notice.txt", "category": "tax", "subcategory": "tax_assessment",
+     "metadata": {"reference_number": "RO-2025-883104", "issue_date": "2026-08-20", "due_date": "2026-10-20"}},
+    {"file": "09_api_docs.txt", "category": "technical", "subcategory": "api_documentation",
+     "metadata": {"version": "v3.2.0"}},
+    {"file": "10_incident_report.txt", "category": "information_technology", "subcategory": "incident_report",
+     "metadata": {"severity": "high", "version": "v5.14.1"}},
+    {"file": "11_syllabus.txt", "category": "education", "subcategory": "syllabus",
+     "metadata": {"institution": "Northfield Community College", "level": "undergraduate"}},
+    {"file": "12_board_minutes.txt", "category": "corporate_governance", "subcategory": "board_minutes",
+     "metadata": {"company": "Saltmarsh Renewables AG", "meeting_date": "2026-09-18", "deal_value": "CHF 18,500,000"}},
+    {"file": "13_privacy_policy.txt", "category": "regulatory_compliance", "subcategory": "privacy_policy",
+     "metadata": {"framework": "gdpr", "effective_date": "2026-07-01", "review_date": "2027-07-01"}},
+    {"file": "14_booking.txt", "category": "travel_transport", "subcategory": "booking_confirmation",
+     "metadata": {"currency": "EUR"}}
+  ]
+}
