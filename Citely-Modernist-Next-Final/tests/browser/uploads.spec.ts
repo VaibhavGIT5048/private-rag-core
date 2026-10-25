@@ -85,6 +85,9 @@ test('no samples: the section is left out; samples that fail to load say so', as
   await mockApi(page, {samples: 'error'});
   await page.reload();
   await expect(page.locator('#file-search')).toBeVisible();
+  // The reload shows this device's saved copy first; until the server answers, Upload is held
+  // ("Connecting to the server…") and the click is dropped on purpose. Wait for the connection.
+  await expect(page.locator('#connecting-pill')).toHaveCount(0);
   await page.locator('[data-upload]').first().click();
   await expect(page.locator('#sample-list')).toHaveText('Samples couldn’t load: Samples are unavailable right now.');
 });
