@@ -118,7 +118,12 @@ jobs:
   backend-tests:
     name: Backend tests
     needs: changes
-    if: always()
+    # On a merge nothing requires this check by name, and a job with nothing to do is still billed a
+    # minute, so it is left out when there is nothing to test. It still runs (and fails) when change
+    # detection failed. A pull request always runs it: branch protection counts it.
+    if: >-
+      always() && (github.event_name != 'push' || needs.changes.result != 'success'
+      || (needs.changes.outputs.backend == 'true' && needs.changes.outputs.verified != 'true'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -161,7 +166,10 @@ jobs:
   frontend-checks:
     name: Frontend typecheck + build
     needs: changes
-    if: always()
+    # Left out on a merge with nothing to check (see backend-tests).
+    if: >-
+      always() && (github.event_name != 'push' || needs.changes.result != 'success'
+      || (needs.changes.outputs.frontend == 'true' && needs.changes.outputs.verified != 'true'))
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
@@ -192,6 +200,27 @@ jobs:
 
       - if: env.RUN == 'true'
         run: npm ci
+
+      # Next.js keeps its compiler cache here; restoring it makes the build incremental. A cache
+      # hit never changes the output, only how much is recompiled. Keyed by the lockfile, with the
+      # newest cache for the same lockfile as the fallback.
+      - name: Restore the Next.js build cache
+        if: env.RUN == 'true'
+        uses: actions/cache@v4
+        with:
+          path: Citely-Modernist-Next-Final/.next/cache
+          key: next-${{ runner.os }}-${{ hashFiles('Citely-Modernist-Next-Final/package-lock.json') }}-${{ hashFiles('Citely-Modernist-Next-Final/**/*.ts', 'Citely-Modernist-Next-Final/**/*.tsx', 'Citely-Modernist-Next-Final/**/*.css') }}
+          restore-keys: |
+            next-${{ runner.os }}-${{ hashFiles('Citely-Modernist-Next-Final/package-lock.json') }}-
+
+      # The test browser is downloaded once per Playwright version (the lockfile names it); the
+      # install step below then only adds the system packages.
+      - name: Restore the test browser
+        if: env.RUN == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('Citely-Modernist-Next-Final/package-lock.json') }}
 
       - if: env.RUN == 'true'
         run: npm test
@@ -236,7 +265,9 @@ jobs:
     # Keeps the required check's name, so branch protection needs no change.
     name: Docker image builds
     needs: changes
-    if: always()
+    # A merge never builds here (the dev deploy builds if no pull request did), so on a push this
+    # job is only ever a no-op: left out unless change detection failed.
+    if: always() && (github.event_name != 'push' || needs.changes.result != 'success')
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     permissions:
@@ -341,7 +372,7 @@ jobs:
     if: >-
       always() && github.event_name == 'push' && github.ref == 'refs/heads/develop'
       && needs.changes.result == 'success' && needs.changes.outputs.deploy == 'true'
-      && needs.backend-tests.result == 'success'
+      && (needs.backend-tests.result == 'success' || needs.backend-tests.result == 'skipped')
     permissions:
       contents: read
       packages: write
@@ -359,7 +390,7 @@ jobs:
     if: >-
       always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
       && needs.changes.result == 'success' && needs.changes.outputs.deploy == 'true'
-      && needs.backend-tests.result == 'success'
+      && (needs.backend-tests.result == 'success' || needs.backend-tests.result == 'skipped')
     permissions:
       contents: read
       packages: write

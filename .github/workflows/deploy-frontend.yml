@@ -197,9 +197,8 @@ jobs:
           # Judges sign in with Google or an email and password; the GitHub
           # sign-in app allows one callback URL, so hack leaves it out.
           NEXT_PUBLIC_GOOGLE_CLIENT_ID: ${{ vars.GOOGLE_CLIENT_ID }}
-        run: |
-          npm ci
-          npm run build
+        # No reinstall: the dev build just above installed this same folder's dependencies.
+        run: npm run build
 
       - name: Publish hack to Cloudflare Pages (hack.citelyapp.tech)
         if: steps.hack.outputs.present == 'true'
