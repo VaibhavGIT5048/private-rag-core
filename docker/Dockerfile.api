@@ -83,7 +83,7 @@ RUN test -n "$(ls -A /opt/models/flashrank)" && test -n "$(ls -A /opt/models/tik
 COPY --chown=appuser:appuser APP/ ./APP/
 # Sign-up checks read these lists at runtime; fail the build, not the first
 # sign-up, if an ignore rule ever drops them from the image.
-RUN test -s APP/auth/lists/disposable_domains.txt && test -s APP/auth/lists/common_passwords.txt
+RUN test -s APP/auth/lists/disposable_domains.txt && test -s APP/auth/lists/common_passwords.txt && test -s APP/categorize/taxonomy.json
 # prompts/ holds the system prompt and the untrusted-data wrapper. It sits
 # outside APP/ so the security rules are reviewable on their own, which
 # means it needs copying explicitly — without it the container falls back

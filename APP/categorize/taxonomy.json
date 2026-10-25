@@ -1,0 +1,790 @@
+{
+ "education": {
+  "label": "Education",
+  "description": "Study material for a school or university subject: notes, textbooks, assignments, exam papers",
+  "subcategories": {
+   "maths": {
+    "label": "Maths",
+    "description": "Notes, textbooks, lecture slides, assignments, problem sets or exam papers about mathematics: algebra, calculus, geometry, linear algebra, probability, discrete maths"
+   },
+   "statistics": {
+    "label": "Statistics",
+    "description": "Notes, textbooks, lecture slides, assignments, problem sets or exam papers about statistics and data analysis: distributions, hypothesis testing, regression"
+   },
+   "physics": {
+    "label": "Physics",
+    "description": "Notes, textbooks, lecture slides, assignments, problem sets or exam papers about physics: mechanics, electromagnetism, thermodynamics, optics, quantum physics"
+   },
+   "chemistry": {
+    "label": "Chemistry",
+    "description": "Notes, textbooks, lecture slides, assignments, problem sets or exam papers about chemistry: organic, inorganic, physical chemistry, reactions, the periodic table"
+   },
+   "biology": {
+    "label": "Biology",
+    "description": "Notes, textbooks, lecture slides, assignments, problem sets or exam papers about biology: cells, genetics, evolution, ecology, anatomy, physiology"
+   },
+   "computer_science": {
+    "label": "Computer science",
+    "description": "Notes, textbooks, lecture slides, assignments, problem sets or exam papers about computer science and programming: algorithms, data structures, operating systems, databases, coding"
+   },
+   "engineering": {
+    "label": "Engineering",
+    "description": "Notes, textbooks, lecture slides, assignments, problem sets or exam papers about engineering: mechanical, electrical, civil, electronics, circuits, control systems"
+   },
+   "medicine": {
+    "label": "Medicine",
+    "description": "Notes, textbooks, lecture slides, assignments, problem sets or exam papers about medicine, nursing, pharmacy or health sciences as a subject of study (not a patient record)"
+   },
+   "economics": {
+    "label": "Economics",
+    "description": "Notes, textbooks, lecture slides, assignments, problem sets or exam papers about economics: microeconomics, macroeconomics, markets, monetary policy"
+   },
+   "business_management": {
+    "label": "Business & management",
+    "description": "Notes, textbooks, lecture slides, assignments, problem sets or exam papers about business, management, accounting or finance as a subject of study"
+   },
+   "law_studies": {
+    "label": "Law",
+    "description": "Notes, textbooks, lecture slides, assignments, problem sets or exam papers about law as a subject of study: case notes, legal theory, constitutional or criminal law (not an actual contract or court document)"
+   },
+   "history": {
+    "label": "History",
+    "description": "Notes, textbooks, lecture slides, assignments, problem sets or exam papers about history: historical events, periods and figures"
+   },
+   "geography": {
+    "label": "Geography",
+    "description": "Notes, textbooks, lecture slides, assignments, problem sets or exam papers about geography and earth sciences: maps, climate, geology, human geography"
+   },
+   "literature": {
+    "label": "Literature",
+    "description": "Notes, textbooks, lecture slides, assignments, problem sets or exam papers about literature: novels, poetry, drama, literary analysis and essays"
+   },
+   "languages": {
+    "label": "Languages",
+    "description": "Notes, textbooks, lecture slides, assignments, problem sets or exam papers about learning a language: grammar, vocabulary, translation exercises"
+   },
+   "psychology": {
+    "label": "Psychology",
+    "description": "Notes, textbooks, lecture slides, assignments, problem sets or exam papers about psychology, sociology or other social sciences"
+   },
+   "arts_design": {
+    "label": "Arts & design",
+    "description": "Notes, textbooks, lecture slides, assignments, problem sets or exam papers about art, design, music, architecture or film studies"
+   },
+   "other_subject": {
+    "label": "Other subject",
+    "description": "Study material for a school or university subject not listed above, such as philosophy or general studies"
+   }
+  }
+ },
+ "academic_records": {
+  "label": "Academic records",
+  "description": "Records of a student's studies and qualifications",
+  "subcategories": {
+   "transcript": {
+    "label": "Transcript",
+    "description": "An official record of courses taken and grades received, a mark sheet or report card"
+   },
+   "admission_letter": {
+    "label": "Admission letter",
+    "description": "A letter admitting or rejecting a student at a school or university"
+   },
+   "certificate_diploma": {
+    "label": "Certificate / diploma",
+    "description": "A certificate or diploma awarded for completing a course or degree"
+   },
+   "course_syllabus": {
+    "label": "Course syllabus",
+    "description": "A course outline with schedule, readings and grading rules"
+   }
+  }
+ },
+ "research": {
+  "label": "Research & PhD",
+  "description": "Academic research, theses and PhD work",
+  "subcategories": {
+   "research_paper": {
+    "label": "Research paper",
+    "description": "A scholarly article with abstract, methods, results and references"
+   },
+   "thesis_dissertation": {
+    "label": "Thesis / dissertation",
+    "description": "A PhD thesis, master's or bachelor's dissertation, or a chapter of one"
+   },
+   "literature_review": {
+    "label": "Literature review",
+    "description": "A review or survey summarising published research on a topic"
+   },
+   "research_proposal": {
+    "label": "Research proposal",
+    "description": "A research or PhD proposal, or a grant application requesting funding"
+   },
+   "lab_protocol": {
+    "label": "Lab protocol",
+    "description": "Step-by-step procedure for running a laboratory experiment"
+   }
+  }
+ },
+ "career": {
+  "label": "Career & placements",
+  "description": "Getting a job: applications, placements and interviews",
+  "subcategories": {
+   "resume_cv": {
+    "label": "Resume / CV",
+    "description": "A person's resume or CV listing experience, education and skills"
+   },
+   "cover_letter": {
+    "label": "Cover letter",
+    "description": "A letter applying for a job or internship"
+   },
+   "job_description": {
+    "label": "Job description",
+    "description": "A job or internship posting describing the role, responsibilities and requirements (JD)"
+   },
+   "offer_letter": {
+    "label": "Offer letter",
+    "description": "A letter offering someone a job or internship"
+   },
+   "interview_preparation": {
+    "label": "Interview preparation",
+    "description": "Interview questions, coding practice, aptitude tests or preparation notes for job interviews"
+   },
+   "placement_material": {
+    "label": "Placement material",
+    "description": "Campus placement brochures, company profiles, placement drive notices or eligibility lists"
+   }
+  }
+ },
+ "healthcare": {
+  "label": "Healthcare",
+  "description": "Patient care documents from doctors, hospitals and clinics",
+  "subcategories": {
+   "medical_record": {
+    "label": "Medical record",
+    "description": "A patient's clinical notes, history, diagnosis or visit summary"
+   },
+   "lab_result": {
+    "label": "Lab result",
+    "description": "Laboratory or diagnostic test results with measured values and reference ranges"
+   },
+   "prescription": {
+    "label": "Prescription",
+    "description": "A prescriber's order for medication with dosage and instructions"
+   },
+   "discharge_summary": {
+    "label": "Discharge summary",
+    "description": "A hospital summary written when a patient is discharged after a stay"
+   },
+   "medical_bill": {
+    "label": "Medical bill",
+    "description": "A bill or statement of charges for medical treatment"
+   }
+  }
+ },
+ "insurance": {
+  "label": "Insurance",
+  "description": "Insurance cover, claims and quotes",
+  "subcategories": {
+   "insurance_policy": {
+    "label": "Insurance policy",
+    "description": "The policy document or schedule describing what an insurance plan covers"
+   },
+   "insurance_claim": {
+    "label": "Insurance claim",
+    "description": "A claim filed with an insurer, or the insurer's decision on a claim"
+   },
+   "insurance_quote": {
+    "label": "Insurance quote",
+    "description": "A price quote for insurance cover that has not yet been bought"
+   }
+  }
+ },
+ "banking": {
+  "label": "Banking",
+  "description": "Bank accounts, cards and loans",
+  "subcategories": {
+   "bank_statement": {
+    "label": "Bank statement",
+    "description": "A periodic statement of transactions and balance on a bank account"
+   },
+   "loan_agreement": {
+    "label": "Loan agreement",
+    "description": "A loan or mortgage agreement setting out amount, interest and repayment"
+   },
+   "credit_card_statement": {
+    "label": "Credit card statement",
+    "description": "A monthly credit card statement with purchases, balance and minimum payment"
+   }
+  }
+ },
+ "accounting": {
+  "label": "Accounting",
+  "description": "Business billing and bookkeeping documents",
+  "subcategories": {
+   "invoice": {
+    "label": "Invoice",
+    "description": "A seller's request for payment listing goods or services, amounts and due date"
+   },
+   "receipt": {
+    "label": "Receipt",
+    "description": "Proof that a payment was made at a shop or for a purchase"
+   },
+   "purchase_order": {
+    "label": "Purchase order",
+    "description": "A buyer's order to a supplier authorising a purchase"
+   },
+   "financial_statement": {
+    "label": "Financial statement",
+    "description": "A balance sheet, income statement or cash flow statement of an organisation"
+   }
+  }
+ },
+ "tax": {
+  "label": "Tax",
+  "description": "Taxes owed, filed or assessed",
+  "subcategories": {
+   "tax_return": {
+    "label": "Tax return",
+    "description": "A tax return or declaration filed by a person or company"
+   },
+   "tax_notice": {
+    "label": "Tax notice",
+    "description": "A letter or assessment from a tax authority"
+   }
+  }
+ },
+ "investments": {
+  "label": "Investments",
+  "description": "Securities, funds and portfolios",
+  "subcategories": {
+   "brokerage_statement": {
+    "label": "Brokerage statement",
+    "description": "A statement of holdings and trades in an investment or brokerage account"
+   },
+   "investment_prospectus": {
+    "label": "Investment prospectus",
+    "description": "A prospectus or fact sheet describing a fund or securities offering"
+   }
+  }
+ },
+ "legal_contracts": {
+  "label": "Contracts",
+  "description": "Agreements between parties",
+  "subcategories": {
+   "nda": {
+    "label": "NDA",
+    "description": "A non-disclosure or confidentiality agreement"
+   },
+   "service_agreement": {
+    "label": "Service agreement",
+    "description": "An agreement for one party to provide services to another"
+   },
+   "partnership_agreement": {
+    "label": "Partnership agreement",
+    "description": "An agreement setting up a partnership or joint venture"
+   },
+   "terms_of_service": {
+    "label": "Terms of service",
+    "description": "Terms and conditions that users accept to use a product or website"
+   }
+  }
+ },
+ "litigation": {
+  "label": "Litigation",
+  "description": "Courts, disputes and formal legal notices",
+  "subcategories": {
+   "court_filing": {
+    "label": "Court filing",
+    "description": "A complaint, motion, petition or brief filed with a court"
+   },
+   "court_judgment": {
+    "label": "Court judgment",
+    "description": "A court's judgment, order or ruling"
+   },
+   "legal_notice": {
+    "label": "Legal notice",
+    "description": "A formal legal notice or demand letter, such as cease and desist"
+   }
+  }
+ },
+ "intellectual_property": {
+  "label": "Intellectual property",
+  "description": "Patents and trademarks",
+  "subcategories": {
+   "patent": {
+    "label": "Patent",
+    "description": "A patent application or granted patent with claims"
+   },
+   "trademark_filing": {
+    "label": "Trademark filing",
+    "description": "A trademark application or registration"
+   }
+  }
+ },
+ "real_estate": {
+  "label": "Real estate",
+  "description": "Property renting, ownership and sale",
+  "subcategories": {
+   "lease_agreement": {
+    "label": "Lease agreement",
+    "description": "A rental or lease agreement between landlord and tenant"
+   },
+   "property_deed": {
+    "label": "Property deed",
+    "description": "A deed, title or sale deed transferring ownership of property"
+   },
+   "property_listing": {
+    "label": "Property listing",
+    "description": "An advertisement or listing of a property for sale or rent"
+   }
+  }
+ },
+ "employment": {
+  "label": "Employment",
+  "description": "Documents between an employer and an employee",
+  "subcategories": {
+   "employment_contract": {
+    "label": "Employment contract",
+    "description": "A contract of employment setting out role, pay and terms"
+   },
+   "payslip": {
+    "label": "Payslip",
+    "description": "A salary slip showing gross pay, deductions and net pay for a period"
+   },
+   "performance_review": {
+    "label": "Performance review",
+    "description": "An evaluation of an employee's performance"
+   }
+  }
+ },
+ "government": {
+  "label": "Government",
+  "description": "Documents issued by or filed with public authorities",
+  "subcategories": {
+   "government_form": {
+    "label": "Government form",
+    "description": "A blank or completed application form for a public authority"
+   },
+   "public_notice": {
+    "label": "Public notice",
+    "description": "An official announcement from a public authority to the public"
+   },
+   "permit_license": {
+    "label": "Permit / licence",
+    "description": "A permit or licence granted by an authority"
+   }
+  }
+ },
+ "identity_personal": {
+  "label": "Identity",
+  "description": "Personal identity and civil status",
+  "subcategories": {
+   "identity_document": {
+    "label": "ID document",
+    "description": "A passport, national ID card or driving licence"
+   },
+   "civil_certificate": {
+    "label": "Birth, marriage or death certificate",
+    "description": "A birth, marriage or death certificate"
+   }
+  }
+ },
+ "immigration": {
+  "label": "Immigration",
+  "description": "Visas and residence",
+  "subcategories": {
+   "visa_document": {
+    "label": "Visa / residence",
+    "description": "A visa, visa application, residence permit or immigration decision"
+   }
+  }
+ },
+ "corporate_governance": {
+  "label": "Corporate governance",
+  "description": "How a company is run and reports to owners",
+  "subcategories": {
+   "board_minutes": {
+    "label": "Board minutes",
+    "description": "Minutes of a board of directors or shareholder meeting"
+   },
+   "annual_report": {
+    "label": "Annual report",
+    "description": "A company's annual report to shareholders"
+   },
+   "articles_of_incorporation": {
+    "label": "Company founding documents",
+    "description": "Articles of incorporation, bylaws or founding documents of a company"
+   }
+  }
+ },
+ "business_strategy": {
+  "label": "Business strategy",
+  "description": "Planning and market analysis",
+  "subcategories": {
+   "business_plan": {
+    "label": "Business plan",
+    "description": "A plan describing a business, its market, strategy and financial projections"
+   },
+   "market_research_report": {
+    "label": "Market research report",
+    "description": "A report analysing a market, competitors or customer survey results"
+   }
+  }
+ },
+ "marketing": {
+  "label": "Marketing",
+  "description": "Promotion and public communication",
+  "subcategories": {
+   "marketing_brochure": {
+    "label": "Marketing brochure",
+    "description": "Promotional material advertising a product or service"
+   },
+   "press_release": {
+    "label": "Press release",
+    "description": "An announcement written for journalists and media"
+   }
+  }
+ },
+ "sales": {
+  "label": "Sales",
+  "description": "Winning customers",
+  "subcategories": {
+   "sales_proposal": {
+    "label": "Sales proposal",
+    "description": "A proposal or quotation offering products or services to a prospective customer"
+   }
+  }
+ },
+ "software_technology": {
+  "label": "Software & technology",
+  "description": "Documentation for software products",
+  "subcategories": {
+   "technical_documentation": {
+    "label": "Technical documentation",
+    "description": "Architecture, design or setup documentation for a software system"
+   },
+   "api_reference": {
+    "label": "API reference",
+    "description": "Reference documentation for an API with endpoints, parameters and responses"
+   },
+   "release_notes": {
+    "label": "Release notes",
+    "description": "Notes describing changes in a software release"
+   }
+  }
+ },
+ "it_security": {
+  "label": "IT security",
+  "description": "Security events",
+  "subcategories": {
+   "incident_report": {
+    "label": "Incident report",
+    "description": "A report of a security or IT incident, outage or breach, its impact and remediation"
+   }
+  }
+ },
+ "policies_compliance": {
+  "label": "Policies & compliance",
+  "description": "Organisational policies and audits",
+  "subcategories": {
+   "privacy_policy": {
+    "label": "Privacy policy",
+    "description": "A policy explaining how personal data is collected and used"
+   },
+   "compliance_audit": {
+    "label": "Compliance audit",
+    "description": "An audit report checking compliance with rules or standards"
+   }
+  }
+ },
+ "travel": {
+  "label": "Travel",
+  "description": "Trips and transport bookings",
+  "subcategories": {
+   "flight_booking": {
+    "label": "Flight booking",
+    "description": "A flight booking confirmation or e-ticket"
+   },
+   "travel_itinerary": {
+    "label": "Travel itinerary",
+    "description": "A day-by-day trip plan or itinerary"
+   }
+  }
+ },
+ "hospitality": {
+  "label": "Hospitality",
+  "description": "Hotels and accommodation",
+  "subcategories": {
+   "hotel_reservation": {
+    "label": "Hotel reservation",
+    "description": "A hotel or accommodation reservation confirmation"
+   }
+  }
+ },
+ "utilities": {
+  "label": "Utilities",
+  "description": "Household energy and water",
+  "subcategories": {
+   "utility_bill": {
+    "label": "Utility bill",
+    "description": "A bill for electricity, gas or water"
+   }
+  }
+ },
+ "telecom": {
+  "label": "Telecom",
+  "description": "Phone and internet services",
+  "subcategories": {
+   "phone_internet_bill": {
+    "label": "Phone & internet bill",
+    "description": "A bill for mobile phone, landline or internet service"
+   }
+  }
+ },
+ "retail_ecommerce": {
+  "label": "Retail & e-commerce",
+  "description": "Online orders",
+  "subcategories": {
+   "order_confirmation": {
+    "label": "Order confirmation",
+    "description": "Confirmation of an online order with items and delivery details"
+   },
+   "return_refund": {
+    "label": "Return / refund",
+    "description": "A return authorisation or refund confirmation"
+   }
+  }
+ },
+ "logistics": {
+  "label": "Logistics",
+  "description": "Moving goods",
+  "subcategories": {
+   "shipping_waybill": {
+    "label": "Shipping label / waybill",
+    "description": "A shipping label, waybill or delivery note for a parcel"
+   },
+   "bill_of_lading": {
+    "label": "Bill of lading",
+    "description": "A bill of lading for freight cargo"
+   }
+  }
+ },
+ "manufacturing": {
+  "label": "Manufacturing",
+  "description": "Making products",
+  "subcategories": {
+   "product_specification": {
+    "label": "Product specification",
+    "description": "Technical specification of a physical product or part"
+   },
+   "quality_inspection_report": {
+    "label": "Quality inspection report",
+    "description": "A report of quality inspection or testing of manufactured goods"
+   }
+  }
+ },
+ "energy": {
+  "label": "Energy",
+  "description": "Energy use and production",
+  "subcategories": {
+   "energy_audit": {
+    "label": "Energy audit",
+    "description": "An assessment of energy use in a building or facility with recommendations"
+   }
+  }
+ },
+ "construction": {
+  "label": "Construction",
+  "description": "Building works",
+  "subcategories": {
+   "construction_contract": {
+    "label": "Construction contract",
+    "description": "A contract for building or renovation works"
+   },
+   "building_inspection": {
+    "label": "Building inspection",
+    "description": "An inspection report on the condition of a building"
+   }
+  }
+ },
+ "automotive": {
+  "label": "Automotive",
+  "description": "Vehicles",
+  "subcategories": {
+   "vehicle_registration": {
+    "label": "Vehicle registration",
+    "description": "A vehicle registration certificate or title"
+   },
+   "vehicle_service_record": {
+    "label": "Vehicle service record",
+    "description": "A service, repair or maintenance record for a vehicle"
+   }
+  }
+ },
+ "agriculture": {
+  "label": "Agriculture",
+  "description": "Farming",
+  "subcategories": {
+   "crop_report": {
+    "label": "Crop report",
+    "description": "A report on crops, harvest, soil or farm production"
+   }
+  }
+ },
+ "environment": {
+  "label": "Environment",
+  "description": "Environmental impact",
+  "subcategories": {
+   "environmental_assessment": {
+    "label": "Environmental assessment",
+    "description": "An environmental impact assessment or emissions report"
+   }
+  }
+ },
+ "food_nutrition": {
+  "label": "Food & nutrition",
+  "description": "Cooking and diet",
+  "subcategories": {
+   "recipe": {
+    "label": "Recipe",
+    "description": "A recipe with ingredients and cooking steps, or a meal plan"
+   }
+  }
+ },
+ "media_publishing": {
+  "label": "Media & publishing",
+  "description": "Journalism and books",
+  "subcategories": {
+   "news_article": {
+    "label": "News article",
+    "description": "A news story reporting on events"
+   },
+   "book_manuscript": {
+    "label": "Book manuscript",
+    "description": "A chapter or manuscript of a book or story"
+   }
+  }
+ },
+ "entertainment": {
+  "label": "Entertainment",
+  "description": "Events and shows",
+  "subcategories": {
+   "event_ticket": {
+    "label": "Event ticket",
+    "description": "A ticket for a concert, show, match or event"
+   }
+  }
+ },
+ "sports_fitness": {
+  "label": "Sports & fitness",
+  "description": "Training and exercise",
+  "subcategories": {
+   "training_plan": {
+    "label": "Training plan",
+    "description": "A workout, training or fitness programme"
+   }
+  }
+ },
+ "nonprofit": {
+  "label": "Nonprofit",
+  "description": "Charities and donations",
+  "subcategories": {
+   "donation_receipt": {
+    "label": "Donation receipt",
+    "description": "A charity's receipt or acknowledgement of a donation"
+   }
+  }
+ },
+ "religion": {
+  "label": "Religion",
+  "description": "Faith and worship",
+  "subcategories": {
+   "religious_text": {
+    "label": "Sermon / religious text",
+    "description": "A sermon, prayer, scripture study or religious service programme"
+   }
+  }
+ },
+ "personal_correspondence": {
+  "label": "Personal correspondence",
+  "description": "Letters and messages between people",
+  "subcategories": {
+   "personal_letter": {
+    "label": "Personal letter",
+    "description": "A personal letter or card between friends or family"
+   },
+   "email_correspondence": {
+    "label": "Email",
+    "description": "A business email or email thread"
+   }
+  }
+ },
+ "projects_meetings": {
+  "label": "Projects & meetings",
+  "description": "Team coordination",
+  "subcategories": {
+   "meeting_minutes": {
+    "label": "Meeting minutes",
+    "description": "Notes of a team or project meeting with attendees, decisions and action items"
+   },
+   "project_plan": {
+    "label": "Project plan",
+    "description": "A project plan with goals, timeline, milestones and owners"
+   },
+   "status_report": {
+    "label": "Status report",
+    "description": "A progress or status update on a project"
+   }
+  }
+ },
+ "procurement": {
+  "label": "Procurement",
+  "description": "Buying through tenders",
+  "subcategories": {
+   "request_for_proposal": {
+    "label": "Request for proposal",
+    "description": "A request for proposal or tender inviting suppliers to bid"
+   }
+  }
+ },
+ "pharmaceutical": {
+  "label": "Pharmaceutical",
+  "description": "Medicines as products",
+  "subcategories": {
+   "drug_leaflet": {
+    "label": "Medicine leaflet",
+    "description": "A medicine's package leaflet or label with uses, dosage and side effects"
+   }
+  }
+ },
+ "veterinary": {
+  "label": "Veterinary",
+  "description": "Animal health",
+  "subcategories": {
+   "pet_health_record": {
+    "label": "Pet health record",
+    "description": "A vaccination or treatment record for an animal"
+   }
+  }
+ },
+ "public_safety": {
+  "label": "Public safety",
+  "description": "Police and emergency services",
+  "subcategories": {
+   "police_report": {
+    "label": "Police report",
+    "description": "A police report or incident statement about a crime or accident"
+   }
+  }
+ },
+ "manuals": {
+  "label": "Manuals",
+  "description": "How to use products",
+  "subcategories": {
+   "user_manual": {
+    "label": "User manual",
+    "description": "Instructions for setting up and using a consumer product"
+   }
+  }
+ }
+}

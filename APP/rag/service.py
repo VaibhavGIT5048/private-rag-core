@@ -346,6 +346,10 @@ class RAGService:
             self._discard_failed_ingest(document_id, owner_id, reservation_id)
             raise
 
+        # After the document is saved, so a tagging problem can never cost the upload.
+        tag = self.categorize_document(owner_id, document_id, filename, page_texts)
+        _mark("categorize_ms")
+
         logger.info(
             "ingest_timings",
             document_id=document_id,
@@ -370,8 +374,37 @@ class RAGService:
             penalised_chunks=len(chunks) - len(passed_chunks),
             indexed_chunks=len(retrieval_chunks),
             parser_used=parser_used,
+            category=tag.category if tag else None,
+            subcategory=tag.subcategory if tag else None,
+            category_label=tag.label if tag else None,
         )
         return stats
+
+    def categorize_document(self, owner_id: str, document_id: str, filename: str,
+                            page_texts: dict[int, str] | None = None):
+        """Tags a saved document with a category (APP/categorize) and stores
+        it. Returns the Categorization, or None when it could not be tagged.
+        Never raises. page_texts defaults to the document's stored pages.json."""
+        from APP import categorize
+        if not categorize.enabled():
+            return None
+        try:
+            if page_texts is None:
+                payload = self._load_page_texts(owner_id, document_id) or {}
+                page_texts = {int(k): v for k, v in (payload.get("pages") or {}).items()}
+            text = "\n\n".join(page_texts[page] for page in sorted(page_texts))
+            tag = categorize.categorize(filename, text, getattr(self, "chat_provider", None))
+            if tag is not None:
+                # Untagged documents stay to do, so a later pass retries them
+                # (both classifiers down is a reason to retry, not to give up).
+                db.set_document_category(document_id, owner_id, tag)
+            logger.info("document_categorized", document_id=document_id,
+                        label=tag.label if tag else None, source=tag.source if tag else None,
+                        confidence=tag.confidence if tag else None)
+            return tag
+        except Exception:  # noqa: BLE001 — logged; left untagged so a later pass retries it
+            logger.exception("document_categorize_failed", document_id=document_id)
+            return None
 
     def backfill_evidence(self, owner_id: str, document_id: str) -> bool:
         """Records an existing document's pages as native evidence (see
@@ -886,6 +919,7 @@ class RAGService:
                 pages=row["pages"], chunks=row["chunks"], indexed_chunks=row["indexed_chunks"],
                 has_original=bool(row["original_path"]),
                 original_compatible=self._original_compatible(owner_id, row) if row["original_path"] else None,
+                category=row["category"], subcategory=row["subcategory"], category_label=row["category_label"],
             )
             for row in db.list_documents(owner_id)
         ]

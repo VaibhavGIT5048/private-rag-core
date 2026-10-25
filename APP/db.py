@@ -375,6 +375,15 @@ _MIGRATIONS = (
     "ALTER TABLE users ADD COLUMN last_seen_at TEXT",
     # Wrong guesses at a code (sign-in codes allow five).
     "ALTER TABLE otp_codes ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0",
+    # The automatic category tag (APP/categorize). categorized_at is set once a
+    # document has been tagged, or found impossible to tag; NULL means it is
+    # still to do, which is how existing documents get tagged once.
+    "ALTER TABLE documents ADD COLUMN category TEXT",
+    "ALTER TABLE documents ADD COLUMN subcategory TEXT",
+    "ALTER TABLE documents ADD COLUMN category_label TEXT",
+    "ALTER TABLE documents ADD COLUMN category_confidence REAL",
+    "ALTER TABLE documents ADD COLUMN category_source TEXT",
+    "ALTER TABLE documents ADD COLUMN categorized_at TEXT",
 )
 
 
@@ -757,6 +766,25 @@ def list_documents(owner_id: str) -> list[sqlite3.Row]:
     with _connect() as conn:
         return conn.execute(
             "SELECT * FROM documents WHERE owner_id = ? AND status = 'ready' ORDER BY ingested_at DESC", (owner_id,)
+        ).fetchall()
+
+
+def set_document_category(document_id: str, owner_id: str, tag) -> None:
+    """Stores a Categorization (APP/categorize) and marks the document done."""
+    with _connect() as conn:
+        conn.execute(
+            "UPDATE documents SET category = ?, subcategory = ?, category_label = ?, category_confidence = ?,"
+            " category_source = ?, categorized_at = ? WHERE id = ? AND owner_id = ?",
+            (tag.category, tag.subcategory, tag.label, tag.confidence, tag.source, _now(), document_id, owner_id),
+        )
+
+
+def documents_to_categorize(limit: int = 50) -> list[sqlite3.Row]:
+    """Finished documents never tagged, oldest first (every owner)."""
+    with _connect() as conn:
+        return conn.execute(
+            "SELECT id, owner_id, filename FROM documents WHERE status = 'ready' AND categorized_at IS NULL"
+            " ORDER BY ingested_at LIMIT ?", (limit,)
         ).fetchall()
 
 

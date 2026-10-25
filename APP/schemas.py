@@ -66,6 +66,10 @@ class IngestResponse(BaseModel):
     # Which parser tier produced the text, so a user can see when a paid
     # OCR fallback was reached instead of free local extraction.
     parser_used: str | None = None
+    # The automatic category tag (APP/categorize); None when untagged.
+    category: str | None = None
+    subcategory: str | None = None
+    category_label: str | None = None
 
 
 class IngestJobStatus(BaseModel):
@@ -217,6 +221,11 @@ class DocumentSummary(BaseModel):
     # The original reproduces the stored extraction exactly, so existing
     # offsets and annotations describe it. None when there is no original.
     original_compatible: bool | None = None
+    # The automatic category tag, e.g. category_label "Education › Maths".
+    # None until the document has been tagged (or when it could not be).
+    category: str | None = None
+    subcategory: str | None = None
+    category_label: str | None = None
 
 
 class ChatTurnSummary(BaseModel):
