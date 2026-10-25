@@ -89,9 +89,8 @@ test('leaving while an answer is in flight reloads cleanly and never writes into
   await page.locator('.desk-back-home').click();
   await expect(page.locator('#file-search')).toBeVisible();
   expect(await isSameDocument(page)).toBe(false);  // fell back to a full reload
-  // Cached rows are visible while reconnecting, but opening another document is
-  // intentionally held until boot finishes. Visibility alone is not readiness.
-  await expect(page.locator('#connecting-pill')).toHaveCount(0);
+  // The reload shows the loader until boot finishes.
+  await expect(page.locator('[data-citely-loader]')).toHaveCount(0);
 
   await openDoc(page, 'doc2');
   await expect(deskName(page)).toHaveText('Beta report.txt');
@@ -151,13 +150,19 @@ test('boot survives one transient 503 on every read', async ({page}) => {
   expect(errors).toEqual([]);
 });
 
-test('cold start: the workspace says it is waking up, counts the wait, then opens', async ({page}) => {
-  // Six failed probes span ~12 s of backoff, long enough for the counter to show.
-  await mockApi(page, {readySequence: [503, 503, 503, 503, 503, 503, 200]});
+test('a deploy restart: the loader keeps playing quietly while the API is back in seconds, then the workspace opens', async ({page}) => {
+  // Four failed probes span ~7.5 s of backoff.
+  await mockApi(page, {readySequence: [503, 503, 503, 503, 200]});
   await page.goto('studio.html?space=org');
-  await expect(page.locator('.boot span')).toHaveText(/Waking up the server/);
-  await expect(page.locator('.boot span')).toHaveText(/0:\d\d so far\./, {timeout: 10000});
+  const loader = page.locator('[data-citely-loader]');
+  await expect(loader).toBeVisible();
+  await page.waitForTimeout(3000);
+  await expect(loader).toBeVisible();
+  await expect(loader).toHaveAttribute('data-ready', 'false');
+  await expect(page.locator('body')).not.toContainText(/wak|cold start|connecting to the server/i);
+  await expect(loader.getByRole('alert')).toBeHidden();
   await expect(page.locator('#file-search')).toBeVisible({timeout: 20000});
+  await expect(loader).toHaveCount(0, {timeout: 5000});
 });
 
 test('typing while the workspace re-renders in the background loses no keystrokes', async ({page}) => {

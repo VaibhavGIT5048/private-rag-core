@@ -6,57 +6,30 @@ import Editorial from "./Editorial";
 import { adapter, landingFor, needsCode, type CodeChallenge, type Session } from "@/lib/adapter";
 import { ApiError, getMe, SIGNIN_NOTICE_KEY } from "@/services/api";
 import { OPEN_SIGNUP, asset } from "@/config";
-import { ensureAwake, markServerUnknown, wakingMessage, WakeCancelledError } from "@/lib/wake";
+import { ensureReachable, markServerUnknown, ReachCancelledError } from "@/lib/reach";
+import CitelyLoader from "./CitelyLoader";
 import { ThemeButton, useSession } from "./Shell";
 import { Turnstile, TURNSTILE_SITE_KEY } from "./Turnstile";
 import { passwordChecks, passwordStrength } from "@/lib/password-rules.mjs";
 
-const RETRY_AFTER_WAKE =
-  "The server took too long to respond. It is ready now — please try again.";
+const RETRY_AFTER_RESTART =
+  "The server didn’t answer in time. It is answering now — please try again.";
 const isTransient = (e: unknown) => e instanceof ApiError && e.isTransient;
 const isCancelled = (e: unknown) =>
-  e instanceof WakeCancelledError || (e instanceof ApiError && e.isCancelled);
+  e instanceof ReachCancelledError || (e instanceof ApiError && e.isCancelled);
 
-/** Starts waking the backend when the page opens, so it is usually ready by
- *  the time the form is submitted. `wait()` resolves once it is ready. */
-function useWake() {
-  const [waking, setWaking] = useState(false);
+/** Checks quietly that the server answers when the page opens, so a submit
+ *  rarely waits. `wait()` resolves once it answers (retrying through a
+ *  restart) and rejects with a plain message when it is down. */
+function useServer() {
   const ctrl = useRef<AbortController | null>(null);
   useEffect(() => {
     const c = new AbortController();
     ctrl.current = c;
-    ensureAwake({ signal: c.signal, onState: (s) => setWaking(s === "waking") })
-      .catch(() => {})
-      .finally(() => {
-        if (!c.signal.aborted) setWaking(false);
-      });
+    ensureReachable({ signal: c.signal }).catch(() => { /* wait() reports it when it matters */ });
     return () => c.abort();
   }, []);
-  const wait = useCallback(async () => {
-    const c = ctrl.current;
-    try {
-      await ensureAwake({ signal: c?.signal, onState: (s) => setWaking(s === "waking") });
-    } finally {
-      if (!c?.signal.aborted) setWaking(false);
-    }
-  }, []);
-  return { waking, wait };
-}
-
-function WakingStatus({ waking }: { waking: boolean }) {
-  const [elapsed, setElapsed] = useState(0);
-  useEffect(() => {
-    if (!waking) return;
-    const started = Date.now();
-    setElapsed(0);
-    const id = setInterval(() => setElapsed(Date.now() - started), 1000);
-    return () => clearInterval(id);
-  }, [waking]);
-  return waking ? (
-    <div className="auth-result" role="status">
-      {wakingMessage(elapsed)}
-    </div>
-  ) : null;
+  return useCallback(() => ensureReachable({ signal: ctrl.current?.signal }), []);
 }
 export function PasswordField({
   label = "Password",
@@ -255,7 +228,7 @@ export function SignIn() {
     } catch { /* private browsing */ }
   }, []);
   const arrive = (session: Session) => { setSession(session); router.push(landingFor(session)); };
-  const wake = useWake();
+  const waitForServer = useServer();
   // `busy` disables the form only after React re-renders; a second Enter
   // press can land before that. The ref blocks it synchronously.
   const inFlight = useRef(false);
@@ -266,7 +239,7 @@ export function SignIn() {
     setBusy(true);
     setError("");
     try {
-      await wake.wait();
+      await waitForServer();
       if (signup) {
         if (TURNSTILE_SITE_KEY && !captcha) throw Error("Please complete the human check.");
         try {
@@ -276,8 +249,8 @@ export function SignIn() {
           // verification email. Wait for the server, then let the user decide.
           if (!isTransient(err)) throw err;
           markServerUnknown();
-          await wake.wait();
-          throw Error(RETRY_AFTER_WAKE);
+          await waitForServer();
+          throw Error(RETRY_AFTER_RESTART);
         } finally {
           // A human-check token works once; get a fresh one for any retry.
           setCaptcha("");
@@ -294,7 +267,7 @@ export function SignIn() {
         // so one retry after the server is confirmed ready is safe.
         if (!isTransient(err)) throw err;
         markServerUnknown();
-        await wake.wait();
+        await waitForServer();
         result = await adapter.signIn(email, password);
       }
       if (needsCode(result)) setChallenge(result);
@@ -319,7 +292,7 @@ export function SignIn() {
     try {
       // The provider hands back a single-use code. It must be exchanged
       // against a server that is already up: a timeout there cannot be retried.
-      await wake.wait();
+      await waitForServer();
       const url = await adapter.oauthStart(provider);
       const target = new URL(url, window.location.origin);
       if (!["http:", "https:"].includes(target.protocol))
@@ -438,9 +411,7 @@ export function SignIn() {
                   disabled={signup && (looksPersonal(email) || passwordStrength(password, email) === "weak" || (!!TURNSTILE_SITE_KEY && !captcha))}
                 >
                   {busy
-                    ? wake.waking
-                      ? "Waking up the server…"
-                      : "Please wait…"
+                    ? "Please wait…"
                     : signup
                       ? "Create account"
                       : "Log in"}
@@ -448,7 +419,6 @@ export function SignIn() {
                 </button>
               </fieldset>
             </form>
-            <WakingStatus waking={wake.waking} />
             <ErrorMessage error={error} />
             {signup ? (
               <button className="switch-mode" disabled={busy} onClick={() => switchMode("signin")}>
@@ -492,7 +462,7 @@ export function AccountPage({
     [cooldown, setCooldown] = useState(kind === "verify" ? 60 : 0);
   const token = query.get("token");
   const started = useRef(false);
-  const wake = useWake();
+  const waitForServer = useServer();
   const inFlight = useRef(false);
   useEffect(() => {
     if (cooldown <= 0) return;
@@ -506,9 +476,9 @@ export function AccountPage({
     started.current = true;
     // Deliberately not cancelled on cleanup: the provider's code is single-use,
     // so this exchange must run to completion exactly once. Waiting for the
-    // server first means it is never spent against a backend that is starting.
+    // server first means it is never spent against one that is restarting.
     const params = new URLSearchParams(query.toString());
-    ensureAwake()
+    ensureReachable()
       .then(() => adapter.oauthCallback(params))
       .then((result) => {
         if (needsCode(result)) { setChallenge(result); return; }
@@ -526,14 +496,14 @@ export function AccountPage({
     setBusy(true);
     setError("");
     try {
-      await wake.wait();
+      await waitForServer();
       try {
         await action();
       } catch (err) {
         if (!isTransient(err)) throw err;
         markServerUnknown();
-        await wake.wait();
-        throw Error(RETRY_AFTER_WAKE);
+        await waitForServer();
+        throw Error(RETRY_AFTER_RESTART);
       }
     } catch (err) {
       if (!isCancelled(err)) setError((err as Error).message);
@@ -579,12 +549,10 @@ export function AccountPage({
     );
   if (kind === "callback")
     return (
-      <section className="account-simple" role="status">
-        <h1>{error ? "Could not sign you in." : "Signing you in…"}</h1>
-        {!error && <WakingStatus waking={wake.waking} />}
-        <ErrorMessage error={error} />
-        {error && <Link href="/signin">Back to sign in</Link>}
-      </section>
+      // Signing in continues into /home and the workspace: the same loader
+      // carries on there (lib/citely-loader-motion.ts hands its place over).
+      <CitelyLoader kind="signin" error={error ? `Could not sign you in. ${error}` : undefined}
+        onRetry={() => router.replace("/signin")} retryLabel="Back to sign in" />
     );
   if (kind === "reset" && (!query.get("email") || !token))
     return (
@@ -663,9 +631,7 @@ export function AccountPage({
             )}
             <button type="submit" className="btn primary submit-button">
               {busy
-                ? wake.waking
-                  ? "Waking up the server…"
-                  : "Please wait…"
+                ? "Please wait…"
                 : kind === "verify"
                   ? "Verify and continue"
                   : kind === "forgot"
@@ -685,7 +651,6 @@ export function AccountPage({
           {cooldown ? "Resend in " + cooldown + "s" : "Resend code"}
         </button>
       )}
-      <WakingStatus waking={wake.waking} />
       <ErrorMessage error={error} />
       <Link className="switch-mode" href="/signin">
         Back to sign in
@@ -702,12 +667,15 @@ export function ReviewStatus() {
   const [state, setState] = useState<{ status: string; email: string } | null>(null),
     [error, setError] = useState(""),
     [checking, setChecking] = useState(false);
-  const { waking, wait } = useWake();
+  const waitForServer = useServer();
+  // The loader covers the first check; once it has gone, a later check
+  // ("Check again") reports on the page itself.
+  const [loaderGone, setLoaderGone] = useState(false);
   const check = useCallback(async () => {
     setChecking(true);
     setError("");
     try {
-      await wait();
+      await waitForServer();
       const me = await getMe();
       if (me.status === "approved") { router.replace("/home"); return; }
       setState({ status: me.status, email: me.email });
@@ -715,13 +683,13 @@ export function ReviewStatus() {
       if (err instanceof ApiError && err.status === 401) { router.replace("/signin"); return; }
       if (!isCancelled(err)) setError((err as Error).message);
     } finally { setChecking(false); }
-  }, [router, wait]);
+  }, [router, waitForServer]);
   useEffect(() => { void check(); }, [check]);
   const signOut = async () => { await adapter.signOut(); router.replace("/signin"); };
   const declined = state?.status === "declined";
   return (
     <section className="account-simple review-page" aria-live="polite">
-      {!state && !error && (<><h1>Checking your account…</h1><WakingStatus waking={waking} /></>)}
+      {!loaderGone && <CitelyLoader kind="review" ready={!!state} error={error || undefined} onRetry={() => void check()} onDone={() => setLoaderGone(true)} />}
       {state && (<>
         <span className="tiny-label form-eyebrow">{declined ? "YOUR ACCOUNT." : "ALMOST THERE."}</span>
         <h1>{declined ? "Your account wasn’t approved this time." : "Your account is under review."}</h1>
@@ -734,7 +702,7 @@ export function ReviewStatus() {
         {!declined && <button className="switch-mode" onClick={check} disabled={checking}>{checking ? "Checking…" : "Check again"}</button>}
         <button className="switch-mode" onClick={signOut}>Sign out</button>
       </>)}
-      <ErrorMessage error={error} />
+      {loaderGone && <ErrorMessage error={error} />}
     </section>
   );
 }

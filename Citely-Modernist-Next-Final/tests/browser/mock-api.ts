@@ -2,7 +2,7 @@ import {Page} from '@playwright/test';
 
 /** A stateful, in-browser mock of the backend for reliability tests.
  *  Records every request, can fail any path once, delay any path, and script
- *  /ready as a sequence of status codes to simulate a cold start. */
+ *  /ready as a sequence of status codes to simulate a restart. */
 export type MockOptions = {
   readySequence?: number[];          // status per /health (and /ready) call; last value repeats
   failOnce?: string[];               // path prefixes answering 503 the first time
@@ -15,7 +15,7 @@ export type MockOptions = {
    *  'abort' — never reached the server; '503' — answered unavailable;
    *  'lost'  — reached the server (a job exists) but the response was lost. */
   uploadAttempts?: ('abort' | '503' | 'lost')[];
-  catalogPutDelayMs?: number;        // slow catalog saves (e.g. a waking server)
+  catalogPutDelayMs?: number;        // slow catalog saves
   catalogPutLostOnce?: boolean;      // the first catalog save is stored, but its response is lost
   usage?: any;                       // /me/usage body (absent = 404, read as unlimited)
   /** GET /samples: the groups offered under "Try a sample" (default none), or 'error'. */

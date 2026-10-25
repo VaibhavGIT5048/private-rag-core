@@ -55,8 +55,8 @@ export class ApiError extends Error {
   }
 
   /** Worth waiting for the server and trying again: no response at all
-   *  (network error or timeout) or a gateway/availability status while a
-   *  replica starts. A 4xx is a real answer and is never "transient". */
+   *  (network error or timeout) or a gateway/availability status while the
+   *  server restarts. A 4xx is a real answer and is never "transient". */
   get isTransient() {
     if (this.isCancelled) return false
     return this.status === null || this.status === 502 || this.status === 503 || this.status === 504
@@ -64,6 +64,7 @@ export class ApiError extends Error {
 }
 
 const CANCELLED = 'Request cancelled'
+const UNREACHABLE = 'Could not reach the server. Check your connection and try again.'
 
 interface RequestOptions {
   method?: string
@@ -130,7 +131,7 @@ export async function request<T>(path: string, opts: RequestOptions): Promise<T>
       null,
       aborted
         ? `Request timed out after ${Math.round(opts.timeout / 1000)}s`
-        : 'Could not reach the backend. It may be waking up — try again in a moment.',
+        : UNREACHABLE,
       null,
     )
   } finally {
@@ -226,8 +227,7 @@ export function sendPresence(signal: PresenceSignal, leaving = false): Promise<v
 
 /** Signing out in this browser: every workspace tab here stops counting as
  *  online at once. Only sent when a tab here reached the server in the last
- *  30 minutes (beyond that the server no longer shows this browser at all),
- *  so signing out never wakes a sleeping server for nothing. */
+ *  30 minutes (beyond that the server no longer shows this browser at all). */
 export function sendSignedOut() {
   let contact = 0
   try { contact = Number(localStorage.getItem(STORAGE_KEYS.presenceContact)) || 0; localStorage.removeItem(STORAGE_KEYS.presenceContact) } catch { /* private browsing */ }
@@ -245,13 +245,8 @@ const jsonHeaders = { 'Content-Type': 'application/json' }
 // Health
 // ---------------------------------------------------------------------------
 
-/** `cold` gives the request the much longer budget a scale-to-zero wake needs;
- *  a warm probe should still fail fast so the UI notices a real outage. */
-export function getHealth(signal?: AbortSignal, cold = false) {
-  return request<HealthStatus>(ROUTES.health, {
-    timeout: cold ? TIMEOUTS.healthCold : TIMEOUTS.health,
-    signal,
-  })
+export function getHealth(signal?: AbortSignal) {
+  return request<HealthStatus>(ROUTES.health, { timeout: TIMEOUTS.health, signal })
 }
 
 /** Liveness with a caller-chosen budget: answers as soon as the server
@@ -260,18 +255,13 @@ export function getLive(timeout: number, signal?: AbortSignal) {
   return request<HealthStatus>(ROUTES.health, { timeout, signal })
 }
 
-/** Fired when the app mounts, to absorb a scale-to-zero cold start during the
- *  seconds the user spends reading the page or choosing a file.
- *
- *  Hits /warmup, not /health: /health touches no model, so it wakes the
- *  container but leaves the embedding model and reranker to load on the first
- *  question — which is where the wait was actually being felt. /warmup starts
- *  that load in the background and returns immediately.
- */
+/** Starts loading the AI models in the background (after a restart they
+ *  load on first use), so the first question doesn't wait for them. Hits
+ *  /warmup, which returns immediately. */
 export function warmup() {
   return request<{ status: string }>(ROUTES.warmup, {
     method: 'POST',
-    timeout: TIMEOUTS.healthCold,
+    timeout: TIMEOUTS.health,
   }).catch(() => null)
 }
 
@@ -577,7 +567,7 @@ export async function queryStream(documentId: string, question: string, topK: nu
     } catch (err) {
       const aborted = err instanceof DOMException && err.name === 'AbortError'
       throw new ApiError(null, aborted ? `Request timed out after ${Math.round(TIMEOUTS.query / 1000)}s`
-        : 'Could not reach the backend. It may be waking up — try again in a moment.', null)
+        : UNREACHABLE, null)
     }
     if (!response.ok) {
       let payload: unknown = null

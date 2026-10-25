@@ -6,13 +6,14 @@ const fillLogin = async (page: any) => {
   await page.locator('#password').fill('Correct-horse-1');
 };
 
-test('login waits for a waking server, says so, and submits exactly once despite repeated presses', async ({page}) => {
+test('login waits quietly through a restart and submits exactly once despite repeated presses', async ({page}) => {
   const api = await mockApi(page, {readySequence: [503, 503, 503, 200]});
   await page.goto('signin/?mode=signin');
   await fillLogin(page);
   // Three submits in quick succession, before React can disable the form.
   await page.evaluate(() => { const f = document.querySelector('form')!; for (let i = 0; i < 3; i++) f.requestSubmit(); });
-  await expect(page.locator('[role=status].auth-result')).toContainText('Waking up the server');
+  await expect(page.locator('button.submit-button')).toContainText('Please wait');
+  await expect(page.locator('body')).not.toContainText(/wak/i);
   await page.waitForURL(/\/home\/?/, {timeout: 15000});
   const logins = api.log.filter(r => r.path === '/auth/login');
   expect(logins.length).toBe(1);

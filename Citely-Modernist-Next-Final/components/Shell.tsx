@@ -130,14 +130,14 @@ export function Shell({ children }: { children: ReactNode }) {
   const originalPage = normalizedPath === '' || ['/privacy', '/try-demo', '/verify-ai-answers', '/rag-vs-chatbot', '/ai-document-question-answering', '/document-chat-source-citations', '/evidence-grounded-research-assistant', '/about', '/how-it-works', '/features/document-chat', '/features/source-citations', '/faq', '/blog', '/documentation'].includes(normalizedPath) || normalizedPath.startsWith('/blog/') || normalizedPath.startsWith('/documentation/');
   const marketingPage = ['/try-demo', '/privacy', '/how-it-works', '/features/document-chat', '/features/source-citations', '/about'].includes(normalizedPath) || normalizedPath === '/documentation' || normalizedPath.startsWith('/documentation/');
   // The admin console (admin.citelyapp.tech, or /admin locally) runs its own
-  // sessions per environment: no site header, no session read, no wake checks.
+  // sessions per environment: no site header, no session read, no server checks.
   const adminPage = ADMIN_SITE || normalizedPath === '/admin' || normalizedPath.startsWith('/admin/');
   const publicPage = path === "/" || marketingPage || originalPage || adminPage;
   const hasOwnHeader = path === "/" || ["/signin", "/verify-email", "/forgot-password", "/reset-password", "/auth/callback", "/home", "/workbench", "/review"].includes(path.replace(/\/$/, ""));
   const router = useRouter();
   useEffect(() => {
     setTheme(document.documentElement.dataset.theme || "light");
-    // Public sample interactions never hydrate a real account or wake the API.
+    // Public sample interactions never hydrate a real account or call the API.
     // Keep protected routes loading until their own session read completes.
     setLoading(true);
     if (publicPage) return;
@@ -235,22 +235,6 @@ export function Shell({ children }: { children: ReactNode }) {
           <Consent onSignOut={signOut} />
         )}
     </Context.Provider>
-  );
-}
-export function RequireAuth({ children }: { children: ReactNode }) {
-  const { session, loading } = useSession();
-  const router = useRouter();
-  useEffect(() => {
-    if (!loading && !session) router.replace("/signin");
-  }, [loading, session, router]);
-  return loading ? (
-    <div className="status-page" role="status">
-      Loading your workspace…
-    </div>
-  ) : session ? (
-    <>{children}</>
-  ) : (
-    <div className="status-page">Redirecting to sign in…</div>
   );
 }
 function Consent({ onSignOut }: { onSignOut: () => Promise<void> }) {
