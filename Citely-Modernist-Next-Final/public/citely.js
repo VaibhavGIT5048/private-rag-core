@@ -92,7 +92,6 @@ function travelLibrary(direction){
  libraryHistoryIndex=index;currentSpace=state.space;folderId=state.folder;collectionId=state.collection||null;view=state.view;filePlace=state.place||'all';
  query='';selection.clear();render();
 }
-function historyButtons(){return `<div class="history-buttons" role="group" aria-label="Navigation history"><button class="icon-button" data-history="-1" aria-label="Go back" title="Go back" ${libraryHistoryIndex<=0?'disabled':''}>${ico('back')}</button><button class="icon-button" data-history="1" aria-label="Go forward" title="Go forward" ${libraryHistoryIndex>=libraryHistory.length-1?'disabled':''}>${ico('arrow')}</button></div>`}
 
 function toast(t){$('#toast').textContent=t;$('#toast').classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('#toast').classList.remove('show'),3500)}
 function modal(title,body,eyebrow){const m=$('#modal');m.classList.remove('wide');m.innerHTML=`<header>${eyebrow?`<div><span class="modal-eyebrow">${esc(eyebrow)}</span><h2 id="modal-title">${esc(title)}</h2></div>`:`<h2 id="modal-title">${esc(title)}</h2>`}<button class="icon-button" data-close aria-label="Close">${ico('close')}</button></header>${body}`;m.setAttribute('aria-labelledby','modal-title');m.dataset.theme=theme;m.dataset.dark=dark;m.querySelector('[data-close]').onclick=()=>m.close();if(!m.open)m.showModal();m.onclick=e=>{if(e.target===m)m.close()}}
@@ -349,15 +348,12 @@ function bindDrop(){const panel=$('#file-panel');if(!panel||panel.dataset.dropBo
   const ok=files.filter(f=>UPLOAD_TYPES.test(f.name)),skipped=files.length-ok.length;if(skipped)toast(`${skipped} ${skipped===1?'file is':'files are'} not a supported type and ${skipped===1?'was':'were'} skipped.`);if(ok.length)void addDocuments(ok)})}
 // Overview: the workspace at a glance, built only from its own documents,
 // folders, statuses and what this device opened recently.
-function sizeBytes(s){const m=/([\d.]+)\s*(KB|MB|GB|B)/i.exec(String(s||''));if(!m)return 0;return parseFloat(m[1])*({b:1,kb:1024,mb:1048576,gb:1073741824}[m[2].toLowerCase()])}
 function sizeText(b){return b>=1073741824?(b/1073741824).toFixed(1)+' GB':b>=1048576?(b/1048576).toFixed(1)+' MB':Math.max(b>0?1:0,Math.round(b/1024))+' KB'}
-function ovDocRow(d,extra=''){const f=d.folder&&space().folders.find(x=>x.id===d.folder);return `<div class="ov-doc" data-key="ov:${esc(d.id)}">${thumbHTML(d)}<span class="ov-doc-text"><strong title="${esc(d.name)}">${esc(d.name)}</strong><small>${d.pages?d.pages+(d.pages==1?' page · ':' pages · '):''}${f?'in '+esc(f.name):'All files'}${extra}</small>${statusHTML(d)}</span>${d.status==='Ready'?`<button class="row-action" data-open="${d.id}">Open chat →</button>`:d.status==='Failed'||d.uploadError?`<button class="row-action" data-retry="${d.id}">Retry</button>`:''}</div>`}
 const workspacePassages=new Map();
 function refreshWorkspacePassages(){const id=currentSpace,w=space(),key=id+':'+[...w.docs,...w.folders].map(d=>d.id).join(',');if(workspacePassages.has(key))return;workspacePassages.set(key,null);Promise.all([...w.docs,...w.folders].map(d=>window.CitelyAPI.annotations(id+':'+d.id))).then(lists=>{workspacePassages.set(key,new Set(lists.flat().map(a=>a.id)).size);if(!deskId&&currentSpace===id)render()}).catch(()=>{workspacePassages.set(key,null)})}
 function overviewHTML(){const w=space(),recent=recentDocs()[0]||w.docs.find(d=>d.status==='Ready'),key=currentSpace+':'+[...w.docs,...w.folders].map(d=>d.id).join(',');refreshWorkspacePassages();
  const meter=(a,noun)=>a?`<div class="ov-meter"><strong>${a.remaining}</strong> of ${a.limit} ${noun} left${heldBack(a)?`<small class="ov-held">${heldBack(a)} held back by the live demo's shared daily limit (it resets at midnight, India time)</small>`:''}</div>`:'';
  return `<div class="ov" data-key="ov">${workspaceHeading('Research starts here.')}<div class="original-dashboard-top"><button class="original-continue-card" ${recent?`data-open="${esc(recent.id)}"`:'data-upload'}><span class="original-badge">${recent?'Continue your thinking':'Start with a source'}</span><strong>${recent?esc(recent.name):'A place for your next question.'}</strong><span>${recent?'Open research conversation':'Upload a source to begin'} <span>↗</span></span></button><section class="original-stats"><span class="eyebrow">YOUR WORKSPACE</span><div><span><strong>${w.docs.length}</strong><small>sources collected</small></span><span><strong>${workspacePassages.get(key)??'—'}</strong><small>passages kept</small></span></div></section></div><div class="original-collection-strip">${collectionCards()}</div>${filesHTML(true)}${allowancePanelHTML()}</div>`}
-function teamHTML(){return `<div class="library-content"><div class="library-title"><div><span class="eyebrow">TEAM · COMING SOON</span><h1>Better, together.</h1><p>Shared spaces where your team asks, highlights and takes notes in one place.</p></div></div><div class="team-introduction"><div class="avatars">${directory.slice(0,3).map(u=>`<span>${esc(initials(u.name))}</span>`).join('')}</div><div><h2>Team features are coming soon.</h2><p>Invite colleagues to a workspace, share conversations and notes, and see who added what. Until then, export a conversation from its More menu to share a copy.</p></div></div></div>`}
 function workKey(){return 'chat:'+currentSpace+':'+desk.id}
 // ---- Conversation desk ----------------------------------------------------
 // Three flat columns divided by 1px rules: chat | document | notes, under one
@@ -387,7 +383,6 @@ function dxOpenPop(name,anchor,{keepFocus=false}={}){const p=document.getElement
 // keeps them with everything else and Delete conversation removes them.
 const savedNotes=()=>(work.saved ||= []);
 const plainAnswer=m=>m.text.replace(/\s*\[\d+\]/g,'').trim();
-function citeShort(c){const a=c.anchor;return a?.format==='pptx'?'S'+(a.slide_index+1):a?.format==='xlsx'?a.range:'p.'+c.page}
 function citeLong(c){return anchorLabel(c.anchor)||'Page '+c.page}
 function pageWord(d){return viewerKind(d)==='pptx'?'Slide':'Page'}
 function dxAgo(t){const s=(Date.now()-t)/1000;return s<60?'Just now':s<3600?Math.floor(s/60)+' min ago':s<86400?Math.floor(s/3600)+' h ago':Math.floor(s/86400)+' d ago'}

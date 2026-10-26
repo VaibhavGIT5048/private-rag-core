@@ -2,7 +2,7 @@
 import { chromium, expect } from '@playwright/test';
 import { mkdir } from 'node:fs/promises';
 const preview = process.env.PREVIEW_URL || 'http://127.0.0.1:4175/dev/';
-const output = new URL('../public/screenshots/', import.meta.url);
+const output = new URL('../public/original/assets/product-screenshots/', import.meta.url);
 await mkdir(output, {recursive:true});
 const text = 'COMMUNITY GARDEN PLAN\n\nA shared space to grow, learn and meet.\n\nThe community garden will open in October. Volunteer sessions will take place every Saturday morning.\n\nThe first phase includes preparing the soil, building six raised beds and planting seasonal vegetables. Each bed will have a clearly labelled crop plan.\n\nWatering and maintenance\n\nA weekly rota will cover watering and path maintenance. Rainwater collected in two storage tanks will supplement the main supply.\n\nNext steps\n\nConfirm the planting calendar, invite volunteers and prepare a simple checklist for the opening day. The team will review progress at the end of each month.';
 const quote = 'The community garden will open in October. Volunteer sessions will take place every Saturday morning.';

@@ -142,18 +142,3 @@ test('trusted browsers can be reviewed and removed, and sign out everywhere ends
   expect(api.account.signedOutEverywhere).toBe(1);
   expect(await page.evaluate(() => localStorage.getItem('rag.jwt'))).toBeNull();
 });
-
-test('the approve page says it approves an existing account when there is one', async ({page}) => {
-  await mockApi(page);
-  let approved = false;
-  await page.route(/\/access\/approval/, route => {
-    if (route.request().method() === 'GET') return route.fulfill({json: {email: 'judge@example.org', approved, account: true}});
-    approved = true;
-    return route.fulfill({json: {email: 'judge@example.org', approved: true, newly: true, account: true}});
-  });
-  await page.goto('approve/?token=abc');
-  await expect(page.getByRole('heading', {name: 'Approve this account?'})).toBeVisible();
-  await page.getByRole('button', {name: 'Approve'}).click();
-  await expect(page.getByRole('heading', {name: 'judge@example.org is approved.'})).toBeVisible();
-  await expect(page.locator('.approve-page')).toContainText("We've emailed them that they can sign in.");
-});

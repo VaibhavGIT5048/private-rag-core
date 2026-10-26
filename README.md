@@ -28,8 +28,8 @@ Citely brings a document library, conversation, source reader, citations, highli
 
 <a href="https://citelyapp.tech/">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="Citely-Modernist-Next-Final/public/screenshots/workspace-dark.jpg">
-    <img src="Citely-Modernist-Next-Final/public/screenshots/workspace-light.jpg" alt="Citely workspace product screenshot showing conversation and document reader" width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="Citely-Modernist-Next-Final/public/original/assets/product-screenshots/workspace-dark.jpg">
+    <img src="Citely-Modernist-Next-Final/public/original/assets/product-screenshots/workspace-light.jpg" alt="Citely workspace product screenshot showing conversation and document reader" width="100%">
   </picture>
 </a>
 
@@ -216,28 +216,28 @@ Campaign posters from the *Building in public* series. They explain the mechanis
 
 | Day 1 · Introduction | Day 2 · From files to context | | |
 | :---: | :---: | :---: | :---: |
-| <img src="Citely-Modernist-Next-Final/public/posters/building-in-public/Citely-D1-Intro.png" alt="Your documents. Answers you can trace. Meet Citely." width="200"> | <img src="Citely-Modernist-Next-Final/public/posters/building-in-public/Citely-D2-1-Problem.png" alt="An upload is only the beginning." width="200"> | <img src="Citely-Modernist-Next-Final/public/posters/building-in-public/Citely-D2-2-Mechanism.png" alt="Split the content. Keep its address." width="200"> | <img src="Citely-Modernist-Next-Final/public/posters/building-in-public/Citely-D2-3-Takeaway.png" alt="The way back starts at upload." width="200"> |
+| <img src="docs/posters/Citely-D1-Intro.png" alt="Your documents. Answers you can trace. Meet Citely." width="200"> | <img src="docs/posters/Citely-D2-1-Problem.png" alt="An upload is only the beginning." width="200"> | <img src="docs/posters/Citely-D2-2-Mechanism.png" alt="Split the content. Keep its address." width="200"> | <img src="docs/posters/Citely-D2-3-Takeaway.png" alt="The way back starts at upload." width="200"> |
 
 | Day 3 · Inside a RAG answer | | | Day 4 · Citations that land |
 | :---: | :---: | :---: | :---: |
-| <img src="Citely-Modernist-Next-Final/public/posters/building-in-public/Citely-D3-1-Problem.png" alt="A question needs context." width="200"> | <img src="Citely-Modernist-Next-Final/public/posters/building-in-public/Citely-D3-2-Mechanism.png" alt="Retrieve. Then generate." width="200"> | <img src="Citely-Modernist-Next-Final/public/posters/building-in-public/Citely-D3-3-Takeaway.png" alt="Every component has a job." width="200"> | <img src="Citely-Modernist-Next-Final/public/posters/building-in-public/Citely-D4-1-Problem.png" alt="‘Page 4’ still leaves you searching." width="200"> |
+| <img src="docs/posters/Citely-D3-1-Problem.png" alt="A question needs context." width="200"> | <img src="docs/posters/Citely-D3-2-Mechanism.png" alt="Retrieve. Then generate." width="200"> | <img src="docs/posters/Citely-D3-3-Takeaway.png" alt="Every component has a job." width="200"> | <img src="docs/posters/Citely-D4-1-Problem.png" alt="‘Page 4’ still leaves you searching." width="200"> |
 
 | Day 4 · continued | | Day 5 · Keep the document structure | |
 | :---: | :---: | :---: | :---: |
-| <img src="Citely-Modernist-Next-Final/public/posters/building-in-public/Citely-D4-2-Mechanism.png" alt="From answer to exact passage." width="200"> | <img src="Citely-Modernist-Next-Final/public/posters/building-in-public/Citely-D4-3-Takeaway.png" alt="If the match is unclear, don’t guess." width="200"> | <img src="Citely-Modernist-Next-Final/public/posters/building-in-public/Citely-D5-1-Problem.png" alt="A spreadsheet is more than text." width="200"> | <img src="Citely-Modernist-Next-Final/public/posters/building-in-public/Citely-D5-2-Mechanism.png" alt="Different formats. Different source locations." width="200"> |
+| <img src="docs/posters/Citely-D4-2-Mechanism.png" alt="From answer to exact passage." width="200"> | <img src="docs/posters/Citely-D4-3-Takeaway.png" alt="If the match is unclear, don’t guess." width="200"> | <img src="docs/posters/Citely-D5-1-Problem.png" alt="A spreadsheet is more than text." width="200"> | <img src="docs/posters/Citely-D5-2-Mechanism.png" alt="Different formats. Different source locations." width="200"> |
 
 | Day 5 · continued | Day 6 · Thinking that persists | | |
 | :---: | :---: | :---: | :---: |
-| <img src="Citely-Modernist-Next-Final/public/posters/building-in-public/Citely-D5-3-Takeaway.png" alt="Keep the structure. Keep the context." width="200"> | <img src="Citely-Modernist-Next-Final/public/posters/building-in-public/Citely-D6-1-Problem.png" alt="Your thinking shouldn’t disappear on refresh." width="200"> | <img src="Citely-Modernist-Next-Final/public/posters/building-in-public/Citely-D6-2-Mechanism.png" alt="Save the highlight and its location." width="200"> | <img src="Citely-Modernist-Next-Final/public/posters/building-in-public/Citely-D6-3-Takeaway.png" alt="Edits need history." width="200"> |
+| <img src="docs/posters/Citely-D5-3-Takeaway.png" alt="Keep the structure. Keep the context." width="200"> | <img src="docs/posters/Citely-D6-1-Problem.png" alt="Your thinking shouldn’t disappear on refresh." width="200"> | <img src="docs/posters/Citely-D6-2-Mechanism.png" alt="Save the highlight and its location." width="200"> | <img src="docs/posters/Citely-D6-3-Takeaway.png" alt="Edits need history." width="200"> |
 
 </details>
 
 <details>
 <summary><b>See the document library and citation reader</b></summary>
 
-![Document library with sample files](Citely-Modernist-Next-Final/public/screenshots/library-dark.jpg)
+![Document library with sample files](Citely-Modernist-Next-Final/public/original/assets/product-screenshots/library-dark.jpg)
 
-![Source citation product screenshot](Citely-Modernist-Next-Final/public/screenshots/source-citation-dark.jpg)
+![Source citation product screenshot](Citely-Modernist-Next-Final/public/original/assets/product-screenshots/source-citation-dark.jpg)
 
 </details>
 
@@ -261,11 +261,16 @@ Campaign posters from the *Building in public* series. They explain the mechanis
 
 ```text
 APP/
+  accounts/               Access rules, sign-up checks, presence and usage limits
   auth/                   Authentication and email
   parsers/                Format-aware extraction and routing
   providers/              Embedding and chat providers
   rag/                    Chunking, retrieval, evidence, generation, originals
   security/               Input and output guardrails
+  categorize/             Automatic category tags for uploads
+  extraction/             Optional image and scan reading
+  ops/                    Activity log, health, ingest jobs, traffic and uptime
+  admin.py                Admin console API
   db.py                   Persistent application state
   main.py                 API routes, annotations, revisioned notes
 Citely-Modernist-Next-Final/  Authoritative product frontend
