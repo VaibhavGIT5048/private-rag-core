@@ -181,7 +181,7 @@ test('signs in with the emailed code, keeps this browser trusted, and shows the 
   expect(api.log.find(r => r.path === '/auth/login-code')!.body).toMatchObject({trust_browser: true, browser_label: 'Admin console'});
   expect(await page.evaluate(() => localStorage.getItem('citely.admin.this.trusted'))).toBe('trusted-admin');
   await expect(page.locator('.adm-tile').filter({hasText: 'PENDING REVIEW'})).toContainText('1');
-  await expect(page.locator('.adm-chart')).toHaveCount(4);
+  await expect(page.locator('.adm-chart')).toHaveCount(1);
   // Hovering a bar reads out that day; every chart also has a table for screen readers.
   const questions = page.locator('.adm-chart').filter({hasText: 'QUESTIONS'});
   await questions.locator('svg g').nth(5).hover();
@@ -675,6 +675,32 @@ test("Limits: clear today's shared count", async ({page}) => {
   await card.getByRole('button', {name: "Clear today's shared count"}).click();
   await expect(card.getByText("Today's shared count is cleared (it was 7 questions and 1 upload)")).toBeVisible();
   void api;
+});
+
+
+test('Paper KPI selectors use API series and queue links open the live review workflows', async ({page}) => {
+  await adminApi(page);
+  await signedIn(page);
+  await page.goto('admin/');
+  await expect(tile(page, 'MEMBERS')).toBeVisible();
+  await page.getByRole('button', {name: /DOCUMENTS.*added today/}).click();
+  await expect(page.locator('.adm-chart figcaption')).toContainText('UPLOADS');
+  await expect(page.locator('.adm-chart table tr')).toHaveCount(14);
+  await page.getByRole('button', {name: 'API requests', exact: true}).click();
+  await expect(page.locator('.adm-chart figcaption')).toContainText('API REQUESTS');
+  await page.getByRole('button', {name: 'Review sign-ups'}).click();
+  await expect(page).toHaveURL(/#this\/pending$/);
+  await expect(page.getByRole('heading', {name: 'Pending review', exact: true})).toBeVisible();
+  await sections(page).getByRole('button', {name: 'Overview', exact: true}).click();
+  await page.getByRole('button', {name: 'Review demo requests'}).click();
+  await expect(page).toHaveURL(/#this\/requests$/);
+  await expect(page.getByText('asha@example.org', {exact: true})).toBeVisible();
+  await sections(page).getByRole('button', {name: 'Overview', exact: true}).click();
+  await page.screenshot({path: '/tmp/citely-admin-paper-desktop.png', fullPage: true});
+  await page.setViewportSize({width: 390, height: 844});
+  await expect(page.getByRole('heading', {name: 'Overview', exact: true})).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await page.screenshot({path: '/tmp/citely-admin-paper-mobile.png', fullPage: true});
 });
 
 test('an address changed right after the console moved is followed, never overwritten by the move', async ({page}) => {
