@@ -49,12 +49,6 @@ class PresenceApiTest(Base):
         self.assertEqual(self.state(ADMIN), "offline")              # the admin isn't "online" just for using the console
         self.assertEqual(self.online_now(), 0)
 
-    def test_the_previous_releases_heartbeat_records_the_visit_but_not_presence(self):
-        r = self.client.post("/me/heartbeat", headers=self.headers(self.member), json={"first": True})
-        self.assertEqual(r.status_code, 200)
-        self.assertEqual(len(self.events("session.start")), 1)
-        self.assertEqual(self.state(), "offline")
-
     def test_an_active_tab_is_online_and_sets_last_seen(self):
         self.assertEqual(self.signal("active").status_code, 204)
         row = self.row()

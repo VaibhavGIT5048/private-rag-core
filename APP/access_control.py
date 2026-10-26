@@ -22,12 +22,10 @@ from __future__ import annotations
 import logging
 import os
 import re
-from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
 
 import httpx
-import jwt
 
 from APP import disposable
 
@@ -189,10 +187,6 @@ def password_problem(password: str, email: str = "") -> str | None:
 TURNSTILE_VERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
 
 
-def turnstile_enabled() -> bool:
-    return bool(os.getenv("TURNSTILE_SECRET_KEY", "").strip())
-
-
 def turnstile_passed(token: str | None, ip: str | None) -> bool:
     """True when Turnstile is off, or Cloudflare confirms the token. Fails
     closed: if Cloudflare can't be reached the sign-up is refused (it can be
@@ -221,31 +215,3 @@ def admin_emails() -> frozenset[str]:
 
 def is_admin_email(email: str | None) -> bool:
     return bool(email) and canonical_email(email) in admin_emails()
-
-
-APPROVAL_LINK_DAYS = 14
-_APPROVAL_PURPOSE = "citely-access-approval"
-
-
-def _secret() -> str:
-    from APP.auth.service import _jwt_secret
-    return _jwt_secret()
-
-
-def approval_token(email: str) -> str:
-    now = datetime.now(timezone.utc)
-    claims = {"purpose": _APPROVAL_PURPOSE, "email": normalize_email(email),
-              "iat": now, "exp": now + timedelta(days=APPROVAL_LINK_DAYS)}
-    return jwt.encode(claims, _secret(), algorithm="HS256")
-
-
-def email_from_approval_token(token: str) -> str | None:
-    """The email an approval link was issued for, or None if the link is
-    forged, expired or not an approval link."""
-    try:
-        claims = jwt.decode(token, _secret(), algorithms=["HS256"])
-    except jwt.PyJWTError:
-        return None
-    if claims.get("purpose") != _APPROVAL_PURPOSE or not claims.get("email"):
-        return None
-    return str(claims["email"])

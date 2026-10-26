@@ -22,8 +22,6 @@ SITE_URL = "https://citelyapp.tech/"
 DAYS = 30
 CACHE_SECONDS = 120
 STATUS = {0: "paused", 1: "not checked yet", 2: "up", 8: "seems down", 9: "down"}
-LOG_TYPES = {1: "down", 2: "up", 98: "started", 99: "paused"}
-
 _cache: tuple[float, dict] | None = None
 _lock = threading.Lock()
 

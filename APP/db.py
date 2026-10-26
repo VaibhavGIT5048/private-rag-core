@@ -450,11 +450,6 @@ def get_user_by_canonical_email(canonical: str) -> sqlite3.Row | None:
         ).fetchone()
 
 
-def set_password_hash(user_id: str, password_hash: str) -> None:
-    with _connect() as conn:
-        conn.execute("UPDATE users SET password_hash = ? WHERE id = ?", (password_hash, user_id))
-
-
 # --------------------------------------------------------------------------- #
 # Access approvals
 # --------------------------------------------------------------------------- #
@@ -560,11 +555,6 @@ def set_setting(key: str, value: dict) -> None:
                      (key, json.dumps(value), _now()))
 
 
-def set_email_verified(user_id: str) -> None:
-    with _connect() as conn:
-        conn.execute("UPDATE users SET email_verified = 1 WHERE id = ?", (user_id,))
-
-
 # --------------------------------------------------------------------------- #
 # Login lockout — protects the password path even with a rate limit in front
 # of it, since a limit alone still allows slow, distributed guessing.
@@ -662,18 +652,6 @@ def create_otp(user_id: str, code_hash: str, *, purpose: str = "signup", ttl_min
             "INSERT INTO otp_codes (id, user_id, code_hash, purpose, expires_at, consumed_at) VALUES (?, ?, ?, ?, ?, NULL)",
             (_new_id(), user_id, code_hash, purpose, expires_at),
         )
-
-
-def get_latest_otp(user_id: str, purpose: str = "signup") -> sqlite3.Row | None:
-    with _connect() as conn:
-        return conn.execute(
-            """
-            SELECT * FROM otp_codes
-            WHERE user_id = ? AND purpose = ? AND consumed_at IS NULL
-            ORDER BY expires_at DESC LIMIT 1
-            """,
-            (user_id, purpose),
-        ).fetchone()
 
 
 def consume_otp(otp_id: str) -> None:
@@ -1038,14 +1016,6 @@ def get_note_revision(owner_id: str, conversation_id: str, revision: int) -> sql
         ).fetchone()
 
 
-def delete_annotations_for_document(document_id: str, owner_id: str) -> int:
-    with _connect() as conn:
-        return conn.execute(
-            "DELETE FROM annotations WHERE document_id = ? AND owner_id = ?",
-            (document_id, owner_id),
-        ).rowcount
-
-
 def delete_annotations_for_conversation(conversation_id: str, owner_id: str) -> int:
     """Removes only this conversation's own annotations. A document referenced
     by several conversations keeps the annotations those other conversations
@@ -1128,15 +1098,6 @@ def write_state(owner_id: str, key: str, value: str, expected_revision: int) -> 
             (value, now, owner_id, key, expected_revision),
         )
         return expected_revision + 1 if cursor.rowcount else None
-
-
-def list_state_keys(owner_id: str, prefix: str) -> list[str]:
-    with _connect() as conn:
-        rows = conn.execute(
-            "SELECT key FROM user_state WHERE owner_id = ? AND key LIKE ? ORDER BY key",
-            (owner_id, prefix.replace("%", "") + "%"),
-        ).fetchall()
-    return [r["key"] for r in rows]
 
 
 def delete_state(owner_id: str, key: str) -> bool:
@@ -1254,31 +1215,6 @@ def finish_ingest(
             return False
         if reservation_id is not None:
             _commit_reservation(conn, reservation_id)
-    return True
-
-
-def attach_original(
-    document_id: str,
-    owner_id: str,
-    *,
-    reservation_id: str,
-    original_path: str,
-    original_bytes: int,
-    original_sha256: str,
-    original_extraction_version: str,
-) -> bool:
-    """Records an original attached to an existing ready document. Returns
-    False if the document is gone, not ready, or already has an original."""
-    with _immediate() as conn:
-        cur = conn.execute(
-            "UPDATE documents SET original_path = ?, original_bytes = ?, original_sha256 = ?, "
-            "original_extraction_version = ? WHERE id = ? AND owner_id = ? AND status = 'ready' "
-            "AND original_path IS NULL",
-            (original_path, original_bytes, original_sha256, original_extraction_version, document_id, owner_id),
-        )
-        if cur.rowcount == 0:
-            return False
-        _commit_reservation(conn, reservation_id)
     return True
 
 
@@ -1478,11 +1414,6 @@ def reset_daily_usage(day: str) -> dict:
         before = {r["kind"]: r["used"] for r in conn.execute("SELECT kind, used FROM usage_daily WHERE day = ?", (day,))}
         conn.execute("DELETE FROM usage_daily WHERE day = ?", (day,))
     return before
-
-
-def count_events(type: str, since: str) -> int:
-    with _connect() as conn:
-        return conn.execute("SELECT COUNT(*) FROM events WHERE type = ? AND at >= ?", (type, since)).fetchone()[0]
 
 
 # --------------------------------------------------------------------------- #

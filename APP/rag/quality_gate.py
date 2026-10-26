@@ -1,17 +1,10 @@
 import argparse
 import json
 import re
-from pathlib import Path
 import tiktoken
-from dotenv import load_dotenv
 from langchain_core.documents import Document
 
 from APP.rag.chunking import save_chunks_jsonl
-
-# ─────────────────────────────────────────────────────────────────────
-# CONFIGURATION & INITIALIZATION
-# ─────────────────────────────────────────────────────────────────────
-load_dotenv()
 
 tokenizer = tiktoken.get_encoding("cl100k_base")
 

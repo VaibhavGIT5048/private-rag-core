@@ -3,8 +3,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
-import tempfile
 import hashlib
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,8 +19,7 @@ from qdrant_client import models as qdrant_models
 from APP import db, usage
 from APP.rag import cache as doc_cache
 from APP.rag import originals
-from APP.rag.chunking import (EXTRACTION_VERSION, build_page_texts, chunk_documents, finalize_native_chunks,
-                              save_chunks_jsonl, extraction_version)
+from APP.rag.chunking import build_page_texts, chunk_documents, finalize_native_chunks, extraction_version
 from APP.rag.generator import SYSTEM_PROMPT
 from APP.rag import answer_style
 from APP.rag.streaming import StreamGate
@@ -50,7 +47,7 @@ from APP.security import (
     sanitize_input,
     validate_output,
 )
-from APP.rag.quality_gate import apply_quality_gate, save_chunks_jsonl as save_processed_jsonl
+from APP.rag.quality_gate import apply_quality_gate
 from APP.schemas import (
     ChatTurnSummary,
     DocumentSummary,
@@ -186,7 +183,7 @@ class RAGService:
         that was then embedded and indexed as if it were content.
         """
         if enrichment_enabled():
-            from APP.parsers.adapters import LocalPdfParser, LocalTextParser
+            from APP.parsers.adapters import LocalPdfParser
             from APP.parsers.pptx_native import LocalPptxParser
             from APP.parsers.xlsx_native import LocalXlsxParser
             from APP.parsers.docx_native import LocalDocxParser
@@ -269,7 +266,6 @@ class RAGService:
             chunks = finalize_native_chunks(docs)
         else:
             chunks = chunk_documents(docs, chunk_size=chunk_size, chunk_overlap=chunk_overlap)
-        _write_debug_jsonl(save_chunks_jsonl, chunks, "data/chunks/chunks.jsonl")
         _mark("chunk_ms")
 
         # Compute every chunk's embedding once, up front — feeds both the
@@ -279,7 +275,6 @@ class RAGService:
         _mark("embed_ms")
 
         processed_chunks = apply_quality_gate(chunks, threshold_score=quality_threshold, vectors=vectors)
-        _write_debug_jsonl(save_processed_jsonl, processed_chunks, "data/chunks/chunks_processed.jsonl")
         passed_chunks = [c for c in processed_chunks if c.metadata.get("passed_gate") is True]
         _mark("quality_gate_ms")
 
@@ -1061,54 +1056,6 @@ class RAGService:
             return None
         return (path, row["filename"]) if path.is_file() else None
 
-    def attach_original(
-        self, document_id: str, owner_id: str, filename: str, raw_bytes: bytes, *, confirm: bool
-    ) -> dict[str, Any]:
-        """Attaches a re-uploaded original to an existing document.
-
-        Compatible only if re-extracting the upload reproduces the exact
-        extraction_version stored with the document — then every stored offset
-        and annotation still describes this file. Otherwise nothing changes
-        unless the caller confirms, and even then the old extraction and all
-        annotations stay exactly as they are; the mismatch is recorded so old
-        anchors are never remapped onto the new file.
-        """
-        row = db.get_document(document_id, owner_id)
-        if row is None or row["status"] != "ready":
-            raise FileNotFoundError("Document not found")
-        if row["original_path"]:
-            raise FileExistsError("This document already has its original file.")
-        if Path(filename).suffix.lower() != Path(row["filename"]).suffix.lower():
-            raise ValueError("The uploaded file must be the same type as the original document.")
-
-        stored = (self._load_page_texts(owner_id, document_id) or {}).get("extraction_version") or "legacy"
-        docs, _ = self._load_upload_to_docs(filename, raw_bytes)
-        uploaded = extraction_version(build_page_texts(docs))
-        compatible = stored.startswith(f"{EXTRACTION_VERSION}:") and uploaded == stored
-        result = {"compatible": compatible, "stored_version": stored, "uploaded_version": uploaded, "attached": False}
-        if not compatible and not confirm:
-            return result
-
-        reservation_id = db.reserve_storage(owner_id, document_id, len(raw_bytes), usage.storage_limit_bytes())
-        path: Path | None = None
-        try:
-            path = originals.write_atomic(
-                document_index_dir(owner_id, document_id), originals.extension_of(filename), raw_bytes
-            )
-            if not db.attach_original(
-                document_id, owner_id, reservation_id=reservation_id, original_path=str(path),
-                original_bytes=len(raw_bytes), original_sha256=originals.sha256_hex(raw_bytes),
-                original_extraction_version=uploaded,
-            ):
-                raise FileExistsError("This document changed while the file was being attached.")
-        except BaseException:
-            db.release_reservation(reservation_id)
-            if path is not None:
-                path.unlink(missing_ok=True)
-            raise
-        result["attached"] = True
-        return result
-
     def _purge_vectors(self, document_id: str, owner_id: str) -> None:
         try:
             self.qdrant.delete(
@@ -1298,18 +1245,3 @@ class RAGService:
         except ContentFilterError:
             logger.warning("azure_content_filter_using_extractive_grounded_answer")
             return self._extractive_answer(kept), False
-
-
-def _write_debug_jsonl(save, items: list, path: str) -> None:
-    """Debug snapshot of the latest ingest's chunks, read by
-    eval/ragas_evaluation.py. Every ingest overwrites it, so concurrent ingests
-    used to interleave into a corrupt file; writing to a temp file and
-    replacing makes the latest complete snapshot win instead."""
-    target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_name(f".{target.name}.{uuid4().hex}.tmp")
-    try:
-        save(items, str(tmp))
-        os.replace(tmp, target)
-    finally:
-        tmp.unlink(missing_ok=True)

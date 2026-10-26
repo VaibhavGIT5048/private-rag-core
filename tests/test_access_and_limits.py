@@ -4,18 +4,14 @@ Isolated database, stubbed email, no real DNS or Cloudflare calls.
 """
 
 import os
-import re
-from urllib.parse import unquote
 import tempfile
 import threading
 import time
 import unittest
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-import jwt
 from fastapi.testclient import TestClient
 
 import APP.rag  # noqa: F401 — import order the app uses
@@ -130,24 +126,6 @@ class TurnstileTest(unittest.TestCase):
                 self.assertFalse(ac.turnstile_passed("tok", None))
 
 
-class ApprovalTokenTest(unittest.TestCase):
-    def setUp(self):
-        p = patch.dict(os.environ, {"JWT_SECRET_KEY": SECRET})
-        p.start()
-        self.addCleanup(p.stop)
-
-    def test_round_trip_and_rejections(self):
-        self.assertEqual(ac.email_from_approval_token(ac.approval_token("Judge@Example.org")), "judge@example.org")
-        self.assertIsNone(ac.email_from_approval_token("garbage"))
-        token = ac.approval_token("a@b.org")
-        self.assertIsNone(ac.email_from_approval_token(token[:-2] + ("aa" if token[-2:] != "aa" else "bb")))
-        expired = jwt.encode({"purpose": "citely-access-approval", "email": "a@b.org",
-                              "exp": datetime.now(timezone.utc) - timedelta(seconds=1)}, SECRET, algorithm="HS256")
-        self.assertIsNone(ac.email_from_approval_token(expired))
-        session = jwt.encode({"sub": "user-1", "email": "a@b.org"}, SECRET, algorithm="HS256")   # a sign-in token is not an approval
-        self.assertIsNone(ac.email_from_approval_token(session))
-
-
 # --------------------------------------------------------------------------- #
 # Sign-up, approvals and the admin over HTTP
 # --------------------------------------------------------------------------- #
@@ -256,7 +234,7 @@ class SignupApiTest(Isolated):
         self.assertIsNotNone(uid)
 
 
-class ApprovalFlowTest(Isolated):
+class DemoRequestEmailTest(Isolated):
     def setUp(self):
         super().setUp()
         self.client = TestClient(app)
@@ -270,13 +248,11 @@ class ApprovalFlowTest(Isolated):
         self.addCleanup(p.stop)
 
     def request_access(self):
-        """Sends a demo request; returns the approval token older emails carried
-        (the /approve links in emails already sent keep working)."""
+        """Sends a demo request and checks the admin was emailed."""
         r = self.client.post("/demo-requests", json={"name": "Judge", "email": "judge@example.org", "phone": "+91 9876543210", "comment": "Hackathon judging"})
         self.assertEqual(r.status_code, 202)
         message = self.mail.begin_send.call_args.args[0]
         self.assertEqual(message["recipients"]["to"], [{"address": "citelyapp.tech@gmail.com"}])
-        return ac.approval_token("judge@example.org")
 
     def test_the_request_email_links_straight_to_the_admin_console(self):
         with patch.dict(os.environ, {"APP_PUBLIC_URL": "https://dev.citelyapp.tech/"}):
@@ -293,55 +269,6 @@ class ApprovalFlowTest(Isolated):
         self.assertIn("Temporary or disposable", r.json()["detail"])
         self.mail.begin_send.assert_not_called()
         self.assertEqual(db.list_demo_requests(None), [])
-
-    def test_site_approval_end_to_end(self):
-        token = self.request_access()
-        status = self.client.get("/access/approval", params={"token": token})
-        self.assertEqual(status.json(), {"email": "judge@example.org", "approved": False, "account": False})
-        self.assertFalse(db.is_access_approved("judge@example.org"))       # looking approves nobody
-        done = self.client.post("/access/approval", json={"token": token})
-        self.assertEqual(done.json(), {"email": "judge@example.org", "approved": True, "newly": True, "account": False})
-        self.assertTrue(db.is_access_approved("judge@example.org"))
-        invite = self.mail.begin_send.call_args.args[0]
-        self.assertEqual(invite["recipients"]["to"], [{"address": "judge@example.org"}])
-        again = self.client.post("/access/approval", json={"token": token})
-        self.assertFalse(again.json()["newly"])                             # a second press sends nothing more
-        self.assertTrue(self.client.get("/access/approval", params={"token": token}).json()["approved"])
-        for bad in ("forged", jwt.encode({"purpose": "citely-access-approval", "email": "x@y.org", "exp": 1}, SECRET, algorithm="HS256")):
-            self.assertEqual(self.client.get("/access/approval", params={"token": bad}).status_code, 400)
-            self.assertEqual(self.client.post("/access/approval", json={"token": bad}).status_code, 400)
-
-    def test_one_click_approval_end_to_end(self):
-        # Links already sent before the move to the site still work.
-        token = self.request_access()
-        page = self.client.get("/access/approve", params={"token": token})
-        self.assertEqual(page.status_code, 200)
-        self.assertIn("Approve access?", page.text)
-        self.assertIn("judge@example.org", page.text)
-        self.assertFalse(db.is_access_approved("judge@example.org"))       # opening the link approves nobody
-        done = self.client.post("/access/approve", data={"token": token})
-        self.assertIn("can now create an account", done.text)
-        self.assertTrue(db.is_access_approved("judge@example.org"))
-        invite = self.mail.begin_send.call_args.args[0]
-        self.assertEqual(invite["recipients"]["to"], [{"address": "judge@example.org"}])
-        self.assertIn("/signin/?mode=signup", invite["content"]["plainText"])
-        self.assertEqual(self.client.post("/auth/signup", json={"email": "judge@example.org", "password": STRONG}).status_code, 201)
-        again = self.client.post("/access/approve", data={"token": token})
-        self.assertIn("already approved", again.text)
-
-    def test_forged_or_expired_links_approve_nobody(self):
-        for token in ("", "forged", jwt.encode({"purpose": "citely-access-approval", "email": "x@y.org", "exp": 1}, SECRET, algorithm="HS256")):
-            with self.subTest(token=token[:12]):
-                self.assertEqual(self.client.get("/access/approve", params={"token": token}).status_code, 400)
-                self.assertEqual(self.client.post("/access/approve", data={"token": token}).status_code, 400)
-        with db._connect() as conn:
-            self.assertEqual(conn.execute("SELECT COUNT(*) FROM access_approvals").fetchone()[0], 0)
-
-    def test_approval_page_escapes_the_address(self):
-        token = ac.approval_token("<script>alert(1)</script>@x.org")
-        page = self.client.get("/access/approve", params={"token": token})
-        self.assertNotIn("<script>alert(1)", page.text)
-
 
 # --------------------------------------------------------------------------- #
 # Usage limits

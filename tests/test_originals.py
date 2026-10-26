@@ -5,7 +5,6 @@ temporary database and data directory.
 """
 
 import glob
-import json
 import os
 import tempfile
 import threading
@@ -210,66 +209,6 @@ class IngestStorageTests(OriginalsTestCase):
         self.assertIsNone(summary.original_compatible)
         self.assertEqual(db.storage_usage(self.owner), (0, 0))
 
-    def test_debug_snapshot_is_written_whole(self):
-        self.ingest(os.urandom(1000))
-        lines = Path("data/chunks/chunks_processed.jsonl").read_text().splitlines()
-        self.assertTrue(lines)
-        [json.loads(line) for line in lines]          # every line parses: not interleaved
-
-
-class AttachOriginalTests(OriginalsTestCase):
-    def legacy_document(self, raw: bytes) -> str:
-        # Ingested before originals were kept: pages.json exists, no original.
-        self.enable(False)
-        doc = self.ingest(raw).document_id
-        self.enable(True, cap=10 * MB)
-        return doc
-
-    def test_same_file_is_compatible_and_attached_without_touching_anything_else(self):
-        raw = os.urandom(MB)
-        doc = self.legacy_document(raw)
-        pages_before = (document_index_dir(self.owner, doc) / "pages.json").read_bytes()
-        result = self.service.attach_original(doc, self.owner, "report.docx", raw, confirm=False)
-        self.assertTrue(result["compatible"]); self.assertTrue(result["attached"])
-        self.assertEqual(self.service.get_original(doc, self.owner)[0].read_bytes(), raw)
-        self.assertEqual((document_index_dir(self.owner, doc) / "pages.json").read_bytes(), pages_before)
-        [summary] = self.service.list_documents(self.owner)
-        self.assertTrue(summary.has_original); self.assertTrue(summary.original_compatible)
-        self.assertClean(self.owner)
-
-    def test_different_file_is_refused_without_confirmation(self):
-        doc = self.legacy_document(os.urandom(MB))
-        result = self.service.attach_original(doc, self.owner, "report.docx", os.urandom(MB), confirm=False)
-        self.assertFalse(result["compatible"]); self.assertFalse(result["attached"])
-        self.assertIsNone(self.service.get_original(doc, self.owner))
-        self.assertEqual(db.storage_usage(self.owner), (0, 0))
-
-    def test_confirmed_mismatch_keeps_old_extraction_and_is_marked_incompatible(self):
-        doc = self.legacy_document(os.urandom(MB))
-        pages_before = (document_index_dir(self.owner, doc) / "pages.json").read_bytes()
-        result = self.service.attach_original(doc, self.owner, "report.docx", os.urandom(MB), confirm=True)
-        self.assertTrue(result["attached"]); self.assertFalse(result["compatible"])
-        self.assertEqual((document_index_dir(self.owner, doc) / "pages.json").read_bytes(), pages_before)
-        [summary] = self.service.list_documents(self.owner)
-        self.assertTrue(summary.has_original); self.assertFalse(summary.original_compatible)
-
-    def test_attaching_twice_is_refused(self):
-        raw = os.urandom(1000)
-        doc = self.ingest(raw).document_id
-        with self.assertRaises(FileExistsError):
-            self.service.attach_original(doc, self.owner, "report.docx", raw, confirm=True)
-
-    def test_type_mismatch_is_refused(self):
-        doc = self.legacy_document(os.urandom(1000))
-        with self.assertRaises(ValueError):
-            self.service.attach_original(doc, self.owner, "report.xlsx", os.urandom(1000), confirm=True)
-
-    def test_unknown_or_foreign_document_is_not_found(self):
-        doc = self.legacy_document(os.urandom(1000))
-        with self.assertRaises(FileNotFoundError):
-            self.service.attach_original(doc, self.other, "report.docx", os.urandom(1000), confirm=True)
-
-
 class OriginalRouteTests(OriginalsTestCase):
     def setUp(self):
         super().setUp()
@@ -298,26 +237,11 @@ class OriginalRouteTests(OriginalsTestCase):
         doc = self.ingest(os.urandom(1000)).document_id
         self.assertEqual(self.client.get(f"/documents/{doc}/file").status_code, 404)
 
-    def test_attach_route_conflict_and_confirm(self):
-        self.enable(False)
-        doc = self.ingest(os.urandom(1000)).document_id
-        self.enable(True, cap=10 * MB)
-        other = os.urandom(1000)
-        r = self.client.post(f"/documents/{doc}/original", files={"file": ("report.docx", other, DOCX)})
-        self.assertEqual(r.status_code, 409); self.assertFalse(r.json()["compatible"])
-        r = self.client.post(f"/documents/{doc}/original", files={"file": ("report.docx", other, DOCX)}, data={"confirm": "true"})
-        self.assertEqual(r.status_code, 200); self.assertTrue(r.json()["attached"])
-
     def test_attach_route_hidden_when_disabled(self):
         self.enable(False)
         doc = self.ingest(os.urandom(1000)).document_id
         r = self.client.post(f"/documents/{doc}/original", files={"file": ("report.docx", b"x", DOCX)})
         self.assertEqual(r.status_code, 404)
-
-    def test_sync_ingest_over_quota_is_413(self):
-        self.enable(True, cap=1000)
-        r = self.client.post("/ingest", files={"file": ("report.docx", os.urandom(5000), DOCX)})
-        self.assertEqual(r.status_code, 413)
 
     def test_async_upload_spool_is_removed_after_the_job(self):
         before = set(glob.glob(os.path.join(tempfile.gettempdir(), "citely-upload-*")))

@@ -11,7 +11,6 @@ import os
 import threading
 import time
 from pathlib import Path
-from APP import db
 from APP.extraction import store
 
 

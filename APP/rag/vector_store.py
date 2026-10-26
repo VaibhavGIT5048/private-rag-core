@@ -4,7 +4,6 @@ import logging
 import os
 import pickle
 import re
-import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np
@@ -542,37 +541,6 @@ def hybrid_retrieve(
         scores = {doc.metadata.get("chunk_id"): score for doc, score in penalised}
         return [(doc, scores[doc.metadata.get("chunk_id")]) for doc in reranked_docs][:top_n]
     return penalised[:top_n]
-
-
-def expand_with_neighbors(
-    results: list[tuple[Document, float]],
-    chunks: list[Document],
-    window: int = 1,
-) -> list[Document]:
-    """Original expand — returns list[Document] without scores."""
-    id_to_doc = {
-        doc.metadata["chunk_id"]: doc
-        for doc in chunks
-        if doc.metadata.get("chunk_id") is not None
-    }
-    expanded_ids: list[int] = []
-
-    for doc, _ in results:
-        cid = doc.metadata.get("chunk_id")
-        if cid is None:
-            continue
-        for neighbor_id in range(cid - window, cid + window + 1):
-            if neighbor_id in id_to_doc:
-                expanded_ids.append(neighbor_id)
-
-    seen: set[int] = set()
-    expanded_docs: list[Document] = []
-    for cid in expanded_ids:
-        if cid not in seen:
-            expanded_docs.append(id_to_doc[cid])
-            seen.add(cid)
-
-    return expanded_docs
 
 
 def expand_with_neighbors_scored(

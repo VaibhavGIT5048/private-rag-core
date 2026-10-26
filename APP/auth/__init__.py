@@ -18,7 +18,6 @@ from APP.auth.service import (
     hash_otp_code,
     hash_password,
     hash_reset_token,
-    is_otp_expired,
     verify_otp_code,
     verify_password,
 )
@@ -37,7 +36,6 @@ __all__ = [
     "hash_otp_code",
     "hash_password",
     "hash_reset_token",
-    "is_otp_expired",
     "verify_otp_code",
     "verify_password",
 ]

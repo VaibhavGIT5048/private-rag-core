@@ -5,18 +5,15 @@ Real tokens, isolated database, stubbed email (each sent message captured).
 
 import os
 import tempfile
-import time
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
-from urllib.parse import unquote
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
 import APP.rag  # noqa: F401 — import order the app uses
-from APP import access_control as ac
 from APP import account_access as access
-from APP import activity, auth, db, presence
+from APP import auth, db, presence
 from APP.main import app, limiter
 
 STRONG = "Velvet-Harbor-73x"
@@ -94,17 +91,6 @@ class ReviewTest(Base):
         r = self.login().json()
         self.assertEqual((r["status"], r["code_required"]), ("pending", False))
         self.assertIsNone(self.last("login-code"))
-
-    def test_the_approve_link_approves_the_account_and_tells_them(self):
-        self.signup_and_verify("new.person@example.org")
-        token = ac.approval_token("new.person@example.org")       # links in emails sent before the admin console
-        self.assertEqual(self.client.get("/access/approval", params={"token": token}).json(),
-                         {"email": "new.person@example.org", "approved": False, "account": True})
-        r = self.client.post("/access/approval", json={"token": token}).json()
-        self.assertEqual((r["newly"], r["account"]), (True, True))
-        self.assertEqual(db.get_user_by_email("new.person@example.org")["status"], "approved")
-        self.assertEqual(self.last("approved")[1], "new.person@example.org")
-        self.assertIsNone(self.last("invite"))                          # not the "create your account" email
 
     def test_pre_approved_addresses_and_the_admin_start_approved(self):
         db.approve_access("asked.first@example.org")

@@ -84,14 +84,6 @@ class IngestJobStatus(BaseModel):
     updated_at: float
 
 
-class HeartbeatRequest(BaseModel):
-    """The previous release's keep-warm ping (tabs opened before the update).
-    `first` marks the start of a visit."""
-    timezone: str | None = Field(default=None, max_length=64)
-    first: bool = False
-    path: str | None = Field(default=None, max_length=200)
-
-
 class PresenceSignal(BaseModel):
     """One workspace tab reporting where it stands (APP/presence.py). `tab` is
     made when the page loads, `browser` is kept by the browser; `seq` grows
@@ -408,5 +400,3 @@ class NoteRevisionSummary(BaseModel):
     created_at: str
 
 
-class ApprovalRequest(BaseModel):
-    token: str = Field(min_length=1, max_length=4096)

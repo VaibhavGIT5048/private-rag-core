@@ -29,7 +29,6 @@ from typing import Any, Callable
 
 logger = logging.getLogger("rag_api.health")
 
-DEPENDENCIES = ("qdrant", "openai")
 STALE_FACTOR = 2.0
 # A probe that has not answered within this long counts as "down". Without it
 # a hung chat completion (the client's own timeout is 10 minutes) kept every
