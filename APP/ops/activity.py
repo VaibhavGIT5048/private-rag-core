@@ -21,7 +21,7 @@ from functools import lru_cache
 
 import structlog
 
-from APP import access_control as ac
+from APP.accounts import access_control as ac
 from APP import db
 
 logger = structlog.get_logger("rag_api.activity")

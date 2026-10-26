@@ -33,7 +33,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from APP import db
-from APP.access_control import is_admin_email
+from APP.accounts.access_control import is_admin_email
 
 UPLOAD, QUESTION = "upload", "question"
 

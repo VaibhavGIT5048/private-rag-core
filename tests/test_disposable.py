@@ -17,8 +17,9 @@ import dns.resolver
 from fastapi.testclient import TestClient
 
 import APP.rag  # noqa: F401 — import order the app uses
-from APP import access_control as ac
-from APP import db, disposable, email_policy
+from APP.accounts import access_control as ac
+from APP import db
+from APP.accounts import disposable, email_policy
 from APP.main import app, limiter
 
 

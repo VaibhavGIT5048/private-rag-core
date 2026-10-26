@@ -11,7 +11,7 @@ def no_real_dns(monkeypatch):
     answers, every query says "no such record"; the sign-up email check is
     usually patched to "receives mail" on top of this. The in-process DNS
     cache is emptied around each test so answers never leak between tests."""
-    from APP import disposable
+    from APP.accounts import disposable
 
     def no_records(name, record, timeout):
         raise dns.resolver.NoAnswer()

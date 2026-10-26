@@ -24,11 +24,13 @@ from slowapi.errors import RateLimitExceeded
 
 import sqlite3
 
-from APP import access_control as ac
-from APP import account_access as access
-from APP import activity, auth, db, email_policy, jobs, presence, usage
-from APP.health import DependencyMonitor
-from APP.demo_access import DemoRequest, deliver_demo_request, notify_admin_of_pending_account
+from APP.accounts import access_control as ac
+from APP.accounts import account_access as access
+from APP import auth, db
+from APP.ops import activity, jobs
+from APP.accounts import email_policy, presence, usage
+from APP.ops.health import DependencyMonitor
+from APP.accounts.demo_access import DemoRequest, deliver_demo_request, notify_admin_of_pending_account
 from APP.rag import originals
 from APP.rag.evidence import LIMITED_CONTEXT, UNVERIFIED_ANSWER
 import shutil
@@ -41,7 +43,7 @@ from APP.providers.embedding import EmbeddingCapacityError
 from APP.auth import get_current_user
 from APP.auth.service import refuse_suspended
 from APP import admin as admin_api
-from APP.jobs import job_store
+from APP.ops.jobs import job_store
 from APP.schemas import (
     AuthTokenResponse,
     ChatTurnSummary,

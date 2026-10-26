@@ -38,7 +38,7 @@ import dns.resolver
 
 logger = logging.getLogger("rag_api.access")
 
-_DATA = Path(__file__).resolve().parent / "auth" / "lists"
+_DATA = Path(__file__).resolve().parent.parent / "auth" / "lists"
 
 # Mail hosts real organisations use (directly, or to forward mail). Many
 # disposable domains point at them too, but a refusal there would hit real

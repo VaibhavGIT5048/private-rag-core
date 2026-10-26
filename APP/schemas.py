@@ -85,7 +85,7 @@ class IngestJobStatus(BaseModel):
 
 
 class PresenceSignal(BaseModel):
-    """One workspace tab reporting where it stands (APP/presence.py). `tab` is
+    """One workspace tab reporting where it stands (APP/accounts/presence.py). `tab` is
     made when the page loads, `browser` is kept by the browser; `seq` grows
     with every signal from the tab. `first` marks the start of a visit."""
     state: Literal["active", "idle", "hidden", "closed", "signed_out"]

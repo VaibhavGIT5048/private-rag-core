@@ -157,7 +157,7 @@ class StreamEndpointTest(Base):
         self.assertIn("couldn't safely return that answer", events[-1]["response"]["answer"])
 
     def test_a_failure_arrives_as_an_error_event_and_the_question_is_not_counted(self):
-        from APP import usage
+        from APP.accounts import usage
         self.model()
         self.service._load_document_artifacts = Mock(side_effect=FileNotFoundError("No index found for document x."))
         with patch.object(usage, "is_limited", return_value=True), patch.object(usage, "limits", return_value={
@@ -167,7 +167,7 @@ class StreamEndpointTest(Base):
             self.assertEqual(db.usage_counts(self.owner, usage.today())["account"].get("question", 0), 0)
 
     def test_a_limit_reached_is_an_ordinary_429_before_any_stream(self):
-        from APP import usage
+        from APP.accounts import usage
         with patch.object(usage, "reserve", side_effect=db.UsageLimitReached("question", "account")):
             r = self.client.post("/query/stream", json={"document_id": self.document, "question": "hi"})
         self.assertEqual(r.status_code, 429)

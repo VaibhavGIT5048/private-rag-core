@@ -7,7 +7,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
 
-from APP import uptime
+from APP.ops import uptime
 from tests.test_admin import ADMIN, Base
 
 NOW = datetime.now(timezone.utc)

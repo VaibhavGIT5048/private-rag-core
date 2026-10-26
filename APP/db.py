@@ -371,7 +371,7 @@ _MIGRATIONS = (
     "ALTER TABLE users ADD COLUMN status_reason TEXT",
     "ALTER TABLE users ADD COLUMN status_changed_at TEXT",
     # The last moment the account was working in the workspace (presence
-    # signals only, see APP/presence.py).
+    # signals only, see APP/accounts/presence.py).
     "ALTER TABLE users ADD COLUMN last_seen_at TEXT",
     # Wrong guesses at a code (sign-in codes allow five).
     "ALTER TABLE otp_codes ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0",
@@ -397,7 +397,7 @@ def init_db() -> None:
                 conn.execute(migration)
             except sqlite3.OperationalError:
                 pass  # column already exists
-        from APP.access_control import canonical_email
+        from APP.accounts.access_control import canonical_email
         for row in conn.execute("SELECT id, email FROM users WHERE email_canonical IS NULL").fetchall():
             conn.execute("UPDATE users SET email_canonical = ? WHERE id = ?", (canonical_email(row["email"]), row["id"]))
         # An address that never entered its code never had an account in any
@@ -433,7 +433,7 @@ def get_user_by_identity(provider: str, provider_user_id: str) -> sqlite3.Row | 
 
 
 def create_user(email: str, *, password_hash: str | None = None, email_verified: bool = False, status: str = "approved") -> str:
-    from APP.access_control import canonical_email
+    from APP.accounts.access_control import canonical_email
     user_id = _new_id()
     with _connect() as conn:
         conn.execute(
@@ -456,7 +456,7 @@ def get_user_by_canonical_email(canonical: str) -> sqlite3.Row | None:
 
 def approve_access(email: str) -> bool:
     """Records an approval; False if that inbox was already approved."""
-    from APP.access_control import canonical_email, normalize_email
+    from APP.accounts.access_control import canonical_email, normalize_email
     with _connect() as conn:
         cursor = conn.execute(
             "INSERT OR IGNORE INTO access_approvals (email_canonical, email, approved_at) VALUES (?, ?, ?)",
@@ -468,7 +468,7 @@ def approve_access(email: str) -> bool:
 
 
 def is_access_approved(email: str) -> bool:
-    from APP.access_control import canonical_email
+    from APP.accounts.access_control import canonical_email
     with _connect() as conn:
         return conn.execute(
             "SELECT 1 FROM access_approvals WHERE email_canonical = ?", (canonical_email(email),)
@@ -1282,7 +1282,7 @@ def touch_last_seen(user_id: str, at: str | None = None) -> None:
 def save_pending_signup(email: str, password_hash: str, code_hash: str, *, ttl_minutes: int = 10) -> None:
     """Holds a sign-up until its code is entered. A repeat replaces the
     password and code and restarts the clock; failed attempts start over."""
-    from APP.access_control import canonical_email
+    from APP.accounts.access_control import canonical_email
     now = datetime.now(timezone.utc)
     with _connect() as conn:
         conn.execute(
@@ -1295,13 +1295,13 @@ def save_pending_signup(email: str, password_hash: str, code_hash: str, *, ttl_m
 
 
 def update_pending_password(email: str, password_hash: str) -> None:
-    from APP.access_control import canonical_email
+    from APP.accounts.access_control import canonical_email
     with _connect() as conn:
         conn.execute("UPDATE pending_signups SET password_hash = ? WHERE email_canonical = ?", (password_hash, canonical_email(email)))
 
 
 def refresh_pending_code(email: str, code_hash: str, *, ttl_minutes: int = 10) -> bool:
-    from APP.access_control import canonical_email
+    from APP.accounts.access_control import canonical_email
     with _connect() as conn:
         cursor = conn.execute(
             "UPDATE pending_signups SET code_hash = ?, attempts = 0, expires_at = ? WHERE email_canonical = ? AND expires_at >= ?",
@@ -1311,14 +1311,14 @@ def refresh_pending_code(email: str, code_hash: str, *, ttl_minutes: int = 10) -
 
 def get_pending_signup(email: str) -> sqlite3.Row | None:
     """The live sign-up for an inbox, or None. An expired one is removed."""
-    from APP.access_control import canonical_email
+    from APP.accounts.access_control import canonical_email
     with _connect() as conn:
         conn.execute("DELETE FROM pending_signups WHERE expires_at < ?", (_now(),))
         return conn.execute("SELECT * FROM pending_signups WHERE email_canonical = ?", (canonical_email(email),)).fetchone()
 
 
 def record_pending_attempt(email: str) -> int:
-    from APP.access_control import canonical_email
+    from APP.accounts.access_control import canonical_email
     with _connect() as conn:
         conn.execute("UPDATE pending_signups SET attempts = attempts + 1 WHERE email_canonical = ?", (canonical_email(email),))
         row = conn.execute("SELECT attempts FROM pending_signups WHERE email_canonical = ?", (canonical_email(email),)).fetchone()
@@ -1326,7 +1326,7 @@ def record_pending_attempt(email: str) -> int:
 
 
 def delete_pending_signup(email: str) -> None:
-    from APP.access_control import canonical_email
+    from APP.accounts.access_control import canonical_email
     with _connect() as conn:
         conn.execute("DELETE FROM pending_signups WHERE email_canonical = ?", (canonical_email(email),))
 
@@ -1422,7 +1422,7 @@ def reset_daily_usage(day: str) -> dict:
 
 def create_demo_request(name: str, email: str, phone: str | None, comment: str | None,
                         check_token_hash: str | None = None) -> str:
-    from APP.access_control import canonical_email, normalize_email
+    from APP.accounts.access_control import canonical_email, normalize_email
     request_id = _new_id()
     approved = is_access_approved(email)
     with _connect() as conn:
@@ -1460,7 +1460,7 @@ def get_demo_request(request_id: str) -> sqlite3.Row | None:
 
 
 def mark_demo_requests(email: str, status: str) -> None:
-    from APP.access_control import canonical_email
+    from APP.accounts.access_control import canonical_email
     with _connect() as conn:
         conn.execute("UPDATE demo_requests SET status = ?, decided_at = ? WHERE email_canonical = ? AND status = 'pending'",
                      (status, _now(), canonical_email(email)))
@@ -1514,7 +1514,7 @@ def admin_user_list(query: str = "", status: str | None = None, limit: int = 50,
 
 def admin_user_counts(online_ids: set[str], day_ago: str, week_ago: str) -> dict:
     """`online_ids`: accounts with a workspace tab active right now (from
-    APP/presence.py); only approved ones count."""
+    APP/accounts/presence.py); only approved ones count."""
     with _connect() as conn:
         one = lambda sql, *a: conn.execute(sql, a).fetchone()[0]
         by_status = {r["status"]: r["n"] for r in conn.execute("SELECT status, COUNT(*) AS n FROM users GROUP BY status")}
@@ -1572,7 +1572,7 @@ def admin_user_detail(user_id: str) -> dict | None:
 def delete_user_rows(user_id: str) -> None:
     """Every row belonging to an account, then the account. Files and vectors
     are removed by the caller first (they live outside this database)."""
-    from APP.access_control import canonical_email
+    from APP.accounts.access_control import canonical_email
     with _connect() as conn:
         user = conn.execute("SELECT email FROM users WHERE id = ?", (user_id,)).fetchone()
         if user is None:

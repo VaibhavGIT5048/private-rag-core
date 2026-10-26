@@ -16,7 +16,7 @@ class DemoAccessTests(unittest.TestCase):
         self.dbpatch.start(); self.addCleanup(self.dbpatch.stop)
         env = patch.dict(os.environ, {'CITELY_APPROVED_EMAILS':'', 'CITELY_DEMO_RECIPIENT':'owner@example.com', 'ACS_SENDER_ADDRESS':'sender@example.com', 'JWT_SECRET_KEY':'test-only-secret-key-not-for-production'})
         env.start(); self.addCleanup(env.stop)
-        dns = patch('APP.access_control._domain_receives_mail', return_value=True)   # no real DNS in tests
+        dns = patch('APP.accounts.access_control._domain_receives_mail', return_value=True)   # no real DNS in tests
         dns.start(); self.addCleanup(dns.stop)
         db.init_db(); limiter.reset(); self.client = TestClient(app)
         self.payload = {'name':'Test Person','email':'visitor@example.com','phone':'+91 9876543210','comment':'Review research documents'}
@@ -31,7 +31,7 @@ class DemoAccessTests(unittest.TestCase):
         for n, provider in enumerate(['github','google']):
             email = f'visitor{n}@example.com'
             with self.subTest(provider=provider), patch(f'APP.main.auth.exchange_{provider}_code', return_value={'email':email,'provider_user_id':str(n)}), \
-                 patch('APP.demo_access.notify_admin_of_pending_account') as told, patch('APP.main.notify_admin_of_pending_account') as told_main:
+                 patch('APP.accounts.demo_access.notify_admin_of_pending_account') as told, patch('APP.main.notify_admin_of_pending_account') as told_main:
                 response = self.client.post(f'/auth/{provider}/callback', json={'code':'test','redirect_uri':'http://localhost/callback'})
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(response.json()['status'], 'pending')
@@ -69,8 +69,8 @@ class DemoAccessTests(unittest.TestCase):
         body = self._file_request()
         url, headers = f"/demo-requests/{body['request_id']}/status", {'X-Check-Token': body['check_token']}
         self.assertEqual(self.client.get(url, headers=headers).json(), {'status': 'pending'})
-        with patch('APP.demo_access.send_access_approved_email'):
-            from APP.demo_access import approve_email
+        with patch('APP.accounts.demo_access.send_access_approved_email'):
+            from APP.accounts.demo_access import approve_email
             approve_email('visitor@example.com')
         self.assertEqual(self.client.get(url, headers=headers).json(), {'status': 'approved'})
 
@@ -105,7 +105,7 @@ class DemoAccessTests(unittest.TestCase):
 
     def test_demo_delivery_never_creates_user(self):
         client = Mock(); client.begin_send.return_value.result.return_value = {'status':'Succeeded'}
-        with patch('APP.demo_access.mail._get_client',return_value=client):
+        with patch('APP.accounts.demo_access.mail._get_client',return_value=client):
             response = self.client.post('/demo-requests',json=self.payload)
         self.assertEqual(response.status_code,202)
         message = client.begin_send.call_args.args[0]
@@ -114,13 +114,13 @@ class DemoAccessTests(unittest.TestCase):
         self.assertIsNone(db.get_user_by_email('visitor@example.com'))
 
     def test_invalid_or_missing_fields_do_not_send(self):
-        with patch('APP.demo_access.mail._get_client') as client:
+        with patch('APP.accounts.demo_access.mail._get_client') as client:
             for update in [{'name':' '},{'email':'not-an-email'},{'phone':'abcdefg'},{'comment':''},{'recipient':'attacker@example.com'}]:
                 self.assertEqual(self.client.post('/demo-requests',json={**self.payload,**update}).status_code,422)
             client.assert_not_called()
 
     def test_failed_delivery_and_missing_config_are_not_success(self):
-        with patch('APP.demo_access.mail._get_client',side_effect=RuntimeError('private secret')):
+        with patch('APP.accounts.demo_access.mail._get_client',side_effect=RuntimeError('private secret')):
             response = self.client.post('/demo-requests',json=self.payload)
             self.assertEqual(response.status_code,503); self.assertNotIn('private secret', response.text)
         with patch.dict(os.environ, {'CITELY_DEMO_RECIPIENT':''}):

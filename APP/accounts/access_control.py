@@ -4,7 +4,7 @@ is the admin.
 Modelled on how large providers keep sign-up honest without phone numbers:
 - an email must be well formed, its domain must actually receive mail, and it
   must not be a disposable/temporary inbox: neither on the domain list nor
-  served by a temp-mail service's mail servers (APP/disposable.py);
+  served by a temp-mail service's mail servers (APP/accounts/disposable.py);
 - addresses that reach the same inbox (Gmail dots, "+tag" aliases) count as
   one person, so one mailbox cannot open many accounts;
 - passwords must be long, mixed and not on the list of the most common ones;
@@ -27,11 +27,11 @@ from pathlib import Path
 
 import httpx
 
-from APP import disposable
+from APP.accounts import disposable
 
 logger = logging.getLogger("rag_api.access")
 
-_DATA = Path(__file__).resolve().parent / "auth" / "lists"   # not "data": that name is git- and docker-ignored
+_DATA = Path(__file__).resolve().parent.parent / "auth" / "lists"   # not "data": that name is git- and docker-ignored
 
 
 # --------------------------------------------------------------------------- #

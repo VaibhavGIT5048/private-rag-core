@@ -16,7 +16,8 @@ from langchain_core.documents import Document
 from qdrant_client import QdrantClient
 from qdrant_client import models as qdrant_models
 
-from APP import db, usage
+from APP import db
+from APP.accounts import usage
 from APP.rag import cache as doc_cache
 from APP.rag import originals
 from APP.rag.chunking import build_page_texts, chunk_documents, finalize_native_chunks, extraction_version

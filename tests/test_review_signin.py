@@ -12,8 +12,9 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 import APP.rag  # noqa: F401 — import order the app uses
-from APP import account_access as access
-from APP import auth, db, presence
+from APP.accounts import account_access as access
+from APP import auth, db
+from APP.accounts import presence
 from APP.main import app, limiter
 
 STRONG = "Velvet-Harbor-73x"
@@ -33,13 +34,13 @@ class Base(unittest.TestCase):
                                           "TURNSTILE_SECRET_KEY": "", "QUOTA_ENABLED": "false", "CITELY_DEMO_RECIPIENT": ADMIN,
                                           "ACS_SENDER_ADDRESS": "noreply@citely.test", "APP_PUBLIC_URL": "https://citelyapp.tech/dev/",
                                           "ACCESS_MODE": "review", "LOGIN_EMAIL_CODE": "on", **self.env}),
-                  patch("APP.access_control._domain_receives_mail", return_value=True),
+                  patch("APP.accounts.access_control._domain_receives_mail", return_value=True),
                   patch("APP.main.otp_email.send_otp_email", side_effect=lambda to, code: self.sent.append(("signup-code", to, code))),
                   patch("APP.main.otp_email.send_login_code_email", side_effect=lambda to, code: self.sent.append(("login-code", to, code))),
-                  patch("APP.demo_access.mail.send_new_account_review_email", side_effect=lambda admin, email, method, url, **kw: self.sent.append(("review", admin, (email, method, url)))),
-                  patch("APP.demo_access.mail.send_account_approved_email", side_effect=lambda to: self.sent.append(("approved", to, None))),
-                  patch("APP.demo_access.mail.send_account_declined_email", side_effect=lambda to: self.sent.append(("declined", to, None))),
-                  patch("APP.demo_access.mail.send_message", side_effect=lambda to, subject, *a, **k: self.sent.append(("invite", to, subject)))):
+                  patch("APP.accounts.demo_access.mail.send_new_account_review_email", side_effect=lambda admin, email, method, url, **kw: self.sent.append(("review", admin, (email, method, url)))),
+                  patch("APP.accounts.demo_access.mail.send_account_approved_email", side_effect=lambda to: self.sent.append(("approved", to, None))),
+                  patch("APP.accounts.demo_access.mail.send_account_declined_email", side_effect=lambda to: self.sent.append(("declined", to, None))),
+                  patch("APP.accounts.demo_access.mail.send_message", side_effect=lambda to, subject, *a, **k: self.sent.append(("invite", to, subject)))):
             p.start()
             self.addCleanup(p.stop)
         db.init_db()

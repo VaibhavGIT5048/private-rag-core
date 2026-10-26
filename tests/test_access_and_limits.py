@@ -15,8 +15,9 @@ from unittest.mock import Mock, patch
 from fastapi.testclient import TestClient
 
 import APP.rag  # noqa: F401 — import order the app uses
-from APP import access_control as ac
-from APP import db, usage
+from APP.accounts import access_control as ac
+from APP import db
+from APP.accounts import usage
 from APP.auth import get_current_user
 from APP.main import app, limiter
 
@@ -35,7 +36,7 @@ class Isolated(unittest.TestCase):
                                           "TURNSTILE_SECRET_KEY": "", "QUOTA_ENABLED": "false",
                                           "CITELY_DEMO_RECIPIENT": "citelyapp.tech@gmail.com",
                                           "ACS_SENDER_ADDRESS": "noreply@citely.test", **self.env}),
-                  patch("APP.access_control._domain_receives_mail", return_value=True)):
+                  patch("APP.accounts.access_control._domain_receives_mail", return_value=True)):
             p.start()
             self.addCleanup(p.stop)
         db.init_db()
@@ -74,7 +75,7 @@ class PasswordRulesTest(unittest.TestCase):
 
 class EmailRulesTest(unittest.TestCase):
     def setUp(self):
-        p = patch("APP.access_control._domain_receives_mail", return_value=True)
+        p = patch("APP.accounts.access_control._domain_receives_mail", return_value=True)
         p.start()
         self.addCleanup(p.stop)
 
@@ -94,7 +95,7 @@ class EmailRulesTest(unittest.TestCase):
             self.assertEqual(ac.check_signup_email(ok), ok)
 
     def test_a_domain_that_receives_no_mail_is_refused(self):
-        with patch("APP.access_control._domain_receives_mail", return_value=False):
+        with patch("APP.accounts.access_control._domain_receives_mail", return_value=False):
             with self.assertRaisesRegex(ac.EmailRejected, "doesn't receive mail"):
                 ac.check_signup_email("x@made-up-domain.com")
 
@@ -117,12 +118,12 @@ class TurnstileTest(unittest.TestCase):
             self.assertTrue(ac.turnstile_passed(None, None))
         with patch.dict(os.environ, {"TURNSTILE_SECRET_KEY": "s"}):
             self.assertFalse(ac.turnstile_passed(None, "1.2.3.4"))
-            with patch("APP.access_control.httpx.post", return_value=Mock(json=lambda: {"success": True})) as post:
+            with patch("APP.accounts.access_control.httpx.post", return_value=Mock(json=lambda: {"success": True})) as post:
                 self.assertTrue(ac.turnstile_passed("tok", "1.2.3.4"))
                 self.assertEqual(post.call_args.kwargs["data"]["remoteip"], "1.2.3.4")
-            with patch("APP.access_control.httpx.post", return_value=Mock(json=lambda: {"success": False})):
+            with patch("APP.accounts.access_control.httpx.post", return_value=Mock(json=lambda: {"success": False})):
                 self.assertFalse(ac.turnstile_passed("tok", None))
-            with patch("APP.access_control.httpx.post", side_effect=OSError("unreachable")):
+            with patch("APP.accounts.access_control.httpx.post", side_effect=OSError("unreachable")):
                 self.assertFalse(ac.turnstile_passed("tok", None))
 
 
@@ -213,7 +214,7 @@ class SignupApiTest(Isolated):
         db.approve_access("judge@example.org")
         with patch.dict(os.environ, {"TURNSTILE_SECRET_KEY": "s"}):
             self.assertEqual(self.signup("judge@example.org").status_code, 400)
-            with patch("APP.access_control.httpx.post", return_value=Mock(json=lambda: {"success": True})):
+            with patch("APP.accounts.access_control.httpx.post", return_value=Mock(json=lambda: {"success": True})):
                 self.assertEqual(self.signup("judge@example.org", turnstile_token="ok").status_code, 201)
 
     def test_verification_and_sign_in_work_however_the_address_is_spelled(self):
@@ -239,7 +240,7 @@ class DemoRequestEmailTest(Isolated):
         super().setUp()
         self.client = TestClient(app)
         self.mail = _mail_client()
-        for target in ("APP.demo_access.mail._get_client", "APP.main.otp_email._get_client"):
+        for target in ("APP.accounts.demo_access.mail._get_client", "APP.main.otp_email._get_client"):
             p = patch(target, return_value=self.mail)
             p.start()
             self.addCleanup(p.stop)
@@ -295,7 +296,7 @@ class UsageLimitsTest(Isolated):
         with self.assertRaises(db.UsageLimitReached) as caught:
             usage.reserve(self.user, usage.UPLOAD)          # this person has used nothing, but today's 3 are gone
         self.assertEqual(caught.exception.scope, "daily")
-        with patch("APP.usage.today", return_value="2999-01-01"):
+        with patch("APP.accounts.usage.today", return_value="2999-01-01"):
             usage.reserve(self.user, usage.UPLOAD)          # a new day, a new allowance
 
     def test_simultaneous_requests_never_exceed_a_limit(self):

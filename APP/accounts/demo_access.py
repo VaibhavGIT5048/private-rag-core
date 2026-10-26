@@ -61,7 +61,7 @@ def send_access_approved_email(email_address: str) -> None:
     """The "you can now sign up" email. Best effort: the approval is recorded
     either way, and the person can sign up from the site without it."""
     import structlog
-    from APP import usage
+    from APP.accounts import usage
     from APP.auth import email_templates as t
     allowance = None
     if usage.enabled():
@@ -80,7 +80,7 @@ def approve_email(email_address: str) -> dict:
     """Approves an address. If it already has a pending or declined account,
     that account is approved and told so; otherwise the person is invited to
     sign up. Returns {"newly": bool, "account": bool}."""
-    from APP.access_control import canonical_email
+    from APP.accounts.access_control import canonical_email
     newly = db.approve_access(email_address)
     user = db.get_user_by_canonical_email(canonical_email(email_address))
     if user is not None:
@@ -112,7 +112,7 @@ def admin_recipient() -> str | None:
 
 def _record_notice(kind: str, about: str | None, sent: bool, reason: str | None = None, message_id: str | None = None,
                    test_id: str | None = None) -> None:
-    from APP import activity
+    from APP.ops import activity
     detail = {"kind": kind, "outcome": "sent" if sent else "failed"}
     if reason:
         detail["reason"] = reason

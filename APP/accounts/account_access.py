@@ -24,7 +24,7 @@ from datetime import datetime, timedelta, timezone
 
 import jwt
 
-from APP import access_control as ac
+from APP.accounts import access_control as ac
 from APP import db
 
 LOGIN_CODE_MINUTES = 10

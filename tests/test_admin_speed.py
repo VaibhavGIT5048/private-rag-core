@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from APP import admin
-from APP.refreshing import Refreshing
+from APP.ops.refreshing import Refreshing
 from tests.test_admin import ADMIN, Base
 
 
@@ -20,7 +20,7 @@ class Clock:
 class RefreshingTest(unittest.TestCase):
     def setUp(self):
         self.clock = Clock()
-        p = patch("APP.refreshing.time.monotonic", self.clock)
+        p = patch("APP.ops.refreshing.time.monotonic", self.clock)
         p.start()
         self.addCleanup(p.stop)
         self.jobs = []
@@ -52,7 +52,7 @@ class RefreshingTest(unittest.TestCase):
         self.cache.get("k", self.compute)
         self.clock.t += 120
         self.cache.get("k", lambda: 1 / 0)
-        with patch("APP.refreshing.logger") as log:
+        with patch("APP.ops.refreshing.logger") as log:
             self.jobs.pop()()
         log.warning.assert_called_once()
         value, info = self.cache.get("k", self.compute)

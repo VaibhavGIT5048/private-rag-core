@@ -19,7 +19,9 @@ from unittest.mock import Mock, patch
 from fastapi.testclient import TestClient
 
 import APP.rag  # noqa: F401 — import order the app uses
-from APP import activity, auth, db, presence
+from APP import auth, db
+from APP.ops import activity
+from APP.accounts import presence
 from APP.auth import email_templates as t
 from APP.main import app, limiter
 
@@ -55,7 +57,7 @@ class Base(unittest.TestCase):
                                           "TURNSTILE_SECRET_KEY": "", "QUOTA_ENABLED": "false", "CITELY_DEMO_RECIPIENT": ADMIN,
                                           "ACS_SENDER_ADDRESS": "hello@citely.test", "APP_PUBLIC_URL": "https://citelyapp.tech/",
                                           "ACCESS_MODE": "review", "LOGIN_EMAIL_CODE": "off", **self.env}),
-                  patch("APP.access_control._domain_receives_mail", return_value=True),
+                  patch("APP.accounts.access_control._domain_receives_mail", return_value=True),
                   patch("APP.main.otp_email.send_otp_email", side_effect=lambda to, code: self.codes.__setitem__(to, code)),
                   patch("APP.auth.email._get_client", return_value=self.service)):
             p.start()

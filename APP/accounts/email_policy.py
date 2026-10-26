@@ -3,7 +3,7 @@
 - Temporary / disposable addresses are refused everywhere an account or a
   demo request starts (no code is sent, nothing is stored): by the domain
   list, and by the domain's mail servers when they belong to a temp-mail
-  service (APP/disposable.py), so brand-new temp domains are caught too.
+  service (APP/accounts/disposable.py), so brand-new temp domains are caught too.
 - Personal addresses (Gmail, Outlook, Yahoo, iCloud, ...) sign up with Google
   or GitHub; email + password sign-up is for work addresses. Accounts that
   already exist keep signing in as before.
@@ -19,8 +19,8 @@ from __future__ import annotations
 
 from functools import lru_cache
 
-from APP import access_control as ac
-from APP import disposable
+from APP.accounts import access_control as ac
+from APP.accounts import disposable
 
 DISPOSABLE_MESSAGE = ac.DISPOSABLE_MESSAGE
 PERSONAL_PASSWORD_MESSAGE = ("Personal email addresses (like Gmail or Outlook) sign up with Google or GitHub. "

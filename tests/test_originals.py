@@ -16,7 +16,8 @@ from unittest import mock
 from fastapi.testclient import TestClient
 from langchain_core.documents import Document
 
-from APP import db, usage
+from APP import db
+from APP.accounts import usage
 from APP.auth import get_current_user
 from APP.main import app
 from APP.rag import originals

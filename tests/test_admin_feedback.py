@@ -7,7 +7,8 @@ import json
 import unittest
 from unittest.mock import patch
 
-from APP import auth, db, usage
+from APP import auth, db
+from APP.accounts import usage
 from tests.test_admin import ADMIN, STRONG, Base
 
 LIMITS = {"enabled": True, "uploads": 2, "questions": 4, "period": "daily", "daily_uploads": 100,
@@ -125,7 +126,7 @@ if __name__ == "__main__":
 class UnverifiedAnswerTest(Base):
     def test_an_answer_that_fails_the_evidence_check_does_not_use_up_a_question(self):
         from APP.rag.evidence import UNVERIFIED_ANSWER
-        from APP import usage
+        from APP.accounts import usage
         from APP.schemas import QueryResponse
         usage.save_settings({"enabled": True, "uploads": 3, "questions": 2, "period": "total", "daily_uploads": 100,
                              "daily_questions": 100, "max_upload_mb": 10, "max_pages": 200})
