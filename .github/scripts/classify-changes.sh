@@ -17,9 +17,8 @@ while IFS= read -r f; do
   if [[ "$f" != */* && "$f" == *.md ]]; then continue; fi    # root markdown (README.md, ...)
   case "$f" in
     docs/*|PROJECT_DOCUMENTATION.txt|citely-content-handoff/*) ;;   # documentation and content drafts
-    eval/*|scripts/*) ;;                                  # offline evaluation and helper scripts
-    frontend/*|"Citely-Modernist-Next updated"/*|.streamlit/*) ;;   # legacy frontends, not built or deployed
-    .env.example|.env.docker|docker-compose.yml|requirements.txt) ;;   # local development only
+    scripts/*) ;;                                         # helper scripts
+    .env.example|.env.docker|docker-compose.yml) ;;   # local development only
     .github/dependabot.yml|.github/ISSUE_TEMPLATE/*|.github/pull_request_template.md|.gitleaks.toml) ;;
     .github/workflows/ghcr-cleanup.yml|.github/workflows/secret-scan.yml) ;;   # scheduled housekeeping
     APP/*|prompts/*|requirements-api.txt) backend=true; image=true; deploy=true ;;

@@ -13,9 +13,7 @@ WORKDIR /app
 RUN python -m venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 
-# Install dependencies. requirements-api.txt is the live-API subset of
-# requirements.txt (drops ragas/datasets/requests, which only the offline
-# eval script and Streamlit UI need) — smaller image, faster cold starts.
+# Install dependencies (requirements-api.txt: exactly what the API imports).
 # No torch and no sentence-transformers: embeddings come from the same
 # bge-m3 on Cloudflare Workers AI (APP/providers/embedding.py), which took
 # ~2.3GB of weights and the multi-GB torch install out of the image and

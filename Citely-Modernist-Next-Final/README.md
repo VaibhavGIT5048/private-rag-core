@@ -1,6 +1,6 @@
 # Citely finalized frontend
 
-This directory is the authoritative frontend source and the direct build target for the `develop` Pages preview. The earlier `frontend/` integration copy is retained for the production branch; it is not the dev implementation target.
+This directory is the only frontend: the public site, the workspace, the sample workspace and the admin console. Prod builds from `main`; dev, hack and the admin site build from `develop` (`.github/workflows/deploy-frontend.yml`).
 
 The approved landing/authentication components, studio markup, themes and five stylesheet files remain the source of truth. Branding uses the approved Source Point assets in `public/branding/`: Evidence accent on light surfaces, Night on dark/red surfaces, and App tile for app icons. Keep their geometry, outlined typography and colours unchanged; do not restore the former page-and-badge logo. The three-panel studio is `public/studio.html`, with its source renderer in `public/citely.js`. `public/annotations.css` adds only precise inline highlight states and the small note-history/conflict controls.
 
@@ -11,12 +11,12 @@ npm ci
 BASE_PATH='' NEXT_PUBLIC_API_BASE_URL=http://localhost:8000 npm run dev
 npm run typecheck
 npm test
-BASE_PATH=/private-rag-core/dev NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:8000 npm run build
+BASE_PATH=/dev NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:8000 npm run build
 npx playwright install chromium
 npm run test:browser
 ```
 
-`npm run build` bundles `studio-api.ts` into generated `public/studio-api.js`, then exports Next to `out/`. Do not edit either generated file. The Pages workflow supplies dev API/OAuth settings and `/private-rag-core/dev` as the base path.
+`npm run build` bundles `studio-api.ts` into generated `public/studio-api.js`, then exports Next to `out/`. Do not edit either generated file. The deploy workflow supplies each environment's API and sign-in settings.
 
 ## Citation and notes integration
 
@@ -27,8 +27,6 @@ npm run test:browser
 - Notes use `/conversations/{workspace-id}:{desk-id}/notes`, optimistic `expected_revision`, history, and restore routes. Chat state no longer saves notes. A legacy workspace note is retained as an unsaved draft until explicitly saved to the revisioned API.
 - Existing legacy paragraph highlights are not guessed into new offsets. They are not applied to exact pages; original legacy state is not deleted.
 - Organizations and sharing have not been expanded.
-
-See [the task tracker](../TODO.md), [the verification report](../docs/CITELY-PRECISE-CITATIONS.md), and [the original visual handoff](DESIGN-AND-INTEGRATION.md). Historical handoff documents describe the package before backend integration; current behavior and build instructions are documented here.
 
 ## Source Point branding
 
@@ -54,5 +52,4 @@ The homepage embeds this app and links to its full-size view.
 
 Normal builds generate `public/studio-demo.js` and `public/demo-citely.css`;
 do not edit those artifacts. The latter is the product stylesheet with its
-external font import omitted. See [demo review](../docs/sample-demo-review.md)
-for scope, checks and fixture regeneration details.
+external font import omitted.

@@ -271,7 +271,6 @@ APP/
 Citely-Modernist-Next-Final/  Authoritative product frontend
 prompts/                  Generation prompts and data boundaries
 tests/                    Backend tests
-eval/                     Evaluation harness
 docs/                     Architecture, implementation, and release evidence
 docker/                   Container configuration
 .github/workflows/        CI and deployment workflows
@@ -315,7 +314,7 @@ python -m unittest discover -s tests -v
 
 </details>
 
-For deeper implementation context: [precise citations](docs/CITELY-PRECISE-CITATIONS.md), [answer validation](docs/CITELY-ANSWER-VALIDATION.md), [viewer evaluation](docs/viewer-evaluation.md), and [project history](PROJECT_DOCUMENTATION.txt). Historical documents describe their own point in time; current code and deployment settings determine current behavior.
+For deeper implementation context: [deployment](docs/deployment.md), [viewer evaluation](docs/viewer-evaluation.md), and [project history](PROJECT_DOCUMENTATION.txt). Historical documents describe their own point in time; current code and deployment settings determine current behavior.
 
 ---
 
