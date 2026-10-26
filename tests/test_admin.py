@@ -364,6 +364,22 @@ class DatabaseAndServerTest(Base):
         self.assertEqual(body["vectors"]["error"], "ConnectionError: qdrant timed out")
         self.assertEqual(body["database"]["tables"]["users"], 1)       # the rest of the page still answers
 
+    def test_an_unreachable_vector_store_is_reported_even_before_asking_for_the_collection(self):
+        admin_user = self.user(ADMIN)
+        self.service.qdrant.collection_exists.side_effect = ConnectionError("qdrant timed out")
+        body = self.client.get("/admin/database", headers=self.headers(admin_user)).json()
+        self.assertEqual(body["vectors"]["status"], "error")
+        self.assertEqual(body["vectors"]["error"], "ConnectionError: qdrant timed out")
+
+    def test_a_new_environment_without_a_collection_yet_is_empty_not_an_error(self):
+        admin_user = self.user(ADMIN)
+        self.service.qdrant.collection_exists.return_value = False
+        body = self.client.get("/admin/database", headers=self.headers(admin_user)).json()
+        self.assertEqual(body["vectors"]["status"], "empty")
+        self.assertEqual(body["vectors"]["points"], 0)
+        self.assertNotIn("error", body["vectors"])
+        self.service.qdrant.get_collection.assert_not_called()
+
 
 class SamplesTest(Base):
     def setUp(self):

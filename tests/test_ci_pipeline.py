@@ -1,0 +1,202 @@
+"""The rules the CI/CD pipeline must keep (.github/workflows/, deploy/oracle/deploy.sh):
+merges deploy by themselves (develop → dev, main → prod), prod only takes an image that
+already ran on dev, nothing a pull request contains runs on the VM, a secret anywhere
+fails the change, and a deploy that is not healthy is rolled back."""
+import re
+import unittest
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+WORKFLOWS = ROOT / ".github" / "workflows"
+
+
+def workflow(name: str) -> dict:
+    data = yaml.safe_load((WORKFLOWS / name).read_text())
+    data["on"] = data.pop(True, data.get("on"))   # YAML reads a bare `on:` key as True
+    return data
+
+
+def flat(value) -> str:
+    return " ".join(str(value).split())
+
+
+class MergesDeployByThemselves(unittest.TestCase):
+    def setUp(self):
+        self.ci = workflow("ci.yml")
+
+    def test_ci_runs_for_pull_requests_and_for_merges_to_develop_and_main(self):
+        self.assertIn("pull_request", self.ci["on"])
+        self.assertEqual(sorted(self.ci["on"]["push"]["branches"]), ["develop", "main"])
+
+    def test_develop_deploys_dev_and_main_deploys_prod_on_oracle(self):
+        jobs = self.ci["jobs"]
+        for job, branch, target in (("deploy-dev", "develop", "dev"), ("deploy-prod", "main", "prod")):
+            self.assertEqual(jobs[job]["uses"], "./.github/workflows/deploy-oracle.yml", job)
+            self.assertEqual(jobs[job]["with"]["target"], target, job)
+            condition = flat(jobs[job]["if"])
+            self.assertIn(f"github.ref == 'refs/heads/{branch}'", condition, job)
+            self.assertIn("github.event_name == 'push'", condition, job)
+            self.assertIn("needs.changes.outputs.deploy == 'true'", condition, job)
+            self.assertIn("needs.backend-tests.result == 'success'", condition, job)
+
+    def test_nothing_deploys_to_azure_any_more(self):
+        for name, job in self.ci["jobs"].items():
+            self.assertNotEqual(job.get("uses"), "./.github/workflows/deploy-backend.yml", name)
+
+    def test_the_websites_follow_merges_to_develop_and_main(self):
+        self.assertEqual(sorted(workflow("deploy-frontend.yml")["on"]["push"]["branches"]), ["develop", "main"])
+
+    def test_the_required_checks_keep_their_names(self):
+        # Branch protection on main requires these three by name.
+        names = {job.get("name") for job in self.ci["jobs"].values()}
+        self.assertTrue({"Backend tests", "Frontend typecheck + build", "Docker image builds"} <= names)
+
+    def test_the_required_image_is_the_arm64_one_the_vm_runs(self):
+        image = self.ci["jobs"]["image"]
+        self.assertEqual(image["runs-on"], "ubuntu-24.04-arm")
+        build = next(s for s in image["steps"] if s.get("uses", "").startswith("docker/build-push-action"))
+        self.assertEqual(build["with"]["platforms"], "linux/arm64")
+
+
+class ActionsMinutesAreNotWasted(unittest.TestCase):
+    """Billed per job, a job with nothing to do still costs a minute. On a merge the three
+    checks are therefore left out when there is nothing for them to do; a pull request must
+    always run them, because branch protection requires them by name."""
+
+    def setUp(self):
+        self.ci = workflow("ci.yml")
+
+    def test_a_pull_request_always_runs_the_three_required_checks(self):
+        for job in ("backend-tests", "frontend-checks", "image"):
+            condition = flat(self.ci["jobs"][job]["if"])
+            self.assertIn("github.event_name != 'push'", condition, job)
+
+    def test_a_failed_change_detection_still_fails_the_checks_on_a_merge(self):
+        # Leaving a job out must never hide that change detection or the secret scan failed.
+        for job in ("backend-tests", "frontend-checks", "image"):
+            self.assertIn("needs.changes.result != 'success'", flat(self.ci["jobs"][job]["if"]), job)
+
+    def test_a_merge_runs_a_check_only_when_it_has_work(self):
+        backend = flat(self.ci["jobs"]["backend-tests"]["if"])
+        self.assertIn("needs.changes.outputs.backend == 'true' && needs.changes.outputs.verified != 'true'", backend)
+        frontend = flat(self.ci["jobs"]["frontend-checks"]["if"])
+        self.assertIn("needs.changes.outputs.frontend == 'true' && needs.changes.outputs.verified != 'true'", frontend)
+
+    def test_a_deploy_accepts_tests_that_were_left_out_but_never_failed_ones(self):
+        for job in ("deploy-dev", "deploy-prod"):
+            condition = flat(self.ci["jobs"][job]["if"])
+            self.assertIn("(needs.backend-tests.result == 'success' || needs.backend-tests.result == 'skipped')", condition, job)
+            self.assertNotIn("'failure'", condition, job)
+            self.assertIn("needs.changes.result == 'success'", condition, job)
+
+    def test_the_frontend_job_restores_the_build_and_browser_caches(self):
+        steps = self.ci["jobs"]["frontend-checks"]["steps"]
+        paths = [s["with"]["path"] for s in steps if s.get("uses", "").startswith("actions/cache")]
+        self.assertIn("Citely-Modernist-Next-Final/.next/cache", paths)
+        self.assertIn("~/.cache/ms-playwright", paths)
+        names = [s.get("name") or s.get("run", "") for s in steps]
+        build = next(i for i, n in enumerate(names) if n == "Build static export")
+        restore = next(i for i, n in enumerate(names) if n == "Restore the Next.js build cache")
+        self.assertLess(restore, build)
+
+    def test_the_websites_rebuild_only_for_changes_to_the_websites(self):
+        paths = workflow("deploy-frontend.yml")["on"]["push"]["paths"]
+        self.assertIn("Citely-Modernist-Next-Final/**", paths)
+        self.assertNotIn("APP/**", paths)
+
+
+class ProdTakesOnlyWhatRanOnDev(unittest.TestCase):
+    def setUp(self):
+        self.oracle = workflow("deploy-oracle.yml")
+        self.image_steps = self.oracle["jobs"]["image"]["steps"]
+
+    def test_prod_requires_the_devok_marker(self):
+        guard = next(s for s in self.image_steps if s.get("name", "").startswith("Prod takes only"))
+        self.assertEqual(guard["if"], "inputs.target == 'prod'")
+        self.assertIn("-devok", guard["run"])
+        self.assertIn("exit 1", guard["run"])
+
+    def test_prod_never_builds(self):
+        for step in self.image_steps:
+            if "build-push-action" in step.get("uses", "") or step.get("name", "").startswith(("Prove", "Push")):
+                self.assertIn("inputs.target == 'dev'", flat(step.get("if", "")), step.get("name") or step.get("uses"))
+
+    def test_only_a_healthy_dev_deploy_marks_an_image_devok(self):
+        label = next(s for s in self.oracle["jobs"]["deploy"]["steps"] if s.get("name") == "Label the image with its environment")
+        self.assertRegex(label["run"], r'if \[ "\$\{\{ inputs.target \}\}" = dev \]; then docker buildx imagetools create -t "\$IMAGE:\$TAG-devok"')
+        steps = [s.get("name") for s in self.oracle["jobs"]["deploy"]["steps"]]
+        self.assertLess(steps.index("Deploy (rolls back by itself if the new version is not healthy)"), steps.index("Label the image with its environment"))
+
+    def test_deploys_are_never_cancelled_halfway(self):
+        self.assertIs(self.oracle["concurrency"]["cancel-in-progress"], False)
+
+
+class TheVmRunsNoPullRequestCode(unittest.TestCase):
+    def test_the_self_hosted_job_never_runs_for_a_pull_request(self):
+        deploy = workflow("deploy-oracle.yml")["jobs"]["deploy"]
+        self.assertIn("self-hosted", deploy["runs-on"])
+        self.assertEqual(deploy["if"], "github.event_name != 'pull_request'")
+
+    def test_no_other_workflow_uses_the_self_hosted_runner(self):
+        for path in WORKFLOWS.glob("*.yml"):
+            if path.name == "deploy-oracle.yml":
+                continue
+            self.assertNotIn("self-hosted", path.read_text(), path.name)
+
+
+class SecretsFailTheChange(unittest.TestCase):
+    def test_every_change_is_scanned_with_a_checksum_verified_gitleaks(self):
+        steps = workflow("ci.yml")["jobs"]["changes"]["steps"]
+        runs = [s.get("run", "") for s in steps]
+        self.assertTrue(any(".github/scripts/install-gitleaks.sh" in r for r in runs))
+        self.assertTrue(any("./gitleaks detect" in r and "-c .gitleaks.toml" in r for r in runs))
+
+    def test_the_whole_history_is_scanned_weekly(self):
+        scan = workflow("secret-scan.yml")
+        self.assertIn("schedule", scan["on"])
+        self.assertIn("--all", flat(scan["jobs"]["scan"]["steps"]))
+
+    def test_the_installer_refuses_a_download_that_does_not_match(self):
+        script = (ROOT / ".github" / "scripts" / "install-gitleaks.sh").read_text()
+        self.assertRegex(script, r"SHA256=[0-9a-f]{64}")
+        self.assertIn("sha256sum -c -", script)
+        self.assertIn("set -euo pipefail", script)
+
+
+class EveryJobHasATimeout(unittest.TestCase):
+    def test_no_job_can_hold_a_runner_for_hours(self):
+        for path in WORKFLOWS.glob("*.yml"):
+            data = workflow(path.name)
+            for name, job in data["jobs"].items():
+                if "uses" in job:       # a reusable workflow: its own jobs carry the timeout
+                    continue
+                self.assertIn("timeout-minutes", job, f"{path.name}: {name}")
+
+
+class AnUnhealthyDeployIsRolledBack(unittest.TestCase):
+    def setUp(self):
+        self.script = (ROOT / "deploy" / "oracle" / "deploy.sh").read_text()
+
+    def test_both_failures_roll_back(self):
+        self.assertIn('start "$IMAGE" || rollback_and_fail', self.script)
+        self.assertIn('public_check "${DEPLOYED_COMMIT:-}" "$(image_version "$IMAGE")" || rollback_and_fail', self.script)
+
+    def test_the_check_proves_the_new_image_runs_not_just_the_new_commit_setting(self):
+        # The app reports whatever DEPLOYED_COMMIT it is given, so the commit alone proves
+        # little; the image's baked-in IMAGE_VERSION on /health proves the image itself.
+        self.assertIn('"version\\":\\"$version\\""', self.script)
+        self.assertIn('public_check "$previous_commit" "$(image_version "$PREVIOUS_IMAGE")"', self.script)
+
+    def test_the_previous_image_and_its_values_are_remembered_before_anything_changes(self):
+        remember = self.script.index('PREVIOUS_IMAGE="$(docker inspect')
+        self.assertLess(remember, self.script.index('docker pull'))
+        self.assertLess(self.script.index("runtime.env.previous"), self.script.index('mv "$runtime" "$CONFIG_ROOT/runtime.env"'))
+
+    def test_a_deploy_counts_only_once_ready(self):
+        self.assertRegex(self.script, re.compile(r'https://\$HOST/ready'))
+
+
+if __name__ == "__main__":
+    unittest.main()

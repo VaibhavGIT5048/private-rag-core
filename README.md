@@ -12,7 +12,7 @@
 
 <img src="docs/readme/badges/nextjs-15.svg" alt="Next.js 15" height="28"> <img src="docs/readme/badges/react-19.svg" alt="React 19" height="28"> <img src="docs/readme/badges/typescript.svg" alt="TypeScript" height="28"> <img src="docs/readme/badges/fastapi.svg" alt="FastAPI" height="28"> <img src="docs/readme/badges/python.svg" alt="Python" height="28"><br>
 <img src="docs/readme/badges/qdrant.svg" alt="Qdrant" height="28"> <img src="docs/readme/badges/bm25.svg" alt="BM25" height="28"> <img src="docs/readme/badges/bge-m3.svg" alt="bge-m3" height="28"> <img src="docs/readme/badges/rrf-and-flashrank.svg" alt="RRF + FlashRank" height="28"> <img src="docs/readme/badges/azure-openai.svg" alt="Azure OpenAI" height="28"><br>
-<img src="docs/readme/badges/azure-container-apps.svg" alt="Azure Container Apps" height="28"> <img src="docs/readme/badges/github-pages.svg" alt="GitHub Pages" height="28"> <img src="docs/readme/badges/sqlite.svg" alt="SQLite" height="28">
+<img src="docs/readme/badges/oracle-cloud.svg" alt="Oracle Cloud" height="28"> <img src="docs/readme/badges/github-pages.svg" alt="GitHub Pages" height="28"> <img src="docs/readme/badges/sqlite.svg" alt="SQLite" height="28">
 
 <p><a href="#the-experience">Experience</a> · <a href="#the-product-as-a-skeleton">Skeleton</a> · <a href="#the-pipeline">Pipeline</a> · <a href="#behind-the-product">Posters</a> · <a href="#engineering-map">Engineering</a> · <a href="#local-development">Development</a></p>
 
@@ -175,7 +175,7 @@ flowchart TD
     WEB["Browser · Next.js static export"] --> MODE{"Public demo or authenticated product?"}
     MODE --> DEMO["Synthetic demo · prepared local files and answers"]
     MODE --> AUTH["Authentication · approved access"]
-    AUTH --> API["FastAPI · Azure Container Apps"]
+    AUTH --> API["FastAPI · Oracle Cloud VM, Frankfurt"]
     API --> INGEST["Upload → parse → chunk → embed"]
     INGEST --> VECTOR[("Qdrant · dense vectors")]
     INGEST --> DISK[("Persistent files · BM25 index · originals")]
@@ -193,7 +193,7 @@ flowchart TD
 
 </details>
 
-Local embeddings avoid an external embedding request on the default path, but hosting and compute still have costs. Generation and optional external parsing depend on configured providers. Grounding and validation reduce unsupported answers; they do not guarantee that every generated statement is correct.
+The deployed service computes bge-m3 embeddings on Cloudflare Workers AI; run locally, the default provider computes them on your own machine. Hosting and compute still have costs. Generation and optional external parsing depend on configured providers. Grounding and validation reduce unsupported answers; they do not guarantee that every generated statement is correct.
 
 ---
 
@@ -250,10 +250,10 @@ Campaign posters from the *Building in public* series. They explain the mechanis
 | Interface | `Citely-Modernist-Next-Final/` — authoritative Next.js frontend, shared branding, marketing pages, and workspace assets. |
 | API and access | FastAPI, JWT, configured OAuth/email authentication, access requests, and per-user state. |
 | Extraction | Parser routing, native Office extraction, PDF handling, optional Azure Document Intelligence and Mistral OCR paths. |
-| Retrieval | Local embeddings, Qdrant, BM25, Reciprocal Rank Fusion, and FlashRank. |
+| Retrieval | bge-m3 embeddings (local, or Cloudflare Workers AI when deployed), Qdrant, BM25, Reciprocal Rank Fusion, and FlashRank. |
 | Generation | Provider abstraction, context assembly, evidence handling, and answer validation. |
 | Persistence | SQLite plus file storage; conversations, annotations, note revisions, and document indexes. |
-| Delivery | Static frontend on GitHub Pages; containerized backend on Azure Container Apps. |
+| Delivery | Static frontend on GitHub Pages (review and admin sites on Cloudflare Pages); containerized backend, with its own Qdrant and Redis behind Caddy, on an Oracle Cloud VM in Frankfurt, Germany. |
 | Verification | Python tests, frontend unit tests, TypeScript checks, static export, browser tests, and container builds. |
 
 <details>

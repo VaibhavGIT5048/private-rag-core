@@ -4,7 +4,7 @@ test.beforeEach(async({page})=>{await signedIn(page)});
 
 test('categories persist, filter and sort independently of collections',async({page})=>{
  const api=await mockApi(page);
- await page.goto('studio.html');await expect(page.locator('#file-search')).toBeVisible();await expect(page.locator('#connecting-pill')).toHaveCount(0);
+ await page.goto('studio.html');await expect(page.locator('#file-search')).toBeVisible();await expect(page.locator('[data-citely-loader]')).toHaveCount(0);
  await expect(page.getByRole('heading',{name:'Research starts here.'})).toBeVisible();
  for(const [id,category] of [['doc1','Zoology'],['doc2','Biology']]){
   await page.locator(`[data-category-doc="${id}"]`).click();await page.locator('#category-name').fill(category);await page.getByRole('button',{name:'Save category',exact:true}).click();await expect(page.locator('#modal')).not.toBeVisible();
@@ -12,7 +12,7 @@ test('categories persist, filter and sort independently of collections',async({p
  await page.locator('#source-sort').selectOption('category');
  await expect(page.locator('[data-file-id]').first()).toHaveAttribute('data-file-id','doc2');
  await page.locator('#source-category').selectOption('Zoology');await expect(page.locator('[data-file-id]')).toHaveCount(1);await expect(page.locator('[data-file-id]')).toHaveAttribute('data-file-id','doc1');
- await page.reload();await expect(page.locator('#connecting-pill')).toHaveCount(0);await expect(page.locator('[data-category-doc="doc1"]')).toHaveText('Zoology');
+ await page.reload();await expect(page.locator('[data-citely-loader]')).toHaveCount(0);await expect(page.locator('[data-category-doc="doc1"]')).toHaveText('Zoology');
  expect(api.records.get('catalog')!.value.orgs[0].spaces[0].docs[1].category).toBe('Biology');
  await page.locator('#source-type').selectOption('TXT');await page.locator('#file-search').fill('Beta');await expect(page.locator('[data-file-id]')).toHaveCount(1);
  await page.locator('[data-clear-filters]').click();await expect(page.locator('[data-file-id]')).toHaveCount(2);
@@ -20,7 +20,7 @@ test('categories persist, filter and sort independently of collections',async({p
 
 test('folders keep chats while collections group sources without moving them',async({page})=>{
  const api=await mockApi(page);const w=()=>api.records.get('catalog')!.value.orgs[0].spaces[0];
- await page.goto('studio.html');await expect(page.locator('#connecting-pill')).toHaveCount(0);
+ await page.goto('studio.html');await expect(page.locator('[data-citely-loader]')).toHaveCount(0);
  await page.locator('[data-select="doc1"]').check();await page.locator('[data-group]').click();await page.locator('#folder-name').fill('Retrieval & reasoning');await page.getByRole('button',{name:'Create folder',exact:true}).click();await expect(page.locator('#modal')).not.toBeVisible();
  const folder=w().folders[0];
  for(const name of ['Reading list','Background']){
@@ -56,7 +56,7 @@ test('allowance includes storage and the toolbar and sidebar control stay compac
 });
 
 test('failed category save reports error and rolls back',async({page})=>{
- const api=await mockApi(page);await page.goto('studio.html');await expect(page.locator('#file-search')).toBeVisible();await expect(page.locator('#connecting-pill')).toHaveCount(0);
+ const api=await mockApi(page);await page.goto('studio.html');await expect(page.locator('#file-search')).toBeVisible();await expect(page.locator('[data-citely-loader]')).toHaveCount(0);
  await page.route(/127\.0\.0\.1:8000\/state\/catalog/,r=>r.request().method()==='PUT'?r.fulfill({status:422,json:{detail:'Could not save category.'}}):r.fallback());
  await page.locator('[data-category-doc="doc1"]').click();await page.locator('#category-name').fill('Biology');await page.getByRole('button',{name:'Save category',exact:true}).click();await expect(page.locator('#category-error')).toHaveText('Could not save category.');
  expect(api.records.get('catalog')!.value.orgs[0].spaces[0].docs[0].category).toBeUndefined();await page.getByRole('button',{name:'Close',exact:true}).click();await expect(page.locator('[data-category-doc="doc1"]')).toHaveText('Uncategorized');
@@ -78,7 +78,7 @@ for(const width of [320,390,768,1440,1920,2560])test(`workspace navigation and l
 
 test('uploading into a collection retains membership when the server assigns its file id',async({page})=>{
  const api=await mockApi(page);const workspace=()=>api.records.get('catalog')!.value.orgs[0].spaces[0];workspace().collections=[{id:'reading',name:'Reading list',documentIds:[]}];
- await page.goto('studio.html');await expect(page.locator('#file-search')).toBeVisible();await expect(page.locator('#connecting-pill')).toHaveCount(0);
+ await page.goto('studio.html');await expect(page.locator('#file-search')).toBeVisible();await expect(page.locator('[data-citely-loader]')).toHaveCount(0);
  await page.locator('[data-view="collections"]').click();await page.locator('[data-collection="reading"]').click();await page.locator('[data-upload]').first().click();
  await page.locator('#upload-input').setInputFiles({name:'Collection source.txt',mimeType:'text/plain',buffer:Buffer.from('Research source for a collection.')});
  const row=page.locator('[data-file-id]').filter({hasText:'Collection source.txt'});await expect(row.locator('.status')).toHaveText('Ready',{timeout:15000});

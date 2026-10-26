@@ -2,7 +2,7 @@ import * as api from '@/services/api';
 import { AUTH_CALLBACK_URL, GITHUB_CLIENT_ID, GOOGLE_CLIENT_ID, STORAGE_KEYS } from '@/config';
 import { siteConfig } from './config';
 import type { AccountStatus, AuthTokenResponse } from '@/types/api';
-import { ensureAwake, markServerReady } from './wake';
+import { ensureReachable, markServerReady } from './reach';
 import { clearSnapshots } from './snapshot.mjs';
 export type Session = { user: { id: string; email: string; status?: AccountStatus }; acceptedPrivacyVersion?: string };
 /** A sign-in that still needs the code emailed to the account's address. */
@@ -35,7 +35,7 @@ function browserLabel(): string {
  const os = /iPhone|iPad/.test(ua) ? 'iOS' : /Android/.test(ua) ? 'Android' : /Mac OS X/.test(ua) ? 'macOS' : /Windows/.test(ua) ? 'Windows' : /Linux/.test(ua) ? 'Linux' : '';
  return os ? `${browser} on ${os}` : browser;
 }
-export type Connectivity = 'online' | 'waking' | 'degraded' | 'offline';
+export type Connectivity = 'online' | 'degraded' | 'offline';
 export async function session(): Promise<Session | null> {
  try {
   const token = api.getToken();
@@ -63,19 +63,16 @@ function endSession() {
 }
 export const adapter = {
  session,
- /** Reports `online | waking | degraded | offline` through `report`, which may
-  *  be called twice: "waking" straight away, then the outcome of the wake. */
+ /** Reports `online | degraded | offline` through `report`. A server that
+  *  doesn't answer at once is given the short quiet retry (a restart during
+  *  a deploy) before it is called offline. */
  connectivity: async (report: (state: Connectivity) => void) => {
   try {
    const health = await api.getHealth();
    markServerReady();
    return report(health.readiness === 'degraded' ? 'degraded' : 'online');
-  } catch {
-   // No answer within the warm budget: a scale-to-zero replica is most likely
-   // starting. Say so, and only call it offline once a bounded wake gives up.
-   report('waking');
-  }
-  try { await ensureAwake(); report('online'); }
+  } catch { /* checked again below */ }
+  try { await ensureReachable(); report('online'); }
   catch { report('offline'); }
  },
  signIn: async (email: string, password: string) => finish(await api.signInEmail(email, password, trustedFor(email))),

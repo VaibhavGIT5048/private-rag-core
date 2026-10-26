@@ -3,7 +3,8 @@ import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { approveAccess, getApproval } from "@/services/api";
-import { ensureAwake } from "@/lib/wake";
+import { ensureReachable } from "@/lib/reach";
+import CitelyLoader from "./CitelyLoader";
 
 type State =
   | { step: "loading" }
@@ -18,18 +19,17 @@ type State =
 export function ApprovePage() {
   const token = useSearchParams().get("token") || "";
   const [state, setState] = useState<State>({ step: "loading" });
-  const [waking, setWaking] = useState(false);
+  const [loaderGone, setLoaderGone] = useState(false);
   const [busy, setBusy] = useState(false);
   const pressed = useRef(false);
 
   useEffect(() => {
     if (!token) { setState({ step: "error", message: "This approval link is incomplete. Open it again from the email." }); return; }
     const c = new AbortController();
-    ensureAwake({ signal: c.signal, onState: (s) => setWaking(s === "waking") })
+    ensureReachable({ signal: c.signal })
       .then(() => getApproval(token))
       .then((r) => setState(r.approved ? { step: "already", email: r.email } : { step: "ask", email: r.email, account: !!r.account }))
-      .catch((e) => { if (!c.signal.aborted) setState({ step: "error", message: e.message || "Could not open this link. Try again." }); })
-      .finally(() => setWaking(false));
+      .catch((e) => { if (!c.signal.aborted) setState({ step: "error", message: e.message || "Could not open this link. Try again." }); });
     return () => c.abort();
   }, [token]);
 
@@ -49,7 +49,8 @@ export function ApprovePage() {
 
   return (
     <section className="account-simple approve-page" aria-live="polite">
-      {state.step === "loading" && (<><h1>Opening the request…</h1><p>{waking ? "The server is waking up. This takes about half a minute." : "One moment."}</p></>)}
+      {/* Ends (revealing the answer or the error below) once the request is loaded. */}
+      {!loaderGone && <CitelyLoader kind="approve" ready={state.step !== "loading"} onDone={() => setLoaderGone(true)} />}
       {state.step === "ask" && (<>
         <span className="eyebrow">{state.account ? "ACCOUNT REVIEW" : "ACCESS REQUEST"}</span>
         <h1>{state.account ? "Approve this account?" : "Approve access?"}</h1>

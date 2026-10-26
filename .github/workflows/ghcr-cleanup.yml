@@ -2,7 +2,11 @@ name: Clean up old API images
 
 # Deletes API images nothing will deploy again, so the registry doesn't grow
 # with every pull request. Never deletes:
-#   - an image tagged latest, staging or hack (what production, dev and the hackathon environment run);
+#   - an image tagged latest, staging or hack (what production, dev and the hackathon environment run),
+#     oracle-dev or oracle-prod (what the Oracle VM runs, deploy-oracle.yml),
+#     or buildcache / buildcache-arm64 (the layers CI reuses to build quickly);
+#     (an image's <tag>-devok marker, which lets prod take it, is on the same version as the
+#     image itself, so it goes only when that image goes)
 #   - the 5 newest content-* images and the 3 newest older-style (commit-id)
 #     images, kept for rollback;
 #   - anything younger than 14 days;
@@ -25,6 +29,7 @@ permissions:
 jobs:
   cleanup:
     runs-on: ubuntu-latest
+    timeout-minutes: 10     # backstop: a hung run must end, not hold a runner for hours
     steps:
       - name: Delete old images
         env:
@@ -43,7 +48,8 @@ jobs:
           def age(v): return now - datetime.fromisoformat(v["created_at"].replace("Z", "+00:00"))
           newest_first = sorted(versions, key=lambda v: v["created_at"], reverse=True)
           content = [v for v in newest_first if tags(v) and all(t.startswith("content-") for t in tags(v))]
-          legacy = [v for v in newest_first if tags(v) and all(re.fullmatch(r"[0-9a-f]{40}|buildcache", t) for t in tags(v))]
+          # The "buildcache" tag (shared layer cache) is deliberately not matched here: it must never be deleted.
+          legacy = [v for v in newest_first if tags(v) and all(re.fullmatch(r"[0-9a-f]{40}", t) for t in tags(v))]
           doomed = [v for v in content[5:] + legacy[3:] if age(v) > timedelta(days=14)]
           print(f"{len(versions)} versions; {len(content)} content-*, {len(legacy)} older-style; {len(doomed)} to delete")
           for v in doomed:

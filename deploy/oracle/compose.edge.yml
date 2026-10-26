@@ -1,0 +1,29 @@
+# The one Caddy on the Oracle VM: HTTPS for every environment's API host.
+# Its configuration lives on the VM in /opt/citely/caddy/conf (the Caddyfile
+# and one sites/<env>.caddy per environment, written by deploy.sh). The folder,
+# not single files, is mounted, so rewriting a file is seen inside the container.
+# Certificates persist in /opt/citely/caddy/data, so a restart never asks
+# Let's Encrypt again (it limits repeated requests).
+
+services:
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - /opt/citely/caddy/conf:/etc/caddy:ro
+      - /opt/citely/caddy/data:/data
+      - /opt/citely/caddy/config:/config
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    networks: [edge]
+
+networks:
+  edge:
+    external: true
+    name: citely-edge

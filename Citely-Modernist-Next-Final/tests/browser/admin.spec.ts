@@ -8,7 +8,7 @@ const ADMIN = 'citelyapp.tech@gmail.com';
 const token = () => 'e30.' + Buffer.from(JSON.stringify({exp: 9999999999})).toString('base64') + '.t';
 const day = (back: number) => new Date(Date.now() - back * 86400000).toISOString().slice(0, 10);
 
-type Opts = {overviewStatus?: number; vectorsError?: boolean; traffic?: 'ok' | 'missing' | 'refused'; uptime?: boolean; healthDown?: boolean; overviewDelayMs?: () => number;
+type Opts = {overviewStatus?: number; vectorsError?: boolean; vectorsEmpty?: boolean; traffic?: 'ok' | 'missing' | 'refused'; uptime?: boolean; healthDown?: boolean; overviewDelayMs?: () => number;
   notices?: 'ok' | 'failed' | 'absent'; testNotice?: 'sent' | 'failed' | 'refused'};
 
 async function adminApi(page: Page, opts: Opts = {}) {
@@ -121,7 +121,8 @@ async function adminApi(page: Page, opts: Opts = {}) {
     if (path === '/admin/demo-requests/r1/approve') return json(200, {email: 'asha@example.org', approved: true});
     if (path === '/admin/database') return json(200, {database: {engine: 'SQLite', bytes: 1_200_000, modified_at: new Date().toISOString(), tables: {users: 3, documents: 3, events: 40}},
       storage: {areas: {originals: {bytes: 9_000_000, files: 3}}, disk: {total_bytes: 100e9, used_bytes: 1e9, free_bytes: 99e9}},
-      vectors: opts.vectorsError ? {collection: 'chunks_dev', status: 'error', error: 'ResponseHandlingException: connection refused'} : {collection: 'chunks_dev', status: 'green', points: 420}});
+      vectors: opts.vectorsError ? {collection: 'chunks_dev', status: 'error', error: 'ResponseHandlingException: connection refused'}
+        : opts.vectorsEmpty ? {collection: 'chunks_dev', status: 'empty', points: 0, indexed: 0, segments: 0} : {collection: 'chunks_dev', status: 'green', points: 420}});
     if (path === '/admin/server') return json(200, {status: 'up', readiness: 'ready', dependencies: {qdrant: {state: 'up'}}, started_at: new Date().toISOString(), uptime_seconds: 3700,
       version: 'abc1234', commit: 'abc1234def', revision: 'rag-api-staging--r1', cold_starts_7d: 4, cold_starts_24h: 1, average_startup_ms: 9500,
       requests_since_start: {requests: 120, errors: 0}, errors_24h: 1, country_lookup: {loaded: true}, python: '3.11.9', memory_peak_mb: 812});
@@ -186,8 +187,8 @@ test('signs in with the emailed code, keeps this browser trusted, and shows the 
   await questions.locator('svg g').nth(5).hover();
   await expect(questions.locator('.adm-chart-read')).toContainText(': 5');
   await expect(questions.locator('table.sr-only tr')).toHaveCount(14);
-  // Only the admin sign-in and API were called, plus one health read on opening that starts
-  // waking a sleeping server while the password is typed (no session reads, no polling).
+  // Only the admin sign-in and API were called, plus one health read on opening that checks
+  // the server can be reached while the password is typed (no session reads, no polling).
   expect(api.log.filter(r => !r.path.startsWith('/admin/') && !r.path.startsWith('/auth/login')).map(r => r.path)).toEqual(['/health']);
   expect(api.log[0].path).toBe('/health');
   // The place is kept across reloads.
@@ -199,7 +200,7 @@ test('signs in with the emailed code, keeps this browser trusted, and shows the 
   await expect(page.getByRole('heading', {name: 'Activity'})).toBeVisible();
   await page.goBack();
   await expect(page.getByRole('heading', {name: 'Server'})).toBeVisible();
-  await expect(page.locator('.adm-tile').filter({hasText: 'COLD STARTS'})).toContainText('4 in 7 days');
+  await expect(page.locator('.adm-tile').filter({hasText: 'SERVER STARTS'})).toContainText('4 in 7 days');
 });
 
 test('approving and declining from Pending review', async ({page}) => {
@@ -351,7 +352,7 @@ test('switching back to a section shows what it last loaded at once, while it re
   await sections(page).getByRole('button', {name: 'Users'}).click();
   await expect(page.getByRole('heading', {name: 'Users'})).toBeVisible();
   await sections(page).getByRole('button', {name: 'Overview'}).click();
-  // The refresh is slow (a waking server), but the overview is there straight away.
+  // The refresh is slow, but the overview is there straight away.
   await expect(page.locator('.adm-tile').filter({hasText: 'MEMBERS'})).toBeVisible({timeout: 1000});
 });
 
@@ -368,6 +369,16 @@ test('activity filters, demo requests, and an unreachable vector store shown as 
   await expect(page.locator('.adm-note')).toHaveText('asha@example.org approved and emailed.');
   await sections(page).getByRole('button', {name: 'Database'}).click();
   await expect(page.locator('.adm-tile').filter({hasText: 'VECTORS'})).toContainText('connection refused');
+});
+
+test('a new environment, before its first upload, shows an empty vector store rather than an error', async ({page}) => {
+  await adminApi(page, {vectorsEmpty: true});
+  await signedIn(page);
+  await page.goto('admin/#this/database');
+  const tile = page.locator('.adm-tile').filter({hasText: 'VECTORS'});
+  await expect(tile).toContainText('chunks_dev · no documents yet; created on the first upload');
+  await expect(tile.locator('strong')).toHaveText('0');
+  await expect(tile).not.toContainText('unavailable');
 });
 
 test("someone who isn't the admin, and an environment without the admin features yet", async ({page}) => {
@@ -501,7 +512,8 @@ test('uptime: both checks with daily history and problems, and Check now', async
   await expect(site).toContainText('87 ms');
   await expect(site).toContainText('Connection Timeout');
   await expect(apiBox).toContainText('100% up · checked daily');
-  await expect(apiBox).toContainText('29.4 s (includes waking the server)');
+  await expect(apiBox).toContainText('29.4 s');
+  await expect(card).not.toContainText(/wak/i);
   await expect(apiBox).toContainText('No problems in 30 days.');
   await expect(site.locator('.adm-days i')).toHaveCount(30);
   await expect(site.locator('.adm-days i.none')).toHaveCount(27);             // before the checks existed: no data, not "up"
@@ -689,4 +701,34 @@ test('Paper KPI selectors use API series and queue links open the live review wo
   await expect(page.getByRole('heading', {name: 'Overview', exact: true})).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await page.screenshot({path: '/tmp/citely-admin-paper-mobile.png', fullPage: true});
+});
+
+test('an address changed right after the console moved is followed, never overwritten by the move', async ({page}) => {
+  // On a slow machine the console used to write the address of its previous move after a newer
+  // address (typed, a link, Back) had already arrived, and then followed its own stale address.
+  await adminApi(page);
+  await signedIn(page);
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Emulation.setCPUThrottlingRate', {rate: 8});
+  await page.goto('admin/#this/server');
+  await expect(page.getByRole('heading', {name: 'Server'})).toBeVisible();
+  for (const [hash, name] of [['activity', 'Activity'], ['database', 'Database'], ['users', 'Users'], ['traffic', 'Traffic'], ['server', 'Server']]) {
+    await page.goto(`admin/#this/${hash}`);                                   // straight away, as a link or Back would
+    await expect(page.getByRole('heading', {name, exact: true})).toBeVisible();
+    await expect(page).toHaveURL(new RegExp(`#this/${hash}$`));
+  }
+  await page.reload();                                                          // and a reload keeps the place, without a detour
+  await expect(page.getByRole('heading', {name: 'Server', exact: true})).toBeVisible();
+  await page.goto('admin/#this/activity');
+  await expect(page.getByRole('heading', {name: 'Activity', exact: true})).toBeVisible();
+});
+
+test('the console opens under the Citely loader, which leaves once the overview is there', async ({page}) => {
+  await adminApi(page);
+  await signedIn(page);
+  await page.route(/\/admin\/overview/, async r => { await new Promise(res => setTimeout(res, 800)); return r.fallback(); });
+  await page.goto('admin/');
+  await expect(page.locator('[data-citely-loader="admin"]')).toBeVisible();
+  await expect(page.locator('.adm-tile').filter({hasText: 'MEMBERS'})).toBeVisible();
+  await expect(page.locator('[data-citely-loader]')).toHaveCount(0, {timeout: 5000});
 });

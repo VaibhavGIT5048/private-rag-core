@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import {PublicNav, Footer} from './original-plus/Public';
 import { ApiError, request } from '@/services/api';
-import { ensureAwake } from '@/lib/wake';
+import { ensureReachable } from '@/lib/reach';
 import { asset } from '@/config';
 
 /** What the browser remembers about a request that was sent, so coming back later still shows its status. */
@@ -19,7 +19,6 @@ export function DemoRequest() {
   const [sent, setSent] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [connecting, setConnecting] = useState(false);
   const controller = useRef<AbortController | null>(null);
   useEffect(() => () => controller.current?.abort(), []);
   const inFlight = useRef(false);
@@ -35,7 +34,7 @@ export function DemoRequest() {
     if (!t || checking) return;
     setChecking(true); setCheckError('');
     try {
-      await ensureAwake({});
+      await ensureReachable();
       const r = await request<{ status: Status }>(`/demo-requests/${encodeURIComponent(t.id)}/status`, { headers: { 'X-Check-Token': t.token }, timeout: 60000, skipAuthRedirect: true });
       setStatus(r.status); setCheckedAt(new Date());
     } catch (e) {
@@ -63,7 +62,7 @@ export function DemoRequest() {
     const signal = (controller.current = new AbortController()).signal;
     try {
       if (!preview) {
-        await ensureAwake({signal, onState: state => setConnecting(state === 'waking')});
+        await ensureReachable({signal});
         const sentRequest = await request<{ request_id?: string; check_token?: string }>('/demo-requests', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),timeout:60000,skipAuthRedirect:true,signal});
         if (sentRequest.request_id && sentRequest.check_token) {
           const t = { id: sentRequest.request_id, token: sentRequest.check_token, email: payload.email };
@@ -79,7 +78,7 @@ export function DemoRequest() {
       // anything else is a delivery problem worth retrying.
       setError(e instanceof ApiError && e.status === 400 ? e.detail
         : 'We could not confirm your request. Your details are still here. Please try again shortly.');
-    } finally { inFlight.current = false; if (!signal.aborted) { setBusy(false); setConnecting(false); } }
+    } finally { inFlight.current = false; if (!signal.aborted) setBusy(false); }
   }
   return <div className="original-plus" data-design="d"><PublicNav/><section className="demo-request">
     <div className="section-label"><span>CITELY / EARLY ACCESS</span><span>KNOWLEDGE, WITH RECEIPTS.</span></div>
@@ -119,7 +118,7 @@ export function DemoRequest() {
               <div className="field"><label htmlFor="demo-comment">Why would you like to try Citely?</label><textarea id="demo-comment" name="comment" placeholder="Tell us about your documents and what you’d like to do with them." rows={4} required maxLength={2000}/></div>
               <p className="demo-request-privacy">We’ll use these details to review and respond to your demo request. <Link href="/privacy/">Privacy policy ↗</Link></p>
               {error && <p className="auth-result" role="alert">{error}</p>}
-              <button className="btn primary submit-button" type="submit">{busy ? connecting ? 'Connecting to Citely…' : 'Sending request…' : 'Request demo access'}<span>↗</span></button>
+              <button className="btn primary submit-button" type="submit">{busy ? 'Sending request…' : 'Request demo access'}<span>↗</span></button>
             </fieldset>
           </form>
         </>}

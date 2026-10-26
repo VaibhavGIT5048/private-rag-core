@@ -10,16 +10,17 @@ async function upload(page: any, count: number) {
 }
 const row = (page: any, name: string) => page.locator('[data-file-id]', {hasText: name});
 
-test('uploads sent while the server sleeps wait for it, then each uploads once', async ({page}) => {
+test('uploads sent while the server restarts wait for it, then each uploads once', async ({page}) => {
   const api = await mockApi(page);
   await page.goto('studio.html?space=org');
   await expect(page.locator('#file-search')).toBeVisible();
-  // The server goes to sleep: until it is back, every request gets the
-  // platform's 503 — health checks and uploads alike.
+  // The server restarts (a deploy): until it is back, every request gets a
+  // 503 — health checks and uploads alike.
   let healthy = false;
   await page.route(/127\.0\.0\.1:8000\/(health|ingest\/async)/, r => healthy ? r.fallback() : r.fulfill({status: 503, json: {detail: 'Service unavailable'}}));
   await upload(page, 3);
-  await expect(row(page, 'Deck 1.txt')).toContainText('Waiting for the server to wake up', {timeout: 10000});
+  await expect(row(page, 'Deck 1.txt')).toContainText('Waiting for the server', {timeout: 10000});
+  await expect(row(page, 'Deck 1.txt')).not.toContainText(/wak/i);
   setTimeout(() => { healthy = true; }, 2500);
   for (const n of [1, 2, 3]) await expect(row(page, `Deck ${n}.txt`).locator('.status')).toHaveText(/Ready/, {timeout: 20000});
   expect(api.ingested.sort()).toEqual(['Deck 1.txt', 'Deck 2.txt', 'Deck 3.txt']);

@@ -7,8 +7,34 @@ import * as ranges from './lib/ranges.mjs';
 import {pollUpload} from './lib/upload-poll.mjs';
 import {startUpload as startUploadSafely} from './lib/upload-start.mjs';
 import {workspacePresence} from './lib/presence.mjs';
-import {loadSnapshot, saveSnapshot} from './lib/snapshot.mjs';
-import { ensureAwake, markServerReady, markServerUnknown, wakingMessage } from './lib/wake';
+import {clearSnapshots} from './lib/snapshot.mjs';
+import { ensureReachable, markServerReady, markServerUnknown } from './lib/reach';
+import { loaderMarkup, type LoaderKind } from './lib/citely-loader';
+import { animateLoader, type LoaderMotion } from './lib/citely-loader-motion';
+/** The Citely loader over the workspace while something loads. `graceMs`
+ *  holds it back briefly, so something that loads at once never flashes it. */
+function showLoader(kind: LoaderKind, graceMs = 0) {
+  let motion: LoaderMotion | null = null;
+  const mount = () => {
+    const box = document.createElement('div');
+    box.innerHTML = loaderMarkup({ kind });
+    const el = box.firstElementChild as HTMLElement;
+    document.body.appendChild(el);
+    const m = animateLoader(el, { kind, onDone: () => { m.destroy(); el.remove(); } });
+    motion = m;
+  };
+  const timer = graceMs ? setTimeout(mount, graceMs) : undefined;
+  if (!graceMs) mount();
+  return {
+    ready() { clearTimeout(timer); motion?.ready(); },
+    error(message: string, retry: () => void) { clearTimeout(timer); if (!motion) mount(); motion!.error(message, retry); },
+    cancel() { clearTimeout(timer); motion?.cancel(); },
+  };
+}
+// Shown from the first moment the workspace page runs (this script is
+// parser-blocking, at the end of <body>); citely.js finishes it once the
+// workspace (and the conversation in the address, if any) is on screen.
+const bootLoader = showLoader(new URLSearchParams(location.search).get('desk') ? 'document' : 'workspace');
 const pages = new Map<string, DocumentPage[]>();
 // Writes (and answers being generated) currently in flight. The workspace only
 // swaps views in-page when this is zero: a write's continuation updates local
@@ -19,7 +45,7 @@ const viewerModules: Record<string, Promise<any>> = {};
 const trackWrite = <T>(p: Promise<T>): Promise<T> => { inflightWrites++; return p.finally(() => { inflightWrites--; }); };
 const send = <T>(path:string, method:string, value:unknown, signal?:AbortSignal) => api.request<T>(path, {method,headers:api.authHeaders({'Content-Type':'application/json'}),body:value === undefined ? undefined : JSON.stringify(value),timeout:TIMEOUTS.query,signal});
 /** Reads are retried after a transient failure (no response, 502/503/504),
- *  waiting for the server to report ready in between. Writes are never retried
+ *  waiting quietly for the server to answer in between (a deploy restart). Writes are never retried
  *  here: they are revision-checked, and an ambiguous failure is reconciled by
  *  re-reading (the existing 409 path), not by sending the write again. */
 async function retryRead<T>(run: () => Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -28,13 +54,12 @@ async function retryRead<T>(run: () => Promise<T>, signal?: AbortSignal): Promis
     catch (e) {
       if (!(e instanceof api.ApiError) || !e.isTransient || attempt >= 2) throw e;
       markServerUnknown();
-      await ensureAwake({ signal });
+      await ensureReachable({ signal });
     }
   }
 }
 const request = <T>(path:string, method='GET', value?:unknown, signal?:AbortSignal): Promise<T> =>
   method === 'GET' ? retryRead(() => send<T>(path, method, value, signal), signal) : trackWrite(send<T>(path, method, value, signal));
-const setBootStatus = (text: string) => { const el = document.querySelector('#root .boot span'); if (el) el.textContent = text; };
 const statePath = (key:string) => '/state/' + encodeURIComponent(key);
 const bridge = {
  asset, pages, pendingFiles, ranges, development: process.env.NODE_ENV !== 'production',
@@ -48,30 +73,27 @@ const bridge = {
  /** The signed-in user from this device's session, without asking the
   *  server — null when signed out or the privacy policy is not accepted. */
  async sessionUser() { const s = await adapter.session(); return s?.acceptedPrivacyVersion ? s.user : null; },
- snapshot: { load: loadSnapshot, save: saveSnapshot },
- wakingMessage,
+ loader: { boot: bootLoader, open: (kind: LoaderKind) => showLoader(kind, 250) },
  async init() {
   const session = await adapter.session();
   if (!session) { location.replace(asset('/signin/')); throw Error('Please sign in to open your workspace.'); }
   if (!session.acceptedPrivacyVersion) { location.replace(asset('/home/')); throw Error('Review the privacy policy to continue.'); }
-  // Presence and keep-warm in one: while the workspace is visible and in use,
-  // this tab tells the server about once a minute (which also keeps the
-  // scale-to-zero backend awake: reading or writing notes sends nothing),
-  // and says so when it is hidden or closed. That is the admin console's
-  // "online". It stops 10 minutes after the last input, so a forgotten tab
-  // lets the server sleep. Until the server is confirmed awake it is a plain
-  // health read (nothing but the wake itself is sent to a sleeping server).
+  clearSnapshots();   // copies left by the old instant-open workspace
+  // Presence: while the workspace is visible and in use, this tab tells the
+  // server about once a minute, and says so when it is hidden or closed.
+  // That is the admin console's "online". It stops 10 minutes after the last
+  // input. Until the server has answered it is a plain health read.
   // The first signal of the visit also records it, with the timezone.
-  let awake = false;
+  let reachable = false;
   const tab = crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36);
   const timezone = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined; } catch { return undefined; } })();
   const presence = workspacePresence({
-   ready: () => awake,
+   ready: () => reachable,
    warm: () => { void api.getHealth().then(() => markServerReady(), () => {}); },
    send: (signal, leaving) => {
     const sent = api.sendPresence({...signal, state: signal.state as api.PresenceState, tab, ...(signal.first ? {timezone, path: location.pathname} : {})}, leaving);
     // A failed signal is retried by the next one; a transient failure
-    // means the server may be waking, so check it the way reads do.
+    // means the server may be restarting, so check it the way reads do.
     return sent?.then(() => markServerReady(), e => { if (e instanceof api.ApiError && e.isTransient) markServerUnknown(); throw e; });
    },
   });
@@ -79,18 +101,10 @@ const bridge = {
   // this browser removes the token, so this one has nothing to send with,
   // and the server has already stopped counting every tab of the browser.)
   window.addEventListener('rag:signed-out', () => presence.stop());
-  // Wait for a scale-to-zero backend before the first read, instead of letting
-  // that read time out mid-wake. Bounded; a timeout reaches boot()'s Retry.
-  let ticker: ReturnType<typeof setInterval> | undefined;
-  try {
-   await ensureAwake({ onState: s => {
-    if (s !== 'waking' || ticker) return;
-    const started = Date.now();
-    setBootStatus(wakingMessage(0));
-    ticker = setInterval(() => setBootStatus(wakingMessage(Date.now() - started)), 1000);
-   } });
-  } finally { clearInterval(ticker); }
-  awake = true;
+  // A restart during a deploy is waited out quietly (the loader keeps
+  // playing); a server that stays down rejects, and boot() shows why.
+  await ensureReachable();
+  reachable = true;
   presence.beat();
   const profile = await bridge.read('profile');
   const pending = JSON.parse(sessionStorage.getItem('citely.pending-profile') || 'null');
@@ -143,14 +157,14 @@ const bridge = {
  startUpload: (file:File,signal?:AbortSignal,clientUploadId?:string,onWait?:(text:string)=>void) => trackWrite(startUploadSafely(
   s => api.ingestAsync({file,...INGEST_DEFAULTS,clientUploadId},s),
   {signal,onWait,isTransient:(e:unknown) => { const t = e instanceof api.ApiError && e.isTransient; if (t) markServerUnknown(); return t; },
-   awake:({signal}:{signal?:AbortSignal}) => ensureAwake({signal})})),
- // Samples the admin offers in Upload. Listed once the server is awake;
+   reachable:({signal}:{signal?:AbortSignal}) => ensureReachable({signal})})),
+ // Samples the admin offers in Upload. Listed once the server answers;
  // using one is an upload (same retry-safe start, job and limits).
- samples: async () => { await ensureAwake(); return (await api.listSamples()).groups; },
+ samples: async () => { await ensureReachable(); return (await api.listSamples()).groups; },
  startSample: (sampleId:string,signal?:AbortSignal,clientUploadId?:string,onWait?:(text:string)=>void) => trackWrite(startUploadSafely(
   s => api.useSample(sampleId,clientUploadId,s),
   {signal,onWait,isTransient:(e:unknown) => { const t = e instanceof api.ApiError && e.isTransient; if (t) markServerUnknown(); return t; },
-   awake:({signal}:{signal?:AbortSignal}) => ensureAwake({signal})})),
+   reachable:({signal}:{signal?:AbortSignal}) => ensureReachable({signal})})),
  pollUpload: (job:any,options:any) => pollUpload(job,api.getIngestJob,{timeout:TIMEOUTS.ingest,...options}),
 };
 (window as any).CitelyAPI = bridge;

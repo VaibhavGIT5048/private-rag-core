@@ -1,4 +1,4 @@
-/** Standalone bridge for demo.html. Deliberately imports no API/auth/wake client. */
+/** Standalone bridge for demo.html. Deliberately imports no API/auth client. */
 import fixtures from './lib/studio-demo-data.json';
 import * as ranges from './lib/ranges.mjs';
 const KEY='citely.studio-demo.v2';
@@ -27,7 +27,7 @@ const bridge={
  asset,pages,ranges,demo,development:false,viewers:{docx:true,xlsx:true,pptx:true},pendingFiles:new Map(),inflightWrites:()=>0,
  loadViewer:(kind:string)=>{if(!['docx','xlsx','pptx'].includes(kind))throw Error('Unsupported sample viewer.');return modules[kind]||=(import(/* webpackIgnore: true */ asset('/viewers/'+kind+'.js')));},
  async originalFile(id:string,signal?:AbortSignal){const d=byId(id);const response=await fetch(asset('/demo-files/'+encodeURIComponent(d.filename)),{signal,credentials:'omit'});if(!response.ok)throw Error('Sample original unavailable.');return response.arrayBuffer();},
- sessionUser:async()=>null,snapshot:{load:()=>null,save:()=>{}},wakingMessage:()=> 'Opening the sample workspace…',init:async()=>copy(user),logout:async()=>{window.top!.location.assign(asset('/'));},
+ sessionUser:async()=>null,init:async()=>copy(user),logout:async()=>{window.top!.location.assign(asset('/'));},
  async read(key:string){return copy(state.records[key]||{value:null,revision:0});},
  async write(key:string,value:any,revision:number){const prev=state.records[key];if((prev?.revision||0)!==revision)throw error('A newer demo version was saved.');const record={value:copy(value),revision:revision+1,updated:new Date().toISOString()};state.records[key]=record;persist();return copy(record);},
  async deleteState(key:string){delete state.records[key];persist();},

@@ -1,0 +1,91 @@
+# One Citely environment on the Oracle VM: the API, its own Qdrant and its own
+# Redis document cache.
+# deploy.sh runs it as project citely-dev or citely-prod with these set:
+#   CITELY_ENV        dev | prod (picks settings/<env>.env)
+#   API_IMAGE         the arm64 image to run
+#   API_ALIAS         the API's name on the citely-edge network (api-dev, api-prod),
+#                     which is how Caddy (compose.edge.yml) reaches it
+#   DATA_ROOT         /srv/citely-<env>, the environment's own block volume
+#   CONFIG_ROOT       /opt/citely/env/<env>, holding app.env (secrets, mode 600)
+#                     and runtime.env (written by deploy.sh)
+#   API_MEM_LIMIT, QDRANT_MEM_LIMIT, REDIS_MAXMEMORY, REDIS_MEM_LIMIT
+# No port is published: only Caddy faces the internet, and Qdrant and Redis are
+# reachable only from this environment's API.
+
+x-logging: &logging
+  # Container logs are capped so they can never fill the boot disk.
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+  qdrant:
+    # The same version as the Qdrant Cloud cluster the data comes from.
+    image: qdrant/qdrant:v1.19.0
+    restart: unless-stopped
+    environment:
+      QDRANT__TELEMETRY_DISABLED: "true"
+    volumes:
+      - ${DATA_ROOT:?}/qdrant:/qdrant/storage
+    mem_limit: ${QDRANT_MEM_LIMIT:?}
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/6333' || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 10s
+    logging: *logging
+    networks: [internal]
+
+  redis:
+    # The document cache (APP/rag/cache.py, REDIS_URL): a document's BM25 index and
+    # chunks stay in memory between questions instead of being read from disk each
+    # time. A cache only: nothing is saved to disk, the least recently used entries
+    # go first at the ceiling, and losing it costs one re-read. Values are pickled,
+    # which is why only this environment's API can reach it.
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--maxmemory", "${REDIS_MAXMEMORY:?}", "--maxmemory-policy", "allkeys-lru",
+              "--save", "", "--appendonly", "no"]
+    mem_limit: ${REDIS_MEM_LIMIT:?}
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 5s
+    logging: *logging
+    networks: [internal]
+
+  api:
+    image: ${API_IMAGE:?}
+    restart: unless-stopped
+    depends_on:
+      qdrant:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    # Later files win: app.env holds what the Azure app had (secrets included),
+    # settings/<env>.env what every deploy sets, runtime.env this deploy's values.
+    env_file:
+      - ${CONFIG_ROOT:?}/app.env
+      - settings/${CITELY_ENV:?}.env
+      - ${CONFIG_ROOT:?}/runtime.env
+    volumes:
+      # rag.db, documents/{owner}/{doc}/ (BM25, page texts, originals). Owned by uid 1000,
+      # the image's appuser (on the VM that uid is opc, not ubuntu); deploy.sh checks it.
+      - ${DATA_ROOT:?}/app-data:/home/appuser/app/data
+    mem_limit: ${API_MEM_LIMIT:?}
+    # Health comes from the image's own HEALTHCHECK (/health).
+    logging: *logging
+    networks:
+      internal: {}
+      edge:
+        aliases: ["${API_ALIAS:?}"]
+
+networks:
+  internal: {}
+  edge:
+    external: true
+    name: citely-edge

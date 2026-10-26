@@ -49,9 +49,6 @@ function scopeDocs(){return desk?.type==='folder'?space().docs.filter(d=>d.folde
 function activeDoc(){if(!activeDocId)return scopeDocs()[0];return doc(activeDocId)||{id:activeDocId,name:tempCitations.find(c=>c.docId===activeDocId)?.source||'Document',pages:Math.max(currentPage,...(pageCache.get(activeDocId)||[]).map(p=>p.page))}}
 function initials(n){return n.split(' ').slice(0,2).map(n=>n[0]||'').join('').toUpperCase()}
 let toastTimer,editRevision=0,unreadMessages=false;
-// Instant open: while the server wakes, the workspace is shown from the copy
-// kept on this device (lib/snapshot.mjs). `connecting` holds every action
-// that needs the server until boot() has loaded the real data.
 // Demo allowance from /me/usage ({limited:false} for the admin or when off).
 // The server enforces it; this only explains it and avoids pointless requests.
 let usageInfo={limited:false};
@@ -79,47 +76,7 @@ function uploadMeter(){const a=allowance('uploads');if(!a)return '';
  const bar=Array.from({length:a.limit},(_,i)=>`<i class="${i<used?'used':i<used+free?'':'capped'}"></i>`).join('');
  const words=a.remaining>0?`<strong>${free} of ${a.limit}</strong> demo uploads left${dailyAllowance()?' today':''}${heldNote(a)} · up to ${usageInfo.max_upload_mb} MB and ${usageInfo.max_pages} pages each`:esc(limitText('uploads'));
  return `<div class="usage-meter${a.remaining<=0?' exhausted':''}" role="status" aria-label="${esc(usageNote('uploads'))}"><span class="usage-bar" aria-hidden="true">${bar}</span><span>${words}</span></div>`}
-let connecting=false,connectingSince=0,connectError='',connectTicker=0,snapshotTimer=0,lastSnapshotDesk=null,signedOut=false;
-const SERVER_ACTIONS='[data-new-collection],[data-add-collection],[data-edit-collection],[data-delete-collection],[data-upload],[data-new-folder],[data-group],[data-category],[data-category-doc],[data-delete-folder],[data-move],[data-bulk-delete],[data-delete-doc],[data-delete-conversation],[data-rename],[data-manage],[data-retry],[data-retry-page],[data-share],[data-share-notes],[data-export],[data-collaborate],[data-more],[data-citation],[data-annotation],[data-delete-annotation],#save-changes,#keep-citations,#highlight-tool,#notes-history,[data-prompt]';
-function connectingText(){return connectError?'Could not reach the server: '+connectError:window.CitelyAPI.wakingMessage(Date.now()-connectingSince)}
-function holdForServer(){toast('Connecting to the server… this will work as soon as it is ready.')}
 document.addEventListener('click',e=>{if(!window.CitelyAPI.demo)return;if(e.target.closest?.('#more-team,#more-share,[data-manage],[data-workspaces]')){e.preventDefault();e.stopImmediatePropagation();if(typeof dxClosePop==='function')dxClosePop();modal('Your private workspace',`<p class="modal-description">Sharing, invitations and account management are available in the full product. This demo stays private in your browser tab and sends nothing to other people.</p><p class="fine-print">You can explore files, folders, conversations, original documents, highlights, notes and exports here.</p>`);}},true);
-document.addEventListener('click',e=>{if(connecting&&e.target.closest?.(SERVER_ACTIONS)){e.preventDefault();e.stopImmediatePropagation();holdForServer()}},true);
-function snapshotNow(){
- if(signedOut||connecting||!catalog||!directory[0])return;
- if(deskId&&desk&&work)lastSnapshotDesk={space:currentSpace,id:deskId,type:desk.type,name:desk.name,work:{...chatSnapshot(),notes:work.notes}};
- window.CitelyAPI.snapshot.save({savedAt:Date.now(),user:directory[0],catalog,
-  documents:[...originalInfo].map(([id,o])=>({id,has_original:o.has,original_compatible:o.compatible})),desk:lastSnapshotDesk});
-}
-function scheduleSnapshot(){clearTimeout(snapshotTimer);snapshotTimer=setTimeout(snapshotNow,1500)}
-window.addEventListener('pagehide',()=>{clearTimeout(snapshotTimer);snapshotNow()});
-// Signing out removes the copy (lib/adapter.ts); never write it back afterwards.
-window.addEventListener('rag:signed-out',()=>{signedOut=true;clearTimeout(snapshotTimer)});
-/** Shows the workspace from this device's copy, if there is one, while the
- *  server wakes. Returns false (and leaves the boot screen) when there isn't. */
-async function restoreSnapshot(){
- const user=await window.CitelyAPI.sessionUser();if(!user)return false;
- const snap=window.CitelyAPI.snapshot.load(user.id);if(!snap)return false;
- directory=[snap.user];catalog=snap.catalog;lastSnapshotDesk=snap.desk||null;
- for(const d of snap.documents||[])originalInfo.set(d.id,{has:!!d.has_original,compatible:d.original_compatible!==false});
- if(!allSpaces().some(w=>w.id===currentSpace))currentSpace=allSpaces()[0].id;
- if(deskId){
-  const cached=lastSnapshotDesk&&lastSnapshotDesk.id===deskId&&lastSnapshotDesk.space===currentSpace?lastSnapshotDesk:null;
-  if(!cached||!(space().folders.some(f=>f.id===deskId)||doc(deskId)))return false;   // that conversation isn't saved here
-  showCachedDesk(cached);
- }
- connecting=true;connectingSince=Date.now();render();
- connectTicker=setInterval(()=>{const pill=$('#connecting-pill span');if(pill)pill.textContent=connectingText()},1000);
- return true;
-}
-function showCachedDesk(cached){
- desk={type:cached.type,id:cached.id,name:cached.name};work=clone(cached.work);work.notes ||= '';
- work.messages=(work.messages||[]).map(m=>({...m,citations:mapCitations(m.citations||[],desk.id)}));
- chatBase=JSON.stringify(chatSnapshot());annotationRecords={};
- const last=work.messages.filter(m=>m.role==='assistant').at(-1);tempCitations=last?.citations||[];activeMessageId=last?.id||null;
- activeDocId=tempCitations[0]?.docId||scopeDocs()[0]?.id;currentPage=tempCitations[0]?.page||1;docFilter=tempCitations.length?'cited':'all';
-}
-function connected(){connecting=false;connectError='';clearInterval(connectTicker)}
 // Library history follows locations, not changes to a file or theme.
 let libraryHistory=[],libraryHistoryIndex=-1;
 const fileScrollPositions=new Map();
@@ -163,7 +120,9 @@ async function catalogChange(form,{busyLabel,apply,landed,done,showError}){
 const spaceIn=(c,id)=>c.orgs.flatMap(o=>o.spaces).find(w=>w.id===id);
 function annotations(id){return {...(annotationRecords[id]||{layout:'portrait',zoom:100}),marks:savedAnnotations.filter(a=>a.document_id===id).map(a=>({...a,page:a.page_number}))}}
 function newWork(){return {notes:'',members:[directory[0]],invites:[],access:'private',messages:[]}}
-async function boot(){const restored=await restoreSnapshot();try{const user=await window.CitelyAPI.init();directory=[{id:user.id,name:user.name,email:user.email}];const documentsPending=window.CitelyAPI.documents();documentsPending.catch(()=>{});catalog=await readRecord('catalog');if(!catalog){catalog=clone(initialCatalog);try{await saveCatalog()}catch(e){catalog=await readRecord('catalog');if(!catalog)throw e}}if(!allSpaces().some(w=>w.id===currentSpace))currentSpace=allSpaces()[0].id;await syncDocuments(documentsPending);connected();void refreshUsage();if(deskId)await loadDesk();render();snapshotNow()}catch(e){if(restored&&connecting){connectError=e.message;render();return}$('#root').innerHTML=`<div class="boot">${logo()}<span>${esc(e.message)}</span><button class="button" onclick="location.reload()">Retry</button></div>`}}
+// The loader (studio-api.ts) plays until the workspace, and the conversation in the
+// address if any, is on screen underneath; a failure is shown in it, with Retry.
+async function boot(){const loading=window.CitelyAPI.loader?.boot;try{const user=await window.CitelyAPI.init();directory=[{id:user.id,name:user.name,email:user.email}];const documentsPending=window.CitelyAPI.documents();documentsPending.catch(()=>{});catalog=await readRecord('catalog');if(!catalog){catalog=clone(initialCatalog);try{await saveCatalog()}catch(e){catalog=await readRecord('catalog');if(!catalog)throw e}}if(!allSpaces().some(w=>w.id===currentSpace))currentSpace=allSpaces()[0].id;await syncDocuments(documentsPending);void refreshUsage();if(deskId)await loadDesk();render();loading?.ready()}catch(e){if(loading){loading.error(e.message,()=>location.reload());return}$('#root').innerHTML=`<div class="boot">${logo()}<span>${esc(e.message)}</span><button class="button" onclick="location.reload()">Retry</button></div>`}}
 async function loadDesk(){
  // Opening another conversation while this one is still loading must not let
  // this load finish into it: every continuation checks it is still current.
@@ -212,7 +171,7 @@ function scrollPaperTo(target,block='start',behavior='auto'){
  const t=target.getBoundingClientRect(),r=v.getBoundingClientRect();
  let top=v.scrollTop+(t.top-r.top);if(block==='center')top-=(v.clientHeight-t.height)/2;
  v.scrollTo({top:Math.max(0,top),behavior})}
-function renderNow(){syncUploadScope();if(!deskId&&!guest)syncLibraryHistory();if(deskId)workspacePassages.clear();const oldFiles=$('#file-items');if(oldFiles)fileScrollPositions.set(oldFiles.dataset.scrollKey,oldFiles.scrollTop);const old=$('#messages');if(old)chatScroll=old.scrollTop;const paperKeep=paperScrollState();document.body.dataset.theme=theme;document.body.dataset.mode=dark?'dark':'light';document.body.className=deskId?'desk-body':!guest?'library-files':'';const markup=background()+(deskId&&desk?deskHTML():libraryHTML())+(connecting?`<div class="connecting-pill" id="connecting-pill" role="status"><span>${esc(connectingText())}</span>${connectError?'<button class="text-button" onclick="location.reload()">Retry</button>':''}</div>`:''),rootEl=$('#root');if(!(deskId&&desk)&&rootEl.querySelector(':scope>.lx-shell'))morph(rootEl,markup);else rootEl.innerHTML=markup;if(!connecting)scheduleSnapshot();if(deskId&&desk){paintPageText();mountOriginal();restorePaperScroll(paperKeep);const ne=$('#notes-editor');if(ne)ne.value=work.notes;}bindCommon();if(deskId&&desk)bindDesk();else{bindLibrary();paintThumbs()}const files=$('#file-items');if(files)files.scrollTop=fileScrollPositions.get(files.dataset.scrollKey)||0}
+function renderNow(){syncUploadScope();if(!deskId&&!guest)syncLibraryHistory();if(deskId)workspacePassages.clear();const oldFiles=$('#file-items');if(oldFiles)fileScrollPositions.set(oldFiles.dataset.scrollKey,oldFiles.scrollTop);const old=$('#messages');if(old)chatScroll=old.scrollTop;const paperKeep=paperScrollState();document.body.dataset.theme=theme;document.body.dataset.mode=dark?'dark':'light';document.body.className=deskId?'desk-body':!guest?'library-files':'';const markup=background()+(deskId&&desk?deskHTML():libraryHTML()),rootEl=$('#root');if(!(deskId&&desk)&&rootEl.querySelector(':scope>.lx-shell'))morph(rootEl,markup);else rootEl.innerHTML=markup;if(deskId&&desk){paintPageText();mountOriginal();restorePaperScroll(paperKeep);const ne=$('#notes-editor');if(ne)ne.value=work.notes;}bindCommon();if(deskId&&desk)bindDesk();else{bindLibrary();paintThumbs()}const files=$('#file-items');if(files)files.scrollTop=fileScrollPositions.get(files.dataset.scrollKey)||0}
 // ---- Original+ library ---------------------------------------------------
 // Collections use existing folder records, preserving their conversation IDs.
 // Library changes are morphed in place to retain focus and upload state.
@@ -251,9 +210,17 @@ const collections=()=>space().collections||[];
 const collectionDocs=c=>space().docs.filter(d=>(c.documentIds||[]).includes(d.id));
 const displayName=()=>catalog.profile?.name||directory[0].name;
 const sourceCategory=d=>String(d.category||'Uncategorized');
-function workspaceCategories(){return [...new Set(space().docs.map(sourceCategory))].sort((a,b)=>a.localeCompare(b))}
+// Automatic tags read "Category › Subcategory"; the filter offers each category on its own too.
+function workspaceCategories(){const all=new Set(space().docs.map(sourceCategory));for(const c of [...all])if(c.includes(' › '))all.add(c.split(' › ')[0]);return [...all].sort((a,b)=>a.localeCompare(b))}
+// Shown while the server has not tagged an upload yet; a Ready or hand-cleared row never waits.
+const categorizing=d=>!d.category&&d.categorySource!=='user'&&['Queued','Processing'].includes(d.status);
+function categoryHTML(d){const label=`Set category for ${esc(d.name)}`;if(categorizing(d))return `<button class="text-button category-cell loading" data-category-doc="${esc(d.id)}" aria-label="Categorizing… ${label}" title="Categorizing…"><i class="cat-skel" aria-hidden="true"></i><i class="cat-skel short" aria-hidden="true"></i></button>`;const [main,...rest]=sourceCategory(d).split(' › '),sub=rest.join(' › ');return `<button class="text-button category-cell" data-category-doc="${esc(d.id)}" aria-label="${label}"><span class="cat-main">${esc(main)}</span>${sub?`<small class="cat-sub">${esc(sub)}</small>`:''}</button>`}
+const inCategory=(d,c)=>{const own=sourceCategory(d);return own===c||own.startsWith(c+' › ')};
+// The server's automatic tag fills an empty category, or replaces an earlier automatic one;
+// a category a person set (or cleared) is theirs and is never changed.
+function autoCategory(d,label){if(!label||d.category===label||d.categorySource==='user'||(d.category&&d.categorySource!=='auto'))return false;d.category=label;d.categorySource='auto';return true}
 function filterSources(docs){
- const filtered=docs.filter(d=>(!categoryFilter||sourceCategory(d)===categoryFilter)&&(!typeFilter||kindOf(d.name)[0]===typeFilter));
+ const filtered=docs.filter(d=>(!categoryFilter||inCategory(d,categoryFilter))&&(!typeFilter||kindOf(d.name)[0]===typeFilter));
  const order=new Map(space().docs.map((d,i)=>[d.id,i]));
  const chronological=(a,b)=>{const at=Date.parse(a.ingestedAt||a.ingested_at),bt=Date.parse(b.ingestedAt||b.ingested_at);return Number.isFinite(at)&&Number.isFinite(bt)&&at!==bt?at-bt:order.get(a.id)-order.get(b.id)};
  return [...filtered].sort((a,b)=>sourceSort==='title'?a.name.localeCompare(b.name):sourceSort==='category'?sourceCategory(a).localeCompare(sourceCategory(b))||a.name.localeCompare(b.name):sourceSort==='oldest'?chronological(a,b):chronological(b,a));
@@ -292,9 +259,9 @@ function folderThumbHTML(f){const ds=docsIn(f.id).slice(0,3);return `<span class
 function itemsHTML(){const ds=placeDocs(),fs=visibleFolders();const recent=filePlace==='recent'&&!query,filtered=!!(query||categoryFilter||typeFilter);
  if(!ds.length&&!fs.length)return `<div class="empty lx-empty" data-key="empty">${filtered||recent?`<span class="lx-empty-icon">${ico(recent?'chat':'search')}</span>`:emptyMark()}<h3>${filtered?'No matches':recent?'Nothing opened yet':'A little room to think.'}</h3><p>${filtered?'Try another search or clear your filters.':recent?'Files show up here once you open a chat with them.':'Upload documents or move files into this folder.'}</p>${filtered||recent?'':'<button class="button primary" data-upload>Add a document</button>'}</div>`;
  const all=ds.length&&ds.every(d=>selection.has(d.id)),where=d=>query&&d.folder?' · in '+esc(space().folders.find(f=>f.id===d.folder)?.name||''):'';
- const head=fileView==='list'?`<div class="lx-head" data-key="head"><label class="lx-check"><input type="checkbox" id="select-all" ${all?'checked':''} aria-label="Select all files"></label><span>Name</span><span>Folder / category</span><span>Status</span><span class="lx-head-actions">Actions</span></div>`:`<div class="lx-grid-head" data-key="ghead"><label class="lx-check"><input type="checkbox" id="select-all" ${all?'checked':''}><span>Select all</span></label></div>`;
+ const head=fileView==='list'?`<div class="lx-head" data-key="head"><label class="lx-check"><input type="checkbox" id="select-all" ${all?'checked':''} aria-label="Select all files"></label><span>Name</span><span>Category</span><span>Status</span><span class="lx-head-actions">Actions</span></div>`:`<div class="lx-grid-head" data-key="ghead"><label class="lx-check"><input type="checkbox" id="select-all" ${all?'checked':''}><span>Select all</span></label></div>`;
  const folders=fs.map((f,i)=>{const n=docsIn(f.id).length;return `<div class="lx-item lx-folder" data-key="f:${esc(f.id)}" style="--i:${Math.min(i,8)}"><span class="lx-check"></span><button class="lx-name" data-folder="${f.id}">${folderThumbHTML(f)}<span class="lx-name-text"><strong>${esc(f.name)}</strong><small>${n} ${n===1?'document':'documents'} · connected sources</small></span></button><span class="lx-type">Folder</span><span class="status collection"><i class="lx-dot" aria-hidden="true"></i>${n?'Collection':'Empty'}</span><span class="row-actions"><button class="row-action" data-open="${f.id}" ${n?'':'disabled'}>Chat with folder →</button><button class="icon-button row-delete" data-delete-folder="${f.id}" aria-label="Delete folder ${esc(f.name)}" title="Delete folder">${ico('trash')}</button></span></div>`}).join('');
- const docs=ds.map((d,i)=>{const [label]=kindOf(d.name);return `<div class="lx-item ${selection.has(d.id)?'selected':''}" data-key="d:${esc(d.id)}" data-file-id="${esc(d.id)}" style="--i:${Math.min(fs.length+i,8)}"><label class="lx-check"><input type="checkbox" aria-label="Select ${esc(d.name)}" data-select="${d.id}" ${selection.has(d.id)?'checked':''}></label><button class="lx-name" data-open="${d.id}">${thumbHTML(d)}<span class="lx-name-text"><strong>${esc(d.name)}</strong><small>${d.pages?d.pages+(d.pages==1?' page · ':' pages · '):''}${esc(d.added||'Today')}${where(d)}</small></span></button><span class="lx-type original-source-labels"><span>${esc(space().folders.find(f=>f.id===d.folder)?.name||'Unfiled')}</span><button class="text-button" data-category-doc="${esc(d.id)}" aria-label="Set category for ${esc(d.name)}">${esc(sourceCategory(d))}</button></span>${statusHTML(d)}<span class="row-actions">${docActionHTML(d)}<button class="icon-button row-delete" data-delete-doc="${d.id}" aria-label="Delete ${esc(d.name)}" title="Delete ${esc(d.name)}">${ico('trash')}</button></span></div>`}).join('');
+ const docs=ds.map((d,i)=>{const [label]=kindOf(d.name);return `<div class="lx-item ${selection.has(d.id)?'selected':''}" data-key="d:${esc(d.id)}" data-file-id="${esc(d.id)}" style="--i:${Math.min(fs.length+i,8)}"><label class="lx-check"><input type="checkbox" aria-label="Select ${esc(d.name)}" data-select="${d.id}" ${selection.has(d.id)?'checked':''}></label><button class="lx-name" data-open="${d.id}">${thumbHTML(d)}<span class="lx-name-text"><strong>${esc(d.name)}</strong><small>${d.pages?d.pages+(d.pages==1?' page · ':' pages · '):''}${esc(d.added||'Today')}${where(d)}</small></span></button><span class="lx-type original-source-labels">${categoryHTML(d)}</span>${statusHTML(d)}<span class="row-actions">${docActionHTML(d)}<button class="icon-button row-delete" data-delete-doc="${d.id}" aria-label="Delete ${esc(d.name)}" title="Delete ${esc(d.name)}">${ico('trash')}</button></span></div>`}).join('');
  return `<div class="lx-collection ${fileView}" data-key="collection-${fileView}">${head}${folders}${docs}</div>`}
 
 // ---- In-place updates ---------------------------------------------------
@@ -347,8 +314,8 @@ function paintThumbs(){
  if(!thumbResize&&'ResizeObserver' in window)thumbResize=new ResizeObserver(es=>es.forEach(e=>fitThumb(e.target)));
  for(const host of $$('[data-thumb]')){const id=host.dataset.thumb,d=doc(id),t=thumbs.get(id);
   if(t&&!host.classList.contains('has-thumb'))placeThumb(host,t);
-  if(!host.dataset.watched){host.dataset.watched='1';thumbResize?.observe(host);if(!t&&d?.status==='Ready'&&!connecting)thumbObserver?.observe(host)}
-  else if(!t&&d?.status==='Ready'&&!connecting&&!thumbJobs.has(id)&&!thumbQueue.includes(id))thumbObserver?.observe(host)}
+  if(!host.dataset.watched){host.dataset.watched='1';thumbResize?.observe(host);if(!t&&d?.status==='Ready')thumbObserver?.observe(host)}
+  else if(!t&&d?.status==='Ready'&&!thumbJobs.has(id)&&!thumbQueue.includes(id))thumbObserver?.observe(host)}
 }
 
 // ---- Folders: delete ------------------------------------------------------
@@ -378,7 +345,7 @@ function bindDrop(){const panel=$('#file-panel');if(!panel||panel.dataset.dropBo
  panel.addEventListener('dragover',e=>{if(![...(e.dataTransfer?.types||[])].includes('Files'))return;e.preventDefault();e.dataTransfer.dropEffect='copy'});
  panel.addEventListener('dragleave',()=>{depth=Math.max(0,depth-1);if(!depth)panel.classList.remove('dragging')});
  panel.addEventListener('drop',e=>{e.preventDefault();depth=0;panel.classList.remove('dragging');const files=[...(e.dataTransfer?.files||[])];if(!files.length)return;
-  if(window.CitelyAPI.demo){toast('In the demo, add sample files with Upload.');return}if(connecting){holdForServer();return}if(outOf('uploads')){notifyLimit('uploads');return}
+  if(window.CitelyAPI.demo){toast('In the demo, add sample files with Upload.');return}if(outOf('uploads')){notifyLimit('uploads');return}
   const ok=files.filter(f=>UPLOAD_TYPES.test(f.name)),skipped=files.length-ok.length;if(skipped)toast(`${skipped} ${skipped===1?'file is':'files are'} not a supported type and ${skipped===1?'was':'were'} skipped.`);if(ok.length)void addDocuments(ok)})}
 // Overview: the workspace at a glance, built only from its own documents,
 // folders, statuses and what this device opened recently.
@@ -386,7 +353,7 @@ function sizeBytes(s){const m=/([\d.]+)\s*(KB|MB|GB|B)/i.exec(String(s||''));if(
 function sizeText(b){return b>=1073741824?(b/1073741824).toFixed(1)+' GB':b>=1048576?(b/1048576).toFixed(1)+' MB':Math.max(b>0?1:0,Math.round(b/1024))+' KB'}
 function ovDocRow(d,extra=''){const f=d.folder&&space().folders.find(x=>x.id===d.folder);return `<div class="ov-doc" data-key="ov:${esc(d.id)}">${thumbHTML(d)}<span class="ov-doc-text"><strong title="${esc(d.name)}">${esc(d.name)}</strong><small>${d.pages?d.pages+(d.pages==1?' page · ':' pages · '):''}${f?'in '+esc(f.name):'All files'}${extra}</small>${statusHTML(d)}</span>${d.status==='Ready'?`<button class="row-action" data-open="${d.id}">Open chat →</button>`:d.status==='Failed'||d.uploadError?`<button class="row-action" data-retry="${d.id}">Retry</button>`:''}</div>`}
 const workspacePassages=new Map();
-function refreshWorkspacePassages(){if(connecting)return;const id=currentSpace,w=space(),key=id+':'+[...w.docs,...w.folders].map(d=>d.id).join(',');if(workspacePassages.has(key))return;workspacePassages.set(key,null);Promise.all([...w.docs,...w.folders].map(d=>window.CitelyAPI.annotations(id+':'+d.id))).then(lists=>{workspacePassages.set(key,new Set(lists.flat().map(a=>a.id)).size);if(!deskId&&currentSpace===id)render()}).catch(()=>{workspacePassages.set(key,null)})}
+function refreshWorkspacePassages(){const id=currentSpace,w=space(),key=id+':'+[...w.docs,...w.folders].map(d=>d.id).join(',');if(workspacePassages.has(key))return;workspacePassages.set(key,null);Promise.all([...w.docs,...w.folders].map(d=>window.CitelyAPI.annotations(id+':'+d.id))).then(lists=>{workspacePassages.set(key,new Set(lists.flat().map(a=>a.id)).size);if(!deskId&&currentSpace===id)render()}).catch(()=>{workspacePassages.set(key,null)})}
 function overviewHTML(){const w=space(),recent=recentDocs()[0]||w.docs.find(d=>d.status==='Ready'),key=currentSpace+':'+[...w.docs,...w.folders].map(d=>d.id).join(',');refreshWorkspacePassages();
  const meter=(a,noun)=>a?`<div class="ov-meter"><strong>${a.remaining}</strong> of ${a.limit} ${noun} left${heldBack(a)?`<small class="ov-held">${heldBack(a)} held back by the live demo's shared daily limit (it resets at midnight, India time)</small>`:''}</div>`:'';
  return `<div class="ov" data-key="ov">${workspaceHeading('Research starts here.')}<div class="original-dashboard-top"><button class="original-continue-card" ${recent?`data-open="${esc(recent.id)}"`:'data-upload'}><span class="original-badge">${recent?'Continue your thinking':'Start with a source'}</span><strong>${recent?esc(recent.name):'A place for your next question.'}</strong><span>${recent?'Open research conversation':'Upload a source to begin'} <span>↗</span></span></button><section class="original-stats"><span class="eyebrow">YOUR WORKSPACE</span><div><span><strong>${w.docs.length}</strong><small>sources collected</small></span><span><strong>${workspacePassages.get(key)??'—'}</strong><small>passages kept</small></span></div></section></div><div class="original-collection-strip">${collectionCards()}</div>${filesHTML(true)}${allowancePanelHTML()}</div>`}
@@ -554,7 +521,7 @@ function deskHTML(){
     ${work.members.length>1?`<span class="avatars small" title="${work.members.map(u=>esc(u.name)).join(', ')}">${work.members.map(u=>`<span>${esc(initials(u.name))}</span>`).join('')}</span>`:''}
     <button class="dx-i" data-dx-pop="chat" aria-haspopup="true" aria-expanded="false" aria-label="Conversation options">${ms('more_horiz')}</button></div>
    <div class="message-region"><div class="messages" id="messages" role="log" aria-label="Chat messages" aria-live="polite"><div class="dx-welcome"><div class="dx-who"><span class="dx-label">CITELY</span></div><p>Ask anything about <b>${esc(desk.name)}</b>. Answers come only from your files, and each claim links to the ${n===1&&ad&&viewerKind(ad)==='pptx'?'slide':'passage'} it came from.</p></div>${work.messages.map(messageHTML).join('')}</div><button class="new-messages" id="new-messages" ${unreadMessages?'':'hidden'}>↓ New messages</button></div>
-   <form id="chat-form" class="composer"><div class="dx-box"><textarea id="message-input" aria-label="Message Citely" ${lim?'disabled':''} placeholder="${lim?esc(limitText('questions')):connecting?'Connecting to the server… you can type, and send once it is ready':`Ask about ${folderDesk?'these files':'this document'}...`}" rows="1">${esc(draft)}</textarea><div class="dx-boxrow"><small>${ms('description',15)}${n} ${n===1?'source':'sources'}</small><button class="dx-send" aria-label="Send message" type="submit" ${lim||!draft.trim()?'disabled':''}>${ms('arrow_upward')}</button></div></div>
+   <form id="chat-form" class="composer"><div class="dx-box"><textarea id="message-input" aria-label="Message Citely" ${lim?'disabled':''} placeholder="${lim?esc(limitText('questions')):`Ask about ${folderDesk?'these files':'this document'}...`}" rows="1">${esc(draft)}</textarea><div class="dx-boxrow"><small>${ms('description',15)}${n} ${n===1?'source':'sources'}</small><button class="dx-send" aria-label="Send message" type="submit" ${lim||!draft.trim()?'disabled':''}>${ms('arrow_upward')}</button></div></div>
     <div class="prompt-suggestions">${demo?demo.prompts(docs.map(d=>d.id)).map(p=>`<button type="button" data-prompt="${esc(p.question)}">${esc(p.label)}</button>`).join(''):'<button type="button" data-prompt="Summarize the key takeaways.">Key takeaways</button><button type="button" data-prompt="What are the main risks?">Main risks</button>'+(n===1&&ad?`<button type="button" data-prompt="Explain ${pageWord(ad).toLowerCase()} ${currentPage}.">Explain this ${pageWord(ad).toLowerCase()}</button>`:'')}</div>
     ${usageInfo.limited?`<small class="usage-note${lim?' exhausted':''}" role="status">${esc(usageNote('questions'))}</small>`:''}</form>
    <div class="dx-resize" data-dx-resize="left" role="separator" aria-orientation="vertical" aria-label="Resize chat" aria-valuemin="280" aria-valuemax="560" aria-valuenow="${dxW.left}" tabindex="0" title="Drag to resize. Double-click to reset."></div>
@@ -725,7 +692,6 @@ const viewerModule=id=>viewerModules[viewerKinds.get(id)];
 const pagedViewer=kind=>kind==='xlsx'||kind==='pptx';
 function paperHTML(){
  const d=activeDoc();if(!d)return '<div class="empty"><h3>No source files yet.</h3><p>Add ready files to this folder to begin.</p></div>';
- if(connecting)return `<div class="empty connecting-doc" role="status"><h3>Connecting to the server…</h3><p>${esc(d.name)} will open here as soon as it is ready.</p></div>`;
  const kind=viewerKind(d);
  // Spreadsheets and decks scale themselves (CSS zoom would skew their geometry).
  if(kind)return `<div class="original-paper${kind==='xlsx'?' original-sheet':kind==='pptx'?' original-slides':''}${flashClass()}" id="paper"${flashAttrs().replace('style="',pagedViewer(kind)?'style="':`style="--zoom:${zoom/100};`)}><div class="original-host" data-original-host data-viewer-kind="${kind}" data-document-id="${esc(d.id)}">${viewerRoots.has(d.id)?'':'<p role="status" class="original-status">Opening the original document…</p>'}</div></div>`;
@@ -757,7 +723,7 @@ function addToCollectionModal(){if(!collections().length){collectionModal();retu
 function deleteCollectionModal(id){const c=collections().find(c=>c.id===id);if(!c)return;modal('Remove collection?',`<form id="remove-collection-form"><p>Remove “${esc(c.name)}”? All sources, folders and chats will be kept.</p><p class="form-error" id="collection-error"></p><button class="button primary">Remove collection</button></form>`);$('#remove-collection-form').onsubmit=async e=>{e.preventDefault();const spaceId=currentSpace;await catalogChange(e.target,{busyLabel:'Removing…',apply:()=>{space().collections=collections().filter(c=>c.id!==id)},landed:fresh=>!spaceIn(fresh,spaceId)?.collections?.some(c=>c.id===id),done:()=>{collectionId=null;view='collections';$('#modal').close();render();toast('Collection removed. Sources kept.')},showError:m=>$('#collection-error').textContent=m})}}
 function bindWorkspacePreferences(){
  $$('[data-settings-tab]').forEach(b=>b.onclick=()=>{settingsTab=b.dataset.settingsTab;render()});
- const save=async(form,changes,name,errorId)=>{if(connecting){holdForServer();return}const spaceId=currentSpace;await catalogChange(form,{busyLabel:'Saving…',apply:()=>{catalog.profile={...catalog.profile,...changes};if(name)space().name=name},landed:fresh=>Object.entries(changes).every(([k,v])=>fresh.profile?.[k]===v)&&(!name||spaceIn(fresh,spaceId)?.name===name),done:()=>{render();toast('Settings saved.')},showError:m=>{$('#'+errorId).textContent=m}})};
+ const save=async(form,changes,name,errorId)=>{const spaceId=currentSpace;await catalogChange(form,{busyLabel:'Saving…',apply:()=>{catalog.profile={...catalog.profile,...changes};if(name)space().name=name},landed:fresh=>Object.entries(changes).every(([k,v])=>fresh.profile?.[k]===v)&&(!name||spaceIn(fresh,spaceId)?.name===name),done:()=>{render();toast('Settings saved.')},showError:m=>{$('#'+errorId).textContent=m}})};
  const profile=$('#profile-form');if(profile)profile.onsubmit=e=>{e.preventDefault();const name=$('#profile-name').value.trim(),workspace=$('#profile-workspace').value.trim();if(!name||!workspace)return;if(organization().spaces.some(w=>w.id!==currentSpace&&w.name.toLowerCase()===workspace.toLowerCase())){$('#profile-error').textContent='A workspace with that name already exists.';return}void save(e.target,{name},workspace,'profile-error')};
  const appearance=$('#appearance-form');if(appearance)appearance.onsubmit=e=>{e.preventDefault();void save(e.target,{compact:$('#compact-rows').checked},null,'appearance-error')};
  $$('[data-new-collection]').forEach(b=>b.onclick=collectionModal);
@@ -776,7 +742,7 @@ function bindOriginalLibrary(){
  $$('[data-category]').forEach(b=>b.onclick=()=>categoryModal([...selection]));
  $$('[data-category-doc]').forEach(b=>b.onclick=()=>categoryModal([b.dataset.categoryDoc]));
 }
-function categoryModal(ids){const w=space(),spaceId=currentSpace,current=ids.length===1?w.docs.find(d=>d.id===ids[0])?.category||'':'';modal('Set category',`<form id="category-form"><label class="field">Category name<input id="category-name" maxlength="70" list="category-options" value="${esc(current)}" placeholder="Category name"></label><datalist id="category-options">${workspaceCategories().filter(c=>c!=='Uncategorized').map(c=>`<option value="${esc(c)}">`).join('')}</datalist><p class="modal-description">Leave blank to remove the category.</p><p class="form-error" id="category-error"></p><button class="button primary">Save category</button></form>`);$('#category-form').onsubmit=async e=>{e.preventDefault();const category=$('#category-name').value.trim();await catalogChange(e.target,{busyLabel:'Saving…',apply:()=>{spaceIn(catalog,spaceId).docs.forEach(d=>{if(ids.includes(d.id))d.category=category})},landed:fresh=>ids.every(id=>spaceIn(fresh,spaceId)?.docs.find(d=>d.id===id)?.category===category),done:()=>{selection.clear();$('#modal').close();render();toast('Category saved.')},showError:m=>{render();$('#category-error').textContent=m}})}}
+function categoryModal(ids){const w=space(),spaceId=currentSpace,current=ids.length===1?w.docs.find(d=>d.id===ids[0])?.category||'':'';modal('Set category',`<form id="category-form"><label class="field">Category name<input id="category-name" maxlength="70" list="category-options" value="${esc(current)}" placeholder="Category name"></label><datalist id="category-options">${workspaceCategories().filter(c=>c!=='Uncategorized').map(c=>`<option value="${esc(c)}">`).join('')}</datalist><p class="modal-description">Leave blank to remove the category.</p><p class="form-error" id="category-error"></p><button class="button primary">Save category</button></form>`);$('#category-form').onsubmit=async e=>{e.preventDefault();const category=$('#category-name').value.trim();await catalogChange(e.target,{busyLabel:'Saving…',apply:()=>{spaceIn(catalog,spaceId).docs.forEach(d=>{if(ids.includes(d.id)){d.category=category;d.categorySource='user'}})},landed:fresh=>ids.every(id=>spaceIn(fresh,spaceId)?.docs.find(d=>d.id===id)?.category===category),done:()=>{selection.clear();$('#modal').close();render();toast('Category saved.')},showError:m=>{render();$('#category-error').textContent=m}})}}
 document.addEventListener('keydown',e=>{if(!deskId&&!$('#modal')?.open&&(e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'){e.preventDefault();view='home';collectionId=null;folderId=null;if(matchMedia('(max-width:760px)').matches)sideCollapsed=true;render();$('#file-search')?.focus()}});
 function bindFileItems(){$$('[data-select]').forEach(b=>b.onchange=()=>{b.checked?selection.add(b.dataset.select):selection.delete(b.dataset.select);render()});$$('[data-open]').forEach(b=>b.onclick=()=>openDesk(b.dataset.open));$$('[data-upload]').forEach(b=>b.onclick=uploadModal);$$('[data-retry]').forEach(b=>b.onclick=()=>retryUpload(b.dataset.retry));$$('[data-delete-doc]').forEach(b=>b.onclick=e=>{e.stopPropagation();confirmDeleteDocuments([b.dataset.deleteDoc])})}
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&menu&&!$('#modal')?.open){const was=menu;menu=null;render();$(`[data-menu="${was}"]`)?.focus()}});
@@ -790,11 +756,13 @@ let leavingConfirmed=false;
 // Incremented whenever the conversation view is torn down. A read that
 // resolves after its view is gone sees a different epoch and does nothing.
 let deskEpoch=0;
+// The loader shown while a conversation opens in-page (enterDesk).
+let deskLoader=null;
 const studioUrl=q=>window.CitelyAPI.asset('/studio.html')+q;
 const deskUrl=id=>studioUrl('?desk='+encodeURIComponent(id)+'&space='+encodeURIComponent(currentSpace));
 function deskIdle(){return window.CitelyAPI.inflightWrites()===0&&!busy&&!annotationBusy}
 function resetDeskState(){
- deskEpoch++;
+ deskEpoch++;deskLoader?.cancel();deskLoader=null;
  savedAnnotations=[];annotationsReady=false;annotationError='';annotationBusy=false;
  noteBase={revision:0,content:''};notesReady=false;noteError='';activeCitationId=null;activeMessageId=null;
  statusMessage='';citationNavigation++;chatBase='';warnedCitations.clear();
@@ -805,12 +773,15 @@ function resetDeskState(){
 function closeModal(){const m=$('#modal');if(m?.open)m.close()}
 async function enterDesk(id){
  closeModal();resetDeskState();deskId=id;
- // Still waking: show the conversation saved on this device; boot() loads the real one.
- if(connecting){if(lastSnapshotDesk?.id===id)showCachedDesk(lastSnapshotDesk);render();return}
- try{await loadDesk()}catch(e){if(deskId===id){notifyStatus(e.message);toast(e.message)}}
+ // The loader covers the conversation until it and its document are loaded
+ // (held back a moment, so one that opens at once never flashes it).
+ const loading=deskLoader=window.CitelyAPI.loader?.open('document');let failed=false;
+ try{await loadDesk()}catch(e){failed=true;if(deskId===id){notifyStatus(e.message);toast(e.message)}}
  // Render unless a newer navigation has taken over (deskId is null when the
  // item turned out to be gone and loadDesk fell back to Home).
  if(deskId===id||deskId===null)render();
+ if(deskLoader!==loading)return;deskLoader=null;
+ if(deskId===id&&!failed)loading?.ready();else loading?.cancel();
 }
 /** Returns false if the user chose to stay. */
 function leaveDesk(push=true){
@@ -830,11 +801,11 @@ window.addEventListener('popstate',()=>{
  currentSpace=p.get('space')||currentSpace;
  if(target&&target!==deskId)void enterDesk(target);else{view='home';render()}
 });
-async function openDesk(id){if(!id){toast('Upload a document first.');return}noteOpened(id);if(connecting&&!(lastSnapshotDesk&&lastSnapshotDesk.id===id&&lastSnapshotDesk.space===currentSpace)){holdForServer();return}const d=doc(id);if(d&&d.status!=='Ready'){toast('Wait until this document is ready.');return}const f=space().folders.find(f=>f.id===id);if(f&&!space().docs.some(d=>d.folder===id&&d.status==='Ready')){toast('Add a ready document to this folder first.');return}history.pushState({desk:id,space:currentSpace},'',deskUrl(id));void enterDesk(id)}
+async function openDesk(id){if(!id){toast('Upload a document first.');return}noteOpened(id);const d=doc(id);if(d&&d.status!=='Ready'){toast('Wait until this document is ready.');return}const f=space().folders.find(f=>f.id===id);if(f&&!space().docs.some(d=>d.folder===id&&d.status==='Ready')){toast('Add a ready document to this folder first.');return}history.pushState({desk:id,space:currentSpace},'',deskUrl(id));void enterDesk(id)}
 function bindDesk(){$('.desk-back-home')?.addEventListener('click',e=>{if(e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;e.preventDefault();leaveDesk()});const m=$('#messages');m.scrollTop=chatScroll===null?m.scrollHeight:chatScroll;m.onscroll=()=>{chatScroll=m.scrollTop;if(m.scrollHeight-m.scrollTop-m.clientHeight<60){unreadMessages=false;$('#new-messages').hidden=true}};$('#new-messages').onclick=()=>{m.scrollTop=m.scrollHeight};$('#chat-form').onsubmit=e=>{e.preventDefault();sendMessage()};$('#message-input').oninput=e=>draft=e.target.value;$('#message-input').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();sendMessage()}};$$('[data-prompt]').forEach(b=>b.onclick=()=>{draft=b.dataset.prompt;sendMessage()});$('#notes-editor')?.addEventListener('input',e=>{work.notes=e.target.value;markDirty()});$('#retry-notes')?.addEventListener('click',loadNotes);$('#retry-annotations')?.addEventListener('click',loadAnnotations);$$('[data-retry-page]').forEach(b=>b.onclick=()=>loadPageText(b.dataset.retryPage));$('#save-changes').onclick=saveChanges;$$('[data-citation]').forEach(b=>b.onclick=()=>showCitation(b.dataset.turn,b.dataset.citation));$$('[data-source-filter]').forEach(b=>b.onclick=()=>{docFilter=b.dataset.sourceFilter;if(docFilter==='cited'&&!tempCitations.some(c=>c.docId===activeDocId)&&tempCitations.length){activeDocId=tempCitations[0].docId;setActiveView()}render()});$$('[data-source]').forEach(b=>b.onclick=()=>{activeDocId=b.dataset.source;currentPage=tempCitations.find(c=>c.docId===activeDocId)?.page||1;setActiveView();render()});$$('[data-zoom]').forEach(b=>b.onclick=()=>{zoom=Math.max(50,Math.min(180,zoom+Number(b.dataset.zoom)));updatePreviewSettings()});$('#zoom-reset').onclick=()=>{zoom=100;updatePreviewSettings()};$$('[data-layout]').forEach(b=>b.onclick=()=>{landscape=b.dataset.layout==='landscape';updatePreviewSettings()});$$('[data-page]').forEach(b=>b.onclick=()=>{currentPage=Math.max(1,Math.min(activeDoc()?.pages||1,currentPage+Number(b.dataset.page)));render()});$$('button[data-pane]').forEach(b=>b.onclick=()=>{mobilePane=b.dataset.pane;render()});$('#highlight-tool').onpointerdown=e=>e.preventDefault();$('#highlight-tool').onclick=()=>{highlightTool=!highlightTool;if(highlightTool)statusMessage='';if(highlightTool&&window.getSelection()?.toString()){$('#highlight-tool').classList.add('active');captureHighlight();return}render()};$('#keep-citations').onclick=keepCitations;$('#paper')?.addEventListener('pointerup',captureHighlight);$('#paper')?.addEventListener('keyup',e=>{if(e.key==='Shift')captureHighlight()});$$('[data-delete-annotation]').forEach(b=>b.onclick=()=>deleteHighlight(b.dataset.deleteAnnotation));$$('[data-annotation]').forEach(b=>b.onclick=()=>openAnnotation(b.dataset.annotation));$$('[data-share-notes]').forEach(b=>b.onclick=()=>shareModal('notes'));$$('[data-share]').forEach(b=>b.onclick=()=>shareModal('chat'));$$('[data-collaborate]').forEach(b=>b.onclick=collaborateModal);$$('[data-delete-conversation]').forEach(b=>b.onclick=()=>{dxClosePop();confirmDeleteConversation()});bindDx();}
-async function sendMessage(){const text=draft.trim();if(!text||busy)return;if(connecting){holdForServer();return}if(outOf('questions')){notifyLimit('questions');return}busy=true;draft='';appendMessage({role:'user',name:directory[0].name,text,time:clock(),citations:[]});markDirty();const input=$('#message-input');input.value='';input.disabled=true;showThinking();try{const result=await window.CitelyAPI.ask(scopeDocs().filter(d=>d.status==='Ready').map(d=>d.id),text,{onDelta:showDraft,onReset:draftReset});hideThinking();const c=mapCitations(result.sources,desk.id);appendMessage({role:'assistant',name:'Citely',text:result.answer,time:clock(),citations:c});tempCitations=c;activeMessageId=work.messages.at(-1).id;activeCitationId=null;docFilter=c.length?'cited':'all';if(c.length){activeDocId=c[0].docId;currentPage=c[0].page;setActiveView()}markDirty();const revision=editRevision;const chat=chatSnapshot();await writeRecord(workKey(),chat);chatBase=JSON.stringify(chat);dirty=editRevision!==revision||dirtyAnn.size>0||work.notes!==noteBase.content;toast('Answer saved.');void refreshUsage();}catch(e){draft=text;if(e?.limit){await refreshUsage();notifyLimit(e.limit.startsWith('question')?'questions':'uploads',e.message)}else fail(e)}finally{hideThinking();busy=false;render()}}
+async function sendMessage(){const text=draft.trim();if(!text||busy)return;if(outOf('questions')){notifyLimit('questions');return}busy=true;draft='';appendMessage({role:'user',name:directory[0].name,text,time:clock(),citations:[]});markDirty();const input=$('#message-input');input.value='';input.disabled=true;showThinking();try{const result=await window.CitelyAPI.ask(scopeDocs().filter(d=>d.status==='Ready').map(d=>d.id),text,{onDelta:showDraft,onReset:draftReset});hideThinking();const c=mapCitations(result.sources,desk.id);appendMessage({role:'assistant',name:'Citely',text:result.answer,time:clock(),citations:c});tempCitations=c;activeMessageId=work.messages.at(-1).id;activeCitationId=null;docFilter=c.length?'cited':'all';if(c.length){activeDocId=c[0].docId;currentPage=c[0].page;setActiveView()}markDirty();const revision=editRevision;const chat=chatSnapshot();await writeRecord(workKey(),chat);chatBase=JSON.stringify(chat);dirty=editRevision!==revision||dirtyAnn.size>0||work.notes!==noteBase.content;toast('Answer saved.');void refreshUsage();}catch(e){draft=text;if(e?.limit){await refreshUsage();notifyLimit(e.limit.startsWith('question')?'questions':'uploads',e.message)}else fail(e)}finally{hideThinking();busy=false;render()}}
 // A Citely message that stays until the answer arrives, so a slow answer (the
-// server may be waking, or checking the answer against the sources) never
+// documents are long, or the answer is checked against the sources) never
 // looks like nothing is happening. The wording moves on as time passes.
 const THINKING=[[0,'Finding evidence in your sources…'],[7,'Reading the passages…'],[16,'Checking the answer against the sources…'],[40,'Still working. Long documents take a little longer…']];
 let thinkingTimer=0;
@@ -996,7 +967,7 @@ window.addEventListener('beforeunload',e=>{if(dirty&&!leavingConfirmed){e.preven
 window.addEventListener('keydown',e=>{if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='s'&&deskId&&!guest){e.preventDefault();saveChanges()}if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='a'&&!deskId&&['home','overview'].includes(view)&&!['INPUT','TEXTAREA'].includes(document.activeElement?.tagName)&&!$('#modal').open){e.preventDefault();selection=new Set(placeDocs().map(d=>d.id));render()}});
 function mapCitations(sources,fallback){return R.uniqueCitations(sources.map((c,i)=>({...c,evidence_role:c.evidence_role||'legacy-context',offset_unit:c.offset_unit||'codepoint',docId:c.document_id||c.docId||fallback,page:Number(c.page)||Number(c.page_number)||1,citation_id:c.citation_id||'legacy-'+(c.document_id||c.docId||fallback)+'-'+(c.page||1)+'-'+(c.chunk_id??i)})));}
 
-async function syncDocuments(pending){const documents=await (pending||window.CitelyAPI.documents()),owned=new Map(documents.map(d=>[d.id,d])),seen=new Set();for(const d of documents)originalInfo.set(d.id,{has:!!d.has_original,compatible:d.original_compatible!==false});for(const w of catalog.orgs.flatMap(o=>o.spaces)){w.docs=w.docs.filter(d=>owned.has(d.id)||d.jobId);for(const d of w.docs){const real=owned.get(d.id);if(!real)continue;Object.assign(d,{name:real.filename,pages:real.pages||1,status:'Ready',ingestedAt:real.ingested_at});seen.add(d.id)}}const target=space();for(const d of documents){if(!seen.has(d.id))target.docs.push({id:d.id,name:d.filename,ingestedAt:d.ingested_at,pages:d.pages||1,size:'—',kind:'document',status:'Ready',folder:null,added:new Date(d.ingested_at).toLocaleDateString()});}await saveCatalog();}
+async function syncDocuments(pending){const documents=await (pending||window.CitelyAPI.documents()),owned=new Map(documents.map(d=>[d.id,d])),seen=new Set();for(const d of documents)originalInfo.set(d.id,{has:!!d.has_original,compatible:d.original_compatible!==false});for(const w of catalog.orgs.flatMap(o=>o.spaces)){w.docs=w.docs.filter(d=>owned.has(d.id)||d.jobId);for(const d of w.docs){const real=owned.get(d.id);if(!real)continue;Object.assign(d,{name:real.filename,pages:real.pages||1,status:'Ready',ingestedAt:real.ingested_at});autoCategory(d,real.category_label);seen.add(d.id)}}const target=space();for(const d of documents){if(!seen.has(d.id)){const entry={id:d.id,name:d.filename,ingestedAt:d.ingested_at,pages:d.pages||1,size:'—',kind:'document',status:'Ready',folder:null,added:new Date(d.ingested_at).toLocaleDateString()};autoCategory(entry,d.category_label);target.docs.push(entry)}}await saveCatalog();}
 const uploadControllers=new Map();let uploadSpace=null,uploadsStopped=false;
 function stopUploadChecks(){uploadsStopped=true;for(const c of uploadControllers.values())c.abort();uploadControllers.clear()}
 window.addEventListener('pagehide',stopUploadChecks);window.addEventListener('rag:signed-out',stopUploadChecks);
@@ -1028,7 +999,7 @@ async function processUpload(d,file,spaceId=currentSpace){
    onStatus:job=>{if(!active())return;d.status=job.status==='queued'?'Queued':job.status==='failed'?'Failed':job.status==='succeeded'?'Ready':'Processing';patchUploadRow(d,spaceId);},
    onError:message=>{if(active()){d.uploadError=message;patchUploadRow(d,spaceId);}}});
   if(!active())return;
-  window.CitelyAPI.pendingFiles.delete(key);Object.assign(d,{id:result.document_id,pages:result.pages,status:'Ready',uploadError:''});delete d.jobId;
+  window.CitelyAPI.pendingFiles.delete(key);Object.assign(d,{id:result.document_id,pages:result.pages,status:'Ready',uploadError:''});autoCategory(d,result.category_label);delete d.jobId;
   for(const c of spaceIn(catalog,spaceId)?.collections||[])c.documentIds=(c.documentIds||[]).map(id=>id===key?d.id:id);
   patchUploadRow(d,spaceId,key);await saveCatalog();void refreshUsage();if(viewerFor(d))void refreshOriginalInfo();if(active())toast('Document ready to chat.');
  }catch(e){void refreshUsage();if(active()){delete d.uploadNote;if(!d.jobId)d.status='Failed';d.uploadError=e.message;patchUploadRow(d,spaceId);try{await saveCatalog()}catch(saveError){d.uploadError+=' '+saveError.message;patchUploadRow(d,spaceId)}}}
