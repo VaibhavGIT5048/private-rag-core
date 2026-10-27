@@ -9,13 +9,15 @@
 // Merges are drawn with the grid's colSpan/rowSpan where it can: a spanning
 // cell only exists while its top row is rendered, so each sheet's row buffer
 // is raised to its tallest merge. Merges too tall (over MAX_ROW_BUFFER rows) or
-// wide enough to leave a virtualized column band are instead drawn by an
+// wide enough to leave a virtualized column band, or spanning variable row
+// heights, are instead drawn by an
 // overlay that tracks scrolling, so their content and highlight never vanish.
 import * as XLSX from 'xlsx';
+import { workbookFormatting, type Format } from './xlsx-format';
 import {
   createGrid, ModuleRegistry, themeQuartz,
   ClientSideRowModelModule, CellStyleModule, ScrollApiModule, RenderApiModule,
-  CellSpanModule, EventApiModule, RowStyleModule,
+  CellSpanModule, EventApiModule, RowStyleModule, RowApiModule, ClientSideRowModelApiModule,
   type GridApi, type ColDef, type CellClassParams, type ICellRendererComp, type ICellRendererParams,
 } from 'ag-grid-community';
 import { displayCell } from '../lib/cellvalue.mjs';
@@ -23,7 +25,7 @@ import { colName, decodeRange, encodeRange, mergeIndex, snapToMerges, targetCell
 
 ModuleRegistry.registerModules([
   ClientSideRowModelModule, CellStyleModule, ScrollApiModule, RenderApiModule,
-  CellSpanModule, EventApiModule, RowStyleModule,
+  CellSpanModule, EventApiModule, RowStyleModule, RowApiModule, ClientSideRowModelApiModule,
 ]);
 
 type Cell = { r: number; c: number };
@@ -56,6 +58,7 @@ const theme = themeQuartz.withParams({
 type Sheet = {
   name: string; index: number; rows: any[][]; range: Range | null; merges: Merge[];
   idx: ReturnType<typeof mergeIndex>; widths: number[]; oversized: Merge[]; rowBuffer: number; virtualCols: boolean;
+  heights: number[]; defaultHeight: number; formats: (r: number, c: number) => Format;
   spanRows: Set<number>;   // rows holding the top of a multi-row merge the grid draws
 };
 
@@ -74,29 +77,60 @@ type State = {
 const states = new WeakMap<HTMLElement, State>();
 
 function readSheets(data: ArrayBuffer): Sheet[] {
-  const wb = XLSX.read(data, { type: 'array', dense: true, cellDates: true, cellFormula: true, cellNF: true, sheetStubs: true });
-  return wb.SheetNames.map((name, index) => {
+  const wb = XLSX.read(data, { type: 'array', dense: true, cellDates: true, cellFormula: true, cellNF: true, sheetStubs: true, cellStyles: true, bookFiles: true });
+  const formatting = workbookFormatting(wb);
+  const measure = document.createElement('div');
+  Object.assign(measure.style, {position: 'absolute', left: '-100000px', top: '0', visibility: 'hidden', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', padding: '0', border: '0', boxSizing: 'content-box'});
+  document.body.append(measure);
+  try { return wb.SheetNames.map((name, index) => {
     const ws: any = wb.Sheets[name] || {};
     const range = ws['!ref'] ? XLSX.utils.decode_range(ws['!ref']) : null;
     const merges: Merge[] = ws['!merges'] || [];
     const cols: any[] = ws['!cols'] || [];
+    const rowSpecs: any[] = ws['!rows'] || [];
+    const layout = formatting(name);
+    const formats = (r: number, c: number) => layout.format(r, c, XLSX.utils.encode_cell({r, c}));
+    const defaultHeight = layout.defaultHeight || BASE.row;
     const width = (c: number) => {
       const spec = cols[c];
       const px = spec?.wpx ?? (spec?.wch ? spec.wch * 7 + 5 : spec?.width ? spec.width * 7 + 5 : BASE.col);
-      return Math.max(40, Math.min(400, Math.round(px)));
+      return Math.max(1, Math.round(px));
     };
     const ncols = range ? range.e.c + 1 : 0;
+    const widths = Array.from({ length: ncols }, (_, c) => width(c));
+    const heights = Array.from({length: range ? range.e.r + 1 : 0}, (_, r) => rowSpecs[r]?.hpt ? rowSpecs[r].hpt * 96 / 72 : (rowSpecs[r]?.hpx ?? defaultHeight));
+    const idx = mergeIndex(merges);
+    // Excel does not always store an explicit height for wrapped rows. Measure
+    // those at their real width; never replace an explicitly saved row height.
+    for (let r = 0; r < heights.length; r++) {
+      if (rowSpecs[r]?.hpx || rowSpecs[r]?.hpt) continue;
+      for (let c = 0; c < (ws['!data']?.[r]?.length || 0); c++) {
+        if (idx.isCovered(r, c)) continue;
+        const cell = ws['!data'][r][c], f = formats(r, c), merge = idx.anchoredAt(r, c);
+        if (!cell || (merge && merge.e.r > r)) continue;
+        const text = displayCell(cell).text;
+        const lines = text.split('\n').length;
+        let required = Math.ceil(lines * f.size * 1.15 + 2);
+        if (f.wrap) {
+          const available = Math.max(1, widths.slice(c, (merge?.e.c ?? c) + 1).reduce((a, b) => a + b, 0) - 14);
+          Object.assign(measure.style, {width: available + 'px', fontFamily: f.css.fontFamily || 'Arial', fontSize: f.size + 'px', fontStyle: f.css.fontStyle || 'normal', fontWeight: f.css.fontWeight || 'normal', lineHeight: '1.15'});
+          measure.textContent = text;
+          required = Math.ceil(measure.getBoundingClientRect().height) + 4;
+        }
+        heights[r] = Math.max(heights[r], required);
+      }
+    }
     const virtualCols = ncols > MAX_UNVIRTUALIZED_COLS;
-    const oversized = merges.filter(m => m.e.r - m.s.r + 1 > MAX_ROW_BUFFER || (virtualCols && m.e.c - m.s.c + 1 > 1));
+    const oversized = merges.filter(m => m.e.r - m.s.r + 1 > MAX_ROW_BUFFER || (m.e.r > m.s.r && heights.slice(m.s.r, m.e.r + 1).some(h => h !== defaultHeight)) || (virtualCols && m.e.c - m.s.c + 1 > 1));
     const spanned = merges.filter(m => !oversized.includes(m));
     const tallest = spanned.reduce((n, m) => Math.max(n, m.e.r - m.s.r + 1), 0);
     return {
-      name, index, rows: ws['!data'] || [], range, merges, idx: mergeIndex(merges),
-      widths: Array.from({ length: ncols }, (_, c) => width(c)), oversized,
+      name, index, rows: ws['!data'] || [], range, merges, idx, heights, defaultHeight, formats,
+      widths, oversized,
       rowBuffer: Math.max(10, Math.min(MAX_ROW_BUFFER, tallest)), virtualCols,
       spanRows: new Set(spanned.filter(m => m.e.r > m.s.r).map(m => m.s.r)),
     };
-  });
+  }); } finally { measure.remove(); }
 }
 
 const cellAt = (sheet: Sheet, r: number, c: number) => sheet.rows[r]?.[c];
@@ -109,10 +143,34 @@ class CellText implements ICellRendererComp {
     this.el = document.createElement('span');
     const d = p.value as ReturnType<typeof displayCell> | undefined;
     this.el.textContent = d?.text ?? '';
-    if (d?.title) this.el.title = d.title;
+    this.el.title = d?.title || d?.text || '';
+    this.el.className = 'xl-cell-text';
   }
   getGui() { return this.el; }
   refresh() { return false; }
+}
+
+function cellStyle(sheet: Sheet, r: number, c: number, zoom: number): Record<string, string> {
+  const f = sheet.formats(r, c), css = {...f.css};
+  // Custom properties let highlights cover a fill without discarding it.
+  if (css.backgroundColor) { css['--xl-fill'] = css.backgroundColor; delete css.backgroundColor; }
+  css.fontSize = f.size * zoom + 'px';
+  css.paddingLeft = (parseFloat(f.css.paddingLeft || '6') * zoom) + 'px';
+  css.paddingRight = 6 * zoom + 'px';
+  css.paddingTop = css.paddingBottom = zoom + 'px';
+  css.whiteSpace = f.wrap ? 'pre-wrap' : 'pre';
+  css.overflowWrap = f.wrap ? 'anywhere' : 'normal';
+  if (!f.wrap && cellAt(sheet, r, c)?.t === 's' && !sheet.idx.anchoredAt(r, c)) {
+    let width = sheet.widths[c];
+    for (let next = c + 1; next < sheet.widths.length; next++) {
+      if (shown(sheet, r, next) || sheet.idx.anchoredAt(r, next) || sheet.idx.isCovered(r, next) || sheet.formats(r, next).css.backgroundColor) break;
+      width += sheet.widths[next];
+    }
+    css['--xl-overflow-width'] = Math.max(0, width * zoom - 14) + 'px';
+  }
+  css.display = 'flex';
+  css.alignItems = f.vertical === 'top' ? 'flex-start' : f.vertical === 'center' ? 'center' : 'flex-end';
+  return css;
 }
 
 function columnDefs(st: State, sheet: Sheet): ColDef[] {
@@ -136,16 +194,18 @@ function columnDefs(st: State, sheet: Sheet): ColDef[] {
         return displayCell(cellAt(sheet, r, c));
       },
       cellRenderer: CellText,
+      cellStyle: p => cellStyle(sheet, p.data.r, c, z),
       colSpan: p => { const m = sheet.idx.anchoredAt(p.data.r, c); return m && !isOversized(sheet, m) ? m.e.c - m.s.c + 1 : 1; },
       rowSpan: p => { const m = sheet.idx.anchoredAt(p.data.r, c); return m && !isOversized(sheet, m) ? m.e.r - m.s.r + 1 : 1; },
       cellClassRules: {
+        'xl-overflow': p => !sheet.formats(p.data.r, c).wrap && ['left', undefined].includes(sheet.formats(p.data.r, c).css.textAlign) && cellAt(sheet, p.data.r, c)?.t === 's' && !sheet.idx.anchoredAt(p.data.r, c),
         'xl-covered': p => sheet.idx.isCovered(p.data.r, c) || isOversized(sheet, sheet.idx.anchoredAt(p.data.r, c)),
         'xl-merge': p => !!sheet.idx.anchoredAt(p.data.r, c),
         'xl-uncalculated': p => p.value?.kind === 'formula-uncalculated',
         'xl-error': p => p.value?.kind === 'formula-error',
         'xl-number': p => { const t = cellAt(sheet, p.data.r, c)?.t; return t === 'n' || t === 'd'; },
         'xl-selected': p => selected(p.data.r, c),
-        ...Object.fromEntries(HIT_CLASSES.map(cls => [cls, (p: CellClassParams) => !!st.hits.get(key(p, c))?.has(cls)])),
+        ...Object.fromEntries(HIT_CLASSES.map(cls => [cls, (p: CellClassParams) => !isOversized(sheet, sheet.idx.anchoredAt(p.data.r, c)) && !!st.hits.get(key(p, c))?.has(cls)])),
       },
     });
   }
@@ -200,7 +260,9 @@ function drawTabs(root: HTMLElement, st: State) {
 function geometry(st: State, sheet: Sheet) {
   const z = st.zoom, left: number[] = [0];
   for (const w of sheet.widths) left.push(left[left.length - 1] + Math.round(w * z));
-  return { rowH: Math.round(BASE.row * z), left };
+  const top = [0];
+  for (const h of sheet.heights) top.push(top[top.length - 1] + Math.round(h * z));
+  return { top, left };
 }
 
 /** Oversized merges, drawn over the grid and moved with its scroll position. */
@@ -209,7 +271,7 @@ function drawOverlay(st: State) {
   st.layer.replaceChildren();
   if (!sheet.oversized.length) { st.overlay.hidden = true; return; }
   st.overlay.hidden = false;
-  const { rowH, left } = geometry(st, sheet);
+  const { top, left } = geometry(st, sheet);
   for (const m of sheet.oversized) {
     const box = document.createElement('div');
     box.className = 'xl-merge-box';
@@ -217,10 +279,14 @@ function drawOverlay(st: State) {
     HIT_CLASSES.forEach(cls => box.classList.toggle(cls, !!hit?.has(cls)));
     const range = selectionRange(st, sheet);
     box.classList.toggle('xl-selected', !!range && m.s.r >= range.s.r && m.e.r <= range.e.r && m.s.c >= range.s.c && m.e.c <= range.e.c);
-    Object.assign(box.style, { top: m.s.r * rowH + 'px', left: left[m.s.c] + 'px', width: left[m.e.c + 1] - left[m.s.c] + 'px', height: (m.e.r - m.s.r + 1) * rowH + 'px' });
+    Object.assign(box.style, { top: top[m.s.r] + 'px', left: left[m.s.c] + 'px', width: left[m.e.c + 1] - left[m.s.c] + 'px', height: top[m.e.r + 1] - top[m.s.r] + 'px' });
+    Object.assign(box.style, cellStyle(sheet, m.s.r, m.s.c, st.zoom));
+    box.style.setProperty('--xl-fill', sheet.formats(m.s.r, m.s.c).css.backgroundColor || '#fff');
     box.dataset.range = encodeRange(m);
     const label = document.createElement('span');
     label.textContent = shown(sheet, m.s.r, m.s.c);
+    label.title = label.textContent;
+    label.className = 'xl-cell-text';
     box.append(label);
     box.addEventListener('mousedown', e => { if (e.button !== 0) return; st.sel = { anchor: m.s, focus: m.e }; st.dragging = true; repaint(st); });
     st.layer.append(box);
@@ -245,7 +311,11 @@ function placeOverlay(st: State) {
   // Keep each merge's text at the top of the part of the merge in view.
   for (const box of st.layer.children as any as HTMLElement[]) {
     const top = parseFloat(box.style.top), height = parseFloat(box.style.height), label = box.firstElementChild as HTMLElement;
-    label.style.transform = `translateY(${Math.max(0, Math.min(st.scroll.top - top, height - label.offsetHeight))}px)`;
+    const natural = label.offsetTop;
+    const visibleTop = Math.max(0, st.scroll.top - top);
+    const visibleBottom = st.scroll.top + st.overlay.clientHeight - top;
+    const position = Math.max(0, Math.min(height - label.offsetHeight, Math.max(visibleTop, Math.min(natural, visibleBottom - label.offsetHeight))));
+    label.style.transform = `translateY(${position - natural}px)`;
   }
 }
 
@@ -277,7 +347,8 @@ function mountGrid(root: HTMLElement, st: State) {
   st.api = createGrid(st.host, {
     theme: theme.withParams({ fontSize: Math.round(BASE.font * z), headerFontSize: Math.round(BASE.font * z) }),
     rowData, columnDefs: columnDefs(st, sheet),
-    rowHeight: Math.round(BASE.row * z), headerHeight: Math.round(BASE.header * z),
+    rowHeight: Math.round(sheet.defaultHeight * z),
+    getRowHeight: p => Math.round((sheet.heights[p.data.r] || sheet.defaultHeight) * z), headerHeight: Math.round(BASE.header * z),
     suppressRowTransform: true, rowBuffer: sheet.rowBuffer, suppressColumnVirtualisation: !sheet.virtualCols,
     suppressMovableColumns: true, suppressCellFocus: false, animateRows: false, suppressDragLeaveHidesColumns: true,
     getRowId: p => String(p.data.r),
@@ -327,6 +398,10 @@ function mountGrid(root: HTMLElement, st: State) {
       },
     },
   });
+  // Seed all known heights: AG Grid otherwise estimates off-screen rows from
+  // its theme, which moves deep citations and merge overlays while scrolling.
+  st.api.forEachNode(node => node.setRowHeight(Math.round(sheet.heights[node.data.r] * z)));
+  st.api.onRowHeightChanged();
 }
 
 /** Scrolls a pending cell into view, once the grid has a size to scroll in. A
