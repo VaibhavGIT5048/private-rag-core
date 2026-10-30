@@ -53,21 +53,23 @@
 .original-xlsx .xl-tabs button:focus-visible { outline: 2px solid #4e89e8; outline-offset: -2px; }
 .original-xlsx .xl-frame { position: relative; flex: 1; min-height: 0; }
 .original-xlsx .xl-grid { position: absolute; inset: 0; }
-.original-xlsx .ag-cell { user-select: none; }
+.original-xlsx .ag-cell { user-select: none; background: var(--xl-fill, #fff); padding-top: 1px; padding-bottom: 1px; }
+.original-xlsx .xl-cell-text { display: block; width: 100%; min-width: 0; white-space: inherit; overflow-wrap: inherit; line-height: inherit; }
+.original-xlsx .ag-cell-value { text-overflow: clip; }
 .original-xlsx .xl-rownum { color: #6b7280; background: #f3f4f6; text-align: right; }
 .original-xlsx .xl-number { text-align: right; }
 .original-xlsx .xl-uncalculated { color: #6b7280; }
 .original-xlsx .xl-error { color: #b42318; }
 /* Cells under a merge are never painted over it, and never take clicks. */
 .original-xlsx .xl-covered { visibility: hidden; pointer-events: none; }
-.original-xlsx .xl-merge { background: #fff; z-index: 1; }
+.original-xlsx .xl-merge { background: var(--xl-fill, #fff); z-index: 1; }
 /* Opaque yellow: a raised merged cell must keep covering the rows beneath it. */
 .original-xlsx .ag-cell.permanent-mark, .original-xlsx .xl-merge-box.permanent-mark { background: var(--mark-saved-solid); }
 .original-xlsx .ag-cell.xl-selected, .original-xlsx .xl-merge-box.xl-selected { box-shadow: inset 0 0 0 9999px rgba(78,137,232,.16); }
 .original-xlsx .xl-overlay { position: absolute; overflow: hidden; pointer-events: none; z-index: 2; }
 .original-xlsx .xl-overlay-layer { position: absolute; top: 0; left: 0; }
-.original-xlsx .xl-merge-box { position: absolute; background: #fff; border: 1px solid #e5e7eb; pointer-events: auto; overflow: hidden; }
-.original-xlsx .xl-merge-box span { display: block; padding: 3px 6px; font-size: .8125rem; }
+.original-xlsx .xl-merge-box { position: absolute; background: var(--xl-fill, #fff); border: 1px solid #e5e7eb; pointer-events: auto; overflow: hidden; }
+.original-xlsx .xl-merge-box { padding: 1px 6px; box-sizing: border-box; }
 .original-xlsx .ag-row.xl-row-span { z-index: 2; }
 
 /* Slide originals: the deck scrolls in its own container; highlights are
@@ -114,3 +116,7 @@
 /* pdf.js appends a measuring canvas to <body>; its own stylesheet hides it. Without this rule it sat
    below the app, making the page taller than the window so the window itself could scroll. */
 .hiddenCanvasElement { display: none; position: absolute; top: 0; left: 0; width: 0; height: 0; margin: 0; padding: 0; border: 0; }
+
+/* Excel lets unwrapped labels spill into adjacent empty cells. */
+.original-xlsx .ag-cell.xl-overflow { overflow: visible; z-index: 1; }
+.original-xlsx .xl-overflow .xl-cell-text { width: max-content; max-width: var(--xl-overflow-width); flex-shrink: 0; overflow: hidden; }
