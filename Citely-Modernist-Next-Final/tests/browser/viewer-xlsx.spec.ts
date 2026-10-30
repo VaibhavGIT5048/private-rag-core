@@ -8,11 +8,13 @@ import {expectFlashThenGone, expectNoBorders} from './highlight-style';
 // chart), merge_formula_cached.xlsx (six merges, formulas with saved results),
 // merge_formula.xlsx (the same formulas never calculated) and oversized.xlsx
 // (a 2,000-row merge, and a 60-column merge on a 260-column sheet).
+const API_ORIGIN = process.env.PREVIEW_API_ORIGIN || 'http://127.0.0.1:8000';
 const FX = path.join(__dirname, '..', 'fixtures', 'xlsx');
 const BOOKS: Record<string, {file: string; name: string; sheets: string[]}> = {
   doc1: {file: 'sample.xlsx', name: 'Sample book.xlsx', sheets: ['Summary', 'Wide', 'Large']},
   doc2: {file: 'merge_formula_cached.xlsx', name: 'Merges book.xlsx', sheets: ['Merges', 'Formulas']},
   doc3: {file: 'merge_formula.xlsx', name: 'Uncalculated book.xlsx', sheets: ['Merges', 'Formulas']},
+  doc5: {file: 'formatting.xlsx', name: 'Formatted report.xlsx', sheets: ['Report']},
   doc4: {file: 'oversized.xlsx', name: 'Oversized book.xlsx', sheets: ['Tall', 'Wide']},
 };
 const cite = (doc: string, id: string, sheet: string, range: string, extra: any = {}) => {
@@ -28,7 +30,7 @@ const CITATIONS: Record<string, any[]> = {
          cite('doc2', 'm1', 'Merges', 'B1:D1'), cite('doc2', 'm2', 'Merges', 'B5:B9'), cite('doc2', 'm3', 'Merges', 'C12:D15'),
          cite('doc2', 'm4', 'Merges', 'B100:B180'), cite('doc2', 'm5', 'Merges', 'C300:D360'), cite('doc2', 'm6', 'Merges', 'B700:D702'),
          cite('doc2', 'row', 'Formulas', 'A8:B8', {anchor: {format: 'xlsx', sheet_name: 'Formulas', sheet_index: 1, range: 'A8:B8', cells: ['B8']}})],
-  doc3: [],
+  doc3: [], doc5: [],
   doc4: [cite('doc4', 'tall', 'Tall', 'B10:B2009'), cite('doc4', 'wide', 'Wide', 'D5:BK5')],
 };
 
@@ -38,7 +40,7 @@ async function setup(page: Page) {
   page.on('console', m => { if (m.type() === 'error' && /AG Grid|ag-grid/i.test(m.text())) state.consoleErrors.push(m.text()); });
   page.on('pageerror', e => state.consoleErrors.push(e.message));
   await signedIn(page);
-  await page.route(/127\.0\.0\.1:8000/, async route => {
+  await page.route(API_ORIGIN + '/**', async route => {
     const req = route.request(), p = decodeURIComponent(new URL(req.url()).pathname), m = req.method();
     const json = (data: any, status = 200) => route.fulfill({status, contentType: 'application/json', body: JSON.stringify(data)});
     const docId = Object.keys(BOOKS).find(id => p.includes('/' + id + '/') || p.endsWith('/' + id)) || p.match(/org:(doc\d)/)?.[1];
@@ -141,9 +143,10 @@ test('merged cells: one highlight per merge, the merge owns its whole area, and 
     });
     expect(owned, range).toBe(25);
   }
+  // Fixture rows are 15pt (20 CSS px), preserved from Excel.
   // Scrolled into the middle of B100:B180, its anchor row is long gone but the merge must still show.
   await page.locator('[data-citation="m4"]').last().click();
-  await viewport(page).evaluate(el => { el.scrollTop = 139 * 24; });
+  await viewport(page).evaluate(el => { el.scrollTop = 139 * 20; });
   await expect(grid(page).locator('.ag-cell.xl-merge', {hasText: 'VERT_MERGE_LONG'})).toBeInViewport();
   // The tallest merge is 81 rows: that sheet renders a bounded number of rows, a plain sheet the default.
   const rendered = await grid(page).locator('.ag-row').count();
@@ -160,7 +163,7 @@ test('merges too tall or too wide for the grid are drawn by the overlay and stay
   await expect(tall).toHaveClass(/current-citation/);
   await expect(tall.locator('span')).toHaveText('TALL_MERGE');
   await expect(tall.locator('span')).toBeInViewport();
-  await viewport(page).evaluate(el => { el.scrollTop = 1500 * 24; });
+  await viewport(page).evaluate(el => { el.scrollTop = 1500 * 20; });
   await expect(grid(page).locator('.ag-cell[col-id="c0"]', {hasText: 'row 1501'})).toBeVisible();
   await expect(tall.locator('span')).toBeInViewport();                     // label follows into view
   await page.locator('[data-citation="wide"]').last().click();
@@ -243,7 +246,7 @@ test('the grid keeps its scroll position when the workspace re-renders', async (
   await setup(page);
   await open(page, 'doc1');
   await tab(page, 'Large').click();
-  await viewport(page).evaluate(el => { el.scrollTop = 2000 * 24; });
+  await viewport(page).evaluate(el => { el.scrollTop = 2000 * 20; });
   await expect(grid(page).locator('.ag-cell[col-id="c0"]', {hasText: /^2001$/})).toBeVisible();
   await page.locator('[data-dx-pop="tools"]').click();await page.locator('#highlight-tool').click();                           // any action that re-renders the pane
   await page.locator('[data-dx-pop="tools"]').click();await page.locator('#highlight-tool').click();
@@ -268,7 +271,7 @@ test('dark mode keeps the sheet white; zoom scales rows', async ({page}) => {
 
 test('moving on while a highlight is saving keeps the new selection', async ({page}) => {
   const state = await setup(page);
-  await page.route(/127\.0\.0\.1:8000\/conversations\/.*\/annotations/, async route => {
+  await page.route(API_ORIGIN + '/conversations/**/annotations', async route => {
     if (route.request().method() !== 'POST') return route.fallback();
     await new Promise(r => setTimeout(r, 700));                              // a slow save
     return route.fallback();
@@ -295,4 +298,45 @@ test('cell highlights: a citation flashes then fades; saved cells are light yell
   await expect(cell(page, 1, 0)).toHaveCSS('background-color', 'rgb(255, 243, 184)');
   // Other cited cells are not painted blue at all.
   await expect(cell(page, 4, 1)).not.toHaveCSS('background-color', 'rgb(232, 240, 255)');
+});
+
+
+test('workbook widths, fonts, fills, wrapping and variable-height merges survive rendering and zoom', async ({page}) => {
+  await setup(page);
+  await open(page, 'doc5');
+  const title = cell(page, 0, 0), policy = cell(page, 3, 1);
+  await expect(title).toHaveCSS('color', 'rgb(31, 78, 120)');
+  await expect(title).toHaveCSS('font-weight', '700');
+  await expect(title).toHaveCSS('font-size', '32px');
+  await expect(cell(page, 1, 0)).toHaveCSS('font-style', 'italic');
+  expect((await policy.boundingBox())!.width).toBeGreaterThan(800);
+  expect(await policy.evaluate(el => el.closest('.ag-row')!.getBoundingClientRect().height)).toBe(128);
+  await expect(policy).toHaveCSS('white-space', 'pre-wrap');
+  // The title spills into empty B1, as it does in Excel.
+  expect(await title.locator('.xl-cell-text').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await expect(cell(page, 3, 2)).toHaveCSS('background-color', 'rgb(198, 239, 206)');
+  await expect(cell(page, 5, 0)).toHaveCSS('background-color', 'rgb(31, 78, 120)');
+  await expect(cell(page, 5, 0)).toHaveCSS('color', 'rgb(255, 255, 255)');
+  await expect(cell(page, 5, 0)).toHaveCSS('text-align', 'center');
+  expect(await cell(page, 5, 0).evaluate(el => el.querySelector('span')!.getBoundingClientRect().width > el.clientWidth - 20)).toBe(true);
+  await expect(cell(page, 5, 0)).toHaveCSS('border-bottom-color', 'rgb(153, 153, 153)');
+  await expect(cell(page, 9, 0)).toHaveCSS('color', 'rgb(255, 0, 0)');
+  await expect(cell(page, 9, 0)).toHaveCSS('background-color', 'rgb(149, 179, 215)');
+  const auto = cell(page, 7, 1);
+  expect(await auto.evaluate(el => el.querySelector('span')!.getBoundingClientRect().height <= el.clientHeight)).toBe(true);
+  const merged = grid(page).locator('.xl-merge-box[data-range="B12:C14"]');
+  await expect(merged).toHaveCSS('background-color', 'rgb(255, 242, 204)');
+  expect((await merged.boundingBox())!.height).toBeCloseTo(140, 0);
+  // Direct module calls exercise coordinate preservation at a second scale.
+  await page.evaluate(async () => {
+    const path = new URL('viewers/xlsx.js', location.href).href;
+    const viewer = await import(path);
+    const root = document.querySelector('.original-xlsx')!;
+    viewer.setZoom(root, 1.5);
+    const target = {sheet_name: 'Report', sheet_index: 0, range: 'B12:C14', classes: ['current-citation']};
+    viewer.setTargets(root, [target]); viewer.reveal(root, target);
+  });
+  expect((await merged.boundingBox())!.height).toBeCloseTo(210, 0);
+  await expect(merged).toHaveClass(/current-citation/);
+  await expect(merged).toBeInViewport();
 });
