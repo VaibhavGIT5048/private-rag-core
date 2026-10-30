@@ -55,6 +55,21 @@ done
 # What runs now, so a deploy that does not come up healthy can put it back.
 PREVIOUS_IMAGE="$(docker inspect -f '{{.Config.Image}}' "$PROJECT-api-1" 2>/dev/null || true)"
 umask 077
+# A manual deployment may leave root-owned runtime metadata. Restore the
+# runner ownership required by the deployment setup, without reading secrets
+# into logs or changing app.env. Use only the already-running local API image.
+for metadata in runtime.env runtime.env.previous; do
+  path="$CONFIG_ROOT/$metadata"
+  if [ -f "$path" ] && { [ ! -r "$path" ] || [ ! -w "$path" ]; }; then
+    [ ! -L "$path" ] || fail "$path must not be a symlink"
+    [ -n "$PREVIOUS_IMAGE" ] || fail "Cannot repair $path without the running API image"
+    docker run --rm --pull=never --network none --user 0 --entrypoint /bin/sh \
+      --mount "type=bind,src=$path,dst=/runtime.env" "$PREVIOUS_IMAGE" \
+      -c 'chown "$1:$2" /runtime.env && chmod 600 /runtime.env' \
+      sh "$(id -u)" "$(id -g)"
+    [ -r "$path" ] && [ -w "$path" ] || fail "$path is still inaccessible"
+  fi
+done
 if [ -f "$CONFIG_ROOT/runtime.env" ]; then cp -p "$CONFIG_ROOT/runtime.env" "$CONFIG_ROOT/runtime.env.previous"; fi
 
 # This deploy's values, written whole and then moved into place.

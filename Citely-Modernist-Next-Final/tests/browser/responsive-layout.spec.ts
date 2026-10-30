@@ -24,8 +24,8 @@ for(const width of [320,390,768,1024,1366,1440,1920,2560]) for(const theme of ['
     if(width>=1024){const heroCta=page.locator('.hero-actions');expect((await heroCta.boundingBox())!.y+(await heroCta.boundingBox())!.height).toBeLessThan(768);}
    }
    if(route!=='signin/'){
-    await expect(page.locator('.marketing-header, .public-nav')).toBeVisible();
-    const cta=page.locator('.marketing-header, .public-nav').getByRole('link',{name:'Sign up'});await expect(cta).toBeInViewport();
+    await expect(page.locator('.public-nav')).toBeVisible();
+    const cta=page.locator('.public-nav').getByRole('link',{name:'Sign up'});await expect(cta).toBeInViewport();
    }
    results.push({route,...dims});
    if(['','try-demo/','how-it-works/'].includes(route)){

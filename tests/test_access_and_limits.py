@@ -4,23 +4,20 @@ Isolated database, stubbed email, no real DNS or Cloudflare calls.
 """
 
 import os
-import re
-from urllib.parse import unquote
 import tempfile
 import threading
 import time
 import unittest
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-import jwt
 from fastapi.testclient import TestClient
 
 import APP.rag  # noqa: F401 — import order the app uses
-from APP import access_control as ac
-from APP import db, usage
+from APP.accounts import access_control as ac
+from APP import db
+from APP.accounts import usage
 from APP.auth import get_current_user
 from APP.main import app, limiter
 
@@ -39,13 +36,35 @@ class Isolated(unittest.TestCase):
                                           "TURNSTILE_SECRET_KEY": "", "QUOTA_ENABLED": "false",
                                           "CITELY_DEMO_RECIPIENT": "citelyapp.tech@gmail.com",
                                           "ACS_SENDER_ADDRESS": "noreply@citely.test", **self.env}),
-                  patch("APP.access_control._domain_receives_mail", return_value=True)):
+                  patch("APP.accounts.access_control._domain_receives_mail", return_value=True)):
             p.start()
             self.addCleanup(p.stop)
         db.init_db()
         limiter.reset()
         import APP.main as main_module
         main_module._otp_last_sent.clear()           # the resend cooldown is process-wide
+
+        # Delivery callbacks write notification outcomes to this test's database.
+        # Join them before restoring DB_PATH or removing its temporary directory.
+        from APP.auth import email as email_module
+        confirm = email_module._confirm_in_background
+        deliveries = []
+
+        def tracked_confirmation(*args, **kwargs):
+            thread = confirm(*args, **kwargs)
+            deliveries.append(thread)
+            return thread
+
+        confirmation_patch = patch.object(email_module, "_confirm_in_background", side_effect=tracked_confirmation)
+        confirmation_patch.start()
+        self.addCleanup(confirmation_patch.stop)
+
+        def finish_deliveries():
+            for thread in deliveries:
+                thread.join(timeout=email_module.CONFIRM_TIMEOUT_SECONDS + 5)
+                self.assertFalse(thread.is_alive(), "Email confirmation outlived the test database")
+
+        self.addCleanup(finish_deliveries)
 
 
 # --------------------------------------------------------------------------- #
@@ -78,7 +97,7 @@ class PasswordRulesTest(unittest.TestCase):
 
 class EmailRulesTest(unittest.TestCase):
     def setUp(self):
-        p = patch("APP.access_control._domain_receives_mail", return_value=True)
+        p = patch("APP.accounts.access_control._domain_receives_mail", return_value=True)
         p.start()
         self.addCleanup(p.stop)
 
@@ -98,7 +117,7 @@ class EmailRulesTest(unittest.TestCase):
             self.assertEqual(ac.check_signup_email(ok), ok)
 
     def test_a_domain_that_receives_no_mail_is_refused(self):
-        with patch("APP.access_control._domain_receives_mail", return_value=False):
+        with patch("APP.accounts.access_control._domain_receives_mail", return_value=False):
             with self.assertRaisesRegex(ac.EmailRejected, "doesn't receive mail"):
                 ac.check_signup_email("x@made-up-domain.com")
 
@@ -121,31 +140,13 @@ class TurnstileTest(unittest.TestCase):
             self.assertTrue(ac.turnstile_passed(None, None))
         with patch.dict(os.environ, {"TURNSTILE_SECRET_KEY": "s"}):
             self.assertFalse(ac.turnstile_passed(None, "1.2.3.4"))
-            with patch("APP.access_control.httpx.post", return_value=Mock(json=lambda: {"success": True})) as post:
+            with patch("APP.accounts.access_control.httpx.post", return_value=Mock(json=lambda: {"success": True})) as post:
                 self.assertTrue(ac.turnstile_passed("tok", "1.2.3.4"))
                 self.assertEqual(post.call_args.kwargs["data"]["remoteip"], "1.2.3.4")
-            with patch("APP.access_control.httpx.post", return_value=Mock(json=lambda: {"success": False})):
+            with patch("APP.accounts.access_control.httpx.post", return_value=Mock(json=lambda: {"success": False})):
                 self.assertFalse(ac.turnstile_passed("tok", None))
-            with patch("APP.access_control.httpx.post", side_effect=OSError("unreachable")):
+            with patch("APP.accounts.access_control.httpx.post", side_effect=OSError("unreachable")):
                 self.assertFalse(ac.turnstile_passed("tok", None))
-
-
-class ApprovalTokenTest(unittest.TestCase):
-    def setUp(self):
-        p = patch.dict(os.environ, {"JWT_SECRET_KEY": SECRET})
-        p.start()
-        self.addCleanup(p.stop)
-
-    def test_round_trip_and_rejections(self):
-        self.assertEqual(ac.email_from_approval_token(ac.approval_token("Judge@Example.org")), "judge@example.org")
-        self.assertIsNone(ac.email_from_approval_token("garbage"))
-        token = ac.approval_token("a@b.org")
-        self.assertIsNone(ac.email_from_approval_token(token[:-2] + ("aa" if token[-2:] != "aa" else "bb")))
-        expired = jwt.encode({"purpose": "citely-access-approval", "email": "a@b.org",
-                              "exp": datetime.now(timezone.utc) - timedelta(seconds=1)}, SECRET, algorithm="HS256")
-        self.assertIsNone(ac.email_from_approval_token(expired))
-        session = jwt.encode({"sub": "user-1", "email": "a@b.org"}, SECRET, algorithm="HS256")   # a sign-in token is not an approval
-        self.assertIsNone(ac.email_from_approval_token(session))
 
 
 # --------------------------------------------------------------------------- #
@@ -235,7 +236,7 @@ class SignupApiTest(Isolated):
         db.approve_access("judge@example.org")
         with patch.dict(os.environ, {"TURNSTILE_SECRET_KEY": "s"}):
             self.assertEqual(self.signup("judge@example.org").status_code, 400)
-            with patch("APP.access_control.httpx.post", return_value=Mock(json=lambda: {"success": True})):
+            with patch("APP.accounts.access_control.httpx.post", return_value=Mock(json=lambda: {"success": True})):
                 self.assertEqual(self.signup("judge@example.org", turnstile_token="ok").status_code, 201)
 
     def test_verification_and_sign_in_work_however_the_address_is_spelled(self):
@@ -256,12 +257,12 @@ class SignupApiTest(Isolated):
         self.assertIsNotNone(uid)
 
 
-class ApprovalFlowTest(Isolated):
+class DemoRequestEmailTest(Isolated):
     def setUp(self):
         super().setUp()
         self.client = TestClient(app)
         self.mail = _mail_client()
-        for target in ("APP.demo_access.mail._get_client", "APP.main.otp_email._get_client"):
+        for target in ("APP.accounts.demo_access.mail._get_client", "APP.main.otp_email._get_client"):
             p = patch(target, return_value=self.mail)
             p.start()
             self.addCleanup(p.stop)
@@ -270,13 +271,11 @@ class ApprovalFlowTest(Isolated):
         self.addCleanup(p.stop)
 
     def request_access(self):
-        """Sends a demo request; returns the approval token older emails carried
-        (the /approve links in emails already sent keep working)."""
+        """Sends a demo request and checks the admin was emailed."""
         r = self.client.post("/demo-requests", json={"name": "Judge", "email": "judge@example.org", "phone": "+91 9876543210", "comment": "Hackathon judging"})
         self.assertEqual(r.status_code, 202)
         message = self.mail.begin_send.call_args.args[0]
         self.assertEqual(message["recipients"]["to"], [{"address": "citelyapp.tech@gmail.com"}])
-        return ac.approval_token("judge@example.org")
 
     def test_the_request_email_links_straight_to_the_admin_console(self):
         with patch.dict(os.environ, {"APP_PUBLIC_URL": "https://dev.citelyapp.tech/"}):
@@ -293,55 +292,6 @@ class ApprovalFlowTest(Isolated):
         self.assertIn("Temporary or disposable", r.json()["detail"])
         self.mail.begin_send.assert_not_called()
         self.assertEqual(db.list_demo_requests(None), [])
-
-    def test_site_approval_end_to_end(self):
-        token = self.request_access()
-        status = self.client.get("/access/approval", params={"token": token})
-        self.assertEqual(status.json(), {"email": "judge@example.org", "approved": False, "account": False})
-        self.assertFalse(db.is_access_approved("judge@example.org"))       # looking approves nobody
-        done = self.client.post("/access/approval", json={"token": token})
-        self.assertEqual(done.json(), {"email": "judge@example.org", "approved": True, "newly": True, "account": False})
-        self.assertTrue(db.is_access_approved("judge@example.org"))
-        invite = self.mail.begin_send.call_args.args[0]
-        self.assertEqual(invite["recipients"]["to"], [{"address": "judge@example.org"}])
-        again = self.client.post("/access/approval", json={"token": token})
-        self.assertFalse(again.json()["newly"])                             # a second press sends nothing more
-        self.assertTrue(self.client.get("/access/approval", params={"token": token}).json()["approved"])
-        for bad in ("forged", jwt.encode({"purpose": "citely-access-approval", "email": "x@y.org", "exp": 1}, SECRET, algorithm="HS256")):
-            self.assertEqual(self.client.get("/access/approval", params={"token": bad}).status_code, 400)
-            self.assertEqual(self.client.post("/access/approval", json={"token": bad}).status_code, 400)
-
-    def test_one_click_approval_end_to_end(self):
-        # Links already sent before the move to the site still work.
-        token = self.request_access()
-        page = self.client.get("/access/approve", params={"token": token})
-        self.assertEqual(page.status_code, 200)
-        self.assertIn("Approve access?", page.text)
-        self.assertIn("judge@example.org", page.text)
-        self.assertFalse(db.is_access_approved("judge@example.org"))       # opening the link approves nobody
-        done = self.client.post("/access/approve", data={"token": token})
-        self.assertIn("can now create an account", done.text)
-        self.assertTrue(db.is_access_approved("judge@example.org"))
-        invite = self.mail.begin_send.call_args.args[0]
-        self.assertEqual(invite["recipients"]["to"], [{"address": "judge@example.org"}])
-        self.assertIn("/signin/?mode=signup", invite["content"]["plainText"])
-        self.assertEqual(self.client.post("/auth/signup", json={"email": "judge@example.org", "password": STRONG}).status_code, 201)
-        again = self.client.post("/access/approve", data={"token": token})
-        self.assertIn("already approved", again.text)
-
-    def test_forged_or_expired_links_approve_nobody(self):
-        for token in ("", "forged", jwt.encode({"purpose": "citely-access-approval", "email": "x@y.org", "exp": 1}, SECRET, algorithm="HS256")):
-            with self.subTest(token=token[:12]):
-                self.assertEqual(self.client.get("/access/approve", params={"token": token}).status_code, 400)
-                self.assertEqual(self.client.post("/access/approve", data={"token": token}).status_code, 400)
-        with db._connect() as conn:
-            self.assertEqual(conn.execute("SELECT COUNT(*) FROM access_approvals").fetchone()[0], 0)
-
-    def test_approval_page_escapes_the_address(self):
-        token = ac.approval_token("<script>alert(1)</script>@x.org")
-        page = self.client.get("/access/approve", params={"token": token})
-        self.assertNotIn("<script>alert(1)", page.text)
-
 
 # --------------------------------------------------------------------------- #
 # Usage limits
@@ -368,7 +318,7 @@ class UsageLimitsTest(Isolated):
         with self.assertRaises(db.UsageLimitReached) as caught:
             usage.reserve(self.user, usage.UPLOAD)          # this person has used nothing, but today's 3 are gone
         self.assertEqual(caught.exception.scope, "daily")
-        with patch("APP.usage.today", return_value="2999-01-01"):
+        with patch("APP.accounts.usage.today", return_value="2999-01-01"):
             usage.reserve(self.user, usage.UPLOAD)          # a new day, a new allowance
 
     def test_simultaneous_requests_never_exceed_a_limit(self):

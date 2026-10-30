@@ -1,5 +1,5 @@
 # Domains that are never treated as temporary / disposable, whatever any
-# imported list says (APP/disposable.py). Mainstream mailbox providers whose
+# imported list says (APP/accounts/disposable.py). Mainstream mailbox providers whose
 # users are real people, and the free alias/forwarding services that deliver
 # to a person's permanent inbox. A subdomain matches its parent.
 #

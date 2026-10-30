@@ -14,8 +14,8 @@ import { whilePresent } from "@/lib/presence.mjs";
 import { capacityGuide, formatMb } from "@/lib/capacity.mjs";
 
 type Section = "overview" | "traffic" | "limits" | "pending" | "users" | "activity" | "requests" | "samples" | "database" | "server";
-const SECTIONS: [Section, string][] = [["overview", "Overview"], ["traffic", "Traffic"], ["limits", "Limits"], ["pending", "Pending review"], ["users", "Users"], ["activity", "Activity"],
-  ["requests", "Demo requests"], ["samples", "Samples"], ["database", "Database"], ["server", "Server"]];
+const SECTIONS: [Section, string][] = [["overview", "Overview"], ["pending", "Pending review"], ["requests", "Demo requests"], ["users", "Users"], ["activity", "Activity"],
+  ["traffic", "Traffic"], ["limits", "Limits"], ["samples", "Samples"], ["database", "Database"], ["server", "Server"]];
 
 // ---- formatting ---------------------------------------------------------------
 
@@ -83,17 +83,17 @@ function Loading() {
 
 /** One series of daily counts as thin bars, with a hover readout and a table
  *  for screen readers. Each chart is its own measure (no shared scale). */
-function DailyBars({ title, days, field }: { title: string; days: any[]; field: string }) {
+function DailyBars({ title, days, field, wide = false }: { title: string; days: any[]; field: string; wide?: boolean }) {
   const [hover, setHover] = useState<number | null>(null);
   const values = days.map((d) => Number(d[field]) || 0);
   const max = Math.max(1, ...values), total = values.reduce((a, b) => a + b, 0);
-  const W = 280, H = 84, gap = 2, bw = (W - gap * (values.length - 1)) / Math.max(1, values.length);
+  const W = wide ? 1200 : 280, H = wide ? 220 : 84, gap = 2, bw = (W - gap * (values.length - 1)) / Math.max(1, values.length);
   const shown = hover ?? values.length - 1;
   return (
     <figure className="adm-chart">
       <figcaption><span className="adm-label">{title}</span><strong>{total}</strong><small>in {days.length} days</small></figcaption>
       <div className="adm-chart-read" aria-hidden="true">{days[shown] ? `${new Date(days[shown].day).toLocaleDateString([], { day: "numeric", month: "short" })}: ${values[shown]}` : ""}</div>
-      <svg viewBox={`0 0 ${W} ${H + 1}`} role="img" aria-label={`${title}: ${total} over ${days.length} days, most ${max} on one day`} onMouseLeave={() => setHover(null)}>
+      <svg viewBox={`0 0 ${W} ${H + 1}`} preserveAspectRatio={wide ? "none" : undefined} role="img" aria-label={`${title}: ${total} over ${days.length} days, most ${max} on one day`} onMouseLeave={() => setHover(null)}>
         <line x1="0" x2={W} y1={H + 0.5} y2={H + 0.5} className="adm-axis" />
         {values.map((v, i) => {
           const h = v ? Math.max(2, (v / max) * (H - 4)) : 0;
@@ -368,7 +368,9 @@ function useLiveRefresh(reload: () => unknown, enabled = true) {
 
 // ---- sections ---------------------------------------------------------------
 
-function Overview({ env, onNotices }: { env: AdminEnv; onNotices: () => void }) {
+function Overview({ env, onNotices, onOpen }: { env: AdminEnv; onNotices: () => void; onOpen: (section: Section) => void }) {
+  const [metric, setMetric] = useState("questions");
+  const metrics: Record<string, string> = { signups: "Sign-ups", uploads: "Uploads", questions: "Questions", requests: "API requests" };
   const { data, error, busy, reload } = useLoad(view.overview(env), [env.id]);
   useLiveRefresh(reload);
   if (error) return <Problem error={error} retry={reload} />;
@@ -377,25 +379,39 @@ function Overview({ env, onNotices }: { env: AdminEnv; onNotices: () => void }) 
   return (
     <div className="adm-stack" aria-busy={busy}>
       <NotificationAlert key={env.id} env={env} onShow={onNotices} />
-      <div className="adm-tiles">
-        <Tile label="MEMBERS" value={u.members ?? u.total} note={`${u.new_24h} new today · ${u.new_7d} this week`} />
+      <p className="adm-muted">{u.by_status.pending + u.demo_requests_pending} people waiting for a decision in {env.name}.</p>
+      <div className="adm-paper-figs">
+        {[["signups", "MEMBERS", u.members ?? u.total, `${u.new_24h} new today · ${u.new_7d} this week`],
+          ["uploads", "DOCUMENTS", u.documents, `${today.uploads || 0} added today`],
+          ["questions", "QUESTIONS", u.questions, `${today.questions || 0} asked today`]].map(([key, label, value, note]) =>
+          <button key={key} className={"adm-paper-fig " + (metric === key ? "on" : "")} aria-pressed={metric === key} onClick={() => setMetric(String(key))}>
+            <Tile label={String(label)} value={value} note={note} />
+          </button>)}
         <Tile label="ONLINE NOW" value={u.online_now} note={`${u.active_24h} active in 24 h`} />
-        <Tile label="PENDING REVIEW" value={u.by_status.pending} note={`${u.by_status.declined} declined · ${u.by_status.suspended} suspended`} />
-        <Tile label="DEMO REQUESTS" value={u.demo_requests_pending} note={`${u.demo_requests_total} in total`} />
-        <Tile label="DOCUMENTS" value={u.documents} note={`${today.uploads || 0} added today`} />
-        <Tile label="QUESTIONS" value={u.questions} note={`${today.questions || 0} asked today`} />
       </div>
-      <div className="adm-charts">
-        <DailyBars title="UPLOADS" days={days} field="uploads" />
-        <DailyBars title="QUESTIONS" days={days} field="questions" />
-        <DailyBars title="SIGN-UPS" days={days} field="signups" />
-        <DailyBars title="API REQUESTS" days={days} field="requests" />
-      </div>
-      <div className="adm-card">
-        <span className="adm-label">LIMITS · {lim.enabled ? "ON" : "OFF"}</span>
-        <p className="adm-muted">Each account: {lim.uploads_per_account} uploads and {lim.questions_per_account} questions {lim.period === "daily" ? "a day" : "in total"}, files up to {lim.max_upload_mb} MB and {lim.max_pages} pages.
-          Everyone together, per day: {lim.uploads_per_day} uploads ({data.usage_today?.upload ?? 0} used today) and {lim.questions_per_day} questions ({data.usage_today?.question ?? 0} used today).</p>
-        <p className="adm-muted">API errors today: {today.errors || 0}.</p>
+      <section className="adm-paper-section">
+        <header><span>A</span><h2>{metrics[metric]}, last {days.length} days</h2>
+          <div className="adm-seg" aria-label="Chart metric">{Object.entries(metrics).map(([key, label]) => <button key={key} className={metric === key ? "on" : ""} aria-pressed={metric === key} onClick={() => setMetric(key)}>{label}</button>)}</div>
+        </header>
+        <DailyBars wide key={metric} title={metrics[metric].toUpperCase()} days={days} field={metric} />
+      </section>
+      <section className="adm-paper-section">
+        <header><span>B</span><h2>Waiting for your decision</h2></header>
+        <div className="adm-paper-queue">
+          <Tile label="PENDING REVIEW" value={u.by_status.pending} note={`${u.by_status.declined} declined · ${u.by_status.suspended} suspended`} />
+          <button className="adm-btn" onClick={() => onOpen("pending")}>Review sign-ups →</button>
+          <Tile label="DEMO REQUESTS" value={u.demo_requests_pending} note={`${u.demo_requests_total} in total`} />
+          <button className="adm-btn" onClick={() => onOpen("requests")}>Review demo requests →</button>
+        </div>
+      </section>
+      <div className="adm-two">
+        <UptimeCard env={env} />
+        <div className="adm-card">
+          <span className="adm-label">LIMITS · {lim.enabled ? "ON" : "OFF"}</span>
+          <p className="adm-muted">Each account: {lim.uploads_per_account} uploads and {lim.questions_per_account} questions {lim.period === "daily" ? "a day" : "in total"}, files up to {lim.max_upload_mb} MB and {lim.max_pages} pages.
+            Everyone together, per day: {lim.uploads_per_day} uploads ({data.usage_today?.upload ?? 0} used today) and {lim.questions_per_day} questions ({data.usage_today?.question ?? 0} used today).</p>
+          <p className="adm-muted">API errors today: {today.errors || 0}.</p>
+        </div>
       </div>
     </div>
   );
@@ -1229,9 +1245,9 @@ function Console({ onSettled }: { onSettled: () => void }) {
   const signOut = () => { signOutOf(env.id); setState("signin"); };
 
   return (
-    <div className="adm">
+    <div className={"adm adm-paper env-" + (all ? "all" : env.id)}>
       <header className="adm-top">
-        <div className="adm-brand"><img src={asset("/branding/citely-04-app-tile.svg")} alt="" width="28" height="28" /><span>Citely <b>Admin</b></span></div>
+        <div className="adm-brand"><svg width="34" height="34" viewBox="24 24 204 208" aria-hidden="true"><path d="M208 32H108A76 76 0 0 0 32 108V148A76 76 0 0 0 108 224H208V188H108A40 40 0 0 1 68 148V108A40 40 0 0 1 108 68H208V32Z" fill="currentColor" /><path d="M172 108h48v40h-48Z" fill="#EF4D38" /></svg><span>Citely <b>Admin</b></span></div>
         <nav className="adm-envtabs" aria-label="Environment">
           {envs.map((e) => <button key={e.id} className={envId === e.id ? "on" : ""} aria-current={envId === e.id ? "page" : undefined} onClick={() => pick(e.id)}>{e.name}{tokenFor(e.id) ? <i className={"adm-dot" + (trouble[e.id] ? " warn" : "")} aria-label={trouble[e.id] ? `signed in; last check failed: ${trouble[e.id]}` : "signed in"} title={trouble[e.id] || undefined} /> : null}</button>)}
           {envs.length > 1 && <button className={all ? "on" : ""} aria-current={all ? "page" : undefined} onClick={() => pick("all")}>All environments</button>}
@@ -1241,6 +1257,7 @@ function Console({ onSettled }: { onSettled: () => void }) {
           <ThemeButton />
         </div>
       </header>
+      <div className="adm-paper-rule"><b>{all ? "All environments" : env.name + (env.site ? " · " + env.site.replace(/^https?:\/\//, "") : "")}</b><span>{all ? "Environment comparison" : "Administration"}</span></div>
       {all ? (
         <main className="adm-main wide">
           <div className="adm-head"><span className="adm-label">ADMIN</span><h1>All environments</h1><p className="adm-muted">Each is a separate server with its own database and accounts.</p></div>
@@ -1250,7 +1267,7 @@ function Console({ onSettled }: { onSettled: () => void }) {
         <div className="adm-body">
           {state === "ready" && (
             <nav className="adm-nav" aria-label="Sections">
-              {SECTIONS.map(([id, name]) => <button key={id} className={section === id ? "on" : ""} aria-current={section === id ? "page" : undefined} onClick={() => setSection(id)}>{name}</button>)}
+              {SECTIONS.map(([id, name], index) => <button key={id} className={section === id ? "on" : ""} aria-current={section === id ? "page" : undefined} onClick={() => setSection(id)}><span aria-hidden="true">{String(index + 1).padStart(2, "0")}</span>{name}</button>)}
             </nav>
           )}
           <main className="adm-main">
@@ -1272,7 +1289,7 @@ function Console({ onSettled }: { onSettled: () => void }) {
               {/* Keyed by environment: switching mounts the section afresh, so its
                   first paint is that environment's stored data, never a frame of the last one's. */}
               <Fragment key={env.id}>
-              {section === "overview" && <Overview env={env} onNotices={showNotices} />}
+              {section === "overview" && <Overview env={env} onNotices={showNotices} onOpen={setSection} />}
               {section === "traffic" && <Traffic env={env} />}
               {section === "limits" && <Limits env={env} />}
               {section === "pending" && <Users env={env} pendingOnly onNotices={showNotices} />}
@@ -1289,6 +1306,7 @@ function Console({ onSettled }: { onSettled: () => void }) {
           </main>
         </div>
       )}
+      <footer className="adm-paper-foot"><span>CITELY — GROUNDED ANSWERS, CITED.</span><span>Admin console</span></footer>
     </div>
   );
 }

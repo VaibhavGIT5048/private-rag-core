@@ -14,10 +14,11 @@ from unittest import mock
 import httpx
 from fastapi.testclient import TestClient
 
-from APP import db, jobs
+from APP import db
+from APP.ops import jobs
 from APP import main as main_module
 from APP.auth import get_current_user
-from APP.health import DependencyMonitor
+from APP.ops.health import DependencyMonitor
 from APP.main import app
 
 
@@ -72,7 +73,7 @@ class DependencyMonitorTests(unittest.TestCase):
     def test_stale_result_degrades_to_unknown(self):
         m = DependencyMonitor(1)
         m.check_once(_Service())
-        with mock.patch("APP.health.monotonic", return_value=time.monotonic() + 10):
+        with mock.patch("APP.ops.health.monotonic", return_value=time.monotonic() + 10):
             snap = m.snapshot()
         self.assertEqual(snap["readiness"], "starting")
         self.assertTrue(all(d["state"] == "unknown" for d in snap["dependencies"].values()))

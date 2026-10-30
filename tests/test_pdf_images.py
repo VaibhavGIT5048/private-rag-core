@@ -3,14 +3,13 @@ pages is read once, each place it appears keeps its own location, and the limit 
 pictures. The PDF is built by hand (no PDF library needed): page 1 has a logo, page 2 has the
 same logo again plus a different picture drawn inside a form, a 4x4 spacer sits beside them."""
 
-import io
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from APP import db
-from APP.extraction import inventory, store
+from APP.extraction import inventory
 
 
 def image_object(width, height, colour):

@@ -45,11 +45,6 @@ CREATE TABLE IF NOT EXISTS extraction_cache (
 );
 """
 
-def initialize():
-    with db._connect() as conn:
-        conn.executescript(SCHEMA)
-
-
 def identity(*parts):
     return str(uuid5(NAMESPACE_URL, json.dumps(parts, sort_keys=True, ensure_ascii=False)))
 

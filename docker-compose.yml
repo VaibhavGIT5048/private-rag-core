@@ -72,21 +72,6 @@ services:
     networks:
       - rag-net
 
-  frontend:
-    image: private-rag-core-frontend:latest
-    build:
-      context: .
-      dockerfile: docker/Dockerfile.frontend
-      args:
-        BASE_PATH: ""
-        NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-http://localhost:8000}
-        NEXT_PUBLIC_SITE_URL: ${NEXT_PUBLIC_SITE_URL:-https://vaibhavgit5048.github.io/private-rag-core/}
-    restart: unless-stopped
-    ports:
-      - "3000:3000"
-    networks:
-      - rag-net
-
 networks:
   rag-net:
     driver: bridge

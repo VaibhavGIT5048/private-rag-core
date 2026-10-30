@@ -69,55 +69,6 @@ export function ThemeButton() {
     </button>
   );
 }
-export function MarketingHeader() {
-  const path = usePathname();
-  const menu = useRef<HTMLDetailsElement>(null);
-  useEffect(() => {
-    if (menu.current) menu.current.open = false;
-  }, [path]);
-  useEffect(() => {
-    const dismiss = (event: PointerEvent) => {
-      if (menu.current && !menu.current.contains(event.target as Node)) menu.current.open = false;
-    };
-    const escape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && menu.current?.open) {
-        menu.current.open = false;
-        menu.current.querySelector('summary')?.focus();
-      }
-    };
-    document.addEventListener('pointerdown', dismiss);
-    document.addEventListener('keydown', escape);
-    return () => {
-      document.removeEventListener('pointerdown', dismiss);
-      document.removeEventListener('keydown', escape);
-    };
-  }, []);
-  return (
-    <header className="site-header marketing-header">
-      <Logo />
-      <nav aria-label="Main navigation">
-        <Link href="/#product">Product</Link>
-        <Link href="/#workflow">How it works</Link>
-        <Link href="/#faq">Questions</Link>
-        <details className="learn-menu" ref={menu}>
-          <summary>Learn <span aria-hidden="true">⌄</span></summary>
-          <div className="learn-menu-links" onClick={() => { if (menu.current) menu.current.open = false; }}>
-            <Link href="/how-it-works/">How Citely works</Link>
-            <Link href="/features/document-chat/">Document chat</Link>
-            <Link href="/features/source-citations/">Source citations</Link>
-            <Link href="/documentation/">Documentation</Link>
-            <Link href="/about/">About Citely</Link>
-          </div>
-        </details>
-      </nav>
-      <div className="nav-actions">
-        <ThemeButton />
-        {!OPEN_SIGNUP && <Link className="btn outline small nav-request" href="/try-demo/">Request demo <span>↗</span></Link>}
-        <Link className="btn primary small" href="/signin/?mode=signup">Sign up <span>↗</span></Link>
-      </div>
-    </header>
-  );
-}
 const ADMIN_SITE = process.env.NEXT_PUBLIC_ADMIN_SITE === "true";
 export function Shell({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null),
@@ -128,11 +79,10 @@ export function Shell({ children }: { children: ReactNode }) {
   const path = usePathname();
   const normalizedPath = path.replace(/\/$/, '');
   const originalPage = normalizedPath === '' || ['/privacy', '/try-demo', '/verify-ai-answers', '/rag-vs-chatbot', '/ai-document-question-answering', '/document-chat-source-citations', '/evidence-grounded-research-assistant', '/about', '/how-it-works', '/features/document-chat', '/features/source-citations', '/faq', '/blog', '/documentation'].includes(normalizedPath) || normalizedPath.startsWith('/blog/') || normalizedPath.startsWith('/documentation/');
-  const marketingPage = ['/try-demo', '/privacy', '/how-it-works', '/features/document-chat', '/features/source-citations', '/about'].includes(normalizedPath) || normalizedPath === '/documentation' || normalizedPath.startsWith('/documentation/');
   // The admin console (admin.citelyapp.tech, or /admin locally) runs its own
   // sessions per environment: no site header, no session read, no server checks.
   const adminPage = ADMIN_SITE || normalizedPath === '/admin' || normalizedPath.startsWith('/admin/');
-  const publicPage = path === "/" || marketingPage || originalPage || adminPage;
+  const publicPage = path === "/" || originalPage || adminPage;
   const hasOwnHeader = path === "/" || ["/signin", "/verify-email", "/forgot-password", "/reset-password", "/auth/callback", "/home", "/workbench", "/review"].includes(path.replace(/\/$/, ""));
   const router = useRouter();
   useEffect(() => {
@@ -188,8 +138,7 @@ export function Shell({ children }: { children: ReactNode }) {
       <a className="skip-link" href="#main-content">
         Skip to content
       </a>
-      {marketingPage && !originalPage && <MarketingHeader />}
-      {!hasOwnHeader && !marketingPage && !originalPage && <header className="site-header">
+      {!hasOwnHeader && !originalPage && <header className="site-header">
         <Logo />
         <nav aria-label="Main navigation">
           <Link href="/#product">Product</Link>

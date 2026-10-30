@@ -1,8 +1,8 @@
 import time
 import unittest
 
-from APP import jobs
-from APP.jobs import JobStore
+from APP.ops import jobs
+from APP.ops.jobs import JobStore
 
 
 class JobStoreTests(unittest.TestCase):

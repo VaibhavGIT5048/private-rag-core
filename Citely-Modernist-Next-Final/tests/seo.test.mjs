@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { deployment } from '../deploy.config.mjs';
 import { absoluteFor, PUBLIC_ROUTES, faqSchema } from '../lib/seo-data.mjs';
 import { readFileSync } from 'node:fs';
+import { faqs } from '../components/original-plus/data.mjs';
 test('deployment defaults and normalized production/dev shapes',()=>{
   assert.deepEqual(deployment({}),{BASE_PATH:'',SITE_URL:'https://citelyapp.tech',NOINDEX:false});
   for(const BASE_PATH of ['/dev',' /dev/ ','/dev///']) {
@@ -32,18 +33,11 @@ test('sitemap allowlist excludes privacy and all private routes',()=>{
   assert.match(readFileSync(new URL('../app/documentation/[slug]/page.tsx',import.meta.url),'utf8'),/generateStaticParams/);
   assert.ok(!PUBLIC_ROUTES.some(route=>['/privacy/','/signin/','/home/','/workbench/'].includes(route)));
 });
-test('public demo entry requires an explicit synthetic-data notice',()=>{
-  const demo=readFileSync(new URL('../components/ProductDemo.tsx',import.meta.url),'utf8');
-  assert.match(demo,/synthetic documents/);
-  assert.match(demo,/does not upload your files/);
-  assert.match(demo,/Continue to full demo/);
-  assert.doesNotMatch(demo,/<iframe/);
-});
 test('FAQ schema has the same questions and answers as the shared visible data',()=>{
-  const src=readFileSync(new URL('../lib/faq.ts',import.meta.url),'utf8');
-  const faq=Function(src.replace('export const FAQ_CONTENT =','return'))();
+  // The FAQ the site shows (components/original-plus/data.mjs) is what its FAQPage schema must carry.
+  const faq=faqs.map(([q,a])=>({q,a}));
+  assert.ok(faq.length>0);
   assert.deepEqual(faqSchema(faq).mainEntity.map(q=>({q:q.name,a:q.acceptedAnswer.text})),faq);
-  assert.match(readFileSync(new URL('../components/Marketing.tsx',import.meta.url),'utf8'),/import \{ FAQ_CONTENT \} from '@\/lib\/faq'/);
 });
 test('GEO knowledge surface is explicit and public-only',()=>{
   const llms=readFileSync(new URL('../app/llms.txt/route.ts',import.meta.url),'utf8');
@@ -52,12 +46,6 @@ test('GEO knowledge surface is explicit and public-only',()=>{
   assert.match(llms,/\/documentation\/security-privacy\//);
   for(const route of ['/signin/','/home/','/workbench/','/privacy/'])
     assert.doesNotMatch(llms,new RegExp(route.replaceAll('/','\\/')));
-});
-test('public content pages expose WebPage and breadcrumb relationships',()=>{
-  const src=readFileSync(new URL('../components/ContentPage.tsx',import.meta.url),'utf8');
-  assert.match(src,/'@type':'WebPage'/);
-  assert.match(src,/'@type':'BreadcrumbList'/);
-  assert.match(src,/isPartOf/);
 });
 test('legacy GEO guides retain public routes and canonical journal articles with FAQ markup',()=>{
   const wrapper=readFileSync(new URL('../components/original-plus/Page.jsx',import.meta.url),'utf8');

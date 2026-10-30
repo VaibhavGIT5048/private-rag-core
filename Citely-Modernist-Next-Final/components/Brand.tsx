@@ -7,6 +7,3 @@ export function Brand({ decorative = false }: { decorative?: boolean }) {
     <img className="source-point-dark" src={asset('/branding/citely-03-night.svg')} width="674" height="256" alt="" />
   </span>;
 }
-export function BrandIcon() {
-  return <img className="source-point-icon" src={asset('/branding/citely-04-app-tile.svg')} width="256" height="256" alt="" aria-hidden="true" />;
-}

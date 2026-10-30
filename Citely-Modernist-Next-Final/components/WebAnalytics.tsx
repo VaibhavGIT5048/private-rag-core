@@ -8,7 +8,7 @@ import { useEffect } from "react";
 import { usePathname } from "next/navigation";
 
 const TOKEN = process.env.NEXT_PUBLIC_CF_BEACON_TOKEN || "";
-const NEVER = ["/auth/callback", "/reset-password", "/verify-email", "/approve", "/admin"];
+const NEVER = ["/auth/callback", "/reset-password", "/verify-email", "/admin"];
 
 export const countsPage = (path: string) => {
   const p = path.replace(/\/+$/, "") || "/";

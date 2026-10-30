@@ -7,7 +7,8 @@ import time
 import unittest
 from unittest.mock import patch
 
-from APP import auth, db, presence
+from APP import auth, db
+from APP.accounts import presence
 from tests.test_admin import ADMIN, STRONG, Base
 
 BROWSER, OTHER_BROWSER = "browser-aaaa", "browser-bbbb"
@@ -49,12 +50,6 @@ class PresenceApiTest(Base):
         self.assertEqual(self.state(ADMIN), "offline")              # the admin isn't "online" just for using the console
         self.assertEqual(self.online_now(), 0)
 
-    def test_the_previous_releases_heartbeat_records_the_visit_but_not_presence(self):
-        r = self.client.post("/me/heartbeat", headers=self.headers(self.member), json={"first": True})
-        self.assertEqual(r.status_code, 200)
-        self.assertEqual(len(self.events("session.start")), 1)
-        self.assertEqual(self.state(), "offline")
-
     def test_an_active_tab_is_online_and_sets_last_seen(self):
         self.assertEqual(self.signal("active").status_code, 204)
         row = self.row()
@@ -67,10 +62,10 @@ class PresenceApiTest(Base):
         more: offline once the 150-second window passes."""
         self.signal("active")
         later = time.time() + presence.ONLINE_SECONDS + 1
-        with patch("APP.presence.time.time", return_value=later):
+        with patch("APP.accounts.presence.time.time", return_value=later):
             self.assertEqual(self.state(), "offline")
             self.assertEqual(self.online_now(), 0)
-        with patch("APP.presence.time.time", return_value=time.time() + presence.ONLINE_SECONDS - 5):
+        with patch("APP.accounts.presence.time.time", return_value=time.time() + presence.ONLINE_SECONDS - 5):
             self.assertEqual(self.state(), "online")
 
     # -- leaving and coming back ----------------------------------------------------
@@ -91,7 +86,7 @@ class PresenceApiTest(Base):
     def test_away_turns_into_last_seen_after_half_an_hour(self):
         self.signal("active")
         self.signal("hidden")
-        with patch("APP.presence.time.time", return_value=time.time() + presence.AWAY_MINUTES * 60 + 1):
+        with patch("APP.accounts.presence.time.time", return_value=time.time() + presence.AWAY_MINUTES * 60 + 1):
             self.assertEqual(self.state(), "offline")
 
     def test_closing_the_tab_is_offline_at_once(self):
@@ -219,7 +214,7 @@ class PresenceApiTest(Base):
 class PresenceUnitTest(unittest.TestCase):
     def setUp(self):
         presence.reset()
-        patcher = patch("APP.presence.db.touch_last_seen")
+        patcher = patch("APP.accounts.presence.db.touch_last_seen")
         self.touch = patcher.start()
         self.addCleanup(patcher.stop)
 

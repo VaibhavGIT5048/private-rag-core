@@ -606,26 +606,3 @@ export async function queryStream(documentId: string, question: string, topK: nu
     clearTimeout(timer)
   }
 }
-
-/** `account`: the address already has an account (pending or declined) that approving lets in. */
-export type ApprovalStatus = { email: string; approved: boolean; newly?: boolean; account?: boolean }
-
-/** The approve page (citelyapp.tech/approve/): who the link is for, and
- *  whether they already have access. Looking approves nobody. */
-export function getApproval(token: string) {
-  return request<ApprovalStatus>(`${ROUTES.accessApproval}?token=${encodeURIComponent(token)}`, {
-    method: 'GET',
-    timeout: TIMEOUTS.auth,
-    skipAuthRedirect: true,
-  })
-}
-
-export function approveAccess(token: string) {
-  return request<ApprovalStatus>(ROUTES.accessApproval, {
-    method: 'POST',
-    headers: jsonHeaders,
-    body: JSON.stringify({ token }),
-    timeout: TIMEOUTS.auth,
-    skipAuthRedirect: true,
-  })
-}

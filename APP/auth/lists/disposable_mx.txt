@@ -4,7 +4,7 @@
 # of domains falls behind. Their new domains still point their MX records at
 # the same few mail servers, so an address whose domain's mail goes to one of
 # these servers is refused even when the domain itself is on no list
-# (APP/disposable.py, infrastructure_match).
+# (APP/accounts/disposable.py, infrastructure_match).
 #
 # How it was built (2026-10-11), with scripts/disposable_mx_survey.py:
 #   - resolved MX (A as the fallback) and the mail servers' addresses for
@@ -30,7 +30,7 @@
 # IONOS, OVH, Gandi, Rackspace, Strato, Timeweb, Spaceship, Regery, ImprovMX,
 # ForwardEmail, Cloudflare Email Routing, Mailgun, Amazon SES, SendGrid,
 # AWS Global Accelerator and parking hosts. Real organisations use them; the
-# domain list catches the disposable domains there. APP/disposable.py also
+# domain list catches the disposable domains there. APP/accounts/disposable.py also
 # refuses to treat any of them as disposable infrastructure, whatever this
 # file says.
 #

@@ -9,9 +9,6 @@ export const SITE_URL =
   process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/+$/, '') ||
   'https://vaibhavgit5048.github.io/private-rag-core'
 
-export const REPO_URL =
-  'https://github.com/VaibhavGIT5048/private-rag-core'
-
 // GitHub Pages serves this app from a subpath; a plain `<video src="/x.mp4">`
 // or similar literal string is NOT rewritten for that the way next/image is,
 // so any reference to a file under public/ must go through this helper.
@@ -67,7 +64,6 @@ export const ROUTES = {
   authAcceptPrivacyPolicy: '/auth/accept-privacy-policy',
   authRequestPasswordReset: '/auth/request-password-reset',
   authResetPassword: '/auth/reset-password',
-  accessApproval: '/access/approval',
 } as const
 
 // /health is cheap (server-side cached) but crosses the network; ingest runs one
@@ -93,13 +89,6 @@ export const INGEST_DEFAULTS = {
   qualityThreshold: 4.0,
   topK: 4,
 } as const
-
-// Mirrors the backend parser router's supported extensions.
-export const ACCEPTED_EXTENSIONS = [
-  '.pdf', '.txt', '.md', '.csv', '.json',
-  '.docx', '.pptx', '.xlsx',
-  '.png', '.jpg', '.jpeg', '.webp',
-] as const
 
 export const STORAGE_KEYS = {
   theme: 'rag.theme',

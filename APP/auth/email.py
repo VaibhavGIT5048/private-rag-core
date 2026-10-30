@@ -103,7 +103,7 @@ def _confirm_in_background(poller, to_address: str, kind: str, on_outcome: Outco
             if on_outcome is not None:
                 _report(on_outcome, False, reason, message_id, kind)
             else:
-                from APP import activity
+                from APP.ops import activity
                 activity.record("email.failed", email=to_address, detail={"kind": kind, "error": reason})
             return
         logger.info("email_sent", kind=kind, message_id=message_id)

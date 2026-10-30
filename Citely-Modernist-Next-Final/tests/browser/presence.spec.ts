@@ -142,7 +142,7 @@ test('signing out from the site header also ends presence, without a workspace o
   await page.goto('studio.html?space=org');
   await expect.poll(() => api.online()).toBe(true);
   const browser = api.presence[0].browser;
-  await page.goto('approve/');
+  await page.goto('404.html');                  // the generic site header (and its Sign out) shows on the not-found page
   await page.getByRole('banner').getByRole('button', {name: 'Sign out'}).click();
   await expect.poll(() => api.presence.at(-1)).toMatchObject({state: 'signed_out', browser});
   expect(api.online()).toBe(false);

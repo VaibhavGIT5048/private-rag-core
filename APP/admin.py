@@ -24,14 +24,16 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from APP import access_control as ac
-from APP import activity, db, presence, traffic, uptime, usage
-from APP.refreshing import Refreshing
+from APP.accounts import access_control as ac
+from APP import db
+from APP.ops import activity, traffic, uptime
+from APP.accounts import presence, usage
+from APP.ops.refreshing import Refreshing
 from APP.auth import generate_reset_token, get_current_user, hash_reset_token
 from APP.auth import email as mail
-from APP import demo_access
-from APP.account_access import mask_email
-from APP.demo_access import _send, approve_email
+from APP.accounts import demo_access
+from APP.accounts.account_access import mask_email
+from APP.accounts.demo_access import _send, approve_email
 from APP.rag import originals
 from APP.rag.vector_store import document_index_dir
 
