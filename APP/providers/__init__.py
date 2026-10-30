@@ -5,7 +5,7 @@ from APP.providers.chat import (
     OpenAIChatProvider,
     build_default_chat_provider,
 )
-from APP.providers.embedding import BgeEmbeddingProvider, EmbeddingProvider, OpenAIEmbeddingProvider, build_default_embedding_provider
+from APP.providers.embedding import BgeEmbeddingProvider, EmbeddingProvider, build_default_embedding_provider
 
 __all__ = [
     "ChatProvider",
@@ -15,6 +15,5 @@ __all__ = [
     "build_default_chat_provider",
     "EmbeddingProvider",
     "BgeEmbeddingProvider",
-    "OpenAIEmbeddingProvider",
     "build_default_embedding_provider",
 ]

@@ -170,7 +170,7 @@ const signedIn = (page: Page) => page.addInitScript(t => { localStorage.setItem(
 test('signs in with the emailed code, keeps this browser trusted, and shows the overview', async ({page}) => {
   const api = await adminApi(page);
   await page.goto('admin/');
-  await expect(page.locator('.marketing-header, .site-header')).toHaveCount(0);   // the console has its own header
+  await expect(page.locator('.site-header')).toHaveCount(0);   // the console has its own header
   await expect(page.getByRole('heading', {name: 'Sign in to This site.'})).toBeVisible();
   await page.getByLabel('Email').fill(ADMIN);
   await page.getByLabel('Password').fill('wrong-password');

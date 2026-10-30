@@ -370,30 +370,6 @@ class CloudflareEmbeddingProvider(EmbeddingProvider):
         return self.embed_documents([text])[0]
 
 
-class OpenAIEmbeddingProvider(EmbeddingProvider):
-    """BYO-key — constructed per-request from a header, never persisted."""
-
-    def __init__(self, api_key: str | None, model: str = DEFAULT_BYO_EMBEDDING_MODEL):
-        self.api_key = api_key
-        self.model = model
-        self._backend = None
-
-    def _load(self):
-        if self._backend is None:
-            from langchain_openai import OpenAIEmbeddings
-
-            self._backend = OpenAIEmbeddings(model=self.model, api_key=self.api_key)
-        return self._backend
-
-    def embed_documents(self, texts: list[str]) -> list[list[float]]:
-        if not texts:
-            return []
-        return self._load().embed_documents(texts)
-
-    def embed_query(self, text: str) -> list[float]:
-        return self._load().embed_query(text)
-
-
 class UnavailableEmbeddingProvider(EmbeddingProvider):
     """Stands in when embeddings aren't configured, so the app still starts
     (health checks, sign-in, the workspace) and only embedding fails, with

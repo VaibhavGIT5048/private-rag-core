@@ -5,18 +5,16 @@ Real tokens, isolated database, stubbed email (each sent message captured).
 
 import os
 import tempfile
-import time
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
-from urllib.parse import unquote
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
 import APP.rag  # noqa: F401 — import order the app uses
-from APP import access_control as ac
-from APP import account_access as access
-from APP import activity, auth, db, presence
+from APP.accounts import account_access as access
+from APP import auth, db
+from APP.accounts import presence
 from APP.main import app, limiter
 
 STRONG = "Velvet-Harbor-73x"
@@ -36,13 +34,13 @@ class Base(unittest.TestCase):
                                           "TURNSTILE_SECRET_KEY": "", "QUOTA_ENABLED": "false", "CITELY_DEMO_RECIPIENT": ADMIN,
                                           "ACS_SENDER_ADDRESS": "noreply@citely.test", "APP_PUBLIC_URL": "https://citelyapp.tech/dev/",
                                           "ACCESS_MODE": "review", "LOGIN_EMAIL_CODE": "on", **self.env}),
-                  patch("APP.access_control._domain_receives_mail", return_value=True),
+                  patch("APP.accounts.access_control._domain_receives_mail", return_value=True),
                   patch("APP.main.otp_email.send_otp_email", side_effect=lambda to, code: self.sent.append(("signup-code", to, code))),
                   patch("APP.main.otp_email.send_login_code_email", side_effect=lambda to, code: self.sent.append(("login-code", to, code))),
-                  patch("APP.demo_access.mail.send_new_account_review_email", side_effect=lambda admin, email, method, url, **kw: self.sent.append(("review", admin, (email, method, url)))),
-                  patch("APP.demo_access.mail.send_account_approved_email", side_effect=lambda to: self.sent.append(("approved", to, None))),
-                  patch("APP.demo_access.mail.send_account_declined_email", side_effect=lambda to: self.sent.append(("declined", to, None))),
-                  patch("APP.demo_access.mail.send_message", side_effect=lambda to, subject, *a, **k: self.sent.append(("invite", to, subject)))):
+                  patch("APP.accounts.demo_access.mail.send_new_account_review_email", side_effect=lambda admin, email, method, url, **kw: self.sent.append(("review", admin, (email, method, url)))),
+                  patch("APP.accounts.demo_access.mail.send_account_approved_email", side_effect=lambda to: self.sent.append(("approved", to, None))),
+                  patch("APP.accounts.demo_access.mail.send_account_declined_email", side_effect=lambda to: self.sent.append(("declined", to, None))),
+                  patch("APP.accounts.demo_access.mail.send_message", side_effect=lambda to, subject, *a, **k: self.sent.append(("invite", to, subject)))):
             p.start()
             self.addCleanup(p.stop)
         db.init_db()
@@ -94,17 +92,6 @@ class ReviewTest(Base):
         r = self.login().json()
         self.assertEqual((r["status"], r["code_required"]), ("pending", False))
         self.assertIsNone(self.last("login-code"))
-
-    def test_the_approve_link_approves_the_account_and_tells_them(self):
-        self.signup_and_verify("new.person@example.org")
-        token = ac.approval_token("new.person@example.org")       # links in emails sent before the admin console
-        self.assertEqual(self.client.get("/access/approval", params={"token": token}).json(),
-                         {"email": "new.person@example.org", "approved": False, "account": True})
-        r = self.client.post("/access/approval", json={"token": token}).json()
-        self.assertEqual((r["newly"], r["account"]), (True, True))
-        self.assertEqual(db.get_user_by_email("new.person@example.org")["status"], "approved")
-        self.assertEqual(self.last("approved")[1], "new.person@example.org")
-        self.assertIsNone(self.last("invite"))                          # not the "create your account" email
 
     def test_pre_approved_addresses_and_the_admin_start_approved(self):
         db.approve_access("asked.first@example.org")

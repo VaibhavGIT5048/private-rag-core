@@ -10,7 +10,6 @@ __pycache__/
 .git/
 .gitignore
 .vscode/
-.streamlit/
 .DS_Store
 
 # Secrets and local config — supplied at runtime via env_file, not baked into the image
@@ -36,8 +35,6 @@ docker/
 !docker/fetch_models.py
 
 # Frontend build artifacts and dependencies are recreated in the Docker build
-frontend/node_modules/
-frontend/.next/
 
 # Authoritative Citely frontend local build/cache files
 Citely-Modernist-Next-Final/node_modules/

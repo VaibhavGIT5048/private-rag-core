@@ -10,6 +10,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import AsyncIterator
 from uuid import uuid4
 
@@ -17,19 +18,19 @@ import structlog
 import uvicorn
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
-import html
-from urllib.parse import quote
 import sqlite3
 
-from APP import access_control as ac
-from APP import account_access as access
-from APP import activity, auth, db, email_policy, jobs, presence, usage
-from APP.health import DependencyMonitor
-from APP.demo_access import DemoRequest, approve_email, deliver_demo_request, notify_admin_of_pending_account
+from APP.accounts import access_control as ac
+from APP.accounts import account_access as access
+from APP import auth, db
+from APP.ops import activity, jobs
+from APP.accounts import email_policy, presence, usage
+from APP.ops.health import DependencyMonitor
+from APP.accounts.demo_access import DemoRequest, deliver_demo_request, notify_admin_of_pending_account
 from APP.rag import originals
 from APP.rag.evidence import LIMITED_CONTEXT, UNVERIFIED_ANSWER
 import shutil
@@ -42,7 +43,7 @@ from APP.providers.embedding import EmbeddingCapacityError
 from APP.auth import get_current_user
 from APP.auth.service import refuse_suspended
 from APP import admin as admin_api
-from APP.jobs import job_store
+from APP.ops.jobs import job_store
 from APP.schemas import (
     AuthTokenResponse,
     ChatTurnSummary,
@@ -50,12 +51,10 @@ from APP.schemas import (
     DocumentSummary,
     GoogleOAuthCallbackRequest,
     HealthStatus,
-    HeartbeatRequest,
     PresenceSignal,
     LoginCodeRequest,
     LoginCodeResendRequest,
     IngestJobStatus,
-    IngestResponse,
     LoginRequest,
     OAuthCallbackRequest,
     PrivacyPolicyAcceptanceResponse,
@@ -64,7 +63,6 @@ from APP.schemas import (
     RequestPasswordResetRequest,
     ResendOtpRequest,
     ResetPasswordRequest,
-    ApprovalRequest,
     SignupRequest,
     StateRecord,
     StateWriteRequest,
@@ -525,64 +523,6 @@ def create_app() -> FastAPI:
                             detail={"path": payload.path} if payload.path else None)
         return Response(status_code=204)
 
-    @app.post("/me/heartbeat")
-    def heartbeat(request: Request, payload: HeartbeatRequest | None = None, current_user=Depends(get_current_user)) -> dict:
-        """The previous release's keep-warm ping, still sent by workspace tabs
-        opened before an update until they reload. It records the visit but
-        not presence: those tabs never say when they are hidden or closed."""
-        if payload is not None and payload.first:
-            activity.record("session.start", request=request, user=current_user, timezone_name=payload.timezone,
-                            detail={"path": payload.path} if payload.path else None)
-        return {"ok": True, "status": current_user["status"]}
-
-    @app.post("/ingest", response_model=IngestResponse)
-    @limiter.limit(INGEST_RATE_LIMIT)
-    def ingest(
-        request: Request,
-        file: UploadFile = File(...),
-        chunk_size: int = Form(1000),
-        chunk_overlap: int = Form(150),
-        quality_threshold: float = Form(4.0),
-        current_user=Depends(get_current_user),
-    ) -> IngestResponse:
-        service = get_service(request)
-        _checked_upload_size(file)
-        payload = file.file.read()
-        if not payload:
-            raise HTTPException(status_code=400, detail="Uploaded file is empty")
-        if len(payload) > MAX_UPLOAD_BYTES:
-            raise HTTPException(
-                status_code=413,
-                detail=f"File exceeds the {MAX_UPLOAD_BYTES // (1024 * 1024)}MB upload limit",
-            )
-        _check_demo_document(current_user, payload, file.filename or "upload")
-        day = _reserve_or_429(current_user, usage.UPLOAD)
-
-        try:
-            response = service.ingest(
-                owner_id=current_user["id"],
-                filename=file.filename or "upload",
-                raw_bytes=payload,
-                chunk_size=chunk_size,
-                chunk_overlap=chunk_overlap,
-                quality_threshold=quality_threshold,
-                max_pages=usage.max_pages() if usage.is_limited(current_user) else None,
-            )
-        except BaseException as exc:
-            usage.release(current_user, usage.UPLOAD, day)
-            if isinstance(exc, db.StorageQuotaExceeded):
-                raise HTTPException(status_code=413, detail=str(exc)) from exc
-            if isinstance(exc, ValueError):
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
-            if isinstance(exc, RuntimeError):
-                raise HTTPException(status_code=422, detail=str(exc)) from exc
-            raise
-
-        activity.record("upload", request=request, user=current_user,
-                        detail={"kind": getattr(response, "file_type", None), "pages": getattr(response, "pages", None),
-                                "bytes": len(payload), "source": "upload"})
-        return response.model_copy(update={"request_id": getattr(request.state, "request_id", response.request_id)})
-
     @app.post("/ingest/async", response_model=IngestJobStatus, status_code=202)
     @limiter.limit(INGEST_RATE_LIMIT)
     def ingest_async(
@@ -604,7 +544,7 @@ def create_app() -> FastAPI:
         on top — so large documents need a path that isn't bounded by an HTTP
         timeout at all.
         """
-        service = get_service(request)
+        get_service(request)          # refuse before spooling the upload when the service is not ready
         _checked_upload_size(file)
         # A queued job waits for a worker as a temp file on the container's own
         # disk (not the SMB share), so a burst of uploads doesn't hold every
@@ -858,76 +798,6 @@ def create_app() -> FastAPI:
         if status is None:
             raise HTTPException(status_code=404, detail="Not found")
         return {"status": status}
-
-    def _public_url(request: Request, path: str) -> str:
-        # This API's own address as the browser sees it (TLS ends at the
-        # ingress, so the scheme seen here would be http).
-        host = request.headers.get("host", "")
-        scheme = "http" if host.startswith(("localhost", "127.0.0.1", "testserver")) else "https"
-        return f"{scheme}://{host}{path}"
-
-    def _page(title: str, body: str, status: int = 200) -> HTMLResponse:
-        return HTMLResponse(status_code=status, headers={"Cache-Control": "no-store", "X-Robots-Tag": "noindex"}, content=f"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="robots" content="noindex"><title>{html.escape(title)} · Citely</title>
-<style>body{{margin:0;min-height:100vh;display:grid;place-items:center;background:#f4f3ef;color:#202020;font:16px/1.55 -apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif}}
-main{{max-width:440px;margin:24px;padding:32px;background:#fff;border:1px solid #e2e0da;border-radius:14px}}
-h1{{font-size:1.25rem;margin:0 0 12px}} p{{margin:0 0 14px}} .muted{{color:#666;font-size:.9rem}}
-button{{font:inherit;font-weight:600;color:#fff;background:#e32c12;border:0;border-radius:999px;padding:11px 22px;cursor:pointer}}</style>
-</head><body><main><h1>{html.escape(title)}</h1>{body}</main></body></html>""")
-
-    @app.get("/access/approve", response_class=HTMLResponse)
-    def access_approve_page(token: str = "") -> HTMLResponse:
-        # Opening the link only shows a confirmation: mail scanners open links
-        # on their own, and must never approve anyone.
-        email_address = ac.email_from_approval_token(token)
-        if email_address is None:
-            return _page("Link expired or invalid", "<p>This approval link is invalid or has expired. Ask the person to request access again.</p>", 400)
-        safe = html.escape(email_address)
-        if _approval_state(email_address)["approved"]:
-            return _page("Already approved", f"<p><strong>{safe}</strong> already has access.</p>")
-        return _page("Approve access?", f"""<p>Allow <strong>{safe}</strong> to create a Citely account?</p>
-<form method="post" action="/access/approve" onsubmit="this.querySelector('button').disabled=true;this.querySelector('button').textContent='Approving…'"><input type="hidden" name="token" value="{html.escape(token)}">
-<button type="submit">Approve</button></form><p class="muted">They'll get an email inviting them to sign up.</p>""")
-
-    @app.post("/access/approve", response_class=HTMLResponse)
-    @limiter.limit("30/hour")
-    def access_approve(request: Request, token: str = Form("")) -> HTMLResponse:
-        email_address = ac.email_from_approval_token(token)
-        if email_address is None:
-            return _page("Link expired or invalid", "<p>This approval link is invalid or has expired. Ask the person to request access again.</p>", 400)
-        result = approve_email(email_address)
-        safe = html.escape(email_address)
-        if result["account"] and result["newly"]:
-            return _page("Approved", f"<p><strong>{safe}</strong> can now use their account. We've emailed them.</p>")
-        return _page("Approved", f"<p><strong>{safe}</strong> can now create an account. We've emailed them the sign-up link.</p>"
-                     if result["newly"] else f"<p><strong>{safe}</strong> was already approved.</p>")
-
-    @app.get("/access/approval")
-    def access_approval_status(token: str = "") -> dict:
-        """What the site's approve page shows first. Opening it approves
-        nobody: mail scanners open links on their own."""
-        email_address = ac.email_from_approval_token(token)
-        if email_address is None:
-            raise HTTPException(status_code=400, detail="This approval link is invalid or has expired. Ask the person to request access again.")
-        return {"email": email_address, **_approval_state(email_address)}
-
-    @app.post("/access/approval")
-    @limiter.limit("30/hour")
-    def access_approval(request: Request, payload: ApprovalRequest) -> dict:
-        email_address = ac.email_from_approval_token(payload.token)
-        if email_address is None:
-            raise HTTPException(status_code=400, detail="This approval link is invalid or has expired. Ask the person to request access again.")
-        result = approve_email(email_address)
-        return {"email": email_address, "approved": True, "newly": result["newly"], "account": result["account"]}
-
-    def _approval_state(email_address: str) -> dict:
-        """Approved means: an account that may use Citely, or (no account yet)
-        an address cleared to create one. A pending account is not approved."""
-        user = _find_user(email_address)
-        if user is not None:
-            return {"approved": user["status"] == "approved", "account": True}
-        return {"approved": db.is_access_approved(email_address), "account": False}
 
     @app.post("/auth/github/callback", response_model=AuthTokenResponse)
     def github_callback(request: Request, payload: OAuthCallbackRequest) -> AuthTokenResponse:
@@ -1497,42 +1367,6 @@ button{{font:inherit;font-weight:600;color:#fff;background:#e32c12;border:0;bord
             content_disposition_type="attachment",
             headers={"Cache-Control": "private, no-store"},
         )
-
-    @app.post("/documents/{document_id}/original")
-    def attach_document_original(
-        request: Request,
-        document_id: str,
-        file: UploadFile = File(...),
-        confirm: bool = Form(False),
-        current_user=Depends(get_current_user),
-    ) -> dict:
-        """Re-upload the original of a document ingested before originals were
-        kept. 409 (nothing changed) when it doesn't reproduce the stored
-        extraction, unless `confirm` is set."""
-        if not originals.ORIGINALS_ENABLED:
-            raise HTTPException(status_code=404, detail="Not available")
-        _checked_upload_size(file)
-        payload = file.file.read()
-        if not payload:
-            raise HTTPException(status_code=400, detail="Uploaded file is empty")
-        try:
-            result = get_service(request).attach_original(
-                document_id, current_user["id"], file.filename or "upload", payload, confirm=confirm
-            )
-        except FileNotFoundError as exc:
-            raise HTTPException(status_code=404, detail="Document not found") from exc
-        except FileExistsError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-        except db.StorageQuotaExceeded as exc:
-            raise HTTPException(status_code=413, detail=str(exc)) from exc
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        if not result["attached"]:
-            return JSONResponse(status_code=409, content={
-                "detail": "This file does not match the document as it was originally processed.",
-                **result,
-            })
-        return result
 
     @app.get("/documents/{document_id}/evidence")
     def evidence_status(document_id: str, current_user=Depends(get_current_user)):

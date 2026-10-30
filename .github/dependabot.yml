@@ -4,8 +4,7 @@ version: 2
 # Every update targets develop; changes reach main only through the normal
 # develop -> main promotion. (Security updates ignore target-branch and the
 # settings below; GitHub raises them against main.)
-# Only what is live is watched: frontend/ is a legacy copy nothing builds or
-# deploys, so it has no entry here.
+# Only what is live is watched.
 updates:
   # requirements-api.txt is what the API image installs.
   - package-ecosystem: pip
@@ -35,11 +34,7 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 3
-    # Dockerfile.api is the deployed image. node and nginx only appear in
-    # Dockerfile.frontend, which builds the legacy frontend/ for local compose.
-    ignore:
-      - dependency-name: "node"
-      - dependency-name: "nginx"
+    # Dockerfile.api is the deployed image.
     groups:
       docker:
         patterns: ["*"]

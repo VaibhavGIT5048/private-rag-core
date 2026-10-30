@@ -41,7 +41,6 @@ on:
   push:
     branches: [develop, main]
     paths:
-      - 'frontend/**'
       - 'Citely-Modernist-Next-Final/**'
       - '.github/workflows/deploy-frontend.yml'
   workflow_dispatch:

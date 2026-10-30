@@ -9,7 +9,7 @@ infrastructure, so a brand-new domain pointed at it is refused too.
 
 The counts are evidence, not the list: a person still reviews the top of the
 report and leaves out shared providers that real organisations use (the
-app's own guard, APP/disposable.py SHARED_MAIL_PROVIDERS, refuses them anyway).
+app's own guard, APP/accounts/disposable.py SHARED_MAIL_PROVIDERS, refuses them anyway).
 
     python scripts/disposable_mx_survey.py DOMAIN_FILE [DOMAIN_FILE ...] \
         [--sample 20000] [--workers 128] [--timeout 3] [--out survey.jsonl] [--top 80]

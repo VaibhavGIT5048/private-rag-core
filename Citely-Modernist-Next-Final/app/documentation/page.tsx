@@ -1,5 +1,4 @@
 import OriginalPage from "@/components/original-plus/Page";
-import { DOC_OVERVIEW } from '@/lib/documentation';
 import { pageMetadata } from '@/lib/seo';
-export const metadata=pageMetadata({route:'/documentation/',title:'Citely Documentation',description:DOC_OVERVIEW.description});
+export const metadata=pageMetadata({route:'/documentation/',title:'Citely Documentation',description:'A structured guide to Citely’s product, architecture, ingestion, retrieval, grounded answers, source viewers and evidence workflow.'});
 export default function Page(){return <OriginalPage page="docs"/>;}

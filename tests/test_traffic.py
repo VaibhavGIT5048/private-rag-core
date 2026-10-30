@@ -6,7 +6,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
 
-from APP import traffic
+from APP.ops import traffic
 from tests.test_admin import ADMIN, Base
 
 TODAY = datetime.now(timezone.utc).date()

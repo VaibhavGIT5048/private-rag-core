@@ -158,11 +158,6 @@ def verify_otp_code(code: str, code_hash: str) -> bool:
     return hmac.compare_digest(hash_otp_code(code), code_hash)
 
 
-def is_otp_expired(expires_at_iso: str) -> bool:
-    expires_at = datetime.fromisoformat(expires_at_iso)
-    return datetime.now(timezone.utc) > expires_at
-
-
 # --------------------------------------------------------------------------- #
 # Password reset tokens — a link-click credential, not a typed code, so a
 # separate generator from the OTP one above: longer, URL-safe, and delivered
@@ -211,7 +206,7 @@ _bearer_scheme = HTTPBearer(auto_error=False)
 # declined): enough to see its own status, nothing that touches documents.
 # Not /me/presence: only an approved account can be in the workspace, so a
 # pending, declined or suspended one never reports presence.
-ACCOUNT_OPEN_PATHS = frozenset({"/me", "/me/usage", "/me/heartbeat", "/me/sign-out-everywhere", "/auth/accept-privacy-policy"})
+ACCOUNT_OPEN_PATHS = frozenset({"/me", "/me/usage", "/me/sign-out-everywhere", "/auth/accept-privacy-policy"})
 
 SUSPENDED_DETAIL = "This account is suspended. If you think this is a mistake, contact hello@citelyapp.tech."
 STATUS_DETAILS = {

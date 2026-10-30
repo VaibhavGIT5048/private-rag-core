@@ -241,6 +241,9 @@ jobs:
           NEXT_PUBLIC_VIEWER_XLSX: 'true'
           NEXT_PUBLIC_VIEWER_PPTX: 'true'
           NEXT_PUBLIC_VIEWER_PDF: 'true'
+          # The admin console's browser tests open it at /admin, which only test and local
+          # builds have; the deployed admin console is its own site (admin.citelyapp.tech).
+          CITELY_LOCAL_ADMIN: '1'
 
       # The browser's system packages come from Ubuntu's mirror, which now and then stalls on a
       # download (the step normally takes about 25 seconds). A stalled connection must end and be

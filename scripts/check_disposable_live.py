@@ -4,7 +4,7 @@ of the test suite: it needs the network and its answers change daily).
 Fetches the domains several temp-mail services are handing out right now,
 runs each through the same check sign-up uses (APP.access_control.
 check_signup_email, real DNS), and shows which layer refused it: the domain
-list, or the mail servers (APP/disposable.py). Also checks that mainstream
+list, or the mail servers (APP/accounts/disposable.py). Also checks that mainstream
 and real company addresses pass. Exit code 1 if any temp domain gets through
 or any real one is refused.
 
@@ -22,8 +22,8 @@ from pathlib import Path
 import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from APP import access_control as ac  # noqa: E402
-from APP import disposable  # noqa: E402
+from APP.accounts import access_control as ac  # noqa: E402
+from APP.accounts import disposable  # noqa: E402
 
 UA = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0 Safari/537.36"}
 

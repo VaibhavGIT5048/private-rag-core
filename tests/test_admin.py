@@ -18,7 +18,9 @@ from unittest.mock import Mock, patch
 from fastapi.testclient import TestClient
 
 import APP.rag  # noqa: F401 — import order the app uses
-from APP import activity, admin, auth, db, presence
+from APP import admin, auth, db
+from APP.ops import activity
+from APP.accounts import presence
 from APP.main import app, limiter
 
 STRONG = "Velvet-Harbor-73x"
@@ -37,10 +39,10 @@ class Base(unittest.TestCase):
                                           "TURNSTILE_SECRET_KEY": "", "QUOTA_ENABLED": "true",
                                           "CITELY_DEMO_RECIPIENT": ADMIN, "ACS_SENDER_ADDRESS": "noreply@citely.test",
                                           "APP_PUBLIC_URL": "https://citelyapp.tech/dev/"}),
-                  patch("APP.access_control._domain_receives_mail", return_value=True),
+                  patch("APP.accounts.access_control._domain_receives_mail", return_value=True),
                   patch("APP.main.otp_email.send_otp_email"),
-                  patch("APP.demo_access.mail.send_message"),
-                  patch("APP.demo_access.mail._get_client")):
+                  patch("APP.accounts.demo_access.mail.send_message"),
+                  patch("APP.accounts.demo_access.mail._get_client")):
             p.start()
             self.addCleanup(p.stop)
         db.init_db()
@@ -246,7 +248,7 @@ class ActivityTest(Base):
     def test_presence_marks_online_and_the_first_signal_records_the_visit(self):
         h = self.headers(self.member)
         tab = {"browser": "browser-1", "tab": "tab-00001"}
-        with patch("APP.activity.country_of", return_value="IN"):
+        with patch("APP.ops.activity.country_of", return_value="IN"):
             self.client.post("/me/presence", headers=h, json={**tab, "state": "active", "seq": 1, "first": True, "timezone": "Asia/Kolkata", "path": "/studio.html"})
             self.client.post("/me/presence", headers=h, json={**tab, "state": "active", "seq": 2, "timezone": "Asia/Kolkata"})
         visits = self.events("session.start")
@@ -408,7 +410,7 @@ class SamplesTest(Base):
             seen.update(kw)
             return SimpleNamespace(model_dump=lambda: {"document_id": "doc", "pages": 1}, file_type="pdf", pages=1)
         self.service.ingest.side_effect = ingest
-        with patch("APP.usage.page_count", return_value=1):
+        with patch("APP.accounts.usage.page_count", return_value=1):
             r = self.client.post(f"/samples/{sample['id']}/use", headers=self.headers(self.member))
         self.assertEqual(r.status_code, 202)
         for _ in range(100):
