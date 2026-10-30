@@ -48,6 +48,8 @@ class UptimeTest(Base):
             body = self.get().json()
         sent = post.call_args.kwargs["data"]
         self.assertEqual(sent["api_key"], "ur-read-only-test")
+        self.assertEqual(sent["response_times"], 1)
+        self.assertNotIn("response_times_limit", sent)
         self.assertEqual(len(sent["custom_uptime_ranges"].split("-")), 30)
         site, api_ = body["monitors"]                                           # website first
         self.assertEqual((site["kind"], site["status"], site["interval_s"]), ("website", "up", 3600))
@@ -67,6 +69,16 @@ class UptimeTest(Base):
         for url, kind in (("https://api.citelyapp.tech/ready", "api"), ("https://api.citelyapp.tech/health", "api"),
                           ("https://citelyapp.tech/", "website")):
             self.assertEqual(uptime._monitor(monitor(url=url), labels)["kind"], kind, url)
+
+    def test_last_check_uses_newest_sample_regardless_of_response_order(self):
+        old = {"datetime": int((NOW - timedelta(hours=23)).timestamp()), "value": 373}
+        newest = {"datetime": int((NOW - timedelta(minutes=25)).timestamp()), "value": 163}
+        middle = {"datetime": int((NOW - timedelta(hours=2)).timestamp()), "value": 200}
+        for samples in ([old, newest, middle], [newest, middle, old], [old, middle, newest]):
+            with self.subTest(samples=samples):
+                result = uptime._monitor(monitor(response_times=samples), [])
+                self.assertEqual(result["last_check_at"], datetime.fromtimestamp(newest["datetime"], timezone.utc).isoformat())
+                self.assertEqual(result["last_response_ms"], 163)
 
     def test_answers_are_kept_briefly(self):
         with patch("httpx.post", return_value=ur_answer([monitor()])) as post:
