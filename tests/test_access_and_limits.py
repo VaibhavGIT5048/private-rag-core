@@ -44,6 +44,28 @@ class Isolated(unittest.TestCase):
         import APP.main as main_module
         main_module._otp_last_sent.clear()           # the resend cooldown is process-wide
 
+        # Delivery callbacks write notification outcomes to this test's database.
+        # Join them before restoring DB_PATH or removing its temporary directory.
+        from APP.auth import email as email_module
+        confirm = email_module._confirm_in_background
+        deliveries = []
+
+        def tracked_confirmation(*args, **kwargs):
+            thread = confirm(*args, **kwargs)
+            deliveries.append(thread)
+            return thread
+
+        confirmation_patch = patch.object(email_module, "_confirm_in_background", side_effect=tracked_confirmation)
+        confirmation_patch.start()
+        self.addCleanup(confirmation_patch.stop)
+
+        def finish_deliveries():
+            for thread in deliveries:
+                thread.join(timeout=email_module.CONFIRM_TIMEOUT_SECONDS + 5)
+                self.assertFalse(thread.is_alive(), "Email confirmation outlived the test database")
+
+        self.addCleanup(finish_deliveries)
+
 
 # --------------------------------------------------------------------------- #
 # Rules
