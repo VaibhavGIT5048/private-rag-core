@@ -1,7 +1,6 @@
 """Uptime of the production site and API, for the admin console.
 
-UptimeRobot checks citelyapp.tech every hour and the API once a day (each
-API check can wake a sleeping server, so it is kept rare). This reads those
+UptimeRobot checks the site and API at their configured intervals. This reads those
 checks with a read-only key (UPTIMEROBOT_READONLY_KEY, set on production
 only), and runs an on-demand check of the website for the console's
 "Check now". Answers are kept for two minutes.
@@ -73,6 +72,7 @@ def _monitor(m: dict, day_labels: list[str]) -> dict:
         daily.append({"day": label, "uptime": None if label < created else round(float(ratio), 3)})
     week, month = (m.get("custom_uptime_ratio") or "-").split("-") if m.get("custom_uptime_ratio") else (None, None)
     times = m.get("response_times") or []
+    latest = max(times, key=lambda sample: int(sample["datetime"]), default=None)
     url = m.get("url") or ""
     incidents = [{"started_at": datetime.fromtimestamp(int(log["datetime"]), timezone.utc).isoformat(),
                   "duration_s": int(log.get("duration") or 0),
@@ -90,8 +90,8 @@ def _monitor(m: dict, day_labels: list[str]) -> dict:
         "created": created,
         "uptime_7d": float(week) if week not in (None, "") else None,
         "uptime_30d": float(month) if month not in (None, "") else None,
-        "last_check_at": datetime.fromtimestamp(int(times[0]["datetime"]), timezone.utc).isoformat() if times else None,
-        "last_response_ms": int(times[0]["value"]) if times else None,
+        "last_check_at": datetime.fromtimestamp(int(latest["datetime"]), timezone.utc).isoformat() if latest is not None else None,
+        "last_response_ms": int(latest["value"]) if latest is not None else None,
         "daily": daily,
         "incidents": incidents,
     }
@@ -107,8 +107,10 @@ def report() -> dict:
     now = datetime.now(timezone.utc)
     ranges, labels = _day_ranges(now)
     since = int((now - timedelta(days=DAYS)).timestamp())
+    # Request the default last 24 hours, then select the newest timestamp.
+    # A limit of one has returned the oldest sample in that window in production.
     body = _ask({"custom_uptime_ratios": "7-30", "custom_uptime_ranges": ranges, "logs": 1, "logs_limit": 50,
-                 "logs_start_date": since, "logs_end_date": int(now.timestamp()), "response_times": 1, "response_times_limit": 1})
+                 "logs_start_date": since, "logs_end_date": int(now.timestamp()), "response_times": 1})
     monitors = sorted((_monitor(m, labels) for m in body.get("monitors") or []), key=lambda x: x["kind"] != "website")
     out = {"configured": True, "generated_at": now.isoformat(), "days": DAYS, "monitors": monitors}
     with _lock:
