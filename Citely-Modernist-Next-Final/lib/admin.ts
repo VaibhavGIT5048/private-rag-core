@@ -4,6 +4,7 @@
 // holds one session per environment and never mixes them.
 
 import { API_BASE_URL, GOOGLE_CLIENT_ID, asset } from '@/config'
+import { withDevKey } from '@/lib/dev-key.mjs'
 
 export type AdminEnv = { id: string; name: string; site: string; api: string }
 export type AccountStatus = 'approved' | 'pending' | 'declined' | 'suspended'
@@ -58,6 +59,7 @@ async function call<T>(env: AdminEnv, path: string, init: { method?: string; bod
   const headers: Record<string, string> = {}
   if (init.auth !== false) { const t = tokenFor(env.id); if (t) headers.Authorization = 'Bearer ' + t }
   if (init.body !== undefined) headers['Content-Type'] = 'application/json'
+  if (env.id === 'dev') Object.assign(headers, withDevKey({}))   // the dev API is locked; never sent to prod or hack
   let response: Response
   try {
     response = await fetch(env.api + path, { method: init.method ?? 'GET', headers, signal: controller.signal,

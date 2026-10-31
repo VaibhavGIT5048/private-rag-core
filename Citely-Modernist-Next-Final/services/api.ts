@@ -3,6 +3,7 @@
 // FastAPI `detail` string plus the X-Request-ID for debuggability.
 
 import { clearSnapshots } from '@/lib/snapshot.mjs'
+import { withDevKey } from '@/lib/dev-key.mjs'
 import { API_BASE_URL, BYO_OPENAI_KEY_HEADER, ROUTES, STORAGE_KEYS, TIMEOUTS, asset } from '@/config'
 import type {
   AccountStatus,
@@ -119,7 +120,7 @@ export async function request<T>(path: string, opts: RequestOptions): Promise<T>
     response = await fetch(`${API_BASE_URL}${path}`, {
       method: opts.method ?? 'GET',
       body: opts.body,
-      headers: opts.headers,
+      headers: withDevKey(opts.headers),
       signal: controller.signal,
     })
   } catch (err) {
@@ -217,7 +218,7 @@ export function sendPresence(signal: PresenceSignal, leaving = false): Promise<v
   if (leaving) {
     try {
       void fetch(API_BASE_URL + ROUTES.presence, { method: 'POST', keepalive: true, body,
-        headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' } }).catch(() => {})
+        headers: withDevKey({ Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }) }).catch(() => {})
     } catch { /* unloading: best effort; the server's 150-second window covers it */ }
     return undefined
   }
@@ -416,7 +417,7 @@ export async function fetchOriginal(documentId: string, signal?: AbortSignal): P
   signal?.addEventListener('abort', onAbort)
   try {
     const response = await fetch(`${API_BASE_URL}/documents/${encodeURIComponent(documentId)}/file`, {
-      headers: authHeaders(), signal: controller.signal,
+      headers: withDevKey(authHeaders()), signal: controller.signal,
     })
     if (!response.ok) {
       if (response.status === 401) clearSession()
@@ -560,7 +561,7 @@ export async function queryStream(documentId: string, question: string, topK: nu
     try {
       response = await fetch(`${API_BASE_URL}${ROUTES.query}/stream`, {
         method: 'POST',
-        headers: authHeaders({ ...jsonHeaders }),
+        headers: withDevKey(authHeaders({ ...jsonHeaders })),
         body: JSON.stringify({ document_id: documentId, question, top_k: topK, document_ids: documentIds }),
         signal: controller.signal,
       })
