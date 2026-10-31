@@ -175,7 +175,7 @@ export function destroy(root: HTMLElement) {
   state.observer?.disconnect();
   state.resize?.disconnect();
   state.drawn.forEach(n => release(root, n));
-  void state.pdf.destroy();
+  void state.pdf.loadingTask.destroy();   // pdf.js 6 moved destroy() from the document to its loading task
   states.delete(root);
 }
 
@@ -194,5 +194,5 @@ export async function thumbnail(data: ArrayBuffer): Promise<{ element: HTMLEleme
     element.style.background = '#fff';
     element.append(canvas);
     return { element, width: viewport.width, height: viewport.height };
-  } finally { void pdf.destroy(); }
+  } finally { void pdf.loadingTask.destroy(); }
 }
