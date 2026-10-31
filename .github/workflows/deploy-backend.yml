@@ -53,13 +53,13 @@ jobs:
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Image tag
         id: tag
         run: echo "tag=$(.github/scripts/image-tag.sh)" | tee -a "$GITHUB_OUTPUT"
 
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -77,7 +77,7 @@ jobs:
           fi
 
       # Builder image from a mirror, with one retry (see ci.yml).
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
         with:
           # The builder image from Google's Docker Hub mirror (same digest as
           # moby/buildkit on Docker Hub, whose token service keeps timing out).
@@ -88,7 +88,7 @@ jobs:
       - name: Wait before retrying buildx setup
         if: steps.buildx.outcome == 'failure'
         run: sleep 30
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
         with:
           # The builder image from Google's Docker Hub mirror (same digest as
           # moby/buildkit on Docker Hub, whose token service keeps timing out).
@@ -97,7 +97,7 @@ jobs:
 
       - name: Build the API image
         if: steps.exists.outputs.exists != 'true'
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: docker/Dockerfile.api
@@ -138,7 +138,7 @@ jobs:
       HAS_UPTIME_KEY: ${{ inputs.target == 'production' && secrets.UPTIMEROBOT_READONLY_KEY != '' }}
     steps:
       - name: Azure login
-        uses: azure/login@v2
+        uses: azure/login@v3
         with:
           creds: ${{ secrets.AZURE_CREDENTIALS }}
 
@@ -169,7 +169,7 @@ jobs:
         # environment that is going to be refused. The optional secrets (analytics read token for
         # the admin Traffic page; the UptimeRobot read-only key, production only) are set in one call.
         if: steps.guard.outputs.stale != 'true'
-        uses: azure/cli@v2
+        uses: azure/cli@v3
         env:
           CF_ANALYTICS_TOKEN: ${{ secrets.CLOUDFLARE_ANALYTICS_TOKEN }}
           UPTIME_KEY: ${{ secrets.UPTIMEROBOT_READONLY_KEY }}
@@ -194,7 +194,7 @@ jobs:
 
       - name: Deploy image to Container App
         if: steps.guard.outputs.stale != 'true'
-        uses: azure/cli@v2
+        uses: azure/cli@v3
         with:
           azcliversion: latest
           inlineScript: |
@@ -217,7 +217,7 @@ jobs:
                 ${{ env.HAS_UPTIME_KEY == 'true' && 'UPTIMEROBOT_READONLY_KEY=secretref:uptimerobot-readonly-key' || '' }} \
                 "DEPLOYED_COMMIT=${{ github.sha }}"
 
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@v4
         if: steps.guard.outputs.stale != 'true'
         with:
           registry: ghcr.io
@@ -236,7 +236,7 @@ jobs:
       - name: Get app URL
         id: url
         if: steps.guard.outputs.stale != 'true'
-        uses: azure/cli@v2
+        uses: azure/cli@v3
         with:
           azcliversion: latest
           inlineScript: |
