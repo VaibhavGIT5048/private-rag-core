@@ -41,10 +41,9 @@ drift quietly. What the code cannot show (a provider's own retention) is marked 
 
 `DELETE /documents/{id}` (`APP/rag/service.py` `remove_document`) removes, for that owner and document:
 the in-memory and Redis copies of the parsed document; the `documents` row; its `chat_turns`, `annotations` and
-`answer_cache` rows; the `evidence_*` rows (cascade); the Qdrant points; and the original and index folder.
+`answer_cache` rows; the owner's `extraction_cache`; the `evidence_*` rows (cascade); the Qdrant points; and the original and index folder.
 
-What it does **not** remove is listed under Known gaps. Copies already sent to the services below are outside
-our control: **not verified** per provider (Azure, Mistral, Cloudflare, Jev); check each provider's data
+Copies already sent to the services below are outside our control: **not verified** per provider (Azure, Mistral, Cloudflare, Jev); check each provider's data
 retention terms before promising full erasure.
 
 ## Outside services
@@ -109,13 +108,18 @@ SQLite, one file per environment on the VM. Every row below is keyed by `owner_i
 Other stores: Qdrant (chunk text and vectors, per owner), Redis (a cache of parsed documents, no persistence),
 the originals folder `data/documents/`, and container and Caddy logs on the VM.
 
-## Known gaps found while tracing
+## Gaps found while tracing
 
-1. **OCR results survive deletion.** `extraction_cache` is keyed by owner and image hash, not by document, and
-   deletion never touches it. Text read from a deleted document's images stays in the database.
-2. **File names reach the logs.** `APP/categorize/__init__.py` logs `filename` when Jev is unsure or fails, so
-   those names sit in the VM's container logs.
-3. **Vector search isolation is unchecked.** Every Qdrant point carries the owner id, but this inventory did not
-   confirm that every search filters on it. T1.1.3 must prove it.
+Fixed (31 Oct 2026, PRs #151 and #152):
+
+1. OCR text survived deletion. `extraction_cache` rows are now deleted with the document and with the account,
+   and a result that arrives after its document was deleted is not stored.
+2. File names reached the logs. The categorizer now logs the file extension; a test fails if any log call
+   names a file, address or question.
+3. Vector search could fail open. A vector store now refuses to exist without both an owner and a document, and
+   every search and delete carries both.
+
+Open:
+
 4. **No tenant column.** Isolation is `WHERE owner_id = ?` in each query; nothing enforces it below the code.
-   That is what T1.1.3 adds.
+   T1.1.3 adds PostgreSQL row-level security (see `docs/DECISION-POSTGRES.md`).
