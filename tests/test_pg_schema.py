@@ -53,7 +53,7 @@ class SchemaMatchesSqlite(PgCase):
         build(self.conn)
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        with patch.object(db, "DB_PATH", Path(temp.name) / "s.db"):
+        with patch.object(db, "DB_PATH", Path(temp.name) / "s.db"), patch.dict(os.environ, {"DATABASE_URL": ""}):
             db.init_db()
             self.lite = sqlite3.connect(db.DB_PATH)
 

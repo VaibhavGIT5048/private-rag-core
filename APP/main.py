@@ -22,7 +22,6 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
-import sqlite3
 
 from APP.accounts import access_control as ac
 from APP.accounts import account_access as access
@@ -940,7 +939,7 @@ def create_app() -> FastAPI:
                                          status=access.initial_status(pending["email"]))
                 user = db.get_user_by_id(user_id)
                 _account_created(request, user, "email")
-            except sqlite3.IntegrityError:
+            except db.IntegrityError:
                 # The same code entered twice at once: the other request created it.
                 user = _find_user(pending["email"])
         _refuse_if_suspended(request, user, "email-code")

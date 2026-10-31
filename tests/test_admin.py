@@ -326,8 +326,12 @@ class DatabaseAndServerTest(Base):
     def test_database_and_server_details(self):
         admin_user = self.user(ADMIN)
         self.service.qdrant.get_collection.return_value = SimpleNamespace(status="green", points_count=42, indexed_vectors_count=40, segments_count=2)
-        body = self.client.get("/admin/database", headers=self.headers(admin_user)).json()
-        self.assertEqual(body["database"]["engine"], "SQLite")
+        response = self.client.get("/admin/database", headers=self.headers(admin_user))
+        body = response.json()
+        url = os.getenv("DATABASE_URL", "")
+        self.assertEqual(body["database"]["engine"], "PostgreSQL" if url else "SQLite")
+        if url:
+            self.assertNotIn(url, response.text)          # the URL holds the database password
         self.assertEqual(body["database"]["tables"]["users"], 1)
         self.assertIn("events", body["database"]["tables"])
         self.assertEqual(body["vectors"]["points"], 42)

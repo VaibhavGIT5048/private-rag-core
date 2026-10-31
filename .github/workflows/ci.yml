@@ -173,6 +173,15 @@ jobs:
           CITELY_TEST_PG_URL: postgresql://postgres:test@localhost:5432/citely_test
         run: python -m unittest discover -s tests -v
 
+      - name: Run unit tests on PostgreSQL
+        # The same suite with PostgreSQL as the database: each test's database becomes its own schema.
+        if: env.RUN == 'true'
+        env:
+          DATABASE_URL: postgresql://postgres:test@localhost:5432/citely_test
+          CITELY_PG_SCHEMA_PER_DB_PATH: '1'
+          CITELY_TEST_PG_URL: postgresql://postgres:test@localhost:5432/citely_test
+        run: python -m unittest discover -s tests
+
       - name: Verify every module imports
         if: env.RUN == 'true'
         run: python -c "import APP.main" && echo "APP.main imports OK"
