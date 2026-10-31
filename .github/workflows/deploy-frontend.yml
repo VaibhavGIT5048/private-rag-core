@@ -75,7 +75,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           # One download cache for every install below (both sites and the publish tool).
           cache: npm
           cache-dependency-path: |
