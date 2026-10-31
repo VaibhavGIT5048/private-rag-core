@@ -107,6 +107,26 @@ class ActionsMinutesAreNotWasted(unittest.TestCase):
         self.assertNotIn("APP/**", paths)
 
 
+class DeployToolsRunOnTheirNode(unittest.TestCase):
+    """The deploy workflow runs the pinned wrangler; a Node older than wrangler's
+    minimum makes every publish fail at once (it did with wrangler 4 on Node 20)."""
+
+    @staticmethod
+    def node_major(workflow_name: str, job: str) -> int:
+        steps = workflow(workflow_name)["jobs"][job]["steps"]
+        return int(next(s for s in steps if s.get("uses", "").startswith("actions/setup-node"))["with"]["node-version"])
+
+    def test_the_deploy_node_satisfies_the_pinned_wranglers_minimum(self):
+        import json
+        lock = json.loads((ROOT / ".github" / "tools" / "wrangler" / "package-lock.json").read_text())
+        engines = lock["packages"]["node_modules/wrangler"]["engines"]["node"]          # e.g. ">=22.0.0"
+        minimum = int(re.match(r">=\s*(\d+)", engines).group(1))
+        self.assertGreaterEqual(self.node_major("deploy-frontend.yml", "build"), minimum, engines)
+
+    def test_ci_checks_the_site_on_the_node_that_deploys_it(self):
+        self.assertEqual(self.node_major("ci.yml", "frontend-checks"), self.node_major("deploy-frontend.yml", "build"))
+
+
 class ProdTakesOnlyWhatRanOnDev(unittest.TestCase):
     def setUp(self):
         self.oracle = workflow("deploy-oracle.yml")
