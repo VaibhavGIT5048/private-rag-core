@@ -788,6 +788,10 @@ def delete_document(document_id: str, owner_id: str) -> bool:
                 "UPDATE storage_ledger SET committed = MAX(0, committed - ?) WHERE owner_id = ?",
                 (row["original_bytes"], owner_id),
             )
+        if row is not None:
+            # shortcut: OCR text is cached by image hash, not by document, so all of this owner's goes;
+            # the cost is a paid re-read if they upload the same images again.
+            conn.execute("DELETE FROM extraction_cache WHERE owner_id = ?", (owner_id,))
         conn.execute("DELETE FROM chat_turns WHERE document_id = ? AND owner_id = ?", (document_id, owner_id))
         conn.execute("DELETE FROM answer_cache WHERE owner_id = ? AND (',' || document_ids || ',') LIKE ?",
                      (owner_id, f"%,{document_id},%"))
@@ -1250,7 +1254,7 @@ ACCOUNT_STATUSES = ("pending", "approved", "declined", "suspended")
 # Tables holding one owner's data, child tables before their parents so a
 # delete never trips a foreign key.
 _OWNER_TABLES = ("annotations", "chat_turns", "answer_cache", "user_state", "usage_totals", "storage_reservations",
-                 "storage_ledger", "documents")
+                 "storage_ledger", "extraction_cache", "documents")
 _USER_TABLES = ("otp_codes", "password_reset_tokens", "auth_identities", "trusted_browsers")
 
 
