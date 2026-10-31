@@ -126,6 +126,10 @@ class BackendTestsRunAgainstPostgres(unittest.TestCase):
         self.assertEqual(str(step["env"]["CITELY_PG_SCHEMA_PER_DB_PATH"]), "1")
         self.assertIn("unittest discover -s tests", step["run"])
 
+    def test_the_tls_tests_run_in_ci(self):
+        step = next(s for s in self.job["steps"] if s.get("name") == "Run unit tests")
+        self.assertEqual(str(step["env"].get("CITELY_TEST_DOCKER")), "1")
+
     def test_the_service_is_healthy_before_the_tests_start(self):
         self.assertIn("pg_isready", flat(self.job["services"]["postgres"]["options"]))
 
