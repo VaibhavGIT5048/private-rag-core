@@ -1,8 +1,11 @@
 {
   "name": "citely-deploy-tools",
   "private": true,
-  "description": "The Cloudflare Pages publish tool the deploy workflow uses. Kept apart from the site's dependencies so ordinary installs and tests never download it. Exact version, installed with npm ci from the lockfile.",
+  "description": "The Cloudflare Pages publish tool the deploy workflow uses. Kept apart from the site's dependencies so ordinary installs and tests never download it. Exact version, installed with npm ci from the lockfile. undici is pinned to a fixed release: wrangler 4.151.1 pulls a vulnerable one through miniflare (the local simulator, not used by pages deploy).",
   "devDependencies": {
-    "wrangler": "3.114.17"
+    "wrangler": "4.151.1"
+  },
+  "overrides": {
+    "undici": "7.30.1"
   }
 }

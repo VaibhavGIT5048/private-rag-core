@@ -194,7 +194,7 @@ jobs:
       - uses: actions/setup-node@v4
         if: env.RUN == 'true'
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
           cache-dependency-path: Citely-Modernist-Next-Final/package-lock.json
 
