@@ -85,7 +85,7 @@ jobs:
 
       - name: Install the pinned Cloudflare publish tool
         # An exact version from a lockfile (dev-src/.github/tools/wrangler) instead of
-        # `npx --yes wrangler@3` fetching whatever 3.x is current on every run: faster, and
+        # `npx --yes wrangler@4` fetching whatever 4.x is current on every run: faster, and
         # the same tool every time. The publish steps still retry.
         working-directory: dev-src/.github/tools/wrangler
         run: npm ci --no-audit --no-fund
