@@ -225,9 +225,11 @@ def cached(owner,key):
     return json.loads(row['result']) if row else None
 
 
-def cache(owner,key,result):
+def cache(owner,document,key,result):
+    # Only while the document still exists: a result that finishes after the user deleted it must not outlive it.
     with db._immediate() as conn:
-        conn.execute('INSERT OR IGNORE INTO extraction_cache VALUES (?,?,?,?)',(owner,key,json.dumps(result),time.time()))
+        conn.execute('INSERT OR IGNORE INTO extraction_cache SELECT ?,?,?,? WHERE EXISTS (SELECT 1 FROM documents WHERE id=? AND owner_id=?)',
+                     (owner,key,json.dumps(result),time.time(),document,owner))
 
 
 def claim():

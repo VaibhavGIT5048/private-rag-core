@@ -68,7 +68,7 @@ def process(job, provider=None):
         store.charge_state(charge,'pending')
         try:
             result=provider.extract(data,job['mode'])
-            store.cache(owner,key,result)
+            store.cache(owner,document,key,result)
             # Document Intelligence reports pages, not a final monetary bill.
             # Compute from configured regional rates, retaining usage in cache.
             store.charge_state(charge,'reconciled',amount*result.get('pages',1))

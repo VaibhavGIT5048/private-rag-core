@@ -60,6 +60,8 @@ except Exception:
 
 class QdrantVectorStore:
     def __init__(self, client, collection_name: str, embeddings, document_id: str | None = None, owner_id: str | None = None, revision: int = 0):
+        if not document_id or not owner_id:
+            raise ValueError("a vector store is built for one owner's one document; without both it would search everyone's")
         self.revision = revision
         self.client = client
         self.collection_name = collection_name
@@ -73,11 +75,10 @@ class QdrantVectorStore:
         filtered per query," and is why EF_SEARCH exists (filtered HNSW
         search loses recall unless ef_search compensates for it).
         """
-        if qdrant_models is None or self.document_id is None:
+        if qdrant_models is None:
             return None
-        conditions = [qdrant_models.FieldCondition(key="document_id", match=qdrant_models.MatchValue(value=self.document_id))]
-        if self.owner_id is not None:
-            conditions.append(qdrant_models.FieldCondition(key="owner_id", match=qdrant_models.MatchValue(value=self.owner_id)))
+        conditions = [qdrant_models.FieldCondition(key="document_id", match=qdrant_models.MatchValue(value=self.document_id)),
+                      qdrant_models.FieldCondition(key="owner_id", match=qdrant_models.MatchValue(value=self.owner_id))]
         # Vectors keep the revision they were published in, and a later publish
         # adds only its new vectors. A search sees every vector up to the
         # published revision and none staged beyond it. "Not newer than" (rather
@@ -140,7 +141,7 @@ class QdrantVectorStore:
                 )
             except TypeError:
                 hits = self.client.search(
-                    self.collection_name, qvec, limit=k, with_payload=True
+                    self.collection_name, qvec, query_filter=query_filter, limit=k, with_payload=True
                 )
 
         results = []
