@@ -20,8 +20,9 @@ class OcrCacheDeletionTests(unittest.TestCase):
         self.alice = db.create_user("alice@example.invalid")
         self.bob = db.create_user("bob@example.invalid")
         self.doc = db.create_document(self.alice, "Scan.pdf", pages=1)
-        store.cache(self.alice, "k1", {"text": "alice's private scan"})
-        store.cache(self.bob, "k2", {"text": "bob's private scan"})
+        store.cache(self.alice, self.doc, "k1", {"text": "alice's private scan"})
+        self.bob_doc = db.create_document(self.bob, "Bob.pdf", pages=1)
+        store.cache(self.bob, self.bob_doc, "k2", {"text": "bob's private scan"})
 
     def test_deleting_a_document_removes_its_owners_ocr_text(self):
         self.assertTrue(db.delete_document(self.doc, self.alice))
@@ -40,6 +41,15 @@ class OcrCacheDeletionTests(unittest.TestCase):
         db.delete_user_rows(self.alice)
         self.assertIsNone(store.cached(self.alice, "k1"))
         self.assertEqual(store.cached(self.bob, "k2"), {"text": "bob's private scan"})
+
+    def test_a_result_that_arrives_after_its_document_was_deleted_is_not_kept(self):
+        db.delete_document(self.doc, self.alice)                          # the user deleted it mid-OCR
+        store.cache(self.alice, self.doc, "late", {"text": "arrived too late"})
+        self.assertIsNone(store.cached(self.alice, "late"))
+
+    def test_a_result_for_a_live_document_is_kept(self):
+        store.cache(self.alice, self.doc, "live", {"text": "kept"})
+        self.assertEqual(store.cached(self.alice, "live"), {"text": "kept"})
 
 
 if __name__ == "__main__":

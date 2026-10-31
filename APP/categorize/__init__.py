@@ -130,16 +130,16 @@ def categorize(filename: str, text: str, chat_provider=None) -> Categorization |
             jev_guess = ask_jev(filename, text, api_key)
             if jev_guess[1] >= JEV_MIN_CONFIDENCE:
                 return Categorization(PARENT[jev_guess[0]], jev_guess[0], label_for(jev_guess[0]), jev_guess[1], "jev")
-            logger.info("categorize_jev_unsure", filename=filename, choice=jev_guess[0], confidence=jev_guess[1])
+            logger.info("categorize_jev_unsure", extension=Path(filename).suffix.lower(), choice=jev_guess[0], confidence=jev_guess[1])
         except JevError as exc:
-            logger.warning("categorize_jev_failed", filename=filename, error=str(exc))
+            logger.warning("categorize_jev_failed", extension=Path(filename).suffix.lower(), error=str(exc))
     if chat_provider is not None:
         try:
             subcategory = ask_chat_model(filename, text, chat_provider)
             return Categorization(PARENT[subcategory], subcategory, label_for(subcategory), None,
                                   str(getattr(chat_provider, "chat_model", "chat")))
         except Exception as exc:  # noqa: BLE001 — logged; the upload must still succeed
-            logger.warning("categorize_fallback_failed", filename=filename, error=str(exc))
+            logger.warning("categorize_fallback_failed", extension=Path(filename).suffix.lower(), error=str(exc))
     if jev_guess is not None:
         # Both asked and the fallback failed: an unsure Jev answer still beats none.
         return Categorization(PARENT[jev_guess[0]], jev_guess[0], label_for(jev_guess[0]), jev_guess[1], "jev")

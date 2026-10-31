@@ -349,7 +349,6 @@ class RAGService:
         logger.info(
             "ingest_timings",
             document_id=document_id,
-            filename=filename,
             parser_used=parser_used,
             pages=len(page_texts),
             chunks=len(chunks),
