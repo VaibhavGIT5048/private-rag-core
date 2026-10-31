@@ -454,7 +454,6 @@ storage_walk = Refreshing("storage_walk", fresh_s=300, stale_s=3600)
 @router.get("/database")
 def database(request: Request) -> dict:
     data_dir = db.DB_PATH.parent
-    stat = db.DB_PATH.stat() if db.DB_PATH.exists() else None
     areas, walked = storage_walk.get(str(data_dir), lambda: _storage_areas(data_dir))
     disk = None
     try:
@@ -483,9 +482,7 @@ def database(request: Request) -> dict:
             vectors = {"collection": name, "status": "error", "error": f"{type(exc).__name__}: {exc}"[:300]}
     return {
         "environment": _environment(),
-        "database": {"engine": "SQLite", "path": str(db.DB_PATH), "bytes": stat.st_size if stat else 0,
-                     "modified_at": _iso(datetime.fromtimestamp(stat.st_mtime, timezone.utc)) if stat else None,
-                     "tables": db.table_counts()},
+        "database": {**db.database_info(), "tables": db.table_counts()},
         "storage": {"areas": areas, "disk": disk, "measured_at": walked["computed_at"],
                     "refresh_error": walked["refresh_error"]},
         "vectors": vectors,

@@ -5,13 +5,23 @@ so no new Azure resource. Single-writer is fine given maxReplicas: 1.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import sqlite3
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterator
+
+from APP import pg
+
+try:
+    import psycopg
+    IntegrityError = (sqlite3.IntegrityError, psycopg.IntegrityError)
+except ImportError:  # SQLite-only installs
+    IntegrityError = sqlite3.IntegrityError
 
 DB_PATH = Path("data/rag.db")
 
@@ -309,8 +319,37 @@ def _new_id() -> str:
     return str(uuid.uuid4())
 
 
+def _database_url() -> str:
+    """Set (DATABASE_URL) means PostgreSQL; empty means the SQLite file at DB_PATH."""
+    return os.getenv("DATABASE_URL", "").strip()
+
+
+@contextmanager
+def _pg_connection(lock: bool = False):
+    conn = pg.connect(_database_url())
+    try:
+        if os.getenv("CITELY_PG_SCHEMA_PER_DB_PATH"):
+            # Tests only: each test's own DB_PATH gets its own schema, so the suite runs unchanged on one server.
+            schema = "t_" + hashlib.sha1(str(DB_PATH).encode()).hexdigest()[:16]
+            conn.execute(f"CREATE SCHEMA IF NOT EXISTS {schema}")
+            conn.execute(f"SET search_path TO {schema}")
+        if lock:
+            conn.execute("SELECT pg_advisory_xact_lock(1)")   # one writer at a time, as BEGIN IMMEDIATE gives SQLite
+        yield conn
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
 @contextmanager
 def _connect() -> Iterator[sqlite3.Connection]:
+    if _database_url():
+        with _pg_connection() as conn:
+            yield conn
+        return
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(DB_PATH, timeout=30)
     conn.row_factory = sqlite3.Row
@@ -504,11 +543,11 @@ def reserve_usage(owner_id: str, kind: str, *, per_account: int, daily: int, day
         if (today["used"] if today else 0) >= daily:
             raise UsageLimitReached(kind, "daily")
         conn.execute("INSERT INTO usage_totals (owner_id, kind, used) VALUES (?, ?, 1) "
-                     "ON CONFLICT(owner_id, kind) DO UPDATE SET used = used + 1", (owner_id, kind))
+                     "ON CONFLICT(owner_id, kind) DO UPDATE SET used = usage_totals.used + 1", (owner_id, kind))
         conn.execute("INSERT INTO usage_account_daily (owner_id, day, kind, used) VALUES (?, ?, ?, 1) "
-                     "ON CONFLICT(owner_id, day, kind) DO UPDATE SET used = used + 1", (owner_id, day, kind))
+                     "ON CONFLICT(owner_id, day, kind) DO UPDATE SET used = usage_account_daily.used + 1", (owner_id, day, kind))
         conn.execute("INSERT INTO usage_daily (day, kind, used) VALUES (?, ?, 1) "
-                     "ON CONFLICT(day, kind) DO UPDATE SET used = used + 1", (day, kind))
+                     "ON CONFLICT(day, kind) DO UPDATE SET used = usage_daily.used + 1", (day, kind))
 
 
 def add_daily_amount(day: str, kind: str, amount: int, *, cap: int) -> bool:
@@ -521,7 +560,7 @@ def add_daily_amount(day: str, kind: str, amount: int, *, cap: int) -> bool:
         if amount > 0 and (row["used"] if row else 0) + amount > cap:
             return False
         conn.execute("INSERT INTO usage_daily (day, kind, used) VALUES (?, ?, MAX(?, 0)) "
-                     "ON CONFLICT(day, kind) DO UPDATE SET used = MAX(used + ?, 0)", (day, kind, amount, amount))
+                     "ON CONFLICT(day, kind) DO UPDATE SET used = MAX(usage_daily.used + ?, 0)", (day, kind, amount, amount))
         return True
 
 
@@ -1094,7 +1133,7 @@ def write_state(owner_id: str, key: str, value: str, expected_revision: int) -> 
                     (owner_id, key, value, now),
                 )
                 return 1
-            except sqlite3.IntegrityError:
+            except IntegrityError:
                 return None
         cursor = conn.execute(
             "UPDATE user_state SET value = ?, revision = revision + 1, updated_at = ? "
@@ -1135,6 +1174,10 @@ def _immediate() -> Iterator[sqlite3.Connection]:
     mount: 20 concurrent reservations against a cap of 10 granted exactly 10,
     across threads and across processes.
     """
+    if _database_url():
+        with _pg_connection(lock=True) as conn:
+            yield conn
+        return
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(DB_PATH, timeout=30, isolation_level=None)
     conn.row_factory = sqlite3.Row
@@ -1480,7 +1523,7 @@ def add_api_requests(rows: dict[tuple[str, str], tuple[int, int]]) -> None:
     with _connect() as conn:
         conn.executemany(
             """INSERT INTO api_requests_daily (day, bucket, requests, errors) VALUES (?, ?, ?, ?)
-               ON CONFLICT(day, bucket) DO UPDATE SET requests = requests + excluded.requests, errors = errors + excluded.errors""",
+               ON CONFLICT(day, bucket) DO UPDATE SET requests = api_requests_daily.requests + excluded.requests, errors = api_requests_daily.errors + excluded.errors""",
             [(day, bucket, n, e) for (day, bucket), (n, e) in rows.items()])
 
 
@@ -1595,9 +1638,22 @@ def delete_user_rows(user_id: str) -> None:
         conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
 
 
+def database_info() -> dict:
+    """Engine, location and size for the admin page. Never the PostgreSQL URL: it holds the password."""
+    if _database_url():
+        with _connect() as conn:
+            size = conn.execute("SELECT pg_database_size(current_database())").fetchone()[0]
+        return {"engine": "PostgreSQL", "path": None, "bytes": size, "modified_at": None}
+    stat = DB_PATH.stat() if DB_PATH.exists() else None
+    return {"engine": "SQLite", "path": str(DB_PATH), "bytes": stat.st_size if stat else 0,
+            "modified_at": datetime.fromtimestamp(stat.st_mtime, timezone.utc).isoformat() if stat else None}
+
+
 def table_counts() -> dict[str, int]:
+    listing = ("SELECT table_name AS name FROM information_schema.tables WHERE table_schema = current_schema() ORDER BY table_name"
+               if _database_url() else "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
     with _connect() as conn:
-        names = [r["name"] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")]
+        names = [r["name"] for r in conn.execute(listing)]
         return {name: conn.execute(f'SELECT COUNT(*) FROM "{name}"').fetchone()[0] for name in names}
 
 

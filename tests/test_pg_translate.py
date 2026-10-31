@@ -44,6 +44,10 @@ class Functions(unittest.TestCase):
         self.assertEqual(pg.translate("SELECT MAX(0, committed - ?)", True), "SELECT GREATEST(0, committed - %s)")
         self.assertEqual(pg.translate("SELECT COALESCE(MAX(rev), 0) FROM t"), "SELECT COALESCE(MAX(rev), 0) FROM t")
 
+    def test_json_extract_becomes_the_json_text_operator(self):
+        self.assertEqual(pg.translate("SELECT json_extract(detail, '$.outcome') AS o FROM events WHERE at >= ?", True),
+                         "SELECT (detail::json->>'outcome') AS o FROM events WHERE at >= %s")
+
     def test_group_concat_becomes_string_agg(self):
         self.assertEqual(pg.translate("SELECT GROUP_CONCAT(provider) FROM a"), "SELECT STRING_AGG(provider, ',') FROM a")
 

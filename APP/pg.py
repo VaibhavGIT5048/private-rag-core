@@ -22,6 +22,7 @@ def translate(sql: str, params: bool = False) -> str:
     sql = sql.strip().rstrip(";").strip()
     if sql.upper().startswith("PRAGMA"):
         return ""
+    sql = re.sub(r"json_extract\((\w+), '\$\.(\w+)'\)", r"(\1::json->>'\2')", sql)
     ignore = re.match(r"INSERT OR IGNORE INTO\b", sql, re.I) is not None
     parts = _QUOTED.split(sql)
     for i, part in enumerate(parts):
@@ -91,6 +92,10 @@ class Conn:
     def execute(self, sql, params=()):
         sql = translate(sql, bool(params))
         return self.raw.execute(sql or "SELECT 1 WHERE false", params or None)
+
+    def executemany(self, sql, rows):
+        with self.raw.cursor() as cur:
+            cur.executemany(translate(sql, True), rows)
 
     def executescript(self, script):
         for statement in statements(script):
