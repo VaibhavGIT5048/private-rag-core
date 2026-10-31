@@ -294,14 +294,18 @@ jobs:
         # and enable "Enforce HTTPS" in Settings -> Pages.
         run: |
           BASE="http://citelyapp.tech"
-          urls="$BASE/ $BASE/dev/ https://dev.citelyapp.tech/ https://admin.citelyapp.tech/"
+          urls="$BASE/ $BASE/dev/ https://dev.citelyapp.tech/ https://citely-dev.pages.dev/ https://admin.citelyapp.tech/"
           [ "${{ needs.build.outputs.hack }}" = "true" ] && urls="$urls https://hack.citelyapp.tech/"
           for url in $urls; do
+            # Dev is private (Citely-Modernist-Next-Final/functions/_middleware.js): both of its
+            # addresses must ask for a password. A 200 means the secret is missing and dev is open.
+            want=200
+            case "$url" in https://dev.citelyapp.tech/|https://citely-dev.pages.dev/) want=401 ;; esac
             ok=""
             for i in $(seq 1 20); do
               CODE=$(curl -sL -o /dev/null -w "%{http_code}" --max-time 20 "$url" || echo "000")
-              if [ "$CODE" = "200" ]; then echo "OK  $url (attempt $i)"; ok=1; break; fi
+              if [ "$CODE" = "$want" ]; then echo "OK  $url -> $CODE (attempt $i)"; ok=1; break; fi
               sleep 10
             done
-            [ -n "$ok" ] || { echo "::error::$url never returned 200"; exit 1; }
+            [ -n "$ok" ] || { echo "::error::$url never returned $want (last: $CODE)"; exit 1; }
           done

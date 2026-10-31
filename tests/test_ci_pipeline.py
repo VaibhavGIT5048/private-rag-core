@@ -127,6 +127,27 @@ class DeployToolsRunOnTheirNode(unittest.TestCase):
         self.assertEqual(self.node_major("ci.yml", "frontend-checks"), self.node_major("deploy-frontend.yml", "build"))
 
 
+class TheDevSiteIsPrivate(unittest.TestCase):
+    """dev.citelyapp.tech (and its citely-dev.pages.dev address) sit behind a password
+    (Citely-Modernist-Next-Final/functions/_middleware.js). Both the folder the Function
+    is deployed from and the deploy's own check that dev answers 401 must not drift."""
+
+    def setUp(self):
+        self.steps = workflow("deploy-frontend.yml")["jobs"]["build"]["steps"]
+
+    def test_dev_is_published_from_the_folder_that_holds_the_gate(self):
+        publish = next(s for s in self.steps if s.get("name", "").startswith("Publish dev to Cloudflare Pages"))
+        folder = publish["working-directory"].split("/", 1)[1]           # dev-src/<folder>
+        self.assertTrue((ROOT / folder / "functions" / "_middleware.js").is_file(), folder)
+
+    def test_the_smoke_test_fails_the_deploy_if_dev_is_open(self):
+        smoke = next(s for s in workflow("deploy-frontend.yml")["jobs"]["deploy"]["steps"] if s.get("name", "").startswith("Smoke test"))["run"]
+        self.assertIn("https://dev.citelyapp.tech/", smoke)
+        self.assertIn("https://citely-dev.pages.dev/", smoke)             # the second public address
+        self.assertRegex(smoke, r"want=401")
+        self.assertIn("never returned", smoke)
+
+
 class ProdTakesOnlyWhatRanOnDev(unittest.TestCase):
     def setUp(self):
         self.oracle = workflow("deploy-oracle.yml")
