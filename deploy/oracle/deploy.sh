@@ -21,6 +21,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Work from here: Compose reads the current folder, and a caller's folder (say
 # /home/ubuntu, via sudo -u github-runner) may not be readable by this user.
 cd "$HERE"
+. "$HERE/site-block.sh"
 
 case "$TARGET" in
   # Dev is capped below prod so a heavy test can never starve production.
@@ -51,6 +52,14 @@ done
   || fail "$DATA_ROOT/app-data must be owned by uid 1000 (sudo chown -R 1000:1000 $DATA_ROOT/app-data)"
 [ -r "$CONFIG_ROOT/app.env" ] || fail "$CONFIG_ROOT/app.env is missing (the environment's settings and secrets)"
 [ "$(stat -c %a "$CONFIG_ROOT/app.env")" = 600 ] || fail "$CONFIG_ROOT/app.env must be mode 600"
+
+# Dev's API refuses requests without this secret header (site-block.sh). Checked before anything
+# changes, so a malformed key stops the deploy instead of reaching the shared Caddy.
+DEV_API_KEY=""
+if [ "$TARGET" = dev ]; then
+  DEV_API_KEY="$(sed -n 's/^DEV_API_KEY=//p' "$CONFIG_ROOT/app.env" | tail -n 1)"
+  [ -z "$DEV_API_KEY" ] || site_block "$HOST" "$API_ALIAS" "$TARGET" "$DEV_API_KEY" >/dev/null || fail "DEV_API_KEY in $CONFIG_ROOT/app.env is malformed"
+fi
 
 # What runs now, so a deploy that does not come up healthy can put it back.
 PREVIOUS_IMAGE="$(docker inspect -f '{{.Config.Image}}' "$PROJECT-api-1" 2>/dev/null || true)"
@@ -148,22 +157,30 @@ start "$IMAGE" || rollback_and_fail "$PROJECT did not become healthy"
 mkdir -p "$CADDY_CONF/sites" /opt/citely/caddy/data /opt/citely/caddy/config
 install -m 644 "$HERE/Caddyfile" "$CADDY_CONF/Caddyfile"
 site="$CADDY_CONF/sites/$TARGET.caddy"
-cat > "$site.tmp" <<EOF
-$HOST {
-	reverse_proxy $API_ALIAS:8000 {
-		# Answers stream line by line (/query/stream): pass each line on at once.
-		flush_interval -1
-	}
-}
-EOF
-chmod 644 "$site.tmp"
+site_block "$HOST" "$API_ALIAS" "$TARGET" "$DEV_API_KEY" > "$site.tmp"
+# The block holds the dev key when locked, so only its owner reads it (Caddy runs as root).
+if [ -n "$DEV_API_KEY" ]; then chmod 600 "$site.tmp"; else chmod 644 "$site.tmp"; fi
+# One Caddy serves dev and prod: if it refuses the new block, the old one goes back, so a restart
+# of Caddy never meets a config it cannot load.
+if [ -f "$site" ]; then cp -p "$site" "$site.prev"; else rm -f "$site.prev"; fi
 mv "$site.tmp" "$site"
 docker compose -p citely-edge -f "$HERE/compose.edge.yml" up -d
-docker compose -p citely-edge -f "$HERE/compose.edge.yml" exec -T caddy \
-  caddy reload --config /etc/caddy/Caddyfile --force
+if ! docker compose -p citely-edge -f "$HERE/compose.edge.yml" exec -T caddy \
+     caddy reload --config /etc/caddy/Caddyfile --force; then
+  if [ -f "$site.prev" ]; then mv "$site.prev" "$site"; else rm -f "$site"; fi
+  docker compose -p citely-edge -f "$HERE/compose.edge.yml" exec -T caddy \
+    caddy reload --config /etc/caddy/Caddyfile --force || true
+  rollback_and_fail "Caddy refused the site block for $HOST"
+fi
+rm -f "$site.prev"
 
 public_check "${DEPLOYED_COMMIT:-}" "$(image_version "$IMAGE")" || rollback_and_fail "https://$HOST did not come up healthy with this deployment"
 
 # Old images the containers no longer use (a month's worth stays for rollback).
 docker image prune -af --filter "until=720h" >/dev/null
 echo "Deployed $IMAGE to $TARGET"
+# Deployed and healthy, but not private: fail so it is seen. (Add DEV_API_KEY=<24-128 letters and
+# digits> to $CONFIG_ROOT/app.env, and redeploy.)
+if [ "$TARGET" = dev ] && [ -z "$DEV_API_KEY" ]; then
+  fail "DEV_API_KEY is not set in $CONFIG_ROOT/app.env: the dev API is deployed but OPEN to everyone"
+fi

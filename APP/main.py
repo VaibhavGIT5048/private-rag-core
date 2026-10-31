@@ -326,7 +326,7 @@ def create_app() -> FastAPI:
         # PUT is what the workspace state store writes with; without it the
         # browser's preflight fails before the request is ever sent.
         allow_methods=["GET", "POST", "PUT", "DELETE"],
-        allow_headers=["Content-Type", "Authorization", "X-Request-ID", "X-OpenAI-Api-Key", "X-Check-Token"],
+        allow_headers=["Content-Type", "Authorization", "X-Request-ID", "X-OpenAI-Api-Key", "X-Check-Token", "X-Dev-Key"],
         # Lets the workspace tell a demo limit apart from a rate limit (both 429).
         expose_headers=["X-Citely-Limit", "X-Citely-Account", "X-Request-ID"],
         # Every authenticated call needs a preflight, cached per address; the
