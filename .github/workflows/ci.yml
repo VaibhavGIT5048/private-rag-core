@@ -128,6 +128,18 @@ jobs:
     timeout-minutes: 15
     env:
       RUN: ${{ needs.changes.outputs.backend == 'true' && needs.changes.outputs.verified != 'true' }}
+    services:
+      # The PostgreSQL tests (tests/test_pg_schema.py) skip without a server, so CI gives them one.
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: citely_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d citely_test"
+          --health-interval 5s --health-timeout 5s --health-retries 12
     steps:
       - name: Change detection and secret scan passed
         if: needs.changes.result != 'success'
@@ -157,6 +169,8 @@ jobs:
         # No secrets needed: the suite stubs out RAGService and never calls
         # OpenAI, Qdrant or Cloudflare.
         if: env.RUN == 'true'
+        env:
+          CITELY_TEST_PG_URL: postgresql://postgres:test@localhost:5432/citely_test
         run: python -m unittest discover -s tests -v
 
       - name: Verify every module imports

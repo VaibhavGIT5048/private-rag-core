@@ -107,6 +107,23 @@ class ActionsMinutesAreNotWasted(unittest.TestCase):
         self.assertNotIn("APP/**", paths)
 
 
+class BackendTestsRunAgainstPostgres(unittest.TestCase):
+    """The PostgreSQL tests skip without a server; CI must give them one, or they would pass by skipping."""
+
+    def setUp(self):
+        self.job = workflow("ci.yml")["jobs"]["backend-tests"]
+
+    def test_the_backend_job_has_a_postgres_service_on_the_major_version_production_runs(self):
+        self.assertTrue(str(self.job["services"]["postgres"]["image"]).startswith("postgres:17"))
+
+    def test_the_test_step_is_told_where_the_server_is(self):
+        step = next(s for s in self.job["steps"] if s.get("name") == "Run unit tests")
+        self.assertIn("CITELY_TEST_PG_URL", step["env"])
+
+    def test_the_service_is_healthy_before_the_tests_start(self):
+        self.assertIn("pg_isready", flat(self.job["services"]["postgres"]["options"]))
+
+
 class DeployToolsRunOnTheirNode(unittest.TestCase):
     """The deploy workflow runs the pinned wrangler; a Node older than wrangler's
     minimum makes every publish fail at once (it did with wrangler 4 on Node 20)."""
