@@ -37,6 +37,10 @@ class Backlog:
         self._thread.join(timeout=5)
 
     def run(self) -> None:
+        with db.as_service():                  # a system job over every owner's documents
+            self._run()
+
+    def _run(self) -> None:
         tried: set[str] = set()      # each document at most once per run: a failure waits for the next start
         tagged = 0
         while not self._stop.is_set():

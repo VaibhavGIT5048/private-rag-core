@@ -63,7 +63,7 @@ retention terms before promising full erasure.
 | Cloudflare Web Analytics | Cloudflare | Page views from the visitor's browser (no account data); we read the counts back | `static.cloudflareinsights.com`, `CLOUDFLARE_ANALYTICS_TOKEN` |
 | UptimeRobot | UptimeRobot | Nothing about users; we read uptime numbers | `api.uptimerobot.com`, `UPTIMEROBOT_READONLY_KEY` |
 | Google Fonts | Google | The reader's IP, when they open one of our emails | `fonts.googleapis.com` |
-| Oracle Cloud VM | Oracle, Frankfurt | Everything stored: API, SQLite, Qdrant, Redis, originals, backups, container logs | `DATABASE_URL`, `QDRANT_URL`, `QDRANT_API_KEY`, `REDIS_URL`, `JWT_SECRET_KEY` |
+| Oracle Cloud VM | Oracle, Frankfurt | Everything stored: API, SQLite, Qdrant, Redis, originals, backups, container logs | `DATABASE_URL`, `DATABASE_ADMIN_URL`, `APP_ROLE_PASSWORD`, `QDRANT_URL`, `QDRANT_API_KEY`, `REDIS_URL`, `JWT_SECRET_KEY` |
 | Cloudflare Pages | Cloudflare | Dev, hack and admin sites: static files only | `ADMIN_CONSOLE_URL`, `APP_PUBLIC_URL` |
 | GitHub Pages | GitHub | Prod website: static files only | `vaibhavgit5048.github.io` |
 | GitHub (code and CI) | GitHub | Source, build logs, deploy secrets. A runner on the VM calls out to GitHub. No user data | none |
@@ -121,5 +121,9 @@ Fixed (31 Oct 2026, PRs #151 and #152):
 
 Open:
 
-4. **No tenant column.** Isolation is `WHERE owner_id = ?` in each query; nothing enforces it below the code.
-   T1.1.3 adds PostgreSQL row-level security (see `docs/DECISION-POSTGRES.md`).
+4. **No tenant column.** On PostgreSQL this is closed (T1.1.3): the API logs in as a role that row-level security
+   confines to the tenant the server sets from the verified login (each user is their own tenant; the policies
+   read `owner_id`; see `APP/rls.py`). Admin pages and background workers are marked as the system. Still open:
+   SQLite (prod today) has no row-level security, so prod keeps the `WHERE owner_id = ?` checks only until it
+   moves to PostgreSQL; and the identity tables (`users`, sign-in codes, `events`) are read before anyone is
+   logged in, so they are guarded by application checks, not by policies.

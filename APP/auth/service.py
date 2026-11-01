@@ -22,6 +22,7 @@ import bcrypt
 import httpx
 import jwt
 from fastapi import Depends, HTTPException, Request, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from APP import db
@@ -236,17 +237,23 @@ def refuse_suspended(user) -> None:
                             headers={"X-Citely-Account": "suspended"})
 
 
-def get_current_user(request: Request, credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme)):
+async def get_current_user(request: Request, credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme)):
     """FastAPI dependency replacing the old require_api_key check everywhere.
 
     Every route that used to depend on require_api_key now depends on this
     instead — mandatory login supersedes the shared-secret deterrent.
 
-    Plain `def`, not `async def`: it reads the user row from SQLite on the SMB
-    mount. As a coroutine that read ran on the event loop, so every
-    authenticated request briefly froze every other request in the process.
-    FastAPI runs sync dependencies in its threadpool instead.
+    The database read runs in the threadpool (a coroutine would freeze every other request while it read
+    the user row). The coroutine itself then binds the verified user as this request's tenant for
+    PostgreSQL row-level security: set here, in the request's own task, the endpoint's threadpool call
+    inherits it.
     """
+    user = await run_in_threadpool(_authenticate, request, credentials)
+    db.bind_tenant(user["id"])
+    return user
+
+
+def _authenticate(request: Request, credentials: HTTPAuthorizationCredentials | None):
     if credentials is None or (credentials.scheme or "").lower() != "bearer":
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing or malformed Authorization header")
 

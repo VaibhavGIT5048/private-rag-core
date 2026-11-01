@@ -414,15 +414,16 @@ class RAGService:
 
     def backfill_all_evidence(self) -> int:
         """Every ready document that has page texts. Safe to repeat."""
-        with db._connect() as conn:
-            rows = conn.execute("SELECT id, owner_id FROM documents WHERE status = 'ready'").fetchall()
-        done = 0
-        for row in rows:
-            try:
-                done += bool(self.backfill_evidence(row["owner_id"], row["id"]))
-            except Exception:
-                logger.exception("evidence_backfill_failed", document_id=row["id"])
-        return done
+        with db.as_service():                       # a system job over every owner's documents
+            with db._connect() as conn:
+                rows = conn.execute("SELECT id, owner_id FROM documents WHERE status = 'ready'").fetchall()
+            done = 0
+            for row in rows:
+                try:
+                    done += bool(self.backfill_evidence(row["owner_id"], row["id"]))
+                except Exception:
+                    logger.exception("evidence_backfill_failed", document_id=row["id"])
+            return done
 
     def publish_evidence(self, owner_id: str, document_id: str) -> None:
         """Makes newly read picture text searchable, then publishes the revision.

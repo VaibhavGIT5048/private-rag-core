@@ -175,11 +175,13 @@ jobs:
         run: python -m unittest discover -s tests -v
 
       - name: Run unit tests on PostgreSQL
-        # The same suite with PostgreSQL as the database: each test's database becomes its own schema.
+        # The same suite with PostgreSQL as the database, as the API's limited role with row-level security on.
         if: env.RUN == 'true'
         env:
           DATABASE_URL: postgresql://postgres:test@localhost:5432/citely_test
           CITELY_PG_SCHEMA_PER_DB_PATH: '1'
+          CITELY_PG_SET_ROLE: citely_app          # the API's limited role (APP/rls.py), not the superuser
+          CITELY_PG_SERVICE_BY_DEFAULT: '1'       # set-up acts as the system; every request is strict
           CITELY_TEST_PG_URL: postgresql://postgres:test@localhost:5432/citely_test
           CITELY_TEST_DOCKER: '1'
         run: python -m unittest discover -s tests
