@@ -28,7 +28,7 @@ case "$TARGET" in
   # Redis: a hard ceiling for the cache (maxmemory) and a container cap just above it.
   # PG_MEM: PostgreSQL's cap where it runs; empty means the environment stays on SQLite.
   dev)  HOST=dev-api.citelyapp.tech; API_MEM=2g; QDRANT_MEM=768m; REDIS_MAX=128mb; REDIS_MEM=192m; PG_MEM=384m ;;
-  prod) HOST=api.citelyapp.tech;     API_MEM=4g; QDRANT_MEM=2g;   REDIS_MAX=768mb; REDIS_MEM=1g;   PG_MEM="" ;;
+  prod) HOST=api.citelyapp.tech;     API_MEM=4g; QDRANT_MEM=2g;   REDIS_MAX=768mb; REDIS_MEM=1g;   PG_MEM=1g ;;
   *) echo "Unknown environment '$TARGET' (expected dev or prod)" >&2; exit 2 ;;
 esac
 

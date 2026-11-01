@@ -46,8 +46,8 @@ has `NOBYPASSRLS`. Every protected table has `ENABLE` and `FORCE ROW LEVEL SECUR
 the verified login and never from the request. If it is unset the policy returns no rows.
 
 **Backups.** A nightly `pg_dump` (custom format) into `/srv/citely-<env>/backups`, with a rolling retention.
-A copy kept off the VM is required before prod switches, because the VM is one machine. Where the off-VM copy
-goes is still to decide.
+A copy kept off the VM would normally be required before prod switches, because the VM is one machine. The
+owner waived it for the first switch (below).
 
 **Limits.** Container memory caps proposed at 384 MB for dev and 1 GB for prod, which fits beside what runs
 now. Both are proposals; owners and numbers need team agreement.
@@ -55,13 +55,23 @@ now. Both are proposals; owners and numbers need team agreement.
 ## Risks accepted
 
 - One VM is one failure domain, as it is today for everything else. Without an off-VM backup, losing the VM
-  loses the database. That is why the off-VM copy is a gate for prod.
+  loses the database. The owner accepted this for now, while prod has no users.
 - No automatic failover, and patching is ours: the image is pinned and bumped through `deploy.sh`.
 - Oracle can reclaim an idle Always Free instance. This one is not idle.
 
+## Decided on 1 Nov 2026: prod switches with no off-VM backup
+
+The owner chose to move prod to PostgreSQL with no off-VM backup and no scheduled dump, because prod has no
+users yet. What protects the switch instead: the deploy copies prod's SQLite file into PostgreSQL, proves
+every table row by row, and restores a dump into a scratch database before the API moves; the SQLite file
+(`rag.db`) is mounted read-only and stays on the volume as the rollback.
+
+What this leaves open, on purpose: once real users exist, losing the VM or the volume loses their data.
+**Revisit before the first real user signs up**: a scheduled `pg_dump` and a copy kept off the VM.
+
 ## Not decided
 
-- Where the off-VM backup copy goes.
+- Where an off-VM backup copy goes, and its schedule (see above).
 - Numeric restore-time and recovery-point targets.
 - Sharding: deferred.
 

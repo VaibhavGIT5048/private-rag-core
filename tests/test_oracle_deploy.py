@@ -125,9 +125,15 @@ class OraclePostgresTests(unittest.TestCase):
         self.assertNotIn("${CONFIG_ROOT:?}/pg:/certs:ro", api["volumes"])
         self.assertEqual(api["depends_on"]["postgres"], {"condition": "service_healthy", "required": False})
 
-    def test_only_dev_runs_postgres_for_now(self):
-        self.assertRegex(self.script, r"dev\)[^\n]*PG_MEM=\S+")
-        self.assertRegex(self.script, r"prod\)[^\n]*PG_MEM=\"\"")
+    def test_both_environments_run_postgres_with_the_caps_the_decision_record_proposes(self):
+        self.assertRegex(self.script, r"dev\)[^\n]*PG_MEM=384m")
+        self.assertRegex(self.script, r"prod\)[^\n]*PG_MEM=1g")
+        self.assertIn("384 MB for dev and 1 GB for prod", " ".join((ORACLE.parent.parent / "docs" / "DECISION-POSTGRES.md").read_text().split()))
+
+    def test_the_decision_record_states_that_prod_switches_without_an_off_vm_backup(self):
+        record = " ".join((ORACLE.parent.parent / "docs" / "DECISION-POSTGRES.md").read_text().split())
+        self.assertIn("no off-VM backup", record)
+        self.assertIn("rag.db", record)         # the SQLite file that stays as the rollback
 
     def test_the_url_verifies_the_server_and_uses_the_generated_password(self):
         self.assertIn("sslmode=verify-full", self.script)
