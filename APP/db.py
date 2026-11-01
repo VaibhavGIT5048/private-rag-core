@@ -5,6 +5,7 @@ so no new Azure resource. Single-writer is fine given maxReplicas: 1.
 
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import json
 import os
@@ -16,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterator
 
-from APP import pg
+from APP import pg, rls
 
 try:
     import psycopg
@@ -325,6 +326,46 @@ def _database_url() -> str:
     return os.getenv("DATABASE_URL", "").strip()
 
 
+# Who the database work in this thread or request is for (PostgreSQL row-level security, APP/rls.py).
+# The login binds the tenant; background code that serves one user uses as_tenant, and admin pages and
+# workers that serve everyone use as_service. With neither, PostgreSQL shows no tenant rows at all.
+_tenant: contextvars.ContextVar = contextvars.ContextVar("citely_tenant", default="")
+# CITELY_PG_SERVICE_BY_DEFAULT is for the test suite only: its set-up and test bodies act as the system, while
+# every request is strict (the login below switches the flag off). A deploy test fails if it is ever set there.
+_service: contextvars.ContextVar = contextvars.ContextVar("citely_service", default=os.getenv("CITELY_PG_SERVICE_BY_DEFAULT") == "1")
+
+
+def bind_tenant(owner_id: str) -> None:
+    """For the rest of this request: the verified user's rows (and only theirs) are visible."""
+    _tenant.set(owner_id)
+    _service.set(False)
+
+
+def bind_service() -> None:
+    """For the rest of this request: an admin page, which reads every tenant."""
+    _service.set(True)
+
+
+@contextmanager
+def as_tenant(owner_id: str):
+    """One user's rows and nothing else, whatever the surrounding code was allowed to see."""
+    tenant, service = _tenant.set(owner_id), _service.set(False)
+    try:
+        yield
+    finally:
+        _service.reset(service)
+        _tenant.reset(tenant)
+
+
+@contextmanager
+def as_service():
+    token = _service.set(True)
+    try:
+        yield
+    finally:
+        _service.reset(token)
+
+
 _pools: dict = {}
 _pools_lock = threading.Lock()
 
@@ -340,21 +381,27 @@ def _pool(url: str):
 
 
 @contextmanager
-def _pg_connection(lock: bool = False):
+def _pg_connection(lock: bool = False, owner: bool = False):
     with _pool(_database_url()).connection() as raw:
         conn = pg.Conn(raw)
-        with _pg_transaction(conn, lock):
+        with _pg_transaction(conn, lock, owner):
             yield conn
 
 
 @contextmanager
-def _pg_transaction(conn, lock: bool):
+def _pg_transaction(conn, lock: bool, owner: bool = False):
     try:
         if os.getenv("CITELY_PG_SCHEMA_PER_DB_PATH"):
             # Tests only: each test's own DB_PATH gets its own schema, so the suite runs unchanged on one server.
             schema = "t_" + hashlib.sha1(str(DB_PATH).encode()).hexdigest()[:16]
             conn.execute(f"CREATE SCHEMA IF NOT EXISTS {schema}")
             conn.execute(f"SET search_path TO {schema}")
+        conn.execute("SELECT set_config('app.tenant_id', ?, true), set_config('app.service', ?, true)",
+                     (_tenant.get(), "on" if _service.get() else "off"))
+        role = os.getenv("CITELY_PG_SET_ROLE")
+        if role and not owner:
+            # Tests only: the suite connects as a superuser, so it takes the API's limited role per transaction.
+            conn.execute(f"SET LOCAL ROLE {role}")
         if lock:
             conn.execute("SELECT pg_advisory_xact_lock(1)")   # one writer at a time, as BEGIN IMMEDIATE gives SQLite
         yield conn
@@ -365,9 +412,10 @@ def _pg_transaction(conn, lock: bool):
 
 
 @contextmanager
-def _connect() -> Iterator[sqlite3.Connection]:
+def _connect(owner: bool = False) -> Iterator[sqlite3.Connection]:
+    """`owner`: the table owner (migrations and RLS setup), which the tests would otherwise restrict."""
     if _database_url():
-        with _pg_connection() as conn:
+        with _pg_connection(owner=owner) as conn:
             yield conn
         return
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -447,7 +495,7 @@ _MIGRATIONS = (
 
 
 def init_db() -> None:
-    with _connect() as conn:
+    with _connect(owner=True) as conn:
         conn.executescript(SCHEMA)
         from APP.extraction.store import SCHEMA as EVIDENCE_SCHEMA
         conn.executescript(EVIDENCE_SCHEMA)
@@ -456,6 +504,8 @@ def init_db() -> None:
                 conn.execute(migration)
             except sqlite3.OperationalError:
                 pass  # column already exists
+        if _database_url():
+            rls.apply(conn)
         from APP.accounts.access_control import canonical_email
         for row in conn.execute("SELECT id, email FROM users WHERE email_canonical IS NULL").fetchall():
             conn.execute("UPDATE users SET email_canonical = ? WHERE id = ?", (canonical_email(row["email"]), row["id"]))

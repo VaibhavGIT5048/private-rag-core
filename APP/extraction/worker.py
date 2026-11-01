@@ -11,6 +11,7 @@ import os
 import threading
 import time
 from pathlib import Path
+from APP import db
 from APP.extraction import store
 
 
@@ -95,6 +96,10 @@ class Worker:
         self.stop_event.set()
         if self.thread: self.thread.join(timeout=2)
     def run(self):
+        with db.as_service():                  # a system worker over every owner's jobs
+            self._loop()
+
+    def _loop(self):
         import logging
         while not self.stop_event.wait(2):
             try:

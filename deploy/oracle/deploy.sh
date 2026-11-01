@@ -62,16 +62,21 @@ if [ "$TARGET" = dev ]; then
   [ -z "$DEV_API_KEY" ] || site_block "$HOST" "$API_ALIAS" "$TARGET" "$DEV_API_KEY" >/dev/null || fail "DEV_API_KEY in $CONFIG_ROOT/app.env is malformed"
 fi
 
-# PostgreSQL, where PG_MEM is set: TLS only, with certificates and a random password made once on this
-# machine (never in git). The API gets the CA certificate alone, in pg-public/.
+# PostgreSQL, where PG_MEM is set: TLS only, with certificates and two random passwords made once on this
+# machine (never in git). The API logs in as the limited role citely_app (row-level security applies to it) and
+# gets the CA certificate alone, in pg-public/. The owner's password stays here, for the setup step below.
 DATABASE_URL=""
+DATABASE_SCHEMA_MANAGED=""
 mkdir -p "$CONFIG_ROOT/pg-public"
 if [ -n "$PG_MEM" ]; then
   [ -d "$DATA_ROOT/postgres" ] || fail "$DATA_ROOT/postgres is missing (sudo mkdir $DATA_ROOT/postgres)"
   "$HERE/pg-certs.sh" "$CONFIG_ROOT/pg" postgres
   [ -s "$CONFIG_ROOT/pg/password" ] || (umask 077; openssl rand -hex 32 > "$CONFIG_ROOT/pg/password")
+  [ -s "$CONFIG_ROOT/pg/app-password" ] || (umask 077; openssl rand -hex 32 > "$CONFIG_ROOT/pg/app-password")
   install -m 644 "$CONFIG_ROOT/pg/ca.crt" "$CONFIG_ROOT/pg-public/ca.crt"
-  DATABASE_URL="postgresql://postgres:$(cat "$CONFIG_ROOT/pg/password")@postgres:5432/citely?sslmode=verify-full&sslrootcert=/run/citely-pg/ca.crt"
+  TLS="sslmode=verify-full&sslrootcert=/run/citely-pg/ca.crt"
+  DATABASE_URL="postgresql://citely_app:$(cat "$CONFIG_ROOT/pg/app-password")@postgres:5432/citely?$TLS"
+  DATABASE_SCHEMA_MANAGED=1
   export COMPOSE_PROFILES=postgres PG_MEM_LIMIT="$PG_MEM"
 fi
 
@@ -98,7 +103,7 @@ if [ -f "$CONFIG_ROOT/runtime.env" ]; then cp -p "$CONFIG_ROOT/runtime.env" "$CO
 # This deploy's values, written whole and then moved into place.
 runtime="$(mktemp "$CONFIG_ROOT/runtime.env.XXXXXX")"
 for name in DEPLOYED_COMMIT CITELY_ADMIN_EMAILS CITELY_DEMO_RECIPIENT CLOUDFLARE_ACCOUNT_ID \
-            CLOUDFLARE_ANALYTICS_TOKEN UPTIMEROBOT_READONLY_KEY DATABASE_URL; do
+            CLOUDFLARE_ANALYTICS_TOKEN UPTIMEROBOT_READONLY_KEY DATABASE_URL DATABASE_SCHEMA_MANAGED; do
   if [ -n "${!name:-}" ]; then printf '%s=%s\n' "$name" "${!name}" >> "$runtime"; fi
 done
 mv "$runtime" "$CONFIG_ROOT/runtime.env"
@@ -165,22 +170,41 @@ docker pull --quiet "$IMAGE"
 
 compose() { docker compose -p "$PROJECT" -f "$HERE/compose.app.yml" "$@"; }
 
+# The owner's side of PostgreSQL (the API never holds this): written for one container, then removed.
+pg_owner() {   # pg_owner <command...>: runs it in a one-shot container on this environment's network
+  (umask 077; printf 'DATABASE_ADMIN_URL=postgresql://postgres:%s@postgres:5432/citely?%s\nDATABASE_URL=postgresql://postgres:%s@postgres:5432/citely?%s\nAPP_ROLE_PASSWORD=%s\n' \
+    "$(cat "$CONFIG_ROOT/pg/password")" "$TLS" "$(cat "$CONFIG_ROOT/pg/password")" "$TLS" "$(cat "$CONFIG_ROOT/pg/app-password")" > "$CONFIG_ROOT/pg/admin.env")
+  local status=0
+  docker run --rm --pull=never --network "${PROJECT}_internal" --env-file "$CONFIG_ROOT/pg/admin.env" \
+    --env-file "$HERE/settings/$TARGET.env" -v "$CONFIG_ROOT/pg-public:/run/citely-pg:ro" "${EXTRA_MOUNT[@]}" "$IMAGE" "$@" || status=$?
+  rm -f "$CONFIG_ROOT/pg/admin.env"
+  return $status
+}
+
+compose() { docker compose -p "$PROJECT" -f "$HERE/compose.app.yml" "$@"; }
+
+# PostgreSQL, on every deploy: start it, then the owner's one-shot sets up the schema, row-level security and the
+# API role's password. A failure leaves the running API untouched.
+EXTRA_MOUNT=()
+if [ -n "$PG_MEM" ]; then
+  compose up -d --wait --wait-timeout 120 postgres || fail "PostgreSQL did not become healthy; $TARGET keeps running what it ran"
+  pg_owner python -m APP.ops.pg_setup || fail "The PostgreSQL schema step failed; $TARGET keeps running what it ran"
+fi
+
 # The first switch to PostgreSQL: the API stops (so nothing is written to SQLite after the copy), the data
 # is copied and proved table by table, a dump is restored to show it can be, and only then does the API
 # start on PostgreSQL. Anything failing starts the old API on SQLite again. The SQLite file is mounted
 # read-only and kept: it is the rollback.
 if [ -n "$PG_MEM" ] && [ ! -f "$CONFIG_ROOT/pg/migrated" ]; then
   echo "First switch of $TARGET to PostgreSQL"
-  compose up -d --wait --wait-timeout 120 postgres || fail "PostgreSQL did not become healthy; $TARGET stays on SQLite"
   [ -z "$PREVIOUS_IMAGE" ] || compose stop api
   back_to_sqlite() {
     [ -z "$PREVIOUS_IMAGE" ] || compose start api || true
     fail "$1; $TARGET stays on SQLite"
   }
-  docker run --rm --pull=never --network "${PROJECT}_internal" \
-    --env-file "$CONFIG_ROOT/app.env" --env-file "$HERE/settings/$TARGET.env" --env-file "$CONFIG_ROOT/runtime.env" \
-    -v "$DATA_ROOT/app-data:/home/appuser/app/data:ro" -v "$CONFIG_ROOT/pg-public:/run/citely-pg:ro" \
-    "$IMAGE" python -m APP.ops.sqlite_to_pg data/rag.db || back_to_sqlite "The copy into PostgreSQL did not match"
+  EXTRA_MOUNT=(-v "$DATA_ROOT/app-data:/home/appuser/app/data:ro")
+  pg_owner python -m APP.ops.sqlite_to_pg data/rag.db || back_to_sqlite "The copy into PostgreSQL did not match"
+  EXTRA_MOUNT=()
   began=$(date +%s)
   compose exec -T -u postgres postgres sh -c 'dropdb --if-exists restore_check && createdb restore_check \
     && pg_dump -Fc citely | pg_restore --no-owner -d restore_check \

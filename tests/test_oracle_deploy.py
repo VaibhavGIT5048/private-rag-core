@@ -145,3 +145,43 @@ class OraclePostgresTests(unittest.TestCase):
         start = (ORACLE / "postgres" / "start.sh").read_text()
         self.assertIn("install -o postgres -g postgres -m 600 /certs/password", start)
         self.assertIn("POSTGRES_PASSWORD_FILE", start)
+
+
+class OracleRlsDeployTests(unittest.TestCase):
+    """The API logs in as the limited role (APP/rls.py), never as the owner; the schema, the policies and the
+    role's password are made by a one-shot step before the API starts, on every deploy."""
+
+    def setUp(self):
+        self.script = (ORACLE / "deploy.sh").read_text()
+        self.compose = (ORACLE / "compose.app.yml").read_text()
+
+    def test_the_api_url_names_the_limited_role_and_not_the_owner(self):
+        self.assertIn("postgresql://citely_app:", self.script)
+        self.assertNotRegex(self.script, r'DATABASE_URL="postgresql://postgres:')
+
+    def test_the_owner_url_never_reaches_the_api(self):
+        names = self.script.split("for name in", 1)[1].split("; do", 1)[0]
+        self.assertIn("DATABASE_URL", names)
+        self.assertNotIn("DATABASE_ADMIN_URL", names)
+        self.assertNotIn("DATABASE_ADMIN_URL", self.compose)
+
+    def test_the_setup_step_runs_before_the_copy_and_before_the_api_starts(self):
+        setup = self.script.index("APP.ops.pg_setup")
+        self.assertLess(setup, self.script.index("APP.ops.sqlite_to_pg"))
+        self.assertLess(setup, self.script.index('start "$IMAGE"'))
+
+    def test_the_setup_step_runs_on_every_deploy_not_only_the_first(self):
+        self.assertNotIn("migrated", self.script.split("APP.ops.pg_setup", 1)[0].rsplit("\n", 3)[-1])
+        self.assertRegex(self.script, r'if \[ -n "\$PG_MEM" \]; then\n(?:.*\n)*?.*APP\.ops\.pg_setup')
+
+    def test_the_owner_credentials_go_in_a_private_env_file_that_is_removed(self):
+        self.assertIn("admin.env", self.script)
+        self.assertRegex(self.script, r"rm -f \"\$CONFIG_ROOT/pg/admin\.env\"")
+
+    def test_the_api_does_not_change_the_schema_when_the_deploy_manages_it(self):
+        self.assertIn("DATABASE_SCHEMA_MANAGED=1", self.script)
+
+    def test_test_only_switches_are_never_deployed(self):
+        every = self.script + self.compose + "".join(p.read_text() for p in (ORACLE / "settings").glob("*.env"))
+        for name in ("CITELY_PG_SET_ROLE", "CITELY_PG_SERVICE_BY_DEFAULT", "CITELY_PG_SCHEMA_PER_DB_PATH"):
+            self.assertNotIn(name, every, name)

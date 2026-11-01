@@ -201,9 +201,16 @@ INGEST_CONCURRENCY = max(1, int(os.getenv("INGEST_CONCURRENCY", "2")))
 _ingest_pool = ThreadPoolExecutor(max_workers=INGEST_CONCURRENCY, thread_name_prefix="ingest")
 
 
+def _init_database() -> None:
+    """The API builds its own tables unless the deploy does (PostgreSQL: pg_setup, as the table owner, because the
+    API's database role may not change the schema)."""
+    if not os.getenv("DATABASE_SCHEMA_MANAGED"):
+        db.init_db()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    db.init_db()
+    _init_database()
     service = RAGService()
     app.state.rag_service = service
     from APP.extraction.worker import Worker, enabled
@@ -594,6 +601,11 @@ def create_app() -> FastAPI:
             return IngestJobStatus(**job.to_dict())
 
         def _run() -> None:
+            # A pool thread starts with no tenant: this job is for one user and sees only their rows.
+            with db.as_tenant(owner_id):
+                _ingest(job)
+
+        def _ingest(job) -> None:
             job_store.mark(job.id, jobs.RUNNING)
             try:
                 with open(spool_path, "rb") as fh:

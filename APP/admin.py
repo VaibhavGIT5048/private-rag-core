@@ -46,9 +46,10 @@ SAMPLE_KINDS = {".pdf": "PDF", ".docx": "DOCX", ".pptx": "PPTX", ".xlsx": "XLSX"
 MAX_SAMPLE_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", str(50 * 1024 * 1024)))
 
 
-def require_admin(current_user=Depends(get_current_user)):
+async def require_admin(current_user=Depends(get_current_user)):
     if not current_user["email_verified"] or not ac.is_admin_email(current_user["email"]):
         raise HTTPException(status_code=403, detail="Admin only.")
+    db.bind_service()           # the admin pages read every tenant (PostgreSQL row-level security)
     return current_user
 
 

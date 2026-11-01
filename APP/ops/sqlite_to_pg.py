@@ -47,7 +47,7 @@ def migrate(path: Path) -> dict:
         tables = _order(lite)
         report = {"ok": False, "copied": False, "tables": {}, "mismatched": []}
         try:
-            with db._connect() as conn:
+            with db._connect(owner=True) as conn:       # a migration job: the table owner, not the API's limited role
                 cols = {}
                 for t in tables:
                     target = {r[0] for r in conn.execute(

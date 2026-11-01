@@ -124,6 +124,9 @@ class BackendTestsRunAgainstPostgres(unittest.TestCase):
         step = next(s for s in self.job["steps"] if s.get("name") == "Run unit tests on PostgreSQL")
         self.assertTrue(step["env"]["DATABASE_URL"].startswith("postgresql://"))
         self.assertEqual(str(step["env"]["CITELY_PG_SCHEMA_PER_DB_PATH"]), "1")
+        # As the API's limited role, with every request strict: row-level security is exercised by the whole suite.
+        self.assertEqual(step["env"]["CITELY_PG_SET_ROLE"], "citely_app")
+        self.assertEqual(str(step["env"]["CITELY_PG_SERVICE_BY_DEFAULT"]), "1")
         self.assertIn("unittest discover -s tests", step["run"])
 
     def test_the_tls_tests_run_in_ci(self):
