@@ -107,6 +107,37 @@ class ActionsMinutesAreNotWasted(unittest.TestCase):
         self.assertNotIn("APP/**", paths)
 
 
+class BackendTestsRunAgainstPostgres(unittest.TestCase):
+    """The PostgreSQL tests skip without a server; CI must give them one, or they would pass by skipping."""
+
+    def setUp(self):
+        self.job = workflow("ci.yml")["jobs"]["backend-tests"]
+
+    def test_the_backend_job_has_a_postgres_service_on_the_major_version_production_runs(self):
+        self.assertTrue(str(self.job["services"]["postgres"]["image"]).startswith("postgres:17"))
+
+    def test_the_test_step_is_told_where_the_server_is(self):
+        step = next(s for s in self.job["steps"] if s.get("name") == "Run unit tests")
+        self.assertIn("CITELY_TEST_PG_URL", step["env"])
+
+    def test_the_whole_suite_also_runs_with_postgres_as_the_database(self):
+        step = next(s for s in self.job["steps"] if s.get("name") == "Run unit tests on PostgreSQL")
+        self.assertTrue(step["env"]["DATABASE_URL"].startswith("postgresql://"))
+        self.assertEqual(str(step["env"]["CITELY_PG_SCHEMA_PER_DB_PATH"]), "1")
+        # As the API's limited role, with every request strict: row-level security is exercised by the whole suite.
+        self.assertEqual(step["env"]["CITELY_PG_SET_ROLE"], "citely_app")
+        self.assertEqual(str(step["env"]["CITELY_PG_SERVICE_BY_DEFAULT"]), "1")
+        self.assertIn("unittest discover -s tests", step["run"])
+
+    def test_the_tls_tests_run_in_ci(self):
+        for name in ("Run unit tests", "Run unit tests on PostgreSQL"):     # tests/test_pg_tls.py fails either step otherwise
+            step = next(s for s in self.job["steps"] if s.get("name") == name)
+            self.assertEqual(str(step["env"].get("CITELY_TEST_DOCKER")), "1", name)
+
+    def test_the_service_is_healthy_before_the_tests_start(self):
+        self.assertIn("pg_isready", flat(self.job["services"]["postgres"]["options"]))
+
+
 class DeployToolsRunOnTheirNode(unittest.TestCase):
     """The deploy workflow runs the pinned wrangler; a Node older than wrangler's
     minimum makes every publish fail at once (it did with wrangler 4 on Node 20)."""
@@ -125,6 +156,27 @@ class DeployToolsRunOnTheirNode(unittest.TestCase):
 
     def test_ci_checks_the_site_on_the_node_that_deploys_it(self):
         self.assertEqual(self.node_major("ci.yml", "frontend-checks"), self.node_major("deploy-frontend.yml", "build"))
+
+
+class TheDevSiteIsPrivate(unittest.TestCase):
+    """dev.citelyapp.tech (and its citely-dev.pages.dev address) sit behind a password
+    (Citely-Modernist-Next-Final/functions/_middleware.js). Both the folder the Function
+    is deployed from and the deploy's own check that dev answers 401 must not drift."""
+
+    def setUp(self):
+        self.steps = workflow("deploy-frontend.yml")["jobs"]["build"]["steps"]
+
+    def test_dev_is_published_from_the_folder_that_holds_the_gate(self):
+        publish = next(s for s in self.steps if s.get("name", "").startswith("Publish dev to Cloudflare Pages"))
+        folder = publish["working-directory"].split("/", 1)[1]           # dev-src/<folder>
+        self.assertTrue((ROOT / folder / "functions" / "_middleware.js").is_file(), folder)
+
+    def test_the_smoke_test_fails_the_deploy_if_dev_is_open(self):
+        smoke = next(s for s in workflow("deploy-frontend.yml")["jobs"]["deploy"]["steps"] if s.get("name", "").startswith("Smoke test"))["run"]
+        self.assertIn("https://dev.citelyapp.tech/", smoke)
+        self.assertIn("https://citely-dev.pages.dev/", smoke)             # the second public address
+        self.assertRegex(smoke, r"want=401")
+        self.assertIn("never returned", smoke)
 
 
 class ProdTakesOnlyWhatRanOnDev(unittest.TestCase):

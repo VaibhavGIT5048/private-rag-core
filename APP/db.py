@@ -5,13 +5,25 @@ so no new Azure resource. Single-writer is fine given maxReplicas: 1.
 
 from __future__ import annotations
 
+import contextvars
+import hashlib
 import json
+import os
 import sqlite3
+import threading
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterator
+
+from APP import pg, rls
+
+try:
+    import psycopg
+    IntegrityError = (sqlite3.IntegrityError, psycopg.IntegrityError)
+except ImportError:  # SQLite-only installs
+    IntegrityError = sqlite3.IntegrityError
 
 DB_PATH = Path("data/rag.db")
 
@@ -309,8 +321,103 @@ def _new_id() -> str:
     return str(uuid.uuid4())
 
 
+def _database_url() -> str:
+    """Set (DATABASE_URL) means PostgreSQL; empty means the SQLite file at DB_PATH."""
+    return os.getenv("DATABASE_URL", "").strip()
+
+
+# Who the database work in this thread or request is for (PostgreSQL row-level security, APP/rls.py).
+# The login binds the tenant; background code that serves one user uses as_tenant, and admin pages and
+# workers that serve everyone use as_service. With neither, PostgreSQL shows no tenant rows at all.
+_tenant: contextvars.ContextVar = contextvars.ContextVar("citely_tenant", default="")
+# CITELY_PG_SERVICE_BY_DEFAULT is for the test suite only: its set-up and test bodies act as the system, while
+# every request is strict (the login below switches the flag off). A deploy test fails if it is ever set there.
+_service: contextvars.ContextVar = contextvars.ContextVar("citely_service", default=os.getenv("CITELY_PG_SERVICE_BY_DEFAULT") == "1")
+
+
+def bind_tenant(owner_id: str) -> None:
+    """For the rest of this request: the verified user's rows (and only theirs) are visible."""
+    _tenant.set(owner_id)
+    _service.set(False)
+
+
+def bind_service() -> None:
+    """For the rest of this request: an admin page, which reads every tenant."""
+    _service.set(True)
+
+
 @contextmanager
-def _connect() -> Iterator[sqlite3.Connection]:
+def as_tenant(owner_id: str):
+    """One user's rows and nothing else, whatever the surrounding code was allowed to see."""
+    tenant, service = _tenant.set(owner_id), _service.set(False)
+    try:
+        yield
+    finally:
+        _service.reset(service)
+        _tenant.reset(tenant)
+
+
+@contextmanager
+def as_service():
+    token = _service.set(True)
+    try:
+        yield
+    finally:
+        _service.reset(token)
+
+
+_pools: dict = {}
+_pools_lock = threading.Lock()
+
+
+def _pool(url: str):
+    """One pool of open connections per URL: opening a TLS connection per query would cost every request."""
+    with _pools_lock:
+        if url not in _pools:
+            from psycopg_pool import ConnectionPool
+            _pools[url] = ConnectionPool(url, min_size=1, max_size=int(os.getenv("DATABASE_POOL_SIZE", "10")),
+                                         kwargs={"row_factory": pg._row_factory}, check=ConnectionPool.check_connection, open=True)
+        return _pools[url]
+
+
+@contextmanager
+def _pg_connection(lock: bool = False, owner: bool = False):
+    with _pool(_database_url()).connection() as raw:
+        conn = pg.Conn(raw)
+        with _pg_transaction(conn, lock, owner):
+            yield conn
+
+
+@contextmanager
+def _pg_transaction(conn, lock: bool, owner: bool = False):
+    try:
+        if os.getenv("CITELY_PG_SCHEMA_PER_DB_PATH"):
+            # Tests only: each test's own DB_PATH gets its own schema, so the suite runs unchanged on one server.
+            schema = "t_" + hashlib.sha1(str(DB_PATH).encode()).hexdigest()[:16]
+            conn.execute(f"CREATE SCHEMA IF NOT EXISTS {schema}")
+            conn.execute(f"SET search_path TO {schema}")
+        conn.execute("SELECT set_config('app.tenant_id', ?, true), set_config('app.service', ?, true)",
+                     (_tenant.get(), "on" if _service.get() else "off"))
+        role = os.getenv("CITELY_PG_SET_ROLE")
+        if role and not owner:
+            # Tests only: the suite connects as a superuser, so it takes the API's limited role per transaction.
+            conn.execute(f"SET LOCAL ROLE {role}")
+        if lock:
+            conn.execute("SELECT pg_advisory_xact_lock(1)")   # one writer at a time, as BEGIN IMMEDIATE gives SQLite
+        yield conn
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+@contextmanager
+def _connect(owner: bool = False) -> Iterator[sqlite3.Connection]:
+    """`owner`: the table owner (migrations and RLS setup), which the tests would otherwise restrict."""
+    if _database_url():
+        with _pg_connection(owner=owner) as conn:
+            yield conn
+        return
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(DB_PATH, timeout=30)
     conn.row_factory = sqlite3.Row
@@ -388,7 +495,7 @@ _MIGRATIONS = (
 
 
 def init_db() -> None:
-    with _connect() as conn:
+    with _connect(owner=True) as conn:
         conn.executescript(SCHEMA)
         from APP.extraction.store import SCHEMA as EVIDENCE_SCHEMA
         conn.executescript(EVIDENCE_SCHEMA)
@@ -397,6 +504,8 @@ def init_db() -> None:
                 conn.execute(migration)
             except sqlite3.OperationalError:
                 pass  # column already exists
+        if _database_url():
+            rls.apply(conn)
         from APP.accounts.access_control import canonical_email
         for row in conn.execute("SELECT id, email FROM users WHERE email_canonical IS NULL").fetchall():
             conn.execute("UPDATE users SET email_canonical = ? WHERE id = ?", (canonical_email(row["email"]), row["id"]))
@@ -504,11 +613,11 @@ def reserve_usage(owner_id: str, kind: str, *, per_account: int, daily: int, day
         if (today["used"] if today else 0) >= daily:
             raise UsageLimitReached(kind, "daily")
         conn.execute("INSERT INTO usage_totals (owner_id, kind, used) VALUES (?, ?, 1) "
-                     "ON CONFLICT(owner_id, kind) DO UPDATE SET used = used + 1", (owner_id, kind))
+                     "ON CONFLICT(owner_id, kind) DO UPDATE SET used = usage_totals.used + 1", (owner_id, kind))
         conn.execute("INSERT INTO usage_account_daily (owner_id, day, kind, used) VALUES (?, ?, ?, 1) "
-                     "ON CONFLICT(owner_id, day, kind) DO UPDATE SET used = used + 1", (owner_id, day, kind))
+                     "ON CONFLICT(owner_id, day, kind) DO UPDATE SET used = usage_account_daily.used + 1", (owner_id, day, kind))
         conn.execute("INSERT INTO usage_daily (day, kind, used) VALUES (?, ?, 1) "
-                     "ON CONFLICT(day, kind) DO UPDATE SET used = used + 1", (day, kind))
+                     "ON CONFLICT(day, kind) DO UPDATE SET used = usage_daily.used + 1", (day, kind))
 
 
 def add_daily_amount(day: str, kind: str, amount: int, *, cap: int) -> bool:
@@ -521,7 +630,7 @@ def add_daily_amount(day: str, kind: str, amount: int, *, cap: int) -> bool:
         if amount > 0 and (row["used"] if row else 0) + amount > cap:
             return False
         conn.execute("INSERT INTO usage_daily (day, kind, used) VALUES (?, ?, MAX(?, 0)) "
-                     "ON CONFLICT(day, kind) DO UPDATE SET used = MAX(used + ?, 0)", (day, kind, amount, amount))
+                     "ON CONFLICT(day, kind) DO UPDATE SET used = MAX(usage_daily.used + ?, 0)", (day, kind, amount, amount))
         return True
 
 
@@ -788,6 +897,10 @@ def delete_document(document_id: str, owner_id: str) -> bool:
                 "UPDATE storage_ledger SET committed = MAX(0, committed - ?) WHERE owner_id = ?",
                 (row["original_bytes"], owner_id),
             )
+        if row is not None:
+            # shortcut: OCR text is cached by image hash, not by document, so all of this owner's goes;
+            # the cost is a paid re-read if they upload the same images again.
+            conn.execute("DELETE FROM extraction_cache WHERE owner_id = ?", (owner_id,))
         conn.execute("DELETE FROM chat_turns WHERE document_id = ? AND owner_id = ?", (document_id, owner_id))
         conn.execute("DELETE FROM answer_cache WHERE owner_id = ? AND (',' || document_ids || ',') LIKE ?",
                      (owner_id, f"%,{document_id},%"))
@@ -1090,7 +1203,7 @@ def write_state(owner_id: str, key: str, value: str, expected_revision: int) -> 
                     (owner_id, key, value, now),
                 )
                 return 1
-            except sqlite3.IntegrityError:
+            except IntegrityError:
                 return None
         cursor = conn.execute(
             "UPDATE user_state SET value = ?, revision = revision + 1, updated_at = ? "
@@ -1131,6 +1244,10 @@ def _immediate() -> Iterator[sqlite3.Connection]:
     mount: 20 concurrent reservations against a cap of 10 granted exactly 10,
     across threads and across processes.
     """
+    if _database_url():
+        with _pg_connection(lock=True) as conn:
+            yield conn
+        return
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(DB_PATH, timeout=30, isolation_level=None)
     conn.row_factory = sqlite3.Row
@@ -1250,7 +1367,7 @@ ACCOUNT_STATUSES = ("pending", "approved", "declined", "suspended")
 # Tables holding one owner's data, child tables before their parents so a
 # delete never trips a foreign key.
 _OWNER_TABLES = ("annotations", "chat_turns", "answer_cache", "user_state", "usage_totals", "storage_reservations",
-                 "storage_ledger", "documents")
+                 "storage_ledger", "extraction_cache", "documents")
 _USER_TABLES = ("otp_codes", "password_reset_tokens", "auth_identities", "trusted_browsers")
 
 
@@ -1476,7 +1593,7 @@ def add_api_requests(rows: dict[tuple[str, str], tuple[int, int]]) -> None:
     with _connect() as conn:
         conn.executemany(
             """INSERT INTO api_requests_daily (day, bucket, requests, errors) VALUES (?, ?, ?, ?)
-               ON CONFLICT(day, bucket) DO UPDATE SET requests = requests + excluded.requests, errors = errors + excluded.errors""",
+               ON CONFLICT(day, bucket) DO UPDATE SET requests = api_requests_daily.requests + excluded.requests, errors = api_requests_daily.errors + excluded.errors""",
             [(day, bucket, n, e) for (day, bucket), (n, e) in rows.items()])
 
 
@@ -1591,9 +1708,22 @@ def delete_user_rows(user_id: str) -> None:
         conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
 
 
+def database_info() -> dict:
+    """Engine, location and size for the admin page. Never the PostgreSQL URL: it holds the password."""
+    if _database_url():
+        with _connect() as conn:
+            size = conn.execute("SELECT pg_database_size(current_database())").fetchone()[0]
+        return {"engine": "PostgreSQL", "path": None, "bytes": size, "modified_at": None}
+    stat = DB_PATH.stat() if DB_PATH.exists() else None
+    return {"engine": "SQLite", "path": str(DB_PATH), "bytes": stat.st_size if stat else 0,
+            "modified_at": datetime.fromtimestamp(stat.st_mtime, timezone.utc).isoformat() if stat else None}
+
+
 def table_counts() -> dict[str, int]:
+    listing = ("SELECT table_name AS name FROM information_schema.tables WHERE table_schema = current_schema() ORDER BY table_name"
+               if _database_url() else "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
     with _connect() as conn:
-        names = [r["name"] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")]
+        names = [r["name"] for r in conn.execute(listing)]
         return {name: conn.execute(f'SELECT COUNT(*) FROM "{name}"').fetchone()[0] for name in names}
 
 

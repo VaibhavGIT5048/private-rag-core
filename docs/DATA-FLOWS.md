@@ -1,0 +1,129 @@
+# Data flows: where user data goes
+
+Task T1.1.1. Written from the code on `develop` (31 Oct 2026). `tests/test_data_flows.py` fails if the code
+gains an outside host, a secret setting or a database table that is not listed here, so this file cannot
+drift quietly. What the code cannot show (a provider's own retention) is marked **not verified**.
+
+## Upload
+
+1. **Browser** sends the file to `POST /ingest/async` on the API (`api.citelyapp.tech`, dev: `dev-api`) with the
+   user's login token. Cloudflare Turnstile and the sign-in providers only see sign-in, never files.
+2. **API** (Oracle VM) checks type, size and the owner's storage allowance (`storage_ledger`,
+   `storage_reservations`), writes the original under `data/documents/<owner>/<document>/` and a row in
+   `documents` (file name, page and chunk counts). The file name is the only document detail kept in SQLite.
+3. **Parsing** picks a parser by extension (`APP/parsers/router.py`):
+   - `.txt .md .json .log .csv` never leave the server.
+   - `.pdf`, `.pptx`, `.xlsx` are read locally first; the whole file goes to Azure Document Intelligence, then
+     Mistral OCR, only when local extraction is too weak.
+   - `.docx .tiff .bmp .heif` always go to Azure Document Intelligence. `.jpg .jpeg .webp` go to Mistral OCR first.
+4. **Chunking and embedding.** The text is cut into chunks. On prod and dev the chunk text goes to Cloudflare
+   Workers AI (bge-m3) to be turned into vectors (`EMBEDDING_BACKEND=cloudflare`). Vectors and chunk text are
+   stored in Qdrant on the same VM, with the owner's id on each point.
+5. **Page images** found inside a file are saved as evidence assets and sent to Azure Document Intelligence for
+   text (`APP/extraction/worker.py`), under per-upload and daily spend caps. Results land in `evidence_*` and are
+   cached in `extraction_cache`.
+6. **Categorising.** The file name and the first part of the text go to Jev (`api.typesafe.ai`); if Jev is
+   unsure or down, the same text goes to the chat model instead.
+
+## Question
+
+1. **Browser** sends the question and the chosen document ids to `POST /query` or `/query/stream`.
+2. **API** checks the login, looks in `answer_cache` (owner, documents, question), then embeds the question with
+   Cloudflare Workers AI and searches Qdrant for that owner's chunks.
+3. **Chat model.** The question and the retrieved chunks go to Azure OpenAI (gpt-5-mini, UAE North) in prod and
+   dev. If no Azure key is set the code falls back to OpenAI directly (`OPENAI_API_KEY`); neither environment
+   sets it.
+4. The answer and its sources are stored in `chat_turns` (question, answer, sources) and `answer_cache`, and
+   streamed back. The activity log (`events`) records the type of event, the user, country and timezone, never the
+   question or the file name.
+
+## Deletion
+
+`DELETE /documents/{id}` (`APP/rag/service.py` `remove_document`) removes, for that owner and document:
+the in-memory and Redis copies of the parsed document; the `documents` row; its `chat_turns`, `annotations` and
+`answer_cache` rows; the owner's `extraction_cache`; the `evidence_*` rows (cascade); the Qdrant points; and the original and index folder.
+
+Copies already sent to the services below are outside our control: **not verified** per provider (Azure, Mistral, Cloudflare, Jev); check each provider's data
+retention terms before promising full erasure.
+
+## Outside services
+
+| Service | Operator and region | Receives | Settings and addresses |
+|---|---|---|---|
+| Azure OpenAI | Microsoft, UAE North | Questions and retrieved chunks; filenames and text excerpts when Jev falls back | `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_API_KEY` |
+| OpenAI | OpenAI | Same as Azure OpenAI, only when no Azure key is set (not used in dev or prod) | `OPENAI_API_KEY` |
+| Azure Document Intelligence | Microsoft, Central India | Whole files or page images (OCR fallback) | `AZURE_DOC_INTEL_ENDPOINT`, `AZURE_DOC_INTEL_KEY` |
+| Mistral OCR | Mistral AI | Whole PDFs and images (OCR) | `api.mistral.ai`, `MISTRAL_API_KEY` |
+| Cloudflare Workers AI | Cloudflare | Chunk text and questions, to make vectors | `api.cloudflare.com`, `CLOUDFLARE_API_TOKEN` |
+| Jev (Typesafe) | Typesafe | File name and the first part of each file's text | `api.typesafe.ai`, `JEV_URL`, `TYPESAFE_API_KEY` |
+| Azure Communication Services | Microsoft, data location India | Recipient address and message: sign-in codes, reset links, admin notices | `ACS_PRIMARY_CONNECTION_STRING` |
+| Google sign-in | Google | Sign-in code exchange; returns the user's email | `accounts.google.com`, `oauth2.googleapis.com`, `www.googleapis.com`, `GOOGLE_CLIENT_SECRET` |
+| GitHub sign-in | GitHub | Sign-in code exchange; returns the user's email | `github.com`, `api.github.com`, `GITHUB_CLIENT_SECRET` |
+| Cloudflare Turnstile | Cloudflare | Visitor's challenge token and IP address | `challenges.cloudflare.com`, `TURNSTILE_SECRET_KEY` |
+| Cloudflare Web Analytics | Cloudflare | Page views from the visitor's browser (no account data); we read the counts back | `static.cloudflareinsights.com`, `CLOUDFLARE_ANALYTICS_TOKEN` |
+| UptimeRobot | UptimeRobot | Nothing about users; we read uptime numbers | `api.uptimerobot.com`, `UPTIMEROBOT_READONLY_KEY` |
+| Google Fonts | Google | The reader's IP, when they open one of our emails | `fonts.googleapis.com` |
+| Oracle Cloud VM | Oracle, Frankfurt | Everything stored: API, SQLite, Qdrant, Redis, originals, backups, container logs | `DATABASE_URL`, `DATABASE_ADMIN_URL`, `APP_ROLE_PASSWORD`, `QDRANT_URL`, `QDRANT_API_KEY`, `REDIS_URL`, `JWT_SECRET_KEY` |
+| Cloudflare Pages | Cloudflare | Dev, hack and admin sites: static files only | `ADMIN_CONSOLE_URL`, `APP_PUBLIC_URL` |
+| GitHub Pages | GitHub | Prod website: static files only | `vaibhavgit5048.github.io` |
+| GitHub (code and CI) | GitHub | Source, build logs, deploy secrets. A runner on the VM calls out to GitHub. No user data | none |
+
+## Stores
+
+SQLite, one file per environment on the VM. Every row below is keyed by `owner_id` or `user_id` unless noted.
+
+| Table | Holds |
+|---|---|
+| `users` | Email, password hash, lockout state, privacy policy acceptance |
+| `auth_identities` | Google and GitHub account ids linked to a user |
+| `otp_codes` | Hashed one-time codes |
+| `password_reset_tokens` | Hashed reset tokens |
+| `trusted_browsers` | Hashed tokens for remembered browsers |
+| `pending_signups` | Sign-ups waiting for email verification |
+| `access_approvals` | Approved email addresses |
+| `demo_requests` | Name, email, phone and comment from the demo form (not keyed by user) |
+| `documents` | File name and counts for each upload |
+| `sample_documents` | The shared sample workspace files (not keyed by user) |
+| `chat_turns` | Questions, answers and sources |
+| `answer_cache` | Cached answers and sources |
+| `annotations` | Highlights anchored in a document |
+| `notes` | Each conversation's notes |
+| `note_revisions` | Earlier versions of notes |
+| `user_state` | Workspace state: folders, conversations, settings |
+| `storage_ledger` | Bytes each owner has stored |
+| `storage_reservations` | Bytes held for uploads in progress |
+| `usage_totals` | Running usage counts per owner |
+| `usage_daily` | Daily usage counts |
+| `usage_account_daily` | Daily usage counts per account |
+| `api_requests_daily` | Request counts per bucket (no user data) |
+| `app_settings` | Admin-set limits and switches (not keyed by user) |
+| `events` | Activity: type, user, email, country, timezone |
+| `evidence_files` | One row per document with page images |
+| `evidence_regions` | Page regions and their saved image paths |
+| `evidence_records` | Text read from those regions |
+| `evidence_jobs` | The queue of OCR jobs |
+| `extraction_charges` | OCR spend ledger |
+| `extraction_cache` | OCR results keyed by image hash |
+
+Other stores: Qdrant (chunk text and vectors, per owner), Redis (a cache of parsed documents, no persistence),
+the originals folder `data/documents/`, and container and Caddy logs on the VM.
+
+## Gaps found while tracing
+
+Fixed (31 Oct 2026, PRs #151 and #152):
+
+1. OCR text survived deletion. `extraction_cache` rows are now deleted with the document and with the account,
+   and a result that arrives after its document was deleted is not stored.
+2. File names reached the logs. The categorizer now logs the file extension; a test fails if any log call
+   names a file, address or question.
+3. Vector search could fail open. A vector store now refuses to exist without both an owner and a document, and
+   every search and delete carries both.
+
+Open:
+
+4. **No tenant column.** Closed on PostgreSQL (T1.1.3), which dev runs now and prod runs from its switch
+   (Nov 2026): the API logs in as a role that row-level security confines to the tenant the server sets from the
+   verified login (each user is their own tenant; the policies read `owner_id`; see `APP/rls.py`). Admin pages and
+   background workers are marked as the system. Still open: SQLite (local runs and most tests) has no
+   row-level security; and the identity tables (`users`, sign-in codes, `events`) are read before anyone is
+   logged in, so they are guarded by application checks, not by policies.

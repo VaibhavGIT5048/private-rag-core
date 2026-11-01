@@ -149,10 +149,10 @@ def documents_ready_to_publish(now=None, max_wait=PUBLISH_MAX_WAIT_SECONDS):
     now = now or time.time()
     with db._connect() as conn:
         rows = conn.execute("""SELECT f.owner_id, j.document_id,
-                 SUM(j.state IN ('queued','running')) AS busy,
+                 SUM(CASE WHEN j.state IN ('queued','running') THEN 1 ELSE 0 END) AS busy,
                  MIN(CASE WHEN j.state='indexed_pending' THEN j.updated END) AS oldest
                FROM evidence_jobs j JOIN evidence_files f ON f.document_id=j.document_id
-               GROUP BY j.document_id HAVING SUM(j.state='indexed_pending') > 0""").fetchall()
+               GROUP BY j.document_id, f.owner_id HAVING SUM(CASE WHEN j.state='indexed_pending' THEN 1 ELSE 0 END) > 0""").fetchall()
     return [(r['owner_id'], r['document_id']) for r in rows if not r['busy'] or now - r['oldest'] >= max_wait]
 
 
@@ -225,9 +225,11 @@ def cached(owner,key):
     return json.loads(row['result']) if row else None
 
 
-def cache(owner,key,result):
+def cache(owner,document,key,result):
+    # Only while the document still exists: a result that finishes after the user deleted it must not outlive it.
     with db._immediate() as conn:
-        conn.execute('INSERT OR IGNORE INTO extraction_cache VALUES (?,?,?,?)',(owner,key,json.dumps(result),time.time()))
+        conn.execute('INSERT OR IGNORE INTO extraction_cache SELECT ?,?,?,? WHERE EXISTS (SELECT 1 FROM documents WHERE id=? AND owner_id=?)',
+                     (owner,key,json.dumps(result),time.time(),document,owner))
 
 
 def claim():

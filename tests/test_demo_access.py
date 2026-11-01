@@ -92,6 +92,14 @@ class DemoAccessTests(unittest.TestCase):
         self.assertEqual(r.status_code, 200, r.text)
         self.assertIn('x-check-token', r.headers['access-control-allow-headers'].lower())
 
+    def test_the_browser_may_send_the_dev_key_header(self):
+        # The dev API is locked behind X-Dev-Key (deploy/oracle/site-block.sh); the dev site sends it
+        # from another origin, so the preflight must allow it.
+        r = self.client.options('/documents', headers={
+            'Origin': 'http://localhost:3000', 'Access-Control-Request-Method': 'GET', 'Access-Control-Request-Headers': 'x-dev-key,authorization'})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertIn('x-dev-key', r.headers['access-control-allow-headers'].lower())
+
     def test_wrong_missing_and_unknown_look_identical(self):
         body = self._file_request()
         url = f"/demo-requests/{body['request_id']}/status"

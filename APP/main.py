@@ -22,7 +22,6 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
-import sqlite3
 
 from APP.accounts import access_control as ac
 from APP.accounts import account_access as access
@@ -202,9 +201,16 @@ INGEST_CONCURRENCY = max(1, int(os.getenv("INGEST_CONCURRENCY", "2")))
 _ingest_pool = ThreadPoolExecutor(max_workers=INGEST_CONCURRENCY, thread_name_prefix="ingest")
 
 
+def _init_database() -> None:
+    """The API builds its own tables unless the deploy does (PostgreSQL: pg_setup, as the table owner, because the
+    API's database role may not change the schema)."""
+    if not os.getenv("DATABASE_SCHEMA_MANAGED"):
+        db.init_db()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    db.init_db()
+    _init_database()
     service = RAGService()
     app.state.rag_service = service
     from APP.extraction.worker import Worker, enabled
@@ -326,7 +332,7 @@ def create_app() -> FastAPI:
         # PUT is what the workspace state store writes with; without it the
         # browser's preflight fails before the request is ever sent.
         allow_methods=["GET", "POST", "PUT", "DELETE"],
-        allow_headers=["Content-Type", "Authorization", "X-Request-ID", "X-OpenAI-Api-Key", "X-Check-Token"],
+        allow_headers=["Content-Type", "Authorization", "X-Request-ID", "X-OpenAI-Api-Key", "X-Check-Token", "X-Dev-Key"],
         # Lets the workspace tell a demo limit apart from a rate limit (both 429).
         expose_headers=["X-Citely-Limit", "X-Citely-Account", "X-Request-ID"],
         # Every authenticated call needs a preflight, cached per address; the
@@ -595,6 +601,11 @@ def create_app() -> FastAPI:
             return IngestJobStatus(**job.to_dict())
 
         def _run() -> None:
+            # A pool thread starts with no tenant: this job is for one user and sees only their rows.
+            with db.as_tenant(owner_id):
+                _ingest(job)
+
+        def _ingest(job) -> None:
             job_store.mark(job.id, jobs.RUNNING)
             try:
                 with open(spool_path, "rb") as fh:
@@ -940,7 +951,7 @@ def create_app() -> FastAPI:
                                          status=access.initial_status(pending["email"]))
                 user = db.get_user_by_id(user_id)
                 _account_created(request, user, "email")
-            except sqlite3.IntegrityError:
+            except db.IntegrityError:
                 # The same code entered twice at once: the other request created it.
                 user = _find_user(pending["email"])
         _refuse_if_suspended(request, user, "email-code")

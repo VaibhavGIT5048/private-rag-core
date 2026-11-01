@@ -11,6 +11,7 @@ import os
 import threading
 import time
 from pathlib import Path
+from APP import db
 from APP.extraction import store
 
 
@@ -68,7 +69,7 @@ def process(job, provider=None):
         store.charge_state(charge,'pending')
         try:
             result=provider.extract(data,job['mode'])
-            store.cache(owner,key,result)
+            store.cache(owner,document,key,result)
             # Document Intelligence reports pages, not a final monetary bill.
             # Compute from configured regional rates, retaining usage in cache.
             store.charge_state(charge,'reconciled',amount*result.get('pages',1))
@@ -95,6 +96,10 @@ class Worker:
         self.stop_event.set()
         if self.thread: self.thread.join(timeout=2)
     def run(self):
+        with db.as_service():                  # a system worker over every owner's jobs
+            self._loop()
+
+    def _loop(self):
         import logging
         while not self.stop_event.wait(2):
             try:

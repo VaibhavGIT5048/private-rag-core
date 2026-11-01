@@ -21,12 +21,14 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Work from here: Compose reads the current folder, and a caller's folder (say
 # /home/ubuntu, via sudo -u github-runner) may not be readable by this user.
 cd "$HERE"
+. "$HERE/site-block.sh"
 
 case "$TARGET" in
   # Dev is capped below prod so a heavy test can never starve production.
   # Redis: a hard ceiling for the cache (maxmemory) and a container cap just above it.
-  dev)  HOST=dev-api.citelyapp.tech; API_MEM=2g; QDRANT_MEM=768m; REDIS_MAX=128mb; REDIS_MEM=192m ;;
-  prod) HOST=api.citelyapp.tech;     API_MEM=4g; QDRANT_MEM=2g;   REDIS_MAX=768mb; REDIS_MEM=1g ;;
+  # PG_MEM: PostgreSQL's cap where it runs; empty means the environment stays on SQLite.
+  dev)  HOST=dev-api.citelyapp.tech; API_MEM=2g; QDRANT_MEM=768m; REDIS_MAX=128mb; REDIS_MEM=192m; PG_MEM=384m ;;
+  prod) HOST=api.citelyapp.tech;     API_MEM=4g; QDRANT_MEM=2g;   REDIS_MAX=768mb; REDIS_MEM=1g;   PG_MEM=1g ;;
   *) echo "Unknown environment '$TARGET' (expected dev or prod)" >&2; exit 2 ;;
 esac
 
@@ -52,6 +54,32 @@ done
 [ -r "$CONFIG_ROOT/app.env" ] || fail "$CONFIG_ROOT/app.env is missing (the environment's settings and secrets)"
 [ "$(stat -c %a "$CONFIG_ROOT/app.env")" = 600 ] || fail "$CONFIG_ROOT/app.env must be mode 600"
 
+# Dev's API refuses requests without this secret header (site-block.sh). Checked before anything
+# changes, so a malformed key stops the deploy instead of reaching the shared Caddy.
+DEV_API_KEY=""
+if [ "$TARGET" = dev ]; then
+  DEV_API_KEY="$(sed -n 's/^DEV_API_KEY=//p' "$CONFIG_ROOT/app.env" | tail -n 1)"
+  [ -z "$DEV_API_KEY" ] || site_block "$HOST" "$API_ALIAS" "$TARGET" "$DEV_API_KEY" >/dev/null || fail "DEV_API_KEY in $CONFIG_ROOT/app.env is malformed"
+fi
+
+# PostgreSQL, where PG_MEM is set: TLS only, with certificates and two random passwords made once on this
+# machine (never in git). The API logs in as the limited role citely_app (row-level security applies to it) and
+# gets the CA certificate alone, in pg-public/. The owner's password stays here, for the setup step below.
+DATABASE_URL=""
+DATABASE_SCHEMA_MANAGED=""
+mkdir -p "$CONFIG_ROOT/pg-public"
+if [ -n "$PG_MEM" ]; then
+  [ -d "$DATA_ROOT/postgres" ] || fail "$DATA_ROOT/postgres is missing (sudo mkdir $DATA_ROOT/postgres)"
+  "$HERE/pg-certs.sh" "$CONFIG_ROOT/pg" postgres
+  [ -s "$CONFIG_ROOT/pg/password" ] || (umask 077; openssl rand -hex 32 > "$CONFIG_ROOT/pg/password")
+  [ -s "$CONFIG_ROOT/pg/app-password" ] || (umask 077; openssl rand -hex 32 > "$CONFIG_ROOT/pg/app-password")
+  install -m 644 "$CONFIG_ROOT/pg/ca.crt" "$CONFIG_ROOT/pg-public/ca.crt"
+  TLS="sslmode=verify-full&sslrootcert=/run/citely-pg/ca.crt"
+  DATABASE_URL="postgresql://citely_app:$(cat "$CONFIG_ROOT/pg/app-password")@postgres:5432/citely?$TLS"
+  DATABASE_SCHEMA_MANAGED=1
+  export COMPOSE_PROFILES=postgres PG_MEM_LIMIT="$PG_MEM"
+fi
+
 # What runs now, so a deploy that does not come up healthy can put it back.
 PREVIOUS_IMAGE="$(docker inspect -f '{{.Config.Image}}' "$PROJECT-api-1" 2>/dev/null || true)"
 umask 077
@@ -75,7 +103,7 @@ if [ -f "$CONFIG_ROOT/runtime.env" ]; then cp -p "$CONFIG_ROOT/runtime.env" "$CO
 # This deploy's values, written whole and then moved into place.
 runtime="$(mktemp "$CONFIG_ROOT/runtime.env.XXXXXX")"
 for name in DEPLOYED_COMMIT CITELY_ADMIN_EMAILS CITELY_DEMO_RECIPIENT CLOUDFLARE_ACCOUNT_ID \
-            CLOUDFLARE_ANALYTICS_TOKEN UPTIMEROBOT_READONLY_KEY; do
+            CLOUDFLARE_ANALYTICS_TOKEN UPTIMEROBOT_READONLY_KEY DATABASE_URL DATABASE_SCHEMA_MANAGED; do
   if [ -n "${!name:-}" ]; then printf '%s=%s\n' "$name" "${!name}" >> "$runtime"; fi
 done
 mv "$runtime" "$CONFIG_ROOT/runtime.env"
@@ -140,6 +168,52 @@ rollback_and_fail() {
 echo "Pulling $IMAGE"
 docker pull --quiet "$IMAGE"
 
+compose() { docker compose -p "$PROJECT" -f "$HERE/compose.app.yml" "$@"; }
+
+# The owner's side of PostgreSQL (the API never holds this): written for one container, then removed.
+pg_owner() {   # pg_owner <command...>: runs it in a one-shot container on this environment's network
+  (umask 077; printf 'DATABASE_ADMIN_URL=postgresql://postgres:%s@postgres:5432/citely?%s\nDATABASE_URL=postgresql://postgres:%s@postgres:5432/citely?%s\nAPP_ROLE_PASSWORD=%s\n' \
+    "$(cat "$CONFIG_ROOT/pg/password")" "$TLS" "$(cat "$CONFIG_ROOT/pg/password")" "$TLS" "$(cat "$CONFIG_ROOT/pg/app-password")" > "$CONFIG_ROOT/pg/admin.env")
+  local status=0
+  docker run --rm --pull=never --network "${PROJECT}_internal" --env-file "$CONFIG_ROOT/pg/admin.env" \
+    --env-file "$HERE/settings/$TARGET.env" -v "$CONFIG_ROOT/pg-public:/run/citely-pg:ro" "${EXTRA_MOUNT[@]}" "$IMAGE" "$@" || status=$?
+  rm -f "$CONFIG_ROOT/pg/admin.env"
+  return $status
+}
+
+compose() { docker compose -p "$PROJECT" -f "$HERE/compose.app.yml" "$@"; }
+
+# PostgreSQL, on every deploy: start it, then the owner's one-shot sets up the schema, row-level security and the
+# API role's password. A failure leaves the running API untouched.
+EXTRA_MOUNT=()
+if [ -n "$PG_MEM" ]; then
+  compose up -d --wait --wait-timeout 120 postgres || fail "PostgreSQL did not become healthy; $TARGET keeps running what it ran"
+  pg_owner python -m APP.ops.pg_setup || fail "The PostgreSQL schema step failed; $TARGET keeps running what it ran"
+fi
+
+# The first switch to PostgreSQL: the API stops (so nothing is written to SQLite after the copy), the data
+# is copied and proved table by table, a dump is restored to show it can be, and only then does the API
+# start on PostgreSQL. Anything failing starts the old API on SQLite again. The SQLite file is mounted
+# read-only and kept: it is the rollback.
+if [ -n "$PG_MEM" ] && [ ! -f "$CONFIG_ROOT/pg/migrated" ]; then
+  echo "First switch of $TARGET to PostgreSQL"
+  [ -z "$PREVIOUS_IMAGE" ] || compose stop api
+  back_to_sqlite() {
+    [ -z "$PREVIOUS_IMAGE" ] || compose start api || true
+    fail "$1; $TARGET stays on SQLite"
+  }
+  EXTRA_MOUNT=(-v "$DATA_ROOT/app-data:/home/appuser/app/data:ro")
+  pg_owner python -m APP.ops.sqlite_to_pg data/rag.db || back_to_sqlite "The copy into PostgreSQL did not match"
+  EXTRA_MOUNT=()
+  began=$(date +%s)
+  compose exec -T -u postgres postgres sh -c 'dropdb --if-exists restore_check && createdb restore_check \
+    && pg_dump -Fc citely | pg_restore --no-owner -d restore_check \
+    && echo "restored users: $(psql -d restore_check -tAc "SELECT COUNT(*) FROM users")"; status=$?; dropdb --if-exists restore_check; exit $status' \
+    || back_to_sqlite "A dump of the copy could not be restored"
+  echo "Dump and restore took $(( $(date +%s) - began ))s"
+  touch "$CONFIG_ROOT/pg/migrated"
+fi
+
 echo "Starting $PROJECT (waits for the API's own health check)"
 start "$IMAGE" || rollback_and_fail "$PROJECT did not become healthy"
 
@@ -148,22 +222,30 @@ start "$IMAGE" || rollback_and_fail "$PROJECT did not become healthy"
 mkdir -p "$CADDY_CONF/sites" /opt/citely/caddy/data /opt/citely/caddy/config
 install -m 644 "$HERE/Caddyfile" "$CADDY_CONF/Caddyfile"
 site="$CADDY_CONF/sites/$TARGET.caddy"
-cat > "$site.tmp" <<EOF
-$HOST {
-	reverse_proxy $API_ALIAS:8000 {
-		# Answers stream line by line (/query/stream): pass each line on at once.
-		flush_interval -1
-	}
-}
-EOF
-chmod 644 "$site.tmp"
+site_block "$HOST" "$API_ALIAS" "$TARGET" "$DEV_API_KEY" > "$site.tmp"
+# The block holds the dev key when locked, so only its owner reads it (Caddy runs as root).
+if [ -n "$DEV_API_KEY" ]; then chmod 600 "$site.tmp"; else chmod 644 "$site.tmp"; fi
+# One Caddy serves dev and prod: if it refuses the new block, the old one goes back, so a restart
+# of Caddy never meets a config it cannot load.
+if [ -f "$site" ]; then cp -p "$site" "$site.prev"; else rm -f "$site.prev"; fi
 mv "$site.tmp" "$site"
 docker compose -p citely-edge -f "$HERE/compose.edge.yml" up -d
-docker compose -p citely-edge -f "$HERE/compose.edge.yml" exec -T caddy \
-  caddy reload --config /etc/caddy/Caddyfile --force
+if ! docker compose -p citely-edge -f "$HERE/compose.edge.yml" exec -T caddy \
+     caddy reload --config /etc/caddy/Caddyfile --force; then
+  if [ -f "$site.prev" ]; then mv "$site.prev" "$site"; else rm -f "$site"; fi
+  docker compose -p citely-edge -f "$HERE/compose.edge.yml" exec -T caddy \
+    caddy reload --config /etc/caddy/Caddyfile --force || true
+  rollback_and_fail "Caddy refused the site block for $HOST"
+fi
+rm -f "$site.prev"
 
 public_check "${DEPLOYED_COMMIT:-}" "$(image_version "$IMAGE")" || rollback_and_fail "https://$HOST did not come up healthy with this deployment"
 
 # Old images the containers no longer use (a month's worth stays for rollback).
 docker image prune -af --filter "until=720h" >/dev/null
 echo "Deployed $IMAGE to $TARGET"
+# Deployed and healthy, but not private: fail so it is seen. (Add DEV_API_KEY=<24-128 letters and
+# digits> to $CONFIG_ROOT/app.env, and redeploy.)
+if [ "$TARGET" = dev ] && [ -z "$DEV_API_KEY" ]; then
+  fail "DEV_API_KEY is not set in $CONFIG_ROOT/app.env: the dev API is deployed but OPEN to everyone"
+fi

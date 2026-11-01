@@ -51,7 +51,7 @@ jobs:
       deploy: ${{ steps.classify.outputs.deploy }}
       verified: ${{ steps.verified.outputs.verified }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -128,6 +128,18 @@ jobs:
     timeout-minutes: 15
     env:
       RUN: ${{ needs.changes.outputs.backend == 'true' && needs.changes.outputs.verified != 'true' }}
+    services:
+      # The PostgreSQL tests (tests/test_pg_schema.py) skip without a server, so CI gives them one.
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: citely_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d citely_test"
+          --health-interval 5s --health-timeout 5s --health-retries 12
     steps:
       - name: Change detection and secret scan passed
         if: needs.changes.result != 'success'
@@ -137,10 +149,10 @@ jobs:
         if: env.RUN != 'true'
         run: echo "No backend changes (or already checked on the pull request)"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: env.RUN == 'true'
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         if: env.RUN == 'true'
         with:
           python-version: '3.11'
@@ -157,7 +169,22 @@ jobs:
         # No secrets needed: the suite stubs out RAGService and never calls
         # OpenAI, Qdrant or Cloudflare.
         if: env.RUN == 'true'
+        env:
+          CITELY_TEST_PG_URL: postgresql://postgres:test@localhost:5432/citely_test
+          CITELY_TEST_DOCKER: '1'                 # tests/test_pg_tls.py boots the TLS PostgreSQL the VM runs
         run: python -m unittest discover -s tests -v
+
+      - name: Run unit tests on PostgreSQL
+        # The same suite with PostgreSQL as the database, as the API's limited role with row-level security on.
+        if: env.RUN == 'true'
+        env:
+          DATABASE_URL: postgresql://postgres:test@localhost:5432/citely_test
+          CITELY_PG_SCHEMA_PER_DB_PATH: '1'
+          CITELY_PG_SET_ROLE: citely_app          # the API's limited role (APP/rls.py), not the superuser
+          CITELY_PG_SERVICE_BY_DEFAULT: '1'       # set-up acts as the system; every request is strict
+          CITELY_TEST_PG_URL: postgresql://postgres:test@localhost:5432/citely_test
+          CITELY_TEST_DOCKER: '1'
+        run: python -m unittest discover -s tests
 
       - name: Verify every module imports
         if: env.RUN == 'true'
@@ -188,10 +215,10 @@ jobs:
         working-directory: .
         run: echo "No frontend changes (or already checked on the pull request)"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: env.RUN == 'true'
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         if: env.RUN == 'true'
         with:
           node-version: 22
@@ -206,7 +233,7 @@ jobs:
       # newest cache for the same lockfile as the fallback.
       - name: Restore the Next.js build cache
         if: env.RUN == 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: Citely-Modernist-Next-Final/.next/cache
           key: next-${{ runner.os }}-${{ hashFiles('Citely-Modernist-Next-Final/package-lock.json') }}-${{ hashFiles('Citely-Modernist-Next-Final/**/*.ts', 'Citely-Modernist-Next-Final/**/*.tsx', 'Citely-Modernist-Next-Final/**/*.css') }}
@@ -217,7 +244,7 @@ jobs:
       # install step below then only adds the system packages.
       - name: Restore the test browser
         if: env.RUN == 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('Citely-Modernist-Next-Final/package-lock.json') }}
@@ -289,7 +316,7 @@ jobs:
         if: env.RUN != 'true'
         run: echo "No change to the API image here (a merge deploys the image its pull request built)"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: env.RUN == 'true'
 
       - name: Image tag
@@ -297,7 +324,7 @@ jobs:
         if: env.RUN == 'true'
         run: echo "tag=$(.github/scripts/image-tag.sh)-arm64" | tee -a "$GITHUB_OUTPUT"
 
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@v4
         if: env.RUN == 'true'
         with:
           registry: ghcr.io
@@ -318,7 +345,7 @@ jobs:
       # Setting up buildx pulls its builder image; it comes from a mirror (see
       # driver-opts), with one retry after a pause in case that blips too. A
       # second failure still fails the job.
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
         with:
           # The builder image from Google's Docker Hub mirror (same digest as
           # moby/buildkit on Docker Hub, whose token service keeps timing out).
@@ -329,14 +356,14 @@ jobs:
       - name: Wait before retrying buildx setup
         if: steps.buildx.outcome == 'failure'
         run: sleep 30
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
         with:
           driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
         if: steps.buildx.outcome == 'failure'
 
       - name: Build the API image
         if: env.RUN == 'true' && steps.exists.outputs.exists != 'true'
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: docker/Dockerfile.api
