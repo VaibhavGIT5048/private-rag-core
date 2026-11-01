@@ -92,3 +92,56 @@ class OracleRedisCacheTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OraclePostgresTests(unittest.TestCase):
+    """PostgreSQL on the VM (T1.1.2): TLS only, never published, started only where deploy.sh asks for it,
+    and the first switch copies and proves the data before the API moves."""
+
+    def setUp(self):
+        self.compose = yaml.safe_load((ORACLE / "compose.app.yml").read_text())
+        self.pg = self.compose["services"]["postgres"]
+        self.script = (ORACLE / "deploy.sh").read_text()
+
+    def test_postgres_starts_only_under_its_profile(self):
+        self.assertEqual(self.pg["profiles"], ["postgres"])
+
+    def test_postgres_is_never_published_and_lives_on_the_internal_network(self):
+        self.assertNotIn("ports", self.pg)
+        self.assertEqual(self.pg["networks"], ["internal"])
+
+    def test_postgres_starts_through_the_tls_script_with_its_certificates_read_only(self):
+        self.assertEqual(self.pg["entrypoint"], ["bash", "/etc/citely/start.sh"])
+        self.assertIn("${CONFIG_ROOT:?}/pg:/certs:ro", self.pg["volumes"])
+        self.assertIn("./postgres:/etc/citely:ro", self.pg["volumes"])
+        self.assertIn("${DATA_ROOT:?}/postgres:/var/lib/postgresql/data", self.pg["volumes"])
+
+    def test_the_image_is_pinned_to_the_major_version_ci_tests(self):
+        self.assertRegex(self.pg["image"], r"^postgres:17\.\d+$")
+
+    def test_the_api_sees_only_the_ca_certificate_never_the_keys(self):
+        api = self.compose["services"]["api"]
+        self.assertIn("${CONFIG_ROOT:?}/pg-public:/run/citely-pg:ro", api["volumes"])
+        self.assertNotIn("${CONFIG_ROOT:?}/pg:/certs:ro", api["volumes"])
+        self.assertEqual(api["depends_on"]["postgres"], {"condition": "service_healthy", "required": False})
+
+    def test_only_dev_runs_postgres_for_now(self):
+        self.assertRegex(self.script, r"dev\)[^\n]*PG_MEM=\S+")
+        self.assertRegex(self.script, r"prod\)[^\n]*PG_MEM=\"\"")
+
+    def test_the_url_verifies_the_server_and_uses_the_generated_password(self):
+        self.assertIn("sslmode=verify-full", self.script)
+        self.assertIn("sslrootcert=/run/citely-pg/ca.crt", self.script)
+        self.assertIn('pg-certs.sh" "$CONFIG_ROOT/pg" postgres', self.script)
+        self.assertIn("openssl rand -hex 32", self.script)
+
+    def test_the_first_switch_copies_and_proves_before_the_api_moves(self):
+        copy = self.script.index("APP.ops.sqlite_to_pg")
+        self.assertLess(copy, self.script.index('start "$IMAGE"'))
+        self.assertIn("migrated", self.script)            # the marker that it is done
+        self.assertIn("pg_restore", self.script)          # a timed restore check
+
+    def test_the_password_reaches_postgres_only_through_a_private_copy(self):
+        start = (ORACLE / "postgres" / "start.sh").read_text()
+        self.assertIn("install -o postgres -g postgres -m 600 /certs/password", start)
+        self.assertIn("POSTGRES_PASSWORD_FILE", start)

@@ -26,8 +26,9 @@ cd "$HERE"
 case "$TARGET" in
   # Dev is capped below prod so a heavy test can never starve production.
   # Redis: a hard ceiling for the cache (maxmemory) and a container cap just above it.
-  dev)  HOST=dev-api.citelyapp.tech; API_MEM=2g; QDRANT_MEM=768m; REDIS_MAX=128mb; REDIS_MEM=192m ;;
-  prod) HOST=api.citelyapp.tech;     API_MEM=4g; QDRANT_MEM=2g;   REDIS_MAX=768mb; REDIS_MEM=1g ;;
+  # PG_MEM: PostgreSQL's cap where it runs; empty means the environment stays on SQLite.
+  dev)  HOST=dev-api.citelyapp.tech; API_MEM=2g; QDRANT_MEM=768m; REDIS_MAX=128mb; REDIS_MEM=192m; PG_MEM=384m ;;
+  prod) HOST=api.citelyapp.tech;     API_MEM=4g; QDRANT_MEM=2g;   REDIS_MAX=768mb; REDIS_MEM=1g;   PG_MEM="" ;;
   *) echo "Unknown environment '$TARGET' (expected dev or prod)" >&2; exit 2 ;;
 esac
 
@@ -61,6 +62,19 @@ if [ "$TARGET" = dev ]; then
   [ -z "$DEV_API_KEY" ] || site_block "$HOST" "$API_ALIAS" "$TARGET" "$DEV_API_KEY" >/dev/null || fail "DEV_API_KEY in $CONFIG_ROOT/app.env is malformed"
 fi
 
+# PostgreSQL, where PG_MEM is set: TLS only, with certificates and a random password made once on this
+# machine (never in git). The API gets the CA certificate alone, in pg-public/.
+DATABASE_URL=""
+mkdir -p "$CONFIG_ROOT/pg-public"
+if [ -n "$PG_MEM" ]; then
+  [ -d "$DATA_ROOT/postgres" ] || fail "$DATA_ROOT/postgres is missing (sudo mkdir $DATA_ROOT/postgres)"
+  "$HERE/pg-certs.sh" "$CONFIG_ROOT/pg" postgres
+  [ -s "$CONFIG_ROOT/pg/password" ] || (umask 077; openssl rand -hex 32 > "$CONFIG_ROOT/pg/password")
+  install -m 644 "$CONFIG_ROOT/pg/ca.crt" "$CONFIG_ROOT/pg-public/ca.crt"
+  DATABASE_URL="postgresql://postgres:$(cat "$CONFIG_ROOT/pg/password")@postgres:5432/citely?sslmode=verify-full&sslrootcert=/run/citely-pg/ca.crt"
+  export COMPOSE_PROFILES=postgres PG_MEM_LIMIT="$PG_MEM"
+fi
+
 # What runs now, so a deploy that does not come up healthy can put it back.
 PREVIOUS_IMAGE="$(docker inspect -f '{{.Config.Image}}' "$PROJECT-api-1" 2>/dev/null || true)"
 umask 077
@@ -84,7 +98,7 @@ if [ -f "$CONFIG_ROOT/runtime.env" ]; then cp -p "$CONFIG_ROOT/runtime.env" "$CO
 # This deploy's values, written whole and then moved into place.
 runtime="$(mktemp "$CONFIG_ROOT/runtime.env.XXXXXX")"
 for name in DEPLOYED_COMMIT CITELY_ADMIN_EMAILS CITELY_DEMO_RECIPIENT CLOUDFLARE_ACCOUNT_ID \
-            CLOUDFLARE_ANALYTICS_TOKEN UPTIMEROBOT_READONLY_KEY; do
+            CLOUDFLARE_ANALYTICS_TOKEN UPTIMEROBOT_READONLY_KEY DATABASE_URL; do
   if [ -n "${!name:-}" ]; then printf '%s=%s\n' "$name" "${!name}" >> "$runtime"; fi
 done
 mv "$runtime" "$CONFIG_ROOT/runtime.env"
@@ -148,6 +162,33 @@ rollback_and_fail() {
 
 echo "Pulling $IMAGE"
 docker pull --quiet "$IMAGE"
+
+compose() { docker compose -p "$PROJECT" -f "$HERE/compose.app.yml" "$@"; }
+
+# The first switch to PostgreSQL: the API stops (so nothing is written to SQLite after the copy), the data
+# is copied and proved table by table, a dump is restored to show it can be, and only then does the API
+# start on PostgreSQL. Anything failing starts the old API on SQLite again. The SQLite file is mounted
+# read-only and kept: it is the rollback.
+if [ -n "$PG_MEM" ] && [ ! -f "$CONFIG_ROOT/pg/migrated" ]; then
+  echo "First switch of $TARGET to PostgreSQL"
+  compose up -d --wait --wait-timeout 120 postgres || fail "PostgreSQL did not become healthy; $TARGET stays on SQLite"
+  [ -z "$PREVIOUS_IMAGE" ] || compose stop api
+  back_to_sqlite() {
+    [ -z "$PREVIOUS_IMAGE" ] || compose start api || true
+    fail "$1; $TARGET stays on SQLite"
+  }
+  docker run --rm --pull=never --network "${PROJECT}_internal" \
+    --env-file "$CONFIG_ROOT/app.env" --env-file "$HERE/settings/$TARGET.env" --env-file "$CONFIG_ROOT/runtime.env" \
+    -v "$DATA_ROOT/app-data:/home/appuser/app/data:ro" -v "$CONFIG_ROOT/pg-public:/run/citely-pg:ro" \
+    "$IMAGE" python -m APP.ops.sqlite_to_pg data/rag.db || back_to_sqlite "The copy into PostgreSQL did not match"
+  began=$(date +%s)
+  compose exec -T -u postgres postgres sh -c 'dropdb --if-exists restore_check && createdb restore_check \
+    && pg_dump -Fc citely | pg_restore --no-owner -d restore_check \
+    && echo "restored users: $(psql -d restore_check -tAc "SELECT COUNT(*) FROM users")"; status=$?; dropdb --if-exists restore_check; exit $status' \
+    || back_to_sqlite "A dump of the copy could not be restored"
+  echo "Dump and restore took $(( $(date +%s) - began ))s"
+  touch "$CONFIG_ROOT/pg/migrated"
+fi
 
 echo "Starting $PROJECT (waits for the API's own health check)"
 start "$IMAGE" || rollback_and_fail "$PROJECT did not become healthy"

@@ -9,6 +9,7 @@
 #   CONFIG_ROOT       /opt/citely/env/<env>, holding app.env (secrets, mode 600)
 #                     and runtime.env (written by deploy.sh)
 #   API_MEM_LIMIT, QDRANT_MEM_LIMIT, REDIS_MAXMEMORY, REDIS_MEM_LIMIT
+#   COMPOSE_PROFILES  "postgres" where the environment runs PostgreSQL (PG_MEM_LIMIT its cap)
 # No port is published: only Caddy faces the internet, and Qdrant and Redis are
 # reachable only from this environment's API.
 
@@ -58,6 +59,29 @@ services:
     logging: *logging
     networks: [internal]
 
+  postgres:
+    # The database (docs/DECISION-POSTGRES.md), only where deploy.sh enables the profile. TLS only:
+    # postgres/start.sh and pg_hba.conf; certificates and password are made on the VM (pg-certs.sh).
+    image: postgres:17.11
+    profiles: [postgres]
+    restart: unless-stopped
+    entrypoint: ["bash", "/etc/citely/start.sh"]
+    environment:
+      POSTGRES_DB: citely
+    volumes:
+      - ${DATA_ROOT:?}/postgres:/var/lib/postgresql/data
+      - ${CONFIG_ROOT:?}/pg:/certs:ro
+      - ./postgres:/etc/citely:ro
+    mem_limit: ${PG_MEM_LIMIT:-384m}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d citely -h /var/run/postgresql"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 20s
+    logging: *logging
+    networks: [internal]
+
   api:
     image: ${API_IMAGE:?}
     restart: unless-stopped
@@ -66,6 +90,9 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      postgres:
+        condition: service_healthy
+        required: false
     # Later files win: app.env holds what the Azure app had (secrets included),
     # settings/<env>.env what every deploy sets, runtime.env this deploy's values.
     env_file:
@@ -76,6 +103,8 @@ services:
       # rag.db, documents/{owner}/{doc}/ (BM25, page texts, originals). Owned by uid 1000,
       # the image's appuser (on the VM that uid is opc, not ubuntu); deploy.sh checks it.
       - ${DATA_ROOT:?}/app-data:/home/appuser/app/data
+      # The PostgreSQL CA certificate only (the keys stay in pg/), for sslmode=verify-full.
+      - ${CONFIG_ROOT:?}/pg-public:/run/citely-pg:ro
     mem_limit: ${API_MEM_LIMIT:?}
     # Health comes from the image's own HEALTHCHECK (/health).
     logging: *logging
