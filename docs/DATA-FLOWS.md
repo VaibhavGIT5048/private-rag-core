@@ -121,9 +121,9 @@ Fixed (31 Oct 2026, PRs #151 and #152):
 
 Open:
 
-4. **No tenant column.** On PostgreSQL this is closed (T1.1.3): the API logs in as a role that row-level security
-   confines to the tenant the server sets from the verified login (each user is their own tenant; the policies
-   read `owner_id`; see `APP/rls.py`). Admin pages and background workers are marked as the system. Still open:
-   SQLite (prod today) has no row-level security, so prod keeps the `WHERE owner_id = ?` checks only until it
-   moves to PostgreSQL; and the identity tables (`users`, sign-in codes, `events`) are read before anyone is
+4. **No tenant column.** Closed on PostgreSQL (T1.1.3), which dev runs now and prod runs from its switch
+   (Nov 2026): the API logs in as a role that row-level security confines to the tenant the server sets from the
+   verified login (each user is their own tenant; the policies read `owner_id`; see `APP/rls.py`). Admin pages and
+   background workers are marked as the system. Still open: SQLite (local runs and most tests) has no
+   row-level security; and the identity tables (`users`, sign-in codes, `events`) are read before anyone is
    logged in, so they are guarded by application checks, not by policies.
