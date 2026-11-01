@@ -17,9 +17,13 @@ async function advance(page: Page) {
   await expect(title(page)).not.toHaveText(before);
 }
 /** The overlapping area between the highlight and a page element, as a fraction of the element. */
+// The spotlight settles a moment after the card's title changes, so callers poll this rather than read it once
+// (a single read right after a step caught it mid-move in CI and saw 0). Missing elements count as 0, not a throw.
 async function covers(page: Page, selector: string) {
   return page.evaluate(sel => {
-    const s = document.querySelector('.ct-spot')!.getBoundingClientRect(), e = document.querySelector(sel)!.getBoundingClientRect();
+    const spot = document.querySelector('.ct-spot'), target = document.querySelector(sel);
+    if (!spot || !target) return 0;
+    const s = spot.getBoundingClientRect(), e = target.getBoundingClientRect();
     const w = Math.max(0, Math.min(s.right, e.right) - Math.max(s.left, e.left)), h = Math.max(0, Math.min(s.bottom, e.bottom) - Math.max(s.top, e.top));
     return (w * h) / (e.width * e.height);
   }, selector);
@@ -42,7 +46,7 @@ test('a first-time visitor is welcomed and the tour walks the library, a questio
   await next(page).click();
   await expect(title(page)).toHaveText('Add your files');
   await expect(page.locator('.ct-spot')).toBeVisible();
-  expect(await covers(page, '[data-upload]')).toBeGreaterThan(0.95);                 // it points at Upload
+  await expect.poll(() => covers(page, '[data-upload]')).toBeGreaterThan(0.95);                 // it points at Upload
   await next(page).click(); await expect(title(page)).toHaveText('Group sources into folders');
   await next(page).click(); await expect(title(page)).toHaveText('Every file, at a glance');
   await next(page).click(); await expect(title(page)).toHaveText('Ask in your own words');
@@ -63,7 +67,7 @@ test('a first-time visitor is welcomed and the tour walks the library, a questio
   // Tools, in the menu's own order: Highlighter first, with its whole story, then Audio overview.
   await advance(page); await expect(title(page)).toHaveText('Tools: Highlighter');
   await expect(page.locator('#dx-pop-tools')).toBeVisible();                         // the menu is open
-  expect(await covers(page, '#highlight-tool')).toBeGreaterThan(0.95);              // and the highlight is on that menu item
+  await expect.poll(() => covers(page, '#highlight-tool')).toBeGreaterThan(0.95);              // and the highlight is on that menu item
   await advance(page); await expect(title(page)).toHaveText('Select text to highlight');
   await expect(page.locator('#highlight-tool')).toHaveAttribute('aria-pressed', 'true');   // turned on for them
   await expect(next(page)).toBeDisabled();
@@ -72,10 +76,10 @@ test('a first-time visitor is welcomed and the tour walks the library, a questio
   await expect(page.locator('[data-dx-tab="hls"] sup')).toHaveText('1');
   await expect(page.locator('.highlight-card')).toHaveCount(1);
   await advance(page); await expect(title(page)).toHaveText('Keep citations');
-  expect(await covers(page, '#keep-citations')).toBeGreaterThan(0.95);
+  await expect.poll(() => covers(page, '#keep-citations')).toBeGreaterThan(0.95);
   await advance(page); await expect(title(page)).toHaveText('Tools: Audio overview');
   await expect(page.locator('#highlight-tool')).toHaveAttribute('aria-pressed', 'false'); // the highlighter was turned back off
-  expect(await covers(page, '[data-au-toggle]')).toBeGreaterThan(0.95);              // the highlight is on Audio overview, not on Highlighter
+  await expect.poll(() => covers(page, '[data-au-toggle]')).toBeGreaterThan(0.95);              // the highlight is on Audio overview, not on Highlighter
   await advance(page); await expect(title(page)).toHaveText('Make it yours');
   await expect(page.locator('dialog[open] .ct-root')).toHaveCount(1);                // the card sits inside the open dialog, not behind it
   await expect(page.locator('dialog[open] .dx-au')).toBeVisible();
