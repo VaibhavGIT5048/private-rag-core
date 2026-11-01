@@ -37,3 +37,5 @@ pyyaml
 pillow
 # PostgreSQL driver (T1.1.2). The binary build bundles libpq, so the image needs no system package.
 psycopg[binary]==3.3.6
+# Keeps PostgreSQL connections open between queries.
+psycopg-pool==3.3.3

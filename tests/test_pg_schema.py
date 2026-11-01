@@ -155,3 +155,33 @@ class TranslatedSqlBehaves(PgCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@needs_server
+class ConnectionsArePooled(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        for p in (patch.object(db, "DB_PATH", Path(temp.name) / "pool.db"),
+                  patch.dict(os.environ, {"DATABASE_URL": URL, "CITELY_PG_SCHEMA_PER_DB_PATH": "1"})):
+            p.start()
+            self.addCleanup(p.stop)
+        db.init_db()
+
+    def test_thirty_queries_never_open_more_connections_than_the_pool_holds(self):
+        pids = set()
+        for _ in range(30):
+            with db._connect() as conn:
+                pids.add(conn.execute("SELECT pg_backend_pid()").fetchone()[0])
+        self.assertLessEqual(len(pids), int(os.getenv("DATABASE_POOL_SIZE", "10")))   # 30 without a pool
+
+    def test_a_failed_transaction_is_rolled_back_and_leaves_the_next_caller_a_clean_connection(self):
+        with self.assertRaises(RuntimeError):
+            with db._connect() as conn:
+                conn.execute("INSERT INTO app_settings (key, value, updated_at) VALUES ('k', 'v', 'now')")
+                raise RuntimeError("boom")
+        with self.assertRaises(Exception):
+            with db._connect() as conn:
+                conn.execute("SELECT * FROM no_such_table")
+        with db._connect() as conn:
+            self.assertIsNone(conn.execute("SELECT value FROM app_settings WHERE key = 'k'").fetchone())

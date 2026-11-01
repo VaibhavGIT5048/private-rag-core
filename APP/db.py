@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import sqlite3
+import threading
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -324,9 +325,30 @@ def _database_url() -> str:
     return os.getenv("DATABASE_URL", "").strip()
 
 
+_pools: dict = {}
+_pools_lock = threading.Lock()
+
+
+def _pool(url: str):
+    """One pool of open connections per URL: opening a TLS connection per query would cost every request."""
+    with _pools_lock:
+        if url not in _pools:
+            from psycopg_pool import ConnectionPool
+            _pools[url] = ConnectionPool(url, min_size=1, max_size=int(os.getenv("DATABASE_POOL_SIZE", "10")),
+                                         kwargs={"row_factory": pg._row_factory}, check=ConnectionPool.check_connection, open=True)
+        return _pools[url]
+
+
 @contextmanager
 def _pg_connection(lock: bool = False):
-    conn = pg.connect(_database_url())
+    with _pool(_database_url()).connection() as raw:
+        conn = pg.Conn(raw)
+        with _pg_transaction(conn, lock):
+            yield conn
+
+
+@contextmanager
+def _pg_transaction(conn, lock: bool):
     try:
         if os.getenv("CITELY_PG_SCHEMA_PER_DB_PATH"):
             # Tests only: each test's own DB_PATH gets its own schema, so the suite runs unchanged on one server.
@@ -340,8 +362,6 @@ def _pg_connection(lock: bool = False):
     except BaseException:
         conn.rollback()
         raise
-    finally:
-        conn.close()
 
 
 @contextmanager
