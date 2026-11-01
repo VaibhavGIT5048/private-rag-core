@@ -1625,3 +1625,20 @@ body[data-theme] .dx-shell .dx-resize{min-width:0;width:9px}
 .dx-answer-sources{margin-top:.8em;color:var(--muted);font-size:.85em}
 .dx-answer-sources summary{cursor:pointer}
 @media(max-width:640px){.dx-evidence-preview{position:fixed;left:16px;right:16px;bottom:24px;width:auto;max-width:none;max-height:35vh}}
+
+/* Notes as a drawer, up to 1200px wide. The drawer rules earlier in this file lost to
+   `body[data-theme] .dx-shell .dx-notes{position:relative;width:var(--dx-notes-w)}` (more specific), so the closed
+   drawer kept its 340px column and left an empty strip beside the document, most visibly in a zoomed-in browser.
+   These repeat them with that specificity, after it. */
+@media(max-width:1200px){
+body[data-theme] .dx-shell .dx-notes{position:absolute;right:0;top:0;bottom:0;z-index:30;width:340px;max-width:100%;box-shadow:var(--dx-shadow);transform:translateX(105%);transition:transform .25s}
+body[data-theme] .dx-shell.dx-sn .dx-notes{transform:none}
+body[data-theme] .dx-shell.dx-cr .dx-notes{width:340px;border-left-color:var(--dx-rule);overflow:visible}
+body[data-theme] .dx-shell .dx-notes>:not(.dx-resize){min-width:0}
+}
+/* Same for the chat column up to 860px wide: it is a drawer there, and `body[data-theme] .dx-shell .dx-chat{position:relative}`
+   beat the drawer rule, leaving a 340px strip beside the document while the drawer was closed. */
+@media(max-width:860px){
+body[data-theme] .dx-shell .dx-chat{position:absolute;left:0;top:0;bottom:0;z-index:30;box-shadow:var(--dx-shadow);transform:translateX(-105%);transition:transform .25s;width:min(340px,100%)}
+body[data-theme] .dx-shell.dx-sc .dx-chat{transform:none}
+}
