@@ -51,6 +51,26 @@ class DevKeyGateTests(unittest.TestCase):
             asyncio.run(DevKeyGate(inner, key=lambda: KEY)({"type": "http", "method": "GET", "path": path, "headers": []}, None, send))
             self.assertEqual(sent[0]["status"], 403, path)
 
+    def test_a_websocket_without_the_key_is_refused_so_a_future_one_cannot_skip_the_lock(self):
+        import asyncio
+        from APP.ops.request_guard import DevKeyGate
+        sent, reached = [], []
+
+        async def inner(scope, receive, send):
+            reached.append(scope["type"])
+
+        async def send(message):
+            sent.append(message)
+
+        gate = DevKeyGate(inner, key=lambda: KEY)
+        asyncio.run(gate({"type": "websocket", "path": "/live", "headers": []}, None, send))
+        self.assertEqual(reached, [])
+        self.assertEqual(sent[0]["type"], "websocket.close")
+        asyncio.run(gate({"type": "websocket", "path": "/live", "headers": [(b"x-dev-key", KEY.encode())]}, None, send))
+        self.assertEqual(reached, ["websocket"])                      # with the key it goes through
+        asyncio.run(gate({"type": "lifespan"}, None, send))
+        self.assertEqual(reached, ["websocket", "lifespan"])          # the server's own start-up and shutdown are never gated
+
     def test_a_browser_preflight_is_not_refused(self):
         r = self.client.options("/me", headers={"Origin": "https://dev.citelyapp.tech", "Access-Control-Request-Method": "GET"})
         self.assertNotEqual(r.status_code, 403)

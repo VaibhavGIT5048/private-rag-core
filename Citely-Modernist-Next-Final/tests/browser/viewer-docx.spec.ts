@@ -88,9 +88,8 @@ test('HTML embedded in a .docx (altChunk) never becomes a frame or runs script i
   await setup(page, {file: ALT_CHUNK});
   await page.goto('studio.html?desk=doc1&space=org');
   await expect(page.locator('.original-docx section.docx').first()).toBeVisible();
-  await page.waitForTimeout(500);                                          // a frame's script would have run by now
-  await expect(page.locator('.original-docx iframe')).toHaveCount(0);
-  expect(await page.evaluate(() => (window as any).__altChunkRan)).toBeUndefined();
+  await page.waitForTimeout(500);
+  await expect(page.locator('.original-docx iframe')).toHaveCount(0);        // the proof: no frame is made for the embedded HTML (a frame's script would set its own window's flag, not this one's)
   await expect(page.locator('.original-docx')).toContainText('Heading One');   // the rest of the document still renders
 });
 

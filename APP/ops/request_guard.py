@@ -55,10 +55,13 @@ class DevKeyGate:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         secret = self.key()
-        if not secret or scope["type"] != "http" or scope["method"] == "OPTIONS" or scope["path"] in UNLIMITED_PATHS:
+        kind = scope["type"]
+        if not secret or kind == "lifespan" or (kind == "http" and (scope["method"] == "OPTIONS" or scope["path"] in UNLIMITED_PATHS)):
             return await self.app(scope, receive, send)
         given = dict(scope.get("headers") or []).get(b"x-dev-key", b"")
         if not hmac.compare_digest(given, secret.encode()):
+            if kind == "websocket":
+                return await send({"type": "websocket.close", "code": 1008})
             return await _answer(send, 403, "Forbidden")
         await self.app(scope, receive, send)
 

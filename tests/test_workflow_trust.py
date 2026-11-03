@@ -62,10 +62,11 @@ class RunnerTests(unittest.TestCase):
     def test_the_deploy_job_runs_only_for_the_branch_its_environment_is_built_from(self):
         job = load(WORKFLOWS / "deploy-oracle.yml")["jobs"]["deploy"]
         self.assertIn(RUNNER_LABEL, str(job["runs-on"]))
-        condition = str(job["if"])
-        self.assertIn("github.ref == 'refs/heads/develop'", condition)
-        self.assertIn("github.ref == 'refs/heads/main'", condition)
-        self.assertIn("pull_request", condition)
+        condition = " ".join(str(job["if"]).split())
+        self.assertIn("(inputs.target == 'dev' && github.ref == 'refs/heads/develop')", condition)     # dev only from develop
+        self.assertIn("(inputs.target == 'prod' && github.ref == 'refs/heads/main')", condition)       # prod only from main
+        self.assertTrue(condition.startswith("github.event_name != 'pull_request' &&"), condition)
+        self.assertEqual(condition.count("github.ref"), 2)                                              # no other way in
 
 
 class DeployByDigestTests(unittest.TestCase):
