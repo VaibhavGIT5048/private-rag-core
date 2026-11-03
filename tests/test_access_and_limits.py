@@ -250,11 +250,15 @@ class SignupApiTest(Isolated):
         self.assertEqual(r.status_code, 200)
 
     def test_resetting_to_a_weak_password_is_refused(self):
+        # With a valid link: before the link checks out, every failure answers the
+        # same (tests/test_reset_password_route.py), so this says nothing about an address.
+        from APP import auth
         uid = db.create_user("member@example.org", email_verified=True)
-        r = self.client.post("/auth/reset-password", json={"email": "member@example.org", "token": "x" * 32, "new_password": "short"})
+        token = auth.generate_reset_token()
+        db.create_password_reset_token(uid, auth.hash_reset_token(token))
+        r = self.client.post("/auth/reset-password", json={"email": "member@example.org", "token": token, "new_password": "short"})
         self.assertEqual(r.status_code, 400)
         self.assertIn("characters", r.json()["detail"])
-        self.assertIsNotNone(uid)
 
 
 class DemoRequestEmailTest(Isolated):

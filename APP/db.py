@@ -442,11 +442,9 @@ _MIGRATIONS = (
     "ALTER TABLE users ADD COLUMN locked_until TEXT",
     "ALTER TABLE users ADD COLUMN privacy_policy_version TEXT",
     "ALTER TABLE users ADD COLUMN privacy_policy_accepted_at TEXT",
-    # Bumped on every password reset; embedded in freshly-issued JWTs as the
-    # `tv` claim so get_current_user can reject tokens issued before a reset.
-    # A JWT with no `tv` claim at all (issued before this column existed) is
-    # treated as version 0 by the caller — matching this DEFAULT exactly, so
-    # every pre-existing session keeps working until its owner resets.
+    # Bumped on every password reset and "sign out everywhere"; embedded in
+    # session tokens as the `tv` claim so get_current_user can reject tokens
+    # issued before it. A token without `tv` is refused (APP/auth/service.py).
     "ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0",
     # Hash of the private token a demo requester is handed, so they can ask later
     # whether their request was approved without an account. Only the hash is kept.
@@ -482,6 +480,14 @@ _MIGRATIONS = (
     "ALTER TABLE users ADD COLUMN last_seen_at TEXT",
     # Wrong guesses at a code (sign-in codes allow five).
     "ALTER TABLE otp_codes ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0",
+    # A held sign-up's lifetime totals (codes emailed, wrong guesses) and its
+    # current code's expiry. Unlike the per-code `attempts`, a resend or a
+    # repeat sign-up never resets the totals, and expires_at is now the row's
+    # deadline (a fixed time after it was created), so one held sign-up has a
+    # fixed budget of codes and guesses (APP/main.py).
+    "ALTER TABLE pending_signups ADD COLUMN sends INTEGER NOT NULL DEFAULT 1",
+    "ALTER TABLE pending_signups ADD COLUMN attempts_total INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE pending_signups ADD COLUMN code_expires_at TEXT",
     # The automatic category tag (APP/categorize). categorized_at is set once a
     # document has been tagged, or found impossible to tag; NULL means it is
     # still to do, which is how existing documents get tagged once.
@@ -1407,34 +1413,82 @@ def touch_last_seen(user_id: str, at: str | None = None) -> None:
         conn.execute("UPDATE users SET last_seen_at = ? WHERE id = ?", (at or _now(), user_id))
 
 
-def save_pending_signup(email: str, password_hash: str, code_hash: str, *, ttl_minutes: int = 10) -> None:
-    """Holds a sign-up until its code is entered. A repeat replaces the
-    password and code and restarts the clock; failed attempts start over."""
+def _pending_times(created_at: str, now: datetime, code_minutes: int, lifetime_minutes: int) -> tuple[str, str]:
+    """(row deadline, code expiry): the row lives until its lifetime from creation
+    ends, and no code outlives that deadline."""
+    deadline = datetime.fromisoformat(created_at) + timedelta(minutes=lifetime_minutes)
+    return deadline.isoformat(), min(now + timedelta(minutes=code_minutes), deadline).isoformat()
+
+
+def hold_pending_signup(email: str, password_hash: str, code_hash: str, *, code_minutes: int, lifetime_minutes: int,
+                        max_sends: int, max_attempts: int) -> bool:
+    """Holds a sign-up until its code is entered, or gives the inbox's held
+    sign-up a new code together with this password (the code always unlocks
+    exactly the password stored with it). Returns False, changing nothing,
+    when the held sign-up has used its budget: max_sends codes emailed or
+    max_attempts wrong guesses. Neither total is ever reset while the row
+    lives, and it lives until lifetime_minutes after it was first created."""
     from APP.accounts.access_control import canonical_email
-    now = datetime.now(timezone.utc)
-    with _connect() as conn:
+    key, now = canonical_email(email), datetime.now(timezone.utc)
+    with _immediate() as conn:
+        conn.execute("DELETE FROM pending_signups WHERE email_canonical = ? AND expires_at < ?", (key, now.isoformat()))
+        row = conn.execute("SELECT sends, attempts_total, created_at FROM pending_signups WHERE email_canonical = ?", (key,)).fetchone()
+        if row is None:
+            deadline, code_expires = _pending_times(now.isoformat(), now, code_minutes, lifetime_minutes)
+            conn.execute(
+                """INSERT INTO pending_signups (email_canonical, email, password_hash, code_hash, attempts, created_at, expires_at,
+                                                code_expires_at, sends, attempts_total)
+                   VALUES (?, ?, ?, ?, 0, ?, ?, ?, 1, 0)""",
+                (key, email, password_hash, code_hash, now.isoformat(), deadline, code_expires))
+            return True
+        if row["sends"] >= max_sends or row["attempts_total"] >= max_attempts:
+            return False
+        deadline, code_expires = _pending_times(row["created_at"], now, code_minutes, lifetime_minutes)
         conn.execute(
-            """INSERT INTO pending_signups (email_canonical, email, password_hash, code_hash, attempts, created_at, expires_at)
-               VALUES (?, ?, ?, ?, 0, ?, ?)
-               ON CONFLICT(email_canonical) DO UPDATE SET email = excluded.email, password_hash = excluded.password_hash,
-                 code_hash = excluded.code_hash, attempts = 0, expires_at = excluded.expires_at""",
-            (canonical_email(email), email, password_hash, code_hash, now.isoformat(),
-             (now + timedelta(minutes=ttl_minutes)).isoformat()))
+            """UPDATE pending_signups SET email = ?, password_hash = ?, code_hash = ?, attempts = 0, sends = sends + 1,
+                 expires_at = ?, code_expires_at = ? WHERE email_canonical = ?""",
+            (email, password_hash, code_hash, deadline, code_expires, key))
+        return True
 
 
-def update_pending_password(email: str, password_hash: str) -> None:
+def refresh_pending_code(email: str, code_hash: str, *, code_minutes: int, lifetime_minutes: int,
+                         max_sends: int, max_attempts: int) -> bool:
+    """A new code for a live held sign-up (its password unchanged), within its
+    budget (see hold_pending_signup). False when there is none or the budget
+    is used."""
     from APP.accounts.access_control import canonical_email
-    with _connect() as conn:
-        conn.execute("UPDATE pending_signups SET password_hash = ? WHERE email_canonical = ?", (password_hash, canonical_email(email)))
+    key, now = canonical_email(email), datetime.now(timezone.utc)
+    with _immediate() as conn:
+        row = conn.execute("SELECT sends, attempts_total, created_at FROM pending_signups WHERE email_canonical = ? AND expires_at >= ?",
+                           (key, now.isoformat())).fetchone()
+        if row is None or row["sends"] >= max_sends or row["attempts_total"] >= max_attempts:
+            return False
+        deadline, code_expires = _pending_times(row["created_at"], now, code_minutes, lifetime_minutes)
+        conn.execute("UPDATE pending_signups SET code_hash = ?, attempts = 0, sends = sends + 1, expires_at = ?, code_expires_at = ? "
+                     "WHERE email_canonical = ?", (code_hash, deadline, code_expires, key))
+        return True
 
 
-def refresh_pending_code(email: str, code_hash: str, *, ttl_minutes: int = 10) -> bool:
+def claim_pending_guess(email: str, *, max_code_attempts: int, max_attempts: int) -> bool:
+    """Uses one guess at the held sign-up's current code, before it is checked,
+    in one conditional write: so parallel guesses can never exceed the caps.
+    False when there is no live code or no guess is left."""
     from APP.accounts.access_control import canonical_email
     with _connect() as conn:
         cursor = conn.execute(
-            "UPDATE pending_signups SET code_hash = ?, attempts = 0, expires_at = ? WHERE email_canonical = ? AND expires_at >= ?",
-            (code_hash, (datetime.now(timezone.utc) + timedelta(minutes=ttl_minutes)).isoformat(), canonical_email(email), _now()))
+            """UPDATE pending_signups SET attempts = attempts + 1, attempts_total = attempts_total + 1
+               WHERE email_canonical = ? AND code_hash <> '' AND COALESCE(code_expires_at, expires_at) >= ?
+                 AND attempts < ? AND attempts_total < ?""",
+            (canonical_email(email), _now(), max_code_attempts, max_attempts))
         return cursor.rowcount == 1
+
+
+def retire_pending_code(email: str) -> None:
+    """The current code stops working; the held sign-up and its totals stay
+    until its deadline, so signing up again cannot start the counts over."""
+    from APP.accounts.access_control import canonical_email
+    with _connect() as conn:
+        conn.execute("UPDATE pending_signups SET code_hash = '' WHERE email_canonical = ?", (canonical_email(email),))
 
 
 def get_pending_signup(email: str) -> sqlite3.Row | None:
@@ -1443,14 +1497,6 @@ def get_pending_signup(email: str) -> sqlite3.Row | None:
     with _connect() as conn:
         conn.execute("DELETE FROM pending_signups WHERE expires_at < ?", (_now(),))
         return conn.execute("SELECT * FROM pending_signups WHERE email_canonical = ?", (canonical_email(email),)).fetchone()
-
-
-def record_pending_attempt(email: str) -> int:
-    from APP.accounts.access_control import canonical_email
-    with _connect() as conn:
-        conn.execute("UPDATE pending_signups SET attempts = attempts + 1 WHERE email_canonical = ?", (canonical_email(email),))
-        row = conn.execute("SELECT attempts FROM pending_signups WHERE email_canonical = ?", (canonical_email(email),)).fetchone()
-        return row["attempts"] if row else 0
 
 
 def delete_pending_signup(email: str) -> None:

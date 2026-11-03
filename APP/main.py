@@ -91,8 +91,20 @@ OTP_RESEND_COOLDOWN_SECONDS = 60
 RESET_RESEND_COOLDOWN_SECONDS = 60
 _CODE_COOLDOWN = f"1 per {OTP_RESEND_COOLDOWN_SECONDS} seconds"
 _RESET_COOLDOWN = f"1 per {RESET_RESEND_COOLDOWN_SECONDS} seconds"
-# Wrong codes allowed for one held sign-up before it is discarded.
+# A held sign-up's budget (APP/db.py hold_pending_signup). Wrong guesses at one
+# code; wrong guesses in all; codes emailed in all; and its lifetime from the
+# first request, after which it is gone and the inbox may start again.
 MAX_CODE_ATTEMPTS = 5
+MAX_PENDING_ATTEMPTS = 10
+MAX_PENDING_SENDS = 5
+PENDING_SIGNUP_MINUTES = 30
+# Guesses at a sign-up code, and requests for a new one, per visitor.
+OTP_RATE_LIMIT = os.getenv("OTP_RATE_LIMIT", "10/minute")
+
+
+def _pending_budget() -> dict:
+    return {"code_minutes": otp_email.OTP_EXPIRY_MINUTES, "lifetime_minutes": PENDING_SIGNUP_MINUTES,
+            "max_sends": MAX_PENDING_SENDS, "max_attempts": MAX_PENDING_ATTEMPTS}
 
 
 def _claim_signup_code(email_address: str) -> bool:
@@ -858,15 +870,16 @@ def create_app() -> FastAPI:
         refuse_suspended(user)
 
     def _hold_signup(email_address: str, password_hash: str) -> None:
-        """Holds a sign-up and emails its code, unless one went out within
-        the cooldown (then only the newest password is kept)."""
+        """Holds a sign-up and emails its code with this password. Within the
+        cooldown nothing changes at all: the code already sent keeps unlocking
+        the password it was sent with, whoever asks again. Past the held
+        sign-up's budget no code is sent (the answer is the same either way)."""
         if not _claim_signup_code(email_address):
-            db.update_pending_password(email_address, password_hash)
             return
         try:
             code = auth.generate_otp_code()
-            db.save_pending_signup(email_address, password_hash, auth.hash_otp_code(code))
-            otp_email.send_otp_email(email_address, code)
+            if db.hold_pending_signup(email_address, password_hash, auth.hash_otp_code(code), **_pending_budget()):
+                otp_email.send_otp_email(email_address, code)
         except Exception:
             _release_signup_code(email_address)
             raise
@@ -876,7 +889,7 @@ def create_app() -> FastAPI:
             return
         try:
             code = auth.generate_otp_code()
-            if db.refresh_pending_code(email_address, auth.hash_otp_code(code)):
+            if db.refresh_pending_code(email_address, auth.hash_otp_code(code), **_pending_budget()):
                 otp_email.send_otp_email(email_address, code)
         except Exception:
             _release_signup_code(email_address)
@@ -925,14 +938,20 @@ def create_app() -> FastAPI:
         return {"detail": "Verification code sent"}
 
     @app.post("/auth/verify-otp", response_model=AuthTokenResponse)
+    @limiter.limit(OTP_RATE_LIMIT)
     def verify_otp(request: Request, payload: VerifyOtpRequest) -> AuthTokenResponse:
         pending = db.get_pending_signup(payload.email)
         if pending is None:
             raise HTTPException(status_code=400, detail="Invalid or expired code")
+        # The guess is counted before the code is checked (so parallel guesses
+        # cannot exceed the caps); none left means the code no longer works.
+        if not db.claim_pending_guess(payload.email, max_code_attempts=MAX_CODE_ATTEMPTS, max_attempts=MAX_PENDING_ATTEMPTS):
+            raise HTTPException(status_code=400, detail="This code no longer works. Ask for a new one.")
         if not auth.verify_otp_code(payload.code, pending["code_hash"]):
-            if db.record_pending_attempt(payload.email) >= MAX_CODE_ATTEMPTS:
-                db.delete_pending_signup(payload.email)
-                raise HTTPException(status_code=400, detail="Too many wrong codes. Sign up again to get a new one.")
+            spent = db.get_pending_signup(payload.email)
+            if spent is not None and (spent["attempts"] >= MAX_CODE_ATTEMPTS or spent["attempts_total"] >= MAX_PENDING_ATTEMPTS):
+                db.retire_pending_code(payload.email)
+                raise HTTPException(status_code=400, detail="Too many wrong codes. Ask for a new code.")
             raise HTTPException(status_code=400, detail="Invalid or expired code")
 
         db.delete_pending_signup(payload.email)
@@ -951,7 +970,8 @@ def create_app() -> FastAPI:
         return _token_response(user)
 
     @app.post("/auth/resend-otp", status_code=202)
-    def resend_otp(payload: ResendOtpRequest) -> dict:
+    @limiter.limit(OTP_RATE_LIMIT)
+    def resend_otp(request: Request, payload: ResendOtpRequest) -> dict:
         # Only looks: asking here must never use the inbox's cooldown, or
         # anyone could keep a real sign-up from ever getting its code.
         if not throttle.allowed(_CODE_COOLDOWN, "signup-code", throttle.private(ac.canonical_email(payload.email))):
