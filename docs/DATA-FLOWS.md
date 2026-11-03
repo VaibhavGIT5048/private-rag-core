@@ -7,7 +7,9 @@ drift quietly. What the code cannot show (a provider's own retention) is marked 
 ## Upload
 
 1. **Browser** sends the file to `POST /ingest/async` on the API (`api.citelyapp.tech`, dev: `dev-api`) with the
-   user's login token. Cloudflare Turnstile and the sign-in providers only see sign-in, never files.
+   user's login token. Once the API names are proxied (docs/CLOUDFLARE-FRONT.md), the request passes through Cloudflare's
+   network first, which decrypts and re-encrypts it in transit: it sees the file bytes, questions, answers, sign-in
+   details and the visitor's IP address, and caches no API response. Cloudflare Turnstile and the sign-in providers only see sign-in, never files.
 2. **API** (Oracle VM) checks type, size and the owner's storage allowance (`storage_ledger`,
    `storage_reservations`), writes the original under `data/documents/<owner>/<document>/` and a row in
    `documents` (file name, page and chunk counts). The file name is the only document detail kept in SQLite.
@@ -61,11 +63,12 @@ retention terms before promising full erasure.
 | Google sign-in | Google | Sign-in code exchange; returns the user's email | `accounts.google.com`, `oauth2.googleapis.com`, `www.googleapis.com`, `GOOGLE_CLIENT_SECRET` |
 | GitHub sign-in | GitHub | Sign-in code exchange; returns the user's email | `github.com`, `api.github.com`, `GITHUB_CLIENT_SECRET` |
 | Cloudflare Turnstile | Cloudflare | Visitor's challenge token and IP address | `challenges.cloudflare.com`, `TURNSTILE_SECRET_KEY` |
-| Cloudflare Web Analytics | Cloudflare | Page views from the visitor's browser (no account data); we read the counts back | `static.cloudflareinsights.com`, `CLOUDFLARE_ANALYTICS_TOKEN` |
+| Cloudflare Web Analytics | Cloudflare | Page views from the visitor's browser (no account data), only if the visitor accepted analytics in the cookie notice (`lib/consent.mjs`); we read the counts back | `static.cloudflareinsights.com`, `CLOUDFLARE_ANALYTICS_TOKEN` |
 | UptimeRobot | UptimeRobot | Nothing about users; we read uptime numbers | `api.uptimerobot.com`, `UPTIMEROBOT_READONLY_KEY` |
 | Google Fonts | Google | The reader's IP, when they open one of our emails | `fonts.googleapis.com` |
 | Oracle Cloud VM | Oracle, Frankfurt | Everything stored: API, SQLite, Qdrant, Redis, originals, backups, container logs | `DATABASE_URL`, `DATABASE_ADMIN_URL`, `APP_ROLE_PASSWORD`, `QDRANT_URL`, `QDRANT_API_KEY`, `REDIS_URL`, `REDIS_STATE_URL`, `JWT_SECRET_KEY`, `DEV_API_KEY` (dev only: the API refuses requests without it) |
 | Cloudflare Pages | Cloudflare | Dev, hack and admin sites: static files only | `ADMIN_CONSOLE_URL`, `APP_PUBLIC_URL` |
+| Cloudflare proxy (API) | Cloudflare | Every request to `api.` / `dev-api.citelyapp.tech`, in the clear inside Cloudflare while in transit: files, questions, answers, sign-in details, IP address. Not cached. Applies once the API records are proxied and `CF=on` (docs/CLOUDFLARE-FRONT.md) | `deploy/oracle/cloudflare-ips.txt` |
 | GitHub Pages | GitHub | Prod website: static files only | `vaibhavgit5048.github.io` |
 | GitHub (code and CI) | GitHub | Source, build logs, deploy secrets. A runner on the VM calls out to GitHub. No user data | none |
 
