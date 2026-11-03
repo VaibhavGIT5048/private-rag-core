@@ -5,23 +5,34 @@
 # Dev with a key refuses every request that lacks the header "X-Dev-Key: <key>", except the exact /health and
 # /ready (the deploy check, monitors) and OPTIONS (a browser preflight cannot carry the header).
 # Prod is never locked. The key goes into a Caddyfile, so only letters and digits are accepted.
-# cf=on (Cloudflare is in front of this host): connections that did not come through Cloudflare are refused,
-# and the API is handed one address, the visitor's as Cloudflare reported it. Empty: nothing changes.
+# cf=on (Cloudflare is in front of this host): connections that did not come through Cloudflare are refused.
+# Empty: nothing is refused.
 _EDGE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Cloudflare's ranges as one line, from CF_IPS_FILE (default: cloudflare-ips.txt). Every line must be a
 # network, because the list goes into a Caddyfile: a bad file stops the deploy, it is never half-used.
 cf_ranges() {
-  local file="${CF_IPS_FILE:-$_EDGE_DIR/cloudflare-ips.txt}" line out=""
+  local file="${CF_IPS_FILE:-$_EDGE_DIR/cloudflare-ips.txt}"
   [ -r "$file" ] || { echo "Cloudflare ranges file $file is not readable" >&2; return 1; }
-  while IFS= read -r line || [ -n "$line" ]; do
-    [[ -z "$line" || "$line" == \#* ]] && continue
-    [[ "$line" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$ || "$line" =~ ^[0-9a-fA-F:]+:[0-9a-fA-F:]*/[0-9]{1,3}$ ]] \
-      || { echo "Cloudflare ranges file: '$line' is not a network" >&2; return 1; }
-    out="$out $line"
-  done < "$file"
-  [ -n "$out" ] || { echo "Cloudflare ranges file $file lists no networks" >&2; return 1; }
-  printf '%s' "${out# }"
+  # Parsed as real networks (a pattern lets 999.1.1.1/20 or :::/0 through, and Caddy would then refuse to
+  # start). Printed in canonical form, so nothing but addresses and slashes can reach the Caddyfile.
+  python3 - "$file" <<'PY'
+import ipaddress, sys
+nets = []
+for line in open(sys.argv[1]):
+    line = line.strip()
+    if not line or line.startswith("#"):
+        continue
+    try:
+        nets.append(str(ipaddress.ip_network(line, strict=True)))
+    except ValueError:
+        print(f"Cloudflare ranges file: '{line}' is not a network", file=sys.stderr)
+        sys.exit(1)
+if not nets:
+    print("Cloudflare ranges file lists no networks", file=sys.stderr)
+    sys.exit(1)
+print(" ".join(nets), end="")
+PY
 }
 
 caddyfile() {
@@ -40,9 +51,12 @@ site_block() {
 	respond @notcloudflare \"Forbidden\" 403
 
 "
-    cfproxy="		header_up X-Forwarded-For {client_ip}
-"
   fi
+  # The API is always handed ONE address: the visitor's. Caddy works it out (the connection's own address, or
+  # CF-Connecting-IP when the connection comes from Cloudflare), so a list a visitor could extend never
+  # reaches the API, and a proxied host with cf still off does not put every visitor on one rate-limit key.
+  cfproxy="		header_up X-Forwarded-For {client_ip}
+"
   if [ "$target" = dev ] && [ -n "$key" ]; then
     [[ "$key" =~ ^[A-Za-z0-9]{24,128}$ ]] || { echo "DEV_API_KEY must be 24 to 128 letters and digits" >&2; return 1; }
     lock="	@locked {

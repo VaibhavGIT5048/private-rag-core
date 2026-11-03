@@ -44,7 +44,7 @@ class DevLockTests(unittest.TestCase):
                          "api.citelyapp.tech {\n"
                          "\t@upload path /ingest/async /admin/samples\n\trequest_body @upload {\n\t\tmax_size 60MiB\n\t}\n"
                          "\t@other not path /ingest/async /admin/samples\n\trequest_body @other {\n\t\tmax_size 4MiB\n\t}\n\n"
-                         "\treverse_proxy api-prod:8000 {\n\t\t# Answers stream line by line (/query/stream): pass each line on at once.\n\t\tflush_interval -1\n\t}\n}\n")
+                         "\treverse_proxy api-prod:8000 {\n\t\t# Answers stream line by line (/query/stream): pass each line on at once.\n\t\tflush_interval -1\n\t\theader_up X-Forwarded-For {client_ip}\n\t}\n}\n")
 
     def test_dev_without_a_key_is_the_plain_block(self):
         out = block("dev", "").stdout

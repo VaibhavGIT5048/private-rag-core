@@ -85,8 +85,8 @@ class SiteBlockTests(unittest.TestCase):
     def test_without_cloudflare_the_block_is_exactly_what_it_was(self):
         self.assertEqual(block("prod").stdout, block("prod", cf="").stdout)
         for text in (block("prod").stdout, block("dev", KEY, host="dev-api.citelyapp.tech").stdout):
-            self.assertNotIn("remote_ip", text)
-            self.assertNotIn("header_up", text)
+            self.assertNotIn("remote_ip", text)                           # nothing is refused
+            self.assertEqual(text.count("header_up"), 1)                  # only the one address is passed on
 
     def test_with_cloudflare_only_cloudflare_connections_are_served(self):
         text = block("prod", cf="on").stdout
@@ -201,6 +201,47 @@ class RealCaddyTests(unittest.TestCase):
         self.assertEqual(status, 200)
         ipaddress.ip_address(body)
 
+    def test_a_cloudflare_peer_with_the_switch_off_still_reports_one_address(self):
+        port = self.serve("", "all")                   # a Cloudflare peer, but this host is not switched to Cloudflare yet
+        status, body = self.get(port, {"X-Forwarded-For": "6.6.6.6"})
+        self.assertEqual(status, 200)
+        self.assertNotIn("6.6.6.6", body)
+        self.assertEqual(body.count(","), 0)
+
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReviewFixTests(unittest.TestCase):
+    """Found by the independent review of 741cf84."""
+
+    def bad_ranges(self, line: str) -> subprocess.CompletedProcess:
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "ips.txt"
+            f.write_text(line + "\n")
+            return bash("caddyfile", ips=f)
+
+    def test_a_range_that_is_not_a_real_network_is_refused_before_it_reaches_caddy(self):
+        for bad in ("999.1.1.1/20", "1.2.3.4/99", ":::/0", "2400:cb00::/200", "1.2.3/24"):
+            r = self.bad_ranges(bad)
+            self.assertNotEqual(r.returncode, 0, bad)
+            self.assertEqual(r.stdout, "", bad)
+
+    def test_the_api_always_gets_the_visitors_address_not_only_behind_cloudflare(self):
+        for cf in ("", "on"):
+            self.assertIn("header_up X-Forwarded-For {client_ip}", block("prod", cf=cf).stdout, repr(cf))
+
+
+class ReviewFixDeployTests(unittest.TestCase):
+    def setUp(self):
+        self.script = (ORACLE / "deploy.sh").read_text()
+
+    def test_the_caddyfile_is_checked_before_anything_changes(self):
+        self.assertLess(self.script.index("caddyfile >/dev/null"), self.script.index('echo "Pulling $IMAGE"'))
+        self.assertLess(self.script.index("caddyfile >/dev/null"), self.script.index("compose up -d"))
+
+    def test_a_refused_reload_puts_the_old_caddyfile_back_too_not_only_the_site_block(self):
+        self.assertIn('"$CADDY_CONF/Caddyfile.prev"', self.script)
+        rollback = self.script[self.script.index("Caddy refused the site block") - 400:self.script.index("Caddy refused the site block")]
+        self.assertIn("Caddyfile.prev", rollback)

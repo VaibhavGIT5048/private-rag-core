@@ -10,9 +10,14 @@ The sites stay as they are: `citelyapp.tech` and `www` on GitHub Pages, `dev`, `
 What the code already does (`deploy/oracle/`, tested in `tests/test_cloudflare_edge.py`, including a real Caddy):
 
 - Caddy believes `CF-Connecting-IP` only from Cloudflare's published ranges (`cloudflare-ips.txt`). Anyone else's header is ignored.
-- Per environment, `CF=off` in `deploy.sh` (the default) changes nothing. `CF=on` makes Caddy refuse every connection that did not come
-  through Cloudflare, and hand the API ONE address (the visitor's) in `X-Forwarded-For`. The API already trusts that header only from
+- Always (any host, switch on or off): Caddy hands the API ONE address in `X-Forwarded-For`: the connection's own, or the one
+  Cloudflare reports when the connection comes from Cloudflare. A list a visitor could extend never reaches the API, and a host that
+  is already proxied but not yet switched on does not put every visitor on one rate-limit key. The API trusts that header only from
   its own Caddy network and rate-limits per address (IPv6 per /64).
+- Per environment, `CF=off` in `deploy.sh` (the default) refuses nothing. `CF=on` also makes Caddy refuse every connection that did not
+  come through Cloudflare.
+- `cloudflare-ips.txt` is parsed as real networks before it reaches Caddy. A bad line stops the deploy at the start, before anything
+  changes.
 
 What only you can do is below. **Do dev first, then prod. Never switch `CF=on` before the DNS step is working: that takes the API offline.**
 
@@ -34,8 +39,8 @@ What only you can do is below. **Do dev first, then prod. Never switch `CF=on` b
 |---|---|---|---|
 | `citelyapp.tech` | A | 185.199.108.153, 185.199.109.153, 185.199.110.153, 185.199.111.153 | **DNS only** (grey) |
 | `www` | CNAME | `vaibhavgit5048.github.io.` | **DNS only** |
-| `dev` | CNAME | `citely-dev.pages.dev.` | DNS only (Cloudflare Pages manages it) |
-| `admin` | CNAME | `citely-admin.pages.dev.` | DNS only |
+| `dev` | CNAME | `citely-dev.pages.dev.` | check first: see the note under the table |
+| `admin` | CNAME | `citely-admin.pages.dev.` | check first: see the note under the table |
 | `hack` | CNAME | `citely-hack.pages.dev.` | DNS only (hack env: keep as is) |
 | `api` | A | 89.168.111.203 | **Proxied** (orange) |
 | `dev-api` | A | 89.168.111.203 | **Proxied** |
@@ -45,6 +50,10 @@ What only you can do is below. **Do dev first, then prod. Never switch `CF=on` b
 | `_dmarc` | TXT | `v=DMARC1; p=none; adkim=r; aspf=r` (see section 0) | DNS only |
 | `selector1-azurecomm-prod-net._domainkey` | CNAME | `selector1-azurecomm-prod-net._domainkey.azurecomm.net.` | **DNS only** (email signing) |
 | `selector2-azurecomm-prod-net._domainkey` | CNAME | `selector2-azurecomm-prod-net._domainkey.azurecomm.net.` | **DNS only** |
+
+Note on `dev` and `admin`: once the zone is on Cloudflare, Pages custom domains normally expect those records to be proxied (they
+are Cloudflare's own sites). Look at what Cloudflare shows under the Pages project's Custom domains and follow it. The dev site must
+still ask for its password afterwards. Not checked here.
 
 Not present today: AAAA, MX (no inbound email), CAA. A missed email record (SPF, DKIM) silently stops sign-in codes.
 Cloudflare's import usually finds these, but check each row. New CNAMEs default to proxied: turn the DKIM, `www`, `dev`, `admin`
@@ -91,7 +100,10 @@ Refresh `cloudflare-ips.txt` from https://www.cloudflare.com/ips when Cloudflare
 
 ## Rollback
 
-`CF=off` in `deploy.sh` and redeploy, switch the two API records to DNS only, then remove the firewall restriction. Direct traffic works again at once.
+In this order, or the API goes dark in between:
+1. Remove the firewall restriction (ports 80/443 open to everyone again).
+2. `CF=off` in `deploy.sh` and redeploy. (The deploy's health check runs from the VM through public DNS, so it needs the API to be reachable while the records are still proxied.)
+3. Switch the two API records to DNS only. Allow for the record's TTL before direct traffic is the only path.
 
 ## Cloudflare settings that matter
 
@@ -99,6 +111,13 @@ Refresh `cloudflare-ips.txt` from https://www.cloudflare.com/ips when Cloudflare
 - Turn OFF Rocket Loader and Auto Minify (they rewrite pages; the API names have none).
 - Streamed answers pass through Cloudflare as they arrive. Its request body limit on the free plan is 100 MB; our upload cap is 60 MB.
 - Optional later: managed WAF rules and one free rate-limit rule per API name. Leave bot challenges off for the API: browsers call it with `fetch` and cannot solve a challenge.
+
+## Limits of this design
+
+- `CF=on` trusts a fixed list. If Cloudflare adds a range and `cloudflare-ips.txt` is not refreshed, those visitors get 403. Refresh it.
+- Caddy accepts connections from ANY Cloudflare customer's proxy, not only yours. They get their own address, never a forged one, so this
+  does not let anyone choose the address the limits use, but it does let a stranger aim traffic at the origin through Cloudflare. Closing that
+  needs Authenticated Origin Pulls or an Origin certificate; not built.
 
 ## Not proven until you run it
 

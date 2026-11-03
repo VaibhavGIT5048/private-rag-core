@@ -85,6 +85,10 @@ if [ -n "$PG_MEM" ]; then
   export COMPOSE_PROFILES=postgres PG_MEM_LIMIT="$PG_MEM"
 fi
 
+# The shared Caddy's global config must render before anything changes: a bad cloudflare-ips.txt stops the
+# deploy here, not after the new API is already running.
+caddyfile >/dev/null || fail "Could not render the Caddyfile (cloudflare-ips.txt is missing or has a line that is not a network)"
+
 # What runs now, so a deploy that does not come up healthy can put it back.
 PREVIOUS_IMAGE="$(docker inspect -f '{{.Config.Image}}' "$PROJECT-api-1" 2>/dev/null || true)"
 umask 077
@@ -241,7 +245,9 @@ start "$IMAGE" || rollback_and_fail "$PROJECT did not become healthy"
 # are kept in Caddy's data folder, so nothing is requested again).
 mkdir -p "$CADDY_CONF/sites" /opt/citely/caddy/data /opt/citely/caddy/config
 caddyfile > "$CADDY_CONF/Caddyfile.tmp" || fail "Could not render the Caddyfile (cloudflare-ips.txt is missing or has a line that is not a network)"
-chmod 644 "$CADDY_CONF/Caddyfile.tmp" && mv "$CADDY_CONF/Caddyfile.tmp" "$CADDY_CONF/Caddyfile"
+chmod 644 "$CADDY_CONF/Caddyfile.tmp"
+if [ -f "$CADDY_CONF/Caddyfile" ]; then cp -p "$CADDY_CONF/Caddyfile" "$CADDY_CONF/Caddyfile.prev"; else rm -f "$CADDY_CONF/Caddyfile.prev"; fi
+mv "$CADDY_CONF/Caddyfile.tmp" "$CADDY_CONF/Caddyfile"
 site="$CADDY_CONF/sites/$TARGET.caddy"
 site_block "$HOST" "$API_ALIAS" "$TARGET" "$DEV_API_KEY" "$CF" > "$site.tmp"
 # The block holds the dev key when locked, so only its owner reads it (Caddy runs as root).
@@ -253,12 +259,13 @@ mv "$site.tmp" "$site"
 docker compose -p citely-edge -f "$HERE/compose.edge.yml" up -d
 if ! docker compose -p citely-edge -f "$HERE/compose.edge.yml" exec -T caddy \
      caddy reload --config /etc/caddy/Caddyfile --force; then
+  if [ -f "$CADDY_CONF/Caddyfile.prev" ]; then mv "$CADDY_CONF/Caddyfile.prev" "$CADDY_CONF/Caddyfile"; fi
   if [ -f "$site.prev" ]; then mv "$site.prev" "$site"; else rm -f "$site"; fi
   docker compose -p citely-edge -f "$HERE/compose.edge.yml" exec -T caddy \
     caddy reload --config /etc/caddy/Caddyfile --force || true
   rollback_and_fail "Caddy refused the site block for $HOST"
 fi
-rm -f "$site.prev"
+rm -f "$site.prev" "$CADDY_CONF/Caddyfile.prev"
 
 public_check "${DEPLOYED_COMMIT:-}" "$(image_version "$IMAGE")" || rollback_and_fail "https://$HOST did not come up healthy with this deployment"
 
