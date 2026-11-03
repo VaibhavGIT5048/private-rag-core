@@ -245,7 +245,7 @@ class RoutesTest(Layered):
         db.init_db()
         limiter.reset()
         import APP.main as main_module
-        main_module._otp_last_sent.clear()
+        main_module.throttle.reset()
         self.client = TestClient(app)
         self.dns({("newtemp.shop", "MX"): mx("mx.newtemp.shop"), ("mx.newtemp.shop", "A"): ["116.202.9.167"],
                   ("realco.com", "MX"): mx("aspmx.l.google.com")})

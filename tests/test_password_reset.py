@@ -54,7 +54,7 @@ class PasswordResetTestBase(unittest.TestCase):
             lambda to: self.sent_oauth_notices.append(to)
         )
 
-        main_module._reset_last_sent.clear()
+        main_module.throttle.reset()
         main_module.limiter.reset()
         self.client = TestClient(app)
 
@@ -202,7 +202,7 @@ class RouteEnumerationSafetyTests(PasswordResetTestBase):
         self._create_oauth_user("oauthonly@gmail.com")
 
         unknown_resp = self._request_reset("no-such-account@gmail.com")
-        main_module._reset_last_sent.clear()
+        main_module.throttle.reset()
         main_module.limiter.reset()
         oauth_resp = self._request_reset("oauthonly@gmail.com")
 
@@ -220,7 +220,7 @@ class RouteEnumerationSafetyTests(PasswordResetTestBase):
         self._create_oauth_user("oauthuser@gmail.com")
 
         self._request_reset("realuser@gmail.com")
-        main_module._reset_last_sent.clear()
+        main_module.throttle.reset()
         main_module.limiter.reset()
         self._request_reset("oauthuser@gmail.com")
 
@@ -234,7 +234,7 @@ class RouteEnumerationSafetyTests(PasswordResetTestBase):
         # on the address, so it says nothing about whether an account exists.
         self._create_password_user("member@acme-corp.example")
         existing = self._request_reset("member@acme-corp.example")
-        main_module._reset_last_sent.clear()
+        main_module.throttle.reset()
         main_module.limiter.reset()
         unknown = self._request_reset("nobody@acme-corp.example")
         self.assertEqual(existing.status_code, 202)

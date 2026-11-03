@@ -65,7 +65,7 @@ class Base(unittest.TestCase):
         db.init_db()
         limiter.reset()
         import APP.main as main_module
-        main_module._otp_last_sent.clear()
+        main_module.throttle.reset()
         presence.reset()
         self.client = TestClient(app)
 

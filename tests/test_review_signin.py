@@ -46,7 +46,7 @@ class Base(unittest.TestCase):
         db.init_db()
         limiter.reset()
         import APP.main as main_module
-        main_module._otp_last_sent.clear()
+        main_module.throttle.reset()
         presence.reset()
         self.client = TestClient(app)
 
@@ -157,7 +157,7 @@ class LoginCodeTest(Base):
         first = self.last("login-code")[2]
         self.assertEqual(self.client.post("/auth/login-code/resend", json={"ticket": r["ticket"]}).status_code, 429)
         import APP.main as main_module
-        main_module._otp_last_sent.clear()
+        main_module.throttle.reset()
         again = self.client.post("/auth/login-code/resend", json={"ticket": r["ticket"]}).json()
         second = self.last("login-code")[2]
         if first != second:

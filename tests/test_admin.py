@@ -48,7 +48,7 @@ class Base(unittest.TestCase):
         db.init_db()
         limiter.reset()
         import APP.main as main_module
-        main_module._otp_last_sent.clear()
+        main_module.throttle.reset()
         presence.reset()
         admin.storage_walk.clear()
         self.service = Mock()
@@ -157,7 +157,7 @@ class HeldSignupTest(Base):
     def test_resend_issues_a_new_code_for_a_held_sign_up_only(self):
         self.signup("111111")
         import APP.main as main_module
-        main_module._otp_last_sent.clear()
+        main_module.throttle.reset()
         with patch("APP.main.auth.generate_otp_code", return_value="222222"):
             self.assertEqual(self.client.post("/auth/resend-otp", json={"email": "judge@example.org"}).status_code, 202)
         self.assertEqual(self.verify("111111").status_code, 400)

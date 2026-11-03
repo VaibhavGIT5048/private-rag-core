@@ -42,7 +42,7 @@ class Isolated(unittest.TestCase):
         db.init_db()
         limiter.reset()
         import APP.main as main_module
-        main_module._otp_last_sent.clear()           # the resend cooldown is process-wide
+        main_module.throttle.reset()           # the resend cooldown is process-wide
 
         # Delivery callbacks write notification outcomes to this test's database.
         # Join them before restoring DB_PATH or removing its temporary directory.

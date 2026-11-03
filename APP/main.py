@@ -26,7 +26,7 @@ from slowapi.errors import RateLimitExceeded
 from APP.accounts import access_control as ac
 from APP.accounts import account_access as access
 from APP import auth, db
-from APP.ops import activity, jobs
+from APP.ops import activity, jobs, throttle
 from APP.accounts import email_policy, presence, usage
 from APP.ops.health import DependencyMonitor
 from APP.accounts.demo_access import DemoRequest, deliver_demo_request, notify_admin_of_pending_account
@@ -84,32 +84,27 @@ MAX_STATE_BYTES = 2_000_000
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
-# In-memory OTP resend cooldown — Phase 1's stopgap ahead of Phase 2's
-# general slowapi rate limiting; OTP endpoints are a standing abuse target
-# regardless of overall traffic, so this can't wait for Phase 2 to land.
-_otp_last_sent: dict[str, float] = {}
-_otp_send_lock = threading.Lock()
+# Resend cooldowns. Counted in the shared limits store (APP/ops/throttle.py),
+# so they hold across restarts, deploys and API processes, and keyed on the
+# inbox (canonical address), so a "+tag" or a Gmail dot is the same inbox.
 OTP_RESEND_COOLDOWN_SECONDS = 60
+RESET_RESEND_COOLDOWN_SECONDS = 60
+_CODE_COOLDOWN = f"1 per {OTP_RESEND_COOLDOWN_SECONDS} seconds"
+_RESET_COOLDOWN = f"1 per {RESET_RESEND_COOLDOWN_SECONDS} seconds"
 # Wrong codes allowed for one held sign-up before it is discarded.
 MAX_CODE_ATTEMPTS = 5
 
 
-def _claim_otp_slot(email_address: str) -> float | None:
-    """Claims the right to send a code to this address now, or returns None
-    if one went out within the cooldown. Claimed before sending, under a
-    lock: checking first and recording after the email left let presses
-    arriving in between each send a code (seen as 2-4 codes for 4 presses)."""
-    with _otp_send_lock:
-        last = _otp_last_sent.get(email_address)
-        now = time.monotonic()
-        if last is not None and now - last < OTP_RESEND_COOLDOWN_SECONDS:
-            return None
-        _otp_last_sent[email_address] = now
-        return now
+def _claim_signup_code(email_address: str) -> bool:
+    """Claims the right to email a sign-up code to this inbox now; False if
+    one went out within the cooldown. Claimed atomically before sending, so
+    presses arriving together cannot each send a code."""
+    return throttle.take(_CODE_COOLDOWN, "signup-code", ac.canonical_email(email_address))
 
-# Same reasoning, same shape, for password-reset requests.
-_reset_last_sent: dict[str, float] = {}
-RESET_RESEND_COOLDOWN_SECONDS = 60
+
+def _release_signup_code(email_address: str) -> None:
+    """Nothing went out after all: the next press may try again."""
+    throttle.give_back(_CODE_COOLDOWN, "signup-code", ac.canonical_email(email_address))
 
 INGEST_RATE_LIMIT = os.getenv("INGEST_RATE_LIMIT", "10/hour")
 QUERY_RATE_LIMIT = os.getenv("QUERY_RATE_LIMIT", "60/hour")
@@ -173,7 +168,9 @@ def _rate_limit_key(request: Request) -> str:
     return ac.client_ip(request)
 
 
-limiter = Limiter(key_func=_rate_limit_key)
+# Counted in the same shared store as the cooldowns (APP/ops/throttle.py). A
+# moving window: a burst straddling a window boundary cannot get double.
+limiter = Limiter(key_func=_rate_limit_key, storage_uri=throttle.STORAGE_URI, strategy="moving-window")
 
 
 structlog.configure(
@@ -862,8 +859,7 @@ def create_app() -> FastAPI:
     def _hold_signup(email_address: str, password_hash: str) -> None:
         """Holds a sign-up and emails its code, unless one went out within
         the cooldown (then only the newest password is kept)."""
-        claimed = _claim_otp_slot(email_address)
-        if claimed is None:
+        if not _claim_signup_code(email_address):
             db.update_pending_password(email_address, password_hash)
             return
         try:
@@ -871,23 +867,18 @@ def create_app() -> FastAPI:
             db.save_pending_signup(email_address, password_hash, auth.hash_otp_code(code))
             otp_email.send_otp_email(email_address, code)
         except Exception:
-            with _otp_send_lock:   # nothing went out: let the next press try again
-                if _otp_last_sent.get(email_address) == claimed:
-                    _otp_last_sent.pop(email_address, None)
+            _release_signup_code(email_address)
             raise
 
     def _resend_signup_code(email_address: str) -> None:
-        claimed = _claim_otp_slot(email_address)
-        if claimed is None:
+        if not _claim_signup_code(email_address):
             return
         try:
             code = auth.generate_otp_code()
             if db.refresh_pending_code(email_address, auth.hash_otp_code(code)):
                 otp_email.send_otp_email(email_address, code)
         except Exception:
-            with _otp_send_lock:
-                if _otp_last_sent.get(email_address) == claimed:
-                    _otp_last_sent.pop(email_address, None)
+            _release_signup_code(email_address)
             raise
 
     def _find_user(email_address: str):
@@ -960,8 +951,9 @@ def create_app() -> FastAPI:
 
     @app.post("/auth/resend-otp", status_code=202)
     def resend_otp(payload: ResendOtpRequest) -> dict:
-        last_sent = _otp_last_sent.get(payload.email)
-        if last_sent is not None and (time.monotonic() - last_sent) < OTP_RESEND_COOLDOWN_SECONDS:
+        # Only looks: asking here must never use the inbox's cooldown, or
+        # anyone could keep a real sign-up from ever getting its code.
+        if not throttle.allowed(_CODE_COOLDOWN, "signup-code", ac.canonical_email(payload.email)):
             raise HTTPException(status_code=429, detail="Please wait before requesting another code")
 
         pending = db.get_pending_signup(payload.email)
@@ -1003,7 +995,13 @@ def create_app() -> FastAPI:
         are signed in to see their status, without a code."""
         _refuse_if_suspended(request, user, method)
         if user["status"] == "approved" and access.login_code_required() and not access.browser_is_trusted(user["id"], trusted):
-            ticket = _send_login_code(user)
+            # Starts the resend cooldown. Signing in again always sends a fresh code.
+            throttle.take(_CODE_COOLDOWN, "login-code", user["id"])
+            try:
+                ticket = _send_login_code(user)
+            except Exception:
+                throttle.give_back(_CODE_COOLDOWN, "login-code", user["id"])
+                raise
             activity.record("auth.login_code_sent", request=request, user=user, detail={"method": method})
             return AuthTokenResponse(user_id=user["id"], email=user["email"], status=user["status"], code_required=True,
                                      ticket=ticket, sent_to=access.mask_email(user["email"]))
@@ -1014,7 +1012,6 @@ def create_app() -> FastAPI:
         code = auth.generate_otp_code()
         code_id = db.create_login_code(user["id"], auth.hash_otp_code(code), ttl_minutes=access.LOGIN_CODE_MINUTES)
         otp_email.send_login_code_email(user["email"], code)
-        _otp_last_sent["login:" + user["id"]] = time.monotonic()
         return access.make_ticket(user["id"], code_id)
 
     def _account_created(request: Request, user, method: str) -> None:
@@ -1052,11 +1049,16 @@ def create_app() -> FastAPI:
     @app.post("/auth/login-code/resend")
     def login_code_resend(request: Request, payload: LoginCodeResendRequest) -> dict:
         user, _code_id = _ticket_user(payload.ticket)
-        last = _otp_last_sent.get("login:" + user["id"])
-        if last is not None and time.monotonic() - last < OTP_RESEND_COOLDOWN_SECONDS:
-            raise HTTPException(status_code=429, detail="Please wait a minute before asking for another code.")
         _refuse_if_suspended(request, user, "code")
-        return {"ticket": _send_login_code(user), "sent_to": access.mask_email(user["email"])}
+        # Claimed atomically before sending, so presses arriving together send one code.
+        if not throttle.take(_CODE_COOLDOWN, "login-code", user["id"]):
+            raise HTTPException(status_code=429, detail="Please wait a minute before asking for another code.")
+        try:
+            ticket = _send_login_code(user)
+        except Exception:
+            throttle.give_back(_CODE_COOLDOWN, "login-code", user["id"])
+            raise
+        return {"ticket": ticket, "sent_to": access.mask_email(user["email"])}
 
     def _issue_and_send_reset(user_id: str, email_address: str) -> None:
         token = auth.generate_reset_token()
@@ -1066,10 +1068,8 @@ def create_app() -> FastAPI:
     @app.post("/auth/request-password-reset", status_code=202)
     @limiter.limit(PASSWORD_RESET_RATE_LIMIT)
     def request_password_reset(request: Request, payload: RequestPasswordResetRequest) -> dict:
-        last_sent = _reset_last_sent.get(payload.email)
-        if last_sent is not None and (time.monotonic() - last_sent) < RESET_RESEND_COOLDOWN_SECONDS:
+        if not throttle.take(_RESET_COOLDOWN, "reset", ac.canonical_email(payload.email)):
             raise HTTPException(status_code=429, detail="Please wait before requesting another reset email")
-        _reset_last_sent[payload.email] = time.monotonic()
 
         if email_policy.is_work(payload.email):
             # Work accounts are reset by the admin (a link sent from the admin

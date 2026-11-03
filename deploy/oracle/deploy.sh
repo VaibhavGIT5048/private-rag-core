@@ -47,6 +47,8 @@ mountpoint -q "$DATA_ROOT" || fail "$DATA_ROOT is not mounted"
 for dir in app-data qdrant; do
   [ -d "$DATA_ROOT/$dir" ] || fail "$DATA_ROOT/$dir is missing"
 done
+# Rate limits and cooldowns are saved here (compose.app.yml, redis-state).
+[ -d "$DATA_ROOT/redis-state" ] || fail "$DATA_ROOT/redis-state is missing (sudo mkdir $DATA_ROOT/redis-state)"
 # The API runs as the image's appuser, uid 1000 (on this VM that uid is opc, not
 # ubuntu). Otherwise the app could not write rag.db or a single upload.
 [ "$(stat -c %u "$DATA_ROOT/app-data")" = 1000 ] \

@@ -46,7 +46,7 @@ Rolling back by hand: `deploy.sh <env> <older image>` on the VM.
 ## One-time setup on the VM (already done unless noted)
 1. Docker, firewall (80/443 open in the security list and in iptables, saved
    with `netfilter-persistent`), swap, the LVM volumes in `/etc/fstab` (`nofail`),
-   and `/srv/citely-<env>/{app-data,qdrant,backups}`. `app-data` must be owned by
+   and `/srv/citely-<env>/{app-data,qdrant,backups,redis-state}` (`redis-state`: added Nov 2026 for shared rate limits). `app-data` must be owned by
    **uid 1000**, the image's appuser (`sudo chown -R 1000:1000 .../app-data`). On this
    VM uid 1000 is Oracle's `opc` account and `ubuntu` is 1001, so a folder owned by
    `ubuntu` is not writable by the app; `deploy.sh` refuses to start in that case.

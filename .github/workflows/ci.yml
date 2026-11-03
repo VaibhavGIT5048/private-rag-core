@@ -140,6 +140,15 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U postgres -d citely_test"
           --health-interval 5s --health-timeout 5s --health-retries 12
+      # Shared rate limits and cooldowns (APP/ops/throttle.py) run on Redis in every deployed
+      # environment, so the PostgreSQL run below uses one too, and tests/test_throttle.py checks it.
+      redis:
+        image: redis:7.4-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 12
     steps:
       - name: Change detection and secret scan passed
         if: needs.changes.result != 'success'
@@ -172,6 +181,7 @@ jobs:
         env:
           CITELY_TEST_PG_URL: postgresql://postgres:test@localhost:5432/citely_test
           CITELY_TEST_DOCKER: '1'                 # tests/test_pg_tls.py boots the TLS PostgreSQL the VM runs
+          CITELY_TEST_REDIS_URL: redis://localhost:6379/1
         run: python -m unittest discover -s tests -v
 
       - name: Run unit tests on PostgreSQL
@@ -184,6 +194,8 @@ jobs:
           CITELY_PG_SERVICE_BY_DEFAULT: '1'       # set-up acts as the system; every request is strict
           CITELY_TEST_PG_URL: postgresql://postgres:test@localhost:5432/citely_test
           CITELY_TEST_DOCKER: '1'
+          REDIS_STATE_URL: redis://localhost:6379/0   # rate limits and cooldowns on Redis, as deployed
+          CITELY_TEST_REDIS_URL: redis://localhost:6379/1
         run: python -m unittest discover -s tests
 
       - name: Verify every module imports
