@@ -20,6 +20,7 @@ from APP import db
 from APP.accounts import usage
 from APP.auth import get_current_user
 from APP.main import app, limiter
+from tests.signup_helpers import SIGNUP_ID
 
 STRONG = "Velvet-Harbor-73x"
 SECRET = "test-only-secret-key-not-for-production"
@@ -170,7 +171,7 @@ class SignupApiTest(Isolated):
         self.addCleanup(p.stop)
 
     def signup(self, email, password=STRONG, **extra):
-        return self.client.post("/auth/signup", json={"email": email, "password": password, **extra})
+        return self.client.post("/auth/signup", json={"signup_id": SIGNUP_ID, "email": email, "password": password, **extra})
 
     def test_unapproved_people_can_sign_up_and_no_account_exists_before_the_code(self):
         # Review mode: anyone may sign up; the account will start pending.
@@ -210,7 +211,7 @@ class SignupApiTest(Isolated):
         db.approve_access("john.doe@example.org")
         with patch("APP.main.auth.generate_otp_code", return_value="123456"):
             self.assertEqual(self.signup("john.doe@example.org").status_code, 201)
-        self.assertEqual(self.client.post("/auth/verify-otp", json={"email": "john.doe@example.org", "code": "123456"}).status_code, 200)
+        self.assertEqual(self.client.post("/auth/verify-otp", json={"signup_id": SIGNUP_ID, "email": "john.doe@example.org", "code": "123456"}).status_code, 200)
         self.sent.reset_mock()
         r = self.signup("john.doe+again@example.org")
         self.assertEqual(r.status_code, 201)               # same answer, so it can't probe which inboxes exist
@@ -243,7 +244,7 @@ class SignupApiTest(Isolated):
         db.approve_access("john.doe@example.org")
         with patch("APP.main.auth.generate_otp_code", return_value="123456"):
             self.signup("john.doe@example.org")
-        r = self.client.post("/auth/verify-otp", json={"email": "John.Doe@Example.org", "code": "123456"})
+        r = self.client.post("/auth/verify-otp", json={"signup_id": SIGNUP_ID, "email": "John.Doe@Example.org", "code": "123456"})
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.json()["email"], "john.doe@example.org")
         r = self.client.post("/auth/login", json={"email": "john.doe+work@example.org", "password": STRONG})

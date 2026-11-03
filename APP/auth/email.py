@@ -58,11 +58,15 @@ def _get_client() -> EmailClient:
 # --------------------------------------------------------------------------- #
 # Caps. Counted in the shared limits store (APP/ops/throttle.py), so they hold
 # across restarts and API processes. Read on each send, so a deploy can tune them.
-#   per recipient: user-facing mail to one inbox (canonical address)
+#   per recipient: user-facing mail to one inbox (canonical address), in two
+#                  separate budgets: anonymous mail, and sign-in codes
 #   anonymous:     all mail that anonymous requests trigger, every recipient
 #   admin notices: "new account" and "demo request" mail to the admin inbox
 # Sign-in codes are user-facing but not anonymous (a correct password came
-# first), so a flood of anonymous mail never stops people signing in.
+# first) and have their own budget, so no amount of anonymous mail to an
+# address, or to everyone, can stop its owner signing in.
+# Caps are checked, then taken: under heavy concurrency one may be passed by
+# at most one send per request in flight, which is harmless for a cap.
 # --------------------------------------------------------------------------- #
 
 CAPPED_REASON = "Not sent: the hourly email cap was reached."
@@ -86,8 +90,9 @@ def _cap_rules(to_address: str, *, user_facing: bool, anonymous: bool, admin_not
     if user_facing:
         from APP.ops.throttle import private
         inbox = private(canonical_email(to_address))
-        rules.append((f"{_cap('EMAIL_PER_RECIPIENT_HOURLY', 6)} per hour", ("mail-to-hour", inbox), "per-recipient hourly cap"))
-        rules.append((f"{_cap('EMAIL_PER_RECIPIENT_DAILY', 20)} per day", ("mail-to-day", inbox), "per-recipient daily cap"))
+        budget = "anonymous" if anonymous else "code"
+        rules.append((f"{_cap('EMAIL_PER_RECIPIENT_HOURLY', 6)} per hour", (f"mail-{budget}-to-hour", inbox), "per-recipient hourly cap"))
+        rules.append((f"{_cap('EMAIL_PER_RECIPIENT_DAILY', 20)} per day", (f"mail-{budget}-to-day", inbox), "per-recipient daily cap"))
     if anonymous:
         rules.append((f"{_cap('EMAIL_ANONYMOUS_HOURLY', 300)} per hour", ("mail-anonymous",), "anonymous hourly cap"))
     if admin_notice:
@@ -205,6 +210,9 @@ def send_message(to_address: str, subject: str, plain: str, html: str | None = N
     their own outcome, sent or failed)."""
     message = _message(to_address, subject, plain, html, reply_to)
     client = _get_client()          # a missing connection string raises here, on the request
+    if background and _queue.qsize() >= _queue_max():
+        _record_suppressed(to_address, kind, "background queue full")      # before any cap is used
+        return None
     full = _take_caps(to_address, kind, user_facing=user_facing, anonymous=anonymous, admin_notice=admin_notice)
     if full is not None:
         _record_suppressed(to_address, kind, full)
@@ -214,9 +222,6 @@ def send_message(to_address: str, subject: str, plain: str, html: str | None = N
             return None
         raise EmailCapped(full)
     if background:
-        if _queue.qsize() >= _queue_max():
-            _record_suppressed(to_address, kind, "background queue full")
-            return None
         _ensure_worker()
         _queue.put((to_address, message, kind))
         return None

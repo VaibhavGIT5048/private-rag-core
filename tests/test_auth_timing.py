@@ -11,12 +11,13 @@ from unittest.mock import patch
 import APP.main as main_module
 from APP import auth
 from tests.test_review_signin import STRONG, Base
+from tests.signup_helpers import SIGNUP_ID
 
 
 class SignupTimingTest(Base):
     def _hashes_for(self, email):
         with patch.object(main_module.auth, "hash_password", wraps=auth.hash_password) as hashed:
-            self.client.post("/auth/signup", json={"email": email, "password": STRONG})
+            self.client.post("/auth/signup", json={"signup_id": SIGNUP_ID, "email": email, "password": STRONG})
         return hashed.call_count
 
     def test_the_password_is_hashed_once_whether_or_not_the_account_exists(self):

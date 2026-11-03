@@ -175,3 +175,31 @@ class SignInCodeCapRouteTest(SignInBase):
         with patch("APP.main.otp_email.send_login_code_email", side_effect=mail.EmailCapped("per-recipient hourly cap")):
             self.assertEqual(self.client.post("/auth/login-code/resend", json={"ticket": ticket}).status_code, 429)
         self.assertEqual(self.client.post("/auth/login-code/resend", json={"ticket": ticket}).status_code, 200)
+
+
+class SignInCodeBudgetTest(QueueBase):
+    """Anonymous mail to an address, however much, never uses its sign-in code budget."""
+    env = {"EMAIL_PER_RECIPIENT_HOURLY": "3"}
+
+    def test_anonymous_mail_to_an_address_never_uses_its_sign_in_code_budget(self):
+        for _ in range(5):                                         # a stranger keeps asking for resets
+            mail.send_password_reset_email("judge@gmail.com", "t" * 43)
+        mail.drain()
+        self.assertEqual(len(self.sent_to()), 3)                   # the anonymous cap held
+        mail.send_login_code_email("judge@gmail.com", "123456")     # the owner still gets a code
+        self.assertEqual(len(self.sent_to()), 4)
+
+    def test_the_caps_for_codes_and_anonymous_mail_are_separate_buckets(self):
+        anonymous = mail._cap_rules("a@example.org", user_facing=True, anonymous=True, admin_notice=False)
+        codes = mail._cap_rules("a@example.org", user_facing=True, anonymous=False, admin_notice=False)
+        self.assertFalse({r[1] for r in anonymous} & {r[1] for r in codes})
+
+    def test_a_refused_send_uses_no_cap_at_all(self):
+        with patch.dict(os.environ, {"EMAIL_ANONYMOUS_HOURLY": "1", "EMAIL_PER_RECIPIENT_HOURLY": "10"}):
+            mail.send_otp_email("first@example.org", "123456")
+            mail.send_otp_email("second@example.org", "123456")    # over the anonymous cap: skipped
+            mail.drain()
+            from limits import parse
+            rule, key, _label = mail._cap_rules("second@example.org", user_facing=True, anonymous=True, admin_notice=False)[0]
+            remaining = throttle._window.get_window_stats(parse(rule), throttle._NAMESPACE, *key).remaining
+        self.assertEqual(remaining, 10)                            # its own per-recipient cap was not used

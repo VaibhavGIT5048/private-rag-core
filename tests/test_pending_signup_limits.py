@@ -14,19 +14,20 @@ import APP.main as main_module
 from APP import db
 from APP.accounts.access_control import canonical_email
 from tests.test_review_signin import STRONG, Base
+from tests.signup_helpers import SIGNUP_ID
 
 ADDRESS = "new.person@example.org"
 
 
 class PendingSignupBase(Base):
     def signup(self, password=STRONG, email=ADDRESS):
-        return self.client.post("/auth/signup", json={"email": email, "password": password})
+        return self.client.post("/auth/signup", json={"signup_id": SIGNUP_ID, "email": email, "password": password})
 
     def verify(self, code, email=ADDRESS):
-        return self.client.post("/auth/verify-otp", json={"email": email, "code": code})
+        return self.client.post("/auth/verify-otp", json={"signup_id": SIGNUP_ID, "email": email, "code": code})
 
     def resend(self, email=ADDRESS):
-        return self.client.post("/auth/resend-otp", json={"email": email})
+        return self.client.post("/auth/resend-otp", json={"signup_id": SIGNUP_ID, "email": email})
 
     def code(self):
         return self.last("signup-code")[2]

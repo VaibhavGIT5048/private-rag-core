@@ -492,6 +492,9 @@ _MIGRATIONS = (
     "ALTER TABLE pending_signups ADD COLUMN sends INTEGER NOT NULL DEFAULT 1",
     "ALTER TABLE pending_signups ADD COLUMN attempts_total INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE pending_signups ADD COLUMN code_expires_at TEXT",
+    # Hash of the signup_id of the browser that asked for the held sign-up's
+    # current code: only that browser can enter it, resend it or spend its guesses.
+    "ALTER TABLE pending_signups ADD COLUMN handle_hash TEXT",
     # The automatic category tag (APP/categorize). categorized_at is set once a
     # document has been tagged, or found impossible to tag; NULL means it is
     # still to do, which is how existing documents get tagged once.
@@ -672,42 +675,6 @@ def set_setting(key: str, value: dict) -> None:
         conn.execute("INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?) "
                      "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
                      (key, json.dumps(value), _now()))
-
-
-# --------------------------------------------------------------------------- #
-# Login lockout — protects the password path even with a rate limit in front
-# of it, since a limit alone still allows slow, distributed guessing.
-# --------------------------------------------------------------------------- #
-
-LOCKOUT_THRESHOLD = 5
-LOCKOUT_MINUTES = 15
-
-
-def is_locked(user: sqlite3.Row) -> bool:
-    locked_until = user["locked_until"]
-    if not locked_until:
-        return False
-    return datetime.now(timezone.utc) < datetime.fromisoformat(locked_until)
-
-
-def record_failed_login(user_id: str) -> None:
-    with _connect() as conn:
-        row = conn.execute("SELECT failed_login_attempts FROM users WHERE id = ?", (user_id,)).fetchone()
-        attempts = (row["failed_login_attempts"] if row else 0) + 1
-        locked_until = None
-        if attempts >= LOCKOUT_THRESHOLD:
-            locked_until = (datetime.now(timezone.utc) + timedelta(minutes=LOCKOUT_MINUTES)).isoformat()
-        conn.execute(
-            "UPDATE users SET failed_login_attempts = ?, locked_until = ? WHERE id = ?",
-            (attempts, locked_until, user_id),
-        )
-
-
-def reset_failed_logins(user_id: str) -> None:
-    with _connect() as conn:
-        conn.execute(
-            "UPDATE users SET failed_login_attempts = 0, locked_until = NULL WHERE id = ?", (user_id,)
-        )
 
 
 # --------------------------------------------------------------------------- #
@@ -1424,26 +1391,36 @@ def _pending_times(created_at: str, now: datetime, code_minutes: int, lifetime_m
     return deadline.isoformat(), min(now + timedelta(minutes=code_minutes), deadline).isoformat()
 
 
-def hold_pending_signup(email: str, password_hash: str, code_hash: str, *, code_minutes: int, lifetime_minutes: int,
-                        max_sends: int, max_attempts: int) -> bool:
-    """Holds a sign-up until its code is entered, or gives the inbox's held
-    sign-up a new code together with this password (the code always unlocks
-    exactly the password stored with it). Returns False, changing nothing,
-    when the held sign-up has used its budget: max_sends codes emailed or
-    max_attempts wrong guesses. Neither total is ever reset while the row
-    lives, and it lives until lifetime_minutes after it was first created."""
+def hold_pending_signup(email: str, password_hash: str, code_hash: str, handle_hash: str, *, code_minutes: int,
+                        lifetime_minutes: int, max_sends: int, max_attempts: int) -> bool:
+    """Holds a sign-up for the browser behind handle_hash until its code is
+    entered, with this password: the code unlocks exactly the password stored
+    with it, and only for that browser.
+
+    The same browser asking again gets a new code within the held sign-up's
+    budget (max_sends codes, max_attempts wrong guesses, lifetime_minutes from
+    the first request), which nothing resets. Another browser asking (the
+    caller allows that only past the resend cooldown) starts a new sign-up in
+    its place: the earlier browser's code stops working, but the new one can
+    only be completed from the inbox, so no one can set a password for
+    someone else's address. Returns False, changing nothing, when the
+    budget is used."""
     from APP.accounts.access_control import canonical_email
     key, now = canonical_email(email), datetime.now(timezone.utc)
     with _immediate() as conn:
         conn.execute("DELETE FROM pending_signups WHERE email_canonical = ? AND expires_at < ?", (key, now.isoformat()))
-        row = conn.execute("SELECT sends, attempts_total, created_at FROM pending_signups WHERE email_canonical = ?", (key,)).fetchone()
+        row = conn.execute("SELECT sends, attempts_total, created_at, handle_hash FROM pending_signups WHERE email_canonical = ?",
+                           (key,)).fetchone()
+        if row is not None and row["handle_hash"] != handle_hash:
+            conn.execute("DELETE FROM pending_signups WHERE email_canonical = ?", (key,))
+            row = None
         if row is None:
             deadline, code_expires = _pending_times(now.isoformat(), now, code_minutes, lifetime_minutes)
             conn.execute(
                 """INSERT INTO pending_signups (email_canonical, email, password_hash, code_hash, attempts, created_at, expires_at,
-                                                code_expires_at, sends, attempts_total)
-                   VALUES (?, ?, ?, ?, 0, ?, ?, ?, 1, 0)""",
-                (key, email, password_hash, code_hash, now.isoformat(), deadline, code_expires))
+                                                code_expires_at, sends, attempts_total, handle_hash)
+                   VALUES (?, ?, ?, ?, 0, ?, ?, ?, 1, 0, ?)""",
+                (key, email, password_hash, code_hash, now.isoformat(), deadline, code_expires, handle_hash))
             return True
         if row["sends"] >= max_sends or row["attempts_total"] >= max_attempts:
             return False
@@ -1455,16 +1432,17 @@ def hold_pending_signup(email: str, password_hash: str, code_hash: str, *, code_
         return True
 
 
-def refresh_pending_code(email: str, code_hash: str, *, code_minutes: int, lifetime_minutes: int,
+def refresh_pending_code(email: str, code_hash: str, handle_hash: str, *, code_minutes: int, lifetime_minutes: int,
                          max_sends: int, max_attempts: int) -> bool:
-    """A new code for a live held sign-up (its password unchanged), within its
-    budget (see hold_pending_signup). False when there is none or the budget
-    is used."""
+    """A new code for the live held sign-up of the browser behind handle_hash
+    (its password unchanged), within its budget (see hold_pending_signup).
+    False when there is none for that browser or the budget is used."""
     from APP.accounts.access_control import canonical_email
     key, now = canonical_email(email), datetime.now(timezone.utc)
     with _immediate() as conn:
-        row = conn.execute("SELECT sends, attempts_total, created_at FROM pending_signups WHERE email_canonical = ? AND expires_at >= ?",
-                           (key, now.isoformat())).fetchone()
+        row = conn.execute("SELECT sends, attempts_total, created_at FROM pending_signups "
+                           "WHERE email_canonical = ? AND expires_at >= ? AND handle_hash = ?",
+                           (key, now.isoformat(), handle_hash)).fetchone()
         if row is None or row["sends"] >= max_sends or row["attempts_total"] >= max_attempts:
             return False
         deadline, code_expires = _pending_times(row["created_at"], now, code_minutes, lifetime_minutes)
@@ -1473,17 +1451,18 @@ def refresh_pending_code(email: str, code_hash: str, *, code_minutes: int, lifet
         return True
 
 
-def claim_pending_guess(email: str, *, max_code_attempts: int, max_attempts: int) -> bool:
-    """Uses one guess at the held sign-up's current code, before it is checked,
-    in one conditional write: so parallel guesses can never exceed the caps.
-    False when there is no live code or no guess is left."""
+def claim_pending_guess(email: str, handle_hash: str, *, max_code_attempts: int, max_attempts: int) -> bool:
+    """Uses one guess at the held sign-up's current code, for the browser that
+    asked for it, before the code is checked, in one conditional write: so
+    parallel guesses can never exceed the caps and no other browser can spend
+    them. False when there is no live code for that browser or no guess left."""
     from APP.accounts.access_control import canonical_email
     with _connect() as conn:
         cursor = conn.execute(
             """UPDATE pending_signups SET attempts = attempts + 1, attempts_total = attempts_total + 1
-               WHERE email_canonical = ? AND code_hash <> '' AND COALESCE(code_expires_at, expires_at) >= ?
-                 AND attempts < ? AND attempts_total < ?""",
-            (canonical_email(email), _now(), max_code_attempts, max_attempts))
+               WHERE email_canonical = ? AND handle_hash = ? AND code_hash <> ''
+                 AND COALESCE(code_expires_at, expires_at) >= ? AND attempts < ? AND attempts_total < ?""",
+            (canonical_email(email), handle_hash, _now(), max_code_attempts, max_attempts))
         return cursor.rowcount == 1
 
 

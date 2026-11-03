@@ -133,6 +133,10 @@ class GoogleOAuthCallbackRequest(OAuthCallbackRequest):
 EmailAddress = Annotated[str, Field(min_length=3, max_length=254)]
 # A password as typed. Strength is checked in APP/accounts/access_control.
 Password = Annotated[str, Field(min_length=1, max_length=128)]
+# A random id the browser makes for one sign-up and sends with sign-up,
+# verify and resend: a code only completes the sign-up of the browser that
+# asked for it (APP/db.py hold_pending_signup). Only its hash is stored.
+SignupId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{16,64}$")]
 
 
 class SignupRequest(BaseModel):
@@ -140,17 +144,20 @@ class SignupRequest(BaseModel):
     # Strength is checked in APP/access_control.password_problem, which gives
     # a message the form can show; this only bounds the size.
     password: Password
+    signup_id: SignupId
     # Cloudflare Turnstile response, required when TURNSTILE_SECRET_KEY is set.
     turnstile_token: str | None = Field(default=None, max_length=4096)
 
 
 class VerifyOtpRequest(BaseModel):
     email: EmailAddress
+    signup_id: SignupId
     code: str = Field(min_length=6, max_length=6)
 
 
 class ResendOtpRequest(BaseModel):
     email: EmailAddress
+    signup_id: SignupId
 
 
 class LoginRequest(BaseModel):

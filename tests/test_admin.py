@@ -22,6 +22,7 @@ from APP import admin, auth, db
 from APP.ops import activity
 from APP.accounts import presence
 from APP.main import app, limiter
+from tests.signup_helpers import SIGNUP_ID
 
 STRONG = "Velvet-Harbor-73x"
 SECRET = "test-only-secret-key-not-for-production"
@@ -120,10 +121,10 @@ class HeldSignupTest(Base):
 
     def signup(self, code="123456"):
         with patch("APP.main.auth.generate_otp_code", return_value=code):
-            return self.client.post("/auth/signup", json={"email": "judge@example.org", "password": STRONG})
+            return self.client.post("/auth/signup", json={"signup_id": SIGNUP_ID, "email": "judge@example.org", "password": STRONG})
 
     def verify(self, code):
-        return self.client.post("/auth/verify-otp", json={"email": "judge@example.org", "code": code})
+        return self.client.post("/auth/verify-otp", json={"signup_id": SIGNUP_ID, "email": "judge@example.org", "code": code})
 
     def test_no_account_exists_until_the_code_is_entered(self):
         self.assertEqual(self.signup().status_code, 201)
@@ -159,7 +160,7 @@ class HeldSignupTest(Base):
         import APP.main as main_module
         main_module.throttle.reset()
         with patch("APP.main.auth.generate_otp_code", return_value="222222"):
-            self.assertEqual(self.client.post("/auth/resend-otp", json={"email": "judge@example.org"}).status_code, 202)
+            self.assertEqual(self.client.post("/auth/resend-otp", json={"signup_id": SIGNUP_ID, "email": "judge@example.org"}).status_code, 202)
         self.assertEqual(self.verify("111111").status_code, 400)
         self.assertEqual(self.verify("222222").status_code, 200)
 

@@ -17,7 +17,7 @@ from uuid import uuid4
 
 import structlog
 import uvicorn
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from slowapi import Limiter, _rate_limit_exceeded_handler
@@ -104,7 +104,13 @@ CODE_LOCK_THRESHOLD = 10
 CODE_LOCK_MINUTES = 30
 CODE_LOCKED_DETAIL = "Too many wrong codes. Try again in 30 minutes."
 # Guesses at a sign-up code, and requests for a new one, per visitor.
-OTP_RATE_LIMIT = os.getenv("OTP_RATE_LIMIT", "10/minute")
+OTP_RATE_LIMIT = os.getenv("OTP_RATE_LIMIT", "10/minute;30/hour")
+# Wrong passwords per address (whether or not it has an account, so the lock
+# itself never says which addresses do) before sign-in pauses.
+LOGIN_FAILURE_RULE = "5 per 15 minutes"
+LOGIN_LOCKED_DETAIL = "Too many failed attempts. Try again in a few minutes."
+# The "your account uses Google or GitHub" notice, per address.
+OAUTH_NOTICE_RULE = "1 per day"
 
 
 @functools.lru_cache(maxsize=1)
@@ -112,6 +118,10 @@ def _stand_in_password_hash() -> str:
     """A hash of a random password, made once: login checks against it when
     the address has no password, so that path costs the same bcrypt work."""
     return auth.hash_password(secrets.token_urlsafe(32))
+
+
+def _signup_handle(signup_id: str) -> str:
+    return hashlib.sha256(signup_id.encode("utf-8")).hexdigest()
 
 
 def _pending_budget() -> dict:
@@ -133,7 +143,7 @@ def _release_signup_code(email_address: str) -> None:
 INGEST_RATE_LIMIT = os.getenv("INGEST_RATE_LIMIT", "10/hour")
 QUERY_RATE_LIMIT = os.getenv("QUERY_RATE_LIMIT", "60/hour")
 LOGIN_RATE_LIMIT = os.getenv("LOGIN_RATE_LIMIT", "10/minute")
-PASSWORD_RESET_RATE_LIMIT = os.getenv("PASSWORD_RESET_RATE_LIMIT", "5/minute")
+PASSWORD_RESET_RATE_LIMIT = os.getenv("PASSWORD_RESET_RATE_LIMIT", "5/minute;20/hour")
 # New accounts per visitor address per day. Generous enough for a shared
 # network (an event's Wi-Fi), tight enough to stop mass sign-ups.
 SIGNUP_RATE_LIMIT = os.getenv("SIGNUP_RATE_LIMIT", "20/day")
@@ -278,6 +288,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if app.state.categorize_backlog:
             app.state.categorize_backlog.stop()
         activity.requests_counter.stop()
+        otp_email.drain(timeout=10)                  # queued sign-up codes and reset links go out first
         logger.info("shutdown_complete")
 
 
@@ -881,7 +892,7 @@ def create_app() -> FastAPI:
             activity.record("auth.login_blocked", request=request, user=user, detail={"method": method, "reason": "suspended"})
         refuse_suspended(user)
 
-    def _hold_signup(email_address: str, password_hash: str) -> None:
+    def _hold_signup(email_address: str, password_hash: str, handle: str) -> None:
         """Holds a sign-up and emails its code with this password. Within the
         cooldown nothing changes at all: the code already sent keeps unlocking
         the password it was sent with, whoever asks again. Past the held
@@ -890,18 +901,18 @@ def create_app() -> FastAPI:
             return
         try:
             code = auth.generate_otp_code()
-            if db.hold_pending_signup(email_address, password_hash, auth.hash_otp_code(code), **_pending_budget()):
+            if db.hold_pending_signup(email_address, password_hash, auth.hash_otp_code(code), handle, **_pending_budget()):
                 otp_email.send_otp_email(email_address, code)
         except Exception:
             _release_signup_code(email_address)
             raise
 
-    def _resend_signup_code(email_address: str) -> None:
+    def _resend_signup_code(email_address: str, handle: str) -> None:
         if not _claim_signup_code(email_address):
             return
         try:
             code = auth.generate_otp_code()
-            if db.refresh_pending_code(email_address, auth.hash_otp_code(code), **_pending_budget()):
+            if db.refresh_pending_code(email_address, auth.hash_otp_code(code), handle, **_pending_budget()):
                 otp_email.send_otp_email(email_address, code)
         except Exception:
             _release_signup_code(email_address)
@@ -914,9 +925,23 @@ def create_app() -> FastAPI:
                 or db.get_user_by_email(ac.normalize_email(email_address))
                 or db.get_user_by_canonical_email(ac.canonical_email(email_address)))
 
+    def _signup_work(request: Request, email_address: str, password: str, handle: str) -> None:
+        """Everything in a sign-up that depends on whether the address has an
+        account. Runs after the response is sent, so every sign-up takes the
+        same time and answers the same words."""
+        password_hash = auth.hash_password(password)
+        existing = _find_user(email_address)
+        if existing is not None and existing["email_verified"]:
+            return                                  # nothing is sent for an account that exists
+        if existing is not None:
+            # A row left from before sign-ups were held: it never became an account.
+            db.delete_unverified_user(existing["id"])
+        _hold_signup(email_address, password_hash, handle)
+        activity.record("auth.signup_started", request=request, email=email_address)
+
     @app.post("/auth/signup", status_code=201)
     @limiter.limit(SIGNUP_RATE_LIMIT)
-    def signup(request: Request, payload: SignupRequest) -> dict:
+    def signup(request: Request, payload: SignupRequest, background_tasks: BackgroundTasks) -> dict:
         if not ac.turnstile_passed(payload.turnstile_token, ac.client_ip(request)):
             raise HTTPException(status_code=400, detail="Please complete the human check and try again.")
         try:
@@ -932,35 +957,20 @@ def create_app() -> FastAPI:
         if problem:
             raise HTTPException(status_code=400, detail=problem)
 
-        # Hashed before looking for the account, so both answers below take the
-        # same time and the time never says whether the address has one.
-        password_hash = auth.hash_password(payload.password)
-        existing = _find_user(email_address)
-        if existing is not None and existing["email_verified"]:
-            # Same response as a genuine signup — do not let this endpoint be
-            # used to enumerate which emails already have a verified account.
-            # No code is sent for one that already exists and is verified.
-            return {"detail": "Verification code sent"}
-        if existing is not None:
-            # A row left from before sign-ups were held: it never became an account.
-            db.delete_unverified_user(existing["id"])
-
-        # No account yet: the sign-up waits, with its code, until the code is
-        # entered. A repeat within the resend cooldown (a double click) sends
-        # no second code, so the first one stays valid.
-        _hold_signup(email_address, password_hash)
-        activity.record("auth.signup_started", request=request, email=email_address)
+        background_tasks.add_task(_signup_work, request, email_address, payload.password, _signup_handle(payload.signup_id))
         return {"detail": "Verification code sent"}
 
     @app.post("/auth/verify-otp", response_model=AuthTokenResponse)
     @limiter.limit(OTP_RATE_LIMIT)
     def verify_otp(request: Request, payload: VerifyOtpRequest) -> AuthTokenResponse:
+        handle = _signup_handle(payload.signup_id)
         pending = db.get_pending_signup(payload.email)
-        if pending is None:
+        if pending is None or pending["handle_hash"] != handle:
+            # Another browser's sign-up (or none): the same answer as a wrong code.
             raise HTTPException(status_code=400, detail="Invalid or expired code")
         # The guess is counted before the code is checked (so parallel guesses
         # cannot exceed the caps); none left means the code no longer works.
-        if not db.claim_pending_guess(payload.email, max_code_attempts=MAX_CODE_ATTEMPTS, max_attempts=MAX_PENDING_ATTEMPTS):
+        if not db.claim_pending_guess(payload.email, handle, max_code_attempts=MAX_CODE_ATTEMPTS, max_attempts=MAX_PENDING_ATTEMPTS):
             raise HTTPException(status_code=400, detail="This code no longer works. Ask for a new one.")
         if not auth.verify_otp_code(payload.code, pending["code_hash"]):
             spent = db.get_pending_signup(payload.email)
@@ -984,17 +994,21 @@ def create_app() -> FastAPI:
         # The code just proved the inbox: no second code for this sign-in.
         return _token_response(user)
 
+    def _resend_work(email_address: str, handle: str) -> None:
+        """Runs after the response: whether a sign-up is held never changes how long resend takes."""
+        pending = db.get_pending_signup(email_address)
+        if pending is not None and pending["handle_hash"] == handle:
+            _resend_signup_code(pending["email"], handle)
+
     @app.post("/auth/resend-otp", status_code=202)
     @limiter.limit(OTP_RATE_LIMIT)
-    def resend_otp(request: Request, payload: ResendOtpRequest) -> dict:
+    def resend_otp(request: Request, payload: ResendOtpRequest, background_tasks: BackgroundTasks) -> dict:
         # Only looks: asking here must never use the inbox's cooldown, or
         # anyone could keep a real sign-up from ever getting its code.
         if not throttle.allowed(_CODE_COOLDOWN, "signup-code", throttle.private(ac.canonical_email(payload.email))):
             raise HTTPException(status_code=429, detail="Please wait before requesting another code")
 
-        pending = db.get_pending_signup(payload.email)
-        if pending is not None:
-            _resend_signup_code(pending["email"])
+        background_tasks.add_task(_resend_work, payload.email, _signup_handle(payload.signup_id))
         # Same response whether or not the account exists/is already
         # verified — do not let this endpoint be used to enumerate emails.
         return {"detail": "If that account needs verification, a new code has been sent"}
@@ -1002,23 +1016,24 @@ def create_app() -> FastAPI:
     @app.post("/auth/login", response_model=AuthTokenResponse)
     @limiter.limit(LOGIN_RATE_LIMIT)
     def login(request: Request, payload: LoginRequest) -> AuthTokenResponse:
+        # Counted per address in the shared store, whether or not it has an
+        # account: so the lock never says which addresses do.
+        failures = ("login-fail", throttle.private(ac.canonical_email(payload.email)))
+        if not throttle.allowed(LOGIN_FAILURE_RULE, *failures):
+            raise HTTPException(status_code=423, detail=LOGIN_LOCKED_DETAIL)
         user = _find_user(payload.email)
-        if user is not None and db.is_locked(user):
-            raise HTTPException(
-                status_code=423, detail="Too many failed attempts. Try again in a few minutes."
-            )
         # A real check against a stand-in hash when there is no password to
         # check, so the time taken never says whether the account exists.
         stored = user["password_hash"] if user is not None and user["password_hash"] else _stand_in_password_hash()
         password_ok = auth.verify_password(payload.password, stored)
         if user is None or not user["password_hash"] or not password_ok:
+            throttle.take(LOGIN_FAILURE_RULE, *failures)
             if user is not None:
-                db.record_failed_login(user["id"])
                 activity.record("auth.login_failed", request=request, user=user, detail={"method": "password"})
             raise HTTPException(status_code=401, detail="Incorrect email or password")
         if not user["email_verified"]:
             raise HTTPException(status_code=403, detail="Email not verified")
-        db.reset_failed_logins(user["id"])
+        throttle.give_back(LOGIN_FAILURE_RULE, *failures)
         return _sign_in(request, user, "password", [payload.trusted_browser] if payload.trusted_browser else [])
 
     def _token_response(user, trusted_browser: str | None = None) -> AuthTokenResponse:
@@ -1127,9 +1142,20 @@ def create_app() -> FastAPI:
         db.create_password_reset_token(user_id, auth.hash_reset_token(token))
         otp_email.send_password_reset_email(email_address, token)
 
+    def _reset_work(email_address: str) -> None:
+        """Runs after the response, so what happens (a reset link, the
+        "use your provider" notice, or nothing) never shows in the answer or
+        in how long it took. The notice goes at most once a day per address,
+        so asking cannot be used to fill someone's inbox."""
+        user = db.get_user_by_email(email_address)
+        if user is not None and user["password_hash"]:
+            _issue_and_send_reset(user["id"], email_address)
+        elif user is not None and throttle.take(OAUTH_NOTICE_RULE, "oauth-notice", throttle.private(ac.canonical_email(email_address))):
+            otp_email.send_oauth_only_reset_notice(email_address)
+
     @app.post("/auth/request-password-reset", status_code=202)
     @limiter.limit(PASSWORD_RESET_RATE_LIMIT)
-    def request_password_reset(request: Request, payload: RequestPasswordResetRequest) -> dict:
+    def request_password_reset(request: Request, payload: RequestPasswordResetRequest, background_tasks: BackgroundTasks) -> dict:
         if not throttle.take(_RESET_COOLDOWN, "reset", throttle.private(ac.canonical_email(payload.email))):
             raise HTTPException(status_code=429, detail="Please wait before requesting another reset email")
 
@@ -1144,13 +1170,9 @@ def create_app() -> FastAPI:
         # notice, or nothing at all) must never be observable from the API
         # response itself — only from whichever inbox the requester actually
         # controls, which an attacker submitting someone else's email does not.
-        user = db.get_user_by_email(payload.email)
-        if user is not None and user["password_hash"]:
-            _issue_and_send_reset(user["id"], payload.email)
-        elif user is not None:
-            # OAuth-only account: never issue a token for it, but do let the
-            # legitimate owner know why nothing will arrive from a reset link.
-            otp_email.send_oauth_only_reset_notice(payload.email)
+        # An OAuth-only account never gets a token, but its owner is told why no
+        # link arrives (at most once a day).
+        background_tasks.add_task(_reset_work, payload.email)
         return {"detail": "If that account exists, a password reset email has been sent"}
 
     @app.post("/auth/reset-password")

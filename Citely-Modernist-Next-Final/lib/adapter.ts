@@ -1,5 +1,6 @@
 import * as api from '@/services/api';
 import { AUTH_CALLBACK_URL, GITHUB_CLIENT_ID, GOOGLE_CLIENT_ID, STORAGE_KEYS } from '@/config';
+import { clearSignupId } from '@/lib/signup-id.mjs';
 import { siteConfig } from './config';
 import type { AccountStatus, AuthTokenResponse } from '@/types/api';
 import { ensureReachable, markServerReady } from './reach';
@@ -108,6 +109,7 @@ export const adapter = {
  },
  verifyEmail: async (email: string, code: string) => {
   const result = store(await api.verifyOtp(email,code));
+  clearSignupId();
   return result;
  },
  resendCode: async (email: string) => { await api.resendOtp(email); },
