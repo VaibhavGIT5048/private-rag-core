@@ -76,3 +76,9 @@ Rolling back by hand: `deploy.sh <env> <older image>` on the VM.
 3. Copy the vectors: run `migrate_qdrant.py` in the API container with the
    Qdrant Cloud URL and key and the collection name (see the script's docstring).
    It exits non-zero unless both sides hold the same number of points.
+
+## Cloudflare in front of the API
+
+Browser -> Cloudflare -> Caddy -> API. The Caddy side is built and tested (`cloudflare-ips.txt`, `CF=` in `deploy.sh`,
+`site-block.sh`); it stays off (`CF=off`) until the DNS move is done. Steps, record list and rollback:
+[docs/CLOUDFLARE-FRONT.md](../../docs/CLOUDFLARE-FRONT.md).

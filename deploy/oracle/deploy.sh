@@ -27,8 +27,11 @@ case "$TARGET" in
   # Dev is capped below prod so a heavy test can never starve production.
   # Redis: a hard ceiling for the cache (maxmemory) and a container cap just above it.
   # PG_MEM: PostgreSQL's cap where it runs; empty means the environment stays on SQLite.
-  dev)  HOST=dev-api.citelyapp.tech; API_MEM=2g; QDRANT_MEM=768m; REDIS_MAX=128mb; REDIS_MEM=192m; PG_MEM=384m ;;
-  prod) HOST=api.citelyapp.tech;     API_MEM=4g; QDRANT_MEM=2g;   REDIS_MAX=768mb; REDIS_MEM=1g;   PG_MEM=1g ;;
+  # CF: "on" once Cloudflare proxies this environment's API host AND the VM's firewall lets only Cloudflare
+  # reach ports 80/443 (README, "Cloudflare in front"): Caddy then refuses any connection that did not come
+  # through it. Switching it on before the DNS change takes that API offline.
+  dev)  HOST=dev-api.citelyapp.tech; API_MEM=2g; QDRANT_MEM=768m; REDIS_MAX=128mb; REDIS_MEM=192m; PG_MEM=384m; CF=off ;;
+  prod) HOST=api.citelyapp.tech;     API_MEM=4g; QDRANT_MEM=2g;   REDIS_MAX=768mb; REDIS_MEM=1g;   PG_MEM=1g; CF=off ;;
   *) echo "Unknown environment '$TARGET' (expected dev or prod)" >&2; exit 2 ;;
 esac
 
@@ -237,9 +240,10 @@ start "$IMAGE" || rollback_and_fail "$PROJECT did not become healthy"
 # This environment's site on the shared Caddy, then a reload (certificates
 # are kept in Caddy's data folder, so nothing is requested again).
 mkdir -p "$CADDY_CONF/sites" /opt/citely/caddy/data /opt/citely/caddy/config
-install -m 644 "$HERE/Caddyfile" "$CADDY_CONF/Caddyfile"
+caddyfile > "$CADDY_CONF/Caddyfile.tmp" || fail "Could not render the Caddyfile (cloudflare-ips.txt is missing or has a line that is not a network)"
+chmod 644 "$CADDY_CONF/Caddyfile.tmp" && mv "$CADDY_CONF/Caddyfile.tmp" "$CADDY_CONF/Caddyfile"
 site="$CADDY_CONF/sites/$TARGET.caddy"
-site_block "$HOST" "$API_ALIAS" "$TARGET" "$DEV_API_KEY" > "$site.tmp"
+site_block "$HOST" "$API_ALIAS" "$TARGET" "$DEV_API_KEY" "$CF" > "$site.tmp"
 # The block holds the dev key when locked, so only its owner reads it (Caddy runs as root).
 if [ -n "$DEV_API_KEY" ]; then chmod 600 "$site.tmp"; else chmod 644 "$site.tmp"; fi
 # One Caddy serves dev and prod: if it refuses the new block, the old one goes back, so a restart
