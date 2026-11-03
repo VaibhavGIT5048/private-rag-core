@@ -135,12 +135,24 @@ def exchange_google_code(code: str, redirect_uri: str) -> dict:
 # Password hashing
 # --------------------------------------------------------------------------- #
 
+# bcrypt reads at most 72 bytes of a password. bcrypt 4 dropped the rest
+# silently; bcrypt 5 refuses longer input with an error (a 500 on sign-up,
+# reset and login). Citely allows up to 128 characters, so the first 72 bytes
+# are taken explicitly: the same result bcrypt 4 gave, so every stored hash
+# still verifies, whichever bcrypt version is installed.
+_BCRYPT_MAX_BYTES = 72
+
+
+def _bcrypt_input(password: str) -> bytes:
+    return password.encode("utf-8")[:_BCRYPT_MAX_BYTES]
+
+
 def hash_password(password: str) -> str:
-    return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+    return bcrypt.hashpw(_bcrypt_input(password), bcrypt.gensalt()).decode("utf-8")
 
 
 def verify_password(password: str, password_hash: str) -> bool:
-    return bcrypt.checkpw(password.encode("utf-8"), password_hash.encode("utf-8"))
+    return bcrypt.checkpw(_bcrypt_input(password), password_hash.encode("utf-8"))
 
 
 # --------------------------------------------------------------------------- #

@@ -128,27 +128,34 @@ class GoogleOAuthCallbackRequest(OAuthCallbackRequest):
     redirect_uri: str = Field(min_length=1)
 
 
+# Every email address a request carries: at most 254 characters, the
+# longest a real address can be. Bounds what each route stores or keys on.
+EmailAddress = Annotated[str, Field(min_length=3, max_length=254)]
+# A password as typed. Strength is checked in APP/accounts/access_control.
+Password = Annotated[str, Field(min_length=1, max_length=128)]
+
+
 class SignupRequest(BaseModel):
-    email: str = Field(min_length=3, max_length=254)
+    email: EmailAddress
     # Strength is checked in APP/access_control.password_problem, which gives
     # a message the form can show; this only bounds the size.
-    password: str = Field(min_length=1, max_length=128)
+    password: Password
     # Cloudflare Turnstile response, required when TURNSTILE_SECRET_KEY is set.
     turnstile_token: str | None = Field(default=None, max_length=4096)
 
 
 class VerifyOtpRequest(BaseModel):
-    email: str
+    email: EmailAddress
     code: str = Field(min_length=6, max_length=6)
 
 
 class ResendOtpRequest(BaseModel):
-    email: str
+    email: EmailAddress
 
 
 class LoginRequest(BaseModel):
-    email: str
-    password: str
+    email: EmailAddress
+    password: Password
     trusted_browser: str | None = Field(default=None, max_length=200)
 
 
@@ -164,13 +171,13 @@ class LoginCodeResendRequest(BaseModel):
 
 
 class RequestPasswordResetRequest(BaseModel):
-    email: str = Field(min_length=3)
+    email: EmailAddress
 
 
 class ResetPasswordRequest(BaseModel):
-    email: str
-    token: str = Field(min_length=20)
-    new_password: str = Field(min_length=1, max_length=128)
+    email: EmailAddress
+    token: str = Field(min_length=20, max_length=200)
+    new_password: Password
 
 
 class AuthTokenResponse(BaseModel):
