@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # One environment's site block for the shared Caddy (sourced by deploy.sh).
 #   site_block <host> <api-alias> <dev|prod> [dev-api-key]
-# Dev with a key refuses every request that lacks the header "X-Dev-Key: <key>", except /health and
+# Dev with a key refuses every request that lacks the header "X-Dev-Key: <key>", except the exact /health and
 # /ready (the deploy check, monitors) and OPTIONS (a browser preflight cannot carry the header).
 # Prod is never locked. The key goes into a Caddyfile, so only letters and digits are accepted.
 site_block() {
@@ -11,7 +11,7 @@ site_block() {
     lock="	@locked {
 		not header X-Dev-Key $key
 		not method OPTIONS
-		not path /health /ready
+		not path_regexp ^/(health|ready)$
 	}
 	respond @locked \"Forbidden\" 403
 

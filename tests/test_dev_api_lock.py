@@ -26,7 +26,7 @@ class DevLockTests(unittest.TestCase):
 
     def test_health_ready_and_browser_preflight_stay_open(self):
         out = block("dev", KEY).stdout
-        self.assertIn("not path /health /ready", out)      # the deploy check and monitors
+        self.assertIn("not path_regexp ^/(health|ready)$", out)      # the deploy check and monitors
         self.assertIn("not method OPTIONS", out)           # a preflight cannot carry the header
 
     def test_the_key_appears_once_and_the_block_still_proxies_with_streaming(self):
@@ -84,3 +84,13 @@ class DeployScriptTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ExactHealthPathTests(unittest.TestCase):
+    """Caddy cleans and case-folds a path before a plain `path` match, so /x/../health and /HEALTH
+    were treated as the open health check. The exemption is now an exact match on the path."""
+
+    def test_the_open_paths_are_matched_exactly_not_by_the_cleaned_path(self):
+        out = block("dev", KEY).stdout
+        self.assertIn("not path_regexp ^/(health|ready)$", out)
+        self.assertNotIn("not path /health /ready", out)

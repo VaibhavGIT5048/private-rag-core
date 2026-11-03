@@ -163,12 +163,10 @@ PASSWORD_RESET_RATE_LIMIT = os.getenv("PASSWORD_RESET_RATE_LIMIT", "5/minute;20/
 # network (an event's Wi-Fi), tight enough to stop mass sign-ups.
 SIGNUP_RATE_LIMIT = os.getenv("SIGNUP_RATE_LIMIT", "20/day")
 
-# Opt-in rather than environment-sniffed: there's no reliable signal in this
-# codebase today for "this is the production deployment" (staging and prod
-# run the same image), so defaulting to disabled would silently turn /docs
-# off everywhere, including local dev, until someone noticed. Set
-# DISABLE_API_DOCS=true on the production Container App to turn it off there.
-DISABLE_API_DOCS = os.getenv("DISABLE_API_DOCS", "false").strip().lower() in ("1", "true", "yes")
+# The API docs (/docs, /redoc, /openapi.json) list every route, so they are off unless a
+# developer asks for them on their own machine (ENABLE_API_DOCS=true). No deployed
+# environment sets it (tests/test_browser_surface_config.py).
+DEFAULT_CORS_ORIGINS = "http://localhost:3000"
 
 # Starlette's UploadFile spools to disk past its threshold, so a huge upload
 # doesn't blow up memory — but it still costs disk, network and embedding
@@ -369,19 +367,19 @@ FREE_UNANSWERED_PER_DAY = 5
 
 
 def create_app() -> FastAPI:
+    api_docs = os.getenv("ENABLE_API_DOCS", "").strip().lower() in ("1", "true", "yes")
     app = FastAPI(
         title="Local RAG API",
         version="0.1.0",
         lifespan=lifespan,
-        docs_url=None if DISABLE_API_DOCS else "/docs",
-        redoc_url=None if DISABLE_API_DOCS else "/redoc",
-        openapi_url=None if DISABLE_API_DOCS else "/openapi.json",
+        docs_url="/docs" if api_docs else None,
+        redoc_url="/redoc" if api_docs else None,
+        openapi_url="/openapi.json" if api_docs else None,
     )
 
-    default_origins = "https://vaibhavgit5048.github.io,http://localhost:3000"
     allowed_origins = [
         origin.strip()
-        for origin in os.getenv("CORS_ALLOWED_ORIGINS", default_origins).split(",")
+        for origin in os.getenv("CORS_ALLOWED_ORIGINS", DEFAULT_CORS_ORIGINS).split(",")
         if origin.strip()
     ]
 
@@ -394,6 +392,7 @@ def create_app() -> FastAPI:
                        needs_caller=lambda path: path in _UPLOAD_PATHS, caller_ok=_signed_in)
     app.add_middleware(request_guard.DefaultLimit, rule=lambda: DEFAULT_RATE_LIMIT,
                        key=lambda scope: _rate_limit_key(Request(scope)))
+    app.add_middleware(request_guard.DevKeyGate, key=lambda: os.getenv("DEV_API_KEY", ""))
 
     @app.middleware("http")
     async def request_context_middleware(request: Request, call_next):
