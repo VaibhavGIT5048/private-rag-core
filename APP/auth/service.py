@@ -177,6 +177,13 @@ def hash_reset_token(token: str) -> str:
 # JWT
 # --------------------------------------------------------------------------- #
 
+# Every session token says what it is. The decoder accepts nothing else, so a
+# token minted for another purpose (the sign-in ticket, or anything added
+# later) can never pass as a session, even if it were signed with this key.
+SESSION_TOKEN_TYPE = "session"
+_SESSION_CLAIMS = ("sub", "typ", "tv", "iat", "exp")
+
+
 def create_access_token(user_id: str, token_version: int = 0) -> str:
     """`tv` records the account's token_version at issuance. A password reset
     increments the stored value, so every token issued before that reset
@@ -184,15 +191,21 @@ def create_access_token(user_id: str, token_version: int = 0) -> str:
     invalidation despite JWTs being otherwise stateless.
     """
     now = datetime.now(timezone.utc)
-    payload = {"sub": user_id, "tv": token_version, "iat": now, "exp": now + timedelta(days=JWT_EXPIRY_DAYS)}
+    payload = {"sub": user_id, "typ": SESSION_TOKEN_TYPE, "tv": token_version, "iat": now,
+               "exp": now + timedelta(days=JWT_EXPIRY_DAYS)}
     return jwt.encode(payload, _jwt_secret(), algorithm=JWT_ALGORITHM)
 
 
 def decode_access_token(token: str) -> dict:
-    """Returns the full decoded payload (not just the user id), so callers can
-    also check the `tv` claim. Raises jwt exceptions on failure.
-    """
-    return jwt.decode(token, _jwt_secret(), algorithms=[JWT_ALGORITHM])
+    """The verified payload of a session token. Raises a jwt exception for
+    anything that is not one: a bad signature, an expired token, a missing
+    claim, or a token of another type (such as a sign-in ticket)."""
+    payload = jwt.decode(token, _jwt_secret(), algorithms=[JWT_ALGORITHM], options={"require": list(_SESSION_CLAIMS)})
+    if payload["typ"] != SESSION_TOKEN_TYPE:
+        raise jwt.InvalidTokenError("not a session token")
+    if not isinstance(payload["sub"], str) or type(payload["tv"]) is not int:
+        raise jwt.InvalidTokenError("malformed session token")
+    return payload
 
 
 # auto_error=False so a missing/!Bearer header falls through to the explicit
@@ -267,11 +280,9 @@ def _authenticate(request: Request, credentials: HTTPAuthorizationCredentials | 
     if user is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")
 
-    # A token with no `tv` claim (issued before token_version existed) is
-    # treated as version 0, matching that column's default — so this only
-    # ever rejects a token issued *before* an account's most recent password
-    # reset, never every pre-existing session on an unrelated deploy.
-    if payload.get("tv", 0) != user["token_version"]:
+    # Rejects every token issued before the account's latest password reset or
+    # "sign out everywhere". decode_access_token guarantees `tv` is present.
+    if payload["tv"] != user["token_version"]:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session no longer valid — please sign in again")
 
     blocked = account_block(user, request.url.path)

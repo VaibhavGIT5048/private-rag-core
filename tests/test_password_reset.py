@@ -163,22 +163,13 @@ class DbLayerTests(PasswordResetTestBase):
 
 
 class SessionInvalidationTests(PasswordResetTestBase):
-    def test_legacy_claim_less_jwt_accepted_before_reset_and_rejected_after(self):
+    def test_legacy_claim_less_jwt_is_refused(self):
+        # A token with only `sub` (no type, version or expiry) once counted as
+        # a session. That is how a sign-in ticket could pass as one, so such
+        # tokens are now refused outright: everyone signs in once after this.
         user_id = self._create_password_user()
-        # Hand-encode a token with no `tv` claim, simulating one issued
-        # before token_version existed.
-        legacy_token = self._encode_legacy(user_id)
-
-        headers = {"Authorization": f"Bearer {legacy_token}"}
-        before = self.client.get("/documents", headers=headers)
-        self.assertEqual(before.status_code, 200)
-
-        token = auth.generate_reset_token()
-        db.create_password_reset_token(user_id, auth.hash_reset_token(token))
-        db.reset_password_with_token(user_id, auth.hash_reset_token(token), auth.hash_password("newpassword1"))
-
-        after = self.client.get("/documents", headers=headers)
-        self.assertEqual(after.status_code, 401)
+        headers = {"Authorization": f"Bearer {self._encode_legacy(user_id)}"}
+        self.assertEqual(self.client.get("/documents", headers=headers).status_code, 401)
 
     def test_current_token_rejected_after_reset(self):
         user_id = self._create_password_user()
