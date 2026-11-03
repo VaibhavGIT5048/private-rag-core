@@ -83,6 +83,7 @@ SQLite, one file per environment on the VM. Every row below is keyed by `owner_i
 | `otp_codes` | Hashed one-time codes |
 | `password_reset_tokens` | Hashed reset tokens |
 | `trusted_browsers` | Hashed tokens for remembered browsers |
+| `revoked_sessions` | SHA-256 digests of individually signed-out session tokens, retained only until their original expiry |
 | `pending_signups` | Sign-ups waiting for email verification |
 | `access_approvals` | Approved email addresses |
 | `demo_requests` | Name, email, phone and comment from the demo form (not keyed by user) |

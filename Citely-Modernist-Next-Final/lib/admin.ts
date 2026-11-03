@@ -5,7 +5,7 @@
 
 import { API_BASE_URL, GOOGLE_CLIENT_ID, asset } from '@/config'
 import { withDevKey } from '@/lib/dev-key.mjs'
-import { usesCookie, requestAuth } from '@/lib/admin-session.mjs'
+import { usesCookie, requestAuth, requireProductionAdminEnv } from '@/lib/admin-session.mjs'
 
 export type AdminEnv = { id: string; name: string; site: string; api: string }
 export type AccountStatus = 'approved' | 'pending' | 'declined' | 'suspended'
@@ -17,8 +17,9 @@ export function adminEnvs(): AdminEnv[] {
     const raw = process.env.NEXT_PUBLIC_ADMIN_ENVS
     const list = raw ? (JSON.parse(raw) as AdminEnv[]) : []
     const valid = list.filter(e => e && e.id && e.name && /^https?:\/\//.test(e.api || ''))
-    if (valid.length) return valid.map(e => ({ ...e, api: e.api.replace(/\/+$/, ''), site: (e.site || '').replace(/\/+$/, '') }))
+    if (valid.length) return requireProductionAdminEnv(valid.map(e => ({ ...e, api: e.api.replace(/\/+$/, ''), site: (e.site || '').replace(/\/+$/, '') })), process.env.NEXT_PUBLIC_ADMIN_SITE === 'true')
   } catch { /* fall through to this site's API */ }
+  if (process.env.NEXT_PUBLIC_ADMIN_SITE === 'true') throw new Error('NEXT_PUBLIC_ADMIN_ENVS is missing or invalid for the admin site.')
   return [{ id: 'this', name: 'This site', site: '', api: API_BASE_URL }]
 }
 
@@ -64,12 +65,11 @@ export const hasSession = (env: string) => {
 }
 export const signOutOf = (env: string) => { setToken(env, null); swrite(key(env, 'signedin'), null); write(key(env, 'email'), null); forgetEnv(env) }
 /** Signs out here and, for a cookie environment, asks the API to clear the cookie. */
-export const logoutOf = (env: AdminEnv) => {
-  if (usesCookie(env.id)) void fetch(env.api + '/auth/logout', { method: 'POST', credentials: 'include', headers: env.id === 'dev' ? withDevKey({}) : {} }).catch(() => {})
+export const logoutOf = async (env: AdminEnv) => {
+  await call(env, '/auth/logout', { method: 'POST' })
   signOutOf(env.id)
 }
 export const emailFor = (env: string) => read(key(env, 'email'))
-const trustedFor = (env: string) => read(key(env, 'trusted'))
 
 // ---- requests ---------------------------------------------------------------
 
@@ -167,17 +167,18 @@ export type SignInStep = { done: true } | { done: false; ticket: string; sentTo:
 
 function finish(env: AdminEnv, r: any): SignInStep {
   if (r.code_required && r.ticket) return { done: false, ticket: r.ticket, sentTo: r.sent_to || r.email }
-  if (!r.access_token) throw new AdminError(null, 'Sign-in did not complete.')
   if (usesCookie(env.id)) { swrite(key(env.id, 'signedin'), '1'); setToken(env.id, null) }   // the cookie holds the session
-  else setToken(env.id, r.access_token)
+  else {
+    if (!r.access_token) throw new AdminError(null, 'Sign-in did not complete.')
+    setToken(env.id, r.access_token)
+  }
   write(key(env.id, 'email'), r.email)
-  if (r.trusted_browser) write(key(env.id, 'trusted'), r.trusted_browser)
+  write(key(env.id, 'trusted'), null)
   return { done: true }
 }
 
 export async function signIn(env: AdminEnv, email: string, password: string): Promise<SignInStep> {
-  const trusted = trustedFor(env.id)
-  return finish(env, await call(env, '/auth/login', { method: 'POST', auth: false, body: { email, password, ...(trusted ? { trusted_browser: trusted } : {}) } }))
+  return finish(env, await call(env, '/auth/login', { method: 'POST', auth: false, body: { email, password } }))
 }
 
 export async function enterCode(env: AdminEnv, ticket: string, code: string, trust: boolean): Promise<SignInStep> {
@@ -206,9 +207,8 @@ export async function googleCallback(params: URLSearchParams): Promise<{ env: Ad
   if (stored !== state) throw new AdminError(null, 'Sign-in state did not match. Please start again.')
   const env = adminEnvs().find(e => e.id === state.split(':')[1])
   if (!env) throw new AdminError(null, 'Unknown environment.')
-  const trusted = trustedFor(env.id)
   const r = await call(env, '/auth/google/callback', { method: 'POST', auth: false,
-    body: { code, redirect_uri: callbackUrl(), trusted_browsers: trusted ? [trusted] : [] } })
+    body: { code, redirect_uri: callbackUrl() } })
   return { env, step: finish(env, r) }
 }
 

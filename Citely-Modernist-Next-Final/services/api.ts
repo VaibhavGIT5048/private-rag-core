@@ -5,7 +5,7 @@
 import { clearSnapshots } from '@/lib/snapshot.mjs'
 import { withDevKey } from '@/lib/dev-key.mjs'
 import { currentSignupId, newSignupId } from '@/lib/signup-id.mjs'
-import { API_BASE_URL, BYO_OPENAI_KEY_HEADER, ROUTES, STORAGE_KEYS, TIMEOUTS, asset } from '@/config'
+import { API_BASE_URL, BEARER_SESSION, BYO_OPENAI_KEY_HEADER, ROUTES, STORAGE_KEYS, TIMEOUTS, asset } from '@/config'
 import type {
   AccountStatus,
   AuthTokenResponse,
@@ -84,7 +84,7 @@ interface RequestOptions {
 export function hasSession(): boolean {
   if (typeof window === 'undefined') return false
   try {
-    return !!localStorage.getItem(STORAGE_KEYS.user)
+    return !!localStorage.getItem(STORAGE_KEYS.user) && (!BEARER_SESSION || !!localStorage.getItem(STORAGE_KEYS.jwt))
   } catch {
     return false
   }
@@ -94,6 +94,7 @@ export function hasSession(): boolean {
  *  once as a Bearer header, the API answers with the cookie, and the stored token is deleted. A network
  *  failure keeps it for the next load; any answer from the API ends it (a refused token ends the session). */
 export async function adoptStoredToken(): Promise<void> {
+  if (BEARER_SESSION) return
   let token: string | null = null
   try { token = localStorage.getItem(STORAGE_KEYS.jwt) } catch { return }
   if (!token) return
@@ -108,7 +109,7 @@ export async function adoptStoredToken(): Promise<void> {
 
 /** Ends the session on the API: it clears the cookie. */
 export function logout() {
-  return request<{ signed_out: boolean }>(ROUTES.logout, { method: 'POST', timeout: TIMEOUTS.auth, skipAuthRedirect: true })
+  return request<{ signed_out: boolean }>(ROUTES.logout, { method: 'POST', headers: authHeaders(), timeout: TIMEOUTS.auth, skipAuthRedirect: true })
 }
 
 /** Cleared on 401 so a stale token can't wedge the UI in a signed-in state
@@ -145,7 +146,7 @@ export async function request<T>(path: string, opts: RequestOptions): Promise<T>
       method: opts.method ?? 'GET',
       body: opts.body,
       headers: withDevKey(opts.headers),
-      credentials: 'include',   // the session cookie, to the API on another origin
+      credentials: BEARER_SESSION ? 'omit' : 'include',
       signal: controller.signal,
     })
   } catch (err) {
@@ -241,8 +242,9 @@ export function sendPresence(signal: PresenceSignal, leaving = false): Promise<v
   const body = JSON.stringify({ ...signal, browser: presenceBrowser() })
   if (leaving) {
     try {
-      void fetch(API_BASE_URL + ROUTES.presence, { method: 'POST', keepalive: true, body, credentials: 'include',
-        headers: withDevKey({ 'Content-Type': 'application/json' }) }).catch(() => {})
+      void fetch(API_BASE_URL + ROUTES.presence, { method: 'POST', keepalive: true, body,
+        credentials: BEARER_SESSION ? 'omit' : 'include',
+        headers: withDevKey(authHeaders({ 'Content-Type': 'application/json' })) }).catch(() => {})
     } catch { /* unloading: best effort; the server's 150-second window covers it */ }
     return undefined
   }
@@ -262,10 +264,14 @@ export function sendSignedOut() {
 /** The session travels as the cookie (request() sends it), so there is no token to add. Kept so callers
  *  still say which calls need a signed-in user. */
 export function authHeaders(extra?: Record<string, string>): Record<string, string> {
-  return { ...extra }
+  if (!BEARER_SESSION) return { ...extra }
+  let token: string | null = null
+  try { token = localStorage.getItem(STORAGE_KEYS.jwt) } catch { /* private browsing */ }
+  return { ...(token ? { Authorization: 'Bearer ' + token } : {}), ...extra }
 }
 
 const jsonHeaders = { 'Content-Type': 'application/json' }
+const signInHeaders = () => BEARER_SESSION ? { ...jsonHeaders, 'X-Session-Transport': 'bearer' } : jsonHeaders
 
 // ---------------------------------------------------------------------------
 // Health
@@ -309,7 +315,7 @@ export function signUpEmail(email: string, password: string, turnstileToken?: st
 export function verifyOtp(email: string, code: string) {
   return request<AuthTokenResponse>(ROUTES.authVerifyOtp, {
     method: 'POST',
-    headers: jsonHeaders,
+    headers: signInHeaders(),
     body: JSON.stringify({ email, code, signup_id: currentSignupId() }),
     timeout: TIMEOUTS.auth,
     skipAuthRedirect: true,
@@ -346,33 +352,33 @@ export function resetPassword(email: string, token: string, newPassword: string)
   })
 }
 
-export function signInEmail(email: string, password: string, trustedBrowser?: string) {
+export function signInEmail(email: string, password: string) {
   return request<AuthTokenResponse>(ROUTES.authLogin, {
     method: 'POST',
-    headers: jsonHeaders,
-    body: JSON.stringify({ email, password, ...(trustedBrowser ? { trusted_browser: trustedBrowser } : {}) }),
+    headers: signInHeaders(),
+    body: JSON.stringify({ email, password }),
     timeout: TIMEOUTS.auth,
     skipAuthRedirect: true,
   })
 }
 
-export function signInWithGithub(code: string, trustedBrowsers: string[] = []) {
+export function signInWithGithub(code: string) {
   return request<AuthTokenResponse>(ROUTES.authGithub, {
     method: 'POST',
-    headers: jsonHeaders,
-    body: JSON.stringify({ code, trusted_browsers: trustedBrowsers }),
+    headers: signInHeaders(),
+    body: JSON.stringify({ code }),
     timeout: TIMEOUTS.auth,
     skipAuthRedirect: true,
   })
 }
 
-export function signInWithGoogle(code: string, redirectUri: string, trustedBrowsers: string[] = []) {
+export function signInWithGoogle(code: string, redirectUri: string) {
   return request<AuthTokenResponse>(ROUTES.authGoogle, {
     method: 'POST',
-    headers: jsonHeaders,
+    headers: signInHeaders(),
     // Google validates redirect_uri again at token exchange, so the backend
     // must be told the exact value the browser used.
-    body: JSON.stringify({ code, redirect_uri: redirectUri, trusted_browsers: trustedBrowsers }),
+    body: JSON.stringify({ code, redirect_uri: redirectUri }),
     timeout: TIMEOUTS.auth,
     skipAuthRedirect: true,
   })
@@ -382,7 +388,7 @@ export function signInWithGoogle(code: string, redirectUri: string, trustedBrows
 export function enterLoginCode(ticket: string, code: string, trustBrowser: boolean, browserLabel?: string) {
   return request<AuthTokenResponse>(ROUTES.authLoginCode, {
     method: 'POST',
-    headers: jsonHeaders,
+    headers: signInHeaders(),
     body: JSON.stringify({ ticket, code, trust_browser: trustBrowser, browser_label: browserLabel }),
     timeout: TIMEOUTS.auth,
     skipAuthRedirect: true,
@@ -443,7 +449,7 @@ export async function fetchOriginal(documentId: string, signal?: AbortSignal): P
   signal?.addEventListener('abort', onAbort)
   try {
     const response = await fetch(`${API_BASE_URL}/documents/${encodeURIComponent(documentId)}/file`, {
-      headers: withDevKey(authHeaders()), credentials: 'include', signal: controller.signal,
+      headers: withDevKey(authHeaders()), credentials: BEARER_SESSION ? 'omit' : 'include', signal: controller.signal,
     })
     if (!response.ok) {
       if (response.status === 401) clearSession()
@@ -588,7 +594,7 @@ export async function queryStream(documentId: string, question: string, topK: nu
       response = await fetch(`${API_BASE_URL}${ROUTES.query}/stream`, {
         method: 'POST',
         headers: withDevKey(authHeaders({ ...jsonHeaders })),
-        credentials: 'include',
+        credentials: BEARER_SESSION ? 'omit' : 'include',
         body: JSON.stringify({ document_id: documentId, question, top_k: topK, document_ids: documentIds }),
         signal: controller.signal,
       })

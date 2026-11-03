@@ -117,6 +117,16 @@ class FrontendTrustTests(unittest.TestCase):
         self.assertTrue(any("deploy-pages" in str(s.get("uses", "")) for s in steps_of(self.jobs[writers[0]])))
         self.assertFalse(any(str(s.get("uses", "")).startswith("actions/checkout") for s in steps_of(self.jobs[writers[0]])))
 
+    def test_admin_build_fails_when_the_production_api_is_missing(self):
+        step = next(s for job in self.jobs.values() for s in steps_of(job) if s.get("name") == "Build the admin console (from develop)")
+        self.assertIn('x.id==="prod"', step["run"])
+        self.assertIn('^https:', step["run"])
+        self.assertIn("process.exit(1)", step["run"])
+
+    def test_hack_is_the_only_frontend_build_asking_for_bearer_sessions(self):
+        text = (WORKFLOWS / "deploy-frontend.yml").read_text()
+        self.assertEqual(text.count("NEXT_PUBLIC_SESSION_TRANSPORT: bearer"), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

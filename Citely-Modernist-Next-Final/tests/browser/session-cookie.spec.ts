@@ -57,6 +57,15 @@ test('signing out asks the API to clear the cookie', async ({page}) => {
   expect(await page.evaluate(() => localStorage.getItem('rag.user'))).toBeNull();
 });
 
+test('a failed server logout keeps the local session so the user can retry', async ({page}) => {
+  await signedIn(page);
+  await mockApi(page, {logoutStatus: 503});
+  await page.goto('404.html');
+  await page.getByRole('banner').getByRole('button', {name: 'Sign out'}).click();
+  await expect(page.getByRole('alert')).toContainText('Could not end the server session.');
+  expect(await page.evaluate(() => localStorage.getItem('rag.user'))).toContain('test@example.com');
+});
+
 test('a session the API no longer accepts ends at load', async ({page}) => {
   await mockApi(page);
   await page.goto('signin/');

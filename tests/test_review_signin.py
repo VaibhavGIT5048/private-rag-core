@@ -21,6 +21,7 @@ from tests.signup_helpers import SIGNUP_ID
 STRONG = "Velvet-Harbor-73x"
 SECRET = "test-only-secret-key-not-for-production"
 ADMIN = "citelyapp.tech@gmail.com"
+TRUSTED_COOKIE = "citely_trusted_browser"
 
 
 class Base(unittest.TestCase):
@@ -34,7 +35,7 @@ class Base(unittest.TestCase):
                   patch.dict(os.environ, {"JWT_SECRET_KEY": SECRET, "CITELY_APPROVED_EMAILS": "", "CITELY_ADMIN_EMAILS": ADMIN,
                                           "TURNSTILE_SECRET_KEY": "", "QUOTA_ENABLED": "false", "CITELY_DEMO_RECIPIENT": ADMIN,
                                           "ACS_SENDER_ADDRESS": "noreply@citely.test", "APP_PUBLIC_URL": "https://citelyapp.tech/dev/",
-                                          "ACCESS_MODE": "review", "LOGIN_EMAIL_CODE": "on", **self.env}),
+                                          "ACCESS_MODE": "review", "LOGIN_EMAIL_CODE": "on", "ALLOW_BEARER_LOGIN": "true", **self.env}),
                   patch("APP.accounts.access_control._domain_receives_mail", return_value=True),
                   patch("APP.main.otp_email.send_otp_email", side_effect=lambda to, code: self.sent.append(("signup-code", to, code))),
                   patch("APP.main.otp_email.send_login_code_email", side_effect=lambda to, code: self.sent.append(("login-code", to, code))),
@@ -49,7 +50,9 @@ class Base(unittest.TestCase):
         import APP.main as main_module
         main_module.throttle.reset()
         presence.reset()
-        self.client = TestClient(app)
+        # Most legacy endpoint tests exercise the explicitly enabled Bearer
+        # compatibility transport. Cookie-specific tests replace this client.
+        self.client = TestClient(app, base_url="https://testserver", headers={"X-Session-Transport": "bearer"})
 
     def last(self, kind):
         found = [s for s in self.sent if s[0] == kind]
@@ -168,24 +171,24 @@ class LoginCodeTest(Base):
     def test_a_trusted_browser_skips_the_code_for_this_account_only(self):
         r = self.login().json()
         done = self.enter(r["ticket"], self.last("login-code")[2], trust_browser=True, browser_label="Chrome on Mac").json()
-        trusted = done["trusted_browser"]
-        self.assertTrue(trusted)
+        self.assertIsNone(done["trusted_browser"])
+        self.assertTrue(self.client.cookies.get(TRUSTED_COOKIE))
         self.sent.clear()
-        again = self.login(trusted_browser=trusted).json()
+        again = self.login().json()
         self.assertEqual((again["code_required"], bool(again["access_token"])), (False, True))
         self.assertIsNone(self.last("login-code"))
-        other = self.member("other@example.org")
-        self.assertTrue(self.login("other@example.org", trusted_browser=trusted).json()["code_required"])
+        self.member("other@example.org")
+        self.assertTrue(self.login("other@example.org").json()["code_required"])
         listed = self.client.get("/me/trusted-browsers", headers=self.headers(self.user)).json()["items"]
         self.assertEqual((len(listed), listed[0]["label"]), (1, "Chrome on Mac"))
         self.assertNotIn("token_hash", listed[0])
 
     def test_an_expired_trust_needs_the_code_again(self):
         r = self.login().json()
-        trusted = self.enter(r["ticket"], self.last("login-code")[2], trust_browser=True).json()["trusted_browser"]
+        self.enter(r["ticket"], self.last("login-code")[2], trust_browser=True)
         with db._connect() as conn:
             conn.execute("UPDATE trusted_browsers SET expires_at = '2000-01-01T00:00:00+00:00'")
-        self.assertTrue(self.login(trusted_browser=trusted).json()["code_required"])
+        self.assertTrue(self.login().json()["code_required"])
 
     def test_trust_is_forgotten_on_reset_suspend_and_sign_out_everywhere(self):
         def trust():
@@ -196,18 +199,19 @@ class LoginCodeTest(Base):
         r = self.client.post("/me/sign-out-everywhere", headers={"Authorization": "Bearer " + session["access_token"]})
         self.assertEqual(r.status_code, 200)
         self.assertEqual(self.client.get("/me", headers={"Authorization": "Bearer " + session["access_token"]}).status_code, 401)
-        self.assertTrue(self.login(trusted_browser=session["trusted_browser"]).json()["code_required"])
+        self.assertIsNone(self.client.cookies.get(TRUSTED_COOKIE))
+        self.assertTrue(self.login().json()["code_required"])
         # suspension
-        trusted = trust()["trusted_browser"]
+        trust()
         db.set_user_status(self.user["id"], "suspended")
         admin = self.member(ADMIN)
         self.client.post(f"/admin/users/{self.user['id']}/status", headers=self.headers(admin), json={"action": "unsuspend"})
         db.set_user_status(self.user["id"], "approved")
-        trusted = trust()["trusted_browser"]
+        trust()
         self.client.post(f"/admin/users/{self.user['id']}/status", headers=self.headers(admin), json={"action": "suspend"})
         self.assertEqual(db.list_trusted_browsers(self.user["id"]), [])
         self.client.post(f"/admin/users/{self.user['id']}/status", headers=self.headers(admin), json={"action": "unsuspend"})
-        self.assertTrue(self.login(trusted_browser=trusted).json()["code_required"])
+        self.assertTrue(self.login().json()["code_required"])
         # password reset
         trust()
         token = auth.generate_reset_token()
@@ -228,8 +232,8 @@ class LoginCodeTest(Base):
         with patch("APP.main.auth.exchange_google_code", return_value={"email": "judge@example.org", "provider_user_id": "g-1"}):
             r = self.client.post("/auth/google/callback", json={"code": "c", "redirect_uri": "http://localhost/cb"}).json()
             self.assertTrue(r["code_required"])
-            trusted = self.enter(r["ticket"], self.last("login-code")[2], trust_browser=True).json()["trusted_browser"]
-            again = self.client.post("/auth/google/callback", json={"code": "c", "redirect_uri": "http://localhost/cb", "trusted_browsers": ["x" * 40, trusted]}).json()
+            self.enter(r["ticket"], self.last("login-code")[2], trust_browser=True)
+            again = self.client.post("/auth/google/callback", json={"code": "c", "redirect_uri": "http://localhost/cb"}).json()
         self.assertEqual((again["code_required"], bool(again["access_token"])), (False, True))
 
     def test_suspended_accounts_get_no_code_and_no_token(self):

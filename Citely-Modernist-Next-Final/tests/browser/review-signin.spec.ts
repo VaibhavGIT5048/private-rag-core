@@ -1,5 +1,5 @@
 import {test, expect} from '@playwright/test';
-import {mockApi, signedIn, TRUSTED} from './mock-api';
+import {mockApi, signedIn} from './mock-api';
 
 /** Signed in: /home forwards to the workspace; wait until it has loaded there. */
 const arrived = (page: any) => page.waitForURL(/studio\.html/);
@@ -34,14 +34,14 @@ test('an approved account confirms sign-in with the emailed code, and can trust 
   const sent = api.log.find((r: any) => r.path === '/auth/login-code')!.body;
   expect(sent.trust_browser).toBe(true);
   expect(sent.browser_label).toMatch(/ on |Browser|Chrome|Firefox|Safari|Edge/);
-  expect(await page.evaluate(() => localStorage.getItem('citely.trusted-browsers.v1'))).toContain(TRUSTED);
+  expect(await page.evaluate(() => localStorage.getItem('citely.trusted-browsers.v1'))).toBeNull();
   // Next time from this browser: straight in, no code.
   await page.evaluate(() => { localStorage.removeItem('rag.jwt'); localStorage.removeItem('rag.user'); });
   await page.goto('signin/');
   await signIn(page);
   await arrived(page);
   const logins = api.log.filter((r: any) => r.path === '/auth/login');
-  expect(logins.at(-1)!.body.trusted_browser).toBe(TRUSTED);
+  expect(logins.at(-1)!.body.trusted_browser).toBeUndefined();
 });
 
 test('unticking trust keeps nothing on this browser; resend and "different account" work', async ({page}) => {

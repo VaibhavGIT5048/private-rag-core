@@ -210,10 +210,10 @@ jobs:
               --cpu 1.0 --memory 2Gi \
               --set-env-vars ORIGINALS_ENABLED=true NATIVE_CHUNKS_XLSX=true NATIVE_CHUNKS_PPTX=true \
                 QUOTA_ENABLED=true QUOTA_MAX_PAGES=200 \
-                ${{ inputs.target == 'hack' && 'ACCESS_MODE=open LOGIN_EMAIL_CODE=off' || 'ACCESS_MODE=review LOGIN_EMAIL_CODE=on' }} TRUSTED_BROWSER_DAYS=30 \
+                ${{ inputs.target == 'hack' && 'ACCESS_MODE=open LOGIN_EMAIL_CODE=off ALLOW_BEARER_LOGIN=true' || 'ACCESS_MODE=review LOGIN_EMAIL_CODE=on ALLOW_BEARER_LOGIN=false' }} TRUSTED_BROWSER_DAYS=30 \
                 "APP_PUBLIC_URL=${{ inputs.target == 'production' && 'https://citelyapp.tech/' || inputs.target == 'hack' && 'https://hack.citelyapp.tech/' || 'https://dev.citelyapp.tech/' }}" \
                 "EMAIL_ASSET_BASE=${{ inputs.target == 'production' && 'https://citelyapp.tech/branding/email/' || inputs.target == 'hack' && 'https://hack.citelyapp.tech/branding/email/' || 'https://dev.citelyapp.tech/branding/email/' }}" \
-                "CORS_ALLOWED_ORIGINS=${{ inputs.target == 'production' && 'https://vaibhavgit5048.github.io,https://citelyapp.tech,http://citelyapp.tech,https://admin.citelyapp.tech' || inputs.target == 'hack' && 'https://hack.citelyapp.tech,https://admin.citelyapp.tech,http://localhost:3000' || 'https://dev.citelyapp.tech,https://citelyapp.tech,https://admin.citelyapp.tech,http://localhost:3000' }}" \
+                "CORS_ALLOWED_ORIGINS=${{ inputs.target == 'production' && 'https://vaibhavgit5048.github.io,https://citelyapp.tech,http://citelyapp.tech,https://admin.citelyapp.tech' || inputs.target == 'hack' && 'https://hack.citelyapp.tech,https://admin.citelyapp.tech,http://localhost:3000' || 'https://dev.citelyapp.tech,https://admin.citelyapp.tech,http://localhost:3000' }}" \
                 "CITELY_ADMIN_EMAILS=${{ vars.CITELY_ADMIN_EMAILS }}" \
                 "CITELY_DEMO_RECIPIENT=${{ vars.CITELY_DEMO_RECIPIENT }}" \
                 EMBEDDING_BACKEND=cloudflare \

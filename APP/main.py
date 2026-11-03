@@ -435,6 +435,10 @@ def create_app() -> FastAPI:
             if response is not None and session is not None:
                 (auth.set_session_cookie(response, request, session) if session
                  else auth.clear_session_cookie(response, request))
+            trusted_browser = getattr(request.state, "trusted_browser_cookie", None)
+            if response is not None and trusted_browser is not None:
+                (auth.set_trusted_browser_cookie(response, request, trusted_browser, access.trusted_browser_days())
+                 if trusted_browser else auth.clear_trusted_browser_cookie(response, request))
             if response is not None:
                 response.headers["X-Request-ID"] = request_id
                 response.headers["X-Content-Type-Options"] = "nosniff"
@@ -458,7 +462,7 @@ def create_app() -> FastAPI:
         # PUT is what the workspace state store writes with; without it the
         # browser's preflight fails before the request is ever sent.
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
-        allow_headers=["Content-Type", "Authorization", "X-Request-ID", "X-OpenAI-Api-Key", "X-Check-Token", "X-Dev-Key"],
+        allow_headers=["Content-Type", "Authorization", "X-Request-ID", "X-OpenAI-Api-Key", "X-Check-Token", "X-Dev-Key", "X-Session-Transport"],
         # Lets the workspace tell a demo limit apart from a rate limit (both 429).
         expose_headers=["X-Citely-Limit", "X-Citely-Account", "X-Request-ID"],
         # Every authenticated call needs a preflight, cached per address; the
@@ -642,10 +646,15 @@ def create_app() -> FastAPI:
         presence.end(current_user["id"])
         activity.record("auth.signed_out_everywhere", request=request, user=current_user)
         request.state.session_cookie = ""
+        request.state.trusted_browser_cookie = ""
         return {"signed_out": True}
 
     @app.post("/auth/logout")
-    def logout(request: Request) -> dict:
+    def logout(request: Request, current_user=Depends(get_current_user)) -> dict:
+        token = auth.session_token(request)
+        if token is None:  # kept explicit even though the dependency already rejects it
+            raise HTTPException(status_code=401, detail="Missing or malformed Authorization header")
+        auth.revoke_session(token, current_user["id"])
         request.state.session_cookie = ""
         return {"signed_out": True}
 
@@ -654,7 +663,9 @@ def create_app() -> FastAPI:
         """One-time move of a browser that still holds a stored token: the Bearer token is traded for the cookie."""
         if auth.bearer_token(request.headers) is None:
             raise HTTPException(status_code=401, detail="Missing or malformed Authorization header")
-        request.state.session_cookie = auth.create_access_token(current_user["id"], current_user["token_version"])
+        # Preserve the original expiry. This endpoint migrates storage, it
+        # does not silently renew a seven-day session.
+        request.state.session_cookie = auth.bearer_token(request.headers)
         return {"signed_in": True}
 
     @app.post("/me/presence", status_code=204)
@@ -1164,12 +1175,16 @@ def create_app() -> FastAPI:
         throttle.give_back(LOGIN_FAILURE_RULE, *failures)
         return _sign_in(request, user, "password", [payload.trusted_browser] if payload.trusted_browser else [])
 
-    def _token_response(request: Request, user, trusted_browser: str | None = None) -> AuthTokenResponse:
+    def _bearer_login_requested(request: Request) -> bool:
+        enabled = os.getenv("ALLOW_BEARER_LOGIN", "").strip().lower() in ("1", "true", "yes", "on")
+        return enabled and request.headers.get("X-Session-Transport", "").strip().lower() == "bearer"
+
+    def _token_response(request: Request, user) -> AuthTokenResponse:
         token = auth.create_access_token(user["id"], user["token_version"])
         request.state.session_cookie = token        # the response carries it as the HttpOnly cookie
         return AuthTokenResponse(
-            access_token=token, user_id=user["id"], email=user["email"],
-            status=user["status"], trusted_browser=trusted_browser,
+            access_token=token if _bearer_login_requested(request) else None,
+            user_id=user["id"], email=user["email"], status=user["status"],
             privacy_policy_accepted=db.has_accepted_privacy_policy(user, PRIVACY_POLICY_VERSION),
         )
 
@@ -1179,7 +1194,12 @@ def create_app() -> FastAPI:
         is on) unless this browser is trusted. Pending and declined accounts
         are signed in to see their status, without a code."""
         _refuse_if_suspended(request, user, method)
-        if user["status"] == "approved" and access.login_code_required() and not access.browser_is_trusted(user["id"], trusted):
+        cookie_token = request.cookies.get(auth.TRUSTED_BROWSER_COOKIE)
+        candidates = ([cookie_token] if cookie_token else []) + trusted
+        matched_trust = access.trusted_browser_token(user["id"], candidates)
+        if matched_trust:
+            request.state.trusted_browser_cookie = matched_trust
+        if user["status"] == "approved" and access.login_code_required() and not matched_trust:
             if db.code_locked(user):
                 raise HTTPException(status_code=423, detail=CODE_LOCKED_DETAIL)
             # Starts the resend cooldown. Signing in again always sends a fresh code.
@@ -1247,8 +1267,10 @@ def create_app() -> FastAPI:
         user = db.get_user_by_id(user["id"])
         _refuse_if_suspended(request, user, "code")
         trusted = access.trust_browser(user["id"], payload.browser_label) if payload.trust_browser else None
+        if trusted:
+            request.state.trusted_browser_cookie = trusted
         activity.record("auth.login", request=request, user=user, detail={"method": "code", "trusted_browser": bool(trusted)})
-        return _token_response(request, user, trusted)
+        return _token_response(request, user)
 
     @app.post("/auth/login-code/resend")
     @limiter.limit(OTP_RATE_LIMIT)
@@ -1324,6 +1346,7 @@ def create_app() -> FastAPI:
         if not ok:
             raise HTTPException(status_code=400, detail="Invalid or expired reset link")
         presence.end(user["id"])                  # every session just ended
+        request.state.trusted_browser_cookie = ""
 
         # No auto-sign-in (OWASP guidance): the frontend sends the user to a
         # normal /signin with their new password, rather than this response

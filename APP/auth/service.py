@@ -203,7 +203,7 @@ def create_access_token(user_id: str, token_version: int = 0) -> str:
     invalidation despite JWTs being otherwise stateless.
     """
     now = datetime.now(timezone.utc)
-    payload = {"sub": user_id, "typ": SESSION_TOKEN_TYPE, "tv": token_version, "iat": now,
+    payload = {"sub": user_id, "typ": SESSION_TOKEN_TYPE, "tv": token_version, "jti": secrets.token_urlsafe(16), "iat": now,
                "exp": now + timedelta(days=JWT_EXPIRY_DAYS)}
     return jwt.encode(payload, _jwt_secret(), algorithm=JWT_ALGORITHM)
 
@@ -221,6 +221,7 @@ def decode_access_token(token: str) -> dict:
 
 
 SESSION_COOKIE = "citely_session"
+TRUSTED_BROWSER_COOKIE = "citely_trusted_browser"
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "[::1]"})
 
 
@@ -255,6 +256,27 @@ def clear_session_cookie(response, request: Request) -> None:
     response.delete_cookie(SESSION_COOKIE, path="/", httponly=True, secure=_cookie_secure(request), samesite="lax")
 
 
+def set_trusted_browser_cookie(response, request: Request, token: str, days: int) -> None:
+    """Keep the trusted-device credential out of JavaScript-readable storage."""
+    response.set_cookie(TRUSTED_BROWSER_COOKIE, token, max_age=days * 86400, path="/auth", httponly=True,
+                        secure=_cookie_secure(request), samesite="lax")
+
+
+def clear_trusted_browser_cookie(response, request: Request) -> None:
+    response.delete_cookie(TRUSTED_BROWSER_COOKIE, path="/auth", httponly=True,
+                           secure=_cookie_secure(request), samesite="lax")
+
+
+def session_digest(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def revoke_session(token: str, user_id: str) -> None:
+    payload = decode_access_token(token)
+    expires_at = datetime.fromtimestamp(payload["exp"], timezone.utc).isoformat()
+    db.revoke_session(user_id, session_digest(token), expires_at)
+
+
 # auto_error=False so a missing/!Bearer header falls through to the explicit
 # 401 below rather than FastAPI's generic 403 — keeps the response identical
 # to the hand-rolled Header() version this replaced, while still declaring a
@@ -267,7 +289,7 @@ _bearer_scheme = HTTPBearer(auto_error=False)
 # declined): enough to see its own status, nothing that touches documents.
 # Not /me/presence: only an approved account can be in the workspace, so a
 # pending, declined or suspended one never reports presence.
-ACCOUNT_OPEN_PATHS = frozenset({"/me", "/me/usage", "/me/sign-out-everywhere", "/auth/accept-privacy-policy", "/auth/session"})
+ACCOUNT_OPEN_PATHS = frozenset({"/me", "/me/usage", "/me/sign-out-everywhere", "/auth/logout", "/auth/accept-privacy-policy", "/auth/session"})
 
 SUSPENDED_DETAIL = "This account is suspended. If you think this is a mistake, contact hello@citelyapp.tech."
 STATUS_DETAILS = {
@@ -321,6 +343,9 @@ def _authenticate(request: Request, credentials: HTTPAuthorizationCredentials | 
         payload = decode_access_token(token)
     except jwt.PyJWTError:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
+
+    if db.session_is_revoked(session_digest(token)):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session has been signed out")
 
     user = db.get_user_by_id(payload["sub"])
     if user is None:

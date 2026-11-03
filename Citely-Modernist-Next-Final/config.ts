@@ -5,6 +5,10 @@
 export const API_BASE_URL =
   process.env.NEXT_PUBLIC_API_BASE_URL?.replace(/\/+$/, '') || 'http://localhost:8000'
 
+// Only the cross-site hackathon deployment needs a script-held Bearer token.
+// Prod and dev deliberately leave this unset and use HttpOnly cookies.
+export const BEARER_SESSION = process.env.NEXT_PUBLIC_SESSION_TRANSPORT === 'bearer'
+
 export const SITE_URL =
   process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/+$/, '') ||
   'https://vaibhavgit5048.github.io/private-rag-core'
@@ -102,8 +106,6 @@ export const STORAGE_KEYS = {
   // Which provider started an OAuth round-trip, checked against the `state`
   // returned by the provider to defend against CSRF.
   oauthState: 'rag.oauthState',
-  // Browsers this device has trusted to skip the sign-in code, per account.
-  trustedBrowsers: 'citely.trusted-browsers.v1',
   // This browser's presence id (one per browser, so signing out ends every
   // tab of it), and when a workspace tab here last reached the server.
   presenceBrowser: 'citely.presence-browser',

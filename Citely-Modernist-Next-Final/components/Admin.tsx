@@ -1242,7 +1242,10 @@ function Console({ onSettled }: { onSettled: () => void }) {
   useEffect(() => { if (all || (state !== "checking" && !finishing)) onSettled(); }, [all, state, finishing, onSettled]);
 
   const pick = (id: string) => { setEnvId(id); setProblem(""); };
-  const signOut = () => { logoutOf(env); setState("signin"); };
+  const signOut = async () => {
+    try { await logoutOf(env); setProblem(""); setState("signin"); }
+    catch (e) { setProblem(e instanceof Error ? e.message : "Could not sign out. Please try again."); }
+  };
 
   return (
     <div className={"adm adm-paper env-" + (all ? "all" : env.id)}>

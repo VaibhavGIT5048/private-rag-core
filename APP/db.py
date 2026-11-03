@@ -299,6 +299,16 @@ CREATE TABLE IF NOT EXISTS trusted_browsers (
 );
 CREATE INDEX IF NOT EXISTS idx_trusted_browsers_user ON trusted_browsers(user_id);
 
+-- Individual sessions explicitly signed out before their JWT expires. The
+-- raw bearer credential is never stored; only its SHA-256 digest is kept.
+CREATE TABLE IF NOT EXISTS revoked_sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id),
+    expires_at TEXT NOT NULL,
+    revoked_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_revoked_sessions_user ON revoked_sessions(user_id);
+
 -- Sample documents the admin offers in Upload ("Use a sample").
 CREATE TABLE IF NOT EXISTS sample_documents (
     id TEXT PRIMARY KEY,
@@ -1429,7 +1439,7 @@ ACCOUNT_STATUSES = ("pending", "approved", "declined", "suspended")
 # delete never trips a foreign key.
 _OWNER_TABLES = ("annotations", "chat_turns", "answer_cache", "user_state", "usage_totals", "storage_reservations",
                  "storage_ledger", "extraction_cache", "documents")
-_USER_TABLES = ("otp_codes", "password_reset_tokens", "auth_identities", "trusted_browsers")
+_USER_TABLES = ("otp_codes", "password_reset_tokens", "auth_identities", "trusted_browsers", "revoked_sessions")
 
 
 def _delete_unverified_users(conn: sqlite3.Connection) -> int:
@@ -1986,6 +1996,26 @@ def remove_trusted_browser(user_id: str, browser_id: str) -> bool:
 def forget_trusted_browsers(user_id: str) -> int:
     with _connect() as conn:
         return conn.execute("DELETE FROM trusted_browsers WHERE user_id = ?", (user_id,)).rowcount
+
+
+def revoke_session(user_id: str, token_hash: str, expires_at: str) -> None:
+    """Revoke one presented JWT without storing the credential itself."""
+    now = _now()
+    with _connect() as conn:
+        conn.execute("DELETE FROM revoked_sessions WHERE expires_at <= ?", (now,))
+        conn.execute(
+            "INSERT INTO revoked_sessions (token_hash, user_id, expires_at, revoked_at) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(token_hash) DO NOTHING",
+            (token_hash, user_id, expires_at, now),
+        )
+
+
+def session_is_revoked(token_hash: str) -> bool:
+    with _connect() as conn:
+        return conn.execute(
+            "SELECT 1 FROM revoked_sessions WHERE token_hash = ? AND expires_at > ?",
+            (token_hash, _now()),
+        ).fetchone() is not None
 
 
 def end_all_sessions(user_id: str) -> None:

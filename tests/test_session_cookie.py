@@ -57,7 +57,7 @@ class CookieBase(Base):
 class SetOnSignInTest(CookieBase):
     def assertSessionCookie(self, response):
         c = cookie_of(response)
-        self.assertEqual(c["value"], response.json()["access_token"])
+        self.assertIsNone(response.json()["access_token"])
         self.assertTrue(c["httponly"])
         self.assertTrue(c["secure"])
         self.assertEqual(c["samesite"].lower(), "lax")
@@ -90,6 +90,15 @@ class SetOnSignInTest(CookieBase):
         r = self.client.post("/auth/login", json={"email": "judge@example.org", "password": "wrong-Password-1"})
         self.assertEqual(r.status_code, 401)
         self.assertEqual(r.headers.get_list("set-cookie"), [])
+
+    def test_bearer_login_requires_both_server_permission_and_an_explicit_request(self):
+        requested = self.client.post("/auth/login", json={"email": "judge@example.org", "password": STRONG},
+                                     headers={"X-Session-Transport": "bearer"})
+        self.assertTrue(requested.json()["access_token"])
+        with patch.dict(os.environ, {"ALLOW_BEARER_LOGIN": "false"}):
+            refused = self.client.post("/auth/login", json={"email": "judge@example.org", "password": STRONG},
+                                       headers={"X-Session-Transport": "bearer"})
+        self.assertIsNone(refused.json()["access_token"])
 
     def test_secure_stays_on_for_every_deployed_host_and_off_only_for_local_http(self):
         def secure(base_url, **env):
@@ -150,15 +159,23 @@ class CookieSessionTest(CookieBase):
         self.assertEqual(main_module._rate_limit_key(request({"Authorization": "Bearer " + token})), self.user["id"])
 
     def test_logout_clears_the_cookie_with_the_same_attributes(self):
-        r = self.client.post("/auth/logout", headers={**with_cookie(self.token()), **GOOD})
+        token = self.token()
+        r = self.client.post("/auth/logout", headers={**with_cookie(token), **GOOD})
         self.assertEqual(r.status_code, 200)
         c = cookie_of(r)
         self.assertEqual((c["value"], c["max-age"], c["path"]), ('""', "0", "/"))
         self.assertTrue(c["httponly"] and c["secure"])
         self.assertEqual(c["samesite"].lower(), "lax")
+        self.assertEqual(self.client.get("/me", headers=with_cookie(token)).status_code, 401)
 
-    def test_logout_without_a_session_still_answers(self):
-        self.assertEqual(self.client.post("/auth/logout", headers=GOOD).status_code, 200)
+    def test_logout_ends_only_the_presented_session(self):
+        first, second = self.token(), self.token()
+        self.client.post("/auth/logout", headers={**with_cookie(first), **GOOD})
+        self.assertEqual(self.client.get("/me", headers=with_cookie(first)).status_code, 401)
+        self.assertEqual(self.client.get("/me", headers=with_cookie(second)).status_code, 200)
+
+    def test_logout_without_a_session_is_refused(self):
+        self.assertEqual(self.client.post("/auth/logout", headers=GOOD).status_code, 401)
 
     def test_sign_out_everywhere_clears_the_cookie_and_ends_the_old_one(self):
         token = self.token()
@@ -254,11 +271,12 @@ class CorsCredentialsTest(CookieBase):
 
 class MigrationTest(CookieBase):
     def test_a_stored_token_is_traded_once_for_the_cookie(self):
-        r = self.client.post("/auth/session", headers=self.headers(self.user))
+        token = self.token()
+        r = self.client.post("/auth/session", headers={"Authorization": "Bearer " + token})
         self.assertEqual(r.status_code, 200)
         c = cookie_of(r)
         self.assertTrue(c["httponly"] and c["secure"])
-        self.assertEqual(auth.decode_access_token(c["value"])["sub"], self.user["id"])
+        self.assertEqual(c["value"], token)
         self.assertEqual(self.client.get("/me", headers=with_cookie(c["value"])).status_code, 200)
 
     def test_it_needs_a_valid_bearer_token_not_a_cookie_or_nothing(self):
