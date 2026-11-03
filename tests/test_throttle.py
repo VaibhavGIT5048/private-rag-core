@@ -111,3 +111,23 @@ class StateRedisDeployTest(unittest.TestCase):
 
     def test_deploy_requires_its_data_folder(self):
         self.assertIn("redis-state", (ORACLE / "deploy.sh").read_text())
+
+
+class KeysHoldNoAddressesTest(Base):
+    """The limits store is saved to disk on the VM: it must never hold an email address or an IP."""
+
+    @staticmethod
+    def _keys():
+        store = throttle._storage
+        return " ".join(str(k) for v in vars(store).values() if isinstance(v, dict) for k in v)
+
+    def test_no_email_or_ip_appears_in_any_key(self):
+        self.client.post("/auth/signup", json={"email": "new.person@example.org", "password": "Velvet-Harbor-73x"},
+                         headers={"X-Forwarded-For": "198.51.100.23"})
+        self.client.post("/auth/request-password-reset", json={"email": "someone@gmail.com"},
+                         headers={"X-Forwarded-For": "198.51.100.23"})
+        keys = self._keys() + " " + " ".join(str(k) for v in vars(main_module.limiter._storage).values()
+                                             if isinstance(v, dict) for k in v)
+        self.assertTrue(keys.strip(), "nothing was counted")
+        for secret in ("new.person", "example.org", "someone", "gmail", "198.51.100.23"):
+            self.assertNotIn(secret, keys)

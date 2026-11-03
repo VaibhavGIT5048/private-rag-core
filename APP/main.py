@@ -99,12 +99,12 @@ def _claim_signup_code(email_address: str) -> bool:
     """Claims the right to email a sign-up code to this inbox now; False if
     one went out within the cooldown. Claimed atomically before sending, so
     presses arriving together cannot each send a code."""
-    return throttle.take(_CODE_COOLDOWN, "signup-code", ac.canonical_email(email_address))
+    return throttle.take(_CODE_COOLDOWN, "signup-code", throttle.private(ac.canonical_email(email_address)))
 
 
 def _release_signup_code(email_address: str) -> None:
     """Nothing went out after all: the next press may try again."""
-    throttle.give_back(_CODE_COOLDOWN, "signup-code", ac.canonical_email(email_address))
+    throttle.give_back(_CODE_COOLDOWN, "signup-code", throttle.private(ac.canonical_email(email_address)))
 
 INGEST_RATE_LIMIT = os.getenv("INGEST_RATE_LIMIT", "10/hour")
 QUERY_RATE_LIMIT = os.getenv("QUERY_RATE_LIMIT", "60/hour")
@@ -164,8 +164,9 @@ def _rate_limit_key(request: Request) -> str:
             pass
     # Behind the ingress proxy every connection has the proxy's address, so
     # this must be the visitor's (last X-Forwarded-For hop), or one limit
-    # would be shared by everyone who isn't signed in.
-    return ac.client_ip(request)
+    # would be shared by everyone who isn't signed in. Hashed: the limits
+    # store never holds an IP address.
+    return "ip:" + throttle.private(ac.client_ip(request))
 
 
 # Counted in the same shared store as the cooldowns (APP/ops/throttle.py). A
@@ -953,7 +954,7 @@ def create_app() -> FastAPI:
     def resend_otp(payload: ResendOtpRequest) -> dict:
         # Only looks: asking here must never use the inbox's cooldown, or
         # anyone could keep a real sign-up from ever getting its code.
-        if not throttle.allowed(_CODE_COOLDOWN, "signup-code", ac.canonical_email(payload.email)):
+        if not throttle.allowed(_CODE_COOLDOWN, "signup-code", throttle.private(ac.canonical_email(payload.email))):
             raise HTTPException(status_code=429, detail="Please wait before requesting another code")
 
         pending = db.get_pending_signup(payload.email)
@@ -1009,9 +1010,15 @@ def create_app() -> FastAPI:
         return _token_response(user)
 
     def _send_login_code(user) -> str:
+        """Sends a new sign-in code and returns its ticket. The email goes
+        first: storing the code replaces the account's earlier ones, so a send
+        that is refused (or capped) leaves the code already in the inbox valid."""
         code = auth.generate_otp_code()
+        try:
+            otp_email.send_login_code_email(user["email"], code)
+        except otp_email.EmailCapped:
+            raise HTTPException(status_code=429, detail="Too many sign-in codes were sent to this address. Try again in an hour.")
         code_id = db.create_login_code(user["id"], auth.hash_otp_code(code), ttl_minutes=access.LOGIN_CODE_MINUTES)
-        otp_email.send_login_code_email(user["email"], code)
         return access.make_ticket(user["id"], code_id)
 
     def _account_created(request: Request, user, method: str) -> None:
@@ -1068,7 +1075,7 @@ def create_app() -> FastAPI:
     @app.post("/auth/request-password-reset", status_code=202)
     @limiter.limit(PASSWORD_RESET_RATE_LIMIT)
     def request_password_reset(request: Request, payload: RequestPasswordResetRequest) -> dict:
-        if not throttle.take(_RESET_COOLDOWN, "reset", ac.canonical_email(payload.email)):
+        if not throttle.take(_RESET_COOLDOWN, "reset", throttle.private(ac.canonical_email(payload.email))):
             raise HTTPException(status_code=429, detail="Please wait before requesting another reset email")
 
         if email_policy.is_work(payload.email):

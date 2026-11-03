@@ -17,6 +17,8 @@ passing unlimited.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import os
 
 from limits import parse
@@ -28,6 +30,15 @@ _NAMESPACE = "citely"
 
 _storage = storage_from_string(STORAGE_URI)
 _window = MovingWindowRateLimiter(_storage)
+
+
+def private(value: str) -> str:
+    """What a key holds instead of an email address or IP: a keyed hash, so
+    the store (saved to disk) never contains either, while one inbox or one
+    visitor still maps to one counter. Keyed with the server's secret so a
+    list of known addresses cannot be hashed and matched against it."""
+    secret = os.getenv("JWT_SECRET_KEY", "").encode("utf-8")
+    return hmac.new(secret, b"citely-throttle-key|" + value.encode("utf-8"), hashlib.sha256).hexdigest()[:32]
 
 
 def take(rule: str, *key: str) -> bool:
