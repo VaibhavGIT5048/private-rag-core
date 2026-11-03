@@ -375,7 +375,7 @@ def access_request_html(*, name: str, email: str, phone: str, reason: str, revie
 </td></tr>
 <tr><td style="padding:6px 0 24px;">
   <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
-    {row("Email", f'<a class="c-ink" href="mailto:{_e(email)}" style="color:{INK}; text-decoration:underline;">{_e(email)}</a>')}
+    {row("Email", f'<a class="c-ink" href="mailto:{_e(quote(email, safe="@"))}" style="color:{INK}; text-decoration:underline;">{_e(email)}</a>')}
     {row("Phone", _e(phone))}
   </table>
 </td></tr>
