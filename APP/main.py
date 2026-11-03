@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import hashlib
 import os
@@ -104,6 +105,13 @@ CODE_LOCK_MINUTES = 30
 CODE_LOCKED_DETAIL = "Too many wrong codes. Try again in 30 minutes."
 # Guesses at a sign-up code, and requests for a new one, per visitor.
 OTP_RATE_LIMIT = os.getenv("OTP_RATE_LIMIT", "10/minute")
+
+
+@functools.lru_cache(maxsize=1)
+def _stand_in_password_hash() -> str:
+    """A hash of a random password, made once: login checks against it when
+    the address has no password, so that path costs the same bcrypt work."""
+    return auth.hash_password(secrets.token_urlsafe(32))
 
 
 def _pending_budget() -> dict:
@@ -924,6 +932,9 @@ def create_app() -> FastAPI:
         if problem:
             raise HTTPException(status_code=400, detail=problem)
 
+        # Hashed before looking for the account, so both answers below take the
+        # same time and the time never says whether the address has one.
+        password_hash = auth.hash_password(payload.password)
         existing = _find_user(email_address)
         if existing is not None and existing["email_verified"]:
             # Same response as a genuine signup — do not let this endpoint be
@@ -937,7 +948,7 @@ def create_app() -> FastAPI:
         # No account yet: the sign-up waits, with its code, until the code is
         # entered. A repeat within the resend cooldown (a double click) sends
         # no second code, so the first one stays valid.
-        _hold_signup(email_address, auth.hash_password(payload.password))
+        _hold_signup(email_address, password_hash)
         activity.record("auth.signup_started", request=request, email=email_address)
         return {"detail": "Verification code sent"}
 
@@ -996,7 +1007,11 @@ def create_app() -> FastAPI:
             raise HTTPException(
                 status_code=423, detail="Too many failed attempts. Try again in a few minutes."
             )
-        if user is None or not user["password_hash"] or not auth.verify_password(payload.password, user["password_hash"]):
+        # A real check against a stand-in hash when there is no password to
+        # check, so the time taken never says whether the account exists.
+        stored = user["password_hash"] if user is not None and user["password_hash"] else _stand_in_password_hash()
+        password_ok = auth.verify_password(payload.password, stored)
+        if user is None or not user["password_hash"] or not password_ok:
             if user is not None:
                 db.record_failed_login(user["id"])
                 activity.record("auth.login_failed", request=request, user=user, detail={"method": "password"})
