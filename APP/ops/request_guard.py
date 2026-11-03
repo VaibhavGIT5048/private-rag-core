@@ -1,0 +1,107 @@
+"""The first checks every request meets, before FastAPI reads or parses it.
+
+Two ASGI middlewares (wired in APP/main.py, inside CORS so a refusal still
+reaches the browser readably):
+
+- DefaultLimit: one allowance per caller (the signed-in user, or a visitor's
+  address) across every route, on top of the tighter named limits on auth and
+  cost routes. Keyed by path, not by route, because slowapi's own default
+  middleware finds no handler behind an included router (the admin console)
+  and would treat all of it as exempt. Counted in the shared limits store.
+- BodyLimit: a byte cap per route, checked on the declared length and again
+  on the bytes actually streamed, so nothing over the cap is ever buffered,
+  parsed or spooled to disk. Upload routes also need a signed-in caller before
+  their body is read at all.
+
+Caddy holds the same caps from outside (deploy/oracle/site-block.sh); these
+are the exact ones.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Awaitable, Callable
+
+from limits import parse_many
+
+from APP.ops import throttle
+
+UNLIMITED_PATHS = frozenset({"/health", "/ready"})      # the deploy check, Docker and the uptime monitors
+
+Scope = dict
+Receive = Callable[[], Awaitable[dict]]
+Send = Callable[[dict], Awaitable[None]]
+
+
+async def _answer(send: Send, status: int, detail: str, headers: list[tuple[bytes, bytes]] = ()) -> None:
+    body = json.dumps({"detail": detail}).encode()
+    await send({"type": "http.response.start", "status": status,
+                "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode()), *headers]})
+    await send({"type": "http.response.body", "body": body})
+
+
+class DefaultLimit:
+    def __init__(self, app, *, rule: Callable[[], str], key: Callable[[Scope], str]):
+        self.app, self.rule, self.key = app, rule, key
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope["method"] == "OPTIONS" or scope["path"] in UNLIMITED_PATHS:
+            return await self.app(scope, receive, send)
+        key = self.key(scope)
+        # Every window is counted, so a caller over the hourly allowance cannot keep using the per-minute one.
+        if not all([throttle.take(str(item), "all-routes", key) for item in parse_many(self.rule())]):
+            return await _answer(send, 429, "Too many requests. Please wait a moment and try again.", [(b"retry-after", b"60")])
+        await self.app(scope, receive, send)
+
+
+class _TooLarge(Exception):
+    pass
+
+
+class BodyLimit:
+    def __init__(self, app, *, caps: Callable[[str, str], int], needs_caller: Callable[[str], bool],
+                 caller_ok: Callable[[Scope], bool]):
+        self.app, self.caps, self.needs_caller, self.caller_ok = app, caps, needs_caller, caller_ok
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope["method"] in ("GET", "HEAD", "OPTIONS"):
+            return await self.app(scope, receive, send)
+        path = scope["path"]
+        if self.needs_caller(path) and not self.caller_ok(scope):
+            return await _answer(send, 401, "Not authenticated", [(b"www-authenticate", b"Bearer")])
+
+        cap = self.caps(scope["method"], path)
+        declared = dict(scope.get("headers") or []).get(b"content-length")
+        if declared is not None:
+            if not declared.isdigit():
+                return await _answer(send, 400, "Invalid Content-Length.")
+            if int(declared) > cap:
+                return await _answer(send, 413, "This request is too large.")
+
+        # The declared length can be absent (chunked) or wrong, so the bytes themselves are counted too.
+        state = {"received": 0, "over": False, "started": False}
+
+        async def counted_receive() -> dict:
+            message = await receive()
+            if message["type"] == "http.request":
+                state["received"] += len(message.get("body", b""))
+                if state["received"] > cap:
+                    state["over"] = True
+                    raise _TooLarge
+            return message
+
+        async def guarded_send(message: dict) -> None:
+            # Once over the cap, whatever the app makes of the cut-off body (FastAPI turns it
+            # into a 400 or 500) is dropped and replaced by the 413 below.
+            if state["over"] and not state["started"]:
+                return
+            if message["type"] == "http.response.start":
+                state["started"] = True
+            await send(message)
+
+        try:
+            await self.app(scope, counted_receive, guarded_send)
+        except _TooLarge:
+            pass
+        if state["over"] and not state["started"]:
+            await _answer(send, 413, "This request is too large.")

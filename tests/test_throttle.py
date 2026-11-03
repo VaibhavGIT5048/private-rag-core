@@ -11,6 +11,7 @@ import uuid
 from pathlib import Path
 
 import yaml
+from fastapi.testclient import TestClient
 
 import APP.main as main_module
 from APP.ops import throttle
@@ -127,10 +128,9 @@ class KeysHoldNoAddressesTest(Base):
         return " ".join(str(k) for store in stores for v in vars(store).values() if isinstance(v, dict) for k in v)
 
     def test_no_email_or_ip_appears_in_any_key(self):
-        self.client.post("/auth/signup", json={"signup_id": SIGNUP_ID, "email": "new.person@example.org", "password": "Velvet-Harbor-73x"},
-                         headers={"X-Forwarded-For": "198.51.100.23"})
-        self.client.post("/auth/request-password-reset", json={"email": "someone@gmail.com"},
-                         headers={"X-Forwarded-For": "198.51.100.23"})
+        visitor = TestClient(main_module.app, client=("198.51.100.23", 50000))
+        visitor.post("/auth/signup", json={"signup_id": SIGNUP_ID, "email": "new.person@example.org", "password": "Velvet-Harbor-73x"})
+        visitor.post("/auth/request-password-reset", json={"email": "someone@gmail.com"})
         keys = self._keys()
         self.assertTrue(keys.strip(), "nothing was counted")
         for secret in ("new.person", "example.org", "someone", "gmail", "198.51.100.23"):

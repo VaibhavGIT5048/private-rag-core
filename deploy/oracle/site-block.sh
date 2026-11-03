@@ -17,5 +17,16 @@ site_block() {
 
 "
   fi
-  printf '%s {\n%s\treverse_proxy %s:8000 {\n\t\t# Answers stream line by line (/query/stream): pass each line on at once.\n\t\tflush_interval -1\n\t}\n}\n' "$host" "$lock" "$alias"
+  # Bodies are capped here first (the API holds the exact caps): uploads up to 60 MiB, anything else 4 MiB.
+  local caps="	@upload path /ingest/async /admin/samples
+	request_body @upload {
+		max_size 60MiB
+	}
+	@other not path /ingest/async /admin/samples
+	request_body @other {
+		max_size 4MiB
+	}
+
+"
+  printf '%s {\n%s%s\treverse_proxy %s:8000 {\n\t\t# Answers stream line by line (/query/stream): pass each line on at once.\n\t\tflush_interval -1\n\t}\n}\n' "$host" "$lock" "$caps" "$alias"
 }

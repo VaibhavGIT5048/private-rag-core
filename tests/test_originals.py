@@ -23,6 +23,7 @@ from APP.main import app
 from APP.rag import originals
 from APP.rag.service import RAGService
 from APP.rag.vector_store import document_index_dir
+from tests.auth_helpers import signed_in_headers
 
 MB = 1024 * 1024
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -219,7 +220,7 @@ class OriginalRouteTests(OriginalsTestCase):
         self.user = {"id": self.owner}
         app.dependency_overrides[get_current_user] = lambda: self.user
         self.addCleanup(app.dependency_overrides.clear)
-        self.client = TestClient(app)
+        self.client = TestClient(app, headers=signed_in_headers(self, self.owner))
 
     def test_download_is_private_and_byte_identical(self):
         raw = os.urandom(MB)

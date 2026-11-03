@@ -27,7 +27,7 @@ from slowapi.errors import RateLimitExceeded
 from APP.accounts import access_control as ac
 from APP.accounts import account_access as access
 from APP import auth, db
-from APP.ops import activity, jobs, throttle
+from APP.ops import activity, jobs, request_guard, throttle
 from APP.accounts import email_policy, presence, usage
 from APP.ops.health import DependencyMonitor
 from APP.accounts.demo_access import DemoRequest, deliver_demo_request, notify_admin_of_pending_account
@@ -140,8 +140,14 @@ def _release_signup_code(email_address: str) -> None:
     """Nothing went out after all: the next press may try again."""
     throttle.give_back(_CODE_COOLDOWN, "signup-code", throttle.private(ac.canonical_email(email_address)))
 
+# Each is one allowance shared by its two routes (an upload and a sample, an
+# answer and a streamed answer), so switching route never doubles it.
 INGEST_RATE_LIMIT = os.getenv("INGEST_RATE_LIMIT", "10/hour")
 QUERY_RATE_LIMIT = os.getenv("QUERY_RATE_LIMIT", "60/hour")
+# Every caller's allowance across all routes (APP/ops/request_guard.py), far
+# above what the app itself sends: presence every 3 minutes, the shell every
+# minute, the admin console every 30 seconds.
+DEFAULT_RATE_LIMIT = os.getenv("DEFAULT_RATE_LIMIT", "300/minute;5000/hour")
 LOGIN_RATE_LIMIT = os.getenv("LOGIN_RATE_LIMIT", "10/minute")
 PASSWORD_RESET_RATE_LIMIT = os.getenv("PASSWORD_RESET_RATE_LIMIT", "5/minute;20/hour")
 # New accounts per visitor address per day. Generous enough for a shared
@@ -159,6 +165,41 @@ DISABLE_API_DOCS = os.getenv("DISABLE_API_DOCS", "false").strip().lower() in ("1
 # doesn't blow up memory — but it still costs disk, network and embedding
 # time. This is the same bound both /ingest routes read from raw_bytes.
 MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", str(50 * 1024 * 1024)))
+
+# How every upload is cut into passages. The server's choice, never the
+# caller's: each passage is one paid embedding.
+INGEST_CHUNK_SIZE = 1000
+INGEST_CHUNK_OVERLAP = 150
+INGEST_QUALITY_THRESHOLD = 4.0
+
+# Request body caps (APP/ops/request_guard.py), enforced before anything is
+# parsed. Room is left for the JSON or multipart wrapping around each limit.
+_UPLOAD_PATHS = frozenset({"/ingest/async", "/admin/samples"})
+_DEFAULT_BODY_BYTES = 1024 * 1024
+_ENVELOPE_BYTES = 64 * 1024
+
+
+def request_guard_caps(method: str, path: str) -> int:
+    if path in _UPLOAD_PATHS:
+        return MAX_UPLOAD_BYTES + 1024 * 1024
+    if path.startswith("/state/"):
+        return MAX_STATE_BYTES + _ENVELOPE_BYTES
+    if path.startswith("/conversations/") and path.endswith("/notes"):
+        return NoteSaveRequest.model_fields["content"].metadata[0].max_length * 4 + _ENVELOPE_BYTES   # 4 bytes per character at most
+    return _DEFAULT_BODY_BYTES
+
+
+def _signed_in(scope) -> bool:
+    """A valid session token, checked before an upload is read. Only the
+    signature and expiry: the route still does the full check."""
+    authorization = Request(scope).headers.get("authorization", "")
+    if not authorization.startswith("Bearer "):
+        return False
+    try:
+        auth.decode_access_token(authorization.removeprefix("Bearer ").strip())
+    except Exception:
+        return False
+    return True
 
 # Bump this to re-prompt every signed-in user for consent, even ones who
 # already accepted an older version — db.has_accepted_privacy_policy compares
@@ -196,10 +237,8 @@ def _rate_limit_key(request: Request) -> str:
             return auth.decode_access_token(authorization.removeprefix("Bearer ").strip())["sub"]
         except Exception:
             pass
-    # Behind the ingress proxy every connection has the proxy's address, so
-    # this must be the visitor's (last X-Forwarded-For hop), or one limit
-    # would be shared by everyone who isn't signed in. Hashed: the limits
-    # store never holds an IP address.
+    # The visitor's address as uvicorn resolved it behind Caddy (see
+    # ac.client_ip). Hashed: the limits store never holds an IP address.
     return "ip:" + throttle.private(ac.client_ip(request))
 
 
@@ -315,6 +354,13 @@ def create_app() -> FastAPI:
 
     app.state.limiter = limiter
     app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+    # Registered before the logging middleware below, so they run inside it: every
+    # refusal is still logged and counted, and CORS (added last) still wraps it.
+    app.add_middleware(request_guard.BodyLimit, caps=request_guard_caps,
+                       needs_caller=lambda path: path in _UPLOAD_PATHS, caller_ok=_signed_in)
+    app.add_middleware(request_guard.DefaultLimit, rule=lambda: DEFAULT_RATE_LIMIT,
+                       key=lambda scope: _rate_limit_key(Request(scope)))
 
     @app.middleware("http")
     async def request_context_middleware(request: Request, call_next):
@@ -563,13 +609,10 @@ def create_app() -> FastAPI:
         return Response(status_code=204)
 
     @app.post("/ingest/async", response_model=IngestJobStatus, status_code=202)
-    @limiter.limit(INGEST_RATE_LIMIT)
+    @limiter.shared_limit(lambda: INGEST_RATE_LIMIT, scope="ingest")
     def ingest_async(
         request: Request,
         file: UploadFile = File(...),
-        chunk_size: int = Form(1000),
-        chunk_overlap: int = Form(150),
-        quality_threshold: float = Form(4.0),
         client_upload_id: str | None = Form(None, max_length=100),
         current_user=Depends(get_current_user),
     ) -> IngestJobStatus:
@@ -605,11 +648,9 @@ def create_app() -> FastAPI:
             raise
 
         return _queue_ingest(request, current_user, spool.name, file.filename or "upload",
-                             chunk_size=chunk_size, chunk_overlap=chunk_overlap, quality_threshold=quality_threshold,
                              client_upload_id=client_upload_id, source="upload")
 
-    def _queue_ingest(request: Request, current_user, spool_path: str, filename: str, *, chunk_size: int = 1000,
-                      chunk_overlap: int = 150, quality_threshold: float = 4.0, client_upload_id: str | None = None,
+    def _queue_ingest(request: Request, current_user, spool_path: str, filename: str, *, client_upload_id: str | None = None,
                       source: str = "upload") -> IngestJobStatus:
         """Checks limits, counts the upload, and queues the ingest of a file
         already spooled to local disk. Takes ownership of spool_path."""
@@ -647,9 +688,9 @@ def create_app() -> FastAPI:
                     owner_id=owner_id,
                     filename=filename,
                     raw_bytes=payload,
-                    chunk_size=chunk_size,
-                    chunk_overlap=chunk_overlap,
-                    quality_threshold=quality_threshold,
+                    chunk_size=INGEST_CHUNK_SIZE,
+                    chunk_overlap=INGEST_CHUNK_OVERLAP,
+                    quality_threshold=INGEST_QUALITY_THRESHOLD,
                     max_pages=usage.max_pages() if limited else None,
                 )
                 job_store.mark(job.id, jobs.SUCCEEDED, result=result.model_dump())
@@ -689,7 +730,7 @@ def create_app() -> FastAPI:
         return {"groups": [{"kind": k, "items": v} for k, v in sorted(groups.items())]}
 
     @app.post("/samples/{sample_id}/use", response_model=IngestJobStatus, status_code=202)
-    @limiter.limit(INGEST_RATE_LIMIT)
+    @limiter.shared_limit(lambda: INGEST_RATE_LIMIT, scope="ingest")
     def use_sample(request: Request, sample_id: str, client_upload_id: str | None = None,
                    current_user=Depends(get_current_user)) -> IngestJobStatus:
         spool_path, filename = admin_api.spool_sample(sample_id)
@@ -734,7 +775,7 @@ def create_app() -> FastAPI:
         return None
 
     @app.post("/query", response_model=QueryResponse)
-    @limiter.limit(QUERY_RATE_LIMIT)
+    @limiter.shared_limit(lambda: QUERY_RATE_LIMIT, scope="query")
     async def query(
         request: Request,
         payload: QueryRequest,
@@ -756,7 +797,7 @@ def create_app() -> FastAPI:
         return await _finish_answer(request, payload, current_user, day, response)
 
     @app.post("/query/stream")
-    @limiter.limit(QUERY_RATE_LIMIT)
+    @limiter.shared_limit(lambda: QUERY_RATE_LIMIT, scope="query")
     async def query_stream(
         request: Request,
         payload: QueryRequest,

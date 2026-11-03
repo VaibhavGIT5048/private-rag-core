@@ -122,6 +122,9 @@ services:
       - ${CONFIG_ROOT:?}/app.env
       - settings/${CITELY_ENV:?}.env
       - ${CONFIG_ROOT:?}/runtime.env
+    environment:
+      # uvicorn trusts X-Forwarded-For only from Caddy's network (deploy.sh reads it from Docker).
+      FORWARDED_ALLOW_IPS: ${EDGE_SUBNET:?}
     volumes:
       # rag.db, documents/{owner}/{doc}/ (BM25, page texts, originals). Owned by uid 1000,
       # the image's appuser (on the VM that uid is opc, not ubuntu); deploy.sh checks it.

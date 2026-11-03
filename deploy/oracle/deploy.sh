@@ -112,6 +112,14 @@ mv "$runtime" "$CONFIG_ROOT/runtime.env"
 
 docker network inspect citely-edge >/dev/null 2>&1 || docker network create citely-edge >/dev/null
 
+# The API takes the visitor's address from X-Forwarded-For only on connections from
+# this network (Caddy's), so it is read from Docker rather than assumed. Only one
+# private IPv4 range is accepted: anything wider would let a caller choose its address.
+EDGE_SUBNET="$(docker network inspect citely-edge -f '{{range .IPAM.Config}}{{.Subnet}}{{end}}')"
+[[ "$EDGE_SUBNET" =~ ^(10\.[0-9]{1,3}\.[0-9]{1,3}|172\.(1[6-9]|2[0-9]|3[01])\.[0-9]{1,3}|192\.168\.[0-9]{1,3})\.[0-9]{1,3}/(1[2-9]|2[0-9]|3[0-2])$ ]] \
+  || fail "citely-edge has an unexpected subnet: '$EDGE_SUBNET'"
+export EDGE_SUBNET
+
 # Starts the environment with an image and waits for the API's own health check.
 start() {
   API_IMAGE="$1" docker compose -p "$PROJECT" -f "$HERE/compose.app.yml" \

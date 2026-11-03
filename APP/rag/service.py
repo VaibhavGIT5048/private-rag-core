@@ -73,6 +73,9 @@ _CONTEXT_TOKENIZER = tiktoken.get_encoding("cl100k_base")
 # What the model replies when a summary has nothing to work from.
 NO_CONTENT = "NO_CONTENT"
 MAX_CONTEXT_TOKENS = int(os.getenv("MAX_CONTEXT_TOKENS", "6000"))
+# Each chunk is one paid embedding and one index entry. A 300-page report is
+# about 1,000; past this a document is refused before anything is embedded.
+MAX_CHUNKS_PER_DOCUMENT = int(os.getenv("MAX_CHUNKS_PER_DOCUMENT", "10000"))
 REWRITE_HISTORY_TURNS = 3
 
 # Retrieval deliberately returns overlapping chunks, and neighbour expansion
@@ -268,6 +271,9 @@ class RAGService:
         else:
             chunks = chunk_documents(docs, chunk_size=chunk_size, chunk_overlap=chunk_overlap)
         _mark("chunk_ms")
+        if len(chunks) > MAX_CHUNKS_PER_DOCUMENT:
+            raise ValueError(f"{filename} is too long to index here: it makes {len(chunks):,} passages, "
+                             f"and the limit is {MAX_CHUNKS_PER_DOCUMENT:,}. Try splitting it into smaller files.")
 
         # Compute every chunk's embedding once, up front — feeds both the
         # quality-gate overlap check and indexing below, collapsing what

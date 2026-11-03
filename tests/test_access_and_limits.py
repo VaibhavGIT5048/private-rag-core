@@ -20,6 +20,7 @@ from APP import db
 from APP.accounts import usage
 from APP.auth import get_current_user
 from APP.main import app, limiter
+from tests.auth_helpers import signed_in_headers
 from tests.signup_helpers import SIGNUP_ID
 
 STRONG = "Velvet-Harbor-73x"
@@ -126,13 +127,6 @@ class EmailRulesTest(unittest.TestCase):
         same = ["john.doe@gmail.com", "JohnDoe@gmail.com", "j.o.h.n.d.o.e+hackathon@gmail.com", "johndoe@googlemail.com"]
         self.assertEqual({ac.canonical_email(e) for e in same}, {"johndoe@gmail.com"})
         self.assertEqual(ac.canonical_email("first.last+x@outlook.com"), "first.last@outlook.com")   # dots matter outside Gmail
-
-
-class VisitorAddressTest(unittest.TestCase):
-    def test_the_last_forwarded_hop_is_the_visitor(self):
-        request = SimpleNamespace(headers={"x-forwarded-for": "6.6.6.6, 203.0.113.7"}, client=SimpleNamespace(host="100.100.0.144"))
-        self.assertEqual(ac.client_ip(request), "203.0.113.7")   # the spoofable first entry is ignored
-        self.assertEqual(ac.client_ip(SimpleNamespace(headers={}, client=SimpleNamespace(host="10.0.0.1"))), "10.0.0.1")
 
 
 class TurnstileTest(unittest.TestCase):
@@ -385,7 +379,7 @@ class UsageApiTest(Isolated):
         self.addCleanup(p.stop)
         app.dependency_overrides[get_current_user] = lambda: self.user
         self.addCleanup(app.dependency_overrides.clear)
-        self.client = TestClient(app)
+        self.client = TestClient(app, headers=signed_in_headers(self, self.user["id"]))
 
     def ask(self):
         return self.client.post("/query", json={"document_id": "d1", "question": "What?"})

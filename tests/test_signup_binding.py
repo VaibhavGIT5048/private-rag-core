@@ -16,6 +16,7 @@
 import os
 from unittest.mock import patch
 
+from fastapi.testclient import TestClient
 from limits import parse
 from starlette.background import BackgroundTasks
 
@@ -130,8 +131,8 @@ class LockoutPerAddressTest(Base):
 
     def _login(self, email, password="Wrong-Password-99"):
         self._n += 1
-        return self.client.post("/auth/login", json={"email": email, "password": password},
-                                headers={"X-Forwarded-For": f"203.0.113.{self._n}"})
+        visitor = TestClient(main_module.app, client=(f"203.0.113.{self._n}", 50000))
+        return visitor.post("/auth/login", json={"email": email, "password": password})
 
     def _five_wrong(self, email):
         for _ in range(5):
