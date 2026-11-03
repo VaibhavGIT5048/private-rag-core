@@ -64,5 +64,35 @@ class ChunkCeilingTest(unittest.TestCase):
         self.assertGreaterEqual(service_module.MAX_CHUNKS_PER_DOCUMENT, 5000)
 
 
+class LeftoverUploadSweepTest(unittest.TestCase):
+    """A queued upload waits as a temp file and is removed when its job ends. A process
+    that stops mid-job (a deploy, a crash, an OOM kill) used to leave it on disk forever."""
+
+    def test_old_leftovers_are_removed_and_recent_ones_kept(self):
+        import os
+        import tempfile
+        import time
+        with tempfile.TemporaryDirectory() as folder:
+            old = [os.path.join(folder, n) for n in ("citely-upload-a", "citely-sample-b")]
+            recent = os.path.join(folder, "citely-upload-c")
+            other = os.path.join(folder, "someone-else")
+            for path in (*old, recent, other):
+                open(path, "w").close()
+            hours_ago = time.time() - 3 * 3600
+            for path in (*old, other):
+                os.utime(path, (hours_ago, hours_ago))
+            removed = main_module.sweep_leftover_uploads(folder)
+            self.assertEqual(removed, 2)
+            self.assertEqual(sorted(os.listdir(folder)), ["citely-upload-c", "someone-else"])
+
+    def test_startup_runs_the_sweep(self):
+        from fastapi.testclient import TestClient
+        with mock.patch.object(main_module, "sweep_leftover_uploads") as swept, \
+                mock.patch.object(main_module, "RAGService"), mock.patch.object(main_module, "DependencyMonitor"):
+            with TestClient(main_module.app):
+                pass
+        swept.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()

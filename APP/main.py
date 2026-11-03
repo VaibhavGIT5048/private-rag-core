@@ -279,9 +279,33 @@ def _init_database() -> None:
         db.init_db()
 
 
+_SPOOL_PREFIXES = ("citely-upload-", "citely-sample-")
+_LEFTOVER_AFTER_SECONDS = 3600
+
+
+def sweep_leftover_uploads(folder: str | None = None) -> int:
+    """Removes upload and sample spools left by a process that stopped mid-job.
+    Only ones older than an hour: a job still running elsewhere keeps its file."""
+    folder = folder or tempfile.gettempdir()
+    cutoff = time.time() - _LEFTOVER_AFTER_SECONDS
+    removed = 0
+    for entry in os.scandir(folder):
+        if entry.name.startswith(_SPOOL_PREFIXES) and entry.is_file(follow_symlinks=False):
+            try:
+                if entry.stat(follow_symlinks=False).st_mtime < cutoff:
+                    os.unlink(entry.path)
+                    removed += 1
+            except FileNotFoundError:
+                pass
+    return removed
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     _init_database()
+    leftovers = sweep_leftover_uploads()
+    if leftovers:
+        logger.warning("leftover_uploads_removed", count=leftovers)
     service = RAGService()
     app.state.rag_service = service
     from APP.extraction.worker import Worker, enabled
