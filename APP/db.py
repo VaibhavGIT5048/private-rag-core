@@ -781,6 +781,17 @@ def create_password_reset_token(user_id: str, token_hash: str, *, ttl_minutes: i
         )
 
 
+def reset_token_is_live(user_id: str, token_hash: str) -> bool:
+    """Whether this account has this reset token, unused and unexpired. Only a
+    cheap early check: reset_password_with_token still consumes atomically."""
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT 1 FROM password_reset_tokens WHERE user_id = ? AND token_hash = ? AND consumed_at IS NULL AND expires_at > ?",
+            (user_id, token_hash, _now()),
+        ).fetchone()
+    return row is not None
+
+
 def reset_password_with_token(user_id: str, token_hash: str, new_password_hash: str) -> bool:
     """Verifies + consumes a password-reset token and updates the account's
     password and token_version, all in one transaction.

@@ -1099,15 +1099,20 @@ def create_app() -> FastAPI:
         return {"detail": "If that account exists, a password reset email has been sent"}
 
     @app.post("/auth/reset-password")
-    def reset_password(payload: ResetPasswordRequest) -> dict:
+    @limiter.limit(PASSWORD_RESET_RATE_LIMIT)
+    def reset_password(request: Request, payload: ResetPasswordRequest) -> dict:
+        # The link is checked before anything else, and every failure until it
+        # is valid gets the same answer: so this neither says whether an address
+        # has an account nor costs a password hash for a made-up link.
         user = _find_user(payload.email)
-        if user is None:
+        token_hash = auth.hash_reset_token(payload.token)
+        if user is None or not db.reset_token_is_live(user["id"], token_hash):
             raise HTTPException(status_code=400, detail="Invalid or expired reset link")
         problem = ac.password_problem(payload.new_password, user["email"])
         if problem:
             raise HTTPException(status_code=400, detail=problem)
 
-        token_hash = auth.hash_reset_token(payload.token)
+        # Consumes the token atomically: a second request racing this one fails here.
         ok = db.reset_password_with_token(user["id"], token_hash, auth.hash_password(payload.new_password))
         if not ok:
             raise HTTPException(status_code=400, detail="Invalid or expired reset link")
