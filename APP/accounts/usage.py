@@ -38,6 +38,7 @@ import structlog
 
 from APP import db
 from APP.accounts.access_control import is_admin_email
+from APP.ops import metrics
 
 logger = structlog.get_logger("rag_api.usage")
 
@@ -205,6 +206,7 @@ def reserve(user, kind: str) -> str | None:
                                   account_resets_daily=period() == "daily", account_day_share=day_share(kind))
     if used_today == math.ceil(lim["daily"] * BUDGET_WARNING_PERCENT / 100):
         logger.warning("daily_budget_warning", kind=kind, used=used_today, limit=lim["daily"], percent=BUDGET_WARNING_PERCENT)
+        metrics.incr("budget.warning", kind=kind)
     return day
 
 

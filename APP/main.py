@@ -29,7 +29,7 @@ from slowapi.errors import RateLimitExceeded
 from APP.accounts import access_control as ac
 from APP.accounts import account_access as access
 from APP import auth, db
-from APP.ops import activity, jobs, request_guard, throttle
+from APP.ops import activity, jobs, metrics, request_guard, throttle
 from APP.parsers import ooxml_guard
 from APP.accounts import email_policy, presence, usage
 from APP.ops.health import DependencyMonitor
@@ -90,6 +90,8 @@ def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 _SESSION_START_RULE = "1 per 30 minutes"
+# Answers that mean a limit or a cap did its job: counted by route so a spike shows up (413 too large, 423 locked, 429 limited).
+_REFUSED_STATUSES = frozenset({413, 423, 429})
 
 # Resend cooldowns. Counted in the shared limits store (APP/ops/throttle.py),
 # so they hold across restarts, deploys and API processes, and keyed on the
@@ -419,6 +421,12 @@ def create_app() -> FastAPI:
             duration_ms = round((time.perf_counter() - start) * 1000, 2)
             status_code = getattr(response, "status_code", 500)
             activity.requests_counter.add(request.url.path, status_code)
+            # By route template ("/documents/{document_id}"), never the real path, which holds ids.
+            route = getattr(request.scope.get("route"), "path", None) or "unmatched"
+            metrics.incr("api.requests", route=route, status_class=f"{status_code // 100}xx")
+            metrics.timing("api.request_ms", duration_ms, route=route)
+            if status_code in _REFUSED_STATUSES:
+                metrics.incr("api.refused", route=route, status=status_code)
             if response is not None:
                 response.headers["X-Request-ID"] = request_id
                 response.headers["X-Content-Type-Options"] = "nosniff"

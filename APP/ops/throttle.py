@@ -58,6 +58,11 @@ def give_back(rule: str, *key: str) -> None:
     _window.clear(parse(rule), _NAMESPACE, *key)
 
 
+def healthy() -> bool:
+    """Whether the store answers (a Redis ping; memory is always fine)."""
+    return bool(_storage.check())
+
+
 def reset() -> None:
     """Clears every count. Tests only."""
     _storage.reset()

@@ -37,9 +37,11 @@ class FolderQueryTests(unittest.TestCase):
     def test_unowned_single_document_cannot_be_queried(self):
         service = RAGService.__new__(RAGService)
         service.chat_provider = Mock(chat_model="test")
-        service._load_document_artifacts = Mock(side_effect=FileNotFoundError('Document not found'))
-        with self.assertRaises(FileNotFoundError):
-            service.answer('owner-b', QueryRequest(document_id='private', question='Summarize'))
+        service._load_document_artifacts = Mock(side_effect=AssertionError('an unowned document must never be loaded'))
+        with patch('APP.rag.service.db.get_document', return_value=None):          # owner-b does not own it
+            with self.assertRaises(FileNotFoundError):
+                service.answer('owner-b', QueryRequest(document_id='private', question='Summarize'))
+        service._load_document_artifacts.assert_not_called()
 
 
 class WorkspaceStorageTests(unittest.TestCase):

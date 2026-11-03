@@ -11,6 +11,7 @@ from typing import Callable
 import structlog
 from azure.communication.email import EmailClient
 
+from APP.ops import metrics
 from APP.auth.email_templates import (
     CONTACT_EMAIL,
     OAUTH_ONLY_RESET_SUBJECT,
@@ -154,6 +155,7 @@ def _work() -> None:
         except Exception as exc:  # noqa: BLE001 — a background thread has no caller: logged and recorded
             reason = f"{type(exc).__name__}: {exc}"[:300]
             logger.error("email_send_failed", kind=kind, error=reason)
+            metrics.incr("email.failed", kind=kind)
             try:
                 from APP.ops import activity
                 activity.record("email.failed", email=to_address, detail={"kind": kind, "error": reason})
@@ -249,6 +251,7 @@ def _confirm_in_background(poller, to_address: str, kind: str, on_outcome: Outco
         except Exception as exc:  # noqa: BLE001 — reported, not swallowed: logged and recorded
             reason = f"{type(exc).__name__}: {exc}"[:300]
             logger.error("email_send_failed", kind=kind, error=reason, message_id=message_id)
+            metrics.incr("email.failed", kind=kind)
             if on_outcome is not None:
                 _report(on_outcome, False, reason, message_id, kind)
             else:
