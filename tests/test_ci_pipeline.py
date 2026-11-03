@@ -172,10 +172,11 @@ class DeployToolsRunOnTheirNode(unittest.TestCase):
         lock = json.loads((ROOT / ".github" / "tools" / "wrangler" / "package-lock.json").read_text())
         engines = lock["packages"]["node_modules/wrangler"]["engines"]["node"]          # e.g. ">=22.0.0"
         minimum = int(re.match(r">=\s*(\d+)", engines).group(1))
-        self.assertGreaterEqual(self.node_major("deploy-frontend.yml", "build"), minimum, engines)
+        self.assertGreaterEqual(self.node_major("deploy-frontend.yml", "develop-sites"), minimum, engines)
 
     def test_ci_checks_the_site_on_the_node_that_deploys_it(self):
-        self.assertEqual(self.node_major("ci.yml", "frontend-checks"), self.node_major("deploy-frontend.yml", "build"))
+        self.assertEqual(self.node_major("ci.yml", "frontend-checks"), self.node_major("deploy-frontend.yml", "develop-sites"))
+        self.assertEqual(self.node_major("deploy-frontend.yml", "prod-site"), self.node_major("deploy-frontend.yml", "develop-sites"))
 
 
 class TheDevSiteIsPrivate(unittest.TestCase):
@@ -184,7 +185,7 @@ class TheDevSiteIsPrivate(unittest.TestCase):
     is deployed from and the deploy's own check that dev answers 401 must not drift."""
 
     def setUp(self):
-        self.steps = workflow("deploy-frontend.yml")["jobs"]["build"]["steps"]
+        self.steps = workflow("deploy-frontend.yml")["jobs"]["develop-sites"]["steps"]
 
     def test_dev_is_published_from_the_folder_that_holds_the_gate(self):
         publish = next(s for s in self.steps if s.get("name", "").startswith("Publish dev to Cloudflare Pages"))
@@ -229,7 +230,7 @@ class TheVmRunsNoPullRequestCode(unittest.TestCase):
     def test_the_self_hosted_job_never_runs_for_a_pull_request(self):
         deploy = workflow("deploy-oracle.yml")["jobs"]["deploy"]
         self.assertIn("self-hosted", deploy["runs-on"])
-        self.assertEqual(deploy["if"], "github.event_name != 'pull_request'")
+        self.assertTrue(" ".join(str(deploy["if"]).split()).startswith("github.event_name != 'pull_request' &&"))   # and the branch guard (tests/test_workflow_trust.py)
 
     def test_no_other_workflow_uses_the_self_hosted_runner(self):
         for path in WORKFLOWS.glob("*.yml"):
