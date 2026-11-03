@@ -79,13 +79,36 @@ interface RequestOptions {
   skipAuthRedirect?: boolean
 }
 
-export function getToken(): string | null {
-  if (typeof window === 'undefined') return null
+/** Whether this browser has a session. The session itself is the API's HttpOnly cookie, which no script
+ *  can read; all this holds is the non-secret record of who signed in (email, flags). */
+export function hasSession(): boolean {
+  if (typeof window === 'undefined') return false
   try {
-    return localStorage.getItem(STORAGE_KEYS.jwt)
+    return !!localStorage.getItem(STORAGE_KEYS.user)
   } catch {
-    return null
+    return false
   }
+}
+
+/** One-time move for a browser that still holds a token stored by an earlier version: the token is sent
+ *  once as a Bearer header, the API answers with the cookie, and the stored token is deleted. A network
+ *  failure keeps it for the next load; any answer from the API ends it (a refused token ends the session). */
+export async function adoptStoredToken(): Promise<void> {
+  let token: string | null = null
+  try { token = localStorage.getItem(STORAGE_KEYS.jwt) } catch { return }
+  if (!token) return
+  try {
+    await request<void>(ROUTES.session, { method: 'POST', headers: { Authorization: 'Bearer ' + token }, timeout: TIMEOUTS.auth, skipAuthRedirect: true })
+  } catch (err) {
+    if (!(err instanceof ApiError) || err.status === null || err.status >= 500) throw err
+    clearSession()
+  }
+  try { localStorage.removeItem(STORAGE_KEYS.jwt) } catch { /* private browsing */ }
+}
+
+/** Ends the session on the API: it clears the cookie. */
+export function logout() {
+  return request<{ signed_out: boolean }>(ROUTES.logout, { method: 'POST', timeout: TIMEOUTS.auth, skipAuthRedirect: true })
 }
 
 /** Cleared on 401 so a stale token can't wedge the UI in a signed-in state
@@ -122,6 +145,7 @@ export async function request<T>(path: string, opts: RequestOptions): Promise<T>
       method: opts.method ?? 'GET',
       body: opts.body,
       headers: withDevKey(opts.headers),
+      credentials: 'include',   // the session cookie, to the API on another origin
       signal: controller.signal,
     })
   } catch (err) {
@@ -213,13 +237,12 @@ export function presenceBrowser(): string {
  *  Leaving signals use keepalive so they finish while the page unloads;
  *  nothing waits for them. */
 export function sendPresence(signal: PresenceSignal, leaving = false): Promise<void> | undefined {
-  const token = getToken()
-  if (!token) return undefined
+  if (!hasSession()) return undefined
   const body = JSON.stringify({ ...signal, browser: presenceBrowser() })
   if (leaving) {
     try {
-      void fetch(API_BASE_URL + ROUTES.presence, { method: 'POST', keepalive: true, body,
-        headers: withDevKey({ Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }) }).catch(() => {})
+      void fetch(API_BASE_URL + ROUTES.presence, { method: 'POST', keepalive: true, body, credentials: 'include',
+        headers: withDevKey({ 'Content-Type': 'application/json' }) }).catch(() => {})
     } catch { /* unloading: best effort; the server's 150-second window covers it */ }
     return undefined
   }
@@ -236,9 +259,10 @@ export function sendSignedOut() {
   if (Date.now() - contact <= 30 * 60_000) sendPresence({ state: 'signed_out' }, true)
 }
 
+/** The session travels as the cookie (request() sends it), so there is no token to add. Kept so callers
+ *  still say which calls need a signed-in user. */
 export function authHeaders(extra?: Record<string, string>): Record<string, string> {
-  const token = getToken()
-  return token ? { ...extra, Authorization: `Bearer ${token}` } : { ...extra }
+  return { ...extra }
 }
 
 const jsonHeaders = { 'Content-Type': 'application/json' }
@@ -419,7 +443,7 @@ export async function fetchOriginal(documentId: string, signal?: AbortSignal): P
   signal?.addEventListener('abort', onAbort)
   try {
     const response = await fetch(`${API_BASE_URL}/documents/${encodeURIComponent(documentId)}/file`, {
-      headers: withDevKey(authHeaders()), signal: controller.signal,
+      headers: withDevKey(authHeaders()), credentials: 'include', signal: controller.signal,
     })
     if (!response.ok) {
       if (response.status === 401) clearSession()
@@ -564,6 +588,7 @@ export async function queryStream(documentId: string, question: string, topK: nu
       response = await fetch(`${API_BASE_URL}${ROUTES.query}/stream`, {
         method: 'POST',
         headers: withDevKey(authHeaders({ ...jsonHeaders })),
+        credentials: 'include',
         body: JSON.stringify({ document_id: documentId, question, top_k: topK, document_ids: documentIds }),
         signal: controller.signal,
       })

@@ -34,16 +34,25 @@ const key = (env: string, what: string) => `citely.admin.${env}.${what}`
 const read = (k: string) => { try { return localStorage.getItem(k) } catch { return null } }
 const write = (k: string, v: string | null) => { try { v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v) } catch { /* private browsing */ } }
 
+// The console signs in to several environments' APIs from its own site, so it keeps the Bearer token
+// (the API's cookie belongs to the workspace sites). It lives in this tab's sessionStorage, not
+// localStorage: it ends with the tab. A token an earlier version left in localStorage moves here once.
+const sread = (k: string) => { try { return sessionStorage.getItem(k) } catch { return null } }
+const swrite = (k: string, v: string | null) => { try { v === null ? sessionStorage.removeItem(k) : sessionStorage.setItem(k, v) } catch { /* private browsing */ } }
+const setToken = (env: string, v: string | null) => { swrite(key(env, 'token'), v); write(key(env, 'token'), null) }
+
 export const tokenFor = (env: string) => {
-  const t = read(key(env, 'token'))
+  const legacy = read(key(env, 'token'))
+  if (legacy) setToken(env, legacy)
+  const t = sread(key(env, 'token'))
   if (!t) return null
   try {
     const exp = JSON.parse(atob(t.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).exp
-    if (exp * 1000 <= Date.now()) { write(key(env, 'token'), null); return null }
+    if (exp * 1000 <= Date.now()) { setToken(env, null); return null }
   } catch { return null }
   return t
 }
-export const signOutOf = (env: string) => { write(key(env, 'token'), null); write(key(env, 'email'), null); forgetEnv(env) }
+export const signOutOf = (env: string) => { setToken(env, null); write(key(env, 'email'), null); forgetEnv(env) }
 export const emailFor = (env: string) => read(key(env, 'email'))
 const trustedFor = (env: string) => read(key(env, 'trusted'))
 
@@ -62,7 +71,7 @@ async function call<T>(env: AdminEnv, path: string, init: { method?: string; bod
   if (env.id === 'dev') Object.assign(headers, withDevKey({}))   // the dev API is locked; never sent to prod or hack
   let response: Response
   try {
-    response = await fetch(env.api + path, { method: init.method ?? 'GET', headers, signal: controller.signal,
+    response = await fetch(env.api + path, { method: init.method ?? 'GET', headers, signal: controller.signal, credentials: 'omit',
       body: init.form ?? (init.body !== undefined ? JSON.stringify(init.body) : undefined) })
   } catch {
     throw new AdminError(null, `Couldn't reach ${env.name}'s server. Check your connection and try again.`)
@@ -143,7 +152,7 @@ export type SignInStep = { done: true } | { done: false; ticket: string; sentTo:
 function finish(env: AdminEnv, r: any): SignInStep {
   if (r.code_required && r.ticket) return { done: false, ticket: r.ticket, sentTo: r.sent_to || r.email }
   if (!r.access_token) throw new AdminError(null, 'Sign-in did not complete.')
-  write(key(env.id, 'token'), r.access_token)
+  setToken(env.id, r.access_token)
   write(key(env.id, 'email'), r.email)
   if (r.trusted_browser) write(key(env.id, 'trusted'), r.trusted_browser)
   return { done: true }

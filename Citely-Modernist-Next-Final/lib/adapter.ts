@@ -39,16 +39,24 @@ function browserLabel(): string {
 export type Connectivity = 'online' | 'degraded' | 'offline';
 export async function session(): Promise<Session | null> {
  try {
-  const token = api.getToken();
+  // A token stored by an earlier version is traded once for the cookie. If the API cannot be reached it
+  // stays stored for the next load, and the session below is not checked now.
+  let reachable = true;
+  try { await api.adoptStoredToken(); } catch { reachable = false; }
   const user = JSON.parse(localStorage.getItem(STORAGE_KEYS.user) || 'null');
-  if (!token || !user || JSON.parse(atob(token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/'))).exp * 1000 <= Date.now()) return null;
+  if (!user) return null;
+  // The cookie is invisible here, so the API says whether it still holds: a refusal ends the session
+  // (request() signs out on 401); an API that does not answer leaves the session as it was.
+  if (reachable) {
+   try { await api.getMe(); }
+   catch (e) { if (e instanceof api.ApiError && (e.status === 401 || e.status === 403)) return null; }
+  }
   return { user, acceptedPrivacyVersion: user.privacyPolicyAccepted ? siteConfig.privacyVersion : undefined };
  } catch { return null; }
 }
 function store(payload: AuthTokenResponse): Session {
  if (!payload.access_token) throw Error('Sign-in did not complete. Please try again.');
  const user = { id: payload.user_id, email: payload.email, status: payload.status, privacyPolicyAccepted: payload.privacy_policy_accepted };
- localStorage.setItem(STORAGE_KEYS.jwt, payload.access_token);
  localStorage.setItem(STORAGE_KEYS.user, JSON.stringify(user));
  if (payload.trusted_browser) saveTrusted(payload.email, payload.trusted_browser);
  return { user, acceptedPrivacyVersion: user.privacyPolicyAccepted ? siteConfig.privacyVersion : undefined };
@@ -90,7 +98,7 @@ export const adapter = {
  signUp: async (email: string, password: string, turnstileToken?: string) => { await api.signUpEmail(email.trim(),password,turnstileToken); },
  /** Every sign-out on this device (workspace, site header, review page,
   *  privacy prompt) comes here: the admin console shows it offline at once. */
- signOut: async () => { api.sendSignedOut(); endSession(); },
+ signOut: async () => { api.sendSignedOut(); try { await api.logout(); } finally { endSession(); } },
  oauthStart: async (provider: 'google' | 'github') => {
   const clientId = provider === 'google' ? GOOGLE_CLIENT_ID : GITHUB_CLIENT_ID;
   if (!clientId) throw Error(`${provider} authentication is not configured.`);

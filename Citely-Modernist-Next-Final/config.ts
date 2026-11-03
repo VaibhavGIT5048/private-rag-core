@@ -58,6 +58,8 @@ export const ROUTES = {
   authLoginCode: '/auth/login-code',
   authLoginCodeResend: '/auth/login-code/resend',
   me: '/me',
+  session: '/auth/session',
+  logout: '/auth/logout',
   trustedBrowsers: '/me/trusted-browsers',
   signOutEverywhere: '/me/sign-out-everywhere',
   presence: '/me/presence',
