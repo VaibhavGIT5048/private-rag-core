@@ -380,9 +380,10 @@ class UsageApiTest(Isolated):
         app.dependency_overrides[get_current_user] = lambda: self.user
         self.addCleanup(app.dependency_overrides.clear)
         self.client = TestClient(app, headers=signed_in_headers(self, self.user["id"]))
+        self.document = db.create_document(self.user["id"], "report.pdf", pages=1)
 
     def ask(self):
-        return self.client.post("/query", json={"document_id": "d1", "question": "What?"})
+        return self.client.post("/query", json={"document_id": self.document, "question": "What?"})
 
     def test_five_questions_then_a_thank_you(self):
         for _ in range(5):
@@ -444,6 +445,7 @@ class UsageApiTest(Isolated):
 
     def test_the_admin_is_never_limited(self):
         self.user = db.get_user_by_id(db.create_user("citelyapp.tech@gmail.com", email_verified=True))
+        self.document = db.create_document(self.user["id"], "report.pdf", pages=1)      # the admin's own
         for _ in range(8):
             self.assertEqual(self.ask().status_code, 200)
         snapshot = self.client.get("/me/usage").json()

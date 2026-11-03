@@ -220,10 +220,10 @@ def page_count(raw: bytes, filename: str) -> int | None:
                     return sum(1 for n in names if re.fullmatch(r"ppt/slides/slide\d+\.xml", n))
                 if name.endswith(".xlsx"):
                     return sum(1 for n in names if re.fullmatch(r"xl/worksheets/sheet\d+\.xml", n))
-                if "docProps/app.xml" in names:
+                if "docProps/app.xml" in names and archive.getinfo("docProps/app.xml").file_size <= 64 * 1024:
                     found = re.search(rb"<Pages>(\d+)</Pages>", archive.read("docProps/app.xml"))
                     return int(found.group(1)) if found else None
-                return None
+                return None            # absent, or too large to be the small summary it should be
         if name.endswith((".png", ".jpg", ".jpeg", ".webp", ".bmp", ".heif")):
             return 1
     except Exception:  # noqa: BLE001 — unreadable here; the parser decides

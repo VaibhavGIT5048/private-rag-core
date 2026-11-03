@@ -134,7 +134,7 @@ class UnverifiedAnswerTest(Base):
         h = self.headers(member)
         def respond(answer):
             return QueryResponse(request_id="r", answer=answer, sources=[], model="m", collection_name="c")
-        body = {"document_id": "d1", "question": "give me a detailed summary"}
+        body = {"document_id": db.create_document(member["id"], "a.pdf"), "question": "give me a detailed summary"}
         self.service.answer.return_value = respond(UNVERIFIED_ANSWER)
         for _ in range(4):                                             # more failures than the limit of 2
             self.assertEqual(self.client.post("/query", headers=h, json=body).status_code, 200)
@@ -149,7 +149,11 @@ class UnverifiedAnswerTest(Base):
 class UnansweredAndResetTest(Base):
     LIMITS = {"enabled": True, "uploads": 3, "questions": 2, "period": "total", "daily_uploads": 100,
               "daily_questions": 100, "max_upload_mb": 10, "max_pages": 200}
-    BODY = {"document_id": "d1", "question": "what is the price of the enterprise plan"}
+    QUESTION = "what is the price of the enterprise plan"
+
+    def body(self, member):
+        self._document = getattr(self, "_document", None) or db.create_document(member["id"], "a.pdf")
+        return {"document_id": self._document, "question": self.QUESTION}
 
     def respond(self, answer):
         from APP.schemas import QueryResponse
@@ -163,9 +167,9 @@ class UnansweredAndResetTest(Base):
         h = self.headers(member)
         self.service.answer.return_value = self.respond(LIMITED_CONTEXT)
         for _ in range(FREE_UNANSWERED_PER_DAY):
-            self.assertEqual(self.client.post("/query", headers=h, json=self.BODY).status_code, 200)
+            self.assertEqual(self.client.post("/query", headers=h, json=self.body(member)).status_code, 200)
         self.assertEqual(usage.snapshot(member)["questions"]["used"], 0)                 # all given back
-        self.client.post("/query", headers=h, json=self.BODY)                              # one more than the daily allowance of free tries
+        self.client.post("/query", headers=h, json=self.body(member))                              # one more than the daily allowance of free tries
         self.assertEqual(usage.snapshot(member)["questions"]["used"], 1)
         events = self.events("question.unanswered")
         self.assertEqual(len(events), FREE_UNANSWERED_PER_DAY + 1)

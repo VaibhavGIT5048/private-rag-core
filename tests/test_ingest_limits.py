@@ -87,6 +87,9 @@ class LeftoverUploadSweepTest(unittest.TestCase):
 
     def test_startup_runs_the_sweep(self):
         from fastapi.testclient import TestClient
+        state = main_module.app.state._state            # startup writes mocks here; put back what other tests expect
+        before = dict(state)
+        self.addCleanup(lambda: (state.clear(), state.update(before)))
         with mock.patch.object(main_module, "sweep_leftover_uploads") as swept, \
                 mock.patch.object(main_module, "RAGService"), mock.patch.object(main_module, "DependencyMonitor"):
             with TestClient(main_module.app):

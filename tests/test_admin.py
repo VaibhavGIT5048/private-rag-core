@@ -273,7 +273,8 @@ class ActivityTest(Base):
     def test_a_question_is_recorded_but_not_its_text(self):
         from APP.schemas import QueryResponse
         self.service.answer.return_value = QueryResponse(request_id="r", answer="secret answer", sources=[], model="m", collection_name="c")
-        r = self.client.post("/query", headers=self.headers(self.member), json={"document_id": "d1", "document_ids": ["d2"], "question": "private question"})
+        first, second = (db.create_document(self.member["id"], name) for name in ("a.pdf", "b.pdf"))
+        r = self.client.post("/query", headers=self.headers(self.member), json={"document_id": first, "document_ids": [second], "question": "private question"})
         self.assertEqual(r.status_code, 200)
         q = self.events("question")[0]
         self.assertEqual(q["detail"], '{"documents": 2}')

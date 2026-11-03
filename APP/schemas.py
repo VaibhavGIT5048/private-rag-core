@@ -98,13 +98,13 @@ class PresenceSignal(BaseModel):
 
 
 class QueryRequest(BaseModel):
-    document_id: str
-    question: str = Field(min_length=1)
+    document_id: str = Field(max_length=64)
+    question: str = Field(min_length=1, max_length=4000)
     top_k: int = Field(default=4, ge=1, le=20)
     # Folder-wide conversations ask across every ready document in a folder.
     # `document_id` stays the primary document — it anchors stored history and
     # the saved turn — while retrieval runs over this whole set.
-    document_ids: list[str] = Field(default_factory=list, max_length=25)
+    document_ids: list[Annotated[str, Field(max_length=64)]] = Field(default_factory=list, max_length=25)
 
 
 class QueryResponse(BaseModel):
@@ -348,26 +348,26 @@ class PptxAnchor(BaseModel):
 
 
 class AnnotationCreate(BaseModel):
-    document_id: str
-    workspace_id: str = ""
+    document_id: str = Field(max_length=64)
+    workspace_id: str = Field(default="", max_length=200)
     # "citation" is a kept answer passage; "manual-highlight" is a selection
     # the reader made themselves. Same anchoring, different provenance.
     kind: Literal["citation", "manual-highlight"]
     page_number: int = Field(ge=1)
     quote: str = Field(min_length=1, max_length=20_000)
-    citation_id: str | None = None
+    citation_id: str | None = Field(default=None, max_length=200)
     page_char_start: int | None = Field(default=None, ge=0)
     page_char_end: int | None = Field(default=None, ge=0)
-    bounding_boxes: list[BoundingBox] | None = None
-    note: str | None = None
-    extraction_version: str = ""
+    bounding_boxes: list[BoundingBox] | None = Field(default=None, max_length=500)
+    note: str | None = Field(default=None, max_length=20_000)
+    extraction_version: str = Field(default="", max_length=100)
     # Where the highlight sits in the original file, for viewers that address
     # their own units (spreadsheet cells). Optional; text highlights omit it.
     anchor: Annotated[XlsxAnchor | PptxAnchor, Field(discriminator="format")] | None = None
 
 
 class AnnotationUpdate(BaseModel):
-    note: str | None = None
+    note: str | None = Field(default=None, max_length=20_000)
     quote: str | None = Field(default=None, min_length=1, max_length=20_000)
 
 
@@ -395,7 +395,7 @@ class NoteSaveRequest(BaseModel):
     # The revision the client last read. A mismatch is a 409, never a silent
     # overwrite of someone else's edit.
     expected_revision: int = Field(default=0, ge=0)
-    workspace_id: str = ""
+    workspace_id: str = Field(default="", max_length=200)
 
 
 class Note(BaseModel):

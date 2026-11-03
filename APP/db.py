@@ -937,17 +937,30 @@ def create_chat_turn(document_id: str, owner_id: str, question: str, answer: str
     return turn_id
 
 
-def list_chat_turns(document_id: str, owner_id: str) -> list[sqlite3.Row]:
+def list_chat_turns(document_id: str, owner_id: str, limit: int | None = None, offset: int = 0) -> list[sqlite3.Row]:
+    """Oldest first. Without a limit, all of them (the answer prompt takes the last few itself)."""
+    sql = "SELECT * FROM chat_turns WHERE document_id = ? AND owner_id = ? ORDER BY created_at ASC, id ASC"
+    args: tuple = (document_id, owner_id)
+    if limit is not None:
+        sql, args = sql + " LIMIT ? OFFSET ?", (*args, limit, offset)
     with _connect() as conn:
-        return conn.execute(
-            "SELECT * FROM chat_turns WHERE document_id = ? AND owner_id = ? ORDER BY created_at ASC",
-            (document_id, owner_id),
-        ).fetchall()
+        return conn.execute(sql, args).fetchall()
 
 
 # --------------------------------------------------------------------------- #
 # Annotations — kept citations and manual highlights
 # --------------------------------------------------------------------------- #
+
+# What one account may keep. Generous for real use (a workspace record is
+# kept small by the UI), small enough that no account can fill the database.
+MAX_ANNOTATIONS_PER_CONVERSATION = 2000
+MAX_STATE_KEYS = 2000
+MAX_STATE_TOTAL_BYTES = 50 * 1024 * 1024
+NOTE_REVISIONS_KEPT = 100
+
+
+class WorkspaceQuotaExceeded(Exception):
+    """Storing this would pass a per-account workspace cap (the route answers 413)."""
 
 def create_annotation(
     owner_id: str,
@@ -969,6 +982,11 @@ def create_annotation(
     annotation_id = _new_id()
     now = _now()
     with _connect() as conn:
+        held = conn.execute(
+            "SELECT COUNT(*) AS n FROM annotations WHERE owner_id = ? AND conversation_id = ?", (owner_id, conversation_id)
+        ).fetchone()["n"]
+        if held >= MAX_ANNOTATIONS_PER_CONVERSATION:
+            raise WorkspaceQuotaExceeded("This conversation has reached its limit of saved highlights.")
         conn.execute(
             "INSERT INTO annotations (id, owner_id, workspace_id, conversation_id, document_id, kind,"
             " citation_id, page_number, quote, page_char_start, page_char_end, bounding_boxes, note,"
@@ -981,12 +999,12 @@ def create_annotation(
         return conn.execute("SELECT * FROM annotations WHERE id = ?", (annotation_id,)).fetchone()
 
 
-def list_annotations(owner_id: str, conversation_id: str) -> list[sqlite3.Row]:
+def list_annotations(owner_id: str, conversation_id: str, limit: int = 1000, offset: int = 0) -> list[sqlite3.Row]:
     with _connect() as conn:
         return conn.execute(
             "SELECT * FROM annotations WHERE owner_id = ? AND conversation_id = ?"
-            " ORDER BY document_id, page_number, page_char_start",
-            (owner_id, conversation_id),
+            " ORDER BY document_id, page_number, page_char_start, id LIMIT ? OFFSET ?",
+            (owner_id, conversation_id, limit, offset),
         ).fetchall()
 
 
@@ -1087,6 +1105,9 @@ def save_note(
         )
         if not updated.rowcount:
             raise sqlite3.IntegrityError("note revision advanced concurrently")
+        # Only the newest NOTE_REVISIONS_KEPT stay. The oldest go in the same transaction.
+        conn.execute("DELETE FROM note_revisions WHERE note_id = ? AND revision <= ?",
+                     (note_id, new_revision - NOTE_REVISIONS_KEPT))
 
     return {
         "conversation_id": conversation_id,
@@ -1098,13 +1119,13 @@ def save_note(
     }
 
 
-def list_note_revisions(owner_id: str, conversation_id: str) -> list[sqlite3.Row]:
+def list_note_revisions(owner_id: str, conversation_id: str, limit: int = 1000, offset: int = 0) -> list[sqlite3.Row]:
     with _connect() as conn:
         return conn.execute(
             "SELECT r.revision, r.content, r.created_by, r.created_at FROM note_revisions r"
             " JOIN notes n ON n.id = r.note_id"
-            " WHERE n.owner_id = ? AND n.conversation_id = ? ORDER BY r.revision DESC",
-            (owner_id, conversation_id),
+            " WHERE n.owner_id = ? AND n.conversation_id = ? ORDER BY r.revision DESC LIMIT ? OFFSET ?",
+            (owner_id, conversation_id, limit, offset),
         ).fetchall()
 
 
@@ -1182,6 +1203,15 @@ def write_state(owner_id: str, key: str, value: str, expected_revision: int) -> 
     """
     now = _now()
     with _connect() as conn:
+        held = conn.execute("SELECT COUNT(*) AS keys, COALESCE(SUM(LENGTH(value)), 0) AS bytes FROM user_state WHERE owner_id = ?",
+                            (owner_id,)).fetchone()
+        previous = conn.execute("SELECT LENGTH(value) AS size FROM user_state WHERE owner_id = ? AND key = ?",
+                                (owner_id, key)).fetchone()
+        growth = len(value) - (previous["size"] if previous else 0)
+        if previous is None and held["keys"] >= MAX_STATE_KEYS:
+            raise WorkspaceQuotaExceeded("This workspace has reached its limit of saved items.")
+        if growth > 0 and held["bytes"] + growth > MAX_STATE_TOTAL_BYTES:
+            raise WorkspaceQuotaExceeded("This workspace is out of room for saved data.")
         if expected_revision == 0:
             # A brand new key. INSERT fails if another writer got there first,
             # which is itself the conflict signal — no separate existence check.

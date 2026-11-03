@@ -13,11 +13,12 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import AsyncIterator
+import uuid
 from uuid import uuid4
 
 import structlog
 import uvicorn
-from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from slowapi import Limiter, _rate_limit_exceeded_handler
@@ -28,6 +29,7 @@ from APP.accounts import access_control as ac
 from APP.accounts import account_access as access
 from APP import auth, db
 from APP.ops import activity, jobs, request_guard, throttle
+from APP.parsers import ooxml_guard
 from APP.accounts import email_policy, presence, usage
 from APP.ops.health import DependencyMonitor
 from APP.accounts.demo_access import DemoRequest, deliver_demo_request, notify_admin_of_pending_account
@@ -80,10 +82,13 @@ from APP.schemas import (
 # A single workspace record (the catalog, or one conversation) is small JSON.
 # The cap stops a runaway client from writing megabytes into a metadata row.
 MAX_STATE_BYTES = 2_000_000
+MAX_STATE_KEY_LENGTH = 200
 
 
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+_SESSION_START_RULE = "1 per 30 minutes"
 
 # Resend cooldowns. Counted in the shared limits store (APP/ops/throttle.py),
 # so they hold across restarts, deploys and API processes, and keyed on the
@@ -586,6 +591,10 @@ def create_app() -> FastAPI:
             return
         if len(raw) > usage.max_upload_bytes():
             raise HTTPException(status_code=413, detail=f"In the demo, files can be up to {usage.max_upload_bytes() // (1024 * 1024)} MB.")
+        try:
+            ooxml_guard.preflight(raw, filename)          # page_count opens the archive, so it is checked first
+        except ooxml_guard.UnsafeDocument as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         pages = usage.page_count(raw, filename)
         if pages is not None and pages > usage.max_pages():
             raise HTTPException(status_code=413, detail=f"In the demo, documents can have up to {usage.max_pages()} pages, slides or sheets. This one has {pages}.")
@@ -627,7 +636,9 @@ def create_app() -> FastAPI:
         if payload.tab is None:
             raise HTTPException(status_code=422, detail="A tab id is required.")
         accepted = presence.signal(current_user["id"], payload.tab, payload.browser, payload.seq, payload.state)
-        if accepted and payload.first and payload.state == "active":
+        # A page can claim a first visit as often as it likes: one start per account per half hour.
+        if accepted and payload.first and payload.state == "active" and \
+                throttle.take(_SESSION_START_RULE, "session-start", throttle.private(current_user["id"])):
             activity.record("session.start", request=request, user=current_user, timezone_name=payload.timezone,
                             detail={"path": payload.path} if payload.path else None)
         return Response(status_code=204)
@@ -798,6 +809,18 @@ def create_app() -> FastAPI:
             return HTTPException(status_code=422, detail=str(exc))
         return None
 
+    def _require_owned_documents(payload: QueryRequest, current_user) -> None:
+        """Every document a question names is one of the caller's, checked before anything is
+        reserved or run. The same 404 for a stranger's, an unknown and a malformed id, so ids
+        cannot be probed."""
+        for document_id in {payload.document_id, *payload.document_ids}:
+            try:
+                uuid.UUID(document_id)
+            except ValueError:
+                raise HTTPException(status_code=404, detail="Document not found") from None
+            if db.get_document(document_id, current_user["id"]) is None:
+                raise HTTPException(status_code=404, detail="Document not found")
+
     @app.post("/query", response_model=QueryResponse)
     @limiter.shared_limit(lambda: QUERY_RATE_LIMIT, scope="query")
     async def query(
@@ -807,6 +830,7 @@ def create_app() -> FastAPI:
         x_openai_api_key: str | None = Header(default=None, alias="X-OpenAI-Api-Key"),
     ) -> QueryResponse:
         service = get_service(request)
+        await asyncio.to_thread(_require_owned_documents, payload, current_user)
         # A question counts only once it is answered: the use is taken up front
         # (so parallel requests can't exceed the limit) and given back on failure.
         day = await asyncio.to_thread(_reserve_or_429, current_user, usage.QUESTION)
@@ -836,6 +860,7 @@ def create_app() -> FastAPI:
         "status", "detail"}. Limits are checked before the stream starts, so
         "limit reached" is still an ordinary 429."""
         service = get_service(request)
+        await asyncio.to_thread(_require_owned_documents, payload, current_user)
         day = await asyncio.to_thread(_reserve_or_429, current_user, usage.QUESTION)
         loop = asyncio.get_running_loop()
         events: asyncio.Queue = asyncio.Queue()
@@ -1282,9 +1307,10 @@ def create_app() -> FastAPI:
         return service.list_documents(current_user["id"])
 
     @app.get("/documents/{document_id}/history", response_model=list[ChatTurnSummary])
-    def document_history(request: Request, document_id: str, current_user=Depends(get_current_user)) -> list[ChatTurnSummary]:
+    def document_history(request: Request, document_id: str, limit: int = Query(1000, ge=1, le=1000), offset: int = Query(0, ge=0),
+                         current_user=Depends(get_current_user)) -> list[ChatTurnSummary]:
         service = get_service(request)
-        return service.get_chat_history(document_id, current_user["id"])
+        return service.get_chat_history(document_id, current_user["id"], limit, offset)
 
     @app.delete("/documents/{document_id}", response_model=DeleteDocumentResponse)
     def delete_document(request: Request, document_id: str, current_user=Depends(get_current_user)) -> DeleteDocumentResponse:
@@ -1321,10 +1347,15 @@ def create_app() -> FastAPI:
     def write_state(
         key: str, payload: StateWriteRequest, current_user=Depends(get_current_user)
     ) -> StateWriteResult:
+        if len(key) > MAX_STATE_KEY_LENGTH:
+            raise HTTPException(status_code=422, detail="That workspace key is too long.")
         serialized = json.dumps(payload.value, separators=(",", ":"))
         if len(serialized) > MAX_STATE_BYTES:
             raise HTTPException(status_code=413, detail="This workspace record is too large to save.")
-        revision = db.write_state(current_user["id"], key, serialized, payload.revision)
+        try:
+            revision = db.write_state(current_user["id"], key, serialized, payload.revision)
+        except db.WorkspaceQuotaExceeded as exc:
+            raise HTTPException(status_code=413, detail=str(exc)) from exc
         if revision is None:
             _, current = db.read_state(current_user["id"], key)
             raise HTTPException(
@@ -1362,8 +1393,9 @@ def create_app() -> FastAPI:
         )
 
     @app.get("/conversations/{conversation_id}/annotations", response_model=list[Annotation])
-    def list_annotations(conversation_id: str, current_user=Depends(get_current_user)) -> list[Annotation]:
-        return [_annotation_from_row(r) for r in db.list_annotations(current_user["id"], conversation_id)]
+    def list_annotations(conversation_id: str, limit: int = Query(1000, ge=1, le=1000), offset: int = Query(0, ge=0),
+                         current_user=Depends(get_current_user)) -> list[Annotation]:
+        return [_annotation_from_row(r) for r in db.list_annotations(current_user["id"], conversation_id, limit, offset)]
 
     @app.post("/conversations/{conversation_id}/annotations", response_model=Annotation, status_code=201)
     def create_annotation(
@@ -1405,23 +1437,26 @@ def create_app() -> FastAPI:
             if not page or not payload.extraction_version or payload.extraction_version != page['extraction_version']:
                 raise HTTPException(status_code=409, detail="The document extraction changed. Reload it before saving the highlight.")
 
-        row = db.create_annotation(
-            current_user["id"],
-            workspace_id=payload.workspace_id,
-            conversation_id=conversation_id,
-            document_id=payload.document_id,
-            kind=payload.kind,
-            page_number=payload.page_number,
-            quote=payload.quote,
-            citation_id=payload.citation_id,
-            page_char_start=payload.page_char_start,
-            page_char_end=payload.page_char_end,
-            bounding_boxes=json.dumps([b.model_dump() for b in payload.bounding_boxes])
-            if payload.bounding_boxes else None,
-            note=payload.note,
-            extraction_version=payload.extraction_version,
-            anchor=payload.anchor.model_dump_json(exclude_none=True) if payload.anchor else None,
-        )
+        try:
+            row = db.create_annotation(
+                current_user["id"],
+                workspace_id=payload.workspace_id,
+                conversation_id=conversation_id,
+                document_id=payload.document_id,
+                kind=payload.kind,
+                page_number=payload.page_number,
+                quote=payload.quote,
+                citation_id=payload.citation_id,
+                page_char_start=payload.page_char_start,
+                page_char_end=payload.page_char_end,
+                bounding_boxes=json.dumps([b.model_dump() for b in payload.bounding_boxes])
+                if payload.bounding_boxes else None,
+                note=payload.note,
+                extraction_version=payload.extraction_version,
+                anchor=payload.anchor.model_dump_json(exclude_none=True) if payload.anchor else None,
+            )
+        except db.WorkspaceQuotaExceeded as exc:
+            raise HTTPException(status_code=413, detail=str(exc)) from exc
         return _annotation_from_row(row)
 
     @app.patch("/annotations/{annotation_id}", response_model=Annotation)
@@ -1488,13 +1523,14 @@ def create_app() -> FastAPI:
         return {"deleted": db.delete_note(current_user["id"], conversation_id)}
 
     @app.get("/conversations/{conversation_id}/notes/versions", response_model=list[NoteRevisionSummary])
-    def list_note_versions(conversation_id: str, current_user=Depends(get_current_user)) -> list[NoteRevisionSummary]:
+    def list_note_versions(conversation_id: str, limit: int = Query(1000, ge=1, le=1000), offset: int = Query(0, ge=0),
+                           current_user=Depends(get_current_user)) -> list[NoteRevisionSummary]:
         return [
             NoteRevisionSummary(
                 revision=r["revision"], content=r["content"],
                 created_by=r["created_by"], created_at=r["created_at"],
             )
-            for r in db.list_note_revisions(current_user["id"], conversation_id)
+            for r in db.list_note_revisions(current_user["id"], conversation_id, limit, offset)
         ]
 
     @app.post("/conversations/{conversation_id}/notes/versions/{revision}/restore", response_model=Note)
