@@ -5,6 +5,7 @@
 
 import { API_BASE_URL, GOOGLE_CLIENT_ID, asset } from '@/config'
 import { withDevKey } from '@/lib/dev-key.mjs'
+import { usesCookie, requestAuth } from '@/lib/admin-session.mjs'
 
 export type AdminEnv = { id: string; name: string; site: string; api: string }
 export type AccountStatus = 'approved' | 'pending' | 'declined' | 'suspended'
@@ -41,7 +42,8 @@ const sread = (k: string) => { try { return sessionStorage.getItem(k) } catch { 
 const swrite = (k: string, v: string | null) => { try { v === null ? sessionStorage.removeItem(k) : sessionStorage.setItem(k, v) } catch { /* private browsing */ } }
 const setToken = (env: string, v: string | null) => { swrite(key(env, 'token'), v); write(key(env, 'token'), null) }
 
-export const tokenFor = (env: string) => {
+// The Bearer token of an environment that keeps one (hack, and this site's own API in tests). Cookie environments never reach this.
+const bearerFor = (env: string) => {
   const legacy = read(key(env, 'token'))
   if (legacy) setToken(env, legacy)
   const t = sread(key(env, 'token'))
@@ -52,7 +54,20 @@ export const tokenFor = (env: string) => {
   } catch { return null }
   return t
 }
-export const signOutOf = (env: string) => { setToken(env, null); write(key(env, 'email'), null); forgetEnv(env) }
+// Whether this tab is signed in to the environment. A cookie environment keeps no token in the page: a non-secret
+// flag says a sign-in finished, a token an earlier version left in localStorage is removed, and the API's own
+// answer (a 401 in call()) ends the session when the cookie has expired.
+export const hasSession = (env: string) => {
+  if (!usesCookie(env)) return !!bearerFor(env)
+  write(key(env, 'token'), null)
+  return sread(key(env, 'signedin')) === '1'
+}
+export const signOutOf = (env: string) => { setToken(env, null); swrite(key(env, 'signedin'), null); write(key(env, 'email'), null); forgetEnv(env) }
+/** Signs out here and, for a cookie environment, asks the API to clear the cookie. */
+export const logoutOf = (env: AdminEnv) => {
+  if (usesCookie(env.id)) void fetch(env.api + '/auth/logout', { method: 'POST', credentials: 'include', headers: env.id === 'dev' ? withDevKey({}) : {} }).catch(() => {})
+  signOutOf(env.id)
+}
 export const emailFor = (env: string) => read(key(env, 'email'))
 const trustedFor = (env: string) => read(key(env, 'trusted'))
 
@@ -66,12 +81,13 @@ async function call<T>(env: AdminEnv, path: string, init: { method?: string; bod
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), init.timeout ?? 30_000)
   const headers: Record<string, string> = {}
-  if (init.auth !== false) { const t = tokenFor(env.id); if (t) headers.Authorization = 'Bearer ' + t }
+  const auth = requestAuth(env.id, init.auth !== false && !usesCookie(env.id) ? bearerFor(env.id) : null)
+  Object.assign(headers, auth.headers)
   if (init.body !== undefined) headers['Content-Type'] = 'application/json'
   if (env.id === 'dev') Object.assign(headers, withDevKey({}))   // the dev API is locked; never sent to prod or hack
   let response: Response
   try {
-    response = await fetch(env.api + path, { method: init.method ?? 'GET', headers, signal: controller.signal, credentials: 'omit',
+    response = await fetch(env.api + path, { method: init.method ?? 'GET', headers, signal: controller.signal, credentials: auth.credentials as RequestCredentials,
       body: init.form ?? (init.body !== undefined ? JSON.stringify(init.body) : undefined) })
   } catch {
     throw new AdminError(null, `Couldn't reach ${env.name}'s server. Check your connection and try again.`)
@@ -152,7 +168,8 @@ export type SignInStep = { done: true } | { done: false; ticket: string; sentTo:
 function finish(env: AdminEnv, r: any): SignInStep {
   if (r.code_required && r.ticket) return { done: false, ticket: r.ticket, sentTo: r.sent_to || r.email }
   if (!r.access_token) throw new AdminError(null, 'Sign-in did not complete.')
-  setToken(env.id, r.access_token)
+  if (usesCookie(env.id)) { swrite(key(env.id, 'signedin'), '1'); setToken(env.id, null) }   // the cookie holds the session
+  else setToken(env.id, r.access_token)
   write(key(env.id, 'email'), r.email)
   if (r.trusted_browser) write(key(env.id, 'trusted'), r.trusted_browser)
   return { done: true }

@@ -19,7 +19,8 @@ type Call = {env: string; path: string; at: number};
 async function twoEnvironments(page: Page, signedInto = ['prod', 'dev']) {
   await page.addInitScript(([envs, t, signed]) => {
     (window as any).process = {env: {NEXT_PUBLIC_ADMIN_ENVS: envs}};
-    for (const id of signed as string[]) { localStorage.setItem(`citely.admin.${id}.token`, t as string); localStorage.setItem(`citely.admin.${id}.email`, 'citelyapp.tech@gmail.com'); }
+    for (const id of signed as string[]) { sessionStorage.setItem(`citely.admin.${id}.signedin`, '1');   // prod and dev hold the session in the cookie: the console keeps only this flag
+     localStorage.setItem(`citely.admin.${id}.email`, 'citelyapp.tech@gmail.com'); }
   }, [JSON.stringify(ENVS), token(), signedInto]);
   const log: Call[] = [];
   const delay: Record<string, number> = {prod: 0, dev: 0};
@@ -27,7 +28,7 @@ async function twoEnvironments(page: Page, signedInto = ['prod', 'dev']) {
     const url = new URL(route.request().url()), env = url.port === '8001' ? 'dev' : 'prod', path = url.pathname;
     log.push({env, path, at: Date.now()});
     if (delay[env]) await new Promise(r => setTimeout(r, delay[env]));
-    const json = (data: any, status = 200) => route.fulfill({status, contentType: 'application/json', headers: {'access-control-allow-origin': '*'}, body: JSON.stringify(data)})
+    const json = (data: any, status = 200) => route.fulfill({status, contentType: 'application/json', headers: {'access-control-allow-origin': route.request().headers()['origin'] || '*', 'access-control-allow-credentials': 'true'}, body: JSON.stringify(data)})
       .catch(() => { /* the page went away while this answer was held back */ });
     if (path === '/health') return json({status: 'ok'});
     if (path === '/admin/overview') return json({users: {total: MEMBERS[env] + 2, members: MEMBERS[env], by_status: {approved: MEMBERS[env], pending: 1, declined: 0, suspended: 0},

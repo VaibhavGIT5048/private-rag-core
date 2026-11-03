@@ -9,7 +9,7 @@ import { ThemeButton } from "./Shell";
 import CitelyLoader from "./CitelyLoader";
 import { asset } from "@/lib/config";
 import { AdminError, FRESH_MS, adminEnvs, api, cached, emailFor, enterCode, googleCallback, googleEnabled, googleUrl, load, remember, resendCode,
-  signIn, signOutOf, tokenFor, sharedNote, type AdminEnv } from "@/lib/admin";
+  signIn, logoutOf, hasSession, sharedNote, type AdminEnv } from "@/lib/admin";
 import { whilePresent } from "@/lib/presence.mjs";
 import { capacityGuide, formatMb } from "@/lib/capacity.mjs";
 
@@ -1037,7 +1037,7 @@ function AllEnvironments({ envs, onOpen }: { envs: AdminEnv[]; onOpen: (env: str
   );
 }
 function EnvCard({ env, onOpen }: { env: AdminEnv; onOpen: () => void }) {
-  const signedIn = !!tokenFor(env.id);
+  const signedIn = !!hasSession(env.id);
   const overview = view.overview(env);
   const { data, error, reload } = useLoad<any>(signedIn ? overview : { key: `${env.id}:signed-out`, load: async () => null }, [env.id, signedIn]);
   useLiveRefresh(reload, signedIn);
@@ -1106,7 +1106,7 @@ function Console({ onSettled }: { onSettled: () => void }) {
   const all = envId === "all";
   // Confirmed as this environment's admin earlier in this tab: show it at once
   // (the check still runs, and a refusal still signs out or explains).
-  const confirmed = (id: string) => { try { return !!tokenFor(id) && sessionStorage.getItem(`citely.admin.${id}.ok`) === "1"; } catch { return false; } };
+  const confirmed = (id: string) => { try { return !!hasSession(id) && sessionStorage.getItem(`citely.admin.${id}.ok`) === "1"; } catch { return false; } };
   const state: EnvState = states[env.id] ?? (confirmed(env.id) ? "ready" : "checking");
   const setStateOf = useCallback((id: string, value: EnvState) => {
     try { value === "ready" ? sessionStorage.setItem(`citely.admin.${id}.ok`, "1") : sessionStorage.removeItem(`citely.admin.${id}.ok`); } catch { /* private browsing */ }
@@ -1179,7 +1179,7 @@ function Console({ onSettled }: { onSettled: () => void }) {
   // proves this browser holds that environment's admin session.
   const prefetch = useCallback((e: AdminEnv, s: Section, maxAgeMs: number) => {
     for (const v of SECTION_VIEWS[s](e)) {
-      load(v.key, v.load, { maxAgeMs }).then(() => { noteTrouble(e.id, ""); if (tokenFor(e.id)) setStateOf(e.id, "ready"); },
+      load(v.key, v.load, { maxAgeMs }).then(() => { noteTrouble(e.id, ""); if (hasSession(e.id)) setStateOf(e.id, "ready"); },
         (err: AdminError) => noteTrouble(e.id, err.message));
     }
   }, [noteTrouble, setStateOf]);
@@ -1198,7 +1198,7 @@ function Console({ onSettled }: { onSettled: () => void }) {
       run: () => {
         const { envId: current, section: s } = where.current;
         for (const e of envs) {
-          const signed = !!tokenFor(e.id);
+          const signed = !!hasSession(e.id);
           if (e.id !== current && signed) prefetch(e, current === "all" ? "overview" : s, 0);
           // The one on screen is checked (on opening, its signed-in check
           // covers it). One you're not signed in to elsewhere gets a single
@@ -1216,7 +1216,7 @@ function Console({ onSettled }: { onSettled: () => void }) {
   // the other signed-in environments (skipped where it was just loaded).
   useEffect(() => {
     const t = setTimeout(() => {
-      for (const e of envs) if (e.id !== envId && tokenFor(e.id)) prefetch(e, all ? "overview" : section, FRESH_MS);
+      for (const e of envs) if (e.id !== envId && hasSession(e.id)) prefetch(e, all ? "overview" : section, FRESH_MS);
     }, 500);
     return () => clearTimeout(t);
   }, [envs, envId, section, all, prefetch]);
@@ -1225,7 +1225,7 @@ function Console({ onSettled }: { onSettled: () => void }) {
   useEffect(() => {
     if (all) return;
     let live = true;
-    if (!tokenFor(env.id)) { setState("signin"); return; }
+    if (!hasSession(env.id)) { setState("signin"); return; }
     if (!confirmed(env.id)) setState("checking");
     const overview = view.overview(env);   // shared with the Overview section's own request
     load(overview.key, overview.load, { maxAgeMs: FRESH_MS }).then(() => { if (live) setState("ready"); }).catch((e: AdminError) => {
@@ -1242,14 +1242,14 @@ function Console({ onSettled }: { onSettled: () => void }) {
   useEffect(() => { if (all || (state !== "checking" && !finishing)) onSettled(); }, [all, state, finishing, onSettled]);
 
   const pick = (id: string) => { setEnvId(id); setProblem(""); };
-  const signOut = () => { signOutOf(env.id); setState("signin"); };
+  const signOut = () => { logoutOf(env); setState("signin"); };
 
   return (
     <div className={"adm adm-paper env-" + (all ? "all" : env.id)}>
       <header className="adm-top">
         <div className="adm-brand"><svg width="34" height="34" viewBox="24 24 204 208" aria-hidden="true"><path d="M208 32H108A76 76 0 0 0 32 108V148A76 76 0 0 0 108 224H208V188H108A40 40 0 0 1 68 148V108A40 40 0 0 1 108 68H208V32Z" fill="currentColor" /><path d="M172 108h48v40h-48Z" fill="#EF4D38" /></svg><span>Citely <b>Admin</b></span></div>
         <nav className="adm-envtabs" aria-label="Environment">
-          {envs.map((e) => <button key={e.id} className={envId === e.id ? "on" : ""} aria-current={envId === e.id ? "page" : undefined} onClick={() => pick(e.id)}>{e.name}{tokenFor(e.id) ? <i className={"adm-dot" + (trouble[e.id] ? " warn" : "")} aria-label={trouble[e.id] ? `signed in; last check failed: ${trouble[e.id]}` : "signed in"} title={trouble[e.id] || undefined} /> : null}</button>)}
+          {envs.map((e) => <button key={e.id} className={envId === e.id ? "on" : ""} aria-current={envId === e.id ? "page" : undefined} onClick={() => pick(e.id)}>{e.name}{hasSession(e.id) ? <i className={"adm-dot" + (trouble[e.id] ? " warn" : "")} aria-label={trouble[e.id] ? `signed in; last check failed: ${trouble[e.id]}` : "signed in"} title={trouble[e.id] || undefined} /> : null}</button>)}
           {envs.length > 1 && <button className={all ? "on" : ""} aria-current={all ? "page" : undefined} onClick={() => pick("all")}>All environments</button>}
         </nav>
         <div className="adm-top-end">
