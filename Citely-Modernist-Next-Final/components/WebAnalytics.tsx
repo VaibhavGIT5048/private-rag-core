@@ -3,17 +3,13 @@
 // account data. Loaded once per page load, in the browser, so a visitor
 // never calls the API. Pages whose address can carry a one-time code or
 // token (sign-in return, password reset, email links) are never counted, and
-// neither is the admin console.
+// neither is the admin console: only the public pages listed in lib/analytics-pages.mjs are.
 import { useEffect } from "react";
 import { usePathname } from "next/navigation";
+import { countsPage } from "@/lib/analytics-pages.mjs";
 
 const TOKEN = process.env.NEXT_PUBLIC_CF_BEACON_TOKEN || "";
-const NEVER = ["/auth/callback", "/reset-password", "/verify-email", "/admin"];
-
-export const countsPage = (path: string) => {
-  const p = path.replace(/\/+$/, "") || "/";
-  return !NEVER.some((n) => p === n || p.startsWith(n + "/"));
-};
+export { countsPage };
 
 export function WebAnalytics() {
   const path = usePathname();

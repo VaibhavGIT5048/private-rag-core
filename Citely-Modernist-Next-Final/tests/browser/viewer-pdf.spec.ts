@@ -158,3 +158,17 @@ test('the document keeps its place when the workspace redraws', async ({page}) =
   await page.waitForTimeout(500);
   expect(await top()).toBe(1500);
 });
+
+test('opening a PDF trips no Content-Security-Policy violation (pdf.js must not need eval)', async ({page}) => {
+  await page.addInitScript(() => {
+    (window as any).__violations = [];
+    document.addEventListener('securitypolicyviolation', e => (window as any).__violations.push(`${e.violatedDirective} ${e.blockedURI}`));
+  });
+  const state = await setup(page);
+  await page.goto('studio.html?desk=doc9&space=org');
+  await expect(page.locator('[data-page-text]')).toHaveText('Plain notes text.');
+  await open(page, state);
+  await expect(viewer(page).locator('canvas.pdf-canvas').first()).toBeVisible();
+  await expect(viewer(page).locator('section.pdf-page').nth(0).locator('.pdf-text')).toContainText('Enterprise sales led the growth.');
+  expect(await page.evaluate(() => (window as any).__violations)).toEqual([]);
+});

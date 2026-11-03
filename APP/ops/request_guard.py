@@ -19,6 +19,7 @@ are the exact ones.
 
 from __future__ import annotations
 
+import hmac
 import json
 from typing import Awaitable, Callable
 
@@ -42,6 +43,27 @@ async def _answer(send: Send, status: int, detail: str, headers: list[tuple[byte
     await send({"type": "http.response.start", "status": status,
                 "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode()), *headers]})
     await send({"type": "http.response.body", "body": body})
+
+
+class DevKeyGate:
+    """Dev only (DEV_API_KEY set): refuses a request without the secret X-Dev-Key header, whatever its
+    path. A second layer behind Caddy's lock (deploy/oracle/site-block.sh), so the lock never depends on
+    Caddy and this API reading a path alike. Only the exact /health and /ready stay open."""
+
+    def __init__(self, app, *, key: Callable[[], str]):
+        self.app, self.key = app, key
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        secret = self.key()
+        kind = scope["type"]
+        if not secret or kind == "lifespan" or (kind == "http" and (scope["method"] == "OPTIONS" or scope["path"] in UNLIMITED_PATHS)):
+            return await self.app(scope, receive, send)
+        given = dict(scope.get("headers") or []).get(b"x-dev-key", b"")
+        if not hmac.compare_digest(given, secret.encode()):
+            if kind == "websocket":
+                return await send({"type": "websocket.close", "code": 1008})
+            return await _answer(send, 403, "Forbidden")
+        await self.app(scope, receive, send)
 
 
 class DefaultLimit:

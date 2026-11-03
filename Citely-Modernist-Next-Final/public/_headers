@@ -1,0 +1,6 @@
+# Response headers for the Cloudflare Pages sites (dev, hack, admin). GitHub Pages (production) ignores this file.
+/*
+  X-Frame-Options: DENY
+  Content-Security-Policy: frame-ancestors 'none'
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin

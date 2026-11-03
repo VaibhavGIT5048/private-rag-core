@@ -64,7 +64,7 @@ retention terms before promising full erasure.
 | Cloudflare Web Analytics | Cloudflare | Page views from the visitor's browser (no account data); we read the counts back | `static.cloudflareinsights.com`, `CLOUDFLARE_ANALYTICS_TOKEN` |
 | UptimeRobot | UptimeRobot | Nothing about users; we read uptime numbers | `api.uptimerobot.com`, `UPTIMEROBOT_READONLY_KEY` |
 | Google Fonts | Google | The reader's IP, when they open one of our emails | `fonts.googleapis.com` |
-| Oracle Cloud VM | Oracle, Frankfurt | Everything stored: API, SQLite, Qdrant, Redis, originals, backups, container logs | `DATABASE_URL`, `DATABASE_ADMIN_URL`, `APP_ROLE_PASSWORD`, `QDRANT_URL`, `QDRANT_API_KEY`, `REDIS_URL`, `REDIS_STATE_URL`, `JWT_SECRET_KEY` |
+| Oracle Cloud VM | Oracle, Frankfurt | Everything stored: API, SQLite, Qdrant, Redis, originals, backups, container logs | `DATABASE_URL`, `DATABASE_ADMIN_URL`, `APP_ROLE_PASSWORD`, `QDRANT_URL`, `QDRANT_API_KEY`, `REDIS_URL`, `REDIS_STATE_URL`, `JWT_SECRET_KEY`, `DEV_API_KEY` (dev only: the API refuses requests without it) |
 | Cloudflare Pages | Cloudflare | Dev, hack and admin sites: static files only | `ADMIN_CONSOLE_URL`, `APP_PUBLIC_URL` |
 | GitHub Pages | GitHub | Prod website: static files only | `vaibhavgit5048.github.io` |
 | GitHub (code and CI) | GitHub | Source, build logs, deploy secrets. A runner on the VM calls out to GitHub. No user data | none |

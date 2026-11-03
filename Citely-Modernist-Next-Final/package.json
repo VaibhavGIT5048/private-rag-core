@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "node scripts/build-studio.mjs --development && next dev",
-    "build": "node scripts/build-studio.mjs && next build",
+    "build": "node scripts/build-studio.mjs && next build && node scripts/add-csp.mjs",
     "typecheck": "tsc --noEmit",
     "test": "node --test tests/*.test.mjs",
     "test:browser": "playwright test"

@@ -11,6 +11,7 @@ import CitelyLoader from "./CitelyLoader";
 import { ThemeButton, useSession } from "./Shell";
 import { Turnstile, TURNSTILE_SITE_KEY } from "./Turnstile";
 import { passwordChecks, passwordStrength } from "@/lib/password-rules.mjs";
+import { pendingEmail, rememberPendingEmail } from "@/lib/pending-email.mjs";
 
 const RETRY_AFTER_RESTART =
   "The server didn’t answer in time. It is answering now — please try again.";
@@ -256,7 +257,8 @@ export function SignIn() {
           setCaptcha("");
           setCaptchaReset((n) => n + 1);
         }
-        router.push("/verify-email?email=" + encodeURIComponent(email.trim()));
+        rememberPendingEmail(email);
+        router.push("/verify-email");
         return;
       }
       let result;
@@ -451,7 +453,16 @@ export function AccountPage({
   const query = useSearchParams(),
     router = useRouter(),
     { setSession } = useSession();
-  const [email, setEmail] = useState(query.get("email") || ""),
+  // From an older link (/verify-email?email=...) or from the sign-up in this tab; the address is not kept in the page address.
+  const [known] = useState(() => query.get("email") || (kind === "verify" ? pendingEmail() : ""));
+  useEffect(() => {
+    // An address that arrived in the page address is moved to this tab's storage and taken out of the address.
+    if (kind === "verify" && query.get("email")) {
+      rememberPendingEmail(query.get("email") as string);
+      window.history.replaceState(null, "", window.location.pathname);
+    }
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const [email, setEmail] = useState(known),
     [code, setCode] = useState(""),
     [password, setPassword] = useState(""),
     [confirm, setConfirm] = useState(""),
@@ -588,7 +599,7 @@ export function AccountPage({
         <form onSubmit={submit}>
           <fieldset disabled={busy}>
             {(kind === "forgot" ||
-              (kind === "verify" && !query.get("email"))) && (
+              (kind === "verify" && !known)) && (
               <EmailField value={email} onChange={setEmail} />
             )}{" "}
             {kind === "verify" && (

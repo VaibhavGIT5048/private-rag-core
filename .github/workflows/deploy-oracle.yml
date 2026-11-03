@@ -34,7 +34,6 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 concurrency:
   # One deploy per environment at a time; a newer one waits, and none is cancelled halfway.
@@ -46,19 +45,23 @@ env:
 
 jobs:
   image:
+    permissions:
+      contents: read
+      packages: write
     name: Find the arm64 image${{ inputs.target == 'dev' && ' (or build it)' || ' tested on dev' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
+      digest: ${{ steps.digest.outputs.digest }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Image tag
         id: tag
         run: echo "tag=$(.github/scripts/image-tag.sh)-arm64" | tee -a "$GITHUB_OUTPUT"
 
-      - uses: docker/login-action@v4
+      - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -87,7 +90,7 @@ jobs:
           fi
 
       # Builder image from a mirror, with one retry (see ci.yml).
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
         with:
           driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
         id: buildx
@@ -96,14 +99,14 @@ jobs:
       - name: Wait before retrying buildx setup
         if: steps.buildx.outcome == 'failure'
         run: sleep 30
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
         with:
           driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
         if: steps.buildx.outcome == 'failure'
 
       - name: Build the arm64 API image
         if: inputs.target == 'dev' && steps.exists.outputs.exists != 'true'
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           file: docker/Dockerfile.api
@@ -126,12 +129,39 @@ jobs:
         if: inputs.target == 'dev' && steps.exists.outputs.exists != 'true'
         run: docker push "$IMAGE:${{ steps.tag.outputs.tag }}"
 
+      - name: Record the image's digest
+        # A tag can be moved to another image after it was tested; a digest cannot. The deploy
+        # runs this digest, and prod refuses a tag that no longer points at what ran on dev.
+        id: digest
+        run: |
+          digest_of() { docker buildx imagetools inspect "$1" --format '{{json .Manifest}}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["digest"])'; }
+          TAG="${{ steps.tag.outputs.tag }}"
+          DIGEST=$(digest_of "$IMAGE:$TAG")
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::Could not read the digest of $IMAGE:$TAG ('$DIGEST')"; exit 1; }
+          if [ "${{ inputs.target }}" = prod ]; then
+            TESTED=$(digest_of "$IMAGE:$TAG-devok")
+            if [ "$TESTED" != "$DIGEST" ]; then
+              echo "::error::$TAG now points at $DIGEST, which differs from the one that ran on dev ($TESTED). Prod only takes the image that ran on dev."
+              exit 1
+            fi
+          fi
+          echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
+          echo "Deploying $IMAGE@$DIGEST"
+
   deploy:
+    permissions:
+      contents: read
+      packages: write
     name: Deploy to ${{ inputs.target }} on Oracle
     needs: image
     # The runner on the VM (deploy/oracle/README.md). It only ever runs code that is
     # already on develop or main: never a pull request's code.
-    if: github.event_name != 'pull_request'
+    # And only for the branch this environment is built from, so no other branch's workflow run can
+    # reach the VM's deploy rights (the runner holds the Docker socket and both environments' secrets).
+    if: >-
+      github.event_name != 'pull_request' &&
+      ((inputs.target == 'dev' && github.ref == 'refs/heads/develop') ||
+       (inputs.target == 'prod' && github.ref == 'refs/heads/main'))
     runs-on: [self-hosted, linux, ARM64, citely-oracle]
     timeout-minutes: 20
     # Production can also require approval: Settings → Environments → oracle-prod.
@@ -140,9 +170,10 @@ jobs:
       url: ${{ inputs.target == 'prod' && 'https://api.citelyapp.tech' || 'https://dev-api.citelyapp.tech' }}
     env:
       TAG: ${{ needs.image.outputs.tag }}
+      DIGEST: ${{ needs.image.outputs.digest }}
       HOST: ${{ inputs.target == 'prod' && 'api.citelyapp.tech' || 'dev-api.citelyapp.tech' }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Never put an older commit over a newer one
         # Two merges can finish their deploys in either order. If the commit already live
@@ -164,7 +195,7 @@ jobs:
             echo "stale=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - uses: docker/login-action@v4
+      - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4
         if: steps.guard.outputs.stale != 'true'
         with:
           registry: ghcr.io
@@ -181,7 +212,7 @@ jobs:
           CLOUDFLARE_ANALYTICS_TOKEN: ${{ secrets.CLOUDFLARE_ANALYTICS_TOKEN }}
           # Uptime checks watch production only, so only it reads them.
           UPTIMEROBOT_READONLY_KEY: ${{ inputs.target == 'prod' && secrets.UPTIMEROBOT_READONLY_KEY || '' }}
-        run: deploy/oracle/deploy.sh "${{ inputs.target }}" "$IMAGE:$TAG"
+        run: deploy/oracle/deploy.sh "${{ inputs.target }}" "$IMAGE@$DIGEST"
 
       - name: Label the image with its environment
         # :oracle-dev / :oracle-prod point at what each environment runs, and <tag>-devok
@@ -189,8 +220,8 @@ jobs:
         # cleanup job never deletes an image labelled oracle-dev or oracle-prod.
         if: steps.guard.outputs.stale != 'true'
         run: |
-          docker buildx imagetools create -t "$IMAGE:oracle-${{ inputs.target }}" "$IMAGE:$TAG"
-          if [ "${{ inputs.target }}" = dev ]; then docker buildx imagetools create -t "$IMAGE:$TAG-devok" "$IMAGE:$TAG"; fi
+          docker buildx imagetools create -t "$IMAGE:oracle-${{ inputs.target }}" "$IMAGE@$DIGEST"
+          if [ "${{ inputs.target }}" = dev ]; then docker buildx imagetools create -t "$IMAGE:$TAG-devok" "$IMAGE@$DIGEST"; fi
 
       - name: Sign out of the registry
         if: always()

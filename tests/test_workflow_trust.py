@@ -1,0 +1,122 @@
+"""Who can do what in the GitHub workflows (lint, since the workflows themselves only run on GitHub).
+
+- Every third-party action is pinned to a commit, not a tag someone can move.
+- Every workflow starts read-only; a job that needs more asks for it itself.
+- The runner on the VM (it can deploy dev and prod) is named by the deploy workflow only, and only runs for
+  the branch that environment is built from.
+- A job that runs develop's code never holds the right to publish production (Pages, OIDC) and never builds
+  the artifact production serves.
+"""
+import re
+import unittest
+from pathlib import Path
+
+import yaml
+
+WORKFLOWS = Path(__file__).resolve().parent.parent / ".github" / "workflows"
+RUNNER_LABEL = "citely-oracle"
+
+
+def load(path: Path) -> dict:
+    return yaml.safe_load(path.read_text())
+
+
+def every() -> list[tuple[Path, dict]]:
+    return [(p, load(p)) for p in sorted(WORKFLOWS.glob("*.yml"))]
+
+
+def steps_of(job: dict) -> list[dict]:
+    return job.get("steps") or []
+
+
+def checks_out(job: dict, ref: str) -> bool:
+    return any(str(s.get("uses", "")).startswith("actions/checkout") and (s.get("with") or {}).get("ref") == ref for s in steps_of(job))
+
+
+class PinnedActionsTests(unittest.TestCase):
+    def test_every_action_is_pinned_to_a_commit(self):
+        for path, workflow in every():
+            for name, job in workflow["jobs"].items():
+                for use in [job.get("uses", "")] + [str(s.get("uses", "")) for s in steps_of(job)]:
+                    if not use or use.startswith("./"):
+                        continue
+                    self.assertRegex(use, r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}$", f"{path.name} / {name}: {use}")
+
+
+class ReadOnlyByDefaultTests(unittest.TestCase):
+    def test_every_workflow_grants_nothing_but_reading_at_the_top(self):
+        for path, workflow in every():
+            granted = workflow.get("permissions")
+            self.assertIsNotNone(granted, f"{path.name} has no top-level permissions block (GitHub's default may be wider)")
+            writes = {k: v for k, v in (granted or {}).items() if v != "read"}
+            allowed = {}
+            self.assertEqual(writes, allowed, path.name)
+
+
+class RunnerTests(unittest.TestCase):
+    def test_only_the_deploy_workflow_names_the_runner(self):
+        for path, _ in every():
+            if path.name != "deploy-oracle.yml":
+                self.assertNotIn(RUNNER_LABEL, path.read_text(), path.name)
+
+    def test_the_deploy_job_runs_only_for_the_branch_its_environment_is_built_from(self):
+        job = load(WORKFLOWS / "deploy-oracle.yml")["jobs"]["deploy"]
+        self.assertIn(RUNNER_LABEL, str(job["runs-on"]))
+        condition = " ".join(str(job["if"]).split())
+        self.assertIn("(inputs.target == 'dev' && github.ref == 'refs/heads/develop')", condition)     # dev only from develop
+        self.assertIn("(inputs.target == 'prod' && github.ref == 'refs/heads/main')", condition)       # prod only from main
+        self.assertTrue(condition.startswith("github.event_name != 'pull_request' &&"), condition)
+        self.assertEqual(condition.count("github.ref"), 2)                                              # no other way in
+
+
+class DeployByDigestTests(unittest.TestCase):
+    def setUp(self):
+        self.workflow = load(WORKFLOWS / "deploy-oracle.yml")
+
+    def test_the_image_job_records_the_digest_of_what_it_found_or_built(self):
+        self.assertIn("digest", self.workflow["jobs"]["image"]["outputs"])
+
+    def test_the_deploy_uses_that_digest_not_the_movable_tag(self):
+        deploy = next(s for s in steps_of(self.workflow["jobs"]["deploy"]) if "deploy.sh" in str(s.get("run", "")))
+        self.assertIn("@", deploy["run"])
+        self.assertIn("DIGEST", deploy["run"])
+        self.assertNotRegex(deploy["run"], r'IMAGE:\$TAG"')
+
+    def test_prod_refuses_an_image_whose_tag_no_longer_points_at_what_ran_on_dev(self):
+        text = (WORKFLOWS / "deploy-oracle.yml").read_text()
+        self.assertIn("-devok", text)
+        self.assertRegex(text, r"differs from the one that ran on dev")
+
+
+class FrontendTrustTests(unittest.TestCase):
+    def setUp(self):
+        self.jobs = load(WORKFLOWS / "deploy-frontend.yml")["jobs"]
+
+    def publish_rights(self, job: dict) -> set[str]:
+        return {k for k, v in (job.get("permissions") or {}).items() if k in ("pages", "id-token") and v == "write"}
+
+    def test_a_job_that_runs_develops_code_cannot_publish_production(self):
+        for name, job in self.jobs.items():
+            if checks_out(job, "develop"):
+                self.assertEqual(self.publish_rights(job), set(), name)
+
+    def test_the_job_that_builds_what_production_serves_never_runs_develops_code(self):
+        for name, job in self.jobs.items():
+            if any(str(s.get("uses", "")).startswith("actions/upload-pages-artifact") for s in steps_of(job)):
+                self.assertFalse(checks_out(job, "develop"), name)
+                self.assertTrue(checks_out(job, "main"), name)
+
+    def test_the_cloudflare_publish_token_is_not_in_the_job_that_builds_production(self):
+        for name, job in self.jobs.items():
+            if checks_out(job, "main"):
+                self.assertFalse("CLOUDFLARE_PAGES_TOKEN" in yaml.safe_dump(job), f"{name} holds the Cloudflare token")
+
+    def test_only_the_job_that_publishes_pages_may_write_pages(self):
+        writers = [n for n, j in self.jobs.items() if self.publish_rights(j)]
+        self.assertEqual(len(writers), 1)
+        self.assertTrue(any("deploy-pages" in str(s.get("uses", "")) for s in steps_of(self.jobs[writers[0]])))
+        self.assertFalse(any(str(s.get("uses", "")).startswith("actions/checkout") for s in steps_of(self.jobs[writers[0]])))
+
+
+if __name__ == "__main__":
+    unittest.main()

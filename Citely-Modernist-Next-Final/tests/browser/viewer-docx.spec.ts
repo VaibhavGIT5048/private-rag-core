@@ -8,6 +8,7 @@ import {expectFlashThenGone, expectNoBorders} from './highlight-style';
 // extracted from it — what a deployed document's pages.json contains.
 const FX = path.join(__dirname, '..', 'fixtures', 'docx');
 const DOCX = readFileSync(path.join(FX, 'sample.docx'));
+const ALT_CHUNK = readFileSync(path.join(FX, 'altchunk.docx'));      // sample.docx plus embedded HTML that tries to run script
 const PAGE = readFileSync(path.join(FX, 'sample.azure.txt'), 'utf8');
 const span = (q: string) => { const s = PAGE.indexOf(q); return {page_char_start: s, page_char_end: s + q.length, quote: q}; };
 const QA = 'CITATION_TARGET_A: operating cash flow was 8.4 million dollars.';
@@ -15,7 +16,7 @@ const QB = 'CITATION_TARGET_B: enterprise revenue 62%';          // inside a tab
 const QC = 'CITATION_TARGET_C: principal planning risks are slower cycles.';
 const cite = (id: string, q: string) => ({citation_id: id, document_id: 'doc1', evidence_role: 'cited', page: 1, content: q, extraction_version: 'v1', ...span(q)});
 
-type Opts = {hasOriginal?: boolean; compatible?: boolean; fileStatus?: number; pagesText?: string; attachFlow?: boolean; uploadLater?: boolean; folder?: boolean};
+type Opts = {hasOriginal?: boolean; compatible?: boolean; fileStatus?: number; pagesText?: string; attachFlow?: boolean; uploadLater?: boolean; folder?: boolean; file?: Buffer};
 async function setup(page: Page, o: Opts = {}) {
   const state: any = {uploaded: !o.uploadLater, annotations: [] as any[], attachCalls: [] as string[], fileRequests: 0, viewerRequests: 0, hasOriginal: o.hasOriginal ?? true, compatible: o.compatible ?? true};
   page.on('request', r => { if (r.url().includes('/viewers/docx.js')) state.viewerRequests++; });
@@ -30,7 +31,7 @@ async function setup(page: Page, o: Opts = {}) {
     if (p === '/documents' && !state.uploaded) return json([{id: 'doc2', filename: 'Notes.txt', pages: 1, ingested_at: '2026-10-01', has_original: true, original_compatible: true}]);
     if (p === '/documents') return json([{id: 'doc1', filename: 'Alpha report.docx', pages: 1, ingested_at: '2026-10-01', has_original: state.hasOriginal, original_compatible: state.hasOriginal ? state.compatible : null},
                                          {id: 'doc2', filename: 'Notes.txt', pages: 1, ingested_at: '2026-10-01', has_original: true, original_compatible: true}]);
-    if (p === '/documents/doc1/file') { state.fileRequests++; return o.fileStatus ? json({detail: 'nope'}, o.fileStatus) : route.fulfill({status: 200, contentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', body: DOCX}); }
+    if (p === '/documents/doc1/file') { state.fileRequests++; return o.fileStatus ? json({detail: 'nope'}, o.fileStatus) : route.fulfill({status: 200, contentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', body: o.file ?? DOCX}); }
     if (p === '/documents/doc1/original') {
       const confirm = (req.postData() || '').includes('name="confirm"\r\n\r\ntrue');
       state.attachCalls.push(confirm ? 'confirm' : 'check');
@@ -81,6 +82,15 @@ test('a .docx with its original renders as a document, lazily, with real heading
   await expect(page.locator('.original-docx [role=heading][aria-level="1"]').first()).toHaveText('Heading One');
   await expect(page.locator('.original-docx [role=heading][aria-level="2"]').first()).toHaveText('Heading Two');
   expect(errors).toEqual([]);
+});
+
+test('HTML embedded in a .docx (altChunk) never becomes a frame or runs script in the workspace', async ({page}) => {
+  await setup(page, {file: ALT_CHUNK});
+  await page.goto('studio.html?desk=doc1&space=org');
+  await expect(page.locator('.original-docx section.docx').first()).toBeVisible();
+  await page.waitForTimeout(500);
+  await expect(page.locator('.original-docx iframe')).toHaveCount(0);        // the proof: no frame is made for the embedded HTML (a frame's script would set its own window's flag, not this one's)
+  await expect(page.locator('.original-docx')).toContainText('Heading One');   // the rest of the document still renders
 });
 
 test('citations highlight exactly their passage in the original, including a table cell', async ({page}) => {
