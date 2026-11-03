@@ -128,6 +128,11 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
       else data = challengeOr(body?.email, body?.trusted_browser ? [body.trusted_browser] : []);
     }
     else if (path === '/auth/signup') { status = opts.signupStatus || 201; data = status < 300 ? {detail: 'Verification code sent'} : {detail: 'Service unavailable'}; }
+    else if (path === '/auth/verify-otp') {
+      if (body?.code !== '123456') { status = 400; data = {detail: 'Invalid or expired code'}; }
+      else data = signedInAs(body?.email || 'test@example.com');
+    }
+    else if (path === '/auth/resend-otp') { status = 202; data = {detail: 'If that account needs verification, a new code has been sent'}; }
     else if (path === '/auth/google/callback' || path === '/auth/github/callback')
       data = challengeOr('oauth@example.com', body?.trusted_browsers || []);
     else if (path === '/auth/login-code') {

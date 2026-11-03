@@ -26,6 +26,7 @@ class FolderQueryTests(unittest.TestCase):
             return [(Document(page_content=f"Evidence in {ident}", metadata={"source": "same-name.pdf", "page": 1}), 0.5)]
         with patch('APP.rag.service.hybrid_retrieve', side_effect=retrieve), \
              patch('APP.rag.service.expand_with_neighbors_scored', side_effect=lambda **kw: kw['results']), \
+             patch('APP.rag.service.db.get_document', side_effect=lambda ident, owner: {'id': ident, 'owner_id': owner}), \
              patch('APP.rag.service.db.list_chat_turns', return_value=[]), \
              patch('APP.rag.service.db.create_chat_turn'):
             result = service.answer('owner-a', QueryRequest(document_id='one', document_ids=['two', 'one'], question='Compare the sources'))
@@ -36,9 +37,11 @@ class FolderQueryTests(unittest.TestCase):
     def test_unowned_single_document_cannot_be_queried(self):
         service = RAGService.__new__(RAGService)
         service.chat_provider = Mock(chat_model="test")
-        service._load_document_artifacts = Mock(side_effect=FileNotFoundError('Document not found'))
-        with self.assertRaises(FileNotFoundError):
-            service.answer('owner-b', QueryRequest(document_id='private', question='Summarize'))
+        service._load_document_artifacts = Mock(side_effect=AssertionError('an unowned document must never be loaded'))
+        with patch('APP.rag.service.db.get_document', return_value=None):          # owner-b does not own it
+            with self.assertRaises(FileNotFoundError):
+                service.answer('owner-b', QueryRequest(document_id='private', question='Summarize'))
+        service._load_document_artifacts.assert_not_called()
 
 
 class WorkspaceStorageTests(unittest.TestCase):

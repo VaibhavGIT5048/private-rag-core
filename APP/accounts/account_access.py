@@ -18,6 +18,7 @@ LOGIN_EMAIL_CODE
 from __future__ import annotations
 
 import hashlib
+import hmac
 import os
 import secrets
 from datetime import datetime, timedelta, timezone
@@ -29,7 +30,9 @@ from APP import db
 
 LOGIN_CODE_MINUTES = 10
 MAX_LOGIN_CODE_ATTEMPTS = 5
-_TICKET_PURPOSE = "citely-login-code"
+_TICKET_TYPE = "login_ticket"
+_TICKET_AUDIENCE = "citely-login-code"
+_TICKET_KEY_LABEL = b"citely-login-ticket-key-v1"
 
 
 def access_mode() -> str:
@@ -66,29 +69,32 @@ def mask_email(email: str) -> str:
 
 # --------------------------------------------------------------------------- #
 # Sign-in tickets: what the browser holds between "password right" and "code
-# right". A ticket alone signs nobody in.
+# right". A ticket alone signs nobody in: it is signed with its own key,
+# derived from JWT_SECRET_KEY, so it never verifies as a session token (and a
+# session token never verifies as a ticket), whatever claims either carries.
 # --------------------------------------------------------------------------- #
 
-def _secret() -> str:
+def _ticket_key() -> str:
     from APP.auth.service import _jwt_secret
-    return _jwt_secret()
+    return hmac.new(_jwt_secret().encode("utf-8"), _TICKET_KEY_LABEL, hashlib.sha256).hexdigest()
 
 
 def make_ticket(user_id: str, code_id: str) -> str:
     now = datetime.now(timezone.utc)
-    claims = {"purpose": _TICKET_PURPOSE, "sub": user_id, "cid": code_id, "iat": now,
+    claims = {"typ": _TICKET_TYPE, "aud": _TICKET_AUDIENCE, "sub": user_id, "cid": code_id, "iat": now,
               "exp": now + timedelta(minutes=LOGIN_CODE_MINUTES)}
-    return jwt.encode(claims, _secret(), algorithm="HS256")
+    return jwt.encode(claims, _ticket_key(), algorithm="HS256")
 
 
 def read_ticket(ticket: str) -> tuple[str, str] | None:
     try:
-        claims = jwt.decode(ticket, _secret(), algorithms=["HS256"])
+        claims = jwt.decode(ticket, _ticket_key(), algorithms=["HS256"], audience=_TICKET_AUDIENCE,
+                            options={"require": ["typ", "aud", "sub", "cid", "iat", "exp"]})
     except jwt.PyJWTError:
         return None
-    if claims.get("purpose") != _TICKET_PURPOSE:
+    if claims["typ"] != _TICKET_TYPE or not isinstance(claims["sub"], str) or not isinstance(claims["cid"], str):
         return None
-    return claims.get("sub"), claims.get("cid")
+    return claims["sub"], claims["cid"]
 
 
 # --------------------------------------------------------------------------- #

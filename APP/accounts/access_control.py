@@ -19,6 +19,7 @@ Settings (environment, never code):
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import os
 import re
@@ -39,15 +40,20 @@ _DATA = Path(__file__).resolve().parent.parent / "auth" / "lists"   # not "data"
 # --------------------------------------------------------------------------- #
 
 def client_ip(request) -> str:
-    """The visitor's address. Behind Azure Container Apps every connection
-    comes from the ingress proxy, which appends the real client address as the
-    last X-Forwarded-For entry (earlier entries are whatever the client sent,
-    so they are not trusted)."""
-    forwarded = request.headers.get("x-forwarded-for", "")
-    hops = [h.strip() for h in forwarded.split(",") if h.strip()]
-    if hops:
-        return hops[-1]
-    return request.client.host if request.client else "unknown"
+    """The visitor's address. uvicorn has already put it in request.client,
+    taking X-Forwarded-For only from a connection on the Caddy network
+    (FORWARDED_ALLOW_IPS, set by the deploy), so no header is read here. An
+    IPv6 visitor usually holds a whole /64, so that block is one visitor."""
+    host = request.client.host if request.client else ""
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return host or "unknown"
+    if address.version == 6 and address.ipv4_mapped is not None:
+        return str(address.ipv4_mapped)                # "::ffff:1.2.3.4" is the IPv4 visitor, not one shared /64
+    if address.version == 6:
+        return str(ipaddress.ip_network(f"{address}/64", strict=False))
+    return host
 
 
 # --------------------------------------------------------------------------- #

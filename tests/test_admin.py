@@ -22,6 +22,7 @@ from APP import admin, auth, db
 from APP.ops import activity
 from APP.accounts import presence
 from APP.main import app, limiter
+from tests.signup_helpers import SIGNUP_ID
 
 STRONG = "Velvet-Harbor-73x"
 SECRET = "test-only-secret-key-not-for-production"
@@ -48,7 +49,7 @@ class Base(unittest.TestCase):
         db.init_db()
         limiter.reset()
         import APP.main as main_module
-        main_module._otp_last_sent.clear()
+        main_module.throttle.reset()
         presence.reset()
         admin.storage_walk.clear()
         self.service = Mock()
@@ -120,10 +121,10 @@ class HeldSignupTest(Base):
 
     def signup(self, code="123456"):
         with patch("APP.main.auth.generate_otp_code", return_value=code):
-            return self.client.post("/auth/signup", json={"email": "judge@example.org", "password": STRONG})
+            return self.client.post("/auth/signup", json={"signup_id": SIGNUP_ID, "email": "judge@example.org", "password": STRONG})
 
     def verify(self, code):
-        return self.client.post("/auth/verify-otp", json={"email": "judge@example.org", "code": code})
+        return self.client.post("/auth/verify-otp", json={"signup_id": SIGNUP_ID, "email": "judge@example.org", "code": code})
 
     def test_no_account_exists_until_the_code_is_entered(self):
         self.assertEqual(self.signup().status_code, 201)
@@ -157,9 +158,9 @@ class HeldSignupTest(Base):
     def test_resend_issues_a_new_code_for_a_held_sign_up_only(self):
         self.signup("111111")
         import APP.main as main_module
-        main_module._otp_last_sent.clear()
+        main_module.throttle.reset()
         with patch("APP.main.auth.generate_otp_code", return_value="222222"):
-            self.assertEqual(self.client.post("/auth/resend-otp", json={"email": "judge@example.org"}).status_code, 202)
+            self.assertEqual(self.client.post("/auth/resend-otp", json={"signup_id": SIGNUP_ID, "email": "judge@example.org"}).status_code, 202)
         self.assertEqual(self.verify("111111").status_code, 400)
         self.assertEqual(self.verify("222222").status_code, 200)
 
@@ -272,7 +273,8 @@ class ActivityTest(Base):
     def test_a_question_is_recorded_but_not_its_text(self):
         from APP.schemas import QueryResponse
         self.service.answer.return_value = QueryResponse(request_id="r", answer="secret answer", sources=[], model="m", collection_name="c")
-        r = self.client.post("/query", headers=self.headers(self.member), json={"document_id": "d1", "document_ids": ["d2"], "question": "private question"})
+        first, second = (db.create_document(self.member["id"], name) for name in ("a.pdf", "b.pdf"))
+        r = self.client.post("/query", headers=self.headers(self.member), json={"document_id": first, "document_ids": [second], "question": "private question"})
         self.assertEqual(r.status_code, 200)
         q = self.events("question")[0]
         self.assertEqual(q["detail"], '{"documents": 2}')

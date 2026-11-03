@@ -46,7 +46,7 @@ Rolling back by hand: `deploy.sh <env> <older image>` on the VM.
 ## One-time setup on the VM (already done unless noted)
 1. Docker, firewall (80/443 open in the security list and in iptables, saved
    with `netfilter-persistent`), swap, the LVM volumes in `/etc/fstab` (`nofail`),
-   and `/srv/citely-<env>/{app-data,qdrant,backups}`. `app-data` must be owned by
+   and `/srv/citely-<env>/{app-data,qdrant,backups,redis-state}` (`redis-state`: added Nov 2026 for shared rate limits). `app-data` must be owned by
    **uid 1000**, the image's appuser (`sudo chown -R 1000:1000 .../app-data`). On this
    VM uid 1000 is Oracle's `opc` account and `ubuntu` is 1001, so a folder owned by
    `ubuntu` is not writable by the app; `deploy.sh` refuses to start in that case.
@@ -70,6 +70,9 @@ Rolling back by hand: `deploy.sh <env> <older image>` on the VM.
 2. Copy `rag.db` and `documents/` from its Azure Files share into
    `/srv/citely-<env>/app-data/` (while nothing writes to the Azure copy), then
    restart the API: `docker compose -p citely-<env> -f compose.app.yml restart api`.
+   A manual compose command needs the variables deploy.sh sets, including the edge network's
+   range (the API trusts X-Forwarded-For only from it):
+   `export EDGE_NETWORK=citely-edge-<env> EDGE_SUBNET=$(docker network inspect citely-edge-<env> -f '{{range .IPAM.Config}}{{.Subnet}}{{end}}')`.
 3. Copy the vectors: run `migrate_qdrant.py` in the API container with the
    Qdrant Cloud URL and key and the collection name (see the script's docstring).
    It exits non-zero unless both sides hold the same number of points.

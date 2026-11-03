@@ -1,0 +1,39 @@
+"""Whether a request's work has started paid calls (an OCR service, a language model).
+
+A use that is reserved up front is given back when the work fails, but not once a paid
+call has started: a failure after it still cost money, and "make it fail after the paid
+call" must not be free use of the service (APP/accounts/usage.py release).
+
+`track()` starts watching one request, `mark()` says a paid call is about to happen. Parsing
+runs in a child process (APP/parsers/isolation.py), which cannot share memory with the
+request: there `mark()` writes one byte to a pipe the parent passed down (CITELY_PAID_FD),
+and the parent marks the request when it reads it, even if the child was killed afterwards.
+"""
+
+from __future__ import annotations
+
+import contextvars
+import os
+
+_box = contextvars.ContextVar("citely_paid_work", default=None)
+CHILD_FD = "CITELY_PAID_FD"
+
+
+def track() -> dict:
+    """Starts watching one request. Call in the thread or task that will do the work."""
+    box = {"paid": False}
+    _box.set(box)
+    return box
+
+
+def mark() -> None:
+    """A paid call is about to be made."""
+    box = _box.get()
+    if box is not None:
+        box["paid"] = True
+    fd = os.environ.get(CHILD_FD)
+    if fd:
+        try:
+            os.write(int(fd), b"P")
+        except OSError:
+            pass            # the parent closed its end: it has already stopped listening

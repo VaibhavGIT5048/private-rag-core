@@ -18,6 +18,7 @@ OWNED = ("documents", "answer_cache", "chat_turns", "annotations", "notes", "use
 # Rows reached through a parent: visible only when the parent row is (the parent's policy applies inside).
 CHILD = {
     "note_revisions": "EXISTS (SELECT 1 FROM notes p WHERE p.id = note_revisions.note_id)",
+    "evidence_inventoried": "EXISTS (SELECT 1 FROM evidence_files p WHERE p.document_id = evidence_inventoried.document_id)",
     "evidence_regions": "EXISTS (SELECT 1 FROM evidence_files p WHERE p.document_id = evidence_regions.document_id)",
     "evidence_records": "EXISTS (SELECT 1 FROM evidence_regions p WHERE p.id = evidence_records.region_id)",
     "evidence_jobs": "EXISTS (SELECT 1 FROM evidence_files p WHERE p.document_id = evidence_jobs.document_id)",

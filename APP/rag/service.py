@@ -27,7 +27,7 @@ from APP.rag.streaming import StreamGate
 from APP.rag.evidence import (selected_evidence, source_for, bounded_absence, checked_quotes, verified_excerpt_answer, near_quote,
                               pin_summary_citations,
                               LIMITED_CONTEXT, UNVERIFIED_ANSWER)
-from APP.parsers import parse_document
+from APP.parsers import isolation, ooxml_guard
 from APP.extraction import store as evidence_store
 from APP.extraction.worker import enabled as enrichment_enabled
 from APP.providers import (
@@ -73,6 +73,9 @@ _CONTEXT_TOKENIZER = tiktoken.get_encoding("cl100k_base")
 # What the model replies when a summary has nothing to work from.
 NO_CONTENT = "NO_CONTENT"
 MAX_CONTEXT_TOKENS = int(os.getenv("MAX_CONTEXT_TOKENS", "6000"))
+# Each chunk is one paid embedding and one index entry. A 300-page report is
+# about 1,000; past this a document is refused before anything is embedded.
+MAX_CHUNKS_PER_DOCUMENT = int(os.getenv("MAX_CHUNKS_PER_DOCUMENT", "10000"))
 REWRITE_HISTORY_TURNS = 3
 
 # Retrieval deliberately returns overlapping chunks, and neighbour expansion
@@ -177,26 +180,14 @@ class RAGService:
 
     def _load_upload_to_docs(self, filename: str, raw_bytes: bytes) -> tuple[list[Document], str]:
         """Extracts text via the parser router, returning the documents and
-        which parser produced them.
+        which parser produced them. Runs in a memory-capped child process
+        (APP/parsers/isolation.py): the bytes are an untrusted person's.
 
         Replaces the old pdf-or-decode-as-text branch, which silently treated
         every non-PDF as UTF-8 — a .docx or .xlsx arrived as binary mojibake
         that was then embedded and indexed as if it were content.
         """
-        if enrichment_enabled():
-            from APP.parsers.adapters import LocalPdfParser
-            from APP.parsers.pptx_native import LocalPptxParser
-            from APP.parsers.xlsx_native import LocalXlsxParser
-            from APP.parsers.docx_native import LocalDocxParser
-            parser = {'.pptx': LocalPptxParser, '.xlsx': LocalXlsxParser, '.docx': LocalDocxParser,
-                      '.pdf': LocalPdfParser}.get(Path(filename).suffix.lower())
-            if parser:
-                instance = parser()
-                return instance.parse(raw_bytes, filename), instance.name
-            if Path(filename).suffix.lower() in ('.png','.jpg','.jpeg','.webp','.bmp','.tiff'):
-                return [], 'visual-inventory'
-        result = parse_document(raw_bytes, filename)
-        return result.documents, result.parser
+        return isolation.run("APP.parsers.upload:load", filename, raw_bytes)
 
     def _embed_all(self, texts: list[str]) -> list[list[float]]:
         """Computes every chunk's embedding once; the same vectors are reused
@@ -247,10 +238,10 @@ class RAGService:
                     f"{usage.storage_limit_bytes() // (1024 * 1024)} MB storage limit."
                 )
 
+        ooxml_guard.preflight(raw_bytes, filename)       # before any parser or inspection opens an archive
         inventory = None
         if enrichment_enabled():
-            from APP.extraction.inventory import inspect
-            inventory = inspect(raw_bytes, filename)
+            inventory = isolation.run("APP.extraction.inventory:inspect", raw_bytes, filename)
         docs, parser_used = self._load_upload_to_docs(filename, raw_bytes)
         _mark("parse_ms")
         if not docs and not (inventory and inventory.visuals):
@@ -268,6 +259,9 @@ class RAGService:
         else:
             chunks = chunk_documents(docs, chunk_size=chunk_size, chunk_overlap=chunk_overlap)
         _mark("chunk_ms")
+        if len(chunks) > MAX_CHUNKS_PER_DOCUMENT:
+            raise ValueError(f"{filename} is too long to index here: it makes {len(chunks):,} passages, "
+                             f"and the limit is {MAX_CHUNKS_PER_DOCUMENT:,}. Try splitting it into smaller files.")
 
         # Compute every chunk's embedding once, up front — feeds both the
         # quality-gate overlap check and indexing below, collapsing what
@@ -571,6 +565,7 @@ class RAGService:
 
         turns_text = "\n".join(f"Q: {t['question']}\nA: {t['answer']}" for t in history[-REWRITE_HISTORY_TURNS:])
         prompt = build_rewrite_payload(question, turns_text)
+        usage.paid()
         try:
             rewritten = chat_provider.complete(prompt, max_tokens=100, temperature=0).strip()
             return rewritten or question
@@ -713,6 +708,12 @@ class RAGService:
         for extra in request.document_ids:
             if extra not in target_ids:
                 target_ids.append(extra)
+
+        # Every id must be one of this owner's documents, whatever the route checked: a turn
+        # saved against someone else's document would also block them from deleting it.
+        for document_id in target_ids:
+            if db.get_document(document_id, owner_id) is None:
+                raise FileNotFoundError(f"No document {document_id}")
 
         artifacts = []
         for document_id in target_ids:
@@ -994,14 +995,14 @@ class RAGService:
         version = 'legacy-preview-' + hashlib.sha256(json.dumps(preview, ensure_ascii=False).encode()).hexdigest()[:20]
         return [{"page": p, "text": text, "extraction_version": version} for p, text in preview.items()]
 
-    def get_chat_history(self, document_id: str, owner_id: str) -> list[ChatTurnSummary]:
+    def get_chat_history(self, document_id: str, owner_id: str, limit: int | None = None, offset: int = 0) -> list[ChatTurnSummary]:
         return [
             ChatTurnSummary(
                 id=row["id"], question=row["question"], answer=row["answer"],
                 sources=[SourceChunk(**s) for s in json.loads(row["sources_json"] or "[]")],
                 created_at=row["created_at"],
             )
-            for row in db.list_chat_turns(document_id, owner_id)
+            for row in db.list_chat_turns(document_id, owner_id, limit, offset)
         ]
 
     def remove_document(self, document_id: str, owner_id: str) -> bool:
@@ -1234,6 +1235,7 @@ class RAGService:
         normal question. If Azure rejects the grounded request, return the
         already-retrieved, cited source excerpts instead.
         """
+        usage.paid()          # the model call: a failure from here keeps the question used
         if not kept:
             return "I couldn't find enough information in the retrieved passages to answer that.", False
         try:

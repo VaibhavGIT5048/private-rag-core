@@ -55,6 +55,7 @@ retention terms before promising full erasure.
 | Azure Document Intelligence | Microsoft, Central India | Whole files or page images (OCR fallback) | `AZURE_DOC_INTEL_ENDPOINT`, `AZURE_DOC_INTEL_KEY` |
 | Mistral OCR | Mistral AI | Whole PDFs and images (OCR) | `api.mistral.ai`, `MISTRAL_API_KEY` |
 | Cloudflare Workers AI | Cloudflare | Chunk text and questions, to make vectors | `api.cloudflare.com`, `CLOUDFLARE_API_TOKEN` |
+| Datadog (monitoring) | Datadog, EU site (Frankfurt) | Counts and timings only: requests by route template and status, refusals (too large, locked, rate-limited), email failures, budget warnings, dependency up or down; the VM's CPU, memory and disk; container names and memory. Never an email address, IP address, token, question, answer or document content (`tests/test_metrics.py` checks the packets). Logs, traces and process lists are switched off | `datadoghq.eu`, `DD_API_KEY` (on the VM only, `/opt/citely/datadog.env`), `STATSD_HOST` |
 | Jev (Typesafe) | Typesafe | File name and the first part of each file's text | `api.typesafe.ai`, `JEV_URL`, `TYPESAFE_API_KEY` |
 | Azure Communication Services | Microsoft, data location India | Recipient address and message: sign-in codes, reset links, admin notices | `ACS_PRIMARY_CONNECTION_STRING` |
 | Google sign-in | Google | Sign-in code exchange; returns the user's email | `accounts.google.com`, `oauth2.googleapis.com`, `www.googleapis.com`, `GOOGLE_CLIENT_SECRET` |
@@ -63,7 +64,7 @@ retention terms before promising full erasure.
 | Cloudflare Web Analytics | Cloudflare | Page views from the visitor's browser (no account data); we read the counts back | `static.cloudflareinsights.com`, `CLOUDFLARE_ANALYTICS_TOKEN` |
 | UptimeRobot | UptimeRobot | Nothing about users; we read uptime numbers | `api.uptimerobot.com`, `UPTIMEROBOT_READONLY_KEY` |
 | Google Fonts | Google | The reader's IP, when they open one of our emails | `fonts.googleapis.com` |
-| Oracle Cloud VM | Oracle, Frankfurt | Everything stored: API, SQLite, Qdrant, Redis, originals, backups, container logs | `DATABASE_URL`, `DATABASE_ADMIN_URL`, `APP_ROLE_PASSWORD`, `QDRANT_URL`, `QDRANT_API_KEY`, `REDIS_URL`, `JWT_SECRET_KEY` |
+| Oracle Cloud VM | Oracle, Frankfurt | Everything stored: API, SQLite, Qdrant, Redis, originals, backups, container logs | `DATABASE_URL`, `DATABASE_ADMIN_URL`, `APP_ROLE_PASSWORD`, `QDRANT_URL`, `QDRANT_API_KEY`, `REDIS_URL`, `REDIS_STATE_URL`, `JWT_SECRET_KEY` |
 | Cloudflare Pages | Cloudflare | Dev, hack and admin sites: static files only | `ADMIN_CONSOLE_URL`, `APP_PUBLIC_URL` |
 | GitHub Pages | GitHub | Prod website: static files only | `vaibhavgit5048.github.io` |
 | GitHub (code and CI) | GitHub | Source, build logs, deploy secrets. A runner on the VM calls out to GitHub. No user data | none |
@@ -100,12 +101,13 @@ SQLite, one file per environment on the VM. Every row below is keyed by `owner_i
 | `events` | Activity: type, user, email, country, timezone |
 | `evidence_files` | One row per document with page images |
 | `evidence_regions` | Page regions and their saved image paths |
+| `evidence_inventoried` | Which documents had their pictures inventoried (a marker, no content) |
 | `evidence_records` | Text read from those regions |
 | `evidence_jobs` | The queue of OCR jobs |
 | `extraction_charges` | OCR spend ledger |
 | `extraction_cache` | OCR results keyed by image hash |
 
-Other stores: Qdrant (chunk text and vectors, per owner), Redis (a cache of parsed documents, no persistence),
+Other stores: Qdrant (chunk text and vectors, per owner), Redis (a cache of parsed documents, no persistence), a second Redis for rate limits and cooldowns (counters only, saved to disk, each key expiring with its window; keys hold a keyed hash, never an email address or IP),
 the originals folder `data/documents/`, and container and Caddy logs on the VM.
 
 ## Gaps found while tracing

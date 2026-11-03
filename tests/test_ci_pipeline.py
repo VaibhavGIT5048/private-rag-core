@@ -138,6 +138,26 @@ class BackendTestsRunAgainstPostgres(unittest.TestCase):
         self.assertIn("pg_isready", flat(self.job["services"]["postgres"]["options"]))
 
 
+class BackendTestsRunAgainstRedis(unittest.TestCase):
+    """Rate limits and cooldowns run on Redis in every deployed environment (APP/ops/throttle.py); without a
+    server in CI the shared-store test would pass by skipping."""
+
+    def setUp(self):
+        self.job = workflow("ci.yml")["jobs"]["backend-tests"]
+
+    def test_the_backend_job_has_a_healthy_redis(self):
+        redis = self.job["services"]["redis"]
+        self.assertTrue(str(redis["image"]).startswith("redis:7"))
+        self.assertIn("redis-cli ping", flat(redis["options"]))
+
+    def test_both_runs_check_the_shared_store_and_one_runs_the_suite_on_redis(self):
+        for name in ("Run unit tests", "Run unit tests on PostgreSQL"):
+            step = next(s for s in self.job["steps"] if s.get("name") == name)
+            self.assertTrue(step["env"]["CITELY_TEST_REDIS_URL"].startswith("redis://"), name)
+        step = next(s for s in self.job["steps"] if s.get("name") == "Run unit tests on PostgreSQL")
+        self.assertTrue(step["env"]["REDIS_STATE_URL"].startswith("redis://"))
+
+
 class DeployToolsRunOnTheirNode(unittest.TestCase):
     """The deploy workflow runs the pinned wrangler; a Node older than wrangler's
     minimum makes every publish fail at once (it did with wrangler 4 on Node 20)."""

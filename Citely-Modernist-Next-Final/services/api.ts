@@ -4,6 +4,7 @@
 
 import { clearSnapshots } from '@/lib/snapshot.mjs'
 import { withDevKey } from '@/lib/dev-key.mjs'
+import { currentSignupId, newSignupId } from '@/lib/signup-id.mjs'
 import { API_BASE_URL, BYO_OPENAI_KEY_HEADER, ROUTES, STORAGE_KEYS, TIMEOUTS, asset } from '@/config'
 import type {
   AccountStatus,
@@ -274,7 +275,8 @@ export function signUpEmail(email: string, password: string, turnstileToken?: st
   return request<{ detail: string }>(ROUTES.authSignup, {
     method: 'POST',
     headers: jsonHeaders,
-    body: JSON.stringify({ email, password, turnstile_token: turnstileToken || undefined }),
+    // A new id for this sign-up, kept for the verify page (lib/signup-id.mjs).
+    body: JSON.stringify({ email, password, signup_id: newSignupId(), turnstile_token: turnstileToken || undefined }),
     timeout: TIMEOUTS.auth,
     skipAuthRedirect: true,
   })
@@ -284,7 +286,7 @@ export function verifyOtp(email: string, code: string) {
   return request<AuthTokenResponse>(ROUTES.authVerifyOtp, {
     method: 'POST',
     headers: jsonHeaders,
-    body: JSON.stringify({ email, code }),
+    body: JSON.stringify({ email, code, signup_id: currentSignupId() }),
     timeout: TIMEOUTS.auth,
     skipAuthRedirect: true,
   })
@@ -294,7 +296,7 @@ export function resendOtp(email: string) {
   return request<{ detail: string }>(ROUTES.authResendOtp, {
     method: 'POST',
     headers: jsonHeaders,
-    body: JSON.stringify({ email }),
+    body: JSON.stringify({ email, signup_id: currentSignupId() }),
     timeout: TIMEOUTS.auth,
     skipAuthRedirect: true,
   })

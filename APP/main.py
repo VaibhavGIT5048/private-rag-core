@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import hashlib
 import os
@@ -12,11 +13,13 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import AsyncIterator
+import uuid
 from uuid import uuid4
 
+import openai
 import structlog
 import uvicorn
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from slowapi import Limiter, _rate_limit_exceeded_handler
@@ -26,7 +29,8 @@ from slowapi.errors import RateLimitExceeded
 from APP.accounts import access_control as ac
 from APP.accounts import account_access as access
 from APP import auth, db
-from APP.ops import activity, jobs
+from APP.ops import activity, jobs, metrics, request_guard, throttle
+from APP.parsers import ooxml_guard
 from APP.accounts import email_policy, presence, usage
 from APP.ops.health import DependencyMonitor
 from APP.accounts.demo_access import DemoRequest, deliver_demo_request, notify_admin_of_pending_account
@@ -79,42 +83,82 @@ from APP.schemas import (
 # A single workspace record (the catalog, or one conversation) is small JSON.
 # The cap stops a runaway client from writing megabytes into a metadata row.
 MAX_STATE_BYTES = 2_000_000
+MAX_STATE_KEY_LENGTH = 200
 
 
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
-# In-memory OTP resend cooldown — Phase 1's stopgap ahead of Phase 2's
-# general slowapi rate limiting; OTP endpoints are a standing abuse target
-# regardless of overall traffic, so this can't wait for Phase 2 to land.
-_otp_last_sent: dict[str, float] = {}
-_otp_send_lock = threading.Lock()
+_SESSION_START_RULE = "1 per 30 minutes"
+# Answers that mean a limit or a cap did its job: counted by route so a spike shows up (413 too large, 423 locked, 429 limited).
+_REFUSED_STATUSES = frozenset({413, 423, 429})
+
+# Resend cooldowns. Counted in the shared limits store (APP/ops/throttle.py),
+# so they hold across restarts, deploys and API processes, and keyed on the
+# inbox (canonical address), so a "+tag" or a Gmail dot is the same inbox.
 OTP_RESEND_COOLDOWN_SECONDS = 60
-# Wrong codes allowed for one held sign-up before it is discarded.
-MAX_CODE_ATTEMPTS = 5
-
-
-def _claim_otp_slot(email_address: str) -> float | None:
-    """Claims the right to send a code to this address now, or returns None
-    if one went out within the cooldown. Claimed before sending, under a
-    lock: checking first and recording after the email left let presses
-    arriving in between each send a code (seen as 2-4 codes for 4 presses)."""
-    with _otp_send_lock:
-        last = _otp_last_sent.get(email_address)
-        now = time.monotonic()
-        if last is not None and now - last < OTP_RESEND_COOLDOWN_SECONDS:
-            return None
-        _otp_last_sent[email_address] = now
-        return now
-
-# Same reasoning, same shape, for password-reset requests.
-_reset_last_sent: dict[str, float] = {}
 RESET_RESEND_COOLDOWN_SECONDS = 60
+_CODE_COOLDOWN = f"1 per {OTP_RESEND_COOLDOWN_SECONDS} seconds"
+_RESET_COOLDOWN = f"1 per {RESET_RESEND_COOLDOWN_SECONDS} seconds"
+# A held sign-up's budget (APP/db.py hold_pending_signup). Wrong guesses at one
+# code; wrong guesses in all; codes emailed in all; and its lifetime from the
+# first request, after which it is gone and the inbox may start again.
+MAX_CODE_ATTEMPTS = 5
+MAX_PENDING_ATTEMPTS = 10
+MAX_PENDING_SENDS = 5
+PENDING_SIGNUP_MINUTES = 30
+# Wrong sign-in codes an account may make before its codes lock, and for how long.
+CODE_LOCK_THRESHOLD = 10
+CODE_LOCK_MINUTES = 30
+CODE_LOCKED_DETAIL = "Too many wrong codes. Try again in 30 minutes."
+# Guesses at a sign-up code, and requests for a new one, per visitor.
+OTP_RATE_LIMIT = os.getenv("OTP_RATE_LIMIT", "10/minute;30/hour")
+# Wrong passwords per address (whether or not it has an account, so the lock
+# itself never says which addresses do) before sign-in pauses.
+LOGIN_FAILURE_RULE = "5 per 15 minutes"
+LOGIN_LOCKED_DETAIL = "Too many failed attempts. Try again in a few minutes."
+# The "your account uses Google or GitHub" notice, per address.
+OAUTH_NOTICE_RULE = "1 per day"
 
+
+@functools.lru_cache(maxsize=1)
+def _stand_in_password_hash() -> str:
+    """A hash of a random password, made once: login checks against it when
+    the address has no password, so that path costs the same bcrypt work."""
+    return auth.hash_password(secrets.token_urlsafe(32))
+
+
+def _signup_handle(signup_id: str) -> str:
+    return hashlib.sha256(signup_id.encode("utf-8")).hexdigest()
+
+
+def _pending_budget() -> dict:
+    return {"code_minutes": otp_email.OTP_EXPIRY_MINUTES, "lifetime_minutes": PENDING_SIGNUP_MINUTES,
+            "max_sends": MAX_PENDING_SENDS, "max_attempts": MAX_PENDING_ATTEMPTS}
+
+
+def _claim_signup_code(email_address: str) -> bool:
+    """Claims the right to email a sign-up code to this inbox now; False if
+    one went out within the cooldown. Claimed atomically before sending, so
+    presses arriving together cannot each send a code."""
+    return throttle.take(_CODE_COOLDOWN, "signup-code", throttle.private(ac.canonical_email(email_address)))
+
+
+def _release_signup_code(email_address: str) -> None:
+    """Nothing went out after all: the next press may try again."""
+    throttle.give_back(_CODE_COOLDOWN, "signup-code", throttle.private(ac.canonical_email(email_address)))
+
+# Each is one allowance shared by its two routes (an upload and a sample, an
+# answer and a streamed answer), so switching route never doubles it.
 INGEST_RATE_LIMIT = os.getenv("INGEST_RATE_LIMIT", "10/hour")
 QUERY_RATE_LIMIT = os.getenv("QUERY_RATE_LIMIT", "60/hour")
+EVIDENCE_RATE_LIMIT = os.getenv("EVIDENCE_RATE_LIMIT", "20/hour")        # reading pictures is paid work
+# Every caller's allowance across all routes (APP/ops/request_guard.py), far
+# above what the app itself sends: presence every 3 minutes, the shell every
+# minute, the admin console every 30 seconds.
+DEFAULT_RATE_LIMIT = os.getenv("DEFAULT_RATE_LIMIT", "300/minute;5000/hour")
 LOGIN_RATE_LIMIT = os.getenv("LOGIN_RATE_LIMIT", "10/minute")
-PASSWORD_RESET_RATE_LIMIT = os.getenv("PASSWORD_RESET_RATE_LIMIT", "5/minute")
+PASSWORD_RESET_RATE_LIMIT = os.getenv("PASSWORD_RESET_RATE_LIMIT", "5/minute;20/hour")
 # New accounts per visitor address per day. Generous enough for a shared
 # network (an event's Wi-Fi), tight enough to stop mass sign-ups.
 SIGNUP_RATE_LIMIT = os.getenv("SIGNUP_RATE_LIMIT", "20/day")
@@ -130,6 +174,41 @@ DISABLE_API_DOCS = os.getenv("DISABLE_API_DOCS", "false").strip().lower() in ("1
 # doesn't blow up memory — but it still costs disk, network and embedding
 # time. This is the same bound both /ingest routes read from raw_bytes.
 MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", str(50 * 1024 * 1024)))
+
+# How every upload is cut into passages. The server's choice, never the
+# caller's: each passage is one paid embedding.
+INGEST_CHUNK_SIZE = 1000
+INGEST_CHUNK_OVERLAP = 150
+INGEST_QUALITY_THRESHOLD = 4.0
+
+# Request body caps (APP/ops/request_guard.py), enforced before anything is
+# parsed. Room is left for the JSON or multipart wrapping around each limit.
+_UPLOAD_PATHS = frozenset({"/ingest/async", "/admin/samples"})
+_DEFAULT_BODY_BYTES = 1024 * 1024
+_ENVELOPE_BYTES = 64 * 1024
+
+
+def request_guard_caps(method: str, path: str) -> int:
+    if path in _UPLOAD_PATHS:
+        return MAX_UPLOAD_BYTES + 1024 * 1024
+    if path.startswith("/state/"):
+        return MAX_STATE_BYTES + _ENVELOPE_BYTES
+    if path.startswith("/conversations/") and path.endswith("/notes"):
+        return NoteSaveRequest.model_fields["content"].metadata[0].max_length * 4 + _ENVELOPE_BYTES   # 4 bytes per character at most
+    return _DEFAULT_BODY_BYTES
+
+
+def _signed_in(scope) -> bool:
+    """A valid session token, checked before an upload is read. Only the
+    signature and expiry: the route still does the full check."""
+    authorization = Request(scope).headers.get("authorization", "")
+    if not authorization.startswith("Bearer "):
+        return False
+    try:
+        auth.decode_access_token(authorization.removeprefix("Bearer ").strip())
+    except Exception:
+        return False
+    return True
 
 # Bump this to re-prompt every signed-in user for consent, even ones who
 # already accepted an older version — db.has_accepted_privacy_policy compares
@@ -167,13 +246,14 @@ def _rate_limit_key(request: Request) -> str:
             return auth.decode_access_token(authorization.removeprefix("Bearer ").strip())["sub"]
         except Exception:
             pass
-    # Behind the ingress proxy every connection has the proxy's address, so
-    # this must be the visitor's (last X-Forwarded-For hop), or one limit
-    # would be shared by everyone who isn't signed in.
-    return ac.client_ip(request)
+    # The visitor's address as uvicorn resolved it behind Caddy (see
+    # ac.client_ip). Hashed: the limits store never holds an IP address.
+    return "ip:" + throttle.private(ac.client_ip(request))
 
 
-limiter = Limiter(key_func=_rate_limit_key)
+# Counted in the same shared store as the cooldowns (APP/ops/throttle.py). A
+# moving window: a burst straddling a window boundary cannot get double.
+limiter = Limiter(key_func=_rate_limit_key, storage_uri=throttle.STORAGE_URI, strategy="moving-window")
 
 
 structlog.configure(
@@ -208,9 +288,33 @@ def _init_database() -> None:
         db.init_db()
 
 
+_SPOOL_PREFIXES = ("citely-upload-", "citely-sample-")
+_LEFTOVER_AFTER_SECONDS = 3600
+
+
+def sweep_leftover_uploads(folder: str | None = None) -> int:
+    """Removes upload and sample spools left by a process that stopped mid-job.
+    Only ones older than an hour: a job still running elsewhere keeps its file."""
+    folder = folder or tempfile.gettempdir()
+    cutoff = time.time() - _LEFTOVER_AFTER_SECONDS
+    removed = 0
+    for entry in os.scandir(folder):
+        if entry.name.startswith(_SPOOL_PREFIXES) and entry.is_file(follow_symlinks=False):
+            try:
+                if entry.stat(follow_symlinks=False).st_mtime < cutoff:
+                    os.unlink(entry.path)
+                    removed += 1
+            except FileNotFoundError:
+                pass
+    return removed
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     _init_database()
+    leftovers = sweep_leftover_uploads()
+    if leftovers:
+        logger.warning("leftover_uploads_removed", count=leftovers)
     service = RAGService()
     app.state.rag_service = service
     from APP.extraction.worker import Worker, enabled
@@ -256,6 +360,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if app.state.categorize_backlog:
             app.state.categorize_backlog.stop()
         activity.requests_counter.stop()
+        otp_email.drain(timeout=10)                  # queued sign-up codes and reset links go out first
         logger.info("shutdown_complete")
 
 
@@ -283,6 +388,13 @@ def create_app() -> FastAPI:
     app.state.limiter = limiter
     app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
+    # Registered before the logging middleware below, so they run inside it: every
+    # refusal is still logged and counted, and CORS (added last) still wraps it.
+    app.add_middleware(request_guard.BodyLimit, caps=request_guard_caps,
+                       needs_caller=lambda path: path in _UPLOAD_PATHS, caller_ok=_signed_in)
+    app.add_middleware(request_guard.DefaultLimit, rule=lambda: DEFAULT_RATE_LIMIT,
+                       key=lambda scope: _rate_limit_key(Request(scope)))
+
     @app.middleware("http")
     async def request_context_middleware(request: Request, call_next):
         request_id = request.headers.get("X-Request-ID", str(uuid4()))
@@ -309,6 +421,12 @@ def create_app() -> FastAPI:
             duration_ms = round((time.perf_counter() - start) * 1000, 2)
             status_code = getattr(response, "status_code", 500)
             activity.requests_counter.add(request.url.path, status_code)
+            # By route template ("/documents/{document_id}"), never the real path, which holds ids.
+            route = getattr(request.scope.get("route"), "path", None) or "unmatched"
+            metrics.incr("api.requests", route=route, status_class=f"{status_code // 100}xx")
+            metrics.timing("api.request_ms", duration_ms, route=route)
+            if status_code in _REFUSED_STATUSES:
+                metrics.incr("api.refused", route=route, status=status_code)
             if response is not None:
                 response.headers["X-Request-ID"] = request_id
                 response.headers["X-Content-Type-Options"] = "nosniff"
@@ -483,6 +601,10 @@ def create_app() -> FastAPI:
             return
         if len(raw) > usage.max_upload_bytes():
             raise HTTPException(status_code=413, detail=f"In the demo, files can be up to {usage.max_upload_bytes() // (1024 * 1024)} MB.")
+        try:
+            ooxml_guard.preflight(raw, filename)          # page_count opens the archive, so it is checked first
+        except ooxml_guard.UnsafeDocument as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         pages = usage.page_count(raw, filename)
         if pages is not None and pages > usage.max_pages():
             raise HTTPException(status_code=413, detail=f"In the demo, documents can have up to {usage.max_pages()} pages, slides or sheets. This one has {pages}.")
@@ -524,19 +646,18 @@ def create_app() -> FastAPI:
         if payload.tab is None:
             raise HTTPException(status_code=422, detail="A tab id is required.")
         accepted = presence.signal(current_user["id"], payload.tab, payload.browser, payload.seq, payload.state)
-        if accepted and payload.first and payload.state == "active":
+        # A page can claim a first visit as often as it likes: one start per account per half hour.
+        if accepted and payload.first and payload.state == "active" and \
+                throttle.take(_SESSION_START_RULE, "session-start", throttle.private(current_user["id"])):
             activity.record("session.start", request=request, user=current_user, timezone_name=payload.timezone,
                             detail={"path": payload.path} if payload.path else None)
         return Response(status_code=204)
 
     @app.post("/ingest/async", response_model=IngestJobStatus, status_code=202)
-    @limiter.limit(INGEST_RATE_LIMIT)
+    @limiter.shared_limit(lambda: INGEST_RATE_LIMIT, scope="ingest")
     def ingest_async(
         request: Request,
         file: UploadFile = File(...),
-        chunk_size: int = Form(1000),
-        chunk_overlap: int = Form(150),
-        quality_threshold: float = Form(4.0),
         client_upload_id: str | None = Form(None, max_length=100),
         current_user=Depends(get_current_user),
     ) -> IngestJobStatus:
@@ -572,11 +693,9 @@ def create_app() -> FastAPI:
             raise
 
         return _queue_ingest(request, current_user, spool.name, file.filename or "upload",
-                             chunk_size=chunk_size, chunk_overlap=chunk_overlap, quality_threshold=quality_threshold,
                              client_upload_id=client_upload_id, source="upload")
 
-    def _queue_ingest(request: Request, current_user, spool_path: str, filename: str, *, chunk_size: int = 1000,
-                      chunk_overlap: int = 150, quality_threshold: float = 4.0, client_upload_id: str | None = None,
+    def _queue_ingest(request: Request, current_user, spool_path: str, filename: str, *, client_upload_id: str | None = None,
                       source: str = "upload") -> IngestJobStatus:
         """Checks limits, counts the upload, and queues the ingest of a file
         already spooled to local disk. Takes ownership of spool_path."""
@@ -607,6 +726,7 @@ def create_app() -> FastAPI:
 
         def _ingest(job) -> None:
             job_store.mark(job.id, jobs.RUNNING)
+            work = usage.track()
             try:
                 with open(spool_path, "rb") as fh:
                     payload = fh.read()
@@ -614,15 +734,15 @@ def create_app() -> FastAPI:
                     owner_id=owner_id,
                     filename=filename,
                     raw_bytes=payload,
-                    chunk_size=chunk_size,
-                    chunk_overlap=chunk_overlap,
-                    quality_threshold=quality_threshold,
+                    chunk_size=INGEST_CHUNK_SIZE,
+                    chunk_overlap=INGEST_CHUNK_OVERLAP,
+                    quality_threshold=INGEST_QUALITY_THRESHOLD,
                     max_pages=usage.max_pages() if limited else None,
                 )
                 job_store.mark(job.id, jobs.SUCCEEDED, result=result.model_dump())
             except Exception as exc:  # noqa: BLE001 — surfaced via job.error
                 logger.exception("ingest_job_failed", job_id=job.id)
-                usage.release(current_user, usage.UPLOAD, day)   # a failed upload doesn't use the allowance
+                usage.release(current_user, usage.UPLOAD, day, work)   # given back only if no paid work had started
                 job_store.mark(job.id, jobs.FAILED, error=str(exc))
             else:
                 # Recorded after the job is marked done, and never able to fail it.
@@ -656,7 +776,7 @@ def create_app() -> FastAPI:
         return {"groups": [{"kind": k, "items": v} for k, v in sorted(groups.items())]}
 
     @app.post("/samples/{sample_id}/use", response_model=IngestJobStatus, status_code=202)
-    @limiter.limit(INGEST_RATE_LIMIT)
+    @limiter.shared_limit(lambda: INGEST_RATE_LIMIT, scope="ingest")
     def use_sample(request: Request, sample_id: str, client_upload_id: str | None = None,
                    current_user=Depends(get_current_user)) -> IngestJobStatus:
         spool_path, filename = admin_api.spool_sample(sample_id)
@@ -694,14 +814,29 @@ def create_app() -> FastAPI:
         return response.model_copy(update={"request_id": getattr(request.state, "request_id", response.request_id)})
 
     def _answer_error(exc: BaseException) -> HTTPException | None:
+        if isinstance(exc, (openai.AuthenticationError, openai.PermissionDeniedError)):
+            # Not 401: the app reads that as "your session ended" and signs the person out.
+            return HTTPException(status_code=422, detail="The AI provider rejected the API key. Check it and try again.")
         if isinstance(exc, FileNotFoundError):
             return HTTPException(status_code=404, detail=str(exc))
         if isinstance(exc, RuntimeError):
             return HTTPException(status_code=422, detail=str(exc))
         return None
 
+    def _require_owned_documents(payload: QueryRequest, current_user) -> None:
+        """Every document a question names is one of the caller's, checked before anything is
+        reserved or run. The same 404 for a stranger's, an unknown and a malformed id, so ids
+        cannot be probed."""
+        for document_id in {payload.document_id, *payload.document_ids}:
+            try:
+                uuid.UUID(document_id)
+            except ValueError:
+                raise HTTPException(status_code=404, detail="Document not found") from None
+            if db.get_document(document_id, current_user["id"]) is None:
+                raise HTTPException(status_code=404, detail="Document not found")
+
     @app.post("/query", response_model=QueryResponse)
-    @limiter.limit(QUERY_RATE_LIMIT)
+    @limiter.shared_limit(lambda: QUERY_RATE_LIMIT, scope="query")
     async def query(
         request: Request,
         payload: QueryRequest,
@@ -709,13 +844,15 @@ def create_app() -> FastAPI:
         x_openai_api_key: str | None = Header(default=None, alias="X-OpenAI-Api-Key"),
     ) -> QueryResponse:
         service = get_service(request)
+        await asyncio.to_thread(_require_owned_documents, payload, current_user)
         # A question counts only once it is answered: the use is taken up front
         # (so parallel requests can't exceed the limit) and given back on failure.
         day = await asyncio.to_thread(_reserve_or_429, current_user, usage.QUESTION)
+        work = usage.track()
         try:
             response = await asyncio.to_thread(service.answer, current_user["id"], payload, x_openai_api_key)
         except BaseException as exc:
-            await asyncio.to_thread(usage.release, current_user, usage.QUESTION, day)
+            await asyncio.to_thread(usage.release, current_user, usage.QUESTION, day, work)
             mapped = _answer_error(exc)
             if mapped is not None:
                 raise mapped from exc
@@ -723,7 +860,7 @@ def create_app() -> FastAPI:
         return await _finish_answer(request, payload, current_user, day, response)
 
     @app.post("/query/stream")
-    @limiter.limit(QUERY_RATE_LIMIT)
+    @limiter.shared_limit(lambda: QUERY_RATE_LIMIT, scope="query")
     async def query_stream(
         request: Request,
         payload: QueryRequest,
@@ -738,7 +875,9 @@ def create_app() -> FastAPI:
         "status", "detail"}. Limits are checked before the stream starts, so
         "limit reached" is still an ordinary 429."""
         service = get_service(request)
+        await asyncio.to_thread(_require_owned_documents, payload, current_user)
         day = await asyncio.to_thread(_reserve_or_429, current_user, usage.QUESTION)
+        work = usage.track()
         loop = asyncio.get_running_loop()
         events: asyncio.Queue = asyncio.Queue()
 
@@ -749,7 +888,7 @@ def create_app() -> FastAPI:
             try:
                 response = await asyncio.to_thread(service.answer, current_user["id"], payload, x_openai_api_key, on_event)
             except BaseException as exc:  # noqa: BLE001 — reported in the stream, never swallowed
-                await asyncio.to_thread(usage.release, current_user, usage.QUESTION, day)
+                await asyncio.to_thread(usage.release, current_user, usage.QUESTION, day, work)
                 mapped = _answer_error(exc)
                 if mapped is None:
                     logger.exception("query_stream_failed")
@@ -859,35 +998,30 @@ def create_app() -> FastAPI:
             activity.record("auth.login_blocked", request=request, user=user, detail={"method": method, "reason": "suspended"})
         refuse_suspended(user)
 
-    def _hold_signup(email_address: str, password_hash: str) -> None:
-        """Holds a sign-up and emails its code, unless one went out within
-        the cooldown (then only the newest password is kept)."""
-        claimed = _claim_otp_slot(email_address)
-        if claimed is None:
-            db.update_pending_password(email_address, password_hash)
+    def _hold_signup(email_address: str, password_hash: str, handle: str) -> None:
+        """Holds a sign-up and emails its code with this password. Within the
+        cooldown nothing changes at all: the code already sent keeps unlocking
+        the password it was sent with, whoever asks again. Past the held
+        sign-up's budget no code is sent (the answer is the same either way)."""
+        if not _claim_signup_code(email_address):
             return
         try:
             code = auth.generate_otp_code()
-            db.save_pending_signup(email_address, password_hash, auth.hash_otp_code(code))
-            otp_email.send_otp_email(email_address, code)
-        except Exception:
-            with _otp_send_lock:   # nothing went out: let the next press try again
-                if _otp_last_sent.get(email_address) == claimed:
-                    _otp_last_sent.pop(email_address, None)
-            raise
-
-    def _resend_signup_code(email_address: str) -> None:
-        claimed = _claim_otp_slot(email_address)
-        if claimed is None:
-            return
-        try:
-            code = auth.generate_otp_code()
-            if db.refresh_pending_code(email_address, auth.hash_otp_code(code)):
+            if db.hold_pending_signup(email_address, password_hash, auth.hash_otp_code(code), handle, **_pending_budget()):
                 otp_email.send_otp_email(email_address, code)
         except Exception:
-            with _otp_send_lock:
-                if _otp_last_sent.get(email_address) == claimed:
-                    _otp_last_sent.pop(email_address, None)
+            _release_signup_code(email_address)
+            raise
+
+    def _resend_signup_code(email_address: str, handle: str) -> None:
+        if not _claim_signup_code(email_address):
+            return
+        try:
+            code = auth.generate_otp_code()
+            if db.refresh_pending_code(email_address, auth.hash_otp_code(code), handle, **_pending_budget()):
+                otp_email.send_otp_email(email_address, code)
+        except Exception:
+            _release_signup_code(email_address)
             raise
 
     def _find_user(email_address: str):
@@ -897,9 +1031,23 @@ def create_app() -> FastAPI:
                 or db.get_user_by_email(ac.normalize_email(email_address))
                 or db.get_user_by_canonical_email(ac.canonical_email(email_address)))
 
+    def _signup_work(request: Request, email_address: str, password: str, handle: str) -> None:
+        """Everything in a sign-up that depends on whether the address has an
+        account. Runs after the response is sent, so every sign-up takes the
+        same time and answers the same words."""
+        password_hash = auth.hash_password(password)
+        existing = _find_user(email_address)
+        if existing is not None and existing["email_verified"]:
+            return                                  # nothing is sent for an account that exists
+        if existing is not None:
+            # A row left from before sign-ups were held: it never became an account.
+            db.delete_unverified_user(existing["id"])
+        _hold_signup(email_address, password_hash, handle)
+        activity.record("auth.signup_started", request=request, email=email_address)
+
     @app.post("/auth/signup", status_code=201)
     @limiter.limit(SIGNUP_RATE_LIMIT)
-    def signup(request: Request, payload: SignupRequest) -> dict:
+    def signup(request: Request, payload: SignupRequest, background_tasks: BackgroundTasks) -> dict:
         if not ac.turnstile_passed(payload.turnstile_token, ac.client_ip(request)):
             raise HTTPException(status_code=400, detail="Please complete the human check and try again.")
         try:
@@ -915,32 +1063,26 @@ def create_app() -> FastAPI:
         if problem:
             raise HTTPException(status_code=400, detail=problem)
 
-        existing = _find_user(email_address)
-        if existing is not None and existing["email_verified"]:
-            # Same response as a genuine signup — do not let this endpoint be
-            # used to enumerate which emails already have a verified account.
-            # No code is sent for one that already exists and is verified.
-            return {"detail": "Verification code sent"}
-        if existing is not None:
-            # A row left from before sign-ups were held: it never became an account.
-            db.delete_unverified_user(existing["id"])
-
-        # No account yet: the sign-up waits, with its code, until the code is
-        # entered. A repeat within the resend cooldown (a double click) sends
-        # no second code, so the first one stays valid.
-        _hold_signup(email_address, auth.hash_password(payload.password))
-        activity.record("auth.signup_started", request=request, email=email_address)
+        background_tasks.add_task(_signup_work, request, email_address, payload.password, _signup_handle(payload.signup_id))
         return {"detail": "Verification code sent"}
 
     @app.post("/auth/verify-otp", response_model=AuthTokenResponse)
+    @limiter.limit(OTP_RATE_LIMIT)
     def verify_otp(request: Request, payload: VerifyOtpRequest) -> AuthTokenResponse:
+        handle = _signup_handle(payload.signup_id)
         pending = db.get_pending_signup(payload.email)
-        if pending is None:
+        if pending is None or pending["handle_hash"] != handle:
+            # Another browser's sign-up (or none): the same answer as a wrong code.
             raise HTTPException(status_code=400, detail="Invalid or expired code")
+        # The guess is counted before the code is checked (so parallel guesses
+        # cannot exceed the caps); none left means the code no longer works.
+        if not db.claim_pending_guess(payload.email, handle, max_code_attempts=MAX_CODE_ATTEMPTS, max_attempts=MAX_PENDING_ATTEMPTS):
+            raise HTTPException(status_code=400, detail="This code no longer works. Ask for a new one.")
         if not auth.verify_otp_code(payload.code, pending["code_hash"]):
-            if db.record_pending_attempt(payload.email) >= MAX_CODE_ATTEMPTS:
-                db.delete_pending_signup(payload.email)
-                raise HTTPException(status_code=400, detail="Too many wrong codes. Sign up again to get a new one.")
+            spent = db.get_pending_signup(payload.email)
+            if spent is not None and (spent["attempts"] >= MAX_CODE_ATTEMPTS or spent["attempts_total"] >= MAX_PENDING_ATTEMPTS):
+                db.retire_pending_code(payload.email)
+                raise HTTPException(status_code=400, detail="Too many wrong codes. Ask for a new code.")
             raise HTTPException(status_code=400, detail="Invalid or expired code")
 
         db.delete_pending_signup(payload.email)
@@ -958,15 +1100,21 @@ def create_app() -> FastAPI:
         # The code just proved the inbox: no second code for this sign-in.
         return _token_response(user)
 
+    def _resend_work(email_address: str, handle: str) -> None:
+        """Runs after the response: whether a sign-up is held never changes how long resend takes."""
+        pending = db.get_pending_signup(email_address)
+        if pending is not None and pending["handle_hash"] == handle:
+            _resend_signup_code(pending["email"], handle)
+
     @app.post("/auth/resend-otp", status_code=202)
-    def resend_otp(payload: ResendOtpRequest) -> dict:
-        last_sent = _otp_last_sent.get(payload.email)
-        if last_sent is not None and (time.monotonic() - last_sent) < OTP_RESEND_COOLDOWN_SECONDS:
+    @limiter.limit(OTP_RATE_LIMIT)
+    def resend_otp(request: Request, payload: ResendOtpRequest, background_tasks: BackgroundTasks) -> dict:
+        # Only looks: asking here must never use the inbox's cooldown, or
+        # anyone could keep a real sign-up from ever getting its code.
+        if not throttle.allowed(_CODE_COOLDOWN, "signup-code", throttle.private(ac.canonical_email(payload.email))):
             raise HTTPException(status_code=429, detail="Please wait before requesting another code")
 
-        pending = db.get_pending_signup(payload.email)
-        if pending is not None:
-            _resend_signup_code(pending["email"])
+        background_tasks.add_task(_resend_work, payload.email, _signup_handle(payload.signup_id))
         # Same response whether or not the account exists/is already
         # verified — do not let this endpoint be used to enumerate emails.
         return {"detail": "If that account needs verification, a new code has been sent"}
@@ -974,19 +1122,24 @@ def create_app() -> FastAPI:
     @app.post("/auth/login", response_model=AuthTokenResponse)
     @limiter.limit(LOGIN_RATE_LIMIT)
     def login(request: Request, payload: LoginRequest) -> AuthTokenResponse:
+        # Counted per address in the shared store, whether or not it has an
+        # account: so the lock never says which addresses do.
+        failures = ("login-fail", throttle.private(ac.canonical_email(payload.email)))
+        if not throttle.allowed(LOGIN_FAILURE_RULE, *failures):
+            raise HTTPException(status_code=423, detail=LOGIN_LOCKED_DETAIL)
         user = _find_user(payload.email)
-        if user is not None and db.is_locked(user):
-            raise HTTPException(
-                status_code=423, detail="Too many failed attempts. Try again in a few minutes."
-            )
-        if user is None or not user["password_hash"] or not auth.verify_password(payload.password, user["password_hash"]):
+        # A real check against a stand-in hash when there is no password to
+        # check, so the time taken never says whether the account exists.
+        stored = user["password_hash"] if user is not None and user["password_hash"] else _stand_in_password_hash()
+        password_ok = auth.verify_password(payload.password, stored)
+        if user is None or not user["password_hash"] or not password_ok:
+            throttle.take(LOGIN_FAILURE_RULE, *failures)
             if user is not None:
-                db.record_failed_login(user["id"])
                 activity.record("auth.login_failed", request=request, user=user, detail={"method": "password"})
             raise HTTPException(status_code=401, detail="Incorrect email or password")
         if not user["email_verified"]:
             raise HTTPException(status_code=403, detail="Email not verified")
-        db.reset_failed_logins(user["id"])
+        throttle.give_back(LOGIN_FAILURE_RULE, *failures)
         return _sign_in(request, user, "password", [payload.trusted_browser] if payload.trusted_browser else [])
 
     def _token_response(user, trusted_browser: str | None = None) -> AuthTokenResponse:
@@ -1003,7 +1156,15 @@ def create_app() -> FastAPI:
         are signed in to see their status, without a code."""
         _refuse_if_suspended(request, user, method)
         if user["status"] == "approved" and access.login_code_required() and not access.browser_is_trusted(user["id"], trusted):
-            ticket = _send_login_code(user)
+            if db.code_locked(user):
+                raise HTTPException(status_code=423, detail=CODE_LOCKED_DETAIL)
+            # Starts the resend cooldown. Signing in again always sends a fresh code.
+            throttle.take(_CODE_COOLDOWN, "login-code", user["id"])
+            try:
+                ticket = _send_login_code(user)
+            except Exception:
+                throttle.give_back(_CODE_COOLDOWN, "login-code", user["id"])
+                raise
             activity.record("auth.login_code_sent", request=request, user=user, detail={"method": method})
             return AuthTokenResponse(user_id=user["id"], email=user["email"], status=user["status"], code_required=True,
                                      ticket=ticket, sent_to=access.mask_email(user["email"]))
@@ -1011,10 +1172,15 @@ def create_app() -> FastAPI:
         return _token_response(user)
 
     def _send_login_code(user) -> str:
+        """Sends a new sign-in code and returns its ticket. The email goes
+        first: storing the code replaces the account's earlier ones, so a send
+        that is refused (or capped) leaves the code already in the inbox valid."""
         code = auth.generate_otp_code()
+        try:
+            otp_email.send_login_code_email(user["email"], code)
+        except otp_email.EmailCapped:
+            raise HTTPException(status_code=429, detail="Too many sign-in codes were sent to this address. Try again in an hour.")
         code_id = db.create_login_code(user["id"], auth.hash_otp_code(code), ttl_minutes=access.LOGIN_CODE_MINUTES)
-        otp_email.send_login_code_email(user["email"], code)
-        _otp_last_sent["login:" + user["id"]] = time.monotonic()
         return access.make_ticket(user["id"], code_id)
 
     def _account_created(request: Request, user, method: str) -> None:
@@ -1033,16 +1199,27 @@ def create_app() -> FastAPI:
     @limiter.limit(LOGIN_RATE_LIMIT)
     def login_code(request: Request, payload: LoginCodeRequest) -> AuthTokenResponse:
         user, code_id = _ticket_user(payload.ticket)
+        if db.code_locked(user):
+            raise HTTPException(status_code=423, detail=CODE_LOCKED_DETAIL)
         code = db.get_live_login_code(code_id, user["id"])
         if code is None:
             raise HTTPException(status_code=400, detail="This code has expired or was replaced. Send a new one.")
+        # The guess is counted before the code is checked, so parallel guesses cannot exceed the cap.
+        if not db.claim_code_attempt(code_id, user["id"], max_attempts=access.MAX_LOGIN_CODE_ATTEMPTS):
+            raise HTTPException(status_code=400, detail="Too many wrong codes. Please sign in again.")
         if not auth.verify_otp_code(payload.code, code["code_hash"]):
-            if db.record_code_attempt(code_id) >= access.MAX_LOGIN_CODE_ATTEMPTS:
+            locked = db.record_failed_code(user["id"], threshold=CODE_LOCK_THRESHOLD, minutes=CODE_LOCK_MINUTES)
+            if locked:
+                db.consume_otp(code_id)
+                activity.record("auth.login_failed", request=request, user=user, detail={"method": "code", "reason": "codes locked"})
+                raise HTTPException(status_code=423, detail=CODE_LOCKED_DETAIL)
+            if db.code_attempts(code_id) >= access.MAX_LOGIN_CODE_ATTEMPTS:
                 db.consume_otp(code_id)
                 activity.record("auth.login_failed", request=request, user=user, detail={"method": "code", "reason": "too many codes"})
                 raise HTTPException(status_code=400, detail="Too many wrong codes. Please sign in again.")
             raise HTTPException(status_code=400, detail="That code isn't right. Check the email and try again.")
         db.consume_otp(code_id)
+        db.reset_failed_codes(user["id"])
         user = db.get_user_by_id(user["id"])
         _refuse_if_suspended(request, user, "code")
         trusted = access.trust_browser(user["id"], payload.browser_label) if payload.trust_browser else None
@@ -1050,26 +1227,43 @@ def create_app() -> FastAPI:
         return _token_response(user, trusted)
 
     @app.post("/auth/login-code/resend")
+    @limiter.limit(OTP_RATE_LIMIT)
     def login_code_resend(request: Request, payload: LoginCodeResendRequest) -> dict:
         user, _code_id = _ticket_user(payload.ticket)
-        last = _otp_last_sent.get("login:" + user["id"])
-        if last is not None and time.monotonic() - last < OTP_RESEND_COOLDOWN_SECONDS:
-            raise HTTPException(status_code=429, detail="Please wait a minute before asking for another code.")
         _refuse_if_suspended(request, user, "code")
-        return {"ticket": _send_login_code(user), "sent_to": access.mask_email(user["email"])}
+        if db.code_locked(user):
+            raise HTTPException(status_code=423, detail=CODE_LOCKED_DETAIL)
+        # Claimed atomically before sending, so presses arriving together send one code.
+        if not throttle.take(_CODE_COOLDOWN, "login-code", user["id"]):
+            raise HTTPException(status_code=429, detail="Please wait a minute before asking for another code.")
+        try:
+            ticket = _send_login_code(user)
+        except Exception:
+            throttle.give_back(_CODE_COOLDOWN, "login-code", user["id"])
+            raise
+        return {"ticket": ticket, "sent_to": access.mask_email(user["email"])}
 
     def _issue_and_send_reset(user_id: str, email_address: str) -> None:
         token = auth.generate_reset_token()
         db.create_password_reset_token(user_id, auth.hash_reset_token(token))
         otp_email.send_password_reset_email(email_address, token)
 
+    def _reset_work(email_address: str) -> None:
+        """Runs after the response, so what happens (a reset link, the
+        "use your provider" notice, or nothing) never shows in the answer or
+        in how long it took. The notice goes at most once a day per address,
+        so asking cannot be used to fill someone's inbox."""
+        user = db.get_user_by_email(email_address)
+        if user is not None and user["password_hash"]:
+            _issue_and_send_reset(user["id"], email_address)
+        elif user is not None and throttle.take(OAUTH_NOTICE_RULE, "oauth-notice", throttle.private(ac.canonical_email(email_address))):
+            otp_email.send_oauth_only_reset_notice(email_address)
+
     @app.post("/auth/request-password-reset", status_code=202)
     @limiter.limit(PASSWORD_RESET_RATE_LIMIT)
-    def request_password_reset(request: Request, payload: RequestPasswordResetRequest) -> dict:
-        last_sent = _reset_last_sent.get(payload.email)
-        if last_sent is not None and (time.monotonic() - last_sent) < RESET_RESEND_COOLDOWN_SECONDS:
+    def request_password_reset(request: Request, payload: RequestPasswordResetRequest, background_tasks: BackgroundTasks) -> dict:
+        if not throttle.take(_RESET_COOLDOWN, "reset", throttle.private(ac.canonical_email(payload.email))):
             raise HTTPException(status_code=429, detail="Please wait before requesting another reset email")
-        _reset_last_sent[payload.email] = time.monotonic()
 
         if email_policy.is_work(payload.email):
             # Work accounts are reset by the admin (a link sent from the admin
@@ -1082,25 +1276,26 @@ def create_app() -> FastAPI:
         # notice, or nothing at all) must never be observable from the API
         # response itself — only from whichever inbox the requester actually
         # controls, which an attacker submitting someone else's email does not.
-        user = db.get_user_by_email(payload.email)
-        if user is not None and user["password_hash"]:
-            _issue_and_send_reset(user["id"], payload.email)
-        elif user is not None:
-            # OAuth-only account: never issue a token for it, but do let the
-            # legitimate owner know why nothing will arrive from a reset link.
-            otp_email.send_oauth_only_reset_notice(payload.email)
+        # An OAuth-only account never gets a token, but its owner is told why no
+        # link arrives (at most once a day).
+        background_tasks.add_task(_reset_work, payload.email)
         return {"detail": "If that account exists, a password reset email has been sent"}
 
     @app.post("/auth/reset-password")
-    def reset_password(payload: ResetPasswordRequest) -> dict:
+    @limiter.limit(PASSWORD_RESET_RATE_LIMIT)
+    def reset_password(request: Request, payload: ResetPasswordRequest) -> dict:
+        # The link is checked before anything else, and every failure until it
+        # is valid gets the same answer: so this neither says whether an address
+        # has an account nor costs a password hash for a made-up link.
         user = _find_user(payload.email)
-        if user is None:
+        token_hash = auth.hash_reset_token(payload.token)
+        if user is None or not db.reset_token_is_live(user["id"], token_hash):
             raise HTTPException(status_code=400, detail="Invalid or expired reset link")
         problem = ac.password_problem(payload.new_password, user["email"])
         if problem:
             raise HTTPException(status_code=400, detail=problem)
 
-        token_hash = auth.hash_reset_token(payload.token)
+        # Consumes the token atomically: a second request racing this one fails here.
         ok = db.reset_password_with_token(user["id"], token_hash, auth.hash_password(payload.new_password))
         if not ok:
             raise HTTPException(status_code=400, detail="Invalid or expired reset link")
@@ -1128,9 +1323,10 @@ def create_app() -> FastAPI:
         return service.list_documents(current_user["id"])
 
     @app.get("/documents/{document_id}/history", response_model=list[ChatTurnSummary])
-    def document_history(request: Request, document_id: str, current_user=Depends(get_current_user)) -> list[ChatTurnSummary]:
+    def document_history(request: Request, document_id: str, limit: int = Query(1000, ge=1, le=1000), offset: int = Query(0, ge=0),
+                         current_user=Depends(get_current_user)) -> list[ChatTurnSummary]:
         service = get_service(request)
-        return service.get_chat_history(document_id, current_user["id"])
+        return service.get_chat_history(document_id, current_user["id"], limit, offset)
 
     @app.delete("/documents/{document_id}", response_model=DeleteDocumentResponse)
     def delete_document(request: Request, document_id: str, current_user=Depends(get_current_user)) -> DeleteDocumentResponse:
@@ -1167,10 +1363,15 @@ def create_app() -> FastAPI:
     def write_state(
         key: str, payload: StateWriteRequest, current_user=Depends(get_current_user)
     ) -> StateWriteResult:
+        if len(key) > MAX_STATE_KEY_LENGTH:
+            raise HTTPException(status_code=422, detail="That workspace key is too long.")
         serialized = json.dumps(payload.value, separators=(",", ":"))
         if len(serialized) > MAX_STATE_BYTES:
             raise HTTPException(status_code=413, detail="This workspace record is too large to save.")
-        revision = db.write_state(current_user["id"], key, serialized, payload.revision)
+        try:
+            revision = db.write_state(current_user["id"], key, serialized, payload.revision)
+        except db.WorkspaceQuotaExceeded as exc:
+            raise HTTPException(status_code=413, detail=str(exc)) from exc
         if revision is None:
             _, current = db.read_state(current_user["id"], key)
             raise HTTPException(
@@ -1208,8 +1409,9 @@ def create_app() -> FastAPI:
         )
 
     @app.get("/conversations/{conversation_id}/annotations", response_model=list[Annotation])
-    def list_annotations(conversation_id: str, current_user=Depends(get_current_user)) -> list[Annotation]:
-        return [_annotation_from_row(r) for r in db.list_annotations(current_user["id"], conversation_id)]
+    def list_annotations(conversation_id: str, limit: int = Query(1000, ge=1, le=1000), offset: int = Query(0, ge=0),
+                         current_user=Depends(get_current_user)) -> list[Annotation]:
+        return [_annotation_from_row(r) for r in db.list_annotations(current_user["id"], conversation_id, limit, offset)]
 
     @app.post("/conversations/{conversation_id}/annotations", response_model=Annotation, status_code=201)
     def create_annotation(
@@ -1251,23 +1453,26 @@ def create_app() -> FastAPI:
             if not page or not payload.extraction_version or payload.extraction_version != page['extraction_version']:
                 raise HTTPException(status_code=409, detail="The document extraction changed. Reload it before saving the highlight.")
 
-        row = db.create_annotation(
-            current_user["id"],
-            workspace_id=payload.workspace_id,
-            conversation_id=conversation_id,
-            document_id=payload.document_id,
-            kind=payload.kind,
-            page_number=payload.page_number,
-            quote=payload.quote,
-            citation_id=payload.citation_id,
-            page_char_start=payload.page_char_start,
-            page_char_end=payload.page_char_end,
-            bounding_boxes=json.dumps([b.model_dump() for b in payload.bounding_boxes])
-            if payload.bounding_boxes else None,
-            note=payload.note,
-            extraction_version=payload.extraction_version,
-            anchor=payload.anchor.model_dump_json(exclude_none=True) if payload.anchor else None,
-        )
+        try:
+            row = db.create_annotation(
+                current_user["id"],
+                workspace_id=payload.workspace_id,
+                conversation_id=conversation_id,
+                document_id=payload.document_id,
+                kind=payload.kind,
+                page_number=payload.page_number,
+                quote=payload.quote,
+                citation_id=payload.citation_id,
+                page_char_start=payload.page_char_start,
+                page_char_end=payload.page_char_end,
+                bounding_boxes=json.dumps([b.model_dump() for b in payload.bounding_boxes])
+                if payload.bounding_boxes else None,
+                note=payload.note,
+                extraction_version=payload.extraction_version,
+                anchor=payload.anchor.model_dump_json(exclude_none=True) if payload.anchor else None,
+            )
+        except db.WorkspaceQuotaExceeded as exc:
+            raise HTTPException(status_code=413, detail=str(exc)) from exc
         return _annotation_from_row(row)
 
     @app.patch("/annotations/{annotation_id}", response_model=Annotation)
@@ -1310,10 +1515,13 @@ def create_app() -> FastAPI:
     def save_note(
         conversation_id: str, payload: NoteSaveRequest, current_user=Depends(get_current_user)
     ) -> Note:
-        saved = db.save_note(
-            current_user["id"], conversation_id, payload.workspace_id,
-            payload.content, payload.expected_revision,
-        )
+        try:
+            saved = db.save_note(
+                current_user["id"], conversation_id, payload.workspace_id,
+                payload.content, payload.expected_revision,
+            )
+        except db.WorkspaceQuotaExceeded as exc:
+            raise HTTPException(status_code=413, detail=str(exc)) from exc
         if saved is None:
             current = db.get_note(current_user["id"], conversation_id)
             raise HTTPException(
@@ -1334,13 +1542,14 @@ def create_app() -> FastAPI:
         return {"deleted": db.delete_note(current_user["id"], conversation_id)}
 
     @app.get("/conversations/{conversation_id}/notes/versions", response_model=list[NoteRevisionSummary])
-    def list_note_versions(conversation_id: str, current_user=Depends(get_current_user)) -> list[NoteRevisionSummary]:
+    def list_note_versions(conversation_id: str, limit: int = Query(1000, ge=1, le=1000), offset: int = Query(0, ge=0),
+                           current_user=Depends(get_current_user)) -> list[NoteRevisionSummary]:
         return [
             NoteRevisionSummary(
                 revision=r["revision"], content=r["content"],
                 created_by=r["created_by"], created_at=r["created_at"],
             )
-            for r in db.list_note_revisions(current_user["id"], conversation_id)
+            for r in db.list_note_revisions(current_user["id"], conversation_id, limit, offset)
         ]
 
     @app.post("/conversations/{conversation_id}/notes/versions/{revision}/restore", response_model=Note)
@@ -1402,6 +1611,7 @@ def create_app() -> FastAPI:
                             headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'})
 
     @app.post("/documents/{document_id}/evidence")
+    @limiter.limit(lambda: EVIDENCE_RATE_LIMIT)
     def queue_evidence(request: Request, document_id: str, mode: str = 'read', region_id: str | None = None,
                        current_user=Depends(get_current_user)):
         from APP.extraction import store

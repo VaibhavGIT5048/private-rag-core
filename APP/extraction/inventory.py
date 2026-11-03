@@ -108,6 +108,8 @@ def _inspect_pdf(raw: bytes) -> Inventory:
     inventory = Inventory(len(reader.pages))
     pictures: dict[str, bytes] = {}                      # content key -> the PNG that is sent
     for number, page in enumerate(reader.pages, 1):
+        if not _room(inventory):
+            break
         try:
             images = list(page.images)
         except Exception:
@@ -126,6 +128,8 @@ def _inspect_pdf(raw: bytes) -> Inventory:
             images = [im for im in images if im.name.rsplit('.', 1)[0].split('/')[-1] in placements]
         placements = placements or {}
         for image in images:
+            if not _room(inventory):
+                break
             try:
                 width, height = image.image.size
             except Exception:
@@ -151,6 +155,15 @@ def _inspect_pdf(raw: bytes) -> Inventory:
     return inventory
 
 
+# Looking for pictures decodes each one, so a file with thousands is a cost in itself. Past this many the
+# rest are not looked at (far above EXTRACTION_MAX_IMAGES, which limits how many are then read).
+MAX_VISUALS_INSPECTED = int(__import__('os').getenv('EXTRACTION_MAX_INSPECTED','1000'))
+
+
+def _room(inventory: 'Inventory') -> bool:
+    return len(inventory.visuals) < MAX_VISUALS_INSPECTED
+
+
 def inspect(raw: bytes, filename: str) -> Inventory:
     suffix=Path(filename).suffix.lower()
     if suffix=='.pptx':
@@ -159,6 +172,7 @@ def inspect(raw: bytes, filename: str) -> Inventory:
         deck=Presentation(io.BytesIO(raw)); inv=Inventory(len(deck.slides))
         def walk(shapes, page, grouped=False):
             for shape in shapes:
+                if not _room(inv): return
                 if shape.shape_type==MSO_SHAPE_TYPE.GROUP:
                     walk(shape.shapes,page,True); continue
                 loc={'format':'pptx','page':page,'slide_index':page-1,'shape_id':int(shape.shape_id),
@@ -179,7 +193,9 @@ def inspect(raw: bytes, filename: str) -> Inventory:
                     inv.visuals.append(Visual(loc,data,error=reason))
                 elif shape._element.xpath('.//a:graphicData[@uri="http://schemas.openxmlformats.org/drawingml/2006/diagram"]'):
                     inv.visuals.append(Visual(loc,b'',error='Rendering required for SmartArt'))
-        for i,slide in enumerate(deck.slides,1): walk(slide.shapes,i)
+        for i,slide in enumerate(deck.slides,1):
+            if not _room(inv): break
+            walk(slide.shapes,i)
         return inv
     if suffix=='.pdf':
         return _inspect_pdf(raw)
@@ -190,6 +206,7 @@ def inspect(raw: bytes, filename: str) -> Inventory:
         try:
             for i,ws in enumerate(wb.worksheets,1):
                 for n,im in enumerate(ws._images):
+                    if not _room(inv): break
                     anchor=getattr(im.anchor,'_from',None)
                     loc={'format':'xlsx','page':i,'sheet_name':ws.title,'sheet_index':wb.sheetnames.index(ws.title),'picture':n}
                     if anchor:
@@ -207,6 +224,7 @@ def inspect(raw: bytes, filename: str) -> Inventory:
             inv=Inventory(1)
             ns={'a':'http://schemas.openxmlformats.org/drawingml/2006/main','r':'http://schemas.openxmlformats.org/officeDocument/2006/relationships'}
             for i,blip in enumerate(root.findall('.//a:blip',ns)):
+                if not _room(inv): break
                 target=rels.get(blip.get('{'+ns['r']+'}embed'),'')
                 if not target.startswith('media/'): continue
                 try: data=png(z.read('word/'+target)); error=None
@@ -245,3 +263,4 @@ def persist(owner, document, raw, filename, inventory, native_chunks):
         if not error: accepted.add(digest)
         store.add_region(document,version,visual.location,asset_hash=digest,asset_path=str(path),
                          state='unsupported' if error else 'queued',error=error,mode=visual.mode)
+    store.mark_inventoried(document)       # done, even when there were no pictures to find

@@ -47,10 +47,11 @@ class EmailDeliveryTest(unittest.TestCase):
         self.assertIn("123456", sent["content"]["plainText"])
         poller.release.set()
 
-    def test_a_refused_send_still_fails_the_request(self):
+    def test_a_refused_sign_in_code_still_fails_the_request(self):
+        # Sign-up codes are anonymous and go in the background instead (tests/test_email_queue.py).
         self.client.begin_send.side_effect = RuntimeError("sender not verified")
         with self.assertRaises(RuntimeError):
-            mail.send_otp_email("a@example.org", "123456")
+            mail.send_login_code_email("a@example.org", "123456")
 
     def test_a_send_that_fails_later_is_logged_and_shown_to_the_admin(self):
         poller = FakePoller({"status": "Failed", "error": {"code": "EmailDroppedAllRecipientsSuppressed"}})

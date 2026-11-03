@@ -1,4 +1,17 @@
 # Copied by deploy.sh to /opt/citely/caddy/conf/Caddyfile. Each environment
 # adds its own site in sites/<env>.caddy when it is deployed, so a host is
 # only served (and only asks for a certificate) once its environment exists.
+{
+	servers {
+		# A connection that sends its headers slowly, or sits idle, is dropped
+		# instead of holding a slot. A body may take up to 5 minutes (a 50 MB
+		# upload on a slow line). No write timeout: streamed answers stay open.
+		timeouts {
+			read_header 10s
+			read_body 5m
+			idle 2m
+		}
+	}
+}
+
 import /etc/caddy/sites/*.caddy

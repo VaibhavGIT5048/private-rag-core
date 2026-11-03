@@ -53,7 +53,7 @@ def deliver_demo_request(payload):
                   review_url=admin_console_link("requests"))
     if notify_admin(DEMO_REQUEST, payload.email, lambda recipient, on_outcome: mail.send_message(
             recipient, t.access_request_subject(), t.access_request_plaintext(**fields), t.access_request_html(**fields),
-            wait=False, kind="demo request (to admin)", on_outcome=on_outcome)) is not None:
+            wait=False, kind="demo request (to admin)", on_outcome=on_outcome, admin_notice=True)) is not None:
         raise HTTPException(status_code=503, detail="We could not confirm your request. Please try again later.")
 
 
