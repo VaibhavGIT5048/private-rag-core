@@ -17,6 +17,9 @@ CREATE TABLE IF NOT EXISTS evidence_files (
  owner_id TEXT NOT NULL, file_version TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0,
  total_pages INTEGER NOT NULL, created REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS evidence_inventoried (
+ document_id TEXT PRIMARY KEY REFERENCES evidence_files(document_id) ON DELETE CASCADE, at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS evidence_regions (
  id TEXT PRIMARY KEY, document_id TEXT NOT NULL REFERENCES evidence_files(document_id) ON DELETE CASCADE,
  location TEXT NOT NULL, asset_hash TEXT, asset_path TEXT, state TEXT NOT NULL,
@@ -169,12 +172,21 @@ def records(owner, document):
           JOIN evidence_files f ON f.document_id=r.document_id WHERE f.owner_id=? AND f.document_id=? ORDER BY e.created,e.id''',(owner,document))]
 
 
+def mark_inventoried(document):
+    """The inventory ran, whatever it found (a document with no pictures is done too)."""
+    with db._immediate() as conn:
+        conn.execute('INSERT OR IGNORE INTO evidence_inventoried VALUES (?,?)', (document, time.time()))
+
+
 def has_inventory(owner, document):
     """Whether this document's pictures were already inventoried. Backfilled
-    page text alone does not count: the inventory is a separate step."""
+    page text alone does not count: the inventory is a separate step. Marked
+    done even when it found no pictures, so it is never repeated for nothing."""
     with db._connect() as conn:
-        return conn.execute("SELECT 1 FROM evidence_regions r JOIN evidence_files f ON f.document_id=r.document_id "
-                            "WHERE f.owner_id=? AND r.document_id=? AND r.asset_hash IS NOT NULL LIMIT 1", (owner, document)).fetchone() is not None
+        return conn.execute("SELECT 1 FROM evidence_files f WHERE f.owner_id=? AND f.document_id=? AND ("
+                            "EXISTS (SELECT 1 FROM evidence_inventoried i WHERE i.document_id=f.document_id) OR "
+                            "EXISTS (SELECT 1 FROM evidence_regions r WHERE r.document_id=f.document_id AND r.asset_hash IS NOT NULL))",
+                            (owner, document)).fetchone() is not None
 
 
 def status(owner, document):

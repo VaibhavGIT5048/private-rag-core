@@ -103,6 +103,10 @@ class LocalCsvParser(DocumentParser):
         return docs
 
 
+# How long one document may wait on Azure before the read is abandoned (the parse child has its own, longer, backstop).
+AZURE_POLL_TIMEOUT_SECONDS = int(os.getenv("AZURE_POLL_TIMEOUT_SECONDS", "600"))
+
+
 class AzureDocumentIntelligenceParser(DocumentParser):
     """Azure AI Document Intelligence — paid fallback, and primary for Office.
 
@@ -141,6 +145,9 @@ class AzureDocumentIntelligenceParser(DocumentParser):
             content_type="application/octet-stream",
             output_content_format="markdown",
         )
+        poller.wait(AZURE_POLL_TIMEOUT_SECONDS)
+        if not poller.done():
+            raise RuntimeError("Reading this document took too long and was stopped.")
         result = poller.result()
 
         docs: list[Document] = []

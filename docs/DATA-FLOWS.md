@@ -100,6 +100,7 @@ SQLite, one file per environment on the VM. Every row below is keyed by `owner_i
 | `events` | Activity: type, user, email, country, timezone |
 | `evidence_files` | One row per document with page images |
 | `evidence_regions` | Page regions and their saved image paths |
+| `evidence_inventoried` | Which documents had their pictures inventoried (a marker, no content) |
 | `evidence_records` | Text read from those regions |
 | `evidence_jobs` | The queue of OCR jobs |
 | `extraction_charges` | OCR spend ledger |

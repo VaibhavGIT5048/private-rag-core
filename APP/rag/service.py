@@ -76,6 +76,8 @@ MAX_CONTEXT_TOKENS = int(os.getenv("MAX_CONTEXT_TOKENS", "6000"))
 # Each chunk is one paid embedding and one index entry. A 300-page report is
 # about 1,000; past this a document is refused before anything is embedded.
 MAX_CHUNKS_PER_DOCUMENT = int(os.getenv("MAX_CHUNKS_PER_DOCUMENT", "10000"))
+# Formats read in this process, never sent to an OCR service.
+_FREE_TO_PARSE = frozenset({".txt", ".md", ".markdown", ".json", ".log", ".csv"})
 REWRITE_HISTORY_TURNS = 3
 
 # Retrieval deliberately returns overlapping chunks, and neighbour expansion
@@ -239,6 +241,8 @@ class RAGService:
                 )
 
         ooxml_guard.preflight(raw_bytes, filename)       # before any parser or inspection opens an archive
+        if Path(filename).suffix.lower() not in _FREE_TO_PARSE:
+            usage.paid()          # the parse may call an OCR service: a failure from here keeps the use
         inventory = None
         if enrichment_enabled():
             inventory = isolation.run("APP.extraction.inventory:inspect", raw_bytes, filename)
@@ -565,6 +569,7 @@ class RAGService:
 
         turns_text = "\n".join(f"Q: {t['question']}\nA: {t['answer']}" for t in history[-REWRITE_HISTORY_TURNS:])
         prompt = build_rewrite_payload(question, turns_text)
+        usage.paid()
         try:
             rewritten = chat_provider.complete(prompt, max_tokens=100, temperature=0).strip()
             return rewritten or question
@@ -1234,6 +1239,7 @@ class RAGService:
         normal question. If Azure rejects the grounded request, return the
         already-retrieved, cited source excerpts instead.
         """
+        usage.paid()          # the model call: a failure from here keeps the question used
         if not kept:
             return "I couldn't find enough information in the retrieved passages to answer that.", False
         try:

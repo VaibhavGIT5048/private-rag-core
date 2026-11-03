@@ -16,6 +16,7 @@ from typing import AsyncIterator
 import uuid
 from uuid import uuid4
 
+import openai
 import structlog
 import uvicorn
 from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
@@ -149,6 +150,7 @@ def _release_signup_code(email_address: str) -> None:
 # answer and a streamed answer), so switching route never doubles it.
 INGEST_RATE_LIMIT = os.getenv("INGEST_RATE_LIMIT", "10/hour")
 QUERY_RATE_LIMIT = os.getenv("QUERY_RATE_LIMIT", "60/hour")
+EVIDENCE_RATE_LIMIT = os.getenv("EVIDENCE_RATE_LIMIT", "20/hour")        # reading pictures is paid work
 # Every caller's allowance across all routes (APP/ops/request_guard.py), far
 # above what the app itself sends: presence every 3 minutes, the shell every
 # minute, the admin console every 30 seconds.
@@ -716,6 +718,7 @@ def create_app() -> FastAPI:
 
         def _ingest(job) -> None:
             job_store.mark(job.id, jobs.RUNNING)
+            work = usage.track()
             try:
                 with open(spool_path, "rb") as fh:
                     payload = fh.read()
@@ -731,7 +734,7 @@ def create_app() -> FastAPI:
                 job_store.mark(job.id, jobs.SUCCEEDED, result=result.model_dump())
             except Exception as exc:  # noqa: BLE001 — surfaced via job.error
                 logger.exception("ingest_job_failed", job_id=job.id)
-                usage.release(current_user, usage.UPLOAD, day)   # a failed upload doesn't use the allowance
+                usage.release(current_user, usage.UPLOAD, day, work)   # given back only if no paid work had started
                 job_store.mark(job.id, jobs.FAILED, error=str(exc))
             else:
                 # Recorded after the job is marked done, and never able to fail it.
@@ -803,6 +806,9 @@ def create_app() -> FastAPI:
         return response.model_copy(update={"request_id": getattr(request.state, "request_id", response.request_id)})
 
     def _answer_error(exc: BaseException) -> HTTPException | None:
+        if isinstance(exc, (openai.AuthenticationError, openai.PermissionDeniedError)):
+            # Not 401: the app reads that as "your session ended" and signs the person out.
+            return HTTPException(status_code=422, detail="The AI provider rejected the API key. Check it and try again.")
         if isinstance(exc, FileNotFoundError):
             return HTTPException(status_code=404, detail=str(exc))
         if isinstance(exc, RuntimeError):
@@ -834,10 +840,11 @@ def create_app() -> FastAPI:
         # A question counts only once it is answered: the use is taken up front
         # (so parallel requests can't exceed the limit) and given back on failure.
         day = await asyncio.to_thread(_reserve_or_429, current_user, usage.QUESTION)
+        work = usage.track()
         try:
             response = await asyncio.to_thread(service.answer, current_user["id"], payload, x_openai_api_key)
         except BaseException as exc:
-            await asyncio.to_thread(usage.release, current_user, usage.QUESTION, day)
+            await asyncio.to_thread(usage.release, current_user, usage.QUESTION, day, work)
             mapped = _answer_error(exc)
             if mapped is not None:
                 raise mapped from exc
@@ -862,6 +869,7 @@ def create_app() -> FastAPI:
         service = get_service(request)
         await asyncio.to_thread(_require_owned_documents, payload, current_user)
         day = await asyncio.to_thread(_reserve_or_429, current_user, usage.QUESTION)
+        work = usage.track()
         loop = asyncio.get_running_loop()
         events: asyncio.Queue = asyncio.Queue()
 
@@ -872,7 +880,7 @@ def create_app() -> FastAPI:
             try:
                 response = await asyncio.to_thread(service.answer, current_user["id"], payload, x_openai_api_key, on_event)
             except BaseException as exc:  # noqa: BLE001 — reported in the stream, never swallowed
-                await asyncio.to_thread(usage.release, current_user, usage.QUESTION, day)
+                await asyncio.to_thread(usage.release, current_user, usage.QUESTION, day, work)
                 mapped = _answer_error(exc)
                 if mapped is None:
                     logger.exception("query_stream_failed")
@@ -1592,6 +1600,7 @@ def create_app() -> FastAPI:
                             headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'})
 
     @app.post("/documents/{document_id}/evidence")
+    @limiter.limit(lambda: EVIDENCE_RATE_LIMIT)
     def queue_evidence(request: Request, document_id: str, mode: str = 'read', region_id: str | None = None,
                        current_user=Depends(get_current_user)):
         from APP.extraction import store

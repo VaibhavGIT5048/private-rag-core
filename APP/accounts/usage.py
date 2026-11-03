@@ -25,6 +25,8 @@ from __future__ import annotations
 
 import io
 import os
+import contextvars
+import math
 import re
 import threading
 import time
@@ -32,8 +34,12 @@ import zipfile
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+import structlog
+
 from APP import db
 from APP.accounts.access_control import is_admin_email
+
+logger = structlog.get_logger("rag_api.usage")
 
 UPLOAD, QUESTION = "upload", "question"
 
@@ -157,6 +163,8 @@ MESSAGES = {
     (QUESTION, "account_daily"): "You've used today's {limit} questions. They reset tomorrow.",
     (UPLOAD, "account"): "You've used all {limit} document uploads in this demo. Thank you for trying Citely!",
     (UPLOAD, "daily"): "The live demo has reached today's upload limit. Please try again tomorrow, or explore the guided demo.",
+    (UPLOAD, "share"): "You've used your share of today's live demo uploads, so everyone gets a turn. Please try again tomorrow.",
+    (QUESTION, "share"): "You've used your share of today's live demo questions, so everyone gets a turn. Please try again tomorrow.",
     (QUESTION, "account"): "You've used all {limit} questions in this demo. Thank you for trying Citely!",
     (QUESTION, "daily"): "The live demo has reached today's question limit. Please try again tomorrow, or explore the guided demo.",
 }
@@ -164,7 +172,25 @@ MESSAGES = {
 
 def message(kind: str, scope: str) -> str:
     key = "account_daily" if scope == "account" and period() == "daily" else scope
-    return MESSAGES[(kind, key)].format(limit=limits()[kind][scope])
+    limit = day_share(kind) if scope == "share" else limits()[kind][scope]
+    return MESSAGES[(kind, key)].format(limit=limit)
+
+
+# One account may use at most this share of a day's shared budget (at least one use).
+ACCOUNT_DAY_SHARE_PERCENT = _int("ACCOUNT_DAY_SHARE_PERCENT", 50)
+# A warning event the monitoring alerts on, once when a day's budget passes this share.
+BUDGET_WARNING_PERCENT = 80
+
+
+# A pool smaller than this is not split: it is too small to share (with 3 uploads a day, half is one),
+# and each account's own limit already bounds what it can take.
+MIN_DAILY_TO_SHARE = 20
+
+
+def day_share(kind: str) -> int | None:
+    """The most one account may use of today's shared budget, or None when the budget is too small to split."""
+    daily = limits()[kind]["daily"]
+    return None if daily < MIN_DAILY_TO_SHARE else max(1, daily * ACCOUNT_DAY_SHARE_PERCENT // 100)
 
 
 def reserve(user, kind: str) -> str | None:
@@ -175,13 +201,38 @@ def reserve(user, kind: str) -> str | None:
         return None
     day = today()
     lim = limits()[kind]
-    db.reserve_usage(user["id"], kind, per_account=lim["account"], daily=lim["daily"], day=day,
-                     account_resets_daily=period() == "daily")
+    used_today = db.reserve_usage(user["id"], kind, per_account=lim["account"], daily=lim["daily"], day=day,
+                                  account_resets_daily=period() == "daily", account_day_share=day_share(kind))
+    if used_today == math.ceil(lim["daily"] * BUDGET_WARNING_PERCENT / 100):
+        logger.warning("daily_budget_warning", kind=kind, used=used_today, limit=lim["daily"], percent=BUDGET_WARNING_PERCENT)
     return day
 
 
-def release(user, kind: str, day: str | None) -> None:
-    if day is not None:
+# A use is reserved up front and given back when the work fails, but not once paid work has
+# started: a failure after the first OCR or model call still cost money, and "fail it after the
+# paid call" must not be a way to use the service for free. Code that is about to make the first
+# paid call says so with paid(); the request's reservation carries the marker in a context
+# variable, so the service needs no extra parameters.
+_work = contextvars.ContextVar("citely_paid_work", default=None)
+
+
+def track() -> dict:
+    """Starts watching one reserved use. Call in the thread or task that will do the work."""
+    box = {"paid": False}
+    _work.set(box)
+    return box
+
+
+def paid() -> None:
+    """The work is about to make a paid call: from here a failure no longer gives the use back."""
+    box = _work.get()
+    if box is not None:
+        box["paid"] = True
+
+
+def release(user, kind: str, day: str | None, box: dict | None = None) -> None:
+    """Gives back a reserved use, unless `box` says paid work had started."""
+    if day is not None and not (box and box["paid"]):
         db.release_usage(user["id"], kind, day=day)
 
 

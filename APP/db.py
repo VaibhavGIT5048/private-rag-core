@@ -438,6 +438,8 @@ def _connect(owner: bool = False) -> Iterator[sqlite3.Connection]:
 # one needs its own ALTER TABLE here. Failing with "duplicate column" is the
 # expected outcome once a database has already picked a migration up.
 _MIGRATIONS = (
+    # The pair a composite foreign key can point at (see _PG_CONSTRAINTS).
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_documents_id_owner ON documents(id, owner_id)",
     "ALTER TABLE users ADD COLUMN failed_login_attempts INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE users ADD COLUMN locked_until TEXT",
     "ALTER TABLE users ADD COLUMN privacy_policy_version TEXT",
@@ -507,6 +509,22 @@ _MIGRATIONS = (
 )
 
 
+# Constraints only PostgreSQL can add to an existing table (SQLite would need the table rebuilt, and runs
+# only locally and in tests). Idempotent. NOT VALID: rows saved before this are not re-checked, every new
+# or changed row is.
+_PG_CONSTRAINTS = (
+    # A chat turn's owner must be the owner of its document, so a turn can never be saved against
+    # someone else's document (which would also stop that owner deleting it).
+    """DO $$ BEGIN
+         IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chat_turns_document_owner_fk'
+                        AND conrelid = 'chat_turns'::regclass) THEN
+           ALTER TABLE chat_turns ADD CONSTRAINT chat_turns_document_owner_fk
+             FOREIGN KEY (document_id, owner_id) REFERENCES documents (id, owner_id) NOT VALID;
+         END IF;
+       END $$""",
+)
+
+
 def init_db() -> None:
     with _connect(owner=True) as conn:
         conn.executescript(SCHEMA)
@@ -518,6 +536,8 @@ def init_db() -> None:
             except sqlite3.OperationalError:
                 pass  # column already exists
         if _database_url():
+            for statement in _PG_CONSTRAINTS:
+                conn.execute(statement)
             rls.apply(conn)
         from APP.accounts.access_control import canonical_email
         for row in conn.execute("SELECT id, email FROM users WHERE email_canonical IS NULL").fetchall():
@@ -609,11 +629,14 @@ class UsageLimitReached(Exception):
         self.kind, self.scope = kind, scope
 
 
-def reserve_usage(owner_id: str, kind: str, *, per_account: int, daily: int, day: str, account_resets_daily: bool = False) -> None:
-    """Counts one use, or raises UsageLimitReached without counting. The
-    check and the increment happen in one write transaction, so simultaneous
-    requests can never exceed either limit. The account limit is a total, or
-    per day when account_resets_daily."""
+def reserve_usage(owner_id: str, kind: str, *, per_account: int, daily: int, day: str, account_resets_daily: bool = False,
+                  account_day_share: int | None = None) -> int:
+    """Counts one use and returns today's running total for everyone, or raises
+    UsageLimitReached without counting. The check and the increment happen in one
+    write transaction, so simultaneous requests can never exceed any limit. The
+    account limit is a total, or per day when account_resets_daily. No one account
+    may use more than account_day_share of the day's shared budget, so one person
+    cannot use it all up for everyone else."""
     with _immediate() as conn:
         if account_resets_daily:
             mine = conn.execute("SELECT used FROM usage_account_daily WHERE owner_id = ? AND day = ? AND kind = ?",
@@ -625,12 +648,24 @@ def reserve_usage(owner_id: str, kind: str, *, per_account: int, daily: int, day
             raise UsageLimitReached(kind, "account")
         if (today["used"] if today else 0) >= daily:
             raise UsageLimitReached(kind, "daily")
+        if account_day_share is not None:
+            mine_today = conn.execute("SELECT used FROM usage_account_daily WHERE owner_id = ? AND day = ? AND kind = ?",
+                                      (owner_id, day, kind)).fetchone()
+            if (mine_today["used"] if mine_today else 0) >= account_day_share:
+                raise UsageLimitReached(kind, "share")
         conn.execute("INSERT INTO usage_totals (owner_id, kind, used) VALUES (?, ?, 1) "
                      "ON CONFLICT(owner_id, kind) DO UPDATE SET used = usage_totals.used + 1", (owner_id, kind))
         conn.execute("INSERT INTO usage_account_daily (owner_id, day, kind, used) VALUES (?, ?, ?, 1) "
                      "ON CONFLICT(owner_id, day, kind) DO UPDATE SET used = usage_account_daily.used + 1", (owner_id, day, kind))
         conn.execute("INSERT INTO usage_daily (day, kind, used) VALUES (?, ?, 1) "
                      "ON CONFLICT(day, kind) DO UPDATE SET used = usage_daily.used + 1", (day, kind))
+        return (today["used"] if today else 0) + 1
+
+
+def daily_used(day: str, kind: str) -> int:
+    with _connect() as conn:
+        row = conn.execute("SELECT used FROM usage_daily WHERE day = ? AND kind = ?", (day, kind)).fetchone()
+    return row["used"] if row else 0
 
 
 def add_daily_amount(day: str, kind: str, amount: int, *, cap: int) -> bool:
