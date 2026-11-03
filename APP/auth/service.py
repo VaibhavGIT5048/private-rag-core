@@ -220,6 +220,41 @@ def decode_access_token(token: str) -> dict:
     return payload
 
 
+SESSION_COOKIE = "citely_session"
+_LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "[::1]"})
+
+
+def bearer_token(headers) -> str | None:
+    """The token in an `Authorization: Bearer` header, or None (absent, another scheme, or empty)."""
+    scheme, _, value = headers.get("authorization", "").partition(" ")
+    return value.strip() or None if scheme.lower() == "bearer" else None
+
+
+def session_token(request: Request) -> str | None:
+    """The caller's session token: the Bearer header, else the session cookie. The header wins."""
+    return bearer_token(request.headers) or request.cookies.get(SESSION_COOKIE) or None
+
+
+def _cookie_secure(request: Request) -> bool:
+    """Secure unless this is plain http to the developer's own machine, or SESSION_COOKIE_SECURE says otherwise."""
+    setting = os.getenv("SESSION_COOKIE_SECURE", "").strip().lower()
+    if setting in ("1", "true", "yes"):
+        return True
+    if setting in ("0", "false", "no"):
+        return False
+    return not (request.url.scheme == "http" and request.url.hostname in _LOCAL_HOSTS)
+
+
+def set_session_cookie(response, request: Request, token: str) -> None:
+    """Host-only (no Domain), so dev and prod never share it."""
+    response.set_cookie(SESSION_COOKIE, token, max_age=JWT_EXPIRY_DAYS * 86400, path="/", httponly=True,
+                        secure=_cookie_secure(request), samesite="lax")
+
+
+def clear_session_cookie(response, request: Request) -> None:
+    response.delete_cookie(SESSION_COOKIE, path="/", httponly=True, secure=_cookie_secure(request), samesite="lax")
+
+
 # auto_error=False so a missing/!Bearer header falls through to the explicit
 # 401 below rather than FastAPI's generic 403 — keeps the response identical
 # to the hand-rolled Header() version this replaced, while still declaring a
@@ -232,7 +267,7 @@ _bearer_scheme = HTTPBearer(auto_error=False)
 # declined): enough to see its own status, nothing that touches documents.
 # Not /me/presence: only an approved account can be in the workspace, so a
 # pending, declined or suspended one never reports presence.
-ACCOUNT_OPEN_PATHS = frozenset({"/me", "/me/usage", "/me/sign-out-everywhere", "/auth/accept-privacy-policy"})
+ACCOUNT_OPEN_PATHS = frozenset({"/me", "/me/usage", "/me/sign-out-everywhere", "/auth/accept-privacy-policy", "/auth/session"})
 
 SUSPENDED_DETAIL = "This account is suspended. If you think this is a mistake, contact hello@citelyapp.tech."
 STATUS_DETAILS = {
@@ -279,10 +314,9 @@ async def get_current_user(request: Request, credentials: HTTPAuthorizationCrede
 
 
 def _authenticate(request: Request, credentials: HTTPAuthorizationCredentials | None):
-    if credentials is None or (credentials.scheme or "").lower() != "bearer":
+    token = session_token(request)
+    if token is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing or malformed Authorization header")
-
-    token = (credentials.credentials or "").strip()
     try:
         payload = decode_access_token(token)
     except jwt.PyJWTError:

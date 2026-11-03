@@ -55,7 +55,7 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
     ['org:doc1', {content: 'Notes for ALPHA', revision: 1}],
     ['org:doc2', {content: 'Notes for BETA', revision: 1}],
   ]);
-  const log: {method: string; path: string; body?: any; t: number; status?: number}[] = [];
+  const log: {method: string; path: string; body?: any; t: number; status?: number; auth?: string}[] = [];
   const failed = new Set<string>();
   let readyCalls = 0, loginCalls = 0, uploadCalls = 0;
   const jobs = new Map<string, {id: string; filename: string; doc: string; polls?: number}>();   // by client_upload_id
@@ -65,7 +65,7 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
   await page.route(/(127\.0\.0\.1:8000|rag-api-staging\.)/, async route => {
     const req = route.request(), path = decodeURIComponent(new URL(req.url()).pathname), method = req.method();
     let body: any; try { body = req.postDataJSON(); } catch { body = undefined; }
-    log.push({method, path, body, t: Date.now() - t0});
+    log.push({method, path, body, t: Date.now() - t0, auth: req.headers()['authorization']});
     const delay = Object.entries(opts.delayMs || {}).find(([p]) => path.startsWith(p))?.[1];
     if (delay) await new Promise(r => setTimeout(r, delay));
     const failPrefix = (opts.failOnce || []).find(p => path.startsWith(p) && !failed.has(p));
@@ -140,6 +140,8 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
       else data = signedInAs(body?.ticket === 'ticket-oauth' ? 'oauth@example.com' : 'test@example.com', body?.trust_browser ? {trusted_browser: TRUSTED} : {});
     }
     else if (path === '/auth/login-code/resend') data = {ticket: 'ticket-2', sent_to: 't••••@example.com'};
+    else if (path === '/auth/session' && method === 'POST') data = {signed_in: true};
+    else if (path === '/auth/logout' && method === 'POST') data = {signed_out: true};
     else if (path === '/me') data = {id: 'u1', email: 'test@example.com', status: account.status, is_admin: false};
     else if (path === '/me/trusted-browsers' && method === 'GET') data = {items: account.trusted};
     else if (path.startsWith('/me/trusted-browsers/') && method === 'DELETE') { account.trusted = account.trusted.filter(b => b.id !== path.split('/').pop()); data = {removed: true}; }
@@ -201,7 +203,6 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
 
 export async function signedIn(page: Page) {
   await page.addInitScript(() => {
-    localStorage.setItem('rag.jwt', 'e30.' + btoa(JSON.stringify({exp: 9999999999})) + '.test');
     localStorage.setItem('rag.user', JSON.stringify({id: 'test-owner', email: 'test@example.com', privacyPolicyAccepted: true}));
   });
 }

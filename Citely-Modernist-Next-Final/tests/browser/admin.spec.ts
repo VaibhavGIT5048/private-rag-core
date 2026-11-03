@@ -180,6 +180,8 @@ test('signs in with the emailed code, keeps this browser trusted, and shows the 
   await expect(page.getByRole('heading', {name: 'Overview'})).toBeVisible();
   expect(api.log.find(r => r.path === '/auth/login-code')!.body).toMatchObject({trust_browser: true, browser_label: 'Admin console'});
   expect(await page.evaluate(() => localStorage.getItem('citely.admin.this.trusted'))).toBe('trusted-admin');
+  // The console keeps its Bearer token for this tab only: never in localStorage.
+  expect(await page.evaluate(() => [localStorage.getItem('citely.admin.this.token'), !!sessionStorage.getItem('citely.admin.this.token')])).toEqual([null, true]);
   await expect(page.locator('.adm-tile').filter({hasText: 'PENDING REVIEW'})).toContainText('1');
   await expect(page.locator('.adm-chart')).toHaveCount(1);
   // Hovering a bar reads out that day; every chart also has a table for screen readers.

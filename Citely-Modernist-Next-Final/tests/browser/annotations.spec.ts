@@ -6,7 +6,7 @@ async function setup(page:Page,sources=[range('first',0,327),range('second',328,
  const state:any={annotations:[],note:{content:'',revision:0,conversation_id:'org:doc1',workspace_id:'org'},versions:[],writes:[],creates:0,failAnnotation:false,failDelete:false,failPages:false,failNotes:false};
  const docs=[{id:'doc1',filename:'Citation acceptance.txt',pages:2,ingested_at:'2026-09-19'},{id:'doc2',filename:'Second source.txt',pages:2,ingested_at:'2026-09-19'}];
  const records=new Map<string,any>([['catalog',{value:{orgs:[{id:'personal',name:'Personal',spaces:[{id:'org',name:'My workspace',folders:[],docs:docs.map(d=>({...d,name:d.filename,status:'Ready'}))}]}]},revision:1}]]);
- await page.addInitScript(()=>{localStorage.setItem('rag.jwt','e30.'+btoa(JSON.stringify({exp:9999999999}))+'.test');localStorage.setItem('rag.user',JSON.stringify({id:'test-owner',email:'test@example.com',privacyPolicyAccepted:true}));});
+ await page.addInitScript(()=>{localStorage.setItem('rag.user',JSON.stringify({id:'test-owner',email:'test@example.com',privacyPolicyAccepted:true}));});
  await page.route(/(127\.0\.0\.1:8000|rag-api-staging\.)/,async route=>{
   const req=route.request(),path=decodeURIComponent(new URL(req.url()).pathname);let data:any={},status=200;
   if(path==='/health'||path==='/ready')data={status:'ok',ready:true,readiness:'ready'};
@@ -20,6 +20,7 @@ async function setup(page:Page,sources=[range('first',0,327),range('second',328,
   else if(path.endsWith('/notes/versions'))data=state.versions;
   else if(path.endsWith('/restore')){const n=Number(path.split('/').at(-2));state.note={...state.note,content:state.versions.find((v:any)=>v.revision===n).content,revision:state.note.revision+1};state.versions.unshift({...state.note,created_at:'2026-09-19'});data=state.note;}
   else if(path.endsWith('/notes')){if(state.failNotes){status=503;data={detail:'Notes loading failed'}}else if(req.method()==='PUT'){const body=req.postDataJSON();state.writes.push(body);if(body.expected_revision!==state.note.revision){status=409;data={detail:'These notes were changed elsewhere'}}else{state.note={...state.note,content:body.content,revision:state.note.revision+1};state.versions.unshift({...state.note,created_at:'2026-09-19',created_by:'test-owner'});data=state.note}}else data=state.note;}
+  else if(path==='/me')data={id:'test-owner',email:'test@example.com',status:'approved',is_admin:false};
   else if(path==='/me/usage')data={limited:false};
   else if(path==='/me/presence')return route.fulfill({status:204});
   else throw Error('Unexpected API request '+path);

@@ -106,7 +106,7 @@ test('a stream cut off without a final answer says so', async ({page}) => {
 test('a server without the streaming route is asked the ordinary way', async ({page}) => {
   await signedIn(page);
   const api = await mockApi(page);
-  await page.route(/\/query\/stream$/, route => route.fulfill({status: 404, contentType: 'application/json', headers: {'Access-Control-Allow-Origin': '*'}, body: JSON.stringify({detail: 'Not Found'})}));
+  await page.route(/\/query\/stream$/, route => route.fulfill({status: 404, contentType: 'application/json', body: JSON.stringify({detail: 'Not Found'})}));
   await page.goto('studio.html?space=org');
   await ask(page, 'Old server?');
   await expect(page.locator('.message.assistant .message-body').last()).toHaveText('ANSWER FOR doc1');
