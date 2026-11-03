@@ -30,3 +30,15 @@ def eat_memory():
 
 def my_pid():
     return os.getpid()
+
+
+def pay_then_die():
+    from APP.ops import paid
+    paid.mark()
+    os.kill(os.getpid(), signal.SIGKILL)
+
+
+def pay_then_return():
+    from APP.ops import paid
+    paid.mark()
+    return "done"

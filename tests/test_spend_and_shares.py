@@ -102,27 +102,6 @@ class UploadRefundTest(UsageBase):
         self.assertEqual(self.used("uploads"), 1)
 
 
-class ParseMarksPaidWorkTest(UsageBase):
-    """The real service says a parse is paid unless the format is read in this process."""
-
-    def paid_after(self, filename):
-        service = RAGService.__new__(RAGService)
-        service.settings = SimpleNamespace(qdrant_collection="t")
-        service._load_upload_to_docs = Mock(side_effect=RuntimeError("stop here"))
-        box = usage.track()
-        with patch("APP.rag.service.ooxml_guard.preflight"), patch("APP.rag.service.originals.ORIGINALS_ENABLED", False), \
-                patch("APP.rag.service.enrichment_enabled", return_value=False):
-            with self.assertRaises(RuntimeError):
-                service.ingest(owner_id="o", filename=filename, raw_bytes=b"x", chunk_size=1000, chunk_overlap=150, quality_threshold=4.0)
-        return box["paid"]
-
-    def test_text_formats_are_free_and_ocr_formats_are_paid(self):
-        for name in ("notes.txt", "data.csv", "readme.md"):
-            self.assertFalse(self.paid_after(name), name)
-        for name in ("scan.pdf", "report.docx", "photo.jpg", "slides.pptx"):
-            self.assertTrue(self.paid_after(name), name)
-
-
 class AccountShareTest(UsageBase):
     def reserve(self, user):
         return usage.reserve(user, usage.QUESTION)

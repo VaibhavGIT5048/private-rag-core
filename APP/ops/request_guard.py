@@ -22,9 +22,13 @@ from __future__ import annotations
 import json
 from typing import Awaitable, Callable
 
+import structlog
+
 from limits import parse_many
 
-from APP.ops import throttle
+from APP.ops import metrics, throttle
+
+logger = structlog.get_logger("rag_api.request_guard")
 
 UNLIMITED_PATHS = frozenset({"/health", "/ready"})      # the deploy check, Docker and the uptime monitors
 
@@ -48,8 +52,14 @@ class DefaultLimit:
         if scope["type"] != "http" or scope["method"] == "OPTIONS" or scope["path"] in UNLIMITED_PATHS:
             return await self.app(scope, receive, send)
         key = self.key(scope)
-        # Every window is counted, so a caller over the hourly allowance cannot keep using the per-minute one.
-        if not all([throttle.take(str(item), "all-routes", key) for item in parse_many(self.rule())]):
+        try:
+            # Every window is counted, so a caller over the hourly allowance cannot keep using the per-minute one.
+            allowed = all([throttle.take(str(item), "all-routes", key) for item in parse_many(self.rule())])
+        except Exception:  # noqa: BLE001 — the limits store is down: refuse visibly, never let the request through unlimited
+            logger.exception("limits_store_error")
+            metrics.incr("limits_store.error")
+            return await _answer(send, 503, "The service is busy. Please try again in a moment.", [(b"retry-after", b"30")])
+        if not allowed:
             return await _answer(send, 429, "Too many requests. Please wait a moment and try again.", [(b"retry-after", b"60")])
         await self.app(scope, receive, send)
 

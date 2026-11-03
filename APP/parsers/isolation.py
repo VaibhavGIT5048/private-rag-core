@@ -29,6 +29,8 @@ from pathlib import Path
 
 import structlog
 
+from APP.ops import paid as paid_work
+
 logger = structlog.get_logger("rag_api.isolation")
 
 PARSE_MEMORY_MB = int(os.getenv("PARSE_MEMORY_MB", "2048"))
@@ -63,19 +65,46 @@ def run(target: str, *args, timeout: int | None = None):
     ValueError and RuntimeError raised there are raised here with the same message;
     anything else, and any crash or timeout, is ParseFailed."""
     limit = timeout or PARSE_TIMEOUT_SECONDS
-    with tempfile.TemporaryFile() as errors:
-        child = subprocess.Popen([sys.executable, "-m", "APP.parsers.isolation", str(PARSE_MEMORY_MB)],
-                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors, cwd=_ROOT)
-        try:
-            answer, _ = child.communicate(pickle.dumps((target, args), protocol=4), timeout=limit)
-        except subprocess.TimeoutExpired:
-            child.kill()
-            child.communicate()
-            raise ParseFailed("Reading this document took too long and was stopped.") from None
-        if child.returncode != 0 or not answer or len(answer) > _MAX_ANSWER_BYTES:
-            errors.seek(max(0, errors.seek(0, os.SEEK_END) - 2000))
-            logger.warning("parse_child_stopped", target=target, code=child.returncode, stderr=errors.read().decode("utf-8", "replace"))
-            raise ParseFailed("Reading this document stopped unexpectedly (it may be too large or damaged).")
+    signal_in, signal_out = os.pipe()          # the child writes a byte when it is about to make a paid call
+    try:
+        with tempfile.TemporaryFile() as errors:
+            child = subprocess.Popen([sys.executable, "-m", "APP.parsers.isolation", str(PARSE_MEMORY_MB)],
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors, cwd=_ROOT,
+                                     pass_fds=(signal_out,), env={**os.environ, paid_work.CHILD_FD: str(signal_out)})
+            os.close(signal_out)
+            signal_out = -1
+            try:
+                answer, _ = child.communicate(pickle.dumps((target, args), protocol=4), timeout=limit)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.communicate()
+                _carry_paid_mark(signal_in)
+                raise ParseFailed("Reading this document took too long and was stopped.") from None
+            _carry_paid_mark(signal_in)
+            result = _read_answer(child, errors, answer, target)
+    finally:
+        os.close(signal_in)
+        if signal_out >= 0:
+            os.close(signal_out)
+    return result
+
+
+def _carry_paid_mark(signal_in: int) -> None:
+    """If the child said it was about to make a paid call, the request has made one."""
+    os.set_blocking(signal_in, False)
+    try:
+        if os.read(signal_in, 1):
+            paid_work.mark()
+    except BlockingIOError:
+        pass
+
+
+def _read_answer(child, errors, answer: bytes, target: str):
+    """The child's reply through the allow-list, or the failure it amounts to."""
+    if child.returncode != 0 or not answer or len(answer) > _MAX_ANSWER_BYTES:
+        errors.seek(max(0, errors.seek(0, os.SEEK_END) - 2000))
+        logger.warning("parse_child_stopped", target=target, code=child.returncode, stderr=errors.read().decode("utf-8", "replace"))
+        raise ParseFailed("Reading this document stopped unexpectedly (it may be too large or damaged).")
     try:
         kind, *rest = _Answer(io.BytesIO(answer)).load()
     except Exception as exc:  # noqa: BLE001 — a malformed or forbidden answer is a failed parse

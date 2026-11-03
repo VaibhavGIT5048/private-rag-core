@@ -1515,10 +1515,13 @@ def create_app() -> FastAPI:
     def save_note(
         conversation_id: str, payload: NoteSaveRequest, current_user=Depends(get_current_user)
     ) -> Note:
-        saved = db.save_note(
-            current_user["id"], conversation_id, payload.workspace_id,
-            payload.content, payload.expected_revision,
-        )
+        try:
+            saved = db.save_note(
+                current_user["id"], conversation_id, payload.workspace_id,
+                payload.content, payload.expected_revision,
+            )
+        except db.WorkspaceQuotaExceeded as exc:
+            raise HTTPException(status_code=413, detail=str(exc)) from exc
         if saved is None:
             current = db.get_note(current_user["id"], conversation_id)
             raise HTTPException(

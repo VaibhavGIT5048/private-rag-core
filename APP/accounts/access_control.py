@@ -49,6 +49,8 @@ def client_ip(request) -> str:
         address = ipaddress.ip_address(host)
     except ValueError:
         return host or "unknown"
+    if address.version == 6 and address.ipv4_mapped is not None:
+        return str(address.ipv4_mapped)                # "::ffff:1.2.3.4" is the IPv4 visitor, not one shared /64
     if address.version == 6:
         return str(ipaddress.ip_network(f"{address}/64", strict=False))
     return host

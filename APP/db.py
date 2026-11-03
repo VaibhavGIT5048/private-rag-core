@@ -989,6 +989,10 @@ def list_chat_turns(document_id: str, owner_id: str, limit: int | None = None, o
 # What one account may keep. Generous for real use (a workspace record is
 # kept small by the UI), small enough that no account can fill the database.
 MAX_ANNOTATIONS_PER_CONVERSATION = 2000
+# A conversation id is whatever the client sends, so a per-conversation cap alone is a fresh allowance
+# per id: these are the ceilings per account.
+MAX_ANNOTATIONS_PER_ACCOUNT = 20000
+MAX_NOTES_PER_ACCOUNT = 1000
 MAX_STATE_KEYS = 2000
 MAX_STATE_TOTAL_BYTES = 50 * 1024 * 1024
 NOTE_REVISIONS_KEPT = 100
@@ -1016,12 +1020,14 @@ def create_annotation(
 ) -> sqlite3.Row:
     annotation_id = _new_id()
     now = _now()
-    with _connect() as conn:
+    with _immediate() as conn:         # the count and the insert in one locked transaction, so parallel requests cannot overshoot
         held = conn.execute(
             "SELECT COUNT(*) AS n FROM annotations WHERE owner_id = ? AND conversation_id = ?", (owner_id, conversation_id)
         ).fetchone()["n"]
         if held >= MAX_ANNOTATIONS_PER_CONVERSATION:
             raise WorkspaceQuotaExceeded("This conversation has reached its limit of saved highlights.")
+        if conn.execute("SELECT COUNT(*) AS n FROM annotations WHERE owner_id = ?", (owner_id,)).fetchone()["n"] >= MAX_ANNOTATIONS_PER_ACCOUNT:
+            raise WorkspaceQuotaExceeded("This account has reached its limit of saved highlights.")
         conn.execute(
             "INSERT INTO annotations (id, owner_id, workspace_id, conversation_id, document_id, kind,"
             " citation_id, page_number, quote, page_char_start, page_char_end, bounding_boxes, note,"
@@ -1103,7 +1109,7 @@ def save_note(
     way through cannot leave a note pointing at a revision that doesn't exist.
     """
     now = _now()
-    with _connect() as conn:
+    with _immediate() as conn:
         note = conn.execute(
             "SELECT * FROM notes WHERE owner_id = ? AND conversation_id = ?",
             (owner_id, conversation_id),
@@ -1112,6 +1118,8 @@ def save_note(
         if note is None:
             if expected_revision != 0:
                 return None
+            if conn.execute("SELECT COUNT(*) AS n FROM notes WHERE owner_id = ?", (owner_id,)).fetchone()["n"] >= MAX_NOTES_PER_ACCOUNT:
+                raise WorkspaceQuotaExceeded("This account has reached its limit of notes.")
             note_id = _new_id()
             conn.execute(
                 "INSERT INTO notes (id, owner_id, workspace_id, conversation_id, current_revision,"
@@ -1237,7 +1245,7 @@ def write_state(owner_id: str, key: str, value: str, expected_revision: int) -> 
     check in its own WHERE clause so the check and the write cannot be split.
     """
     now = _now()
-    with _connect() as conn:
+    with _immediate() as conn:
         held = conn.execute("SELECT COUNT(*) AS keys, COALESCE(SUM(LENGTH(value)), 0) AS bytes FROM user_state WHERE owner_id = ?",
                             (owner_id,)).fetchone()
         previous = conn.execute("SELECT LENGTH(value) AS size FROM user_state WHERE owner_id = ? AND key = ?",

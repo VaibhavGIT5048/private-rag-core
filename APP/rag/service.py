@@ -76,8 +76,6 @@ MAX_CONTEXT_TOKENS = int(os.getenv("MAX_CONTEXT_TOKENS", "6000"))
 # Each chunk is one paid embedding and one index entry. A 300-page report is
 # about 1,000; past this a document is refused before anything is embedded.
 MAX_CHUNKS_PER_DOCUMENT = int(os.getenv("MAX_CHUNKS_PER_DOCUMENT", "10000"))
-# Formats read in this process, never sent to an OCR service.
-_FREE_TO_PARSE = frozenset({".txt", ".md", ".markdown", ".json", ".log", ".csv"})
 REWRITE_HISTORY_TURNS = 3
 
 # Retrieval deliberately returns overlapping chunks, and neighbour expansion
@@ -241,8 +239,6 @@ class RAGService:
                 )
 
         ooxml_guard.preflight(raw_bytes, filename)       # before any parser or inspection opens an archive
-        if Path(filename).suffix.lower() not in _FREE_TO_PARSE:
-            usage.paid()          # the parse may call an OCR service: a failure from here keeps the use
         inventory = None
         if enrichment_enabled():
             inventory = isolation.run("APP.extraction.inventory:inspect", raw_bytes, filename)

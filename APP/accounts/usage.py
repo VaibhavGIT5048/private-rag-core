@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import io
 import os
-import contextvars
 import math
 import re
 import threading
@@ -38,7 +37,7 @@ import structlog
 
 from APP import db
 from APP.accounts.access_control import is_admin_email
-from APP.ops import metrics
+from APP.ops import metrics, paid as paid_work
 
 logger = structlog.get_logger("rag_api.usage")
 
@@ -211,25 +210,9 @@ def reserve(user, kind: str) -> str | None:
 
 
 # A use is reserved up front and given back when the work fails, but not once paid work has
-# started: a failure after the first OCR or model call still cost money, and "fail it after the
-# paid call" must not be a way to use the service for free. Code that is about to make the first
-# paid call says so with paid(); the request's reservation carries the marker in a context
-# variable, so the service needs no extra parameters.
-_work = contextvars.ContextVar("citely_paid_work", default=None)
-
-
-def track() -> dict:
-    """Starts watching one reserved use. Call in the thread or task that will do the work."""
-    box = {"paid": False}
-    _work.set(box)
-    return box
-
-
-def paid() -> None:
-    """The work is about to make a paid call: from here a failure no longer gives the use back."""
-    box = _work.get()
-    if box is not None:
-        box["paid"] = True
+# started (APP/ops/paid.py). The names stay here because routes and the service already call them.
+track = paid_work.track
+paid = paid_work.mark
 
 
 def release(user, kind: str, day: str | None, box: dict | None = None) -> None:
