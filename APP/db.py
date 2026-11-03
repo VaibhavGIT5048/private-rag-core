@@ -485,6 +485,10 @@ _MIGRATIONS = (
     # repeat sign-up never resets the totals, and expires_at is now the row's
     # deadline (a fixed time after it was created), so one held sign-up has a
     # fixed budget of codes and guesses (APP/main.py).
+    # Wrong sign-in codes per account, and until when its codes are locked
+    # (APP/main.py login_code). A correct password does not clear these.
+    "ALTER TABLE users ADD COLUMN failed_code_attempts INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE users ADD COLUMN code_locked_until TEXT",
     "ALTER TABLE pending_signups ADD COLUMN sends INTEGER NOT NULL DEFAULT 1",
     "ALTER TABLE pending_signups ADD COLUMN attempts_total INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE pending_signups ADD COLUMN code_expires_at TEXT",
@@ -1842,10 +1846,52 @@ def get_live_login_code(otp_id: str, user_id: str) -> sqlite3.Row | None:
             (otp_id, user_id, _now())).fetchone()
 
 
-def record_code_attempt(otp_id: str) -> int:
+def claim_code_attempt(otp_id: str, user_id: str, *, max_attempts: int) -> bool:
+    """Uses one guess at this live sign-in code, before it is checked, in one
+    conditional write: parallel guesses can never exceed max_attempts. False
+    when the code is gone, used, expired or out of guesses."""
     with _connect() as conn:
-        conn.execute("UPDATE otp_codes SET attempts = attempts + 1 WHERE id = ?", (otp_id,))
-        return conn.execute("SELECT attempts FROM otp_codes WHERE id = ?", (otp_id,)).fetchone()["attempts"]
+        cursor = conn.execute(
+            """UPDATE otp_codes SET attempts = attempts + 1
+               WHERE id = ? AND user_id = ? AND purpose = 'login' AND consumed_at IS NULL AND expires_at > ? AND attempts < ?""",
+            (otp_id, user_id, _now(), max_attempts))
+        return cursor.rowcount == 1
+
+
+def code_attempts(otp_id: str) -> int:
+    with _connect() as conn:
+        row = conn.execute("SELECT attempts FROM otp_codes WHERE id = ?", (otp_id,)).fetchone()
+        return row["attempts"] if row else 0
+
+
+# Wrong sign-in codes per account (APP/main.py login_code). Kept apart from the
+# password lockout, which a correct password clears: the code is the second
+# factor, so only a correct code clears this one.
+
+def code_locked(user: sqlite3.Row) -> bool:
+    until = user["code_locked_until"]
+    return bool(until) and datetime.now(timezone.utc) < datetime.fromisoformat(until)
+
+
+def record_failed_code(user_id: str, *, threshold: int, minutes: int) -> bool:
+    """Counts one wrong sign-in code. At `threshold` the account's codes lock
+    for `minutes` and the count starts again, so a lock that has run out does
+    not come back on the next single mistake. True when this locked it."""
+    lock_until = (datetime.now(timezone.utc) + timedelta(minutes=minutes)).isoformat()
+    with _connect() as conn:
+        conn.execute(
+            """UPDATE users SET
+                 code_locked_until = CASE WHEN failed_code_attempts + 1 >= ? THEN ? ELSE code_locked_until END,
+                 failed_code_attempts = CASE WHEN failed_code_attempts + 1 >= ? THEN 0 ELSE failed_code_attempts + 1 END
+               WHERE id = ?""",
+            (threshold, lock_until, threshold, user_id))
+        row = conn.execute("SELECT code_locked_until FROM users WHERE id = ?", (user_id,)).fetchone()
+        return row is not None and row["code_locked_until"] == lock_until
+
+
+def reset_failed_codes(user_id: str) -> None:
+    with _connect() as conn:
+        conn.execute("UPDATE users SET failed_code_attempts = 0, code_locked_until = NULL WHERE id = ?", (user_id,))
 
 
 def add_trusted_browser(user_id: str, token_hash: str, label: str | None, days: int) -> str:

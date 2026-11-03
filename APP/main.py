@@ -98,6 +98,10 @@ MAX_CODE_ATTEMPTS = 5
 MAX_PENDING_ATTEMPTS = 10
 MAX_PENDING_SENDS = 5
 PENDING_SIGNUP_MINUTES = 30
+# Wrong sign-in codes an account may make before its codes lock, and for how long.
+CODE_LOCK_THRESHOLD = 10
+CODE_LOCK_MINUTES = 30
+CODE_LOCKED_DETAIL = "Too many wrong codes. Try again in 30 minutes."
 # Guesses at a sign-up code, and requests for a new one, per visitor.
 OTP_RATE_LIMIT = os.getenv("OTP_RATE_LIMIT", "10/minute")
 
@@ -1016,6 +1020,8 @@ def create_app() -> FastAPI:
         are signed in to see their status, without a code."""
         _refuse_if_suspended(request, user, method)
         if user["status"] == "approved" and access.login_code_required() and not access.browser_is_trusted(user["id"], trusted):
+            if db.code_locked(user):
+                raise HTTPException(status_code=423, detail=CODE_LOCKED_DETAIL)
             # Starts the resend cooldown. Signing in again always sends a fresh code.
             throttle.take(_CODE_COOLDOWN, "login-code", user["id"])
             try:
@@ -1057,16 +1063,27 @@ def create_app() -> FastAPI:
     @limiter.limit(LOGIN_RATE_LIMIT)
     def login_code(request: Request, payload: LoginCodeRequest) -> AuthTokenResponse:
         user, code_id = _ticket_user(payload.ticket)
+        if db.code_locked(user):
+            raise HTTPException(status_code=423, detail=CODE_LOCKED_DETAIL)
         code = db.get_live_login_code(code_id, user["id"])
         if code is None:
             raise HTTPException(status_code=400, detail="This code has expired or was replaced. Send a new one.")
+        # The guess is counted before the code is checked, so parallel guesses cannot exceed the cap.
+        if not db.claim_code_attempt(code_id, user["id"], max_attempts=access.MAX_LOGIN_CODE_ATTEMPTS):
+            raise HTTPException(status_code=400, detail="Too many wrong codes. Please sign in again.")
         if not auth.verify_otp_code(payload.code, code["code_hash"]):
-            if db.record_code_attempt(code_id) >= access.MAX_LOGIN_CODE_ATTEMPTS:
+            locked = db.record_failed_code(user["id"], threshold=CODE_LOCK_THRESHOLD, minutes=CODE_LOCK_MINUTES)
+            if locked:
+                db.consume_otp(code_id)
+                activity.record("auth.login_failed", request=request, user=user, detail={"method": "code", "reason": "codes locked"})
+                raise HTTPException(status_code=423, detail=CODE_LOCKED_DETAIL)
+            if db.code_attempts(code_id) >= access.MAX_LOGIN_CODE_ATTEMPTS:
                 db.consume_otp(code_id)
                 activity.record("auth.login_failed", request=request, user=user, detail={"method": "code", "reason": "too many codes"})
                 raise HTTPException(status_code=400, detail="Too many wrong codes. Please sign in again.")
             raise HTTPException(status_code=400, detail="That code isn't right. Check the email and try again.")
         db.consume_otp(code_id)
+        db.reset_failed_codes(user["id"])
         user = db.get_user_by_id(user["id"])
         _refuse_if_suspended(request, user, "code")
         trusted = access.trust_browser(user["id"], payload.browser_label) if payload.trust_browser else None
@@ -1074,9 +1091,12 @@ def create_app() -> FastAPI:
         return _token_response(user, trusted)
 
     @app.post("/auth/login-code/resend")
+    @limiter.limit(OTP_RATE_LIMIT)
     def login_code_resend(request: Request, payload: LoginCodeResendRequest) -> dict:
         user, _code_id = _ticket_user(payload.ticket)
         _refuse_if_suspended(request, user, "code")
+        if db.code_locked(user):
+            raise HTTPException(status_code=423, detail=CODE_LOCKED_DETAIL)
         # Claimed atomically before sending, so presses arriving together send one code.
         if not throttle.take(_CODE_COOLDOWN, "login-code", user["id"]):
             raise HTTPException(status_code=429, detail="Please wait a minute before asking for another code.")
