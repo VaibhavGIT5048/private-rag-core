@@ -118,16 +118,19 @@ class KeysHoldNoAddressesTest(Base):
 
     @staticmethod
     def _keys():
-        store = throttle._storage
-        return " ".join(str(k) for v in vars(store).values() if isinstance(v, dict) for k in v)
+        """Every key in the limits store, wherever it is: Redis as deployed, memory otherwise."""
+        if throttle.STORAGE_URI.startswith("redis"):
+            import redis
+            return " ".join(k.decode() for k in redis.Redis.from_url(throttle.STORAGE_URI).scan_iter("*"))
+        stores = (throttle._storage, main_module.limiter._storage)
+        return " ".join(str(k) for store in stores for v in vars(store).values() if isinstance(v, dict) for k in v)
 
     def test_no_email_or_ip_appears_in_any_key(self):
         self.client.post("/auth/signup", json={"email": "new.person@example.org", "password": "Velvet-Harbor-73x"},
                          headers={"X-Forwarded-For": "198.51.100.23"})
         self.client.post("/auth/request-password-reset", json={"email": "someone@gmail.com"},
                          headers={"X-Forwarded-For": "198.51.100.23"})
-        keys = self._keys() + " " + " ".join(str(k) for v in vars(main_module.limiter._storage).values()
-                                             if isinstance(v, dict) for k in v)
+        keys = self._keys()
         self.assertTrue(keys.strip(), "nothing was counted")
         for secret in ("new.person", "example.org", "someone", "gmail", "198.51.100.23"):
             self.assertNotIn(secret, keys)
