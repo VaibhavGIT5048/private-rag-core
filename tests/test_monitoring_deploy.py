@@ -65,7 +65,7 @@ class AgentComposeTest(unittest.TestCase):
         agent = compose()["services"]["datadog"]
         self.assertRegex(agent["image"], r":\d+\.\d+\.\d+$")
         self.assertIn("mem_limit", agent)
-        self.assertEqual(agent["networks"]["edge"]["aliases"], ["datadog-agent"])
+        self.assertEqual(agent["networks"]["metrics"]["aliases"], ["datadog-agent"])
 
     def test_each_environment_sends_its_metrics_to_that_agent_tagged_with_its_name(self):
         for env in ("dev", "prod"):

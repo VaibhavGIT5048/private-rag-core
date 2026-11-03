@@ -110,15 +110,22 @@ for name in DEPLOYED_COMMIT CITELY_ADMIN_EMAILS CITELY_DEMO_RECIPIENT CLOUDFLARE
 done
 mv "$runtime" "$CONFIG_ROOT/runtime.env"
 
-docker network inspect citely-edge >/dev/null 2>&1 || docker network create citely-edge >/dev/null
+# One network per environment between Caddy and its API (so dev can never reach prod's API directly),
+# one for metrics (the apps and the monitoring agent, no trust), and the old shared one, which Caddy
+# keeps for now so an environment that has not been redeployed yet is still served ("legacy": drop it
+# from compose.edge.yml, then `docker network rm citely-edge`, once both have been).
+for network in citely-edge citely-edge-dev citely-edge-prod citely-metrics; do
+  docker network inspect "$network" >/dev/null 2>&1 || docker network create "$network" >/dev/null
+done
 
-# The API takes the visitor's address from X-Forwarded-For only on connections from
-# this network (Caddy's), so it is read from Docker rather than assumed. Only one
-# private IPv4 range is accepted: anything wider would let a caller choose its address.
-EDGE_SUBNET="$(docker network inspect citely-edge -f '{{range .IPAM.Config}}{{.Subnet}}{{end}}')"
+# The API takes the visitor's address from X-Forwarded-For only on connections from this environment's own
+# network (Caddy and this API are the only things on it), so the range is read from Docker rather than
+# assumed. Only one private IPv4 range is accepted: anything wider would let a caller choose its address.
+EDGE_NETWORK="citely-edge-$TARGET"
+EDGE_SUBNET="$(docker network inspect "$EDGE_NETWORK" -f '{{range .IPAM.Config}}{{.Subnet}}{{end}}')"
 [[ "$EDGE_SUBNET" =~ ^(10\.[0-9]{1,3}\.[0-9]{1,3}|172\.(1[6-9]|2[0-9]|3[01])\.[0-9]{1,3}|192\.168\.[0-9]{1,3})\.[0-9]{1,3}/(1[2-9]|2[0-9]|3[0-2])$ ]] \
-  || fail "citely-edge has an unexpected subnet: '$EDGE_SUBNET'"
-export EDGE_SUBNET
+  || fail "$EDGE_NETWORK has an unexpected subnet: '$EDGE_SUBNET'"
+export EDGE_SUBNET EDGE_NETWORK
 
 # Starts the environment with an image and waits for the API's own health check.
 start() {

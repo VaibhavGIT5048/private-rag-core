@@ -3,7 +3,9 @@
 # deploy.sh runs it as project citely-dev or citely-prod with these set:
 #   CITELY_ENV        dev | prod (picks settings/<env>.env)
 #   API_IMAGE         the arm64 image to run
-#   API_ALIAS         the API's name on the citely-edge network (api-dev, api-prod),
+#   EDGE_NETWORK      citely-edge-dev | citely-edge-prod, this environment's network with Caddy
+#   EDGE_SUBNET       that network's address range (the API trusts X-Forwarded-For only from it)
+#   API_ALIAS         the API's name on that network (api-dev, api-prod),
 #                     which is how Caddy (compose.edge.yml) reaches it
 #   DATA_ROOT         /srv/citely-<env>, the environment's own block volume
 #   CONFIG_ROOT       /opt/citely/env/<env>, holding app.env (secrets, mode 600)
@@ -138,9 +140,16 @@ services:
       internal: {}
       edge:
         aliases: ["${API_ALIAS:?}"]
+      metrics: {}
 
 networks:
   internal: {}
+  # This environment's own network with Caddy (citely-edge-dev or citely-edge-prod): the only thing
+  # the API trusts X-Forwarded-For from. Nothing else is on it.
   edge:
     external: true
-    name: citely-edge
+    name: ${EDGE_NETWORK:?}
+  # StatsD to the monitoring agent. Carries no trust: the API ignores forwarded headers from it.
+  metrics:
+    external: true
+    name: citely-metrics

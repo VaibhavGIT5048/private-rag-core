@@ -58,14 +58,15 @@ class TrustedProxyTests(unittest.TestCase):
         env = self.compose["services"]["api"]["environment"]
         self.assertEqual(env["FORWARDED_ALLOW_IPS"], "${EDGE_SUBNET:?}")
 
-    def test_the_deploy_reads_the_edge_subnet_from_docker_after_creating_the_network(self):
-        create = self.script.index("docker network create citely-edge")
+    def test_the_deploy_reads_the_subnet_of_this_environments_own_network_after_creating_it(self):
+        create = self.script.index("docker network create")
         read = self.script.index("EDGE_SUBNET=")
         start = self.script.index("start() {")
         self.assertLess(create, read)
         self.assertLess(read, start)
-        self.assertIn("export EDGE_SUBNET", self.script)
-        self.assertIn("docker network inspect citely-edge", self.script[read - 200:read + 300])
+        self.assertIn("export EDGE_SUBNET EDGE_NETWORK", self.script)
+        self.assertIn('docker network inspect "$EDGE_NETWORK"', self.script[read - 200:read + 300])
+        self.assertIn('EDGE_NETWORK="citely-edge-$TARGET"', self.script)
 
     def test_the_deploy_refuses_a_subnet_that_is_not_a_private_ipv4_range(self):
         line = next(l for l in self.script.splitlines() if "EDGE_SUBNET" in l and "=~" in l)

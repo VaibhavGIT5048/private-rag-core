@@ -2,7 +2,7 @@
 # not by every deploy. It reports host and container metrics, and receives the apps' own
 # metrics over StatsD (APP/ops/metrics.py), to the EU Datadog site (the VM is in Frankfurt).
 #
-# - No port is published. The apps reach the agent by name over the citely-edge network.
+# - No port is published. The apps reach the agent by name over the citely-metrics network, which carries no trust.
 # - The agent never touches the Docker socket. A read-only proxy (docker-proxy) answers
 #   only the few read calls the agent needs; every write call is refused. The proxy sits on
 #   a network of its own that only the agent joins. (A raw docker.sock mount is root on the host.)
@@ -59,12 +59,13 @@ services:
     logging: *logging
     networks:
       monitoring: {}
-      edge:
+      metrics:
         aliases: ["datadog-agent"]
 
 networks:
   monitoring:
     internal: true
-  edge:
+  # Where the apps send their StatsD. Not an edge network: nothing here is trusted by any API.
+  metrics:
     external: true
-    name: citely-edge
+    name: citely-metrics

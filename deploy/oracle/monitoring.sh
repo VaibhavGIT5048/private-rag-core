@@ -16,7 +16,7 @@ case "${1:-}" in
     mode="$(stat -c '%a' "$KEY_FILE" 2>/dev/null || stat -f '%Lp' "$KEY_FILE")"
     [ "$mode" = 600 ] || fail "$KEY_FILE must have mode 600 (it has $mode): chmod 600 $KEY_FILE"
     grep -q '^DD_API_KEY=.\+' "$KEY_FILE" || fail "$KEY_FILE must contain a line  DD_API_KEY=<key>"
-    docker network inspect citely-edge >/dev/null 2>&1 || docker network create citely-edge >/dev/null
+    docker network inspect citely-metrics >/dev/null 2>&1 || docker network create citely-metrics >/dev/null
     docker compose -p citely-monitoring -f "$HERE/compose.monitoring.yml" up -d --wait --wait-timeout 120
     ;;
   down)

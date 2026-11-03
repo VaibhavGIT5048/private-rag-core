@@ -21,9 +21,19 @@ services:
       options:
         max-size: "10m"
         max-file: "5"
-    networks: [edge]
+    networks: [edge, edge_dev, edge_prod]
 
 networks:
+  # Each environment's API is alone with Caddy on its own network, so it trusts nothing else.
+  edge_dev:
+    external: true
+    name: citely-edge-dev
+  edge_prod:
+    external: true
+    name: citely-edge-prod
+  # The old network every environment shared. Kept only while one of them may still be running on it
+  # (a legacy of the move to a network each): once both are redeployed, delete this and the `edge`
+  # entry above, then `docker network rm citely-edge`.
   edge:
     external: true
     name: citely-edge

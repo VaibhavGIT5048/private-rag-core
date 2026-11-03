@@ -72,7 +72,7 @@ Rolling back by hand: `deploy.sh <env> <older image>` on the VM.
    restart the API: `docker compose -p citely-<env> -f compose.app.yml restart api`.
    A manual compose command needs the variables deploy.sh sets, including the edge network's
    range (the API trusts X-Forwarded-For only from it):
-   `export EDGE_SUBNET=$(docker network inspect citely-edge -f '{{range .IPAM.Config}}{{.Subnet}}{{end}}')`.
+   `export EDGE_NETWORK=citely-edge-<env> EDGE_SUBNET=$(docker network inspect citely-edge-<env> -f '{{range .IPAM.Config}}{{.Subnet}}{{end}}')`.
 3. Copy the vectors: run `migrate_qdrant.py` in the API container with the
    Qdrant Cloud URL and key and the collection name (see the script's docstring).
    It exits non-zero unless both sides hold the same number of points.
