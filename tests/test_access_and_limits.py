@@ -311,11 +311,11 @@ class UsageLimitsTest(Isolated):
         self.assertEqual(caught.exception.scope, "account")
 
     def test_daily_limit_across_everyone(self):
-        others = [db.get_user_by_id(db.create_user(f"p{i}@example.org", email_verified=True)) for i in range(3)]
+        others = [db.get_user_by_id(db.create_user(f"p{i}@example.org", email_verified=True)) for i in range(5)]
         for user in others:
             usage.reserve(user, usage.UPLOAD)
         with self.assertRaises(db.UsageLimitReached) as caught:
-            usage.reserve(self.user, usage.UPLOAD)          # this person has used nothing, but today's 3 are gone
+            usage.reserve(self.user, usage.UPLOAD)          # this person has used nothing, but today's 5 are gone
         self.assertEqual(caught.exception.scope, "daily")
         with patch("APP.accounts.usage.today", return_value="2999-01-01"):
             usage.reserve(self.user, usage.UPLOAD)          # a new day, a new allowance

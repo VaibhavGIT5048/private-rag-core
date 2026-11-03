@@ -189,3 +189,17 @@ class SharedEmbeddingLedgerTest(Base):
         with patch.object(db, "add_daily_amount", side_effect=RuntimeError("database down")):
             with self.assertRaises(RuntimeError):
                 emb._DailyTokenLedger().reserve(self.day, 10, 100)
+
+
+class DemoPoolDefaultsTest(Base):
+    def test_the_whole_demo_serves_five_uploads_and_ten_questions_a_day(self):
+        with patch.dict("os.environ", {}, clear=False):
+            for name in ("QUOTA_DAILY_UPLOADS", "QUOTA_DAILY_QUESTIONS"):
+                __import__("os").environ.pop(name, None)
+            pool = usage.defaults()
+        self.assertEqual((pool["daily_uploads"], pool["daily_questions"]), (5, 10))
+
+    def test_one_account_cannot_use_the_whole_default_pool(self):
+        pool = usage.defaults()
+        self.assertLess(pool["uploads"], pool["daily_uploads"])
+        self.assertLess(pool["questions"], pool["daily_questions"])

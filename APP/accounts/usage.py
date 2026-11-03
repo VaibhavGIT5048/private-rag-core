@@ -9,7 +9,7 @@ Settings (environment):
   QUOTA_ENABLED           "true" to apply the limits (default off)
   QUOTA_UPLOADS           documents per account, in total        (3)
   QUOTA_QUESTIONS         questions per account, in total        (5)
-  QUOTA_DAILY_UPLOADS     documents across everyone, per day     (3)
+  QUOTA_DAILY_UPLOADS     documents across everyone, per day     (5)
   QUOTA_DAILY_QUESTIONS   questions across everyone, per day     (10)
   QUOTA_MAX_UPLOAD_MB     largest file a limited account may send (10)
   QUOTA_MAX_PAGES         most pages/slides/sheets per document   (30)
@@ -65,7 +65,7 @@ def defaults() -> dict:
         "uploads": _int("QUOTA_UPLOADS", 3),
         "questions": _int("QUOTA_QUESTIONS", 5),
         "period": "total",
-        "daily_uploads": _int("QUOTA_DAILY_UPLOADS", 3),
+        "daily_uploads": _int("QUOTA_DAILY_UPLOADS", 5),
         "daily_questions": _int("QUOTA_DAILY_QUESTIONS", 10),
         "max_upload_mb": _int("QUOTA_MAX_UPLOAD_MB", 10),
         "max_pages": _int("QUOTA_MAX_PAGES", 30),
