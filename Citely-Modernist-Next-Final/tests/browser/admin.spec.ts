@@ -44,8 +44,10 @@ async function adminApi(page: Page, opts: Opts = {}) {
     }
     if (path === '/auth/login-code') {
       if (body.code !== '123456') return json(400, {detail: "That code isn't right."});
-      return json(200, {access_token: token(), email: ADMIN, status: 'approved', trusted_browser: body.trust_browser ? 'trusted-admin' : null});
+      return json(200, {access_token: token(), email: ADMIN, status: 'approved', trusted_browser: null});
     }
+    if (path === '/auth/logout' && method === 'POST') return signedIn
+      ? json(200, {signed_out: true}) : json(401, {detail: 'Not authenticated'});
     if (path === '/health') return opts.healthDown ? json(503, {detail: 'Service unavailable'}) : json(200, {status: 'ok'});
     if (!path.startsWith('/admin/')) return json(404, {detail: 'Not Found'});
     if (!signedIn) return json(401, {detail: 'Not authenticated'});
@@ -165,9 +167,9 @@ async function signIn(page: Page) {
 }
 const tile = (page: Page, label: string) => page.locator('.adm-tile').filter({has: page.locator('.adm-label', {hasText: new RegExp(`^${label}$`)})});
 const sections = (page: Page) => page.getByRole('navigation', {name: 'Sections'});
-const signedIn = (page: Page) => page.addInitScript(t => { localStorage.setItem('citely.admin.this.token', t); localStorage.setItem('citely.admin.this.email', 'citelyapp.tech@gmail.com'); }, token());
+const signedIn = (page: Page) => page.addInitScript(t => { sessionStorage.setItem('citely.admin.this.token', t); localStorage.setItem('citely.admin.this.email', 'citelyapp.tech@gmail.com'); }, token());
 
-test('signs in with the emailed code, keeps this browser trusted, and shows the overview', async ({page}) => {
+test('signs in with the emailed code, requests browser trust without storing its credential, and shows the overview', async ({page}) => {
   const api = await adminApi(page);
   await page.goto('admin/');
   await expect(page.locator('.site-header')).toHaveCount(0);   // the console has its own header
@@ -179,7 +181,7 @@ test('signs in with the emailed code, keeps this browser trusted, and shows the 
   await signIn(page);
   await expect(page.getByRole('heading', {name: 'Overview'})).toBeVisible();
   expect(api.log.find(r => r.path === '/auth/login-code')!.body).toMatchObject({trust_browser: true, browser_label: 'Admin console'});
-  expect(await page.evaluate(() => localStorage.getItem('citely.admin.this.trusted'))).toBe('trusted-admin');
+  expect(await page.evaluate(() => [localStorage.getItem('citely.admin.this.trusted'), sessionStorage.getItem('citely.admin.this.trusted')])).toEqual([null, null]);
   // The console keeps its Bearer token for this tab only: never in localStorage.
   expect(await page.evaluate(() => [localStorage.getItem('citely.admin.this.token'), !!sessionStorage.getItem('citely.admin.this.token')])).toEqual([null, true]);
   await expect(page.locator('.adm-tile').filter({hasText: 'PENDING REVIEW'})).toContainText('1');
@@ -384,13 +386,14 @@ test('a new environment, before its first upload, shows an empty vector store ra
 });
 
 test("someone who isn't the admin, and an environment without the admin features yet", async ({page}) => {
-  await adminApi(page, {overviewStatus: 403});
+  const api = await adminApi(page, {overviewStatus: 403});
   await signedIn(page);
   await page.goto('admin/');
   await expect(page.locator('.adm-problem[role=alert]')).toContainText("isn't This site's admin");
   await page.getByRole('button', {name: 'Try again'}).click();          // signs out of this environment
   await expect(page.getByRole('heading', {name: 'Sign in to This site.'})).toBeVisible();
-  expect(await page.evaluate(() => localStorage.getItem('citely.admin.this.token'))).toBeNull();
+  expect(api.log.filter(r => r.path === '/auth/logout' && r.method === 'POST')).toHaveLength(1);
+  expect(await page.evaluate(() => [localStorage.getItem('citely.admin.this.token'), sessionStorage.getItem('citely.admin.this.token')])).toEqual([null, null]);
 });
 
 test('an environment without the admin API says so', async ({page}) => {
@@ -430,7 +433,7 @@ test('fits a phone, in light and dark', async ({page}) => {
 });
 
 test('the header shows an account initial, not the whole address; its menu signs out', async ({page}) => {
-  await adminApi(page);
+  const api = await adminApi(page);
   await signedIn(page);
   await page.goto('admin/');
   await expect(page.getByRole('heading', {name: 'Overview'})).toBeVisible();
@@ -447,6 +450,8 @@ test('the header shows an account initial, not the whole address; its menu signs
   await avatar.click();
   await page.getByRole('menuitem', {name: 'Sign out of This site'}).click();
   await expect(page.getByRole('heading', {name: 'Sign in to This site.'})).toBeVisible();
+  expect(api.log.filter(r => r.path === '/auth/logout' && r.method === 'POST')).toHaveLength(1);
+  expect(await page.evaluate(() => sessionStorage.getItem('citely.admin.this.token'))).toBeNull();
 });
 
 test('back from Google: says it is finishing (no sign-in form), then asks for the code', async ({page}) => {
