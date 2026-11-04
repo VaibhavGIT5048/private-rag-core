@@ -245,3 +245,19 @@ class ReviewFixDeployTests(unittest.TestCase):
         self.assertIn('"$CADDY_CONF/Caddyfile.prev"', self.script)
         rollback = self.script[self.script.index("Caddy refused the site block") - 400:self.script.index("Caddy refused the site block")]
         self.assertIn("Caddyfile.prev", rollback)
+
+
+class SwitchValuesTests(unittest.TestCase):
+    """deploy.sh sets CF=off or CF=on for each environment and passes it to site_block. Both must be accepted; a
+    refused value stops the deploy after the new API is already running (found when dev's deploy failed)."""
+
+    def test_off_gives_exactly_the_block_without_cloudflare(self):
+        self.assertEqual(block("dev", KEY, host="dev-api.citelyapp.tech", cf="off").stdout,
+                         block("dev", KEY, host="dev-api.citelyapp.tech", cf="").stdout)
+
+    def test_every_value_deploy_sh_sets_is_accepted(self):
+        script = (ORACLE / "deploy.sh").read_text()
+        values = set(re.findall(r"\bCF=(\w+)", script))
+        self.assertTrue(values and values <= {"off", "on"}, values)
+        for value in values:
+            self.assertEqual(block("prod", cf=value).returncode, 0, value)

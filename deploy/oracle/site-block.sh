@@ -5,7 +5,7 @@
 # Dev with a key refuses every request that lacks the header "X-Dev-Key: <key>", except the exact /health and
 # /ready (the deploy check, monitors) and OPTIONS (a browser preflight cannot carry the header).
 # Prod is never locked. The key goes into a Caddyfile, so only letters and digits are accepted.
-# cf=on (Cloudflare is in front of this host): connections that did not come through Cloudflare are refused.
+# cf=on (Cloudflare is in front of this host; off, or empty, is the same as no Cloudflare): connections that did not come through Cloudflare are refused.
 # Empty: nothing is refused.
 _EDGE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -44,7 +44,7 @@ caddyfile() {
 
 site_block() {
   local host="$1" alias="$2" target="$3" key="${4:-}" cf="${5:-}" lock="" cfgate="" cfproxy=""
-  [[ -z "$cf" || "$cf" == on ]] || { echo "cf must be empty or 'on'" >&2; return 1; }
+  [[ -z "$cf" || "$cf" == off || "$cf" == on ]] || { echo "cf must be off, on or empty" >&2; return 1; }
   if [ "$cf" = on ]; then
     local ranges; ranges="$(cf_ranges)" || return 1
     cfgate="	@notcloudflare not remote_ip $ranges
