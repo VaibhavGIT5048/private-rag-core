@@ -92,9 +92,16 @@ class SetOnSignInTest(CookieBase):
         self.assertEqual(r.headers.get_list("set-cookie"), [])
 
     def test_bearer_login_requires_both_server_permission_and_an_explicit_request(self):
-        requested = self.client.post("/auth/login", json={"email": "judge@example.org", "password": STRONG},
-                                     headers={"X-Session-Transport": "bearer"})
+        with patch.dict(os.environ, {"ALLOW_BEARER_LOGIN": "true"}):
+            requested = self.client.post("/auth/login", json={"email": "judge@example.org", "password": STRONG},
+                                         headers={"X-Session-Transport": "bearer"})
         self.assertTrue(requested.json()["access_token"])
+        self.assertEqual(self.client.get("/me", headers={"Authorization": "Bearer " + requested.json()["access_token"]}).status_code, 200)
+        self.client.cookies.clear()
+        with patch.dict(os.environ, {"ALLOW_BEARER_LOGIN": "true"}):
+            ordinary = self.login()
+        self.assertSessionCookie(ordinary)
+        self.client.cookies.clear()
         with patch.dict(os.environ, {"ALLOW_BEARER_LOGIN": "false"}):
             refused = self.client.post("/auth/login", json={"email": "judge@example.org", "password": STRONG},
                                        headers={"X-Session-Transport": "bearer"})

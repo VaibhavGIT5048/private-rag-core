@@ -35,7 +35,7 @@ class Base(unittest.TestCase):
                   patch.dict(os.environ, {"JWT_SECRET_KEY": SECRET, "CITELY_APPROVED_EMAILS": "", "CITELY_ADMIN_EMAILS": ADMIN,
                                           "TURNSTILE_SECRET_KEY": "", "QUOTA_ENABLED": "false", "CITELY_DEMO_RECIPIENT": ADMIN,
                                           "ACS_SENDER_ADDRESS": "noreply@citely.test", "APP_PUBLIC_URL": "https://citelyapp.tech/dev/",
-                                          "ACCESS_MODE": "review", "LOGIN_EMAIL_CODE": "on", "ALLOW_BEARER_LOGIN": "true", **self.env}),
+                                          "ACCESS_MODE": "review", "LOGIN_EMAIL_CODE": "on", "ALLOW_BEARER_LOGIN": "false", **self.env}),
                   patch("APP.accounts.access_control._domain_receives_mail", return_value=True),
                   patch("APP.main.otp_email.send_otp_email", side_effect=lambda to, code: self.sent.append(("signup-code", to, code))),
                   patch("APP.main.otp_email.send_login_code_email", side_effect=lambda to, code: self.sent.append(("login-code", to, code))),
@@ -50,9 +50,9 @@ class Base(unittest.TestCase):
         import APP.main as main_module
         main_module.throttle.reset()
         presence.reset()
-        # Most legacy endpoint tests exercise the explicitly enabled Bearer
-        # compatibility transport. Cookie-specific tests replace this client.
-        self.client = TestClient(app, base_url="https://testserver", headers={"X-Session-Transport": "bearer"})
+        # Like the browser, retain Secure cookies and send an allowed Origin.
+        # CSRF tests replace this client so missing-Origin cases stay explicit.
+        self.client = TestClient(app, base_url="https://testserver", headers={"Origin": "http://localhost:3000"})
 
     def last(self, kind):
         found = [s for s in self.sent if s[0] == kind]
@@ -82,10 +82,10 @@ class ReviewTest(Base):
         self.assertEqual(r.status_code, 200)
         body = r.json()
         self.assertEqual((body["status"], body["code_required"]), ("pending", False))
-        self.assertIsNotNone(body["access_token"])                     # signed in, to see the review screen
-        h = {"Authorization": "Bearer " + body["access_token"]}
-        self.assertEqual(self.client.get("/me", headers=h).json()["status"], "pending")
-        blocked = self.client.get("/documents", headers=h)
+        self.assertIsNone(body["access_token"])
+        self.assertTrue(self.client.cookies.get(auth.SESSION_COOKIE))
+        self.assertEqual(self.client.get("/me").json()["status"], "pending")
+        blocked = self.client.get("/documents")
         self.assertEqual((blocked.status_code, blocked.headers["X-Citely-Account"]), (403, "pending"))
         kind, to, (email, method, url) = self.last("review")
         self.assertEqual((to, email, method), (ADMIN, "new.person@example.org", "email"))
@@ -116,7 +116,7 @@ class ReviewTest(Base):
         self.assertEqual(self.last("declined")[1], "two@gmail.com")
         declined = self.login("two@gmail.com").json()
         self.assertEqual(declined["status"], "declined")
-        self.assertEqual(self.client.get("/documents", headers={"Authorization": "Bearer " + declined["access_token"]}).headers["X-Citely-Account"], "declined")
+        self.assertEqual(self.client.get("/documents").headers["X-Citely-Account"], "declined")
 
 
 class OpenModeTest(Base):
@@ -127,7 +127,8 @@ class OpenModeTest(Base):
         self.assertEqual(r["status"], "approved")
         self.assertIsNone(self.last("review"))
         r = self.login("judge.one@example.org").json()
-        self.assertEqual((r["code_required"], bool(r["access_token"])), (False, True))
+        self.assertEqual((r["code_required"], r["access_token"]), (False, None))
+        self.assertEqual(self.client.get("/me").status_code, 200)
 
 
 class LoginCodeTest(Base):
@@ -141,7 +142,8 @@ class LoginCodeTest(Base):
         code = self.last("login-code")[2]
         done = self.enter(r["ticket"], code)
         self.assertEqual(done.status_code, 200)
-        self.assertEqual(self.client.get("/me", headers={"Authorization": "Bearer " + done.json()["access_token"]}).status_code, 200)
+        self.assertIsNone(done.json()["access_token"])
+        self.assertEqual(self.client.get("/me").status_code, 200)
         self.assertEqual(self.enter(r["ticket"], code).status_code, 400)    # a code works once
 
     def test_five_wrong_codes_end_the_attempt(self):
@@ -175,7 +177,8 @@ class LoginCodeTest(Base):
         self.assertTrue(self.client.cookies.get(TRUSTED_COOKIE))
         self.sent.clear()
         again = self.login().json()
-        self.assertEqual((again["code_required"], bool(again["access_token"])), (False, True))
+        self.assertEqual((again["code_required"], again["access_token"]), (False, None))
+        self.assertEqual(self.client.get("/me").status_code, 200)
         self.assertIsNone(self.last("login-code"))
         self.member("other@example.org")
         self.assertTrue(self.login("other@example.org").json()["code_required"])
@@ -195,10 +198,12 @@ class LoginCodeTest(Base):
             r = self.login().json()
             return self.enter(r["ticket"], self.last("login-code")[2], trust_browser=True).json()
         # sign out everywhere: old sessions stop, trust is forgotten
-        session = trust()
-        r = self.client.post("/me/sign-out-everywhere", headers={"Authorization": "Bearer " + session["access_token"]})
+        trust()
+        session = self.client.cookies.get(auth.SESSION_COOKIE)
+        self.assertTrue(session)
+        r = self.client.post("/me/sign-out-everywhere")
         self.assertEqual(r.status_code, 200)
-        self.assertEqual(self.client.get("/me", headers={"Authorization": "Bearer " + session["access_token"]}).status_code, 401)
+        self.assertEqual(self.client.get("/me", headers={"Cookie": f"{auth.SESSION_COOKIE}={session}"}).status_code, 401)
         self.assertIsNone(self.client.cookies.get(TRUSTED_COOKIE))
         self.assertTrue(self.login().json()["code_required"])
         # suspension
@@ -234,7 +239,8 @@ class LoginCodeTest(Base):
             self.assertTrue(r["code_required"])
             self.enter(r["ticket"], self.last("login-code")[2], trust_browser=True)
             again = self.client.post("/auth/google/callback", json={"code": "c", "redirect_uri": "http://localhost/cb"}).json()
-        self.assertEqual((again["code_required"], bool(again["access_token"])), (False, True))
+        self.assertEqual((again["code_required"], again["access_token"]), (False, None))
+        self.assertEqual(self.client.get("/me").status_code, 200)
 
     def test_suspended_accounts_get_no_code_and_no_token(self):
         db.set_user_status(self.user["id"], "suspended")
@@ -245,7 +251,8 @@ class LoginCodeTest(Base):
     def test_with_codes_off_sign_in_is_direct(self):
         with patch.dict(os.environ, {"LOGIN_EMAIL_CODE": "off"}):
             r = self.login().json()
-        self.assertEqual((r["code_required"], bool(r["access_token"])), (False, True))
+        self.assertEqual((r["code_required"], r["access_token"]), (False, None))
+        self.assertEqual(self.client.get("/me").status_code, 200)
 
 
 class EmailTemplatesTest(unittest.TestCase):
