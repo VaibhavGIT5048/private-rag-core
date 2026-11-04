@@ -18,13 +18,14 @@ type Setup = {members: number; storageMb: number | null; volume?: number | 'erro
 async function prodAndDev(page: Page, setup: Setup) {
   await page.addInitScript(([envs, t]) => {
     (window as any).process = {env: {NEXT_PUBLIC_ADMIN_ENVS: envs}};
-    for (const id of ['prod', 'dev']) { localStorage.setItem(`citely.admin.${id}.token`, t as string); localStorage.setItem(`citely.admin.${id}.email`, 'citelyapp.tech@gmail.com'); }
+    for (const id of ['prod', 'dev']) { sessionStorage.setItem(`citely.admin.${id}.signedin`, '1');   // prod and dev hold the session in the cookie: the console keeps only this flag
+     localStorage.setItem(`citely.admin.${id}.email`, 'citelyapp.tech@gmail.com'); }
   }, [JSON.stringify(ENVS), token()]);
   const log: {env: string; path: string}[] = [];
   await page.route(/127\.0\.0\.1:800[01]/, async route => {
     const url = new URL(route.request().url()), env = url.port === '8001' ? 'dev' : 'prod', path = url.pathname;
     log.push({env, path});
-    const json = (data: any, status = 200) => route.fulfill({status, contentType: 'application/json', headers: {'access-control-allow-origin': '*'}, body: JSON.stringify(data)});
+    const json = (data: any, status = 200) => route.fulfill({status, contentType: 'application/json', headers: {'access-control-allow-origin': route.request().headers()['origin'] || '*', 'access-control-allow-credentials': 'true'}, body: JSON.stringify(data)});
     if (path === '/health') return json({status: 'ok'});
     if (path === '/admin/overview') return json({users: {total: setup.members + 2, members: setup.members, by_status: {approved: setup.members, pending: 2, declined: 0, suspended: 0},
       new_24h: 0, new_7d: 1, online_now: 1, active_24h: 2, documents: 3, questions: 12, demo_requests_pending: 0, demo_requests_total: 0},

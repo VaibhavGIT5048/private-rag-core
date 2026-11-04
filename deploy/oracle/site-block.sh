@@ -1,11 +1,62 @@
 #!/usr/bin/env bash
 # One environment's site block for the shared Caddy (sourced by deploy.sh).
-#   site_block <host> <api-alias> <dev|prod> [dev-api-key]
+#   site_block <host> <api-alias> <dev|prod> [dev-api-key] [cf]
+#   caddyfile                       the global config, with Cloudflare's address ranges filled in
 # Dev with a key refuses every request that lacks the header "X-Dev-Key: <key>", except the exact /health and
 # /ready (the deploy check, monitors) and OPTIONS (a browser preflight cannot carry the header).
 # Prod is never locked. The key goes into a Caddyfile, so only letters and digits are accepted.
+# cf=on (Cloudflare is in front of this host): connections that did not come through Cloudflare are refused.
+# Empty: nothing is refused.
+_EDGE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# Cloudflare's ranges as one line, from CF_IPS_FILE (default: cloudflare-ips.txt). Every line must be a
+# network, because the list goes into a Caddyfile: a bad file stops the deploy, it is never half-used.
+cf_ranges() {
+  local file="${CF_IPS_FILE:-$_EDGE_DIR/cloudflare-ips.txt}"
+  [ -r "$file" ] || { echo "Cloudflare ranges file $file is not readable" >&2; return 1; }
+  # Parsed as real networks (a pattern lets 999.1.1.1/20 or :::/0 through, and Caddy would then refuse to
+  # start). Printed in canonical form, so nothing but addresses and slashes can reach the Caddyfile.
+  python3 - "$file" <<'PY'
+import ipaddress, sys
+nets = []
+for line in open(sys.argv[1]):
+    line = line.strip()
+    if not line or line.startswith("#"):
+        continue
+    try:
+        nets.append(str(ipaddress.ip_network(line, strict=True)))
+    except ValueError:
+        print(f"Cloudflare ranges file: '{line}' is not a network", file=sys.stderr)
+        sys.exit(1)
+if not nets:
+    print("Cloudflare ranges file lists no networks", file=sys.stderr)
+    sys.exit(1)
+print(" ".join(nets), end="")
+PY
+}
+
+caddyfile() {
+  local ranges content
+  ranges="$(cf_ranges)" || return 1
+  content="$(<"$_EDGE_DIR/Caddyfile")"
+  printf '%s\n' "${content//__CLOUDFLARE_RANGES__/$ranges}"
+}
+
 site_block() {
-  local host="$1" alias="$2" target="$3" key="${4:-}" lock=""
+  local host="$1" alias="$2" target="$3" key="${4:-}" cf="${5:-}" lock="" cfgate="" cfproxy=""
+  [[ -z "$cf" || "$cf" == on ]] || { echo "cf must be empty or 'on'" >&2; return 1; }
+  if [ "$cf" = on ]; then
+    local ranges; ranges="$(cf_ranges)" || return 1
+    cfgate="	@notcloudflare not remote_ip $ranges
+	respond @notcloudflare \"Forbidden\" 403
+
+"
+  fi
+  # The API is always handed ONE address: the visitor's. Caddy works it out (the connection's own address, or
+  # CF-Connecting-IP when the connection comes from Cloudflare), so a list a visitor could extend never
+  # reaches the API, and a proxied host with cf still off does not put every visitor on one rate-limit key.
+  cfproxy="		header_up X-Forwarded-For {client_ip}
+"
   if [ "$target" = dev ] && [ -n "$key" ]; then
     [[ "$key" =~ ^[A-Za-z0-9]{24,128}$ ]] || { echo "DEV_API_KEY must be 24 to 128 letters and digits" >&2; return 1; }
     lock="	@locked {
@@ -28,5 +79,5 @@ site_block() {
 	}
 
 "
-  printf '%s {\n%s%s\treverse_proxy %s:8000 {\n\t\t# Answers stream line by line (/query/stream): pass each line on at once.\n\t\tflush_interval -1\n\t}\n}\n' "$host" "$lock" "$caps" "$alias"
+  printf '%s {\n%s%s%s\treverse_proxy %s:8000 {\n\t\t# Answers stream line by line (/query/stream): pass each line on at once.\n\t\tflush_interval -1\n%s\t}\n}\n' "$host" "$cfgate" "$lock" "$caps" "$alias" "$cfproxy"
 }

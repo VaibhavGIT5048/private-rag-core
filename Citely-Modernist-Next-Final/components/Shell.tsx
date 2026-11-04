@@ -15,6 +15,7 @@ import { adapter, type Session } from "@/lib/adapter";
 import { whilePresent } from "@/lib/presence.mjs";
 import { siteConfig } from "@/lib/config";
 import { WebAnalytics } from "./WebAnalytics";
+import { CookieNotice } from "./CookieNotice";
 const Context = createContext<{
   session: Session | null;
   loading: boolean;
@@ -135,6 +136,7 @@ export function Shell({ children }: { children: ReactNode }) {
   return (
     <Context.Provider value={{ session, loading, setSession, connection }}>
       <WebAnalytics />
+      <CookieNotice />
       <a className="skip-link" href="#main-content">
         Skip to content
       </a>

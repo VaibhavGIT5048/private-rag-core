@@ -114,3 +114,12 @@ def trust_browser(user_id: str, label: str | None) -> str:
 def browser_is_trusted(user_id: str, tokens: list[str]) -> bool:
     tokens = [t for t in tokens if isinstance(t, str) and 20 <= len(t) <= 200][:10]
     return db.use_trusted_browser(user_id, [_hash(t) for t in tokens])
+
+
+def trusted_browser_token(user_id: str, tokens: list[str]) -> str | None:
+    """Return the matching credential so legacy body tokens can be migrated
+    into the HttpOnly cookie without returning them to JavaScript again."""
+    for token in [t for t in tokens if isinstance(t, str) and 20 <= len(t) <= 200][:10]:
+        if db.use_trusted_browser(user_id, [_hash(token)]):
+            return token
+    return None

@@ -198,7 +198,9 @@ class AuthTokenResponse(BaseModel):
     code_required: bool = False
     ticket: str | None = None          # carries the sign-in to /auth/login-code
     sent_to: str | None = None         # the masked address the code went to
-    trusted_browser: str | None = None # kept by the browser to skip the code for 30 days
+    # Deprecated response field retained for wire compatibility. New servers
+    # keep the credential only in the HttpOnly citely_trusted_browser cookie.
+    trusted_browser: str | None = None
     # False until the user has agreed to the current PRIVACY_POLICY_VERSION —
     # the frontend uses this to gate the mandatory consent modal without a
     # separate round-trip right after signing in.
@@ -412,5 +414,4 @@ class NoteRevisionSummary(BaseModel):
     content: str
     created_by: str | None = None
     created_at: str
-
 

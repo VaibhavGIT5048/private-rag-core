@@ -102,12 +102,14 @@ test('leaving a demo request while the server restarts cancels before sending em
 });
 
 // ---- after a request is sent: check approval, try it out, go back -------------------------------------------
-const cors = {'access-control-allow-origin': '*', 'access-control-allow-headers': '*'};
+// Every API call is credentialed (the session cookie), so the browser refuses a wildcard origin or header list:
+// answer like the real API, naming the caller's origin and the headers.
+const corsFor = (req: any) => ({'access-control-allow-origin': req.headers().origin, 'access-control-allow-credentials': 'true', 'access-control-allow-headers': 'content-type,x-check-token,x-dev-key'});
 async function requestApi(page: any, opts: {status?: () => string; statusFails?: boolean; unknown?: boolean} = {}) {
   const log: {path: string; token: string | null}[] = [];
-  await page.route('**/demo-requests', (route: any) => route.fulfill({status: 202, contentType: 'application/json', headers: cors, body: JSON.stringify({detail: 'sent', request_id: 'r1', check_token: 'tok-1'})}));
+  await page.route('**/demo-requests', (route: any) => route.fulfill({status: 202, contentType: 'application/json', headers: corsFor(route.request()), body: JSON.stringify({detail: 'sent', request_id: 'r1', check_token: 'tok-1'})}));
   await page.route('**/demo-requests/*/status', (route: any) => {
-    const req = route.request();
+    const req = route.request(), cors = corsFor(req);
     if (req.method() === 'OPTIONS') return route.fulfill({status: 204, headers: cors});
     log.push({path: new URL(req.url()).pathname, token: req.headers()['x-check-token'] ?? null});
     if (opts.unknown || req.headers()['x-check-token'] !== 'tok-1') return route.fulfill({status: 404, contentType: 'application/json', headers: cors, body: '{"detail":"Not found"}'});

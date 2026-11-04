@@ -203,7 +203,7 @@ def create_access_token(user_id: str, token_version: int = 0) -> str:
     invalidation despite JWTs being otherwise stateless.
     """
     now = datetime.now(timezone.utc)
-    payload = {"sub": user_id, "typ": SESSION_TOKEN_TYPE, "tv": token_version, "iat": now,
+    payload = {"sub": user_id, "typ": SESSION_TOKEN_TYPE, "tv": token_version, "jti": secrets.token_urlsafe(16), "iat": now,
                "exp": now + timedelta(days=JWT_EXPIRY_DAYS)}
     return jwt.encode(payload, _jwt_secret(), algorithm=JWT_ALGORITHM)
 
@@ -220,6 +220,63 @@ def decode_access_token(token: str) -> dict:
     return payload
 
 
+SESSION_COOKIE = "citely_session"
+TRUSTED_BROWSER_COOKIE = "citely_trusted_browser"
+_LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "[::1]"})
+
+
+def bearer_token(headers) -> str | None:
+    """The token in an `Authorization: Bearer` header, or None (absent, another scheme, or empty)."""
+    scheme, _, value = headers.get("authorization", "").partition(" ")
+    return value.strip() or None if scheme.lower() == "bearer" else None
+
+
+def session_token(request: Request) -> str | None:
+    """The caller's session token: the Bearer header, else the session cookie. The header wins."""
+    return bearer_token(request.headers) or request.cookies.get(SESSION_COOKIE) or None
+
+
+def _cookie_secure(request: Request) -> bool:
+    """Secure unless this is plain http to the developer's own machine, or SESSION_COOKIE_SECURE says otherwise."""
+    setting = os.getenv("SESSION_COOKIE_SECURE", "").strip().lower()
+    if setting in ("1", "true", "yes"):
+        return True
+    if setting in ("0", "false", "no"):
+        return False
+    return not (request.url.scheme == "http" and request.url.hostname in _LOCAL_HOSTS)
+
+
+def set_session_cookie(response, request: Request, token: str) -> None:
+    """Host-only (no Domain), so dev and prod never share it."""
+    response.set_cookie(SESSION_COOKIE, token, max_age=JWT_EXPIRY_DAYS * 86400, path="/", httponly=True,
+                        secure=_cookie_secure(request), samesite="lax")
+
+
+def clear_session_cookie(response, request: Request) -> None:
+    response.delete_cookie(SESSION_COOKIE, path="/", httponly=True, secure=_cookie_secure(request), samesite="lax")
+
+
+def set_trusted_browser_cookie(response, request: Request, token: str, days: int) -> None:
+    """Keep the trusted-device credential out of JavaScript-readable storage."""
+    response.set_cookie(TRUSTED_BROWSER_COOKIE, token, max_age=days * 86400, path="/auth", httponly=True,
+                        secure=_cookie_secure(request), samesite="lax")
+
+
+def clear_trusted_browser_cookie(response, request: Request) -> None:
+    response.delete_cookie(TRUSTED_BROWSER_COOKIE, path="/auth", httponly=True,
+                           secure=_cookie_secure(request), samesite="lax")
+
+
+def session_digest(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def revoke_session(token: str, user_id: str) -> None:
+    payload = decode_access_token(token)
+    expires_at = datetime.fromtimestamp(payload["exp"], timezone.utc).isoformat()
+    db.revoke_session(user_id, session_digest(token), expires_at)
+
+
 # auto_error=False so a missing/!Bearer header falls through to the explicit
 # 401 below rather than FastAPI's generic 403 — keeps the response identical
 # to the hand-rolled Header() version this replaced, while still declaring a
@@ -232,7 +289,7 @@ _bearer_scheme = HTTPBearer(auto_error=False)
 # declined): enough to see its own status, nothing that touches documents.
 # Not /me/presence: only an approved account can be in the workspace, so a
 # pending, declined or suspended one never reports presence.
-ACCOUNT_OPEN_PATHS = frozenset({"/me", "/me/usage", "/me/sign-out-everywhere", "/auth/accept-privacy-policy"})
+ACCOUNT_OPEN_PATHS = frozenset({"/me", "/me/usage", "/me/sign-out-everywhere", "/auth/logout", "/auth/accept-privacy-policy", "/auth/session"})
 
 SUSPENDED_DETAIL = "This account is suspended. If you think this is a mistake, contact hello@citelyapp.tech."
 STATUS_DETAILS = {
@@ -279,14 +336,16 @@ async def get_current_user(request: Request, credentials: HTTPAuthorizationCrede
 
 
 def _authenticate(request: Request, credentials: HTTPAuthorizationCredentials | None):
-    if credentials is None or (credentials.scheme or "").lower() != "bearer":
+    token = session_token(request)
+    if token is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing or malformed Authorization header")
-
-    token = (credentials.credentials or "").strip()
     try:
         payload = decode_access_token(token)
     except jwt.PyJWTError:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
+
+    if db.session_is_revoked(session_digest(token)):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session has been signed out")
 
     user = db.get_user_by_id(payload["sub"])
     if user is None:

@@ -117,6 +117,28 @@ class FrontendTrustTests(unittest.TestCase):
         self.assertTrue(any("deploy-pages" in str(s.get("uses", "")) for s in steps_of(self.jobs[writers[0]])))
         self.assertFalse(any(str(s.get("uses", "")).startswith("actions/checkout") for s in steps_of(self.jobs[writers[0]])))
 
+    def test_admin_build_fails_when_the_production_api_is_missing(self):
+        step = next(s for job in self.jobs.values() for s in steps_of(job) if s.get("name") == "Build the admin console (from develop)")
+        self.assertIn('x.id==="prod"', step["run"])
+        self.assertIn('^https:', step["run"])
+        self.assertIn("process.exit(1)", step["run"])
+
+    def test_hack_is_the_only_frontend_build_asking_for_bearer_sessions(self):
+        text = (WORKFLOWS / "deploy-frontend.yml").read_text()
+        self.assertEqual(text.count("NEXT_PUBLIC_SESSION_TRANSPORT: bearer"), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ProductionCorsTests(unittest.TestCase):
+    """The old Azure backend deploy (deploy-backend.yml) still names the production origins: no plain http and no
+    retired GitHub Pages address may be allowed for production."""
+
+    def test_the_azure_production_origins_are_https_citelyapp_only(self):
+        text = (WORKFLOWS / "deploy-backend.yml").read_text()
+        line = next(l for l in text.splitlines() if "CORS_ALLOWED_ORIGINS=" in l and "'production'" in l)
+        self.assertNotIn("github.io", line)
+        self.assertNotIn("http://citelyapp.tech", line)
+        self.assertIn("https://citelyapp.tech", line)

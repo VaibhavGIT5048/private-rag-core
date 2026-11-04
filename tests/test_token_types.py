@@ -41,8 +41,10 @@ class TicketIsNotASessionTest(Base):
     def test_the_session_after_the_code_still_works(self):
         self.member()
         ticket = self.login().json()["ticket"]
-        session = self.enter(ticket, self.last("login-code")[2]).json()["access_token"]
-        self.assertEqual(self.client.get("/me", headers=_bearer(session)).status_code, 200)
+        done = self.enter(ticket, self.last("login-code")[2])
+        self.assertEqual(done.status_code, 200)
+        self.assertIsNone(done.json()["access_token"])
+        self.assertEqual(self.client.get("/me").status_code, 200)
 
     def test_a_ticket_is_not_counted_as_the_user_for_rate_limits(self):
         user = self.member()

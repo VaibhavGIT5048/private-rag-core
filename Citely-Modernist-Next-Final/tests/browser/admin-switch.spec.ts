@@ -11,25 +11,30 @@ const ADMIN = 'citelyapp.tech@gmail.com';
 const ENVS = [{id: 'prod', name: 'Prod', site: 'https://citelyapp.tech', api: 'http://127.0.0.1:8000'},
   {id: 'dev', name: 'Dev', site: 'https://dev.citelyapp.tech', api: 'http://127.0.0.1:8001'}];
 const MEMBERS: Record<string, number> = {prod: 120, dev: 7};
-const token = () => 'e30.' + Buffer.from(JSON.stringify({exp: 9999999999})).toString('base64') + '.t';
 const day = (back: number) => new Date(Date.now() - back * 86400000).toISOString().slice(0, 10);
 
 type Call = {env: string; path: string; at: number};
 
 async function twoEnvironments(page: Page, signedInto = ['prod', 'dev']) {
-  await page.addInitScript(([envs, t, signed]) => {
+  await page.addInitScript(([envs, signed]) => {
     (window as any).process = {env: {NEXT_PUBLIC_ADMIN_ENVS: envs}};
-    for (const id of signed as string[]) { localStorage.setItem(`citely.admin.${id}.token`, t as string); localStorage.setItem(`citely.admin.${id}.email`, 'citelyapp.tech@gmail.com'); }
-  }, [JSON.stringify(ENVS), token(), signedInto]);
+    for (const id of signed as string[]) { sessionStorage.setItem(`citely.admin.${id}.signedin`, '1');   // prod and dev hold the session in the cookie: the console keeps only this flag
+     localStorage.setItem(`citely.admin.${id}.email`, 'citelyapp.tech@gmail.com'); }
+  }, [JSON.stringify(ENVS), signedInto]);
   const log: Call[] = [];
+  const signed = new Set(signedInto);
   const delay: Record<string, number> = {prod: 0, dev: 0};
   await page.route(/127\.0\.0\.1:800[01]/, async route => {
     const url = new URL(route.request().url()), env = url.port === '8001' ? 'dev' : 'prod', path = url.pathname;
     log.push({env, path, at: Date.now()});
     if (delay[env]) await new Promise(r => setTimeout(r, delay[env]));
-    const json = (data: any, status = 200) => route.fulfill({status, contentType: 'application/json', headers: {'access-control-allow-origin': '*'}, body: JSON.stringify(data)})
+    const json = (data: any, status = 200) => route.fulfill({status, contentType: 'application/json', headers: {'access-control-allow-origin': route.request().headers()['origin'] || '*', 'access-control-allow-credentials': 'true'}, body: JSON.stringify(data)})
       .catch(() => { /* the page went away while this answer was held back */ });
     if (path === '/health') return json({status: 'ok'});
+    if (path === '/auth/login') return json({access_token: null, email: ADMIN, status: 'approved', code_required: true, ticket: `ticket-${env}`, sent_to: 'c••••@gmail.com'});
+    if (path === '/auth/login-code') { signed.add(env); return json({access_token: null, email: ADMIN, status: 'approved'}); }
+    if (path === '/auth/logout') { signed.delete(env); return json({signed_out: true}); }
+    if (path.startsWith('/admin/') && !signed.has(env)) return json({detail: 'Not authenticated'}, 401);
     if (path === '/admin/overview') return json({users: {total: MEMBERS[env] + 2, members: MEMBERS[env], by_status: {approved: MEMBERS[env], pending: 1, declined: 0, suspended: 0},
       new_24h: 0, new_7d: 1, online_now: 1, active_24h: 2, documents: 3, questions: 12, demo_requests_pending: 0, demo_requests_total: 0},
       per_day: Array.from({length: 14}, (_, i) => ({day: day(13 - i), uploads: 0, questions: 0, signups: 0, requests: 1, errors: 0})),
@@ -45,6 +50,27 @@ async function twoEnvironments(page: Page, signedInto = ['prod', 'dev']) {
 const membersTile = (page: Page) => page.locator('.adm-tile').filter({hasText: 'MEMBERS'}).locator('strong');
 const envTab = (page: Page, name: string) => page.getByRole('navigation', {name: 'Environment'}).getByRole('button', {name});
 const sections = (page: Page) => page.getByRole('navigation', {name: 'Sections'});
+
+async function signIn(page: Page) {
+  await page.getByLabel('Email').fill(ADMIN);
+  await page.getByLabel('Password').fill('Velvet-Harbor-73x');
+  await page.getByRole('button', {name: 'Sign in', exact: true}).click();
+  await page.getByLabel('Sign-in code').fill('123456');
+  await page.getByRole('button', {name: 'Verify and continue'}).click();
+}
+
+test('prod and dev admin sign-in stores no bearer token and cookie-authenticated calls succeed', async ({page}) => {
+  await twoEnvironments(page, []);
+  await page.goto('admin/#prod/overview');
+  await signIn(page);
+  await expect(membersTile(page)).toHaveText('120');
+  await envTab(page, 'Dev').click();
+  await signIn(page);
+  await expect(membersTile(page)).toHaveText('7');
+  const storage = await page.evaluate(() => [...Object.keys(localStorage), ...Object.keys(sessionStorage)]);
+  expect(storage.filter(k => k.endsWith('.token'))).toEqual([]);
+  expect(storage).toEqual(expect.arrayContaining(['citely.admin.prod.signedin', 'citely.admin.dev.signedin']));
+});
 
 test('switching to a prefetched environment shows its data at once, without waiting on its server', async ({page}) => {
   const api = await twoEnvironments(page);

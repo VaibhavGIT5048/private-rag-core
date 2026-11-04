@@ -66,6 +66,25 @@ class DevKeyGate:
         await self.app(scope, receive, send)
 
 
+class CookieCsrf:
+    """A browser sends its cookie on its own, from any page, so a state-changing request authenticated
+    by the session cookie must name an allowed Origin (the CORS list). SameSite=Lax is not enough: a
+    sibling subdomain is same-site. A request with a Bearer header carries a credential a foreign page
+    cannot add, so it is not checked. Runs before BodyLimit: a refused upload is never read."""
+
+    CHANGING = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+    def __init__(self, app, *, origins: Callable[[], list[str]], by_cookie: Callable[[Scope], bool]):
+        self.app, self.origins, self.by_cookie = app, origins, by_cookie
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and scope["method"] in self.CHANGING and self.by_cookie(scope):
+            origin = dict(scope.get("headers") or []).get(b"origin", b"").decode("latin-1")
+            if origin not in self.origins():
+                return await _answer(send, 403, "Forbidden")
+        await self.app(scope, receive, send)
+
+
 class DefaultLimit:
     def __init__(self, app, *, rule: Callable[[], str], key: Callable[[Scope], str]):
         self.app, self.rule, self.key = app, rule, key

@@ -27,8 +27,11 @@ case "$TARGET" in
   # Dev is capped below prod so a heavy test can never starve production.
   # Redis: a hard ceiling for the cache (maxmemory) and a container cap just above it.
   # PG_MEM: PostgreSQL's cap where it runs; empty means the environment stays on SQLite.
-  dev)  HOST=dev-api.citelyapp.tech; API_MEM=2g; QDRANT_MEM=768m; REDIS_MAX=128mb; REDIS_MEM=192m; PG_MEM=384m ;;
-  prod) HOST=api.citelyapp.tech;     API_MEM=4g; QDRANT_MEM=2g;   REDIS_MAX=768mb; REDIS_MEM=1g;   PG_MEM=1g ;;
+  # CF: "on" once Cloudflare proxies this environment's API host AND the VM's firewall lets only Cloudflare
+  # reach ports 80/443 (README, "Cloudflare in front"): Caddy then refuses any connection that did not come
+  # through it. Switching it on before the DNS change takes that API offline.
+  dev)  HOST=dev-api.citelyapp.tech; API_MEM=2g; QDRANT_MEM=768m; REDIS_MAX=128mb; REDIS_MEM=192m; PG_MEM=384m; CF=off ;;
+  prod) HOST=api.citelyapp.tech;     API_MEM=4g; QDRANT_MEM=2g;   REDIS_MAX=768mb; REDIS_MEM=1g;   PG_MEM=1g; CF=off ;;
   *) echo "Unknown environment '$TARGET' (expected dev or prod)" >&2; exit 2 ;;
 esac
 
@@ -81,6 +84,10 @@ if [ -n "$PG_MEM" ]; then
   DATABASE_SCHEMA_MANAGED=1
   export COMPOSE_PROFILES=postgres PG_MEM_LIMIT="$PG_MEM"
 fi
+
+# The shared Caddy's global config must render before anything changes: a bad cloudflare-ips.txt stops the
+# deploy here, not after the new API is already running.
+caddyfile >/dev/null || fail "Could not render the Caddyfile (cloudflare-ips.txt is missing or has a line that is not a network)"
 
 # What runs now, so a deploy that does not come up healthy can put it back.
 PREVIOUS_IMAGE="$(docker inspect -f '{{.Config.Image}}' "$PROJECT-api-1" 2>/dev/null || true)"
@@ -237,9 +244,12 @@ start "$IMAGE" || rollback_and_fail "$PROJECT did not become healthy"
 # This environment's site on the shared Caddy, then a reload (certificates
 # are kept in Caddy's data folder, so nothing is requested again).
 mkdir -p "$CADDY_CONF/sites" /opt/citely/caddy/data /opt/citely/caddy/config
-install -m 644 "$HERE/Caddyfile" "$CADDY_CONF/Caddyfile"
+caddyfile > "$CADDY_CONF/Caddyfile.tmp" || fail "Could not render the Caddyfile (cloudflare-ips.txt is missing or has a line that is not a network)"
+chmod 644 "$CADDY_CONF/Caddyfile.tmp"
+if [ -f "$CADDY_CONF/Caddyfile" ]; then cp -p "$CADDY_CONF/Caddyfile" "$CADDY_CONF/Caddyfile.prev"; else rm -f "$CADDY_CONF/Caddyfile.prev"; fi
+mv "$CADDY_CONF/Caddyfile.tmp" "$CADDY_CONF/Caddyfile"
 site="$CADDY_CONF/sites/$TARGET.caddy"
-site_block "$HOST" "$API_ALIAS" "$TARGET" "$DEV_API_KEY" > "$site.tmp"
+site_block "$HOST" "$API_ALIAS" "$TARGET" "$DEV_API_KEY" "$CF" > "$site.tmp"
 # The block holds the dev key when locked, so only its owner reads it (Caddy runs as root).
 if [ -n "$DEV_API_KEY" ]; then chmod 600 "$site.tmp"; else chmod 644 "$site.tmp"; fi
 # One Caddy serves dev and prod: if it refuses the new block, the old one goes back, so a restart
@@ -249,12 +259,13 @@ mv "$site.tmp" "$site"
 docker compose -p citely-edge -f "$HERE/compose.edge.yml" up -d
 if ! docker compose -p citely-edge -f "$HERE/compose.edge.yml" exec -T caddy \
      caddy reload --config /etc/caddy/Caddyfile --force; then
+  if [ -f "$CADDY_CONF/Caddyfile.prev" ]; then mv "$CADDY_CONF/Caddyfile.prev" "$CADDY_CONF/Caddyfile"; fi
   if [ -f "$site.prev" ]; then mv "$site.prev" "$site"; else rm -f "$site"; fi
   docker compose -p citely-edge -f "$HERE/compose.edge.yml" exec -T caddy \
     caddy reload --config /etc/caddy/Caddyfile --force || true
   rollback_and_fail "Caddy refused the site block for $HOST"
 fi
-rm -f "$site.prev"
+rm -f "$site.prev" "$CADDY_CONF/Caddyfile.prev"
 
 public_check "${DEPLOYED_COMMIT:-}" "$(image_version "$IMAGE")" || rollback_and_fail "https://$HOST did not come up healthy with this deployment"
 

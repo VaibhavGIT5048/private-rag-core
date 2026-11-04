@@ -222,6 +222,7 @@ jobs:
           NEXT_PUBLIC_VIEWER_PPTX: 'true'
           NEXT_PUBLIC_VIEWER_PDF: 'true'
           NEXT_PUBLIC_SITE_URL: https://hack.citelyapp.tech
+          NEXT_PUBLIC_SESSION_TRANSPORT: bearer
           # Every new account is approved at once here: no demo-request flow.
           NEXT_PUBLIC_OPEN_SIGNUP: 'true'
           NEXT_PUBLIC_TURNSTILE_SITE_KEY: ${{ vars.TURNSTILE_SITE_KEY }}
@@ -268,7 +269,9 @@ jobs:
           BASE_PATH: ''
           NEXT_PUBLIC_NOINDEX: 'true'
           NEXT_PUBLIC_GOOGLE_CLIENT_ID: ${{ vars.GOOGLE_CLIENT_ID }}
-        run: npm run build
+        run: |
+          node -e 'const e=JSON.parse(process.env.NEXT_PUBLIC_ADMIN_ENVS||"[]"); if(!e.some(x=>x.id==="prod" && /^https:\/\//.test(x.api||""))){console.error("Admin build requires a non-empty HTTPS production API in NEXT_PUBLIC_ADMIN_ENVS");process.exit(1)}'
+          npm run build
 
       - name: Publish the admin console to Cloudflare Pages (admin.citelyapp.tech)
         working-directory: dev-src/Citely-Modernist-Next-Final

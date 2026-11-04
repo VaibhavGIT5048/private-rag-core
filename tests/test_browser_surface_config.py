@@ -45,6 +45,9 @@ class CorsOriginTests(unittest.TestCase):
         origins = settings("prod")["CORS_ALLOWED_ORIGINS"].split(",")
         self.assertEqual(sorted(origins), ["https://admin.citelyapp.tech", "https://citelyapp.tech"])
 
+    def test_dev_does_not_accept_the_production_site(self):
+        self.assertNotIn("https://citelyapp.tech", settings("dev")["CORS_ALLOWED_ORIGINS"].split(","))
+
     def test_the_code_default_is_not_the_old_pages_site(self):
         self.assertNotIn("github.io", main_module.DEFAULT_CORS_ORIGINS)
 

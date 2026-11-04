@@ -5,6 +5,7 @@
 
 import { API_BASE_URL, GOOGLE_CLIENT_ID, asset } from '@/config'
 import { withDevKey } from '@/lib/dev-key.mjs'
+import { usesCookie, requestAuth, requireProductionAdminEnv } from '@/lib/admin-session.mjs'
 
 export type AdminEnv = { id: string; name: string; site: string; api: string }
 export type AccountStatus = 'approved' | 'pending' | 'declined' | 'suspended'
@@ -16,8 +17,9 @@ export function adminEnvs(): AdminEnv[] {
     const raw = process.env.NEXT_PUBLIC_ADMIN_ENVS
     const list = raw ? (JSON.parse(raw) as AdminEnv[]) : []
     const valid = list.filter(e => e && e.id && e.name && /^https?:\/\//.test(e.api || ''))
-    if (valid.length) return valid.map(e => ({ ...e, api: e.api.replace(/\/+$/, ''), site: (e.site || '').replace(/\/+$/, '') }))
+    if (valid.length) return requireProductionAdminEnv(valid.map(e => ({ ...e, api: e.api.replace(/\/+$/, ''), site: (e.site || '').replace(/\/+$/, '') })), process.env.NEXT_PUBLIC_ADMIN_SITE === 'true')
   } catch { /* fall through to this site's API */ }
+  if (process.env.NEXT_PUBLIC_ADMIN_SITE === 'true') throw new Error('NEXT_PUBLIC_ADMIN_ENVS is missing or invalid for the admin site.')
   return [{ id: 'this', name: 'This site', site: '', api: API_BASE_URL }]
 }
 
@@ -34,18 +36,40 @@ const key = (env: string, what: string) => `citely.admin.${env}.${what}`
 const read = (k: string) => { try { return localStorage.getItem(k) } catch { return null } }
 const write = (k: string, v: string | null) => { try { v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v) } catch { /* private browsing */ } }
 
-export const tokenFor = (env: string) => {
-  const t = read(key(env, 'token'))
+// The console signs in to several environments' APIs from its own site, so it keeps the Bearer token
+// (the API's cookie belongs to the workspace sites). It lives in this tab's sessionStorage, not
+// localStorage: it ends with the tab. A token an earlier version left in localStorage moves here once.
+const sread = (k: string) => { try { return sessionStorage.getItem(k) } catch { return null } }
+const swrite = (k: string, v: string | null) => { try { v === null ? sessionStorage.removeItem(k) : sessionStorage.setItem(k, v) } catch { /* private browsing */ } }
+const setToken = (env: string, v: string | null) => { swrite(key(env, 'token'), v); write(key(env, 'token'), null) }
+
+// The Bearer token of an environment that keeps one (hack, and this site's own API in tests). Cookie environments never reach this.
+const bearerFor = (env: string) => {
+  const legacy = read(key(env, 'token'))
+  if (legacy) setToken(env, legacy)
+  const t = sread(key(env, 'token'))
   if (!t) return null
   try {
     const exp = JSON.parse(atob(t.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).exp
-    if (exp * 1000 <= Date.now()) { write(key(env, 'token'), null); return null }
+    if (exp * 1000 <= Date.now()) { setToken(env, null); return null }
   } catch { return null }
   return t
 }
-export const signOutOf = (env: string) => { write(key(env, 'token'), null); write(key(env, 'email'), null); forgetEnv(env) }
+// Whether this tab is signed in to the environment. A cookie environment keeps no token in the page: a non-secret
+// flag says a sign-in finished, a token an earlier version left in localStorage is removed, and the API's own
+// answer (a 401 in call()) ends the session when the cookie has expired.
+export const hasSession = (env: string) => {
+  if (!usesCookie(env)) return !!bearerFor(env)
+  write(key(env, 'token'), null)
+  return sread(key(env, 'signedin')) === '1'
+}
+export const signOutOf = (env: string) => { setToken(env, null); swrite(key(env, 'signedin'), null); write(key(env, 'email'), null); forgetEnv(env) }
+/** Signs out here and, for a cookie environment, asks the API to clear the cookie. */
+export const logoutOf = async (env: AdminEnv) => {
+  await call(env, '/auth/logout', { method: 'POST' })
+  signOutOf(env.id)
+}
 export const emailFor = (env: string) => read(key(env, 'email'))
-const trustedFor = (env: string) => read(key(env, 'trusted'))
 
 // ---- requests ---------------------------------------------------------------
 
@@ -57,12 +81,13 @@ async function call<T>(env: AdminEnv, path: string, init: { method?: string; bod
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), init.timeout ?? 30_000)
   const headers: Record<string, string> = {}
-  if (init.auth !== false) { const t = tokenFor(env.id); if (t) headers.Authorization = 'Bearer ' + t }
+  const auth = requestAuth(env.id, init.auth !== false && !usesCookie(env.id) ? bearerFor(env.id) : null)
+  Object.assign(headers, auth.headers)
   if (init.body !== undefined) headers['Content-Type'] = 'application/json'
   if (env.id === 'dev') Object.assign(headers, withDevKey({}))   // the dev API is locked; never sent to prod or hack
   let response: Response
   try {
-    response = await fetch(env.api + path, { method: init.method ?? 'GET', headers, signal: controller.signal,
+    response = await fetch(env.api + path, { method: init.method ?? 'GET', headers, signal: controller.signal, credentials: auth.credentials as RequestCredentials,
       body: init.form ?? (init.body !== undefined ? JSON.stringify(init.body) : undefined) })
   } catch {
     throw new AdminError(null, `Couldn't reach ${env.name}'s server. Check your connection and try again.`)
@@ -142,16 +167,18 @@ export type SignInStep = { done: true } | { done: false; ticket: string; sentTo:
 
 function finish(env: AdminEnv, r: any): SignInStep {
   if (r.code_required && r.ticket) return { done: false, ticket: r.ticket, sentTo: r.sent_to || r.email }
-  if (!r.access_token) throw new AdminError(null, 'Sign-in did not complete.')
-  write(key(env.id, 'token'), r.access_token)
+  if (usesCookie(env.id)) { swrite(key(env.id, 'signedin'), '1'); setToken(env.id, null) }   // the cookie holds the session
+  else {
+    if (!r.access_token) throw new AdminError(null, 'Sign-in did not complete.')
+    setToken(env.id, r.access_token)
+  }
   write(key(env.id, 'email'), r.email)
-  if (r.trusted_browser) write(key(env.id, 'trusted'), r.trusted_browser)
+  write(key(env.id, 'trusted'), null)
   return { done: true }
 }
 
 export async function signIn(env: AdminEnv, email: string, password: string): Promise<SignInStep> {
-  const trusted = trustedFor(env.id)
-  return finish(env, await call(env, '/auth/login', { method: 'POST', auth: false, body: { email, password, ...(trusted ? { trusted_browser: trusted } : {}) } }))
+  return finish(env, await call(env, '/auth/login', { method: 'POST', auth: false, body: { email, password } }))
 }
 
 export async function enterCode(env: AdminEnv, ticket: string, code: string, trust: boolean): Promise<SignInStep> {
@@ -180,9 +207,8 @@ export async function googleCallback(params: URLSearchParams): Promise<{ env: Ad
   if (stored !== state) throw new AdminError(null, 'Sign-in state did not match. Please start again.')
   const env = adminEnvs().find(e => e.id === state.split(':')[1])
   if (!env) throw new AdminError(null, 'Unknown environment.')
-  const trusted = trustedFor(env.id)
   const r = await call(env, '/auth/google/callback', { method: 'POST', auth: false,
-    body: { code, redirect_uri: callbackUrl(), trusted_browsers: trusted ? [trusted] : [] } })
+    body: { code, redirect_uri: callbackUrl() } })
   return { env, step: finish(env, r) }
 }
 

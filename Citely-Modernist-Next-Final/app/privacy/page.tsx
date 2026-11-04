@@ -49,7 +49,7 @@ export default function PrivacyPage() {
             <div className="policy-end"><span>END OF POLICY</span><a href="#policy-top">Back to top ↑</a></div>
           </div>
         </div>
-        <footer className="policy-footer"><span>CITELY — GROUNDED ANSWERS, CITED.</span><Link href="/">Return to website ↗</Link></footer>
+        <footer className="policy-footer"><span>CITELY — GROUNDED ANSWERS, CITED.</span><button type="button" className="footer-link-button" onClick={() => window.dispatchEvent(new Event("citely:consent-open"))}>Cookie settings</button><Link href="/">Return to website ↗</Link></footer>
       </div>
       <style jsx>{`
         .citely-policy{--p-bg:#f3f2ed;--p-text:#20211e;--p-muted:#595b53;--p-line:#cbcbbf;--p-accent:#b9311e;--p-soft:#e8e7de;background:var(--p-bg);color:var(--p-text);font-family:var(--font-dm-sans),'DM Sans',Arial,sans-serif;min-height:100vh;font-size:1rem;line-height:1.7;background-image:linear-gradient(to right,transparent calc(100% - 1px),#8888880b 1px);background-size:120px 100%}
