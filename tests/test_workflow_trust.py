@@ -130,3 +130,15 @@ class FrontendTrustTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ProductionCorsTests(unittest.TestCase):
+    """The old Azure backend deploy (deploy-backend.yml) still names the production origins: no plain http and no
+    retired GitHub Pages address may be allowed for production."""
+
+    def test_the_azure_production_origins_are_https_citelyapp_only(self):
+        text = (WORKFLOWS / "deploy-backend.yml").read_text()
+        line = next(l for l in text.splitlines() if "CORS_ALLOWED_ORIGINS=" in l and "'production'" in l)
+        self.assertNotIn("github.io", line)
+        self.assertNotIn("http://citelyapp.tech", line)
+        self.assertIn("https://citelyapp.tech", line)

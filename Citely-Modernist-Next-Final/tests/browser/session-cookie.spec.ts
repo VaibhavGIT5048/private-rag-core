@@ -57,20 +57,15 @@ test('signing out asks the API to clear the cookie', async ({page}) => {
   expect(await page.evaluate(() => localStorage.getItem('rag.user'))).toBeNull();
 });
 
-test('a failed server logout keeps the local session so the user can retry', async ({page}) => {
+test('signing out ends this browser\'s session even when the server refuses the logout', async ({page}) => {
   await signedIn(page);
-  const server = {logoutStatus: 503};
-  const api = await mockApi(page, server);
+  await page.route(/127\.0\.0\.1:8000\/auth\/logout$/, route => route.fulfill({status: 403, json: {detail: 'This account is suspended.'}}));
   await page.goto('404.html');
-  await page.getByRole('banner').getByRole('button', {name: 'Sign out'}).click();
-  await expect(page.getByRole('alert').filter({hasText: 'Could not end the server session.'})).toBeVisible();
-  await expect(page).toHaveURL(/404\.html$/);
-  expect(await page.evaluate(() => localStorage.getItem('rag.user'))).toContain('test@example.com');
-  server.logoutStatus = 200;
+  await page.evaluate(() => localStorage.setItem('citely.trusted-browsers.v1', JSON.stringify([{token: 'legacy-device-token'}])));
   await page.getByRole('banner').getByRole('button', {name: 'Sign out'}).click();
   await expect(page).toHaveURL(/signin/);
-  expect(api.log.filter(r => r.path === '/auth/logout' && r.method === 'POST')).toHaveLength(2);
   expect(await page.evaluate(() => localStorage.getItem('rag.user'))).toBeNull();
+  expect(await page.evaluate(() => localStorage.getItem('citely.trusted-browsers.v1'))).toBeNull();   // the old script-readable device token goes too
 });
 
 test('a session the API no longer accepts ends at load', async ({page}) => {

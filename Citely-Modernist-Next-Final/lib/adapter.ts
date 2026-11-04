@@ -54,7 +54,7 @@ function finish(payload: AuthTokenResponse): SignInResult {
  return store(payload);
 }
 function endSession() {
- localStorage.removeItem(STORAGE_KEYS.jwt); localStorage.removeItem(STORAGE_KEYS.user); clearSnapshots();
+ localStorage.removeItem(STORAGE_KEYS.jwt); localStorage.removeItem(STORAGE_KEYS.user); localStorage.removeItem('citely.trusted-browsers.v1'); clearSnapshots();
  window.dispatchEvent(new Event('rag:signed-out'));
 }
 export const adapter = {
@@ -83,7 +83,10 @@ export const adapter = {
  signUp: async (email: string, password: string, turnstileToken?: string) => { await api.signUpEmail(email.trim(),password,turnstileToken); },
  /** Every sign-out on this device (workspace, site header, review page,
   *  privacy prompt) comes here: the admin console shows it offline at once. */
- signOut: async () => { api.sendSignedOut(); await api.logout(); endSession(); },
+ // This browser always signs out. If the server refuses the revoke (already signed out, or suspended), a retry
+ // would never succeed, so the local session ends regardless. A failed request leaves the server cookie valid
+ // until it expires or sign-out everywhere revokes it.
+ signOut: async () => { api.sendSignedOut(); try { await api.logout(); } catch { /* local sign-out still happens */ } finally { endSession(); } },
  oauthStart: async (provider: 'google' | 'github') => {
   const clientId = provider === 'google' ? GOOGLE_CLIENT_ID : GITHUB_CLIENT_ID;
   if (!clientId) throw Error(`${provider} authentication is not configured.`);
