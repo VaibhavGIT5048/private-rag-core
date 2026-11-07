@@ -306,6 +306,24 @@ jobs:
         if: env.RUN == 'true'
         run: npm run test:browser
 
+      - name: Admin console build, with its Content-Security-Policy
+        # The admin site is the same code built a second time (deploy-frontend.yml). Its pages get a
+        # policy with the hashes of their inline scripts; this build fails if one is not covered, and
+        # the browser test opens every section and fails on any violation. Same out/ folder, so it
+        # runs after the tests above. The two API addresses are answered by the test.
+        if: env.RUN == 'true'
+        run: |
+          npm run build
+          npm run test:browser:admin
+        env:
+          NEXT_PUBLIC_ADMIN_SITE: 'true'
+          NEXT_PUBLIC_ADMIN_ENVS: '[{"id":"prod","name":"Prod","site":"https://citelyapp.tech","api":"https://api.citelyapp.tech"},{"id":"dev","name":"Dev","site":"https://dev.citelyapp.tech","api":"https://dev-api.citelyapp.tech"}]'
+          NEXT_PUBLIC_API_BASE_URL: https://dev-api.citelyapp.tech
+          NEXT_PUBLIC_SITE_URL: https://admin.citelyapp.tech/dev
+          BASE_PATH: /dev
+          NEXT_PUBLIC_NOINDEX: 'true'
+          NEXT_PUBLIC_GOOGLE_CLIENT_ID: test-client
+
   dependency-audit:
     # Known-vulnerable packages, Python and Node. A finding must be fixed or accepted in
     # security/audit-allowlist.json (reason + expiry date). Runs every time: a new advisory

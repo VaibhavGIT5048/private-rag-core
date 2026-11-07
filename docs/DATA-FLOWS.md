@@ -133,3 +133,7 @@ Open:
    background workers are marked as the system. Still open: SQLite (local runs and most tests) has no
    row-level security; and the identity tables (`users`, sign-in codes, `events`) are read before anyone is
    logged in, so they are guarded by application checks, not by policies.
+
+## Admin console policy
+
+Every page of `admin.citelyapp.tech` carries a Content-Security-Policy meta tag with the SHA-256 hashes of its own inline scripts (`scripts/add-admin-csp.mjs`, run by `npm run build` for the admin site). The page may connect only to itself and the environments' API origins. `frame-ancestors 'none'` is sent as a header by Cloudflare Pages (`public/_headers`). Checked in CI by `npm run test:browser:admin`.

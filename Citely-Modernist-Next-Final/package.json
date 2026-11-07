@@ -4,10 +4,11 @@
   "private": true,
   "scripts": {
     "dev": "node scripts/build-studio.mjs --development && next dev",
-    "build": "node scripts/build-studio.mjs && next build && node scripts/add-csp.mjs",
+    "build": "node scripts/build-studio.mjs && next build && node scripts/add-csp.mjs && node scripts/add-admin-csp.mjs",
     "typecheck": "tsc --noEmit",
     "test": "node --test tests/*.test.mjs",
-    "test:browser": "playwright test"
+    "test:browser": "playwright test",
+    "test:browser:admin": "playwright test -c playwright.admin.config.ts"
   },
   "dependencies": {
     "@aiden0z/pptx-renderer": "1.4.0",

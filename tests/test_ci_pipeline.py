@@ -314,3 +314,17 @@ class DependencyAudit(unittest.TestCase):
         self.assertNotIn("if", self.job)   # always: the gate is cheap and a new advisory needs no code change
         self.assertIn("pull_request", self.ci["on"])
         self.assertEqual(sorted(self.ci["on"]["push"]["branches"]), ["develop", "main"])
+
+
+class AdminConsolePolicy(unittest.TestCase):
+    def test_ci_builds_the_admin_site_and_runs_its_browser_test(self):
+        steps = workflow("ci.yml")["jobs"]["frontend-checks"]["steps"]
+        step = next(s for s in steps if "test:browser:admin" in str(s.get("run", "")))
+        self.assertEqual(step["env"]["NEXT_PUBLIC_ADMIN_SITE"], "true")
+        self.assertLess(next(i for i, s in enumerate(steps) if s.get("run") == "npm run test:browser"), steps.index(step))
+
+    def test_the_deployed_admin_site_is_built_with_npm_run_build_so_it_gets_the_policy(self):
+        jobs = workflow("deploy-frontend.yml")["jobs"]
+        step = next(s for j in jobs.values() for s in j.get("steps", []) if s.get("name") == "Build the admin console (from develop)")
+        self.assertEqual(step["env"]["NEXT_PUBLIC_ADMIN_SITE"], "true")
+        self.assertIn("npm run build", step["run"])

@@ -61,3 +61,9 @@ accounts. Never record secrets. Each line: PASS, FAIL (with evidence), or NOT RU
 - Datadog key and alerts (owner installs the key on the VM).
 - The Cloudflare DNS move and the dev switch-on.
 - Production (api.citelyapp.tech, citelyapp.tech).
+
+## Admin console policy (added with S5)
+
+- [ ] `curl -s https://admin.citelyapp.tech/ | grep -o 'Content-Security-Policy" content="[^"]*'` shows `script-src 'self' 'sha256-...'` with no `unsafe-inline` or `unsafe-eval`.
+- [ ] `curl -sI https://admin.citelyapp.tech/ | grep -i -E 'x-frame-options|frame-ancestors'` shows DENY and `frame-ancestors 'none'`.
+- [ ] Signed in as admin, every section opens and the browser console shows no Content-Security-Policy error.
