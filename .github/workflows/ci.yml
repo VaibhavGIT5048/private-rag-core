@@ -305,6 +305,36 @@ jobs:
         if: env.RUN == 'true'
         run: npm run test:browser
 
+  dependency-audit:
+    # Known-vulnerable packages, Python and Node. A finding must be fixed or accepted in
+    # security/audit-allowlist.json (reason + expiry date). Runs every time: a new advisory
+    # needs no code change to start failing, and the job is cheap.
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.11'
+
+      - name: Python packages (pip-audit)
+        # pip-audit exits non-zero on a finding; the gate then decides from the same JSON report
+        # whether every finding is accepted. A crash leaves no report and the gate fails.
+        run: |
+          pip install pip-audit
+          pip-audit -r requirements-api.txt --strict -f json -o "$RUNNER_TEMP/pip-audit.json" || echo "pip-audit reported findings or an error: the gate decides"
+          python scripts/audit_gate.py pip "$RUNNER_TEMP/pip-audit.json"
+
+      - name: Node packages (npm audit)
+        working-directory: Citely-Modernist-Next-Final
+        run: |
+          npm audit --omit=dev --audit-level=high --json > "$RUNNER_TEMP/npm-audit.json" || echo "npm audit reported findings or an error: the gate decides"
+          python ../scripts/audit_gate.py npm "$RUNNER_TEMP/npm-audit.json"
+
   image:
     # The image the Oracle VM runs: arm64, built natively on GitHub's arm64 runner.
     # Keeps the required check's name, so branch protection needs no change.
