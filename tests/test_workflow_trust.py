@@ -128,6 +128,71 @@ class FrontendTrustTests(unittest.TestCase):
         self.assertEqual(text.count("NEXT_PUBLIC_SESSION_TRANSPORT: bearer"), 1)
 
 
+class ProvenanceTests(unittest.TestCase):
+    """Pull requests never publish an image; the image a deploy runs carries a signed statement that our
+    build made it, and prod checks that statement before anything is deployed."""
+
+    def pull_request_jobs(self):
+        return {n: j for n, j in load(WORKFLOWS / "ci.yml")["jobs"].items() if "uses" not in j}
+
+    def test_no_pull_request_job_can_write_packages(self):
+        ci = load(WORKFLOWS / "ci.yml")
+        self.assertIn("pull_request", ci.get("on", ci.get(True)))
+        for name, job in ci["jobs"].items():
+            if name.startswith("deploy-"):
+                continue       # reusable-workflow calls: gated to pushes on develop and main
+            self.assertNotEqual((job.get("permissions") or {}).get("packages"), "write", name)
+
+    def test_the_ci_image_job_never_pushes_and_never_writes_the_registry_cache(self):
+        job = load(WORKFLOWS / "ci.yml")["jobs"]["image"]
+        text = yaml.safe_dump(job)
+        self.assertNotIn("docker push", text)
+        for step in steps_of(job):
+            self.assertNotIn("cache-to", step.get("with") or {}, step.get("name"))
+            self.assertNotEqual((step.get("with") or {}).get("push"), True)
+
+    def test_the_deploy_jobs_that_call_the_workflow_only_run_for_pushes(self):
+        for name in ("deploy-dev", "deploy-prod"):
+            self.assertIn("github.event_name == 'push'", " ".join(str(load(WORKFLOWS / "ci.yml")["jobs"][name]["if"]).split()))
+
+    def image_job(self):
+        return load(WORKFLOWS / "deploy-oracle.yml")["jobs"]["image"]
+
+    def test_the_image_job_attests_the_digest_with_exactly_the_two_extra_permissions(self):
+        job = self.image_job()
+        self.assertEqual(job["permissions"], {"contents": "read", "packages": "write", "id-token": "write", "attestations": "write"})
+        attest = next(s for s in steps_of(job) if str(s.get("uses", "")).startswith("actions/attest-build-provenance@"))
+        self.assertIn("digest", attest["with"]["subject-digest"])
+        self.assertTrue(attest["with"]["push-to-registry"])
+        self.assertEqual(attest.get("if"), "inputs.target == 'dev'")
+
+    def test_only_the_image_job_may_write_attestations(self):
+        for path, workflow in every():
+            for name, job in workflow["jobs"].items():
+                if (path.name, name) == ("deploy-oracle.yml", "image"):
+                    continue
+                perms = job.get("permissions") or {}
+                self.assertNotIn(perms.get("attestations"), ("write",), f"{path.name}/{name}")
+                if path.name in ("ci.yml", "deploy-oracle.yml"):
+                    self.assertNotEqual(perms.get("id-token"), "write", f"{path.name}/{name}")
+
+    def test_prod_verifies_the_attestation_before_the_deploy_job_can_start(self):
+        workflow = load(WORKFLOWS / "deploy-oracle.yml")
+        job = workflow["jobs"]["image"]
+        names = [s.get("name", "") for s in steps_of(job)]
+        verify = next(s for s in steps_of(job) if "gh attestation verify" in str(s.get("run", "")) and s.get("if") == "inputs.target == 'prod'")
+        self.assertIn("--owner VaibhavGIT5048", verify["run"])
+        self.assertIn("oci://$IMAGE@$DIGEST", verify["run"])
+        self.assertLess(steps_of(job).index(verify), len(names))
+        self.assertIn("image", workflow["jobs"]["deploy"]["needs"] if isinstance(workflow["jobs"]["deploy"]["needs"], list) else [workflow["jobs"]["deploy"]["needs"]])
+        digest_at = next(i for i, s in enumerate(steps_of(job)) if s.get("id") == "digest")
+        self.assertGreater(steps_of(job).index(verify), digest_at)
+
+    def test_dev_reuses_an_existing_image_only_if_its_attestation_verifies(self):
+        step = next(s for s in steps_of(self.image_job()) if s.get("id") == "exists")
+        self.assertIn("gh attestation verify", step["run"])
+
+
 if __name__ == "__main__":
     unittest.main()
 

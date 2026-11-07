@@ -48,6 +48,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write       # to sign the build attestation
+      attestations: write
     name: Find the arm64 image${{ inputs.target == 'dev' && ' (or build it)' || ' tested on dev' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
@@ -77,15 +79,21 @@ jobs:
           fi
           echo "$TAG ran healthy on dev: promoting it to prod"
 
-      - name: Already built?
+      - name: Already built by us?
+        # Pull requests no longer push images, so a tag that exists was pushed by a develop deploy.
+        # It is reused only if its build attestation verifies: a tag someone else pushed has none.
         id: exists
         if: inputs.target == 'dev'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if docker buildx imagetools inspect "$IMAGE:${{ steps.tag.outputs.tag }}" >/dev/null 2>&1; then
-            echo "Reusing ${{ steps.tag.outputs.tag }}, built and checked on its pull request: no build"
+          TAG="${{ steps.tag.outputs.tag }}"
+          if docker buildx imagetools inspect "$IMAGE:$TAG" >/dev/null 2>&1 \
+             && gh attestation verify "oci://$IMAGE:$TAG" --owner VaibhavGIT5048 >/dev/null 2>&1; then
+            echo "Reusing $TAG: built by our workflow, attestation verified"
             echo "exists=true" >> "$GITHUB_OUTPUT"
           else
-            echo "No arm64 image for these files yet (a direct push): building it"
+            echo "No attested arm64 image for these files yet: building it"
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -147,6 +155,27 @@ jobs:
           fi
           echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
           echo "Deploying $IMAGE@$DIGEST"
+
+      - name: Attest where this image was built
+        # A signed statement, kept in the registry, that this digest was built by this repository's
+        # workflow. Dev writes it; prod checks it. (The tag checks above only catch accidents.)
+        if: inputs.target == 'dev'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.digest.outputs.digest }}
+          push-to-registry: true
+
+      - name: Prod takes only an image our build made
+        # Before the deploy job can start (it needs this job): the digest must carry a build
+        # attestation from this repository, or nothing is deployed.
+        if: inputs.target == 'prod'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ steps.digest.outputs.digest }}
+        run: |
+          gh attestation verify "oci://$IMAGE@$DIGEST" --owner VaibhavGIT5048 \
+            || { echo "::error::$IMAGE@$DIGEST has no build attestation from this repository. Prod only runs an image our workflow built."; exit 1; }
 
   deploy:
     permissions:
