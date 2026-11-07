@@ -1195,8 +1195,12 @@ def create_app() -> FastAPI:
         are signed in to see their status, without a code."""
         _refuse_if_suspended(request, user, method)
         cookie_token = request.cookies.get(auth.TRUSTED_BROWSER_COOKIE)
-        candidates = ([cookie_token] if cookie_token else []) + trusted
+        body_credentials = trusted if access.legacy_trust_open() else []   # after the sunset only the cookie counts
+        candidates = ([cookie_token] if cookie_token else []) + body_credentials
         matched_trust = access.trusted_browser_token(user["id"], candidates)
+        if matched_trust and matched_trust != cookie_token:
+            # Counted with no account or address, so the owner can see before the sunset whether anyone still relies on it.
+            activity.record("auth.legacy_trust_used", detail={"method": method})
         if matched_trust:
             request.state.trusted_browser_cookie = matched_trust
         if user["status"] == "approved" and access.login_code_required() and not matched_trust:

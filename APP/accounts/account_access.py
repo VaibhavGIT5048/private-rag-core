@@ -21,7 +21,7 @@ import hashlib
 import hmac
 import os
 import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import jwt
 
@@ -49,6 +49,26 @@ def trusted_browser_days() -> int:
         return max(1, int(os.getenv("TRUSTED_BROWSER_DAYS", "30")))
     except ValueError:
         return 30
+
+
+# Until this date a sign-in body may still carry the trusted-browser credential from before it moved to an
+# HttpOnly cookie (phase 4). After it, that copy is ignored and the user is asked for the emailed code.
+LEGACY_TRUST_SUNSET = date(2027, 1, 31)
+
+
+def today() -> date:
+    return datetime.now(timezone.utc).date()
+
+
+def legacy_trust_sunset() -> date:
+    try:
+        return date.fromisoformat(os.getenv("LEGACY_TRUST_SUNSET", "").strip())
+    except ValueError:
+        return LEGACY_TRUST_SUNSET
+
+
+def legacy_trust_open() -> bool:
+    return today() <= legacy_trust_sunset()
 
 
 def pre_approved(email: str) -> bool:
