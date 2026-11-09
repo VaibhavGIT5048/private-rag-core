@@ -1,0 +1,73 @@
+# Secret inventory: dev and prod
+
+Two environments only: **dev** and **prod**, both on the one Oracle VM. Rule: **no secret value is the same in dev and prod.**
+A leaked dev key must never reach prod or its budget.
+
+Built from the code and workflows on 9 November 2026 (every `os.getenv` in `APP/`, every `secrets.*` and `vars.*` in
+`.github/workflows/`, `deploy/oracle/`). The repo cannot see the VM or the provider dashboards, so the **Shared today**
+column says what is proved by the repo and what you must check. Check the VM with
+`sudo scripts/compare-env-secrets.sh` (prints names and SAME / DIFFERENT, never values).
+
+Never write a value in this file, in chat, or in a screenshot.
+
+## A. App secrets (in `/opt/citely/env/<env>/app.env`, mode 600, injected at start by `env_file`)
+
+| Secret | Used by | What a leak allows | Shared today | Needed |
+|---|---|---|---|---|
+| `JWT_SECRET_KEY` | `APP/auth/service.py` (signs sessions), `account_access.py` (login tickets), `ops/throttle.py` | Forging a session for any account, **including the admin** | **Check** (copied from Azure) | **Different. First priority.** Rotating it signs everyone out of that environment |
+| `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_ENDPOINT` | answer generation, auto-category fallback | Spending the AI budget | Probably shared | Separate deployment or key per env, own quota and budget alert |
+| `AZURE_DOC_INTEL_KEY`, `AZURE_DOC_INTEL_ENDPOINT` | PDF/office OCR (`APP/parsers`) | Spend, reading uploads in transit | Probably shared | Separate key per env |
+| `MISTRAL_API_KEY` | OCR for images (`APP/parsers`) | Spend | Probably shared | Separate key per env (two API keys in one Mistral workspace is enough) |
+| `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | Workers AI embeddings | Spend of the free allowance | Probably shared | Separate token per env, limited to Workers AI |
+| `TYPESAFE_API_KEY`, `JEV_URL` | upload categories | Sees file names and the first 8,000 characters | Probably shared | Separate key per env |
+| `ACS_PRIMARY_CONNECTION_STRING`, `ACS_SENDER_ADDRESS` | sign-in and notice emails | Sending mail as `hello@citelyapp.tech` | Probably shared | Separate Communication Services resource or key per env; dev may send to allowlisted addresses only |
+| `TURNSTILE_SECRET_KEY` (site key: GitHub var `TURNSTILE_SITE_KEY`) | sign-up spam check | Bypassing the check | Probably shared | One Turnstile widget per env |
+| `GOOGLE_CLIENT_SECRET` (id: GitHub var `GOOGLE_CLIENT_ID`, **one var for every build**) | Google sign-in | Impersonating the sign-in app | **Shared (proved: one `GOOGLE_CLIENT_ID` variable feeds dev, prod and admin builds)** | One OAuth client per env, with its own redirect URIs |
+| `GITHUB_CLIENT_SECRET` (ids: `DEV_GITHUB_CLIENT_ID`, `PROD_GITHUB_CLIENT_ID`) | GitHub sign-in | same | Ids are separate already; **check the secrets** | Separate OAuth app per env |
+| `OPENAI_API_KEY` | only if set; users can bring their own key | Spend | Check (probably unset) | Unset on prod unless needed; separate if set |
+| `DEV_API_KEY` | dev only: the `X-Dev-Key` header (`site-block.sh`) | Opens the dev API | Dev only (deploy refuses to leave dev open without it) | Must not exist in prod's file |
+| `DATABASE_URL` (password) | Postgres, built by `deploy.sh` from `$CONFIG_ROOT/pg/app-password` | The environment's database | **Separate (proved: random per environment, made on the VM)** | Already good |
+| `QDRANT_API_KEY`, `QDRANT_URL` | vectors | The environment's vectors | **Separate (proved: each env has its own Qdrant on an internal network, no key)** | Already good; no key leaves the network |
+| `REDIS_URL`, `REDIS_STATE_URL` | cache, rate limits | Rate limits, cached text | **Separate (proved: per-environment Redis, internal network)** | Already good |
+
+## B. Pipeline secrets (GitHub)
+
+| Secret | Used by | Shared today | Needed |
+|---|---|---|---|
+| `CLOUDFLARE_ANALYTICS_TOKEN` | deploy: admin Traffic page, both dev and prod | **Shared (proved: one repository secret feeds both deploys)** | Environment secrets `oracle-dev` and `oracle-prod` with different tokens. No code change: the deploy job already names its environment |
+| `UPTIMEROBOT_READONLY_KEY` | prod deploy only | Prod only (proved) | Keep prod only |
+| `CLOUDFLARE_PAGES_TOKEN` | publishes dev, hack and admin sites | One token | Keep one, but limit it to the Pages projects; it runs in a job that executes develop's code |
+| `AZURE_CREDENTIALS` | the old Azure deploy and hack | Not part of dev or prod on Oracle | Delete when Azure is retired |
+| `GITHUB_TOKEN` | automatic per run | Per run | Nothing to do |
+| Runner registration tokens | one-time, when registering a runner | Expire in an hour | Never keep them |
+
+## C. On the VM and on your laptop (not in the repo)
+
+| Secret | Where | Rule |
+|---|---|---|
+| `/opt/citely/env/<env>/pg/{password,app-password}` and certificates | VM, per env | Each environment's own runner user only |
+| `/opt/citely/datadog.env` (`DD_API_KEY`) | VM, shared monitoring agent | One agent for both: fine. Mode 600 |
+| Datadog application key | your laptop | Used only to apply alerts. Never on the VM |
+| `~/.citely-dev.env` (dev key), `~/.citely-dev-state.json` (a saved session) | your laptop | Mode 600. Delete the saved session after each test run |
+| SSH keys for the VM | your laptop | Key login only; no shared password |
+| Cloudflare and registrar logins | you | Two-factor on |
+
+## D. Plan to separate everything
+
+1. **Today:** run `sudo scripts/compare-env-secrets.sh` on the VM and paste only the table (names and verdicts). Every `SAME` secret
+   gets a new, different key for **dev** (dev is the lower-value environment; prod keeps its key so it has no downtime).
+2. **Rotate order** (most dangerous first): `JWT_SECRET_KEY` (dev) > `GOOGLE_CLIENT_SECRET` (new dev OAuth client) >
+   Azure OpenAI > Doc Intelligence > Mistral > Workers AI token > TypeSafe > Communication Services > Turnstile.
+   For each: create the dev key in the provider's dashboard with `citely-dev` in its name, edit
+   `/opt/citely/env/dev/app.env` on the VM, redeploy dev, check it works, **then revoke nothing on prod**. Name the prod key
+   `citely-prod` so the dashboard shows which is which.
+3. **GitHub:** create environment secrets for `oracle-dev` and `oracle-prod` (Settings, Environments) and delete the
+   repository-level copy once both are set.
+4. **Prove it:** re-run the compare script: zero `SAME` secrets. Revoke the dev key at a provider and confirm prod still works.
+5. **Keep it true:** the startup check (`APP/security/environment.py`) refuses to start prod with a key that carries the dev
+   name, a dev address or a missing secret; the compare script is part of the release checklist.
+
+## E. Where a new secret goes
+
+Add the name (no value) to `.env.example`, add a row here, set it in each environment's `app.env` on the VM, redeploy.
+No code edit is needed to rotate one: change the file, redeploy that environment.

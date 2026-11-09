@@ -30,6 +30,7 @@ from APP.accounts import access_control as ac
 from APP.accounts import account_access as access
 from APP import auth, db
 from APP.ops import activity, jobs, metrics, request_guard, throttle
+from APP.security import environment as environment_guard
 from APP.parsers import ooxml_guard
 from APP.accounts import email_policy, presence, usage
 from APP.ops.health import DependencyMonitor
@@ -309,6 +310,7 @@ def sweep_leftover_uploads(folder: str | None = None) -> int:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    environment_guard.check()      # before anything else: the wrong environment, or a missing secret, stops the start
     _init_database()
     leftovers = sweep_leftover_uploads()
     if leftovers:

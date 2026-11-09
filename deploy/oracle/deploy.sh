@@ -58,6 +58,10 @@ done
   || fail "$DATA_ROOT/app-data must be owned by uid 1000 (sudo chown -R 1000:1000 $DATA_ROOT/app-data)"
 [ -r "$CONFIG_ROOT/app.env" ] || fail "$CONFIG_ROOT/app.env is missing (the environment's settings and secrets)"
 [ "$(stat -c %a "$CONFIG_ROOT/app.env")" = 600 ] || fail "$CONFIG_ROOT/app.env must be mode 600"
+# This file must be this environment's own (a prod file copied onto dev, or the reverse, must stop here, before
+# anything changes). The API checks the same marker when it starts (APP/security/environment.py).
+grep -q "^SECRETS_FOR=$TARGET\$" "$CONFIG_ROOT/app.env" \
+  || fail "$CONFIG_ROOT/app.env must contain the line SECRETS_FOR=$TARGET (it marks the file as this environment's own)"
 
 # Dev's API refuses requests without this secret header (site-block.sh). Checked before anything
 # changes, so a malformed key stops the deploy instead of reaching the shared Caddy.
