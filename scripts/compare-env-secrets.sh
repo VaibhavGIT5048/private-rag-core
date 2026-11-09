@@ -22,8 +22,9 @@ SECRET='(KEY|SECRET|TOKEN|PASSWORD|CONNECTION_STRING|DATABASE_URL)'
 # Secrets dev and prod share ON PURPOSE. Decision 9 November 2026 (docs/SECRET-INVENTORY.md, part F): both are
 # lower-risk and moving them later costs minutes. Revisit before inviting a team. Remove a name from here when it is split.
 #   GOOGLE_CLIENT_SECRET: one Google OAuth client (its id is public); also keeps the admin console's Google button working.
+#   GITHUB_CLIENT_SECRET: the OAuth app secret reused (the two websites still use their own app ids).
 #   ACS_PRIMARY_CONNECTION_STRING: one Azure Communication Services key for the sign-in emails.
-ACCEPTED=" GOOGLE_CLIENT_SECRET ACS_PRIMARY_CONNECTION_STRING "
+ACCEPTED=" GOOGLE_CLIENT_SECRET GITHUB_CLIENT_SECRET ACS_PRIMARY_CONNECTION_STRING "
 
 shared=0
 for name in $(names "$DEV" "$PROD"); do

@@ -28,7 +28,7 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_the_accepted_shared_secrets_pass_and_are_labelled_accepted(self):
-        both = "GOOGLE_CLIENT_SECRET=g-secret-value\nACS_PRIMARY_CONNECTION_STRING=endpoint=https://x;accesskey=acs-value\n"
+        both = "GOOGLE_CLIENT_SECRET=g-secret-value\nGITHUB_CLIENT_SECRET=gh-secret-value\nACS_PRIMARY_CONNECTION_STRING=endpoint=https://x;accesskey=acs-value\n"
         r = run(both, both)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("accepted", r.stdout)

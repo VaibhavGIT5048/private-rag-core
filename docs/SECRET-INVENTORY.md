@@ -81,6 +81,7 @@ The owner chose to share these between dev and prod for now. Moving them later c
 | Secret | Why it is accepted | Known downsides | How to split later |
 |---|---|---|---|
 | `GOOGLE_CLIENT_SECRET` (and the public client id) | One Google OAuth client with only our own redirect addresses. It also keeps the admin console's Google button working on both environments | A leak of the secret would let someone pose as the sign-in app, within the registered redirects | Add a second client for prod, set `PROD_GOOGLE_CLIENT_ID`, and have the admin console choose the client per environment (code change) |
+| `GITHUB_CLIENT_SECRET` | Reused as is. The prod and dev websites still use their own OAuth app ids | A leak lets someone pose as the GitHub sign-in app, within the registered callback | Generate a new secret on the prod OAuth app and use it only in prod's `app.env` |
 | `ACS_PRIMARY_CONNECTION_STRING` | One Azure Communication Services key for sign-in emails | Cannot revoke dev without breaking prod's sign-in codes; dev test traffic counts against the same sending limits; a leak can send mail as `hello@citelyapp.tech` | Use the secondary connection string for one environment (no new resource) |
 
 `scripts/compare-env-secrets.sh` lists these in `ACCEPTED` and shows them as `SAME ... (accepted)` without failing. Every other shared secret still fails it.
