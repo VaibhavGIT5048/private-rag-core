@@ -291,6 +291,10 @@ _bearer_scheme = HTTPBearer(auto_error=False)
 # pending, declined or suspended one never reports presence.
 ACCOUNT_OPEN_PATHS = frozenset({"/me", "/me/usage", "/me/sign-out-everywhere", "/auth/logout", "/auth/accept-privacy-policy", "/auth/session"})
 
+# The one route a suspended account may reach: ending its own session. Without it the session is never
+# revoked on the server, and comes back to life if the account is reinstated.
+SUSPENDED_OPEN_PATHS = frozenset({"/auth/logout"})
+
 SUSPENDED_DETAIL = "This account is suspended. If you think this is a mistake, contact hello@citelyapp.tech."
 STATUS_DETAILS = {
     "pending": "Your account is under review. We'll email you when it's approved.",
@@ -300,10 +304,10 @@ STATUS_DETAILS = {
 
 def account_block(user, path: str | None = None) -> HTTPException | None:
     """Why this account may not proceed, or None. A suspended account is
-    stopped everywhere; a pending or declined one only outside its own
+    stopped everywhere except signing itself out; a pending or declined one only outside its own
     account endpoints."""
     state = user["status"] if "status" in user.keys() else "approved"
-    if state == "suspended":
+    if state == "suspended" and path not in SUSPENDED_OPEN_PATHS:
         return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=SUSPENDED_DETAIL,
                              headers={"X-Citely-Account": "suspended"})
     if state in STATUS_DETAILS and path not in ACCOUNT_OPEN_PATHS:

@@ -1,4 +1,4 @@
-"""Checks or applies the alerts in deploy/datadog/monitors.json (Datadog, EU site).
+"""Checks or applies the alerts in deploy/datadog/monitors.json (Datadog; the site is DD_SITE, default us5.datadoghq.com, the US5 site).
 
     python scripts/datadog_monitors.py --check     validate the file (CI runs this; no network)
     python scripts/datadog_monitors.py --apply     create or update the alerts
@@ -13,11 +13,21 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import urllib.request
 from pathlib import Path
 
-API = "https://api.datadoghq.eu"
+SITE = re.compile(r"(us3\.|us5\.|ap1\.|ap2\.)?datadoghq\.(com|eu)")
+
+
+def api_base(env=None) -> str:
+    """The API address of this account's Datadog site. DD_SITE must be a real Datadog site: the keys are sent
+    there, so anything else is refused rather than guessed."""
+    site = (os.environ if env is None else env).get("DD_SITE", "us5.datadoghq.com").strip()
+    if not SITE.fullmatch(site):
+        raise SystemExit(f"DD_SITE '{site}' is not a Datadog site (datadoghq.com, datadoghq.eu, us3., us5., ap1., ap2.)")
+    return f"https://api.{site}"
 FILE = Path(__file__).resolve().parent.parent / "deploy" / "datadog" / "monitors.json"
 PREFIX = "[citely] "
 
@@ -37,7 +47,7 @@ def load() -> list[dict]:
 
 
 def call(method: str, path: str, keys: dict, body: dict | None = None):
-    request = urllib.request.Request(API + path, method=method, data=json.dumps(body).encode() if body is not None else None,
+    request = urllib.request.Request(api_base() + path, method=method, data=json.dumps(body).encode() if body is not None else None,
                                      headers={"DD-API-KEY": keys["api"], "DD-APPLICATION-KEY": keys["app"], "Content-Type": "application/json"})
     with urllib.request.urlopen(request, timeout=30) as response:
         return json.loads(response.read() or b"null")

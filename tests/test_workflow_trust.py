@@ -15,6 +15,7 @@ import yaml
 
 WORKFLOWS = Path(__file__).resolve().parent.parent / ".github" / "workflows"
 RUNNER_LABEL = "citely-oracle"
+PROD_RUNNER_LABEL = "citely-oracle-prod"
 
 
 def load(path: Path) -> dict:
@@ -57,11 +58,23 @@ class RunnerTests(unittest.TestCase):
     def test_only_the_deploy_workflow_names_the_runner(self):
         for path, _ in every():
             if path.name != "deploy-oracle.yml":
-                self.assertNotIn(RUNNER_LABEL, path.read_text(), path.name)
+                self.assertNotIn(RUNNER_LABEL, path.read_text(), path.name)      # also covers the prod label (it starts with this one)
+                self.assertNotIn(PROD_RUNNER_LABEL, path.read_text(), path.name)
+
+    def test_dev_and_prod_deploy_on_different_runners_that_can_never_be_swapped(self):
+        job = load(WORKFLOWS / "deploy-oracle.yml")["jobs"]["deploy"]
+        runs_on = " ".join(str(job["runs-on"]).split())
+        self.assertIn("inputs.target == 'prod'", runs_on)
+        prod_part, dev_part = runs_on.split("||")
+        self.assertIn(PROD_RUNNER_LABEL, prod_part)
+        self.assertNotIn(f"'{RUNNER_LABEL}'", prod_part.replace(PROD_RUNNER_LABEL, ""))   # prod never names the dev label
+        self.assertIn(RUNNER_LABEL, dev_part)
+        self.assertNotIn(PROD_RUNNER_LABEL, dev_part)
 
     def test_the_deploy_job_runs_only_for_the_branch_its_environment_is_built_from(self):
         job = load(WORKFLOWS / "deploy-oracle.yml")["jobs"]["deploy"]
         self.assertIn(RUNNER_LABEL, str(job["runs-on"]))
+        self.assertIn(PROD_RUNNER_LABEL, str(job["runs-on"]))
         condition = " ".join(str(job["if"]).split())
         self.assertIn("(inputs.target == 'dev' && github.ref == 'refs/heads/develop')", condition)     # dev only from develop
         self.assertIn("(inputs.target == 'prod' && github.ref == 'refs/heads/main')", condition)       # prod only from main
@@ -128,6 +141,83 @@ class FrontendTrustTests(unittest.TestCase):
         self.assertEqual(text.count("NEXT_PUBLIC_SESSION_TRANSPORT: bearer"), 1)
 
 
+class ProvenanceTests(unittest.TestCase):
+    """Pull requests never publish an image; the image a deploy runs carries a signed statement that our
+    build made it, and prod checks that statement before anything is deployed."""
+
+    def pull_request_jobs(self):
+        return {n: j for n, j in load(WORKFLOWS / "ci.yml")["jobs"].items() if "uses" not in j}
+
+    def test_no_pull_request_job_can_write_packages(self):
+        ci = load(WORKFLOWS / "ci.yml")
+        self.assertIn("pull_request", ci.get("on", ci.get(True)))
+        for name, job in ci["jobs"].items():
+            if name.startswith("deploy-"):
+                continue       # reusable-workflow calls: gated to pushes on develop and main
+            self.assertNotEqual((job.get("permissions") or {}).get("packages"), "write", name)
+
+    def test_the_ci_image_job_never_pushes_and_never_writes_the_registry_cache(self):
+        job = load(WORKFLOWS / "ci.yml")["jobs"]["image"]
+        text = yaml.safe_dump(job)
+        self.assertNotIn("docker push", text)
+        for step in steps_of(job):
+            self.assertNotIn("cache-to", step.get("with") or {}, step.get("name"))
+            self.assertNotEqual((step.get("with") or {}).get("push"), True)
+
+    def test_the_deploy_jobs_that_call_the_workflow_only_run_for_pushes(self):
+        for name in ("deploy-dev", "deploy-prod"):
+            self.assertIn("github.event_name == 'push'", " ".join(str(load(WORKFLOWS / "ci.yml")["jobs"][name]["if"]).split()))
+
+    def image_job(self):
+        return load(WORKFLOWS / "deploy-oracle.yml")["jobs"]["image"]
+
+    def test_the_image_job_attests_the_digest_with_exactly_the_two_extra_permissions(self):
+        job = self.image_job()
+        self.assertEqual(job["permissions"], {"contents": "read", "packages": "write", "id-token": "write", "attestations": "write"})
+        attest = next(s for s in steps_of(job) if str(s.get("uses", "")).startswith("actions/attest-build-provenance@"))
+        self.assertIn("digest", attest["with"]["subject-digest"])
+        self.assertTrue(attest["with"]["push-to-registry"])
+        self.assertEqual(attest.get("if"), "inputs.target == 'dev'")
+
+    CALLERS = {("ci.yml", "deploy-dev"), ("ci.yml", "deploy-prod")}   # reusable-workflow calls: they must grant what the callee asks
+
+    def test_the_deploy_callers_grant_what_the_image_job_asks_for_and_only_run_on_pushes(self):
+        """A called workflow cannot ask for more than its caller allows, or the whole run fails to start."""
+        jobs = load(WORKFLOWS / "ci.yml")["jobs"]
+        asked = self.image_job()["permissions"]
+        for name in ("deploy-dev", "deploy-prod"):
+            granted = jobs[name]["permissions"]
+            for permission, level in asked.items():
+                self.assertEqual(granted.get(permission), level, f"{name} must grant {permission}: {level}")
+            self.assertIn("github.event_name == 'push'", " ".join(str(jobs[name]["if"]).split()))
+
+    def test_only_the_image_job_may_write_attestations(self):
+        for path, workflow in every():
+            for name, job in workflow["jobs"].items():
+                if (path.name, name) == ("deploy-oracle.yml", "image") or (path.name, name) in self.CALLERS:
+                    continue
+                perms = job.get("permissions") or {}
+                self.assertNotIn(perms.get("attestations"), ("write",), f"{path.name}/{name}")
+                if path.name in ("ci.yml", "deploy-oracle.yml"):
+                    self.assertNotEqual(perms.get("id-token"), "write", f"{path.name}/{name}")
+
+    def test_prod_verifies_the_attestation_before_the_deploy_job_can_start(self):
+        workflow = load(WORKFLOWS / "deploy-oracle.yml")
+        job = workflow["jobs"]["image"]
+        names = [s.get("name", "") for s in steps_of(job)]
+        verify = next(s for s in steps_of(job) if "gh attestation verify" in str(s.get("run", "")) and s.get("if") == "inputs.target == 'prod'")
+        self.assertIn("--owner VaibhavGIT5048", verify["run"])
+        self.assertIn("oci://$IMAGE@$DIGEST", verify["run"])
+        self.assertLess(steps_of(job).index(verify), len(names))
+        self.assertIn("image", workflow["jobs"]["deploy"]["needs"] if isinstance(workflow["jobs"]["deploy"]["needs"], list) else [workflow["jobs"]["deploy"]["needs"]])
+        digest_at = next(i for i, s in enumerate(steps_of(job)) if s.get("id") == "digest")
+        self.assertGreater(steps_of(job).index(verify), digest_at)
+
+    def test_dev_reuses_an_existing_image_only_if_its_attestation_verifies(self):
+        step = next(s for s in steps_of(self.image_job()) if s.get("id") == "exists")
+        self.assertIn("gh attestation verify", step["run"])
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -142,3 +232,27 @@ class ProductionCorsTests(unittest.TestCase):
         self.assertNotIn("github.io", line)
         self.assertNotIn("http://citelyapp.tech", line)
         self.assertIn("https://citelyapp.tech", line)
+
+
+class EachSiteHasItsOwnSignInKeys(unittest.TestCase):
+    """Today's shared settings (GOOGLE_CLIENT_ID, TURNSTILE_SITE_KEY) are the DEV values. The prod website build reads its
+    own (PROD_GOOGLE_CLIENT_ID, PROD_TURNSTILE_SITE_KEY) when they are set and falls back to the shared ones until then;
+    the dev build reads the shared ones (or its own DEV_ ones)."""
+
+    def build_env(self, client_var):
+        for job in load(WORKFLOWS / "deploy-frontend.yml")["jobs"].values():
+            for step in steps_of(job):
+                env = step.get("env") or {}
+                if env.get("NEXT_PUBLIC_GITHUB_CLIENT_ID") == "${{ vars.%s }}" % client_var:
+                    return env
+        self.fail(f"build step for {client_var} not found")
+
+    def test_prod_prefers_its_own_google_client_and_turnstile_widget(self):
+        env = self.build_env("PROD_GITHUB_CLIENT_ID")
+        self.assertEqual(env["NEXT_PUBLIC_GOOGLE_CLIENT_ID"], "${{ vars.PROD_GOOGLE_CLIENT_ID || vars.GOOGLE_CLIENT_ID }}")
+        self.assertEqual(env["NEXT_PUBLIC_TURNSTILE_SITE_KEY"], "${{ vars.PROD_TURNSTILE_SITE_KEY || vars.TURNSTILE_SITE_KEY }}")
+
+    def test_dev_prefers_its_own_google_client_and_turnstile_widget(self):
+        env = self.build_env("DEV_GITHUB_CLIENT_ID")
+        self.assertEqual(env["NEXT_PUBLIC_GOOGLE_CLIENT_ID"], "${{ vars.DEV_GOOGLE_CLIENT_ID || vars.GOOGLE_CLIENT_ID }}")
+        self.assertEqual(env["NEXT_PUBLIC_TURNSTILE_SITE_KEY"], "${{ vars.DEV_TURNSTILE_SITE_KEY || vars.TURNSTILE_SITE_KEY }}")

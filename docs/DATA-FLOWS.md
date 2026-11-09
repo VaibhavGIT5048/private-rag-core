@@ -57,7 +57,7 @@ retention terms before promising full erasure.
 | Azure Document Intelligence | Microsoft, Central India | Whole files or page images (OCR fallback) | `AZURE_DOC_INTEL_ENDPOINT`, `AZURE_DOC_INTEL_KEY` |
 | Mistral OCR | Mistral AI | Whole PDFs and images (OCR) | `api.mistral.ai`, `MISTRAL_API_KEY` |
 | Cloudflare Workers AI | Cloudflare | Chunk text and questions, to make vectors | `api.cloudflare.com`, `CLOUDFLARE_API_TOKEN` |
-| Datadog (monitoring) | Datadog, EU site (Frankfurt) | Counts and timings only: requests by route template and status, refusals (too large, locked, rate-limited), email failures, budget warnings, dependency up or down; the VM's CPU, memory and disk; container names and memory. Never an email address, IP address, token, question, answer or document content (`tests/test_metrics.py` checks the packets). Logs, traces and process lists are switched off | `datadoghq.eu`, `DD_API_KEY` (on the VM only, `/opt/citely/datadog.env`), `STATSD_HOST` |
+| Datadog (monitoring) | Datadog, US5 site (`us5.datadoghq.com`); no personal data, so no EU location is needed | Counts and timings only: requests by route template and status, refusals (too large, locked, rate-limited), email failures, budget warnings, dependency up or down; the VM's CPU, memory and disk; container names and memory. Never an email address, IP address, token, question, answer or document content (`tests/test_metrics.py` checks the packets). Logs, traces and process lists are switched off | `us5.datadoghq.com`, `DD_API_KEY` (on the VM only, `/opt/citely/datadog.env`), `STATSD_HOST` |
 | Jev (Typesafe) | Typesafe | File name and the first part of each file's text | `api.typesafe.ai`, `JEV_URL`, `TYPESAFE_API_KEY` |
 | Azure Communication Services | Microsoft, data location India | Recipient address and message: sign-in codes, reset links, admin notices | `ACS_PRIMARY_CONNECTION_STRING` |
 | Google sign-in | Google | Sign-in code exchange; returns the user's email | `accounts.google.com`, `oauth2.googleapis.com`, `www.googleapis.com`, `GOOGLE_CLIENT_SECRET` |
@@ -133,3 +133,7 @@ Open:
    background workers are marked as the system. Still open: SQLite (local runs and most tests) has no
    row-level security; and the identity tables (`users`, sign-in codes, `events`) are read before anyone is
    logged in, so they are guarded by application checks, not by policies.
+
+## Admin console policy
+
+Every page of `admin.citelyapp.tech` carries a Content-Security-Policy meta tag with the SHA-256 hashes of its own inline scripts (`scripts/add-admin-csp.mjs`, run by `npm run build` for the admin site). The page may connect only to itself and the environments' API origins. `frame-ancestors 'none'` is sent as a header by Cloudflare Pages (`public/_headers`). Checked in CI by `npm run test:browser:admin`.

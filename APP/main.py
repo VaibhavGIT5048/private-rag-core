@@ -30,6 +30,7 @@ from APP.accounts import access_control as ac
 from APP.accounts import account_access as access
 from APP import auth, db
 from APP.ops import activity, jobs, metrics, request_guard, throttle
+from APP.security import environment as environment_guard
 from APP.parsers import ooxml_guard
 from APP.accounts import email_policy, presence, usage
 from APP.ops.health import DependencyMonitor
@@ -211,7 +212,7 @@ def _signed_in(scope) -> bool:
 # Bump this to re-prompt every signed-in user for consent, even ones who
 # already accepted an older version — db.has_accepted_privacy_policy compares
 # against this exact string, not just "accepted at all".
-PRIVACY_POLICY_VERSION = os.getenv("PRIVACY_POLICY_VERSION", "1.3")
+PRIVACY_POLICY_VERSION = os.getenv("PRIVACY_POLICY_VERSION", "1.4")
 
 
 def _checked_upload_size(file: UploadFile) -> None:
@@ -309,6 +310,7 @@ def sweep_leftover_uploads(folder: str | None = None) -> int:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    environment_guard.check()      # before anything else: the wrong environment, or a missing secret, stops the start
     _init_database()
     leftovers = sweep_leftover_uploads()
     if leftovers:
@@ -1195,8 +1197,12 @@ def create_app() -> FastAPI:
         are signed in to see their status, without a code."""
         _refuse_if_suspended(request, user, method)
         cookie_token = request.cookies.get(auth.TRUSTED_BROWSER_COOKIE)
-        candidates = ([cookie_token] if cookie_token else []) + trusted
+        body_credentials = trusted if access.legacy_trust_open() else []   # after the sunset only the cookie counts
+        candidates = ([cookie_token] if cookie_token else []) + body_credentials
         matched_trust = access.trusted_browser_token(user["id"], candidates)
+        if matched_trust and matched_trust != cookie_token:
+            # Counted with no account or address, so the owner can see before the sunset whether anyone still relies on it.
+            activity.record("auth.legacy_trust_used", detail={"method": method})
         if matched_trust:
             request.state.trusted_browser_cookie = matched_trust
         if user["status"] == "approved" and access.login_code_required() and not matched_trust:

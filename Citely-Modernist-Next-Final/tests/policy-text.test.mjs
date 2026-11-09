@@ -30,5 +30,5 @@ test('the visit-count line no longer says it is always on', () => {
 });
 
 test('the policy is dated for this change', () => {
-  assert.match(source, /PRIVACY_POLICY_EFFECTIVE_DATE = 'November 4, 2026'/);
+  assert.match(source, /PRIVACY_POLICY_EFFECTIVE_DATE = 'November 8, 2026'/);
 });

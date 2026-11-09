@@ -18,6 +18,7 @@ while IFS= read -r f; do
   case "$f" in
     docs/*|PROJECT_DOCUMENTATION.txt|citely-content-handoff/*) ;;   # documentation and content drafts
     scripts/*) ;;                                         # helper scripts
+    security/*) ;;                                        # accepted audit findings (the audit job always runs)
     .env.example|.env.docker|docker-compose.yml) ;;   # local development only
     .github/dependabot.yml|.github/ISSUE_TEMPLATE/*|.github/pull_request_template.md|.gitleaks.toml) ;;
     .github/workflows/ghcr-cleanup.yml|.github/workflows/secret-scan.yml) ;;   # scheduled housekeeping

@@ -6,6 +6,7 @@ Real tokens, isolated database, stubbed email (each sent message captured).
 import os
 import tempfile
 import unittest
+from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
@@ -192,6 +193,54 @@ class LoginCodeTest(Base):
         with db._connect() as conn:
             conn.execute("UPDATE trusted_browsers SET expires_at = '2000-01-01T00:00:00+00:00'")
         self.assertTrue(self.login().json()["code_required"])
+
+    def _legacy_credential(self):
+        """A trust credential as an old browser still holds it (in script-readable storage), not as a cookie."""
+        r = self.login().json()
+        self.enter(r["ticket"], self.last("login-code")[2], trust_browser=True)
+        token = self.client.cookies.get(TRUSTED_COOKIE)
+        self.client.cookies.clear()
+        self.sent.clear()
+        return token
+
+    def _legacy_events(self):
+        return [e for e in db.list_events(limit=200) if e["type"] == "auth.legacy_trust_used"]
+
+    def test_the_legacy_body_credential_is_accepted_before_the_sunset_and_logged(self):
+        token = self._legacy_credential()
+        with patch.object(access, "today", return_value=date(2027, 1, 30)):
+            again = self.login(trusted_browser=token).json()
+        self.assertEqual((again["code_required"], again["status"]), (False, "approved"))
+        self.assertIsNone(self.last("login-code"))
+        events = self._legacy_events()
+        self.assertEqual(len(events), 1)
+        blob = " ".join(str(v) for v in dict(events[0]).values())
+        self.assertNotIn(token, blob)
+        self.assertNotIn("judge@example.org", blob)       # no personal data in the count
+
+    def test_the_legacy_body_credential_is_ignored_after_the_sunset(self):
+        token = self._legacy_credential()
+        with patch.object(access, "today", return_value=date(2027, 2, 1)):
+            again = self.login(trusted_browser=token).json()
+        self.assertTrue(again["code_required"])
+        self.assertIsNotNone(self.last("login-code"))
+        self.assertEqual(self._legacy_events(), [])
+
+    def test_the_cookie_still_works_after_the_sunset_and_is_not_counted_as_legacy(self):
+        r = self.login().json()
+        self.enter(r["ticket"], self.last("login-code")[2], trust_browser=True)
+        self.sent.clear()
+        with patch.object(access, "today", return_value=date(2030, 1, 1)):
+            again = self.login().json()
+        self.assertFalse(again["code_required"])
+        self.assertEqual(self._legacy_events(), [])
+
+    def test_the_sunset_date_defaults_to_31_january_2027_and_can_be_set(self):
+        self.assertEqual(access.legacy_trust_sunset(), date(2027, 1, 31))
+        with patch.dict(os.environ, {"LEGACY_TRUST_SUNSET": "2026-12-31"}):
+            self.assertEqual(access.legacy_trust_sunset(), date(2026, 12, 31))
+        with patch.dict(os.environ, {"LEGACY_TRUST_SUNSET": "garbage"}):
+            self.assertEqual(access.legacy_trust_sunset(), date(2027, 1, 31))
 
     def test_trust_is_forgotten_on_reset_suspend_and_sign_out_everywhere(self):
         def trust():

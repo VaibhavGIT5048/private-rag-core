@@ -1,6 +1,6 @@
 # The monitoring agent for the whole VM (both environments): started once by monitoring.sh,
 # not by every deploy. It reports host and container metrics, and receives the apps' own
-# metrics over StatsD (APP/ops/metrics.py), to the EU Datadog site (the VM is in Frankfurt).
+# metrics over StatsD (APP/ops/metrics.py), to the Datadog site this account is on (US5, us5.datadoghq.com). Only counts and timings leave the VM.
 #
 # - No port is published. The apps reach the agent by name over the citely-metrics network, which carries no trust.
 # - The agent never touches the Docker socket. A read-only proxy (docker-proxy) answers
@@ -39,7 +39,7 @@ services:
     env_file:
       - /opt/citely/datadog.env
     environment:
-      DD_SITE: datadoghq.eu
+      DD_SITE: us5.datadoghq.com
       DOCKER_HOST: tcp://docker-proxy:2375
       DD_HOSTNAME: citely-oracle-vm
       DD_TAGS: "project:citely"

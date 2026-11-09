@@ -53,7 +53,7 @@ const duration = (s?: number | null) => {
   return Math.floor(s / 86400) + " d " + Math.floor((s % 86400) / 3600) + " h";
 };
 const EVENT_LABELS: Record<string, string> = {
-  "auth.login": "Signed in", "auth.login_failed": "Sign-in failed", "auth.login_blocked": "Blocked sign-in", "auth.login_code_sent": "Sign-in code sent",
+  "auth.login": "Signed in", "auth.login_failed": "Sign-in failed", "auth.login_blocked": "Blocked sign-in", "auth.login_code_sent": "Sign-in code sent", "auth.legacy_trust_used": "Old trusted-browser credential used",
   "auth.signup": "Account created", "auth.signup_started": "Sign-up started", "auth.signed_out_everywhere": "Signed out everywhere",
   "upload": "Upload", "question": "Question", "document.deleted": "Document deleted", "session.start": "Visit", "demo.request": "Demo request",
   "server.start": "Server started", "admin.approve": "Approved", "admin.decline": "Declined", "admin.suspend": "Suspended", "admin.unsuspend": "Unsuspended",
