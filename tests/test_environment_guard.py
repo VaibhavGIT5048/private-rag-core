@@ -77,10 +77,10 @@ class RequiredSecrets(unittest.TestCase):
     def test_the_model_address_must_end_in_openai_v1_because_the_app_calls_it_as_is(self):
         for bad in ("https://example.cognitiveservices.azure.com/", "https://example.openai.azure.com", "https://example.openai.azure.com/openai"):
             env = {**good("prod"), "AZURE_OPENAI_ENDPOINT": bad}
-            self.assertIn("AZURE_OPENAI_ENDPOINT must end with /openai/v1", guard.problems(env), bad)
+            self.assertTrue(any(m.startswith("AZURE_OPENAI_ENDPOINT must end with /openai/v1") for m in guard.problems(env)), bad)
         for fine in ("https://example.cognitiveservices.azure.com/openai/v1", "https://example.openai.azure.com/openai/v1/"):
             env = {**good("prod"), "AZURE_OPENAI_ENDPOINT": fine}
-            self.assertNotIn("AZURE_OPENAI_ENDPOINT must end with /openai/v1", guard.problems(env), fine)
+            self.assertFalse(any(m.startswith("AZURE_OPENAI_ENDPOINT must end with /openai/v1") for m in guard.problems(env)), fine)
 
     def test_what_a_switch_turns_on_must_have_its_credentials(self):
         env = good("prod"); del env["CLOUDFLARE_API_TOKEN"]
