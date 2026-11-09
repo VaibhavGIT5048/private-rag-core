@@ -1,6 +1,6 @@
 """The monitoring agent and the alerts, as files that can be checked.
 
-- The agent runs beside the apps on the VM, reports to the EU Datadog site, publishes no
+- The agent runs beside the apps on the VM, reports to the Datadog site named in the compose file (US: datadoghq.com), publishes no
   port, and reads Docker only through a read-only socket proxy (a raw docker.sock mount is
   root on the host).
 - The alerts live in the repository (deploy/datadog/monitors.json), so they are reviewed,
@@ -9,6 +9,7 @@
 """
 
 import json
+import os
 import re
 import subprocess
 import unittest
@@ -31,10 +32,10 @@ class AgentComposeTest(unittest.TestCase):
         for name, service in compose()["services"].items():
             self.assertNotIn("ports", service, name)
 
-    def test_the_agent_reports_to_the_eu_site_with_a_key_read_from_the_vm_not_the_repository(self):
+    def test_the_agent_reports_to_the_us_site_the_account_is_on_with_a_key_read_from_the_vm_not_the_repository(self):
         agent = compose()["services"]["datadog"]
         env = agent["environment"]
-        self.assertEqual(env["DD_SITE"], "datadoghq.eu")
+        self.assertEqual(env["DD_SITE"], "datadoghq.com")
         self.assertNotIn("DD_API_KEY", env)                          # never a literal in this file
         self.assertIn("/opt/citely/datadog.env", json.dumps(agent["env_file"]))
 
@@ -156,8 +157,23 @@ class ApplyScriptTest(unittest.TestCase):
     def test_check_passes_for_the_shipped_file(self):
         self.assertEqual(self.mod.main(["--check"]), 0)
 
-    def test_it_uses_the_eu_api_and_never_prints_a_key(self):
-        self.assertEqual(self.mod.API, "https://api.datadoghq.eu")
+    def test_it_uses_the_api_of_the_site_the_agent_reports_to(self):
+        with patch.dict("os.environ", {}, clear=False):
+            os.environ.pop("DD_SITE", None)
+            self.assertEqual(self.mod.api_base(), "https://api.datadoghq.com")
+        agent_site = compose()["services"]["datadog"]["environment"]["DD_SITE"]
+        self.assertEqual(self.mod.api_base({"DD_SITE": agent_site}), f"https://api.{agent_site}")
+
+    def test_the_site_can_be_set_to_another_datadog_region(self):
+        self.assertEqual(self.mod.api_base({"DD_SITE": "datadoghq.eu"}), "https://api.datadoghq.eu")
+        self.assertEqual(self.mod.api_base({"DD_SITE": "us5.datadoghq.com"}), "https://api.us5.datadoghq.com")
+
+    def test_a_key_is_never_sent_to_a_host_that_is_not_datadog(self):
+        for bad in ("evil.example", "datadoghq.com.evil.example", "evil.example/datadoghq.com", "datadoghq.com@evil.example", "http://datadoghq.com", ""):
+            if bad == "":
+                continue
+            with self.assertRaises(SystemExit, msg=bad):
+                self.mod.api_base({"DD_SITE": bad})
 
     def test_apply_creates_missing_alerts_updates_existing_and_leaves_others_alone(self):
         calls = []

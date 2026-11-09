@@ -258,8 +258,7 @@ These are not code. Codex does not touch them.
 
 - **Datadog:** install the API key on the VM as `/opt/citely/datadog.env` (mode 600, line `DD_API_KEY=...`), run
   `deploy/oracle/monitoring.sh up`, then apply the alerts from a machine with the keys:
-  `DD_API_KEY=... DD_APP_KEY=... CITELY_ALERT_HANDLE=... python scripts/datadog_monitors.py --apply`. Confirm the account
-  is the EU site (`datadoghq.eu`).
+  `DD_API_KEY=... DD_APP_KEY=... CITELY_ALERT_HANDLE=... python scripts/datadog_monitors.py --apply`. The account is on the US site (`datadoghq.com`), which is what the repo uses.
 - **DMARC:** confirm `_dmarc.citelyapp.tech` is `p=quarantine` in public DNS (`dig +short TXT _dmarc.citelyapp.tech`).
   Move to `p=reject` after two weeks of clean reports.
 - **Hack:** redeployed on 5 November with `ALLOW_BEARER_LOGIN`. Nothing further unless hack's sign-in breaks.
