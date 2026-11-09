@@ -38,7 +38,7 @@ class CompareTests(unittest.TestCase):
         both = "GITHUB_CLIENT_SECRET=gh-secret-value\n"
         r = run(both, both)
         self.assertEqual(r.returncode, 1, r.stdout)
-        self.assertNotIn("accepted", r.stdout)
+        self.assertNotIn("(accepted)", r.stdout)       # the per-line label, not the summary sentence
 
     def test_acceptance_does_not_cover_other_secrets_in_the_same_run(self):
         both = "GOOGLE_CLIENT_SECRET=g-secret-value\nJWT_SECRET_KEY=same-jwt\n"
