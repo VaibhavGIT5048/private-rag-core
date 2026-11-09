@@ -21,6 +21,7 @@ from APP.accounts import access_control as ac
 from APP import db
 from APP.accounts import disposable, email_policy
 from APP.main import app, limiter
+from tests.signup_helpers import SIGNUP_ID
 
 
 def mx(*hosts):
@@ -245,7 +246,7 @@ class RoutesTest(Layered):
         db.init_db()
         limiter.reset()
         import APP.main as main_module
-        main_module._otp_last_sent.clear()
+        main_module.throttle.reset()
         self.client = TestClient(app)
         self.dns({("newtemp.shop", "MX"): mx("mx.newtemp.shop"), ("mx.newtemp.shop", "A"): ["116.202.9.167"],
                   ("realco.com", "MX"): mx("aspmx.l.google.com")})
@@ -256,7 +257,7 @@ class RoutesTest(Layered):
 
     def test_signup_sends_no_code_to_a_new_temp_domain(self):
         with patch("APP.main.otp_email.send_otp_email") as sent:
-            r = self.client.post("/auth/signup", json={"email": "x@newtemp.shop", "password": "Velvet-Harbor-73x"})
+            r = self.client.post("/auth/signup", json={"signup_id": SIGNUP_ID, "email": "x@newtemp.shop", "password": "Velvet-Harbor-73x"})
         self.assertEqual(r.status_code, 400)
         self.assertIn("Temporary or disposable", r.json()["detail"])
         sent.assert_not_called()
@@ -282,7 +283,7 @@ class RoutesTest(Layered):
 
     def test_a_real_work_domain_still_signs_up(self):
         with patch("APP.main.otp_email.send_otp_email") as sent:
-            r = self.client.post("/auth/signup", json={"email": "x@realco.com", "password": "Velvet-Harbor-73x"})
+            r = self.client.post("/auth/signup", json={"signup_id": SIGNUP_ID, "email": "x@realco.com", "password": "Velvet-Harbor-73x"})
         self.assertEqual(r.status_code, 201)
         sent.assert_called_once()
 

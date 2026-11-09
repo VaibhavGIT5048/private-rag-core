@@ -10,6 +10,7 @@ export type MockOptions = {
   queryDelayMs?: number;
   answer?: string;                  // the text every /query answers with (default 'ANSWER FOR <document>')
   loginFailures?: number;            // leading /auth/login calls answering 503
+  logoutStatus?: number;             // /auth/logout response (default 200)
   signupStatus?: number;
   /** What happens to each POST /ingest/async attempt, in order (then success):
    *  'abort' — never reached the server; '503' — answered unavailable;
@@ -21,17 +22,14 @@ export type MockOptions = {
   /** GET /samples: the groups offered under "Try a sample" (default none), or 'error'. */
   samples?: {kind: string; items: {id: string; name: string; filename: string; kind: string; bytes: number}[]}[] | 'error';
   queryLimit?: {header: string; message: string};   // every /query answers 429 with this demo limit
-  /** Account behaviour: its status, whether sign-in asks for the emailed code
-   *  (123456 is right; TRUSTED skips it), and a workspace refusing it (403). */
+  /** Account behaviour: its status, whether sign-in asks for the emailed code,
+   *  and a workspace refusing it (403). */
   account?: {status?: 'approved' | 'pending' | 'declined'; codeRequired?: boolean; blocked?: 'pending' | 'declined' | 'suspended'};
   /** The server's automatic category tag by file name, as /documents and a finished upload report it. */
   categories?: Record<string, string>;
   /** Each upload job answers 'running' (no result yet) for this many status checks before it succeeds. */
   jobRunningPolls?: number;
 };
-
-/** The trusted-browser token the mock hands out and accepts. */
-export const TRUSTED = 'trusted-browser-token-0123456789abcdef';
 
 export async function mockApi(page: Page, opts: MockOptions = {}) {
   const tagged = (filename: string) => opts.categories?.[filename] ? {category_label: opts.categories[filename]} : {};
@@ -41,10 +39,9 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
   ];
   // POST /me/presence, in arrival order: {state, browser, tab, seq, first?, timezone?, path?}.
   const presence: any[] = [];
-  const account = {status: opts.account?.status || 'approved', trusted: [] as any[], signedOutEverywhere: 0};
-  const token = () => 'e30.' + Buffer.from(JSON.stringify({exp: 9999999999})).toString('base64') + '.t';
-  const signedInAs = (email: string, extra: any = {}) => ({access_token: token(), user_id: 'u1', email, privacy_policy_accepted: true, status: account.status, ...extra});
-  const challengeOr = (email: string, trusted: string[]) => opts.account?.codeRequired && account.status === 'approved' && !trusted.includes(TRUSTED)
+  const account = {status: opts.account?.status || 'approved', trusted: [] as any[], trustedDevice: false, signedOutEverywhere: 0};
+  const signedInAs = (email: string, extra: any = {}) => ({access_token: null, user_id: 'u1', email, privacy_policy_accepted: true, status: account.status, ...extra});
+  const challengeOr = (email: string) => opts.account?.codeRequired && account.status === 'approved' && !account.trustedDevice
     ? {access_token: null, user_id: 'u1', email, privacy_policy_accepted: true, status: 'approved', code_required: true, ticket: 'ticket-1', sent_to: email[0] + '••••@' + email.split('@')[1]}
     : signedInAs(email);
   const records = new Map<string, {value: any; revision: number}>([
@@ -55,7 +52,7 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
     ['org:doc1', {content: 'Notes for ALPHA', revision: 1}],
     ['org:doc2', {content: 'Notes for BETA', revision: 1}],
   ]);
-  const log: {method: string; path: string; body?: any; t: number; status?: number}[] = [];
+  const log: {method: string; path: string; body?: any; t: number; status?: number; auth?: string}[] = [];
   const failed = new Set<string>();
   let readyCalls = 0, loginCalls = 0, uploadCalls = 0;
   const jobs = new Map<string, {id: string; filename: string; doc: string; polls?: number}>();   // by client_upload_id
@@ -65,7 +62,7 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
   await page.route(/(127\.0\.0\.1:8000|rag-api-staging\.)/, async route => {
     const req = route.request(), path = decodeURIComponent(new URL(req.url()).pathname), method = req.method();
     let body: any; try { body = req.postDataJSON(); } catch { body = undefined; }
-    log.push({method, path, body, t: Date.now() - t0});
+    log.push({method, path, body, t: Date.now() - t0, auth: req.headers()['authorization']});
     const delay = Object.entries(opts.delayMs || {}).find(([p]) => path.startsWith(p))?.[1];
     if (delay) await new Promise(r => setTimeout(r, delay));
     const failPrefix = (opts.failOnce || []).find(p => path.startsWith(p) && !failed.has(p));
@@ -125,20 +122,30 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
     else if (path === '/auth/login') {
       loginCalls++;
       if (loginCalls <= (opts.loginFailures || 0)) { status = 503; data = {detail: 'Service unavailable'}; }
-      else data = challengeOr(body?.email, body?.trusted_browser ? [body.trusted_browser] : []);
+      else data = challengeOr(body?.email);
     }
     else if (path === '/auth/signup') { status = opts.signupStatus || 201; data = status < 300 ? {detail: 'Verification code sent'} : {detail: 'Service unavailable'}; }
+    else if (path === '/auth/verify-otp') {
+      if (body?.code !== '123456') { status = 400; data = {detail: 'Invalid or expired code'}; }
+      else data = signedInAs(body?.email || 'test@example.com');
+    }
+    else if (path === '/auth/resend-otp') { status = 202; data = {detail: 'If that account needs verification, a new code has been sent'}; }
     else if (path === '/auth/google/callback' || path === '/auth/github/callback')
-      data = challengeOr('oauth@example.com', body?.trusted_browsers || []);
+      data = challengeOr('oauth@example.com');
     else if (path === '/auth/login-code') {
       if (body?.code !== '123456') { status = 400; data = {detail: "That code isn't right. Check the email and try again."}; }
-      else data = signedInAs(body?.ticket === 'ticket-oauth' ? 'oauth@example.com' : 'test@example.com', body?.trust_browser ? {trusted_browser: TRUSTED} : {});
+      else { account.trustedDevice = !!body?.trust_browser; data = signedInAs(body?.ticket === 'ticket-oauth' ? 'oauth@example.com' : 'test@example.com'); }
     }
     else if (path === '/auth/login-code/resend') data = {ticket: 'ticket-2', sent_to: 't••••@example.com'};
+    else if (path === '/auth/session' && method === 'POST') data = {signed_in: true};
+    else if (path === '/auth/logout' && method === 'POST') {
+      status = opts.logoutStatus || 200;
+      data = status < 300 ? {signed_out: true} : {detail: 'Could not end the server session.'};
+    }
     else if (path === '/me') data = {id: 'u1', email: 'test@example.com', status: account.status, is_admin: false};
     else if (path === '/me/trusted-browsers' && method === 'GET') data = {items: account.trusted};
     else if (path.startsWith('/me/trusted-browsers/') && method === 'DELETE') { account.trusted = account.trusted.filter(b => b.id !== path.split('/').pop()); data = {removed: true}; }
-    else if (path === '/me/sign-out-everywhere') { account.signedOutEverywhere++; account.trusted = []; data = {signed_out: true}; }
+    else if (path === '/me/sign-out-everywhere') { account.signedOutEverywhere++; account.trusted = []; account.trustedDevice = false; data = {signed_out: true}; }
     else if (opts.account?.blocked && (path.startsWith('/state/') || path === '/documents')) {
       status = 403; data = {detail: 'Blocked'}; headers['X-Citely-Account'] = opts.account.blocked;
     }
@@ -196,7 +203,6 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
 
 export async function signedIn(page: Page) {
   await page.addInitScript(() => {
-    localStorage.setItem('rag.jwt', 'e30.' + btoa(JSON.stringify({exp: 9999999999})) + '.test');
     localStorage.setItem('rag.user', JSON.stringify({id: 'test-owner', email: 'test@example.com', privacyPolicyAccepted: true}));
   });
 }

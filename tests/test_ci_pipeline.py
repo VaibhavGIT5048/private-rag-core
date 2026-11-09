@@ -138,6 +138,26 @@ class BackendTestsRunAgainstPostgres(unittest.TestCase):
         self.assertIn("pg_isready", flat(self.job["services"]["postgres"]["options"]))
 
 
+class BackendTestsRunAgainstRedis(unittest.TestCase):
+    """Rate limits and cooldowns run on Redis in every deployed environment (APP/ops/throttle.py); without a
+    server in CI the shared-store test would pass by skipping."""
+
+    def setUp(self):
+        self.job = workflow("ci.yml")["jobs"]["backend-tests"]
+
+    def test_the_backend_job_has_a_healthy_redis(self):
+        redis = self.job["services"]["redis"]
+        self.assertTrue(str(redis["image"]).startswith("redis:7"))
+        self.assertIn("redis-cli ping", flat(redis["options"]))
+
+    def test_both_runs_check_the_shared_store_and_one_runs_the_suite_on_redis(self):
+        for name in ("Run unit tests", "Run unit tests on PostgreSQL"):
+            step = next(s for s in self.job["steps"] if s.get("name") == name)
+            self.assertTrue(step["env"]["CITELY_TEST_REDIS_URL"].startswith("redis://"), name)
+        step = next(s for s in self.job["steps"] if s.get("name") == "Run unit tests on PostgreSQL")
+        self.assertTrue(step["env"]["REDIS_STATE_URL"].startswith("redis://"))
+
+
 class DeployToolsRunOnTheirNode(unittest.TestCase):
     """The deploy workflow runs the pinned wrangler; a Node older than wrangler's
     minimum makes every publish fail at once (it did with wrangler 4 on Node 20)."""
@@ -152,10 +172,11 @@ class DeployToolsRunOnTheirNode(unittest.TestCase):
         lock = json.loads((ROOT / ".github" / "tools" / "wrangler" / "package-lock.json").read_text())
         engines = lock["packages"]["node_modules/wrangler"]["engines"]["node"]          # e.g. ">=22.0.0"
         minimum = int(re.match(r">=\s*(\d+)", engines).group(1))
-        self.assertGreaterEqual(self.node_major("deploy-frontend.yml", "build"), minimum, engines)
+        self.assertGreaterEqual(self.node_major("deploy-frontend.yml", "develop-sites"), minimum, engines)
 
     def test_ci_checks_the_site_on_the_node_that_deploys_it(self):
-        self.assertEqual(self.node_major("ci.yml", "frontend-checks"), self.node_major("deploy-frontend.yml", "build"))
+        self.assertEqual(self.node_major("ci.yml", "frontend-checks"), self.node_major("deploy-frontend.yml", "develop-sites"))
+        self.assertEqual(self.node_major("deploy-frontend.yml", "prod-site"), self.node_major("deploy-frontend.yml", "develop-sites"))
 
 
 class TheDevSiteIsPrivate(unittest.TestCase):
@@ -164,7 +185,7 @@ class TheDevSiteIsPrivate(unittest.TestCase):
     is deployed from and the deploy's own check that dev answers 401 must not drift."""
 
     def setUp(self):
-        self.steps = workflow("deploy-frontend.yml")["jobs"]["build"]["steps"]
+        self.steps = workflow("deploy-frontend.yml")["jobs"]["develop-sites"]["steps"]
 
     def test_dev_is_published_from_the_folder_that_holds_the_gate(self):
         publish = next(s for s in self.steps if s.get("name", "").startswith("Publish dev to Cloudflare Pages"))
@@ -209,7 +230,7 @@ class TheVmRunsNoPullRequestCode(unittest.TestCase):
     def test_the_self_hosted_job_never_runs_for_a_pull_request(self):
         deploy = workflow("deploy-oracle.yml")["jobs"]["deploy"]
         self.assertIn("self-hosted", deploy["runs-on"])
-        self.assertEqual(deploy["if"], "github.event_name != 'pull_request'")
+        self.assertTrue(" ".join(str(deploy["if"]).split()).startswith("github.event_name != 'pull_request' &&"))   # and the branch guard (tests/test_workflow_trust.py)
 
     def test_no_other_workflow_uses_the_self_hosted_runner(self):
         for path in WORKFLOWS.glob("*.yml"):
@@ -272,3 +293,38 @@ class AnUnhealthyDeployIsRolledBack(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DependencyAudit(unittest.TestCase):
+    def setUp(self):
+        self.ci = workflow("ci.yml")
+        self.job = self.ci["jobs"]["dependency-audit"]
+        self.steps = flat([s.get("run", "") for s in self.job["steps"]])
+
+    def test_runs_pip_audit_and_npm_audit(self):
+        self.assertIn("pip-audit -r requirements-api.txt --strict", self.steps)
+        self.assertIn("npm audit --omit=dev --audit-level=high", self.steps)
+        self.assertIn("scripts/audit_gate.py", self.steps)
+
+    def test_needs_no_secrets_and_only_reads_contents(self):
+        self.assertEqual(self.job["permissions"], {"contents": "read"})
+        self.assertNotIn("secrets.", flat(self.job))
+
+    def test_runs_on_pull_requests_and_on_develop_and_main_pushes(self):
+        self.assertNotIn("if", self.job)   # always: the gate is cheap and a new advisory needs no code change
+        self.assertIn("pull_request", self.ci["on"])
+        self.assertEqual(sorted(self.ci["on"]["push"]["branches"]), ["develop", "main"])
+
+
+class AdminConsolePolicy(unittest.TestCase):
+    def test_ci_builds_the_admin_site_and_runs_its_browser_test(self):
+        steps = workflow("ci.yml")["jobs"]["frontend-checks"]["steps"]
+        step = next(s for s in steps if "test:browser:admin" in str(s.get("run", "")))
+        self.assertEqual(step["env"]["NEXT_PUBLIC_ADMIN_SITE"], "true")
+        self.assertLess(next(i for i, s in enumerate(steps) if s.get("run") == "npm run test:browser"), steps.index(step))
+
+    def test_the_deployed_admin_site_is_built_with_npm_run_build_so_it_gets_the_policy(self):
+        jobs = workflow("deploy-frontend.yml")["jobs"]
+        step = next(s for j in jobs.values() for s in j.get("steps", []) if s.get("name") == "Build the admin console (from develop)")
+        self.assertEqual(step["env"]["NEXT_PUBLIC_ADMIN_SITE"], "true")
+        self.assertIn("npm run build", step["run"])

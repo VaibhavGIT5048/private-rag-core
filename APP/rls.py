@@ -18,6 +18,7 @@ OWNED = ("documents", "answer_cache", "chat_turns", "annotations", "notes", "use
 # Rows reached through a parent: visible only when the parent row is (the parent's policy applies inside).
 CHILD = {
     "note_revisions": "EXISTS (SELECT 1 FROM notes p WHERE p.id = note_revisions.note_id)",
+    "evidence_inventoried": "EXISTS (SELECT 1 FROM evidence_files p WHERE p.document_id = evidence_inventoried.document_id)",
     "evidence_regions": "EXISTS (SELECT 1 FROM evidence_files p WHERE p.document_id = evidence_regions.document_id)",
     "evidence_records": "EXISTS (SELECT 1 FROM evidence_regions p WHERE p.id = evidence_records.region_id)",
     "evidence_jobs": "EXISTS (SELECT 1 FROM evidence_files p WHERE p.document_id = evidence_jobs.document_id)",
@@ -25,7 +26,7 @@ CHILD = {
 TABLES = (*OWNED, *CHILD)
 # Named by user but read before anyone is logged in (sign-in, codes, resets) or by the admin pages, so they
 # cannot carry a tenant. Application checks guard them; a test fails if a new table is left out of both lists.
-IDENTITY = {"auth_identities", "otp_codes", "password_reset_tokens", "trusted_browsers", "events"}
+IDENTITY = {"auth_identities", "otp_codes", "password_reset_tokens", "trusted_browsers", "revoked_sessions", "events"}
 
 
 def statements() -> list[str]:

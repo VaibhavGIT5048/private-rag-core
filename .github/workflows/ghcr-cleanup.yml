@@ -24,10 +24,12 @@ on:
         default: false
 
 permissions:
-  packages: write
+  contents: read
 
 jobs:
   cleanup:
+    permissions:
+      packages: write
     runs-on: ubuntu-latest
     timeout-minutes: 10     # backstop: a hung run must end, not hold a runner for hours
     steps:

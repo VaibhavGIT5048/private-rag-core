@@ -26,10 +26,52 @@ test.describe('creating an account', () => {
     await page.locator('#email').fill(' judge@example.org ');
     await page.locator('#password').fill(STRONG);
     await page.evaluate(() => { const f = document.querySelector('form')!; for (let i = 0; i < 4; i++) f.requestSubmit(); });
-    await page.waitForURL(/verify-email\/?\?email=judge%40example\.org/);
+    await page.waitForURL(/verify-email\/?$/);                       // the address is not put in the URL, where analytics and history would keep it
+    expect(page.url()).not.toContain('judge');
     const sent = api.log.filter(r => r.path === '/auth/signup');
     expect(sent).toHaveLength(1);
     expect(sent[0].body).toMatchObject({email: 'judge@example.org', password: STRONG});
+  });
+
+  test('the id a sign-up starts with follows it to the verify page, resend and verify', async ({page}) => {
+    const api = await mockApi(page);
+    await page.clock.install();
+    await page.goto('signin/?mode=signup');
+    await page.locator('#email').fill('judge@example.org');
+    await page.locator('#password').fill(STRONG);
+    await page.getByRole('button', {name: /Create account/}).click();
+    await page.waitForURL(/verify-email/);
+    const id = api.log.find(r => r.path === '/auth/signup')!.body.signup_id;
+    expect(id).toMatch(/^[A-Za-z0-9_-]{16,64}$/);
+    // The page counts its 60 s resend wait down one rendered second at a time.
+    for (let i = 0; i < 61; i++) await page.clock.runFor(1000);
+    await page.getByRole('button', {name: 'Resend code'}).click();
+    await expect.poll(() => api.log.filter(r => r.path === '/auth/resend-otp').length).toBe(1);
+    await page.locator('#code').fill('123456');
+    await page.getByRole('button', {name: /verify|continue/i}).first().click();
+    await expect.poll(() => api.log.filter(r => r.path === '/auth/verify-otp').length).toBe(1);
+    expect(api.log.find(r => r.path === '/auth/resend-otp')!.body.signup_id).toBe(id);
+    expect(api.log.find(r => r.path === '/auth/verify-otp')!.body.signup_id).toBe(id);
+    expect(api.log.find(r => r.path === '/auth/verify-otp')!.body.email).toBe('judge@example.org');   // carried over from the sign-up, not the URL
+  });
+
+  test('an old verify link with the address in it still works, and the address leaves the URL', async ({page}) => {
+    const api = await mockApi(page);
+    await page.goto('verify-email/?email=judge%40example.org');
+    await expect.poll(() => new URL(page.url()).search).toBe('');
+    await page.locator('#code').fill('654321');
+    await page.getByRole('button', {name: /verify|continue/i}).first().click();
+    await expect.poll(() => api.log.filter(r => r.path === '/auth/verify-otp').length).toBe(1);
+    expect(api.log.find(r => r.path === '/auth/verify-otp')!.body.email).toBe('judge@example.org');
+  });
+
+  test('a tab that did not start the sign-up sends an unrelated id with the code', async ({page}) => {
+    const api = await mockApi(page);
+    await page.goto('verify-email/?email=judge%40example.org');
+    await page.locator('#code').fill('654321');
+    await page.getByRole('button', {name: /verify|continue/i}).first().click();
+    await expect.poll(() => api.log.filter(r => r.path === '/auth/verify-otp').length).toBe(1);
+    expect(api.log.find(r => r.path === '/auth/verify-otp')!.body.signup_id).toMatch(/^[A-Za-z0-9_-]{16,64}$/);
   });
 
   test("the server's reason is shown when it refuses", async ({page}) => {

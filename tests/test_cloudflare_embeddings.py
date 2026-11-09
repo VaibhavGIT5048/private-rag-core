@@ -58,7 +58,6 @@ class CloudflareEmbeddingTests(unittest.TestCase):
         ledger = patch.object(emb, "_LEDGER", emb._DailyTokenLedger())
         ledger.start()
         self.addCleanup(ledger.stop)
-        self.addCleanup(lambda: emb._LEDGER.save())   # runs first: no write left in flight at cleanup
         self.provider = emb.CloudflareEmbeddingProvider()
         self.client = FakeClient()
         self.provider._client = self.client
@@ -103,9 +102,8 @@ class CloudflareEmbeddingTests(unittest.TestCase):
         self.provider.embed_documents(["a" * 100, "b" * 50])
         self.assertEqual(emb._LEDGER.used(self.provider._day()), 2 * 100)   # the reported padded tokens, not our overestimate
 
-    def test_the_count_is_saved_off_the_request_path_and_survives_a_restart(self):
+    def test_the_count_is_in_the_database_at_once_and_survives_a_restart(self):
         self.provider.embed_documents(["a" * 100])
-        emb._LEDGER.save()
         day = self.provider._day()
         with db._connect() as conn:
             row = conn.execute("SELECT used FROM usage_daily WHERE day = ? AND kind = 'cloudflare_embedding_tokens'", (day,)).fetchone()

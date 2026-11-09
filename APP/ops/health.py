@@ -27,6 +27,8 @@ from datetime import datetime, timezone
 from time import monotonic
 from typing import Any, Callable
 
+from APP.ops import metrics, throttle
+
 logger = logging.getLogger("rag_api.health")
 
 STALE_FACTOR = 2.0
@@ -45,7 +47,13 @@ def _probe_openai(service: Any) -> bool:
     return bool(service.chat_provider.is_healthy())
 
 
-_PROBES: dict[str, Callable[[Any], bool]] = {"qdrant": _probe_qdrant, "openai": _probe_openai}
+def _probe_limits_store(service: Any) -> bool:
+    """The rate-limit store answers. Without it every limited route fails by design (limits never pass
+    unchecked), so the service is not ready: the uptime monitor and the deploy check both see it."""
+    return throttle.healthy()
+
+
+_PROBES: dict[str, Callable[[Any], bool]] = {"qdrant": _probe_qdrant, "openai": _probe_openai, "limits_store": _probe_limits_store}
 
 
 class DependencyMonitor:
@@ -72,6 +80,7 @@ class DependencyMonitor:
             except Exception:  # noqa: BLE001 — any failure means the dependency is unusable
                 logger.warning("dependency_probe_failed", extra={"dependency": name}, exc_info=True)
                 state = "down"
+            metrics.gauge("dependency.up", 1 if state == "up" else 0, name=name)
             with self._lock:
                 self._results[name] = {
                     "state": state,

@@ -93,6 +93,7 @@ export function Footer() {
       </div>
       <div className="footer-bottom">
         <span>© 2026 Citely</span>
+        <button type="button" className="footer-link-button" onClick={() => window.dispatchEvent(new Event("citely:consent-open"))}>Cookie settings</button>
         <span>Made for the curious.</span>
       </div>
     </footer>

@@ -1,9 +1,11 @@
-# One Citely environment on the Oracle VM: the API, its own Qdrant and its own
-# Redis document cache.
+# One Citely environment on the Oracle VM: the API, its own Qdrant, its own
+# Redis document cache and its own Redis for rate limits and cooldowns.
 # deploy.sh runs it as project citely-dev or citely-prod with these set:
 #   CITELY_ENV        dev | prod (picks settings/<env>.env)
 #   API_IMAGE         the arm64 image to run
-#   API_ALIAS         the API's name on the citely-edge network (api-dev, api-prod),
+#   EDGE_NETWORK      citely-edge-dev | citely-edge-prod, this environment's network with Caddy
+#   EDGE_SUBNET       that network's address range (the API trusts X-Forwarded-For only from it)
+#   API_ALIAS         the API's name on that network (api-dev, api-prod),
 #                     which is how Caddy (compose.edge.yml) reaches it
 #   DATA_ROOT         /srv/citely-<env>, the environment's own block volume
 #   CONFIG_ROOT       /opt/citely/env/<env>, holding app.env (secrets, mode 600)
@@ -59,6 +61,27 @@ services:
     logging: *logging
     networks: [internal]
 
+  redis-state:
+    # Shared rate limits and cooldowns (APP/ops/throttle.py, REDIS_STATE_URL). Not the cache above:
+    # it never evicts a key (when full it refuses writes, so requests fail visibly rather than limits
+    # quietly resetting) and it saves every second to disk, so limits survive restarts and deploys.
+    # Each key is one small counter window, so a few MB is plenty.
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--maxmemory", "48mb", "--maxmemory-policy", "noeviction",
+              "--appendonly", "yes", "--appendfsync", "everysec", "--save", ""]
+    volumes:
+      - ${DATA_ROOT:?}/redis-state:/data
+    mem_limit: 96m
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 5s
+    logging: *logging
+    networks: [internal]
+
   postgres:
     # The database (docs/DECISION-POSTGRES.md), only where deploy.sh enables the profile. TLS only:
     # postgres/start.sh and pg_hba.conf; certificates and password are made on the VM (pg-certs.sh).
@@ -90,6 +113,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      redis-state:
+        condition: service_healthy
       postgres:
         condition: service_healthy
         required: false
@@ -99,6 +124,9 @@ services:
       - ${CONFIG_ROOT:?}/app.env
       - settings/${CITELY_ENV:?}.env
       - ${CONFIG_ROOT:?}/runtime.env
+    environment:
+      # uvicorn trusts X-Forwarded-For only from Caddy's network (deploy.sh reads it from Docker).
+      FORWARDED_ALLOW_IPS: ${EDGE_SUBNET:?}
     volumes:
       # rag.db, documents/{owner}/{doc}/ (BM25, page texts, originals). Owned by uid 1000,
       # the image's appuser (on the VM that uid is opc, not ubuntu); deploy.sh checks it.
@@ -112,9 +140,16 @@ services:
       internal: {}
       edge:
         aliases: ["${API_ALIAS:?}"]
+      metrics: {}
 
 networks:
   internal: {}
+  # This environment's own network with Caddy (citely-edge-dev or citely-edge-prod): the only thing
+  # the API trusts X-Forwarded-For from. Nothing else is on it.
   edge:
     external: true
-    name: citely-edge
+    name: ${EDGE_NETWORK:?}
+  # StatsD to the monitoring agent. Carries no trust: the API ignores forwarded headers from it.
+  metrics:
+    external: true
+    name: citely-metrics

@@ -46,7 +46,7 @@ Rolling back by hand: `deploy.sh <env> <older image>` on the VM.
 ## One-time setup on the VM (already done unless noted)
 1. Docker, firewall (80/443 open in the security list and in iptables, saved
    with `netfilter-persistent`), swap, the LVM volumes in `/etc/fstab` (`nofail`),
-   and `/srv/citely-<env>/{app-data,qdrant,backups}`. `app-data` must be owned by
+   and `/srv/citely-<env>/{app-data,qdrant,backups,redis-state}` (`redis-state`: added Nov 2026 for shared rate limits). `app-data` must be owned by
    **uid 1000**, the image's appuser (`sudo chown -R 1000:1000 .../app-data`). On this
    VM uid 1000 is Oracle's `opc` account and `ubuntu` is 1001, so a folder owned by
    `ubuntu` is not writable by the app; `deploy.sh` refuses to start in that case.
@@ -58,18 +58,28 @@ Rolling back by hand: `deploy.sh <env> <older image>` on the VM.
 3. **`app.env` per environment**: the Azure Container App's settings and secrets,
    minus what no longer applies (`QDRANT_URL`/`QDRANT_API_KEY` for Qdrant Cloud,
    `REDIS_URL`, `SHARED_API_KEY`). Owned by `github-runner`, mode 600. Never commit it.
-4. **Runner**: a user `github-runner` in the `docker` group (no sudo), the GitHub
-   Actions runner for linux-arm64 installed in its home, registered to this
-   repository with the label `citely-oracle`, and installed as a service
-   (`sudo ./svc.sh install github-runner && sudo ./svc.sh start`).
-   The registration token comes from **Settings → Actions → Runners → New
-   self-hosted runner**. Builds never run here, only deploys.
+4. **Runners, one per environment**: `github-runner` (label `citely-oracle`, deploys dev, owns
+   `/opt/citely/env/dev`) and `github-runner-prod` (label `citely-oracle-prod`, deploys prod, owns
+   `/opt/citely/env/prod`). Each is a user in the `docker` group with no sudo, with its own GitHub Actions
+   runner for linux-arm64 installed as a service. Step by step, and what the split does and does not
+   protect: [docs/VM-RUNNER-SPLIT.md](../../docs/VM-RUNNER-SPLIT.md). The registration token comes from
+   **Settings → Actions → Runners → New self-hosted runner**. Builds never run here, only deploys.
+   Each `app.env` must also contain `SECRETS_FOR=<env>` (the deploy and the API check it).
 
 ## Moving an environment's data from Azure
 1. Deploy the environment once (empty data), so its containers exist.
 2. Copy `rag.db` and `documents/` from its Azure Files share into
    `/srv/citely-<env>/app-data/` (while nothing writes to the Azure copy), then
    restart the API: `docker compose -p citely-<env> -f compose.app.yml restart api`.
+   A manual compose command needs the variables deploy.sh sets, including the edge network's
+   range (the API trusts X-Forwarded-For only from it):
+   `export EDGE_NETWORK=citely-edge-<env> EDGE_SUBNET=$(docker network inspect citely-edge-<env> -f '{{range .IPAM.Config}}{{.Subnet}}{{end}}')`.
 3. Copy the vectors: run `migrate_qdrant.py` in the API container with the
    Qdrant Cloud URL and key and the collection name (see the script's docstring).
    It exits non-zero unless both sides hold the same number of points.
+
+## Cloudflare in front of the API
+
+Browser -> Cloudflare -> Caddy -> API. The Caddy side is built and tested (`cloudflare-ips.txt`, `CF=` in `deploy.sh`,
+`site-block.sh`); it stays off (`CF=off`) until the DNS move is done. Steps, record list and rollback:
+[docs/CLOUDFLARE-FRONT.md](../../docs/CLOUDFLARE-FRONT.md).

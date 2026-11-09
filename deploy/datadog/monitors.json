@@ -1,0 +1,210 @@
+{
+  "monitors": [
+    {
+      "name": "[citely] API errors (5xx) above 5% of requests",
+      "type": "query alert",
+      "query": "sum(last_5m):sum:citely.api.requests{env:prod,status_class:5xx}.as_count() / sum:citely.api.requests{env:prod}.as_count() > 0.05",
+      "message": "More than 5% of production requests are failing with a server error. Look at the API container's logs on the VM.\n\n{{notify}}",
+      "tags": [
+        "project:citely"
+      ],
+      "options": {
+        "thresholds": {
+          "critical": 0.05,
+          "warning": 0.02
+        },
+        "notify_no_data": false,
+        "require_full_window": false,
+        "include_tags": true,
+        "renotify_interval": 0
+      }
+    },
+    {
+      "name": "[citely] API latency (p95) above 5 seconds",
+      "type": "query alert",
+      "query": "avg(last_10m):avg:citely.api.request_ms.95percentile{env:prod} > 5000",
+      "message": "Production requests are slow: the slowest 5% take over 5 seconds. Check the VM's CPU and memory, and the AI providers.\n\n{{notify}}",
+      "tags": [
+        "project:citely"
+      ],
+      "options": {
+        "thresholds": {
+          "critical": 5000,
+          "warning": 3000
+        },
+        "notify_no_data": false,
+        "require_full_window": false,
+        "include_tags": true,
+        "renotify_interval": 0
+      }
+    },
+    {
+      "name": "[citely] Uploads or bodies refused as too large (413) spiking",
+      "type": "query alert",
+      "query": "sum(last_5m):sum:citely.api.refused{env:prod,status:413}.as_count() > 20",
+      "message": "Many requests were refused as too large in 5 minutes: likely someone probing the size caps.\n\n{{notify}}",
+      "tags": [
+        "project:citely"
+      ],
+      "options": {
+        "thresholds": {
+          "critical": 20,
+          "warning": 8
+        },
+        "notify_no_data": false,
+        "require_full_window": false,
+        "include_tags": true,
+        "renotify_interval": 0
+      }
+    },
+    {
+      "name": "[citely] Rate limits refusing many requests (429) spiking",
+      "type": "query alert",
+      "query": "sum(last_5m):sum:citely.api.refused{env:prod,status:429}.as_count() > 200",
+      "message": "Many requests were refused by a rate limit in 5 minutes: abuse, or a limit set too low for real use.\n\n{{notify}}",
+      "tags": [
+        "project:citely"
+      ],
+      "options": {
+        "thresholds": {
+          "critical": 200,
+          "warning": 80
+        },
+        "notify_no_data": false,
+        "require_full_window": false,
+        "include_tags": true,
+        "renotify_interval": 0
+      }
+    },
+    {
+      "name": "[citely] Accounts or sign-ins locked (423) above normal",
+      "type": "query alert",
+      "query": "sum(last_15m):sum:citely.api.refused{env:prod,status:423}.as_count() > 10",
+      "message": "Several sign-ins or code entries were refused as locked in 15 minutes: possible password or code guessing.\n\n{{notify}}",
+      "tags": [
+        "project:citely"
+      ],
+      "options": {
+        "thresholds": {
+          "critical": 10,
+          "warning": 4
+        },
+        "notify_no_data": false,
+        "require_full_window": false,
+        "include_tags": true,
+        "renotify_interval": 0
+      }
+    },
+    {
+      "name": "[citely] A daily budget has passed 80%",
+      "type": "query alert",
+      "query": "sum(last_5m):sum:citely.budget.warning{env:prod}.as_count() > 0",
+      "message": "A day's shared upload or question budget just passed 80%. Check who is using it in the admin console.\n\n{{notify}}",
+      "tags": [
+        "project:citely"
+      ],
+      "options": {
+        "thresholds": {
+          "critical": 0
+        },
+        "notify_no_data": false,
+        "require_full_window": false,
+        "include_tags": true,
+        "renotify_interval": 0
+      }
+    },
+    {
+      "name": "[citely] Emails failing to send",
+      "type": "query alert",
+      "query": "sum(last_30m):sum:citely.email.failed{env:prod}.as_count() > 3",
+      "message": "Several emails (sign-in codes, resets, approvals) failed to send in 30 minutes. People may be unable to sign in.\n\n{{notify}}",
+      "tags": [
+        "project:citely"
+      ],
+      "options": {
+        "thresholds": {
+          "critical": 3,
+          "warning": 1
+        },
+        "notify_no_data": false,
+        "require_full_window": false,
+        "include_tags": true,
+        "renotify_interval": 0
+      }
+    },
+    {
+      "name": "[citely] Limits store down (service not ready)",
+      "type": "query alert",
+      "query": "min(last_5m):min:citely.dependency.up{env:prod,name:limits_store} < 1",
+      "message": "The Redis that holds rate limits is not answering, so limited routes fail by design. Restart the redis-state container on the VM.\n\n{{notify}}",
+      "tags": [
+        "project:citely"
+      ],
+      "options": {
+        "thresholds": {
+          "critical": 1
+        },
+        "notify_no_data": false,
+        "require_full_window": false,
+        "include_tags": true,
+        "renotify_interval": 0
+      }
+    },
+    {
+      "name": "[citely] Disk above 80% on the VM",
+      "type": "query alert",
+      "query": "avg(last_15m):avg:system.disk.in_use{host:citely-oracle-vm} by {device} > 0.8",
+      "message": "A disk on the VM is over 80% full (boot disk or a data volume: Postgres, Qdrant, documents).\n\n{{notify}}",
+      "tags": [
+        "project:citely"
+      ],
+      "options": {
+        "thresholds": {
+          "critical": 0.8,
+          "warning": 0.7
+        },
+        "notify_no_data": false,
+        "require_full_window": false,
+        "include_tags": true,
+        "renotify_interval": 0
+      }
+    },
+    {
+      "name": "[citely] Monitoring agent not reporting",
+      "type": "query alert",
+      "query": "avg(last_10m):avg:datadog.agent.running{host:citely-oracle-vm} < 1",
+      "message": "The monitoring agent on the VM stopped reporting: either it stopped or the VM is down. Run monitoring.sh up, or check the VM.\n\n{{notify}}",
+      "tags": [
+        "project:citely"
+      ],
+      "options": {
+        "thresholds": {
+          "critical": 1
+        },
+        "notify_no_data": true,
+        "require_full_window": false,
+        "include_tags": true,
+        "renotify_interval": 0,
+        "no_data_timeframe": 20
+      }
+    },
+    {
+      "name": "[citely] A container hit its memory limit",
+      "type": "query alert",
+      "query": "sum(last_5m):sum:docker.mem.failed_count{project:citely}.as_count() > 0",
+      "message": "A container asked for more memory than its limit allows (an out-of-memory event). Check which one in the container metrics.\n\n{{notify}}",
+      "tags": [
+        "project:citely"
+      ],
+      "options": {
+        "thresholds": {
+          "critical": 0
+        },
+        "notify_no_data": false,
+        "require_full_window": false,
+        "include_tags": true,
+        "renotify_interval": 0
+      }
+    }
+  ]
+}

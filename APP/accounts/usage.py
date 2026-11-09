@@ -9,7 +9,7 @@ Settings (environment):
   QUOTA_ENABLED           "true" to apply the limits (default off)
   QUOTA_UPLOADS           documents per account, in total        (3)
   QUOTA_QUESTIONS         questions per account, in total        (5)
-  QUOTA_DAILY_UPLOADS     documents across everyone, per day     (3)
+  QUOTA_DAILY_UPLOADS     documents across everyone, per day     (5)
   QUOTA_DAILY_QUESTIONS   questions across everyone, per day     (10)
   QUOTA_MAX_UPLOAD_MB     largest file a limited account may send (10)
   QUOTA_MAX_PAGES         most pages/slides/sheets per document   (30)
@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import io
 import os
+import math
 import re
 import threading
 import time
@@ -32,8 +33,13 @@ import zipfile
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+import structlog
+
 from APP import db
 from APP.accounts.access_control import is_admin_email
+from APP.ops import metrics, paid as paid_work
+
+logger = structlog.get_logger("rag_api.usage")
 
 UPLOAD, QUESTION = "upload", "question"
 
@@ -59,7 +65,7 @@ def defaults() -> dict:
         "uploads": _int("QUOTA_UPLOADS", 3),
         "questions": _int("QUOTA_QUESTIONS", 5),
         "period": "total",
-        "daily_uploads": _int("QUOTA_DAILY_UPLOADS", 3),
+        "daily_uploads": _int("QUOTA_DAILY_UPLOADS", 5),
         "daily_questions": _int("QUOTA_DAILY_QUESTIONS", 10),
         "max_upload_mb": _int("QUOTA_MAX_UPLOAD_MB", 10),
         "max_pages": _int("QUOTA_MAX_PAGES", 30),
@@ -157,6 +163,8 @@ MESSAGES = {
     (QUESTION, "account_daily"): "You've used today's {limit} questions. They reset tomorrow.",
     (UPLOAD, "account"): "You've used all {limit} document uploads in this demo. Thank you for trying Citely!",
     (UPLOAD, "daily"): "The live demo has reached today's upload limit. Please try again tomorrow, or explore the guided demo.",
+    (UPLOAD, "share"): "You've used your share of today's live demo uploads, so everyone gets a turn. Please try again tomorrow.",
+    (QUESTION, "share"): "You've used your share of today's live demo questions, so everyone gets a turn. Please try again tomorrow.",
     (QUESTION, "account"): "You've used all {limit} questions in this demo. Thank you for trying Citely!",
     (QUESTION, "daily"): "The live demo has reached today's question limit. Please try again tomorrow, or explore the guided demo.",
 }
@@ -164,7 +172,25 @@ MESSAGES = {
 
 def message(kind: str, scope: str) -> str:
     key = "account_daily" if scope == "account" and period() == "daily" else scope
-    return MESSAGES[(kind, key)].format(limit=limits()[kind][scope])
+    limit = day_share(kind) if scope == "share" else limits()[kind][scope]
+    return MESSAGES[(kind, key)].format(limit=limit)
+
+
+# One account may use at most this share of a day's shared budget (at least one use).
+ACCOUNT_DAY_SHARE_PERCENT = _int("ACCOUNT_DAY_SHARE_PERCENT", 50)
+# A warning event the monitoring alerts on, once when a day's budget passes this share.
+BUDGET_WARNING_PERCENT = 80
+
+
+# A pool smaller than this is not split: it is too small to share (with 3 uploads a day, half is one),
+# and each account's own limit already bounds what it can take.
+MIN_DAILY_TO_SHARE = 20
+
+
+def day_share(kind: str) -> int | None:
+    """The most one account may use of today's shared budget, or None when the budget is too small to split."""
+    daily = limits()[kind]["daily"]
+    return None if daily < MIN_DAILY_TO_SHARE else max(1, daily * ACCOUNT_DAY_SHARE_PERCENT // 100)
 
 
 def reserve(user, kind: str) -> str | None:
@@ -175,13 +201,23 @@ def reserve(user, kind: str) -> str | None:
         return None
     day = today()
     lim = limits()[kind]
-    db.reserve_usage(user["id"], kind, per_account=lim["account"], daily=lim["daily"], day=day,
-                     account_resets_daily=period() == "daily")
+    used_today = db.reserve_usage(user["id"], kind, per_account=lim["account"], daily=lim["daily"], day=day,
+                                  account_resets_daily=period() == "daily", account_day_share=day_share(kind))
+    if used_today == math.ceil(lim["daily"] * BUDGET_WARNING_PERCENT / 100):
+        logger.warning("daily_budget_warning", kind=kind, used=used_today, limit=lim["daily"], percent=BUDGET_WARNING_PERCENT)
+        metrics.incr("budget.warning", kind=kind)
     return day
 
 
-def release(user, kind: str, day: str | None) -> None:
-    if day is not None:
+# A use is reserved up front and given back when the work fails, but not once paid work has
+# started (APP/ops/paid.py). The names stay here because routes and the service already call them.
+track = paid_work.track
+paid = paid_work.mark
+
+
+def release(user, kind: str, day: str | None, box: dict | None = None) -> None:
+    """Gives back a reserved use, unless `box` says paid work had started."""
+    if day is not None and not (box and box["paid"]):
         db.release_usage(user["id"], kind, day=day)
 
 
@@ -220,10 +256,10 @@ def page_count(raw: bytes, filename: str) -> int | None:
                     return sum(1 for n in names if re.fullmatch(r"ppt/slides/slide\d+\.xml", n))
                 if name.endswith(".xlsx"):
                     return sum(1 for n in names if re.fullmatch(r"xl/worksheets/sheet\d+\.xml", n))
-                if "docProps/app.xml" in names:
+                if "docProps/app.xml" in names and archive.getinfo("docProps/app.xml").file_size <= 64 * 1024:
                     found = re.search(rb"<Pages>(\d+)</Pages>", archive.read("docProps/app.xml"))
                     return int(found.group(1)) if found else None
-                return None
+                return None            # absent, or too large to be the small summary it should be
         if name.endswith((".png", ".jpg", ".jpeg", ".webp", ".bmp", ".heif")):
             return 1
     except Exception:  # noqa: BLE001 — unreadable here; the parser decides

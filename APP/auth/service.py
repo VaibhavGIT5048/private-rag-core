@@ -135,12 +135,24 @@ def exchange_google_code(code: str, redirect_uri: str) -> dict:
 # Password hashing
 # --------------------------------------------------------------------------- #
 
+# bcrypt reads at most 72 bytes of a password. bcrypt 4 dropped the rest
+# silently; bcrypt 5 refuses longer input with an error (a 500 on sign-up,
+# reset and login). Citely allows up to 128 characters, so the first 72 bytes
+# are taken explicitly: the same result bcrypt 4 gave, so every stored hash
+# still verifies, whichever bcrypt version is installed.
+_BCRYPT_MAX_BYTES = 72
+
+
+def _bcrypt_input(password: str) -> bytes:
+    return password.encode("utf-8")[:_BCRYPT_MAX_BYTES]
+
+
 def hash_password(password: str) -> str:
-    return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+    return bcrypt.hashpw(_bcrypt_input(password), bcrypt.gensalt()).decode("utf-8")
 
 
 def verify_password(password: str, password_hash: str) -> bool:
-    return bcrypt.checkpw(password.encode("utf-8"), password_hash.encode("utf-8"))
+    return bcrypt.checkpw(_bcrypt_input(password), password_hash.encode("utf-8"))
 
 
 # --------------------------------------------------------------------------- #
@@ -177,6 +189,13 @@ def hash_reset_token(token: str) -> str:
 # JWT
 # --------------------------------------------------------------------------- #
 
+# Every session token says what it is. The decoder accepts nothing else, so a
+# token minted for another purpose (the sign-in ticket, or anything added
+# later) can never pass as a session, even if it were signed with this key.
+SESSION_TOKEN_TYPE = "session"
+_SESSION_CLAIMS = ("sub", "typ", "tv", "iat", "exp")
+
+
 def create_access_token(user_id: str, token_version: int = 0) -> str:
     """`tv` records the account's token_version at issuance. A password reset
     increments the stored value, so every token issued before that reset
@@ -184,15 +203,78 @@ def create_access_token(user_id: str, token_version: int = 0) -> str:
     invalidation despite JWTs being otherwise stateless.
     """
     now = datetime.now(timezone.utc)
-    payload = {"sub": user_id, "tv": token_version, "iat": now, "exp": now + timedelta(days=JWT_EXPIRY_DAYS)}
+    payload = {"sub": user_id, "typ": SESSION_TOKEN_TYPE, "tv": token_version, "jti": secrets.token_urlsafe(16), "iat": now,
+               "exp": now + timedelta(days=JWT_EXPIRY_DAYS)}
     return jwt.encode(payload, _jwt_secret(), algorithm=JWT_ALGORITHM)
 
 
 def decode_access_token(token: str) -> dict:
-    """Returns the full decoded payload (not just the user id), so callers can
-    also check the `tv` claim. Raises jwt exceptions on failure.
-    """
-    return jwt.decode(token, _jwt_secret(), algorithms=[JWT_ALGORITHM])
+    """The verified payload of a session token. Raises a jwt exception for
+    anything that is not one: a bad signature, an expired token, a missing
+    claim, or a token of another type (such as a sign-in ticket)."""
+    payload = jwt.decode(token, _jwt_secret(), algorithms=[JWT_ALGORITHM], options={"require": list(_SESSION_CLAIMS)})
+    if payload["typ"] != SESSION_TOKEN_TYPE:
+        raise jwt.InvalidTokenError("not a session token")
+    if not isinstance(payload["sub"], str) or type(payload["tv"]) is not int:
+        raise jwt.InvalidTokenError("malformed session token")
+    return payload
+
+
+SESSION_COOKIE = "citely_session"
+TRUSTED_BROWSER_COOKIE = "citely_trusted_browser"
+_LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "[::1]"})
+
+
+def bearer_token(headers) -> str | None:
+    """The token in an `Authorization: Bearer` header, or None (absent, another scheme, or empty)."""
+    scheme, _, value = headers.get("authorization", "").partition(" ")
+    return value.strip() or None if scheme.lower() == "bearer" else None
+
+
+def session_token(request: Request) -> str | None:
+    """The caller's session token: the Bearer header, else the session cookie. The header wins."""
+    return bearer_token(request.headers) or request.cookies.get(SESSION_COOKIE) or None
+
+
+def _cookie_secure(request: Request) -> bool:
+    """Secure unless this is plain http to the developer's own machine, or SESSION_COOKIE_SECURE says otherwise."""
+    setting = os.getenv("SESSION_COOKIE_SECURE", "").strip().lower()
+    if setting in ("1", "true", "yes"):
+        return True
+    if setting in ("0", "false", "no"):
+        return False
+    return not (request.url.scheme == "http" and request.url.hostname in _LOCAL_HOSTS)
+
+
+def set_session_cookie(response, request: Request, token: str) -> None:
+    """Host-only (no Domain), so dev and prod never share it."""
+    response.set_cookie(SESSION_COOKIE, token, max_age=JWT_EXPIRY_DAYS * 86400, path="/", httponly=True,
+                        secure=_cookie_secure(request), samesite="lax")
+
+
+def clear_session_cookie(response, request: Request) -> None:
+    response.delete_cookie(SESSION_COOKIE, path="/", httponly=True, secure=_cookie_secure(request), samesite="lax")
+
+
+def set_trusted_browser_cookie(response, request: Request, token: str, days: int) -> None:
+    """Keep the trusted-device credential out of JavaScript-readable storage."""
+    response.set_cookie(TRUSTED_BROWSER_COOKIE, token, max_age=days * 86400, path="/auth", httponly=True,
+                        secure=_cookie_secure(request), samesite="lax")
+
+
+def clear_trusted_browser_cookie(response, request: Request) -> None:
+    response.delete_cookie(TRUSTED_BROWSER_COOKIE, path="/auth", httponly=True,
+                           secure=_cookie_secure(request), samesite="lax")
+
+
+def session_digest(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def revoke_session(token: str, user_id: str) -> None:
+    payload = decode_access_token(token)
+    expires_at = datetime.fromtimestamp(payload["exp"], timezone.utc).isoformat()
+    db.revoke_session(user_id, session_digest(token), expires_at)
 
 
 # auto_error=False so a missing/!Bearer header falls through to the explicit
@@ -207,7 +289,11 @@ _bearer_scheme = HTTPBearer(auto_error=False)
 # declined): enough to see its own status, nothing that touches documents.
 # Not /me/presence: only an approved account can be in the workspace, so a
 # pending, declined or suspended one never reports presence.
-ACCOUNT_OPEN_PATHS = frozenset({"/me", "/me/usage", "/me/sign-out-everywhere", "/auth/accept-privacy-policy"})
+ACCOUNT_OPEN_PATHS = frozenset({"/me", "/me/usage", "/me/sign-out-everywhere", "/auth/logout", "/auth/accept-privacy-policy", "/auth/session"})
+
+# The one route a suspended account may reach: ending its own session. Without it the session is never
+# revoked on the server, and comes back to life if the account is reinstated.
+SUSPENDED_OPEN_PATHS = frozenset({"/auth/logout"})
 
 SUSPENDED_DETAIL = "This account is suspended. If you think this is a mistake, contact hello@citelyapp.tech."
 STATUS_DETAILS = {
@@ -218,10 +304,10 @@ STATUS_DETAILS = {
 
 def account_block(user, path: str | None = None) -> HTTPException | None:
     """Why this account may not proceed, or None. A suspended account is
-    stopped everywhere; a pending or declined one only outside its own
+    stopped everywhere except signing itself out; a pending or declined one only outside its own
     account endpoints."""
     state = user["status"] if "status" in user.keys() else "approved"
-    if state == "suspended":
+    if state == "suspended" and path not in SUSPENDED_OPEN_PATHS:
         return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=SUSPENDED_DETAIL,
                              headers={"X-Citely-Account": "suspended"})
     if state in STATUS_DETAILS and path not in ACCOUNT_OPEN_PATHS:
@@ -254,24 +340,24 @@ async def get_current_user(request: Request, credentials: HTTPAuthorizationCrede
 
 
 def _authenticate(request: Request, credentials: HTTPAuthorizationCredentials | None):
-    if credentials is None or (credentials.scheme or "").lower() != "bearer":
+    token = session_token(request)
+    if token is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing or malformed Authorization header")
-
-    token = (credentials.credentials or "").strip()
     try:
         payload = decode_access_token(token)
     except jwt.PyJWTError:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
 
+    if db.session_is_revoked(session_digest(token)):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session has been signed out")
+
     user = db.get_user_by_id(payload["sub"])
     if user is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")
 
-    # A token with no `tv` claim (issued before token_version existed) is
-    # treated as version 0, matching that column's default — so this only
-    # ever rejects a token issued *before* an account's most recent password
-    # reset, never every pre-existing session on an unrelated deploy.
-    if payload.get("tv", 0) != user["token_version"]:
+    # Rejects every token issued before the account's latest password reset or
+    # "sign out everywhere". decode_access_token guarantees `tv` is present.
+    if payload["tv"] != user["token_version"]:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session no longer valid — please sign in again")
 
     blocked = account_block(user, request.url.path)

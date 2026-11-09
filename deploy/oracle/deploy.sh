@@ -27,8 +27,11 @@ case "$TARGET" in
   # Dev is capped below prod so a heavy test can never starve production.
   # Redis: a hard ceiling for the cache (maxmemory) and a container cap just above it.
   # PG_MEM: PostgreSQL's cap where it runs; empty means the environment stays on SQLite.
-  dev)  HOST=dev-api.citelyapp.tech; API_MEM=2g; QDRANT_MEM=768m; REDIS_MAX=128mb; REDIS_MEM=192m; PG_MEM=384m ;;
-  prod) HOST=api.citelyapp.tech;     API_MEM=4g; QDRANT_MEM=2g;   REDIS_MAX=768mb; REDIS_MEM=1g;   PG_MEM=1g ;;
+  # CF: "on" once Cloudflare proxies this environment's API host AND the VM's firewall lets only Cloudflare
+  # reach ports 80/443 (README, "Cloudflare in front"): Caddy then refuses any connection that did not come
+  # through it. Switching it on before the DNS change takes that API offline.
+  dev)  HOST=dev-api.citelyapp.tech; API_MEM=2g; QDRANT_MEM=768m; REDIS_MAX=128mb; REDIS_MEM=192m; PG_MEM=384m; CF=on  ;;
+  prod) HOST=api.citelyapp.tech;     API_MEM=4g; QDRANT_MEM=2g;   REDIS_MAX=768mb; REDIS_MEM=1g;   PG_MEM=1g; CF=off ;;
   *) echo "Unknown environment '$TARGET' (expected dev or prod)" >&2; exit 2 ;;
 esac
 
@@ -47,12 +50,22 @@ mountpoint -q "$DATA_ROOT" || fail "$DATA_ROOT is not mounted"
 for dir in app-data qdrant; do
   [ -d "$DATA_ROOT/$dir" ] || fail "$DATA_ROOT/$dir is missing"
 done
+# Rate limits and cooldowns are saved here (compose.app.yml, redis-state).
+[ -d "$DATA_ROOT/redis-state" ] || fail "$DATA_ROOT/redis-state is missing (sudo mkdir $DATA_ROOT/redis-state)"
 # The API runs as the image's appuser, uid 1000 (on this VM that uid is opc, not
 # ubuntu). Otherwise the app could not write rag.db or a single upload.
 [ "$(stat -c %u "$DATA_ROOT/app-data")" = 1000 ] \
   || fail "$DATA_ROOT/app-data must be owned by uid 1000 (sudo chown -R 1000:1000 $DATA_ROOT/app-data)"
+# Each environment's config folder belongs to its own runner user (docs/VM-RUNNER-SPLIT.md). Another user's
+# folder means this deploy is on the wrong runner: stop before reading or changing anything.
+[ "$(stat -c %U "$CONFIG_ROOT")" = "$(id -un)" ] \
+  || fail "$CONFIG_ROOT belongs to $(stat -c %U "$CONFIG_ROOT"), not $(id -un): each environment deploys on its own runner"
 [ -r "$CONFIG_ROOT/app.env" ] || fail "$CONFIG_ROOT/app.env is missing (the environment's settings and secrets)"
 [ "$(stat -c %a "$CONFIG_ROOT/app.env")" = 600 ] || fail "$CONFIG_ROOT/app.env must be mode 600"
+# This file must be this environment's own (a prod file copied onto dev, or the reverse, must stop here, before
+# anything changes). The API checks the same marker when it starts (APP/security/environment.py).
+grep -q "^SECRETS_FOR=$TARGET\$" "$CONFIG_ROOT/app.env" \
+  || fail "$CONFIG_ROOT/app.env must contain the line SECRETS_FOR=$TARGET (it marks the file as this environment's own)"
 
 # Dev's API refuses requests without this secret header (site-block.sh). Checked before anything
 # changes, so a malformed key stops the deploy instead of reaching the shared Caddy.
@@ -79,6 +92,10 @@ if [ -n "$PG_MEM" ]; then
   DATABASE_SCHEMA_MANAGED=1
   export COMPOSE_PROFILES=postgres PG_MEM_LIMIT="$PG_MEM"
 fi
+
+# The shared Caddy's global config must render before anything changes: a bad cloudflare-ips.txt stops the
+# deploy here, not after the new API is already running.
+caddyfile >/dev/null || fail "Could not render the Caddyfile (cloudflare-ips.txt is missing or has a line that is not a network)"
 
 # What runs now, so a deploy that does not come up healthy can put it back.
 PREVIOUS_IMAGE="$(docker inspect -f '{{.Config.Image}}' "$PROJECT-api-1" 2>/dev/null || true)"
@@ -108,7 +125,22 @@ for name in DEPLOYED_COMMIT CITELY_ADMIN_EMAILS CITELY_DEMO_RECIPIENT CLOUDFLARE
 done
 mv "$runtime" "$CONFIG_ROOT/runtime.env"
 
-docker network inspect citely-edge >/dev/null 2>&1 || docker network create citely-edge >/dev/null
+# One network per environment between Caddy and its API (so dev can never reach prod's API directly),
+# one for metrics (the apps and the monitoring agent, no trust), and the old shared one, which Caddy
+# keeps for now so an environment that has not been redeployed yet is still served ("legacy": drop it
+# from compose.edge.yml, then `docker network rm citely-edge`, once both have been).
+for network in citely-edge citely-edge-dev citely-edge-prod citely-metrics; do
+  docker network inspect "$network" >/dev/null 2>&1 || docker network create "$network" >/dev/null
+done
+
+# The API takes the visitor's address from X-Forwarded-For only on connections from this environment's own
+# network (Caddy and this API are the only things on it), so the range is read from Docker rather than
+# assumed. Only one private IPv4 range is accepted: anything wider would let a caller choose its address.
+EDGE_NETWORK="citely-edge-$TARGET"
+EDGE_SUBNET="$(docker network inspect "$EDGE_NETWORK" -f '{{range .IPAM.Config}}{{.Subnet}}{{end}}')"
+[[ "$EDGE_SUBNET" =~ ^(10\.[0-9]{1,3}\.[0-9]{1,3}|172\.(1[6-9]|2[0-9]|3[01])\.[0-9]{1,3}|192\.168\.[0-9]{1,3})\.[0-9]{1,3}/(1[2-9]|2[0-9]|3[0-2])$ ]] \
+  || fail "$EDGE_NETWORK has an unexpected subnet: '$EDGE_SUBNET'"
+export EDGE_SUBNET EDGE_NETWORK
 
 # Starts the environment with an image and waits for the API's own health check.
 start() {
@@ -122,14 +154,32 @@ image_version() {
   docker image inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$1" 2>/dev/null | sed -n 's/^IMAGE_VERSION=//p'
 }
 
+# Behind Cloudflare (CF=on) the host must be reached THROUGH Cloudflare: Caddy refuses a direct connection. For a while after a
+# record is proxied, this VM's own resolver (Oracle's, which cannot be flushed) can still hold the old direct address, and the
+# check below would be refused and the deploy rolled back. So with CF=on the check asks Cloudflare's DNS (DNS over HTTPS) for the
+# address and connects to that. With CF=off, or when the lookup gives nothing usable, the VM's normal resolution is used.
+edge_args=()
+edge_resolve() {
+  edge_args=()
+  [ "$CF" = on ] || return 0
+  local answer ip
+  answer="$(curl -fsS --max-time 10 -H 'accept: application/dns-json' "https://cloudflare-dns.com/dns-query?name=$HOST&type=A" 2>/dev/null \
+    | python3 -c 'import json,sys; print(" ".join(a["data"] for a in json.load(sys.stdin).get("Answer", []) if a.get("type") == 1))' 2>/dev/null)" || true
+  for ip in $answer; do
+    if [[ "$ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then edge_args=(--resolve "$HOST:443:$ip"); return 0; fi
+  done
+  return 0
+}
+
 # Proof from outside, through Caddy and the public address: /health reports the
 # expected commit and image version (each if known), then /ready answers 200
 # (Qdrant and the chat model reachable).
 public_check() {
   local commit="$1" version="$2" body attempt
+  edge_resolve
   echo "Waiting for https://$HOST/health${commit:+ to report $commit}${version:+ on $version}"
   for attempt in $(seq 1 60); do
-    if body="$(curl -fsS --max-time 10 "https://$HOST/health" 2>/dev/null)" \
+    if body="$(curl -fsS --max-time 10 ${edge_args[@]+"${edge_args[@]}"} "https://$HOST/health" 2>/dev/null)" \
        && { [ -z "$commit" ] || grep -q "\"commit\":\"$commit\"" <<<"$body"; } \
        && { [ -z "$version" ] || grep -q "\"version\":\"$version\"" <<<"$body"; }; then
       echo "Live after $attempt attempt(s): $(head -c 300 <<<"$body")"
@@ -139,7 +189,7 @@ public_check() {
     sleep 5
   done
   for attempt in $(seq 1 24); do
-    if [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "https://$HOST/ready")" = 200 ]; then
+    if [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 ${edge_args[@]+"${edge_args[@]}"} "https://$HOST/ready")" = 200 ]; then
       echo "Ready after $attempt attempt(s)"
       return 0
     fi
@@ -220,9 +270,12 @@ start "$IMAGE" || rollback_and_fail "$PROJECT did not become healthy"
 # This environment's site on the shared Caddy, then a reload (certificates
 # are kept in Caddy's data folder, so nothing is requested again).
 mkdir -p "$CADDY_CONF/sites" /opt/citely/caddy/data /opt/citely/caddy/config
-install -m 644 "$HERE/Caddyfile" "$CADDY_CONF/Caddyfile"
+caddyfile > "$CADDY_CONF/Caddyfile.tmp" || fail "Could not render the Caddyfile (cloudflare-ips.txt is missing or has a line that is not a network)"
+chmod 644 "$CADDY_CONF/Caddyfile.tmp"
+if [ -f "$CADDY_CONF/Caddyfile" ]; then cp -p "$CADDY_CONF/Caddyfile" "$CADDY_CONF/Caddyfile.prev"; else rm -f "$CADDY_CONF/Caddyfile.prev"; fi
+mv "$CADDY_CONF/Caddyfile.tmp" "$CADDY_CONF/Caddyfile"
 site="$CADDY_CONF/sites/$TARGET.caddy"
-site_block "$HOST" "$API_ALIAS" "$TARGET" "$DEV_API_KEY" > "$site.tmp"
+site_block "$HOST" "$API_ALIAS" "$TARGET" "$DEV_API_KEY" "$CF" > "$site.tmp"
 # The block holds the dev key when locked, so only its owner reads it (Caddy runs as root).
 if [ -n "$DEV_API_KEY" ]; then chmod 600 "$site.tmp"; else chmod 644 "$site.tmp"; fi
 # One Caddy serves dev and prod: if it refuses the new block, the old one goes back, so a restart
@@ -232,12 +285,13 @@ mv "$site.tmp" "$site"
 docker compose -p citely-edge -f "$HERE/compose.edge.yml" up -d
 if ! docker compose -p citely-edge -f "$HERE/compose.edge.yml" exec -T caddy \
      caddy reload --config /etc/caddy/Caddyfile --force; then
+  if [ -f "$CADDY_CONF/Caddyfile.prev" ]; then mv "$CADDY_CONF/Caddyfile.prev" "$CADDY_CONF/Caddyfile"; fi
   if [ -f "$site.prev" ]; then mv "$site.prev" "$site"; else rm -f "$site"; fi
   docker compose -p citely-edge -f "$HERE/compose.edge.yml" exec -T caddy \
     caddy reload --config /etc/caddy/Caddyfile --force || true
   rollback_and_fail "Caddy refused the site block for $HOST"
 fi
-rm -f "$site.prev"
+rm -f "$site.prev" "$CADDY_CONF/Caddyfile.prev"
 
 public_check "${DEPLOYED_COMMIT:-}" "$(image_version "$IMAGE")" || rollback_and_fail "https://$HOST did not come up healthy with this deployment"
 

@@ -1,0 +1,11 @@
+/* The cookie notice (components/CookieNotice.tsx): a bar along the bottom that leaves the page usable behind it. */
+.consent-notice{position:fixed;left:0;right:0;bottom:0;z-index:60;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px 24px;
+  padding:14px clamp(16px,4vw,48px);background:var(--paper,#faf9f6);color:var(--ink,#20201e);border-top:1px solid var(--line,#cecec5);box-shadow:0 -6px 24px #0000001a}
+.consent-notice p{margin:0;max-width:62rem;font-size:.9375rem;line-height:1.5}
+.consent-notice a{color:inherit;text-decoration:underline;text-underline-offset:2px}
+.consent-actions{display:flex;gap:10px;flex-wrap:wrap}
+.consent-btn{min-height:44px;min-width:9.5rem;padding:10px 18px;border:1px solid var(--ink,#20201e);background:transparent;color:inherit;font:inherit;font-weight:600;cursor:pointer;border-radius:var(--radius,0)}
+.consent-btn:hover{background:var(--ink,#20201e);color:var(--paper,#faf9f6)}
+.consent-btn:focus-visible,.consent-notice a:focus-visible{outline:3px solid var(--accent,#e52b15);outline-offset:2px}
+@media (max-width:600px){.consent-actions{width:100%}.consent-btn{flex:1 1 0;min-width:0}}
+.footer-link-button{background:none;border:0;padding:0;color:inherit;font:inherit;text-decoration:underline;text-underline-offset:2px;cursor:pointer}

@@ -9,6 +9,7 @@ from APP import db
 from APP.auth import get_current_user
 from APP.main import app
 from APP.schemas import HealthStatus, QueryResponse, SourceChunk
+from tests.auth_helpers import signed_in_headers
 
 FAKE_USER = {"id": "test-user-id", "email": "test@example.com"}
 
@@ -40,8 +41,10 @@ class Phase2ApiTests(unittest.TestCase):
         # Auth is exercised separately (OAuth exchange, OTP flow, JWT
         # decoding) — these route-level tests stub the identity so they
         # only assert on request/response shape, not on the real auth path.
-        app.dependency_overrides[get_current_user] = lambda: FAKE_USER
-        self.client = TestClient(app)
+        self.user = {"id": db.create_user(FAKE_USER["email"]), "email": FAKE_USER["email"]}
+        app.dependency_overrides[get_current_user] = lambda: self.user
+        self.document = db.create_document(self.user["id"], "demo.pdf", pages=1)
+        self.client = TestClient(app, headers=signed_in_headers(self, self.user["id"]))
 
     def tearDown(self):
         app.dependency_overrides.clear()
@@ -55,7 +58,7 @@ class Phase2ApiTests(unittest.TestCase):
     def test_query_route(self):
         response = self.client.post(
             "/query",
-            json={"document_id": "doc-1", "question": "What is the summary?", "top_k": 3},
+            json={"document_id": self.document, "question": "What is the summary?", "top_k": 3},
         )
         self.assertEqual(response.status_code, 200)
         payload = response.json()
@@ -65,9 +68,10 @@ class Phase2ApiTests(unittest.TestCase):
 
     def test_query_route_requires_auth(self):
         app.dependency_overrides.clear()  # exercise the real dependency for this one case
+        self.client.headers.pop("Authorization")   # ...with no token, as an anonymous caller
         response = self.client.post(
             "/query",
-            json={"document_id": "doc-1", "question": "What is the summary?", "top_k": 3},
+            json={"document_id": self.document, "question": "What is the summary?", "top_k": 3},
         )
         self.assertEqual(response.status_code, 401)
 

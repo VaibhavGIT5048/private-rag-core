@@ -18,9 +18,10 @@ LOGIN_EMAIL_CODE
 from __future__ import annotations
 
 import hashlib
+import hmac
 import os
 import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import jwt
 
@@ -29,7 +30,9 @@ from APP import db
 
 LOGIN_CODE_MINUTES = 10
 MAX_LOGIN_CODE_ATTEMPTS = 5
-_TICKET_PURPOSE = "citely-login-code"
+_TICKET_TYPE = "login_ticket"
+_TICKET_AUDIENCE = "citely-login-code"
+_TICKET_KEY_LABEL = b"citely-login-ticket-key-v1"
 
 
 def access_mode() -> str:
@@ -46,6 +49,26 @@ def trusted_browser_days() -> int:
         return max(1, int(os.getenv("TRUSTED_BROWSER_DAYS", "30")))
     except ValueError:
         return 30
+
+
+# Until this date a sign-in body may still carry the trusted-browser credential from before it moved to an
+# HttpOnly cookie (phase 4). After it, that copy is ignored and the user is asked for the emailed code.
+LEGACY_TRUST_SUNSET = date(2027, 1, 31)
+
+
+def today() -> date:
+    return datetime.now(timezone.utc).date()
+
+
+def legacy_trust_sunset() -> date:
+    try:
+        return date.fromisoformat(os.getenv("LEGACY_TRUST_SUNSET", "").strip())
+    except ValueError:
+        return LEGACY_TRUST_SUNSET
+
+
+def legacy_trust_open() -> bool:
+    return today() <= legacy_trust_sunset()
 
 
 def pre_approved(email: str) -> bool:
@@ -66,29 +89,32 @@ def mask_email(email: str) -> str:
 
 # --------------------------------------------------------------------------- #
 # Sign-in tickets: what the browser holds between "password right" and "code
-# right". A ticket alone signs nobody in.
+# right". A ticket alone signs nobody in: it is signed with its own key,
+# derived from JWT_SECRET_KEY, so it never verifies as a session token (and a
+# session token never verifies as a ticket), whatever claims either carries.
 # --------------------------------------------------------------------------- #
 
-def _secret() -> str:
+def _ticket_key() -> str:
     from APP.auth.service import _jwt_secret
-    return _jwt_secret()
+    return hmac.new(_jwt_secret().encode("utf-8"), _TICKET_KEY_LABEL, hashlib.sha256).hexdigest()
 
 
 def make_ticket(user_id: str, code_id: str) -> str:
     now = datetime.now(timezone.utc)
-    claims = {"purpose": _TICKET_PURPOSE, "sub": user_id, "cid": code_id, "iat": now,
+    claims = {"typ": _TICKET_TYPE, "aud": _TICKET_AUDIENCE, "sub": user_id, "cid": code_id, "iat": now,
               "exp": now + timedelta(minutes=LOGIN_CODE_MINUTES)}
-    return jwt.encode(claims, _secret(), algorithm="HS256")
+    return jwt.encode(claims, _ticket_key(), algorithm="HS256")
 
 
 def read_ticket(ticket: str) -> tuple[str, str] | None:
     try:
-        claims = jwt.decode(ticket, _secret(), algorithms=["HS256"])
+        claims = jwt.decode(ticket, _ticket_key(), algorithms=["HS256"], audience=_TICKET_AUDIENCE,
+                            options={"require": ["typ", "aud", "sub", "cid", "iat", "exp"]})
     except jwt.PyJWTError:
         return None
-    if claims.get("purpose") != _TICKET_PURPOSE:
+    if claims["typ"] != _TICKET_TYPE or not isinstance(claims["sub"], str) or not isinstance(claims["cid"], str):
         return None
-    return claims.get("sub"), claims.get("cid")
+    return claims["sub"], claims["cid"]
 
 
 # --------------------------------------------------------------------------- #
@@ -108,3 +134,12 @@ def trust_browser(user_id: str, label: str | None) -> str:
 def browser_is_trusted(user_id: str, tokens: list[str]) -> bool:
     tokens = [t for t in tokens if isinstance(t, str) and 20 <= len(t) <= 200][:10]
     return db.use_trusted_browser(user_id, [_hash(t) for t in tokens])
+
+
+def trusted_browser_token(user_id: str, tokens: list[str]) -> str | None:
+    """Return the matching credential so legacy body tokens can be migrated
+    into the HttpOnly cookie without returning them to JavaScript again."""
+    for token in [t for t in tokens if isinstance(t, str) and 20 <= len(t) <= 200][:10]:
+        if db.use_trusted_browser(user_id, [_hash(token)]):
+            return token
+    return None

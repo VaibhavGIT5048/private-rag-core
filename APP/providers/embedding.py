@@ -142,89 +142,34 @@ def daily_token_budget() -> int:
 
 
 class _DailyTokenLedger:
-    """Today's Cloudflare token count, kept in memory and saved in the
-    background.
+    """Today's Cloudflare token count: one atomic counter in the database.
 
-    The database lives on Azure Files, where each write takes 60-90 ms
-    (measured in the container); writing it twice per question added
-    ~150-300 ms to a 115 ms embedding call. The app runs as one process on
-    one replica, so the in-memory count is authoritative while it runs; it
-    is loaded from the database once per day and process, and changes are
-    written back off the request path. A restart can lose at most the last
-    unsaved few hundred tokens, and Cloudflare's own free-plan limit still
-    refuses (never bills) anything beyond the allowance.
+    It used to live in this process's memory and be saved later, because the
+    database sat on a slow network share. The database is now local (or
+    PostgreSQL), and a count held in memory is wrong the moment a second
+    worker or a restart exists: both would start from stale numbers and could
+    overshoot the free allowance together. So every reservation is one
+    write transaction on the shared counter, which refuses (never passes) when
+    it would go over the cap, and a database error fails the embedding rather
+    than letting it through unmetered.
     """
 
     KIND = "cloudflare_embedding_tokens"
 
-    def __init__(self):
-        self._lock = threading.Lock()
-        self._day: str | None = None
-        self._used = 0
-        self._unsaved = 0
-        self._save_lock = threading.Lock()   # one save at a time; save() waits for one in flight
-
-    def _roll(self, day: str) -> None:
-        if self._day == day:
-            return
+    def reserve(self, day: str, tokens: int, cap: int) -> bool:
         from APP import db
 
-        try:
-            with db._connect() as conn:
-                row = conn.execute("SELECT used FROM usage_daily WHERE day = ? AND kind = ?", (day, self.KIND)).fetchone()
-            self._used = row["used"] if row else 0
-        except Exception:
-            self._used = 0
-        self._day, self._unsaved = day, 0
-
-    def reserve(self, day: str, tokens: int, cap: int) -> bool:
-        with self._lock:
-            self._roll(day)
-            if self._used + tokens > cap:
-                return False
-            self._used += tokens
-            self._unsaved += tokens
-            return True
+        return db.add_daily_amount(day, self.KIND, tokens, cap=cap)
 
     def adjust(self, day: str, delta: int) -> None:
-        with self._lock:
-            if self._day != day:
-                return  # the day rolled over mid-upload; yesterday's count no longer matters
-            self._used = max(self._used + delta, 0)
-            self._unsaved += delta
-
-    def used(self, day: str) -> int:
-        with self._lock:
-            self._roll(day)
-            return self._used
-
-    def save_soon(self) -> None:
-        """Writes unsaved changes in a background thread, off the request path."""
-        with self._lock:
-            if not self._unsaved:
-                return
-        if self._save_lock.locked():
-            return  # the save in flight picks these up before it finishes
-        threading.Thread(target=self.save, name="cloudflare-ledger", daemon=True).start()
-
-    def save(self) -> None:
-        """Writes unsaved changes now (waiting for a save already in flight)."""
         from APP import db
 
-        with self._save_lock:
-            while True:
-                with self._lock:
-                    day, amount = self._day, self._unsaved
-                    self._unsaved = 0
-                if not amount or day is None:
-                    return
-                try:
-                    db.add_daily_amount(day, self.KIND, amount, cap=2**62)
-                except Exception:
-                    with self._lock:
-                        if self._day == day:
-                            self._unsaved += amount  # retried by the next save
-                    return
+        db.add_daily_amount(day, self.KIND, delta, cap=2**62)
+
+    def used(self, day: str) -> int:
+        from APP import db
+
+        return db.daily_used(day, self.KIND)
 
 
 _LEDGER = _DailyTokenLedger()
@@ -345,7 +290,6 @@ class CloudflareEmbeddingProvider(EmbeddingProvider):
                 vectors, billed = self._run([texts[i] for i in groups[n]])
             except Exception:
                 self._settle(day, padded[n], 0)
-                _LEDGER.save_soon()
                 raise
             self._settle(day, padded[n], billed)
             return vectors
@@ -359,7 +303,6 @@ class CloudflareEmbeddingProvider(EmbeddingProvider):
 
             with ThreadPoolExecutor(max_workers=min(4, len(groups))) as pool:
                 results = list(pool.map(run, range(len(groups))))
-        _LEDGER.save_soon()
         out: list[list[float] | None] = [None] * len(texts)
         for group, vectors in zip(groups, results):
             for i, v in zip(group, vectors):

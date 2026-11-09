@@ -217,7 +217,7 @@ def send_password_reset(user_id: str, request: Request, admin=Depends(require_ad
         raise HTTPException(status_code=400, detail="This account signs in with Google or GitHub, so it has no password to reset.")
     token = generate_reset_token()
     db.create_password_reset_token(user_id, hash_reset_token(token))
-    mail.send_password_reset_email(user["email"], token)
+    mail.send_password_reset_email(user["email"], token, from_admin=True)
     activity.record("admin.password_reset", request=request, user=admin, detail={"target": user["email"]})
     return {"id": user_id, "sent_to": user["email"]}
 

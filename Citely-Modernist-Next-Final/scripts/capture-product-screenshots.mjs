@@ -15,7 +15,6 @@ try {
     const page = await browser.newPage({viewport:{width:1600,height:1000},deviceScaleFactor:1,reducedMotion:'reduce'});
     await page.addInitScript(mode=>{
       localStorage.setItem('citely-modernist-mode',mode);
-      localStorage.setItem('rag.jwt','e30.'+btoa(JSON.stringify({exp:9999999999}))+'.sample');
       localStorage.setItem('rag.user',JSON.stringify({id:'sample-owner',name:'Sample workspace',email:'demo@example.com',privacyPolicyAccepted:true}));
     },theme);
     const records = new Map([['catalog',{value:{orgs:[{id:'personal',name:'Personal',spaces:[{id:'org',name:'Garden project',folders:[],docs:docs.map(d=>({...d,name:d.filename,status:'Ready',folder:null}))}]}]},revision:1}]]);
@@ -26,6 +25,7 @@ try {
       if(!/(127\.0\.0\.1:8000|localhost:8000|rag-api-staging\.)/.test(url.host))return route.abort();
       const path=decodeURIComponent(url.pathname);let data={};
       if(path==='/health'||path==='/warmup')data={status:'ok'};
+      else if(path==='/me')data={id:'sample-owner',email:'demo@example.com',status:'approved',is_admin:false};
       else if(path==='/documents')data=docs;
       else if(path.endsWith('/pages'))data=[{page:1,text,extraction_version:'v1'}];
       else if(path.endsWith('/history'))data=[{id:'sample-answer',question:'When does the garden open, and how can volunteers help?',answer:'The garden opens in October. Volunteers can join every Saturday morning to help prepare the garden and care for the plants.',sources,created_at:'2026-09-20T09:00:00Z'}];

@@ -3,6 +3,7 @@
 import { renderAsync } from 'docx-preview';
 import { collectText, locate, clearMarks, paintMarks, selectionAnchor } from '../lib/viewer-dom.mjs';
 import { anchorFromRaw, locateOnPages } from '../lib/anchor.mjs';
+import { safeHref } from '../lib/safe-link.mjs';
 
 export { collectText, locate, clearMarks, paintMarks, selectionAnchor, anchorFromRaw, locateOnPages };
 
@@ -17,6 +18,7 @@ export async function render(data: ArrayBuffer): Promise<HTMLElement> {
     ignoreLastRenderedPageBreak: true,
     useBase64URL: true,            // images as data URLs: nothing to revoke later
     experimental: false,
+    renderAltChunks: false,        // embedded HTML would become a frame that shares this page's origin
   });
   // Word headings arrive as styled paragraphs; give assistive technology the
   // document outline they represent.
@@ -24,10 +26,10 @@ export async function render(data: ArrayBuffer): Promise<HTMLElement> {
     const level = Number(/docx_heading(\d)/.exec(p.className)?.[1]);
     if (level >= 1 && level <= 6) { p.setAttribute('role', 'heading'); p.setAttribute('aria-level', String(level)); }
   });
-  // Links from an untrusted document: never script, always a separate tab.
+  // Links from an untrusted document: only web, mail and in-page links, always a separate tab.
   root.querySelectorAll<HTMLAnchorElement>('a[href]').forEach(a => {
-    const href = a.getAttribute('href') || '';
-    if (/^\s*(javascript|data|vbscript):/i.test(href)) { a.removeAttribute('href'); return; }
+    const href = safeHref(a.getAttribute('href'));
+    if (href === null) { a.removeAttribute('href'); return; }
     if (!href.startsWith('#')) { a.target = '_blank'; a.rel = 'noopener noreferrer'; }
   });
   return root;
@@ -41,7 +43,7 @@ export const pages = (root: HTMLElement) => [...root.querySelectorAll<HTMLElemen
 export async function thumbnail(data: ArrayBuffer): Promise<{ element: HTMLElement; width: number; height: number }> {
   const root = document.createElement('div');
   root.className = 'original-docx thumb-docx';
-  await renderAsync(data, root, root, { inWrapper: false, breakPages: true, ignoreLastRenderedPageBreak: true, useBase64URL: true, experimental: false });
+  await renderAsync(data, root, root, { inWrapper: false, breakPages: true, ignoreLastRenderedPageBreak: true, useBase64URL: true, experimental: false, renderAltChunks: false });
   const pages = [...root.querySelectorAll<HTMLElement>('section.docx')];
   pages.slice(1).forEach(p => p.remove());
   root.querySelectorAll('a[href]').forEach(a => a.removeAttribute('href'));

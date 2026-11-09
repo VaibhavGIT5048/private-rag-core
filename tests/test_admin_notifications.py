@@ -24,6 +24,7 @@ from APP.ops import activity
 from APP.accounts import presence
 from APP.auth import email_templates as t
 from APP.main import app, limiter
+from tests.signup_helpers import SIGNUP_ID
 
 STRONG = "Velvet-Harbor-73x"
 SECRET = "test-only-secret-key-not-for-production"
@@ -65,7 +66,7 @@ class Base(unittest.TestCase):
         db.init_db()
         limiter.reset()
         import APP.main as main_module
-        main_module._otp_last_sent.clear()
+        main_module.throttle.reset()
         presence.reset()
         self.client = TestClient(app)
 
@@ -90,8 +91,8 @@ class Base(unittest.TestCase):
         return {"Authorization": "Bearer " + auth.create_access_token(user["id"], user["token_version"])}
 
     def sign_up(self, email):
-        self.client.post("/auth/signup", json={"email": email, "password": STRONG})
-        return self.client.post("/auth/verify-otp", json={"email": email, "code": self.codes[email]})
+        self.client.post("/auth/signup", json={"signup_id": SIGNUP_ID, "email": email, "password": STRONG})
+        return self.client.post("/auth/verify-otp", json={"signup_id": SIGNUP_ID, "email": email, "code": self.codes[email]})
 
 
 class EveryPendingAccountNotifiesTest(Base):

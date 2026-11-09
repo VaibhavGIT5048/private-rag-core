@@ -7,6 +7,7 @@ from unittest.mock import patch, Mock
 from fastapi.testclient import TestClient
 from APP import db, auth
 from APP.main import app, limiter
+from tests.signup_helpers import SIGNUP_ID
 
 class DemoAccessTests(unittest.TestCase):
     def setUp(self):
@@ -23,7 +24,7 @@ class DemoAccessTests(unittest.TestCase):
 
     def test_direct_signup_creates_no_account_until_the_code(self):
         with patch('APP.main.otp_email.send_otp_email'):
-            response = self.client.post('/auth/signup', json={'email':'visitor@example.com','password':'Velvet-Harbor-73x'})
+            response = self.client.post('/auth/signup', json={"signup_id": SIGNUP_ID, 'email':'visitor@example.com','password':'Velvet-Harbor-73x'})
         self.assertEqual(response.status_code, 201)
         self.assertIsNone(db.get_user_by_email('visitor@example.com'))
 

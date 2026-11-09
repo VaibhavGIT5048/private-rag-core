@@ -1,5 +1,6 @@
 import * as api from '@/services/api';
-import { AUTH_CALLBACK_URL, GITHUB_CLIENT_ID, GOOGLE_CLIENT_ID, STORAGE_KEYS } from '@/config';
+import { AUTH_CALLBACK_URL, BEARER_SESSION, GITHUB_CLIENT_ID, GOOGLE_CLIENT_ID, STORAGE_KEYS } from '@/config';
+import { clearSignupId } from '@/lib/signup-id.mjs';
 import { siteConfig } from './config';
 import type { AccountStatus, AuthTokenResponse } from '@/types/api';
 import { ensureReachable, markServerReady } from './reach';
@@ -12,22 +13,6 @@ export const needsCode = (r: SignInResult): r is CodeChallenge => 'codeRequired'
 /** Where a signed-in account belongs: the workspace, or the review screen. */
 export const landingFor = (s: Session) => (s.user.status && s.user.status !== 'approved' ? '/review' : '/home');
 
-// Browsers trusted to skip the sign-in code, as {email: token}. Kept on this
-// device only; the server stores a hash and forgets it after 30 days, on a
-// password reset, a suspension, or "sign out everywhere".
-const trustKey = (email: string) => email.trim().toLowerCase();
-function trustedMap(): Record<string, string> {
- try { return JSON.parse(localStorage.getItem(STORAGE_KEYS.trustedBrowsers) || '{}') || {}; } catch { return {}; }
-}
-function saveTrusted(email: string, token: string | null) {
- try {
-  const map = trustedMap();
-  if (token) map[trustKey(email)] = token; else delete map[trustKey(email)];
-  localStorage.setItem(STORAGE_KEYS.trustedBrowsers, JSON.stringify(map));
- } catch { /* private browsing: the code is simply asked again */ }
-}
-const trustedFor = (email: string) => trustedMap()[trustKey(email)];
-const allTrusted = () => Object.values(trustedMap()).slice(0, 10);
 /** "Chrome on macOS": how this browser is listed under Trusted browsers. */
 function browserLabel(): string {
  const ua = navigator.userAgent;
@@ -38,18 +23,29 @@ function browserLabel(): string {
 export type Connectivity = 'online' | 'degraded' | 'offline';
 export async function session(): Promise<Session | null> {
  try {
-  const token = api.getToken();
+  // A token stored by an earlier version is traded once for the cookie. If the API cannot be reached it
+  // stays stored for the next load, and the session below is not checked now.
+  let reachable = true;
+  try { await api.adoptStoredToken(); } catch { reachable = false; }
   const user = JSON.parse(localStorage.getItem(STORAGE_KEYS.user) || 'null');
-  if (!token || !user || JSON.parse(atob(token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/'))).exp * 1000 <= Date.now()) return null;
+  if (!user) return null;
+  // The cookie is invisible here, so the API says whether it still holds: a refusal ends the session
+  // (request() signs out on 401); an API that does not answer leaves the session as it was.
+  if (reachable) {
+   try { await api.getMe(); }
+   catch (e) { if (e instanceof api.ApiError && (e.status === 401 || e.status === 403)) return null; }
+  }
   return { user, acceptedPrivacyVersion: user.privacyPolicyAccepted ? siteConfig.privacyVersion : undefined };
  } catch { return null; }
 }
 function store(payload: AuthTokenResponse): Session {
- if (!payload.access_token) throw Error('Sign-in did not complete. Please try again.');
+ if (BEARER_SESSION && !payload.access_token) throw Error('Sign-in did not complete. Please try again.');
  const user = { id: payload.user_id, email: payload.email, status: payload.status, privacyPolicyAccepted: payload.privacy_policy_accepted };
- localStorage.setItem(STORAGE_KEYS.jwt, payload.access_token);
  localStorage.setItem(STORAGE_KEYS.user, JSON.stringify(user));
- if (payload.trusted_browser) saveTrusted(payload.email, payload.trusted_browser);
+ if (BEARER_SESSION) localStorage.setItem(STORAGE_KEYS.jwt, payload.access_token!);
+ else localStorage.removeItem(STORAGE_KEYS.jwt);
+ // Delete the JavaScript-readable trusted-device credential left by older builds.
+ localStorage.removeItem('citely.trusted-browsers.v1');
  return { user, acceptedPrivacyVersion: user.privacyPolicyAccepted ? siteConfig.privacyVersion : undefined };
 }
 function finish(payload: AuthTokenResponse): SignInResult {
@@ -58,7 +54,7 @@ function finish(payload: AuthTokenResponse): SignInResult {
  return store(payload);
 }
 function endSession() {
- localStorage.removeItem(STORAGE_KEYS.jwt); localStorage.removeItem(STORAGE_KEYS.user); clearSnapshots();
+ localStorage.removeItem(STORAGE_KEYS.jwt); localStorage.removeItem(STORAGE_KEYS.user); localStorage.removeItem('citely.trusted-browsers.v1'); clearSnapshots();
  window.dispatchEvent(new Event('rag:signed-out'));
 }
 export const adapter = {
@@ -75,21 +71,22 @@ export const adapter = {
   try { await ensureReachable(); report('online'); }
   catch { report('offline'); }
  },
- signIn: async (email: string, password: string) => finish(await api.signInEmail(email, password, trustedFor(email))),
+ signIn: async (email: string, password: string) => finish(await api.signInEmail(email, password)),
  /** The emailed sign-in code; `trust` keeps this browser trusted for 30 days. */
  enterCode: async (ticket: string, code: string, trust: boolean) => store(await api.enterLoginCode(ticket, code, trust, browserLabel())),
  resendLoginCode: async (ticket: string) => api.resendLoginCode(ticket),
  /** Signs this account out on every device and forgets every trusted browser. */
  signOutEverywhere: async () => {
-  const user = JSON.parse(localStorage.getItem(STORAGE_KEYS.user) || 'null');
   await api.signOutEverywhere();          // the server ends presence on every device itself
-  if (user?.email) saveTrusted(user.email, null);
   endSession();
  },
  signUp: async (email: string, password: string, turnstileToken?: string) => { await api.signUpEmail(email.trim(),password,turnstileToken); },
  /** Every sign-out on this device (workspace, site header, review page,
   *  privacy prompt) comes here: the admin console shows it offline at once. */
- signOut: async () => { api.sendSignedOut(); endSession(); },
+ // This browser always signs out. If the server refuses the revoke (already signed out, or suspended), a retry
+ // would never succeed, so the local session ends regardless. A failed request leaves the server cookie valid
+ // until it expires or sign-out everywhere revokes it.
+ signOut: async () => { api.sendSignedOut(); try { await api.logout(); } catch { /* local sign-out still happens */ } finally { endSession(); } },
  oauthStart: async (provider: 'google' | 'github') => {
   const clientId = provider === 'google' ? GOOGLE_CLIENT_ID : GITHUB_CLIENT_ID;
   if (!clientId) throw Error(`${provider} authentication is not configured.`);
@@ -104,10 +101,11 @@ export const adapter = {
   const state = params.get('state'), stored = sessionStorage.getItem(STORAGE_KEYS.oauthState), code = params.get('code');
   sessionStorage.removeItem(STORAGE_KEYS.oauthState);
   if (!stored || state !== stored || !code) throw Error('Sign-in state did not match. Please start again.');
-  return finish(await (state.startsWith('google:') ? api.signInWithGoogle(code, AUTH_CALLBACK_URL, allTrusted()) : api.signInWithGithub(code, allTrusted())));
+  return finish(await (state.startsWith('google:') ? api.signInWithGoogle(code, AUTH_CALLBACK_URL) : api.signInWithGithub(code)));
  },
  verifyEmail: async (email: string, code: string) => {
   const result = store(await api.verifyOtp(email,code));
+  clearSignupId();
   return result;
  },
  resendCode: async (email: string) => { await api.resendOtp(email); },

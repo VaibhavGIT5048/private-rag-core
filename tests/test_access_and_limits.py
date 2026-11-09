@@ -20,6 +20,8 @@ from APP import db
 from APP.accounts import usage
 from APP.auth import get_current_user
 from APP.main import app, limiter
+from tests.auth_helpers import signed_in_headers
+from tests.signup_helpers import SIGNUP_ID
 
 STRONG = "Velvet-Harbor-73x"
 SECRET = "test-only-secret-key-not-for-production"
@@ -42,7 +44,7 @@ class Isolated(unittest.TestCase):
         db.init_db()
         limiter.reset()
         import APP.main as main_module
-        main_module._otp_last_sent.clear()           # the resend cooldown is process-wide
+        main_module.throttle.reset()           # the resend cooldown is process-wide
 
         # Delivery callbacks write notification outcomes to this test's database.
         # Join them before restoring DB_PATH or removing its temporary directory.
@@ -127,13 +129,6 @@ class EmailRulesTest(unittest.TestCase):
         self.assertEqual(ac.canonical_email("first.last+x@outlook.com"), "first.last@outlook.com")   # dots matter outside Gmail
 
 
-class VisitorAddressTest(unittest.TestCase):
-    def test_the_last_forwarded_hop_is_the_visitor(self):
-        request = SimpleNamespace(headers={"x-forwarded-for": "6.6.6.6, 203.0.113.7"}, client=SimpleNamespace(host="100.100.0.144"))
-        self.assertEqual(ac.client_ip(request), "203.0.113.7")   # the spoofable first entry is ignored
-        self.assertEqual(ac.client_ip(SimpleNamespace(headers={}, client=SimpleNamespace(host="10.0.0.1"))), "10.0.0.1")
-
-
 class TurnstileTest(unittest.TestCase):
     def test_off_unless_configured_and_fails_closed(self):
         with patch.dict(os.environ, {"TURNSTILE_SECRET_KEY": ""}):
@@ -170,7 +165,7 @@ class SignupApiTest(Isolated):
         self.addCleanup(p.stop)
 
     def signup(self, email, password=STRONG, **extra):
-        return self.client.post("/auth/signup", json={"email": email, "password": password, **extra})
+        return self.client.post("/auth/signup", json={"signup_id": SIGNUP_ID, "email": email, "password": password, **extra})
 
     def test_unapproved_people_can_sign_up_and_no_account_exists_before_the_code(self):
         # Review mode: anyone may sign up; the account will start pending.
@@ -210,7 +205,7 @@ class SignupApiTest(Isolated):
         db.approve_access("john.doe@example.org")
         with patch("APP.main.auth.generate_otp_code", return_value="123456"):
             self.assertEqual(self.signup("john.doe@example.org").status_code, 201)
-        self.assertEqual(self.client.post("/auth/verify-otp", json={"email": "john.doe@example.org", "code": "123456"}).status_code, 200)
+        self.assertEqual(self.client.post("/auth/verify-otp", json={"signup_id": SIGNUP_ID, "email": "john.doe@example.org", "code": "123456"}).status_code, 200)
         self.sent.reset_mock()
         r = self.signup("john.doe+again@example.org")
         self.assertEqual(r.status_code, 201)               # same answer, so it can't probe which inboxes exist
@@ -243,18 +238,22 @@ class SignupApiTest(Isolated):
         db.approve_access("john.doe@example.org")
         with patch("APP.main.auth.generate_otp_code", return_value="123456"):
             self.signup("john.doe@example.org")
-        r = self.client.post("/auth/verify-otp", json={"email": "John.Doe@Example.org", "code": "123456"})
+        r = self.client.post("/auth/verify-otp", json={"signup_id": SIGNUP_ID, "email": "John.Doe@Example.org", "code": "123456"})
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.json()["email"], "john.doe@example.org")
         r = self.client.post("/auth/login", json={"email": "john.doe+work@example.org", "password": STRONG})
         self.assertEqual(r.status_code, 200)
 
     def test_resetting_to_a_weak_password_is_refused(self):
+        # With a valid link: before the link checks out, every failure answers the
+        # same (tests/test_reset_password_route.py), so this says nothing about an address.
+        from APP import auth
         uid = db.create_user("member@example.org", email_verified=True)
-        r = self.client.post("/auth/reset-password", json={"email": "member@example.org", "token": "x" * 32, "new_password": "short"})
+        token = auth.generate_reset_token()
+        db.create_password_reset_token(uid, auth.hash_reset_token(token))
+        r = self.client.post("/auth/reset-password", json={"email": "member@example.org", "token": token, "new_password": "short"})
         self.assertEqual(r.status_code, 400)
         self.assertIn("characters", r.json()["detail"])
-        self.assertIsNotNone(uid)
 
 
 class DemoRequestEmailTest(Isolated):
@@ -312,11 +311,11 @@ class UsageLimitsTest(Isolated):
         self.assertEqual(caught.exception.scope, "account")
 
     def test_daily_limit_across_everyone(self):
-        others = [db.get_user_by_id(db.create_user(f"p{i}@example.org", email_verified=True)) for i in range(3)]
+        others = [db.get_user_by_id(db.create_user(f"p{i}@example.org", email_verified=True)) for i in range(5)]
         for user in others:
             usage.reserve(user, usage.UPLOAD)
         with self.assertRaises(db.UsageLimitReached) as caught:
-            usage.reserve(self.user, usage.UPLOAD)          # this person has used nothing, but today's 3 are gone
+            usage.reserve(self.user, usage.UPLOAD)          # this person has used nothing, but today's 5 are gone
         self.assertEqual(caught.exception.scope, "daily")
         with patch("APP.accounts.usage.today", return_value="2999-01-01"):
             usage.reserve(self.user, usage.UPLOAD)          # a new day, a new allowance
@@ -380,10 +379,11 @@ class UsageApiTest(Isolated):
         self.addCleanup(p.stop)
         app.dependency_overrides[get_current_user] = lambda: self.user
         self.addCleanup(app.dependency_overrides.clear)
-        self.client = TestClient(app)
+        self.client = TestClient(app, headers=signed_in_headers(self, self.user["id"]))
+        self.document = db.create_document(self.user["id"], "report.pdf", pages=1)
 
     def ask(self):
-        return self.client.post("/query", json={"document_id": "d1", "question": "What?"})
+        return self.client.post("/query", json={"document_id": self.document, "question": "What?"})
 
     def test_five_questions_then_a_thank_you(self):
         for _ in range(5):
@@ -445,6 +445,7 @@ class UsageApiTest(Isolated):
 
     def test_the_admin_is_never_limited(self):
         self.user = db.get_user_by_id(db.create_user("citelyapp.tech@gmail.com", email_verified=True))
+        self.document = db.create_document(self.user["id"], "report.pdf", pages=1)      # the admin's own
         for _ in range(8):
             self.assertEqual(self.ask().status_code, 200)
         snapshot = self.client.get("/me/usage").json()

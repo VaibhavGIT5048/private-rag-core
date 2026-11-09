@@ -22,6 +22,7 @@ import tempfile
 from pathlib import Path
 from uuid import uuid4
 
+from APP.ops import paid
 from langchain_core.documents import Document
 
 from APP.parsers.base import DocumentParser
@@ -103,6 +104,10 @@ class LocalCsvParser(DocumentParser):
         return docs
 
 
+# How long one document may wait on Azure before the read is abandoned (the parse child has its own, longer, backstop).
+AZURE_POLL_TIMEOUT_SECONDS = int(os.getenv("AZURE_POLL_TIMEOUT_SECONDS", "600"))
+
+
 class AzureDocumentIntelligenceParser(DocumentParser):
     """Azure AI Document Intelligence — paid fallback, and primary for Office.
 
@@ -135,12 +140,16 @@ class AzureDocumentIntelligenceParser(DocumentParser):
         from azure.core.credentials import AzureKeyCredential
 
         client = DocumentIntelligenceClient(self.endpoint, AzureKeyCredential(self.key))
+        paid.mark()          # from here Azure is paid: a failure no longer gives the upload back
         poller = client.begin_analyze_document(
             "prebuilt-layout",
             body=raw_bytes,
             content_type="application/octet-stream",
             output_content_format="markdown",
         )
+        poller.wait(AZURE_POLL_TIMEOUT_SECONDS)
+        if not poller.done():
+            raise RuntimeError("Reading this document took too long and was stopped.")
         result = poller.result()
 
         docs: list[Document] = []
@@ -194,6 +203,7 @@ class MistralOcrParser(DocumentParser):
         encoded = base64.b64encode(raw_bytes).decode()
 
         doc_key = "document_url" if suffix == "pdf" else "image_url"
+        paid.mark()          # from here Mistral is paid: a failure no longer gives the upload back
         with httpx.Client(timeout=180) as client:
             response = client.post(
                 "https://api.mistral.ai/v1/ocr",

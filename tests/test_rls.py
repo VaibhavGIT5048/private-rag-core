@@ -164,3 +164,25 @@ class OverHttp(Rls):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@needs_server
+class ChatTurnsStayWithTheirDocumentsOwner(Rls):
+    """A chat turn names a document and an owner. The database itself refuses a pair that
+    does not match a document, so a turn can never be saved against someone else's document
+    (which would also stop its real owner deleting it)."""
+
+    def test_a_turn_for_another_owners_document_is_refused_by_the_database(self):
+        with db.as_tenant(self.b), self.assertRaises(Exception) as caught:
+            db.create_chat_turn(self.doc_a, self.b, "q", "a", "[]")
+        self.assertIn("foreign key", str(caught.exception).lower())
+
+    def test_a_turn_for_ones_own_document_is_saved(self):
+        with db.as_tenant(self.a):
+            self.assertTrue(db.create_chat_turn(self.doc_a, self.a, "q", "a", "[]"))
+
+    def test_the_constraint_survives_a_second_startup(self):
+        db.init_db()                                   # migrations run on every start
+        with db.as_service(), db._connect(owner=True) as conn:
+            found = conn.execute("SELECT COUNT(*) FROM pg_constraint WHERE conname = 'chat_turns_document_owner_fk' AND conrelid = 'chat_turns'::regclass").fetchone()[0]
+        self.assertEqual(found, 1)

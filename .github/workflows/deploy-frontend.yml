@@ -47,48 +47,31 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: pages
   cancel-in-progress: true
 
 jobs:
-  build:
+  # Production: only main's code runs here, and nothing here holds the Cloudflare token.
+  prod-site:
+    name: Build production (from main)
     runs-on: ubuntu-latest
     timeout-minutes: 20      # backstop: a normal run builds in 4-5 minutes
-    outputs:
-      hack: ${{ steps.hack.outputs.present }}
+    permissions:
+      contents: read
     steps:
       - name: Checkout main (prod source)
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: main
           path: prod-src
 
-      - name: Checkout develop (dev source)
-        uses: actions/checkout@v7
-        with:
-          ref: develop
-          path: dev-src
-
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: 22
-          # One download cache for every install below (both sites and the publish tool).
           cache: npm
-          cache-dependency-path: |
-            prod-src/Citely-Modernist-Next-Final/package-lock.json
-            dev-src/Citely-Modernist-Next-Final/package-lock.json
-            dev-src/.github/tools/wrangler/package-lock.json
-
-      - name: Install the pinned Cloudflare publish tool
-        # An exact version from a lockfile (dev-src/.github/tools/wrangler) instead of
-        # `npx --yes wrangler@4` fetching whatever 4.x is current on every run: faster, and
-        # the same tool every time. The publish steps still retry.
-        working-directory: dev-src/.github/tools/wrangler
-        run: npm ci --no-audit --no-fund
+          cache-dependency-path: prod-src/Citely-Modernist-Next-Final/package-lock.json
 
       - name: Build prod bundle (from main)
         working-directory: prod-src/Citely-Modernist-Next-Final
@@ -101,20 +84,72 @@ jobs:
           NEXT_PUBLIC_VIEWER_PDF: 'true'
           NEXT_PUBLIC_SITE_URL: https://citelyapp.tech
           # Cloudflare Turnstile on sign-up (public key; empty = widget hidden).
-          NEXT_PUBLIC_TURNSTILE_SITE_KEY: ${{ vars.TURNSTILE_SITE_KEY }}
+          NEXT_PUBLIC_TURNSTILE_SITE_KEY: ${{ vars.PROD_TURNSTILE_SITE_KEY || vars.TURNSTILE_SITE_KEY }}
           BASE_PATH: ''
           # GitHub OAuth Apps allow exactly one callback URL each, which is why
           # there are separate PROD/DEV apps — so unlike the API URL, this is
           # NOT the same value in both builds.
           NEXT_PUBLIC_GITHUB_CLIENT_ID: ${{ vars.PROD_GITHUB_CLIENT_ID }}
-          # One Google client, many redirect URIs, so the same ID is correct
-          # in both builds.
-          NEXT_PUBLIC_GOOGLE_CLIENT_ID: ${{ vars.GOOGLE_CLIENT_ID }}
+          # Prod's own Google client once PROD_GOOGLE_CLIENT_ID is set; until then the shared one
+          # (docs/SECRET-INVENTORY.md: prod and dev must not share it).
+          NEXT_PUBLIC_GOOGLE_CLIENT_ID: ${{ vars.PROD_GOOGLE_CLIENT_ID || vars.GOOGLE_CLIENT_ID }}
           # Cloudflare Web Analytics site token (public; one site per address).
           NEXT_PUBLIC_CF_BEACON_TOKEN: ${{ vars.CF_BEACON_PROD }}
         run: |
           npm ci
           npm run build
+
+      - name: Assemble the Pages site
+        run: |
+          mkdir -p site
+          cp -r prod-src/Citely-Modernist-Next-Final/out/. site/
+          # Old citelyapp.tech/dev/... links (the page list comes from this main build, never from develop's code): a small page at each former path
+          # that forwards to the same page (query and #hash kept) on the new
+          # address. Search engines see a canonical link and noindex.
+          node prod-src/Citely-Modernist-Next-Final/scripts/dev-redirects.mjs prod-src/Citely-Modernist-Next-Final/out site/dev https://dev.citelyapp.tech
+          # .nojekyll stops Pages' Jekyll pass from dropping _next/ — the
+          # directory holding every JS and CSS asset Next.js emits.
+          touch site/.nojekyll
+          echo "--- top level ---"; ls site | head
+          echo "--- dev ---"; ls site/dev | head
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
+        with:
+          path: site
+
+  # Dev, hack and the admin console: develop's code runs here, so this job can publish to those
+  # Cloudflare projects and nothing else. It cannot publish GitHub Pages (production) and has no part in
+  # the artifact production serves.
+  develop-sites:
+    name: Build and publish dev, hack and admin (from develop)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      hack: ${{ steps.hack.outputs.present }}
+    steps:
+      - name: Checkout develop (dev source)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: develop
+          path: dev-src
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            dev-src/Citely-Modernist-Next-Final/package-lock.json
+            dev-src/.github/tools/wrangler/package-lock.json
+
+      - name: Install the pinned Cloudflare publish tool
+        # An exact version from a lockfile (dev-src/.github/tools/wrangler) instead of
+        # `npx --yes wrangler@4` fetching whatever 4.x is current on every run: faster, and
+        # the same tool every time. The publish steps still retry.
+        working-directory: dev-src/.github/tools/wrangler
+        run: npm ci --no-audit --no-fund
 
       - name: Build dev bundle (from develop)
         working-directory: dev-src/Citely-Modernist-Next-Final
@@ -126,7 +161,7 @@ jobs:
           NEXT_PUBLIC_VIEWER_PPTX: 'true'
           NEXT_PUBLIC_VIEWER_PDF: 'true'
           NEXT_PUBLIC_SITE_URL: https://dev.citelyapp.tech
-          NEXT_PUBLIC_TURNSTILE_SITE_KEY: ${{ vars.TURNSTILE_SITE_KEY }}
+          NEXT_PUBLIC_TURNSTILE_SITE_KEY: ${{ vars.DEV_TURNSTILE_SITE_KEY || vars.TURNSTILE_SITE_KEY }}
           # Its own address, so the site is served from its root.
           BASE_PATH: ''
           # Dev must never be indexed (under /dev this was implied by the path).
@@ -135,7 +170,7 @@ jobs:
           # production's copy instead of uploading another.
           NEXT_PUBLIC_FILM_URL: https://citelyapp.tech/citely-product-demo.mp4
           NEXT_PUBLIC_GITHUB_CLIENT_ID: ${{ vars.DEV_GITHUB_CLIENT_ID }}
-          NEXT_PUBLIC_GOOGLE_CLIENT_ID: ${{ vars.GOOGLE_CLIENT_ID }}
+          NEXT_PUBLIC_GOOGLE_CLIENT_ID: ${{ vars.DEV_GOOGLE_CLIENT_ID || vars.GOOGLE_CLIENT_ID }}
           NEXT_PUBLIC_CF_BEACON_TOKEN: ${{ vars.CF_BEACON_DEV }}
         run: |
           npm ci
@@ -187,6 +222,7 @@ jobs:
           NEXT_PUBLIC_VIEWER_PPTX: 'true'
           NEXT_PUBLIC_VIEWER_PDF: 'true'
           NEXT_PUBLIC_SITE_URL: https://hack.citelyapp.tech
+          NEXT_PUBLIC_SESSION_TRANSPORT: bearer
           # Every new account is approved at once here: no demo-request flow.
           NEXT_PUBLIC_OPEN_SIGNUP: 'true'
           NEXT_PUBLIC_TURNSTILE_SITE_KEY: ${{ vars.TURNSTILE_SITE_KEY }}
@@ -216,20 +252,6 @@ jobs:
           done
           echo "::error::Publishing to citely-hack failed three times"; exit 1
 
-      - name: Assemble the Pages site
-        run: |
-          mkdir -p site
-          cp -r prod-src/Citely-Modernist-Next-Final/out/. site/
-          # Old citelyapp.tech/dev/... links: a small page at each former path
-          # that forwards to the same page (query and #hash kept) on the new
-          # address. Search engines see a canonical link and noindex.
-          node dev-src/Citely-Modernist-Next-Final/scripts/dev-redirects.mjs dev-src/Citely-Modernist-Next-Final/out site/dev https://dev.citelyapp.tech
-          # .nojekyll stops Pages' Jekyll pass from dropping _next/ — the
-          # directory holding every JS and CSS asset Next.js emits.
-          touch site/.nojekyll
-          echo "--- top level ---"; ls site | head
-          echo "--- dev ---"; ls site/dev | head
-
       - name: Build the admin console (from develop)
         # Same source as dev, built a second time as the admin site: its home
         # page is the console, which signs in to each environment's API
@@ -247,7 +269,9 @@ jobs:
           BASE_PATH: ''
           NEXT_PUBLIC_NOINDEX: 'true'
           NEXT_PUBLIC_GOOGLE_CLIENT_ID: ${{ vars.GOOGLE_CLIENT_ID }}
-        run: npm run build
+        run: |
+          node -e 'const e=JSON.parse(process.env.NEXT_PUBLIC_ADMIN_ENVS||"[]"); if(!e.some(x=>x.id==="prod" && /^https:\/\//.test(x.api||""))){console.error("Admin build requires a non-empty HTTPS production API in NEXT_PUBLIC_ADMIN_ENVS");process.exit(1)}'
+          npm run build
 
       - name: Publish the admin console to Cloudflare Pages (admin.citelyapp.tech)
         working-directory: dev-src/Citely-Modernist-Next-Final
@@ -266,22 +290,21 @@ jobs:
           done
           echo "::error::Publishing to citely-admin failed three times"; exit 1
 
-      - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v5
-        with:
-          path: site
-
   deploy:
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     timeout-minutes: 15      # backstop: publishing and the smoke test normally take about a minute
-    needs: build
+    needs: [prod-site, develop-sites]
+    # The only job that may publish GitHub Pages. It checks out and runs no code at all.
+    permissions:
+      pages: write
+      id-token: write
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v5
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5
 
       - name: Smoke test both environments
         # A green deploy step doesn't prove either URL actually serves.
@@ -295,7 +318,7 @@ jobs:
         run: |
           BASE="http://citelyapp.tech"
           urls="$BASE/ $BASE/dev/ https://dev.citelyapp.tech/ https://citely-dev.pages.dev/ https://admin.citelyapp.tech/"
-          [ "${{ needs.build.outputs.hack }}" = "true" ] && urls="$urls https://hack.citelyapp.tech/"
+          [ "${{ needs.develop-sites.outputs.hack }}" = "true" ] && urls="$urls https://hack.citelyapp.tech/"
           for url in $urls; do
             # Dev is private (Citely-Modernist-Next-Final/functions/_middleware.js): both of its
             # addresses must ask for a password. A 200 means the secret is missing and dev is open.

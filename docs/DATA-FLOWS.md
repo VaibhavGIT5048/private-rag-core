@@ -7,7 +7,9 @@ drift quietly. What the code cannot show (a provider's own retention) is marked 
 ## Upload
 
 1. **Browser** sends the file to `POST /ingest/async` on the API (`api.citelyapp.tech`, dev: `dev-api`) with the
-   user's login token. Cloudflare Turnstile and the sign-in providers only see sign-in, never files.
+   user's login token. Once the API names are proxied (docs/CLOUDFLARE-FRONT.md), the request passes through Cloudflare's
+   network first, which decrypts and re-encrypts it in transit: it sees the file bytes, questions, answers, sign-in
+   details and the visitor's IP address, and caches no API response. Cloudflare Turnstile and the sign-in providers only see sign-in, never files.
 2. **API** (Oracle VM) checks type, size and the owner's storage allowance (`storage_ledger`,
    `storage_reservations`), writes the original under `data/documents/<owner>/<document>/` and a row in
    `documents` (file name, page and chunk counts). The file name is the only document detail kept in SQLite.
@@ -55,16 +57,18 @@ retention terms before promising full erasure.
 | Azure Document Intelligence | Microsoft, Central India | Whole files or page images (OCR fallback) | `AZURE_DOC_INTEL_ENDPOINT`, `AZURE_DOC_INTEL_KEY` |
 | Mistral OCR | Mistral AI | Whole PDFs and images (OCR) | `api.mistral.ai`, `MISTRAL_API_KEY` |
 | Cloudflare Workers AI | Cloudflare | Chunk text and questions, to make vectors | `api.cloudflare.com`, `CLOUDFLARE_API_TOKEN` |
+| Datadog (monitoring) | Datadog, US5 site (`us5.datadoghq.com`); no personal data, so no EU location is needed | Counts and timings only: requests by route template and status, refusals (too large, locked, rate-limited), email failures, budget warnings, dependency up or down; the VM's CPU, memory and disk; container names and memory. Never an email address, IP address, token, question, answer or document content (`tests/test_metrics.py` checks the packets). Logs, traces and process lists are switched off | `us5.datadoghq.com`, `DD_API_KEY` (on the VM only, `/opt/citely/datadog.env`), `STATSD_HOST` |
 | Jev (Typesafe) | Typesafe | File name and the first part of each file's text | `api.typesafe.ai`, `JEV_URL`, `TYPESAFE_API_KEY` |
 | Azure Communication Services | Microsoft, data location India | Recipient address and message: sign-in codes, reset links, admin notices | `ACS_PRIMARY_CONNECTION_STRING` |
 | Google sign-in | Google | Sign-in code exchange; returns the user's email | `accounts.google.com`, `oauth2.googleapis.com`, `www.googleapis.com`, `GOOGLE_CLIENT_SECRET` |
 | GitHub sign-in | GitHub | Sign-in code exchange; returns the user's email | `github.com`, `api.github.com`, `GITHUB_CLIENT_SECRET` |
 | Cloudflare Turnstile | Cloudflare | Visitor's challenge token and IP address | `challenges.cloudflare.com`, `TURNSTILE_SECRET_KEY` |
-| Cloudflare Web Analytics | Cloudflare | Page views from the visitor's browser (no account data); we read the counts back | `static.cloudflareinsights.com`, `CLOUDFLARE_ANALYTICS_TOKEN` |
+| Cloudflare Web Analytics | Cloudflare | Page views from the visitor's browser (no account data), only if the visitor accepted analytics in the cookie notice (`lib/consent.mjs`); we read the counts back | `static.cloudflareinsights.com`, `CLOUDFLARE_ANALYTICS_TOKEN` |
 | UptimeRobot | UptimeRobot | Nothing about users; we read uptime numbers | `api.uptimerobot.com`, `UPTIMEROBOT_READONLY_KEY` |
 | Google Fonts | Google | The reader's IP, when they open one of our emails | `fonts.googleapis.com` |
-| Oracle Cloud VM | Oracle, Frankfurt | Everything stored: API, SQLite, Qdrant, Redis, originals, backups, container logs | `DATABASE_URL`, `DATABASE_ADMIN_URL`, `APP_ROLE_PASSWORD`, `QDRANT_URL`, `QDRANT_API_KEY`, `REDIS_URL`, `JWT_SECRET_KEY` |
+| Oracle Cloud VM | Oracle, Frankfurt | Everything stored: API, SQLite, Qdrant, Redis, originals, backups, container logs | `DATABASE_URL`, `DATABASE_ADMIN_URL`, `APP_ROLE_PASSWORD`, `QDRANT_URL`, `QDRANT_API_KEY`, `REDIS_URL`, `REDIS_STATE_URL`, `JWT_SECRET_KEY`, `DEV_API_KEY` (dev only: the API refuses requests without it) |
 | Cloudflare Pages | Cloudflare | Dev, hack and admin sites: static files only | `ADMIN_CONSOLE_URL`, `APP_PUBLIC_URL` |
+| Cloudflare proxy (API) | Cloudflare | Every request to `api.` / `dev-api.citelyapp.tech`, in the clear inside Cloudflare while in transit: files, questions, answers, sign-in details, IP address. Not cached. Applies once the API records are proxied and `CF=on` (docs/CLOUDFLARE-FRONT.md) | `deploy/oracle/cloudflare-ips.txt` |
 | GitHub Pages | GitHub | Prod website: static files only | `vaibhavgit5048.github.io` |
 | GitHub (code and CI) | GitHub | Source, build logs, deploy secrets. A runner on the VM calls out to GitHub. No user data | none |
 
@@ -79,6 +83,7 @@ SQLite, one file per environment on the VM. Every row below is keyed by `owner_i
 | `otp_codes` | Hashed one-time codes |
 | `password_reset_tokens` | Hashed reset tokens |
 | `trusted_browsers` | Hashed tokens for remembered browsers |
+| `revoked_sessions` | SHA-256 digests of individually signed-out session tokens, retained only until their original expiry |
 | `pending_signups` | Sign-ups waiting for email verification |
 | `access_approvals` | Approved email addresses |
 | `demo_requests` | Name, email, phone and comment from the demo form (not keyed by user) |
@@ -100,12 +105,13 @@ SQLite, one file per environment on the VM. Every row below is keyed by `owner_i
 | `events` | Activity: type, user, email, country, timezone |
 | `evidence_files` | One row per document with page images |
 | `evidence_regions` | Page regions and their saved image paths |
+| `evidence_inventoried` | Which documents had their pictures inventoried (a marker, no content) |
 | `evidence_records` | Text read from those regions |
 | `evidence_jobs` | The queue of OCR jobs |
 | `extraction_charges` | OCR spend ledger |
 | `extraction_cache` | OCR results keyed by image hash |
 
-Other stores: Qdrant (chunk text and vectors, per owner), Redis (a cache of parsed documents, no persistence),
+Other stores: Qdrant (chunk text and vectors, per owner), Redis (a cache of parsed documents, no persistence), a second Redis for rate limits and cooldowns (counters only, saved to disk, each key expiring with its window; keys hold a keyed hash, never an email address or IP),
 the originals folder `data/documents/`, and container and Caddy logs on the VM.
 
 ## Gaps found while tracing
@@ -127,3 +133,7 @@ Open:
    background workers are marked as the system. Still open: SQLite (local runs and most tests) has no
    row-level security; and the identity tables (`users`, sign-in codes, `events`) are read before anyone is
    logged in, so they are guarded by application checks, not by policies.
+
+## Admin console policy
+
+Every page of `admin.citelyapp.tech` carries a Content-Security-Policy meta tag with the SHA-256 hashes of its own inline scripts (`scripts/add-admin-csp.mjs`, run by `npm run build` for the admin site). The page may connect only to itself and the environments' API origins. `frame-ancestors 'none'` is sent as a header by Cloudflare Pages (`public/_headers`). Checked in CI by `npm run test:browser:admin`.
