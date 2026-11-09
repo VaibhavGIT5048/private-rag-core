@@ -222,20 +222,25 @@ class ProductionCorsTests(unittest.TestCase):
         self.assertIn("https://citelyapp.tech", line)
 
 
-class DevHasItsOwnSignInKeys(unittest.TestCase):
-    """The dev workspace build reads its own Google client and Turnstile widget when they are set
-    (DEV_GOOGLE_CLIENT_ID, DEV_TURNSTILE_SITE_KEY), and falls back to the shared ones until they are."""
+class EachSiteHasItsOwnSignInKeys(unittest.TestCase):
+    """Today's shared settings (GOOGLE_CLIENT_ID, TURNSTILE_SITE_KEY) are the DEV values. The prod website build reads its
+    own (PROD_GOOGLE_CLIENT_ID, PROD_TURNSTILE_SITE_KEY) when they are set and falls back to the shared ones until then;
+    the dev build reads the shared ones (or its own DEV_ ones)."""
 
-    def dev_env(self):
-        jobs = load(WORKFLOWS / "deploy-frontend.yml")["jobs"]
-        for job in jobs.values():
+    def build_env(self, client_var):
+        for job in load(WORKFLOWS / "deploy-frontend.yml")["jobs"].values():
             for step in steps_of(job):
                 env = step.get("env") or {}
-                if env.get("NEXT_PUBLIC_GITHUB_CLIENT_ID") == "${{ vars.DEV_GITHUB_CLIENT_ID }}":
+                if env.get("NEXT_PUBLIC_GITHUB_CLIENT_ID") == "${{ vars.%s }}" % client_var:
                     return env
-        self.fail("dev build step not found")
+        self.fail(f"build step for {client_var} not found")
+
+    def test_prod_prefers_its_own_google_client_and_turnstile_widget(self):
+        env = self.build_env("PROD_GITHUB_CLIENT_ID")
+        self.assertEqual(env["NEXT_PUBLIC_GOOGLE_CLIENT_ID"], "${{ vars.PROD_GOOGLE_CLIENT_ID || vars.GOOGLE_CLIENT_ID }}")
+        self.assertEqual(env["NEXT_PUBLIC_TURNSTILE_SITE_KEY"], "${{ vars.PROD_TURNSTILE_SITE_KEY || vars.TURNSTILE_SITE_KEY }}")
 
     def test_dev_prefers_its_own_google_client_and_turnstile_widget(self):
-        env = self.dev_env()
+        env = self.build_env("DEV_GITHUB_CLIENT_ID")
         self.assertEqual(env["NEXT_PUBLIC_GOOGLE_CLIENT_ID"], "${{ vars.DEV_GOOGLE_CLIENT_ID || vars.GOOGLE_CLIENT_ID }}")
         self.assertEqual(env["NEXT_PUBLIC_TURNSTILE_SITE_KEY"], "${{ vars.DEV_TURNSTILE_SITE_KEY || vars.TURNSTILE_SITE_KEY }}")

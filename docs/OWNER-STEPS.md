@@ -75,26 +75,26 @@ DIFFERENT, never values).
 
 ---
 
-## 3. Give dev its own keys
+## 3. Separate the keys (today's keys become dev; make new ones for prod)
 
-Start from the compare script's `SAME SECRET` lines. For each one, **create a new key for dev** and leave prod's key alone (prod keeps running).
-Edit `/opt/citely/env/dev/app.env` (`sudo -u github-runner nano ...`), then redeploy dev (Actions, Deploy backend to Oracle, Run workflow, target dev),
-check dev works, and run the compare script again. Prod is never touched.
+Decision: the keys in use now stay as the **dev** keys. For each secret in the table, **create a new key for prod**, named `citely-prod`, and put it
+in `/opt/citely/env/prod/app.env` (as the prod runner user once the split is done; before that, `sudo -u github-runner nano ...`). Prod keeps running
+on the old keys until its next deploy, so do all the prod values first, then deploy prod once, check it, and run the compare script. Dev is never touched.
 
-Name every new key with `citely-dev` so the provider's dashboard shows which is which.
+Exception worth considering: `JWT_SECRET_KEY`. A new prod secret signs every prod user out once. If you prefer not to, give **dev** the new one instead.
 
-| Secret | How to get a dev one |
+| Secret | How to get the new (prod) one |
 |---|---|
 | `JWT_SECRET_KEY` | **First.** `python3 -c "import secrets; print(secrets.token_urlsafe(48))"`. Dev users are signed out once; that is fine |
-| Azure OpenAI | Best: a second Azure OpenAI or Foundry resource `citely-dev` with the same model deployment name, its own quota and budget alert. Minimum: the resource's **Key 2** for dev and **Key 1** for prod (then regenerating Key 2 revokes dev only) |
+| Azure OpenAI | Best: a second Azure OpenAI or Foundry resource `citely-prod` with the same model deployment name, its own quota and budget alert. Minimum: the resource's **Key 2** for dev and **Key 1** for prod (then regenerating Key 2 revokes dev only) |
 | Azure Document Intelligence | Same idea: Key 1 for prod, Key 2 for dev (or a second resource) |
 | Azure Communication Services | Key: primary for prod, secondary for dev. The sender address stays `hello@citelyapp.tech` |
-| Mistral | console.mistral.ai, **API keys, Create new key**, name `citely-dev` |
-| Cloudflare Workers AI | Cloudflare dashboard, **My Profile, API Tokens, Create Token**, custom, permission **Account: Workers AI**, name `citely-dev` |
-| TypeSafe | Their dashboard, a second key named `citely-dev` (ask them if keys cannot be named) |
-| Turnstile (sign-up check) | Cloudflare, **Turnstile, Add widget** `citely-dev`, hostname `dev.citelyapp.tech`. Secret goes in dev's `app.env`; the **site key** goes in a GitHub variable `DEV_TURNSTILE_SITE_KEY` (the dev build already reads it, with a fallback, from this branch) |
-| GitHub sign-in | A second OAuth app `citely-dev` (the dev build already uses `DEV_GITHUB_CLIENT_ID`); its secret into dev's `app.env` |
-| Google sign-in | A second OAuth client `citely-dev` for the **dev workspace**: set GitHub variable `DEV_GOOGLE_CLIENT_ID` and its secret in dev's `app.env`. **The admin console cannot use two clients yet**: it signs in to both environments with one client id (`lib/admin.ts`), so until that is changed the admin console's Google button on dev would fail with the new client. Tell me when you are ready, and I make the console pick the client per environment |
+| Mistral | console.mistral.ai, **API keys, Create new key**, name `citely-prod` |
+| Cloudflare Workers AI | Cloudflare dashboard, **My Profile, API Tokens, Create Token**, custom, permission **Account: Workers AI**, name `citely-prod` |
+| TypeSafe | Their dashboard, a second key named `citely-prod` (ask them if keys cannot be named) |
+| Turnstile (sign-up check) | Cloudflare, **Turnstile, Add widget** `citely-prod`, hostname `citelyapp.tech`. The secret goes in prod's `app.env`; the **site key** goes in a GitHub variable `PROD_TURNSTILE_SITE_KEY` (the prod build reads it, falling back to the shared one until it is set). Today's widget stays as dev's |
+| GitHub sign-in | Prod and dev already have separate OAuth apps for the website (`PROD_GITHUB_CLIENT_ID`, `DEV_GITHUB_CLIENT_ID`). Check that the **secrets** in each `app.env` are different too; if prod's is the dev app's secret, make a new prod OAuth app `citely-prod` and update `PROD_GITHUB_CLIENT_ID` |
+| Google sign-in | A new OAuth client `citely-prod` (redirect `https://citelyapp.tech/...`): its id into GitHub variable `PROD_GOOGLE_CLIENT_ID`, its secret into prod's `app.env`. Today's client stays as dev's. **The admin console cannot use two clients yet**: it signs in to both environments with the one shared `GOOGLE_CLIENT_ID`, so its Google button would fail on prod until I change the console to pick the client per environment. Tell me when you are ready |
 | `CLOUDFLARE_ANALYTICS_TOKEN` (GitHub) | Two tokens (read analytics), stored as **environment secrets** in `oracle-dev` and `oracle-prod` (part 4), then delete the repository-level one |
 
 **Send me:** the compare script's final table, which must show zero `SAME SECRET` lines.

@@ -84,15 +84,15 @@ jobs:
           NEXT_PUBLIC_VIEWER_PDF: 'true'
           NEXT_PUBLIC_SITE_URL: https://citelyapp.tech
           # Cloudflare Turnstile on sign-up (public key; empty = widget hidden).
-          NEXT_PUBLIC_TURNSTILE_SITE_KEY: ${{ vars.TURNSTILE_SITE_KEY }}
+          NEXT_PUBLIC_TURNSTILE_SITE_KEY: ${{ vars.PROD_TURNSTILE_SITE_KEY || vars.TURNSTILE_SITE_KEY }}
           BASE_PATH: ''
           # GitHub OAuth Apps allow exactly one callback URL each, which is why
           # there are separate PROD/DEV apps — so unlike the API URL, this is
           # NOT the same value in both builds.
           NEXT_PUBLIC_GITHUB_CLIENT_ID: ${{ vars.PROD_GITHUB_CLIENT_ID }}
-          # One Google client, many redirect URIs, so the same ID is correct
-          # in both builds.
-          NEXT_PUBLIC_GOOGLE_CLIENT_ID: ${{ vars.GOOGLE_CLIENT_ID }}
+          # Prod's own Google client once PROD_GOOGLE_CLIENT_ID is set; until then the shared one
+          # (docs/SECRET-INVENTORY.md: prod and dev must not share it).
+          NEXT_PUBLIC_GOOGLE_CLIENT_ID: ${{ vars.PROD_GOOGLE_CLIENT_ID || vars.GOOGLE_CLIENT_ID }}
           # Cloudflare Web Analytics site token (public; one site per address).
           NEXT_PUBLIC_CF_BEACON_TOKEN: ${{ vars.CF_BEACON_PROD }}
         run: |

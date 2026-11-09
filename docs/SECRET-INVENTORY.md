@@ -54,18 +54,20 @@ Never write a value in this file, in chat, or in a screenshot.
 
 ## D. Plan to separate everything
 
-1. **Today:** run `sudo scripts/compare-env-secrets.sh` on the VM and paste only the table (names and verdicts). Every `SAME` secret
-   gets a new, different key for **dev** (dev is the lower-value environment; prod keeps its key so it has no downtime).
-2. **Rotate order** (most dangerous first): `JWT_SECRET_KEY` (dev) > `GOOGLE_CLIENT_SECRET` (new dev OAuth client) >
-   Azure OpenAI > Doc Intelligence > Mistral > Workers AI token > TypeSafe > Communication Services > Turnstile.
-   For each: create the dev key in the provider's dashboard with `citely-dev` in its name, edit
-   `/opt/citely/env/dev/app.env` on the VM, redeploy dev, check it works, **then revoke nothing on prod**. Name the prod key
-   `citely-prod` so the dashboard shows which is which.
-3. **GitHub:** create environment secrets for `oracle-dev` and `oracle-prod` (Settings, Environments) and delete the
-   repository-level copy once both are set.
-4. **Prove it:** re-run the compare script: zero `SAME` secrets. Revoke the dev key at a provider and confirm prod still works.
-5. **Keep it true:** the startup check (`APP/security/environment.py`) refuses to start prod with a key that carries the dev
-   name, a dev address or a missing secret; the compare script is part of the release checklist.
+Decision (9 November 2026): **the keys in use today become the dev keys. New keys are made for prod.**
+
+1. **Make a new key for prod** at each provider (list in part A), named `citely-prod`. Put the new values in `/opt/citely/env/prod/app.env`.
+   A container reads its settings only when it is created, so prod keeps using the old (now dev) keys **until the next prod deploy**: the
+   promotion, or a manual run of the prod deploy. Do the swap in one go, check prod works, and only then (never before) consider the old key dev-only.
+2. **Order** (most dangerous first): `JWT_SECRET_KEY` > Azure OpenAI > Doc Intelligence > Mistral > Workers AI token > TypeSafe >
+   Communication Services > Turnstile > OAuth clients.
+3. **`JWT_SECRET_KEY` exception:** a new prod secret signs every prod user out once. If you would rather not do that, keep prod's and give
+   **dev** the new one instead (dev users signing in again is harmless). Either way the two must differ.
+4. **GitHub:** environment secrets for `oracle-dev` and `oracle-prod` (Settings, Environments); delete the repository-level copy once both are set.
+5. **Prove it:** run `scripts/compare-env-secrets.sh` on the VM after the prod deploy: zero `SAME SECRET` lines. Then revoke a dev key at a provider
+   and confirm prod still works.
+6. **Keep it true:** the startup check (`APP/security/environment.py`) refuses to start with the wrong environment's file or a missing secret;
+   the compare script is part of the release checklist.
 
 ## E. Where a new secret goes
 
