@@ -1,4 +1,4 @@
-"""Checks or applies the alerts in deploy/datadog/monitors.json (Datadog; the site is DD_SITE, default datadoghq.com, the US site).
+"""Checks or applies the alerts in deploy/datadog/monitors.json (Datadog; the site is DD_SITE, default us5.datadoghq.com, the US5 site).
 
     python scripts/datadog_monitors.py --check     validate the file (CI runs this; no network)
     python scripts/datadog_monitors.py --apply     create or update the alerts
@@ -24,7 +24,7 @@ SITE = re.compile(r"(us3\.|us5\.|ap1\.|ap2\.)?datadoghq\.(com|eu)")
 def api_base(env=None) -> str:
     """The API address of this account's Datadog site. DD_SITE must be a real Datadog site: the keys are sent
     there, so anything else is refused rather than guessed."""
-    site = (os.environ if env is None else env).get("DD_SITE", "datadoghq.com").strip()
+    site = (os.environ if env is None else env).get("DD_SITE", "us5.datadoghq.com").strip()
     if not SITE.fullmatch(site):
         raise SystemExit(f"DD_SITE '{site}' is not a Datadog site (datadoghq.com, datadoghq.eu, us3., us5., ap1., ap2.)")
     return f"https://api.{site}"

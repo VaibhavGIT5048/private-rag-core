@@ -18,7 +18,7 @@ screenshot. Each step says what to send back to me (only ever names, verdicts or
 
 You have claimed the free tier. Do these in order.
 
-**1a. Site.** Your account is on the US site (`app.datadoghq.com`), so the repo is set to `datadoghq.com` (the agent in
+**1a. Site.** Your account is on the US5 site (`app.us5.datadoghq.com`, found by testing the key), so the repo is set to `us5.datadoghq.com` (the agent in
 `compose.monitoring.yml`, and the alert script, which reads `DD_SITE` and defaults to it). Only counts and timings are sent, never personal data
 (`tests/test_metrics.py` checks the packets), so no EU location is needed. If you ever want EU residency anyway, a new free account on
 `app.datadoghq.eu` takes minutes: tell me and I switch the one setting back.
@@ -45,7 +45,7 @@ docker ps --format '{{.Names}} {{.Status}}' | grep -E 'datadog|docker-proxy'    
 docker exec citely-monitoring-datadog-1 agent status 2>&1 | grep -E 'API Key|Site|Status' | head
 exit
 ```
-The status must say the API key is valid and the site is `datadoghq.com`. If `monitoring.sh` is not in that folder yet (the branch
+The status must say the API key is valid and the site is `us5.datadoghq.com`. If `monitoring.sh` is not in that folder yet (the branch
 is not merged), copy `deploy/oracle/{monitoring.sh,compose.monitoring.yml}` from your Mac with `scp` into a temporary folder and run it there.
 
 **1e. See data arrive** (takes a few minutes): Datadog, **Infrastructure, Host Map** shows the host `citely-oracle-vm`.

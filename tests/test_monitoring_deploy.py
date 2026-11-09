@@ -1,6 +1,6 @@
 """The monitoring agent and the alerts, as files that can be checked.
 
-- The agent runs beside the apps on the VM, reports to the Datadog site named in the compose file (US: datadoghq.com), publishes no
+- The agent runs beside the apps on the VM, reports to the Datadog site named in the compose file (US5: us5.datadoghq.com), publishes no
   port, and reads Docker only through a read-only socket proxy (a raw docker.sock mount is
   root on the host).
 - The alerts live in the repository (deploy/datadog/monitors.json), so they are reviewed,
@@ -32,10 +32,10 @@ class AgentComposeTest(unittest.TestCase):
         for name, service in compose()["services"].items():
             self.assertNotIn("ports", service, name)
 
-    def test_the_agent_reports_to_the_us_site_the_account_is_on_with_a_key_read_from_the_vm_not_the_repository(self):
+    def test_the_agent_reports_to_the_us5_site_the_account_is_on_with_a_key_read_from_the_vm_not_the_repository(self):
         agent = compose()["services"]["datadog"]
         env = agent["environment"]
-        self.assertEqual(env["DD_SITE"], "datadoghq.com")
+        self.assertEqual(env["DD_SITE"], "us5.datadoghq.com")
         self.assertNotIn("DD_API_KEY", env)                          # never a literal in this file
         self.assertIn("/opt/citely/datadog.env", json.dumps(agent["env_file"]))
 
@@ -160,7 +160,7 @@ class ApplyScriptTest(unittest.TestCase):
     def test_it_uses_the_api_of_the_site_the_agent_reports_to(self):
         with patch.dict("os.environ", {}, clear=False):
             os.environ.pop("DD_SITE", None)
-            self.assertEqual(self.mod.api_base(), "https://api.datadoghq.com")
+            self.assertEqual(self.mod.api_base(), "https://api.us5.datadoghq.com")
         agent_site = compose()["services"]["datadog"]["environment"]["DD_SITE"]
         self.assertEqual(self.mod.api_base({"DD_SITE": agent_site}), f"https://api.{agent_site}")
 
