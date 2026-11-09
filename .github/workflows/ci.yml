@@ -459,6 +459,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write       # the called image job signs the build attestation; a caller must grant
+      attestations: write   # whatever its called workflow asks for, or the run cannot start
     uses: ./.github/workflows/deploy-oracle.yml
     with:
       target: dev
@@ -477,6 +479,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write       # the called image job signs the build attestation; a caller must grant
+      attestations: write   # whatever its called workflow asks for, or the run cannot start
     uses: ./.github/workflows/deploy-oracle.yml
     with:
       target: prod

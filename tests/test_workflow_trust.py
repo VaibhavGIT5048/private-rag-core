@@ -179,10 +179,22 @@ class ProvenanceTests(unittest.TestCase):
         self.assertTrue(attest["with"]["push-to-registry"])
         self.assertEqual(attest.get("if"), "inputs.target == 'dev'")
 
+    CALLERS = {("ci.yml", "deploy-dev"), ("ci.yml", "deploy-prod")}   # reusable-workflow calls: they must grant what the callee asks
+
+    def test_the_deploy_callers_grant_what_the_image_job_asks_for_and_only_run_on_pushes(self):
+        """A called workflow cannot ask for more than its caller allows, or the whole run fails to start."""
+        jobs = load(WORKFLOWS / "ci.yml")["jobs"]
+        asked = self.image_job()["permissions"]
+        for name in ("deploy-dev", "deploy-prod"):
+            granted = jobs[name]["permissions"]
+            for permission, level in asked.items():
+                self.assertEqual(granted.get(permission), level, f"{name} must grant {permission}: {level}")
+            self.assertIn("github.event_name == 'push'", " ".join(str(jobs[name]["if"]).split()))
+
     def test_only_the_image_job_may_write_attestations(self):
         for path, workflow in every():
             for name, job in workflow["jobs"].items():
-                if (path.name, name) == ("deploy-oracle.yml", "image"):
+                if (path.name, name) == ("deploy-oracle.yml", "image") or (path.name, name) in self.CALLERS:
                     continue
                 perms = job.get("permissions") or {}
                 self.assertNotIn(perms.get("attestations"), ("write",), f"{path.name}/{name}")
