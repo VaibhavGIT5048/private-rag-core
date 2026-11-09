@@ -120,13 +120,13 @@ class DeployUsesThemTests(unittest.TestCase):
         self.assertIn('caddyfile > "$CADDY_CONF/Caddyfile', self.script)
         self.assertNotRegex(self.script, r'install -m 644 "\$HERE/Caddyfile"')
 
-    def test_each_environment_has_its_own_switch_and_it_starts_off(self):
-        for line in re.findall(r"^\s+(?:dev|prod\))?.*HOST=.*$", self.script, re.M):
-            pass
+    def test_each_environment_has_its_own_switch_dev_is_on_and_prod_is_still_off(self):
+        """Dev goes first (9 November 2026). Prod stays off until its website has the policy that names Cloudflare
+        and its API record is proxied: switching it on earlier takes prod's API offline."""
         dev = re.search(r"^\s*dev\)\s.*$", self.script, re.M).group(0)
         prod = re.search(r"^\s*prod\)\s.*$", self.script, re.M).group(0)
-        for line in (dev, prod):
-            self.assertIn("CF=off", line)
+        self.assertIn("CF=on", dev)
+        self.assertIn("CF=off", prod)
 
     def test_the_switch_reaches_the_site_block(self):
         self.assertRegex(self.script, r'site_block "\$HOST" "\$API_ALIAS" "\$TARGET" "\$DEV_API_KEY" "\$CF"')

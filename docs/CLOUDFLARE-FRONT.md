@@ -21,6 +21,15 @@ What the code already does (`deploy/oracle/`, tested in `tests/test_cloudflare_e
 
 What only you can do is below. **Do dev first, then prod. Never switch `CF=on` before the DNS step is working: that takes the API offline.**
 
+## Order for this VM (decided 9 November 2026): dev first, firewall last
+
+Dev and prod share ONE VM and one address (`89.168.111.203`), so the firewall step (section 4) affects both. Because of that:
+
+1. **Move the zone** to Cloudflare (section 2). Proxy **only `dev-api`**. Leave **`api` as DNS only** (grey cloud) for now.
+2. **Dev `CF=on`** (section 3): Caddy then refuses any dev-api connection that did not come through Cloudflare. Dev is switched on in `deploy.sh`.
+3. **Do NOT restrict ports 80/443 yet.** Prod's `api` record is still DNS only, so a firewall limited to Cloudflare's ranges would take prod's API offline.
+4. After the prod promotion (its website then carries the policy text that names Cloudflare), proxy `api`, set prod `CF=on`, and only then lock the firewall.
+
 ## 0. Before anything
 
 - **Privacy:** once proxied, Cloudflare decrypts every API request: questions, answers, sign-in details and uploaded document bytes pass
