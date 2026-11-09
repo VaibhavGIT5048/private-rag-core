@@ -88,13 +88,13 @@ Exception worth considering: `JWT_SECRET_KEY`. A new prod secret signs every pro
 | `JWT_SECRET_KEY` | **First.** `python3 -c "import secrets; print(secrets.token_urlsafe(48))"`. Dev users are signed out once; that is fine |
 | Azure OpenAI | Best: a second Azure OpenAI or Foundry resource `citely-prod` with the same model deployment name, its own quota and budget alert. Minimum: the resource's **Key 2** for dev and **Key 1** for prod (then regenerating Key 2 revokes dev only) |
 | Azure Document Intelligence | Same idea: Key 1 for prod, Key 2 for dev (or a second resource) |
-| Azure Communication Services | Key: primary for prod, secondary for dev. The sender address stays `hello@citelyapp.tech` |
+| Azure Communication Services | **Accepted as shared for now** (docs/SECRET-INVENTORY.md, part F). To split later: the secondary connection string for one environment. The sender address stays `hello@citelyapp.tech` |
 | Mistral | console.mistral.ai, **API keys, Create new key**, name `citely-prod` |
 | Cloudflare Workers AI | Cloudflare dashboard, **My Profile, API Tokens, Create Token**, custom, permission **Account: Workers AI**, name `citely-prod` |
 | TypeSafe | Their dashboard, a second key named `citely-prod` (ask them if keys cannot be named) |
 | Turnstile (sign-up check) | Cloudflare, **Turnstile, Add widget** `citely-prod`, hostname `citelyapp.tech`. The secret goes in prod's `app.env`; the **site key** goes in a GitHub variable `PROD_TURNSTILE_SITE_KEY` (the prod build reads it, falling back to the shared one until it is set). Today's widget stays as dev's |
 | GitHub sign-in | Prod and dev already have separate OAuth apps for the website (`PROD_GITHUB_CLIENT_ID`, `DEV_GITHUB_CLIENT_ID`). Check that the **secrets** in each `app.env` are different too; if prod's is the dev app's secret, make a new prod OAuth app `citely-prod` and update `PROD_GITHUB_CLIENT_ID` |
-| Google sign-in | A new OAuth client `citely-prod` (redirect `https://citelyapp.tech/...`): its id into GitHub variable `PROD_GOOGLE_CLIENT_ID`, its secret into prod's `app.env`. Today's client stays as dev's. **The admin console cannot use two clients yet**: it signs in to both environments with the one shared `GOOGLE_CLIENT_ID`, so its Google button would fail on prod until I change the console to pick the client per environment. Tell me when you are ready |
+| Google sign-in | **Accepted as shared for now** (docs/SECRET-INVENTORY.md, part F). Nothing to do. To split later: a new OAuth client `citely-prod`, GitHub variable `PROD_GOOGLE_CLIENT_ID`, and a change to the admin console so it picks the client per environment |
 | `CLOUDFLARE_ANALYTICS_TOKEN` (GitHub) | Two tokens (read analytics), stored as **environment secrets** in `oracle-dev` and `oracle-prod` (part 4), then delete the repository-level one |
 
 **Send me:** the compare script's final table, which must show zero `SAME SECRET` lines.
