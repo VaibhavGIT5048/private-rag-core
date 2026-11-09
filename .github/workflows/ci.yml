@@ -17,8 +17,8 @@ name: CI
 #
 # The API image is checked on the pull request (arm64, tagged by the hash of the files it is
 # built from: .github/scripts/image-tag.sh) but never published from there. The dev deploy
-# builds the image that ships and signs a build attestation for it; the same digest then goes
-# to prod, which verifies the attestation first. So no pull request can put an image in the
+# builds the image that ships and pushes it itself; the same digest then goes to prod, which
+# refuses a digest that did not run healthy on dev. So no pull request can put an image in the
 # registry for a deploy to trust.
 
 on:
@@ -459,8 +459,6 @@ jobs:
     permissions:
       contents: read
       packages: write
-      id-token: write       # the called image job signs the build attestation; a caller must grant
-      attestations: write   # whatever its called workflow asks for, or the run cannot start
     uses: ./.github/workflows/deploy-oracle.yml
     with:
       target: dev
@@ -479,8 +477,6 @@ jobs:
     permissions:
       contents: read
       packages: write
-      id-token: write       # the called image job signs the build attestation; a caller must grant
-      attestations: write   # whatever its called workflow asks for, or the run cannot start
     uses: ./.github/workflows/deploy-oracle.yml
     with:
       target: prod

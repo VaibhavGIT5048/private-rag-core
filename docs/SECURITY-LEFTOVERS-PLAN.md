@@ -137,6 +137,15 @@ prod dry run that verifies it (the prod run can be a dispatch with a verified ex
 
 ---
 
+**Outcome (9 November 2026).** Steps 1 (pull requests never push) is built. Steps 2 and 3 (build attestation, and prod verifying it) could not
+work: on the first real run GitHub answered "Feature not available for user-owned private repositories. To enable this feature, please
+make this repository public." So no job asks for `id-token` or `attestations`, and the dev deploy always builds the image it ships (it no
+longer reuses an existing tag, since nothing could prove who pushed it). The remaining controls are: pull requests cannot push, only
+develop and main workflows hold `packages: write`, deploys use the digest, and prod refuses a digest that is not the one that ran on dev.
+Revisit if the repository moves to an organisation on a plan that offers attestations (or `cosign` with a repository key could be added).
+
+---
+
 ## S5. Admin console Content-Security-Policy
 
 **Owner decision:** none. **Codex:** the whole plan in `docs/ADMIN-CSP-PLAN.md`.

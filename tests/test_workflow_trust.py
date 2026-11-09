@@ -141,12 +141,17 @@ class FrontendTrustTests(unittest.TestCase):
         self.assertEqual(text.count("NEXT_PUBLIC_SESSION_TRANSPORT: bearer"), 1)
 
 
-class ProvenanceTests(unittest.TestCase):
-    """Pull requests never publish an image; the image a deploy runs carries a signed statement that our
-    build made it, and prod checks that statement before anything is deployed."""
+class ImagePublishingTests(unittest.TestCase):
+    """Who can put an image in the registry. Pull requests never can; the dev deploy builds and pushes the image it
+    ships (never reusing a tag it did not just build); prod never builds or pushes and only takes the digest that ran on dev.
 
-    def pull_request_jobs(self):
-        return {n: j for n, j in load(WORKFLOWS / "ci.yml")["jobs"].items() if "uses" not in j}
+    GitHub build attestations would add a signed "our workflow built this" proof, but GitHub does not offer them for a
+    private repository on a personal account ("Feature not available for user-owned private repositories", seen on the
+    first real run). So no job here asks for id-token or attestations; the controls are the ones below plus the -devok
+    digest check (DeployByDigestTests)."""
+
+    def image_job(self):
+        return load(WORKFLOWS / "deploy-oracle.yml")["jobs"]["image"]
 
     def test_no_pull_request_job_can_write_packages(self):
         ci = load(WORKFLOWS / "ci.yml")
@@ -168,18 +173,10 @@ class ProvenanceTests(unittest.TestCase):
         for name in ("deploy-dev", "deploy-prod"):
             self.assertIn("github.event_name == 'push'", " ".join(str(load(WORKFLOWS / "ci.yml")["jobs"][name]["if"]).split()))
 
-    def image_job(self):
-        return load(WORKFLOWS / "deploy-oracle.yml")["jobs"]["image"]
-
-    def test_the_image_job_attests_the_digest_with_exactly_the_two_extra_permissions(self):
-        job = self.image_job()
-        self.assertEqual(job["permissions"], {"contents": "read", "packages": "write", "id-token": "write", "attestations": "write"})
-        attest = next(s for s in steps_of(job) if str(s.get("uses", "")).startswith("actions/attest-build-provenance@"))
-        self.assertIn("digest", attest["with"]["subject-digest"])
-        self.assertTrue(attest["with"]["push-to-registry"])
-        self.assertEqual(attest.get("if"), "inputs.target == 'dev'")
-
-    CALLERS = {("ci.yml", "deploy-dev"), ("ci.yml", "deploy-prod")}   # reusable-workflow calls: they must grant what the callee asks
+    def test_the_image_job_asks_for_nothing_beyond_reading_and_publishing_packages(self):
+        self.assertEqual(self.image_job()["permissions"], {"contents": "read", "packages": "write"})
+        text = yaml.safe_dump(self.image_job())
+        self.assertNotIn("attest", text)
 
     def test_the_deploy_callers_grant_what_the_image_job_asks_for_and_only_run_on_pushes(self):
         """A called workflow cannot ask for more than its caller allows, or the whole run fails to start."""
@@ -191,31 +188,28 @@ class ProvenanceTests(unittest.TestCase):
                 self.assertEqual(granted.get(permission), level, f"{name} must grant {permission}: {level}")
             self.assertIn("github.event_name == 'push'", " ".join(str(jobs[name]["if"]).split()))
 
-    def test_only_the_image_job_may_write_attestations(self):
+    def test_no_ci_or_deploy_job_holds_the_right_to_sign_or_attest(self):
         for path, workflow in every():
+            if path.name not in ("ci.yml", "deploy-oracle.yml"):
+                continue
             for name, job in workflow["jobs"].items():
-                if (path.name, name) == ("deploy-oracle.yml", "image") or (path.name, name) in self.CALLERS:
-                    continue
                 perms = job.get("permissions") or {}
                 self.assertNotIn(perms.get("attestations"), ("write",), f"{path.name}/{name}")
-                if path.name in ("ci.yml", "deploy-oracle.yml"):
-                    self.assertNotEqual(perms.get("id-token"), "write", f"{path.name}/{name}")
+                self.assertNotEqual(perms.get("id-token"), "write", f"{path.name}/{name}")
 
-    def test_prod_verifies_the_attestation_before_the_deploy_job_can_start(self):
-        workflow = load(WORKFLOWS / "deploy-oracle.yml")
-        job = workflow["jobs"]["image"]
-        names = [s.get("name", "") for s in steps_of(job)]
-        verify = next(s for s in steps_of(job) if "gh attestation verify" in str(s.get("run", "")) and s.get("if") == "inputs.target == 'prod'")
-        self.assertIn("--owner VaibhavGIT5048", verify["run"])
-        self.assertIn("oci://$IMAGE@$DIGEST", verify["run"])
-        self.assertLess(steps_of(job).index(verify), len(names))
-        self.assertIn("image", workflow["jobs"]["deploy"]["needs"] if isinstance(workflow["jobs"]["deploy"]["needs"], list) else [workflow["jobs"]["deploy"]["needs"]])
-        digest_at = next(i for i, s in enumerate(steps_of(job)) if s.get("id") == "digest")
-        self.assertGreater(steps_of(job).index(verify), digest_at)
+    def test_dev_always_builds_the_image_it_deploys_and_never_reuses_an_existing_tag(self):
+        steps = steps_of(self.image_job())
+        self.assertFalse(any(s.get("id") == "exists" for s in steps), "a tag someone else pushed must not be reused")
+        build = next(s for s in steps if str(s.get("uses", "")).startswith("docker/build-push-action"))
+        push = next(s for s in steps if s.get("name") == "Push it")
+        for step in (build, push, next(s for s in steps if s.get("name") == "Prove the image works")):
+            self.assertEqual(step.get("if"), "inputs.target == 'dev'", step.get("name"))
 
-    def test_dev_reuses_an_existing_image_only_if_its_attestation_verifies(self):
-        step = next(s for s in steps_of(self.image_job()) if s.get("id") == "exists")
-        self.assertIn("gh attestation verify", step["run"])
+    def test_prod_never_builds_or_pushes(self):
+        for step in steps_of(self.image_job()):
+            builds = str(step.get("uses", "")).startswith("docker/build-push-action") or "docker push" in str(step.get("run", ""))
+            if builds:
+                self.assertEqual(step.get("if"), "inputs.target == 'dev'", step.get("name"))
 
 
 if __name__ == "__main__":
