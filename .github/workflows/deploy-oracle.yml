@@ -191,7 +191,9 @@ jobs:
       github.event_name != 'pull_request' &&
       ((inputs.target == 'dev' && github.ref == 'refs/heads/develop') ||
        (inputs.target == 'prod' && github.ref == 'refs/heads/main'))
-    runs-on: [self-hosted, linux, ARM64, citely-oracle]
+    # One runner per environment, each its own Linux user (docs/VM-RUNNER-SPLIT.md): the dev deploy
+    # cannot read prod's config folder, and the prod deploy never runs on the dev runner.
+    runs-on: ${{ inputs.target == 'prod' && fromJSON('["self-hosted","linux","ARM64","citely-oracle-prod"]') || fromJSON('["self-hosted","linux","ARM64","citely-oracle"]') }}
     timeout-minutes: 20
     # Production can also require approval: Settings → Environments → oracle-prod.
     environment:

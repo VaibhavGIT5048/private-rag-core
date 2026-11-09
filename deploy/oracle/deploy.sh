@@ -56,6 +56,10 @@ done
 # ubuntu). Otherwise the app could not write rag.db or a single upload.
 [ "$(stat -c %u "$DATA_ROOT/app-data")" = 1000 ] \
   || fail "$DATA_ROOT/app-data must be owned by uid 1000 (sudo chown -R 1000:1000 $DATA_ROOT/app-data)"
+# Each environment's config folder belongs to its own runner user (docs/VM-RUNNER-SPLIT.md). Another user's
+# folder means this deploy is on the wrong runner: stop before reading or changing anything.
+[ "$(stat -c %U "$CONFIG_ROOT")" = "$(id -un)" ] \
+  || fail "$CONFIG_ROOT belongs to $(stat -c %U "$CONFIG_ROOT"), not $(id -un): each environment deploys on its own runner"
 [ -r "$CONFIG_ROOT/app.env" ] || fail "$CONFIG_ROOT/app.env is missing (the environment's settings and secrets)"
 [ "$(stat -c %a "$CONFIG_ROOT/app.env")" = 600 ] || fail "$CONFIG_ROOT/app.env must be mode 600"
 # This file must be this environment's own (a prod file copied onto dev, or the reverse, must stop here, before

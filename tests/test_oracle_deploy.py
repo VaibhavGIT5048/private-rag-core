@@ -191,3 +191,19 @@ class OracleRlsDeployTests(unittest.TestCase):
         every = self.script + self.compose + "".join(p.read_text() for p in (ORACLE / "settings").glob("*.env"))
         for name in ("CITELY_PG_SET_ROLE", "CITELY_PG_SERVICE_BY_DEFAULT", "CITELY_PG_SCHEMA_PER_DB_PATH"):
             self.assertNotIn(name, every, name)
+
+
+class RunnerOwnershipTests(unittest.TestCase):
+    """Dev and prod deploy as different Linux users (docs/VM-RUNNER-SPLIT.md). A deploy that finds the
+    environment's config folder owned by someone else stops before it reads or changes anything."""
+
+    def setUp(self):
+        self.text = (ORACLE / "deploy.sh").read_text()
+
+    def test_deploy_refuses_a_config_folder_owned_by_another_user(self):
+        self.assertIn('stat -c %U "$CONFIG_ROOT"', self.text)
+        self.assertIn('$(id -un)', self.text)
+        self.assertLess(self.text.index('stat -c %U "$CONFIG_ROOT"'), self.text.index('[ -r "$CONFIG_ROOT/app.env" ]'))
+
+    def test_the_message_names_the_runner_to_use(self):
+        self.assertIn("deploys on its own runner", self.text)

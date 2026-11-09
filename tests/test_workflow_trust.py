@@ -15,6 +15,7 @@ import yaml
 
 WORKFLOWS = Path(__file__).resolve().parent.parent / ".github" / "workflows"
 RUNNER_LABEL = "citely-oracle"
+PROD_RUNNER_LABEL = "citely-oracle-prod"
 
 
 def load(path: Path) -> dict:
@@ -57,11 +58,23 @@ class RunnerTests(unittest.TestCase):
     def test_only_the_deploy_workflow_names_the_runner(self):
         for path, _ in every():
             if path.name != "deploy-oracle.yml":
-                self.assertNotIn(RUNNER_LABEL, path.read_text(), path.name)
+                self.assertNotIn(RUNNER_LABEL, path.read_text(), path.name)      # also covers the prod label (it starts with this one)
+                self.assertNotIn(PROD_RUNNER_LABEL, path.read_text(), path.name)
+
+    def test_dev_and_prod_deploy_on_different_runners_that_can_never_be_swapped(self):
+        job = load(WORKFLOWS / "deploy-oracle.yml")["jobs"]["deploy"]
+        runs_on = " ".join(str(job["runs-on"]).split())
+        self.assertIn("inputs.target == 'prod'", runs_on)
+        prod_part, dev_part = runs_on.split("||")
+        self.assertIn(PROD_RUNNER_LABEL, prod_part)
+        self.assertNotIn(f"'{RUNNER_LABEL}'", prod_part.replace(PROD_RUNNER_LABEL, ""))   # prod never names the dev label
+        self.assertIn(RUNNER_LABEL, dev_part)
+        self.assertNotIn(PROD_RUNNER_LABEL, dev_part)
 
     def test_the_deploy_job_runs_only_for_the_branch_its_environment_is_built_from(self):
         job = load(WORKFLOWS / "deploy-oracle.yml")["jobs"]["deploy"]
         self.assertIn(RUNNER_LABEL, str(job["runs-on"]))
+        self.assertIn(PROD_RUNNER_LABEL, str(job["runs-on"]))
         condition = " ".join(str(job["if"]).split())
         self.assertIn("(inputs.target == 'dev' && github.ref == 'refs/heads/develop')", condition)     # dev only from develop
         self.assertIn("(inputs.target == 'prod' && github.ref == 'refs/heads/main')", condition)       # prod only from main
