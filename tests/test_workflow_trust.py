@@ -220,3 +220,22 @@ class ProductionCorsTests(unittest.TestCase):
         self.assertNotIn("github.io", line)
         self.assertNotIn("http://citelyapp.tech", line)
         self.assertIn("https://citelyapp.tech", line)
+
+
+class DevHasItsOwnSignInKeys(unittest.TestCase):
+    """The dev workspace build reads its own Google client and Turnstile widget when they are set
+    (DEV_GOOGLE_CLIENT_ID, DEV_TURNSTILE_SITE_KEY), and falls back to the shared ones until they are."""
+
+    def dev_env(self):
+        jobs = load(WORKFLOWS / "deploy-frontend.yml")["jobs"]
+        for job in jobs.values():
+            for step in steps_of(job):
+                env = step.get("env") or {}
+                if env.get("NEXT_PUBLIC_GITHUB_CLIENT_ID") == "${{ vars.DEV_GITHUB_CLIENT_ID }}":
+                    return env
+        self.fail("dev build step not found")
+
+    def test_dev_prefers_its_own_google_client_and_turnstile_widget(self):
+        env = self.dev_env()
+        self.assertEqual(env["NEXT_PUBLIC_GOOGLE_CLIENT_ID"], "${{ vars.DEV_GOOGLE_CLIENT_ID || vars.GOOGLE_CLIENT_ID }}")
+        self.assertEqual(env["NEXT_PUBLIC_TURNSTILE_SITE_KEY"], "${{ vars.DEV_TURNSTILE_SITE_KEY || vars.TURNSTILE_SITE_KEY }}")

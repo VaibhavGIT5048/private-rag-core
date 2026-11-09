@@ -161,7 +161,7 @@ jobs:
           NEXT_PUBLIC_VIEWER_PPTX: 'true'
           NEXT_PUBLIC_VIEWER_PDF: 'true'
           NEXT_PUBLIC_SITE_URL: https://dev.citelyapp.tech
-          NEXT_PUBLIC_TURNSTILE_SITE_KEY: ${{ vars.TURNSTILE_SITE_KEY }}
+          NEXT_PUBLIC_TURNSTILE_SITE_KEY: ${{ vars.DEV_TURNSTILE_SITE_KEY || vars.TURNSTILE_SITE_KEY }}
           # Its own address, so the site is served from its root.
           BASE_PATH: ''
           # Dev must never be indexed (under /dev this was implied by the path).
@@ -170,7 +170,7 @@ jobs:
           # production's copy instead of uploading another.
           NEXT_PUBLIC_FILM_URL: https://citelyapp.tech/citely-product-demo.mp4
           NEXT_PUBLIC_GITHUB_CLIENT_ID: ${{ vars.DEV_GITHUB_CLIENT_ID }}
-          NEXT_PUBLIC_GOOGLE_CLIENT_ID: ${{ vars.GOOGLE_CLIENT_ID }}
+          NEXT_PUBLIC_GOOGLE_CLIENT_ID: ${{ vars.DEV_GOOGLE_CLIENT_ID || vars.GOOGLE_CLIENT_ID }}
           NEXT_PUBLIC_CF_BEACON_TOKEN: ${{ vars.CF_BEACON_DEV }}
         run: |
           npm ci
