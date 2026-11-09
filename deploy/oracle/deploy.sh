@@ -154,14 +154,32 @@ image_version() {
   docker image inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$1" 2>/dev/null | sed -n 's/^IMAGE_VERSION=//p'
 }
 
+# Behind Cloudflare (CF=on) the host must be reached THROUGH Cloudflare: Caddy refuses a direct connection. For a while after a
+# record is proxied, this VM's own resolver (Oracle's, which cannot be flushed) can still hold the old direct address, and the
+# check below would be refused and the deploy rolled back. So with CF=on the check asks Cloudflare's DNS (DNS over HTTPS) for the
+# address and connects to that. With CF=off, or when the lookup gives nothing usable, the VM's normal resolution is used.
+edge_args=()
+edge_resolve() {
+  edge_args=()
+  [ "$CF" = on ] || return 0
+  local answer ip
+  answer="$(curl -fsS --max-time 10 -H 'accept: application/dns-json' "https://cloudflare-dns.com/dns-query?name=$HOST&type=A" 2>/dev/null \
+    | python3 -c 'import json,sys; print(" ".join(a["data"] for a in json.load(sys.stdin).get("Answer", []) if a.get("type") == 1))' 2>/dev/null)" || true
+  for ip in $answer; do
+    if [[ "$ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then edge_args=(--resolve "$HOST:443:$ip"); return 0; fi
+  done
+  return 0
+}
+
 # Proof from outside, through Caddy and the public address: /health reports the
 # expected commit and image version (each if known), then /ready answers 200
 # (Qdrant and the chat model reachable).
 public_check() {
   local commit="$1" version="$2" body attempt
+  edge_resolve
   echo "Waiting for https://$HOST/health${commit:+ to report $commit}${version:+ on $version}"
   for attempt in $(seq 1 60); do
-    if body="$(curl -fsS --max-time 10 "https://$HOST/health" 2>/dev/null)" \
+    if body="$(curl -fsS --max-time 10 ${edge_args[@]+"${edge_args[@]}"} "https://$HOST/health" 2>/dev/null)" \
        && { [ -z "$commit" ] || grep -q "\"commit\":\"$commit\"" <<<"$body"; } \
        && { [ -z "$version" ] || grep -q "\"version\":\"$version\"" <<<"$body"; }; then
       echo "Live after $attempt attempt(s): $(head -c 300 <<<"$body")"
@@ -171,7 +189,7 @@ public_check() {
     sleep 5
   done
   for attempt in $(seq 1 24); do
-    if [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "https://$HOST/ready")" = 200 ]; then
+    if [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 ${edge_args[@]+"${edge_args[@]}"} "https://$HOST/ready")" = 200 ]; then
       echo "Ready after $attempt attempt(s)"
       return 0
     fi
