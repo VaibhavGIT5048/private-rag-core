@@ -24,7 +24,7 @@ def settings_of(name: str) -> dict:
 def good(name: str) -> dict:
     """What a real environment holds: the checked-in settings, plus secrets from its app.env."""
     env = {**settings_of(name), "SECRETS_FOR": name, "JWT_SECRET_KEY": LONG, "AZURE_OPENAI_API_KEY": LONG,
-           "AZURE_OPENAI_ENDPOINT": "https://example.openai.azure.com", "CLOUDFLARE_API_TOKEN": LONG,
+           "AZURE_OPENAI_ENDPOINT": "https://example.openai.azure.com/openai/v1", "CLOUDFLARE_API_TOKEN": LONG,
            "CLOUDFLARE_ACCOUNT_ID": "acct", "ACS_PRIMARY_CONNECTION_STRING": "endpoint=https://x;accesskey=" + LONG,
            "ACS_SENDER_ADDRESS": "hello@citelyapp.tech"}
     if name == "dev":
@@ -73,6 +73,14 @@ class RequiredSecrets(unittest.TestCase):
         self.assertTrue(any("AZURE_OPENAI_API_KEY" in p or "OPENAI_API_KEY" in p for p in guard.problems(env)))
         env["OPENAI_API_KEY"] = LONG
         self.assertEqual(guard.problems(env), [])
+
+    def test_the_model_address_must_end_in_openai_v1_because_the_app_calls_it_as_is(self):
+        for bad in ("https://example.cognitiveservices.azure.com/", "https://example.openai.azure.com", "https://example.openai.azure.com/openai"):
+            env = {**good("prod"), "AZURE_OPENAI_ENDPOINT": bad}
+            self.assertIn("AZURE_OPENAI_ENDPOINT must end with /openai/v1", guard.problems(env), bad)
+        for fine in ("https://example.cognitiveservices.azure.com/openai/v1", "https://example.openai.azure.com/openai/v1/"):
+            env = {**good("prod"), "AZURE_OPENAI_ENDPOINT": fine}
+            self.assertNotIn("AZURE_OPENAI_ENDPOINT must end with /openai/v1", guard.problems(env), fine)
 
     def test_what_a_switch_turns_on_must_have_its_credentials(self):
         env = good("prod"); del env["CLOUDFLARE_API_TOKEN"]
