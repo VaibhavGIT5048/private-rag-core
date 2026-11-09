@@ -28,11 +28,17 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_the_accepted_shared_secrets_pass_and_are_labelled_accepted(self):
-        both = "GOOGLE_CLIENT_SECRET=g-secret-value\nGITHUB_CLIENT_SECRET=gh-secret-value\nACS_PRIMARY_CONNECTION_STRING=endpoint=https://x;accesskey=acs-value\n"
+        both = "GOOGLE_CLIENT_SECRET=g-secret-value\nACS_PRIMARY_CONNECTION_STRING=endpoint=https://x;accesskey=acs-value\n"
         r = run(both, both)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("accepted", r.stdout)
         self.assertIn("GOOGLE_CLIENT_SECRET", r.stdout)
+
+    def test_a_shared_github_secret_is_not_accepted_because_each_environment_has_its_own_app(self):
+        both = "GITHUB_CLIENT_SECRET=gh-secret-value\n"
+        r = run(both, both)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertNotIn("accepted", r.stdout)
 
     def test_acceptance_does_not_cover_other_secrets_in_the_same_run(self):
         both = "GOOGLE_CLIENT_SECRET=g-secret-value\nJWT_SECRET_KEY=same-jwt\n"
