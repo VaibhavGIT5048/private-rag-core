@@ -65,8 +65,13 @@ def problems(env: Mapping[str, str]) -> list[str]:
 
     if not ((_set(env, "AZURE_OPENAI_API_KEY") and _set(env, "AZURE_OPENAI_ENDPOINT")) or _set(env, "OPENAI_API_KEY")):
         found.append("AZURE_OPENAI_API_KEY and AZURE_OPENAI_ENDPOINT are not set (or OPENAI_API_KEY)")
-    if _set(env, "AZURE_OPENAI_ENDPOINT") and not str(env["AZURE_OPENAI_ENDPOINT"]).strip().rstrip("/").endswith("/openai/v1"):
-        found.append("AZURE_OPENAI_ENDPOINT must end with /openai/v1 (the app calls it as is)")
+    if _set(env, "AZURE_OPENAI_ENDPOINT"):
+        # The same normalisation the app applies (APP/providers/chat.py, _as_v1_base_url): a trailing /responses is dropped.
+        address = str(env["AZURE_OPENAI_ENDPOINT"]).strip().rstrip("/")
+        if address.endswith("/responses"):
+            address = address[: -len("/responses")]
+        if not address.endswith("/openai/v1"):
+            found.append("AZURE_OPENAI_ENDPOINT must end with /openai/v1 (the app calls it as is)")
     if str(env.get("EMBEDDING_BACKEND", "")).strip().lower() == "cloudflare":
         for var in ("CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"):
             if not _set(env, var):

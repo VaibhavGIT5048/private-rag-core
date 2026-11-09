@@ -78,7 +78,8 @@ class RequiredSecrets(unittest.TestCase):
         for bad in ("https://example.cognitiveservices.azure.com/", "https://example.openai.azure.com", "https://example.openai.azure.com/openai"):
             env = {**good("prod"), "AZURE_OPENAI_ENDPOINT": bad}
             self.assertTrue(any(m.startswith("AZURE_OPENAI_ENDPOINT must end with /openai/v1") for m in guard.problems(env)), bad)
-        for fine in ("https://example.cognitiveservices.azure.com/openai/v1", "https://example.openai.azure.com/openai/v1/"):
+        for fine in ("https://example.cognitiveservices.azure.com/openai/v1", "https://example.openai.azure.com/openai/v1/",
+                     "https://example.services.ai.azure.com/api/projects/my-project/openai/v1/responses"):   # the form Foundry shows; the app strips /responses
             env = {**good("prod"), "AZURE_OPENAI_ENDPOINT": fine}
             self.assertFalse(any(m.startswith("AZURE_OPENAI_ENDPOINT must end with /openai/v1") for m in guard.problems(env)), fine)
 
