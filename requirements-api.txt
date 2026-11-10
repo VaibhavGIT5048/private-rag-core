@@ -26,7 +26,7 @@ openpyxl==3.1.5
 # and text must match the slide renderer — see tests/test_pptx_native.py.
 python-pptx==1.0.2
 # Sign-up email check: does the domain receive mail (MX lookup).
-dnspython==2.9.1
+dnspython==2.9.2
 # Country of a visitor for the admin activity log, read from an offline
 # database baked into the image (docker/fetch_models.py). No IP is stored.
 maxminddb==3.2.0
@@ -36,6 +36,6 @@ redis
 pyyaml
 pillow
 # PostgreSQL driver (T1.1.2). The binary build bundles libpq, so the image needs no system package.
-psycopg[binary]==3.3.6
+psycopg[binary]==3.3.8
 # Keeps PostgreSQL connections open between queries.
 psycopg-pool==3.3.3
