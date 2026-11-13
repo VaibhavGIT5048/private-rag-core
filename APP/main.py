@@ -994,7 +994,7 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=502, detail=f"GitHub sign-in failed: {exc}") from exc
 
         existed = (db.get_user_by_identity("github", result["provider_user_id"]) is not None
-                   or db.get_user_by_email(result["email"]) is not None)
+                   or _find_user(result["email"]) is not None)
         if not existed and email_policy.is_temporary(result["email"]):
             activity.record("auth.signup_refused", request=request, email=result["email"], detail={"method": "github", "reason": "disposable"})
             raise HTTPException(status_code=400, detail=email_policy.DISPOSABLE_MESSAGE)
@@ -1015,7 +1015,7 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=502, detail=f"Google sign-in failed: {exc}") from exc
 
         existed = (db.get_user_by_identity("google", result["provider_user_id"]) is not None
-                   or db.get_user_by_email(result["email"]) is not None)
+                   or _find_user(result["email"]) is not None)
         if not existed and email_policy.is_temporary(result["email"]):
             activity.record("auth.signup_refused", request=request, email=result["email"], detail={"method": "google", "reason": "disposable"})
             raise HTTPException(status_code=400, detail=email_policy.DISPOSABLE_MESSAGE)

@@ -22,6 +22,7 @@ from APP import admin, auth, db
 from APP.ops import activity
 from APP.accounts import presence
 from APP.main import app, limiter
+from tests.account_helpers import force_status
 from tests.signup_helpers import SIGNUP_ID
 
 STRONG = "Velvet-Harbor-73x"
@@ -186,26 +187,27 @@ class AccountStatusTest(Base):
     def test_existing_and_new_accounts_start_approved(self):
         self.assertEqual(self.member["status"], "approved")
 
-    def test_suspending_blocks_every_request_and_sign_in_until_undone(self):
+    def test_suspending_ends_every_session_and_blocks_sign_in_until_undone(self):
         h = self.headers(self.member)
         self.assertEqual(self.client.get("/me/usage", headers=h).status_code, 200)
         self.assertEqual(self.act("suspend", reason="abuse").json()["status"], "suspended")
         for path in ("/me/usage", "/documents"):
-            r = self.client.get(path, headers=h)
-            self.assertEqual((r.status_code, r.headers.get("X-Citely-Account")), (403, "suspended"))
+            self.assertEqual(self.client.get(path, headers=h).status_code, 401)
         r = self.client.post("/auth/login", json={"email": "judge@example.org", "password": STRONG})
-        self.assertEqual(r.status_code, 403)
+        self.assertEqual((r.status_code, r.headers.get("X-Citely-Account")), (403, "suspended"))
         self.assertEqual(db.get_user_by_id(self.member["id"])["status_reason"], "abuse")
         blocked = self.events("auth.login_blocked")
         self.assertEqual((len(blocked), blocked[0]["email"]), (1, "judge@example.org"))
         self.assertEqual(self.act("unsuspend").json()["status"], "approved")
-        self.assertEqual(self.client.get("/me/usage", headers=h).status_code, 200)
+        self.assertEqual(self.client.get("/me/usage", headers=h).status_code, 401)   # the old session stays ended
+        r = self.client.post("/auth/login", json={"email": "judge@example.org", "password": STRONG})
+        self.assertEqual(r.status_code, 200)
         self.assertEqual([e["type"] for e in self.events("admin.")], ["admin.unsuspend", "admin.suspend"])
 
     def test_pending_and_declined_accounts_reach_only_their_own_account(self):
         h = self.headers(self.member)
         for state in ("pending", "declined"):
-            db.set_user_status(self.member["id"], state)
+            force_status(self.member["id"], state)
             self.assertEqual(self.client.get("/me/usage", headers=h).status_code, 200)
             r = self.client.get("/documents", headers=h)
             self.assertEqual((r.status_code, r.headers.get("X-Citely-Account")), (403, state))
@@ -216,7 +218,7 @@ class AccountStatusTest(Base):
         self.assertEqual(r.status_code, 400)
 
     def test_unsuspend_needs_a_suspended_account(self):
-        self.assertEqual(self.act("unsuspend").status_code, 400)
+        self.assertEqual(self.act("unsuspend").status_code, 409)
 
 
 class DeleteAccountTest(Base):

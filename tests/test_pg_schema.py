@@ -28,6 +28,7 @@ def build(conn):
     conn.executescript(store.SCHEMA)
     for migration in db._MIGRATIONS:
         conn.execute(migration)
+    db._require_one_account_per_inbox(conn)      # init_db's index, created once canonical emails are filled in
 
 
 class PgCase(unittest.TestCase):

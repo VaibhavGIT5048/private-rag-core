@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+from tests.account_helpers import force_status
 import APP.rag  # noqa: F401 — import order the app uses
 from APP.accounts import account_access as access
 from APP import auth, db
@@ -257,10 +258,10 @@ class LoginCodeTest(Base):
         self.assertTrue(self.login().json()["code_required"])
         # suspension
         trust()
-        db.set_user_status(self.user["id"], "suspended")
+        force_status(self.user["id"], "suspended")
         admin = self.member(ADMIN)
         self.client.post(f"/admin/users/{self.user['id']}/status", headers=self.headers(admin), json={"action": "unsuspend"})
-        db.set_user_status(self.user["id"], "approved")
+        force_status(self.user["id"], "approved")
         trust()
         self.client.post(f"/admin/users/{self.user['id']}/status", headers=self.headers(admin), json={"action": "suspend"})
         self.assertEqual(db.list_trusted_browsers(self.user["id"]), [])
@@ -292,7 +293,7 @@ class LoginCodeTest(Base):
         self.assertEqual(self.client.get("/me").status_code, 200)
 
     def test_suspended_accounts_get_no_code_and_no_token(self):
-        db.set_user_status(self.user["id"], "suspended")
+        force_status(self.user["id"], "suspended")
         r = self.login()
         self.assertEqual(r.status_code, 403)
         self.assertIsNone(self.last("login-code"))

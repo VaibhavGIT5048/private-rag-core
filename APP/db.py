@@ -555,6 +555,7 @@ def init_db() -> None:
         # An address that never entered its code never had an account in any
         # useful sense (it could not sign in), and no longer may hold a row.
         _delete_unverified_users(conn)
+        _require_one_account_per_inbox(conn)
         conn.execute("DELETE FROM pending_signups WHERE expires_at < ?", (_now(),))
 
 
@@ -755,21 +756,23 @@ def link_identity(user_id: str, provider: str, provider_user_id: str) -> None:
 
 
 def get_or_create_user_for_oauth(email: str, provider: str, provider_user_id: str, *, status: str = "approved") -> str:
-    """Verified-email linking policy: an OAuth login matching an existing
-    account's email links to that account instead of creating a duplicate.
+    """Verified-email linking policy: an OAuth login whose verified email
+    reaches the same inbox as an existing account ("+tag", Gmail dots, case)
+    links to that account, with its status, instead of creating a second one.
     """
+    from APP.accounts.access_control import canonical_email
     existing_by_identity = get_user_by_identity(provider, provider_user_id)
     if existing_by_identity is not None:
         return existing_by_identity["id"]
 
-    existing_by_email = get_user_by_email(email)
-    if existing_by_email is not None:
-        link_identity(existing_by_email["id"], provider, provider_user_id)
-        return existing_by_email["id"]
-
-    user_id = create_user(email, email_verified=True, status=status)
-    link_identity(user_id, provider, provider_user_id)
-    return user_id
+    existing = get_user_by_canonical_email(canonical_email(email))
+    if existing is None:
+        try:
+            existing = get_user_by_id(create_user(email, email_verified=True, status=status))
+        except IntegrityError:      # another sign-in for this inbox created it first
+            existing = get_user_by_canonical_email(canonical_email(email))
+    link_identity(existing["id"], provider, provider_user_id)
+    return existing["id"]
 
 
 # --------------------------------------------------------------------------- #
@@ -1452,14 +1455,80 @@ def _delete_unverified_users(conn: sqlite3.Connection) -> int:
     return len(ids)
 
 
-def set_user_status(user_id: str, status: str, reason: str | None = None) -> bool:
-    if status not in ACCOUNT_STATUSES:
-        raise ValueError(f"Unknown account status: {status}")
+def _require_one_account_per_inbox(conn) -> None:
+    """One inbox, one account: enforced by a unique index. A database that
+    already holds two accounts for one inbox can't get the index, and this
+    version refuses to start on it rather than run without the rule. It names
+    a count, never the addresses (startup errors end up in logs)."""
+    shared = conn.execute("SELECT COUNT(*) FROM (SELECT email_canonical FROM users WHERE email_canonical IS NOT NULL "
+                          "GROUP BY email_canonical HAVING COUNT(*) > 1) shared").fetchone()[0]
+    if shared:
+        raise RuntimeError(f"{shared} inbox(es) hold more than one account (users.email_canonical). "
+                           "Delete the extra accounts with the version still running (the deploy rolls back to it), "
+                           "then deploy again.")
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_canonical_unique ON users(email_canonical)")
+
+
+# The account lifecycle: action -> (the statuses it may start from, the status it ends in).
+# transition_account is the only code that changes users.status.
+ACCOUNT_TRANSITIONS = {
+    "approve": (("pending", "declined"), "approved"),
+    "decline": (("pending",), "declined"),
+    "suspend": (("approved",), "suspended"),
+    "unsuspend": (("suspended",), "approved"),
+}
+
+
+class TransitionRefused(Exception):
+    """The account is not in a status this action may start from."""
+    def __init__(self, action: str, current: str):
+        super().__init__(f"An account that is {current} can't be given '{action}'.")
+        self.action, self.current = action, current
+
+
+def transition_account(user_id: str, action: str, *, actor, reason: str | None = None,
+                       country: str | None = None, detail: dict | None = None) -> sqlite3.Row:
+    """Moves an account along ACCOUNT_TRANSITIONS, atomically, and returns the
+    account as it was before. In the same transaction: a move that takes access
+    away ends every session (token version), forgets trusted browsers, retires
+    live sign-in codes and withdraws the inbox's approval and pending demo
+    requests; a move that grants access records the approval. The audit event
+    is part of the transaction too, so the record and the change never disagree.
+    Raises ValueError (unknown action), LookupError (no account) or
+    TransitionRefused (wrong status, including losing a race to another move)."""
+    from APP.accounts.access_control import canonical_email, normalize_email
+    if action not in ACCOUNT_TRANSITIONS:
+        raise ValueError(f"Unknown account action: {action}")
+    sources, target = ACCOUNT_TRANSITIONS[action]
+    grants = target == "approved"
     with _connect() as conn:
-        cursor = conn.execute(
-            "UPDATE users SET status = ?, status_reason = ?, status_changed_at = ? WHERE id = ?",
-            (status, reason, _now(), user_id))
-        return cursor.rowcount == 1
+        before = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+        if before is None:
+            raise LookupError(user_id)
+        marks = ", ".join("?" for _ in sources)
+        bump = "" if grants else ", token_version = token_version + 1"
+        moved = conn.execute(
+            f"UPDATE users SET status = ?, status_reason = ?, status_changed_at = ?{bump} WHERE id = ? AND status IN ({marks})",
+            (target, None if grants else reason, _now(), user_id, *sources)).rowcount
+        if moved != 1:
+            current = conn.execute("SELECT status FROM users WHERE id = ?", (user_id,)).fetchone()
+            raise TransitionRefused(action, current["status"] if current else "gone")
+        inbox, now = canonical_email(before["email"]), _now()
+        if grants:
+            conn.execute("INSERT OR IGNORE INTO access_approvals (email_canonical, email, approved_at) VALUES (?, ?, ?)",
+                         (inbox, normalize_email(before["email"]), now))
+            conn.execute("UPDATE demo_requests SET status = 'approved', decided_at = ? WHERE email_canonical = ? AND status = 'pending'",
+                         (now, inbox))
+        else:
+            conn.execute("DELETE FROM access_approvals WHERE email_canonical = ?", (inbox,))
+            conn.execute("DELETE FROM trusted_browsers WHERE user_id = ?", (user_id,))
+            conn.execute("UPDATE otp_codes SET consumed_at = ? WHERE user_id = ? AND consumed_at IS NULL", (now, user_id))
+            conn.execute("UPDATE demo_requests SET status = 'declined', decided_at = ? WHERE email_canonical = ? AND status = 'pending'",
+                         (now, inbox))
+        _record_event_in(conn, f"admin.{action}", user_id=actor["id"] if actor is not None else None,
+                         email=actor["email"] if actor is not None else None, country=country,
+                         detail={"target": before["email"], **({"reason": reason} if reason and not grants else {}), **(detail or {})})
+        return before
 
 
 def touch_last_seen(user_id: str, at: str | None = None) -> None:
@@ -1588,11 +1657,17 @@ def delete_unverified_user(user_id: str) -> None:
 
 def record_event(type: str, *, user_id: str | None = None, email: str | None = None, country: str | None = None,
                  timezone_name: str | None = None, detail: dict | None = None) -> None:
-    import json
     with _connect() as conn:
-        conn.execute(
-            "INSERT INTO events (at, type, user_id, email, country, timezone, detail) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (_now(), type, user_id, email, country, timezone_name, json.dumps(detail) if detail else None))
+        _record_event_in(conn, type, user_id=user_id, email=email, country=country, timezone_name=timezone_name, detail=detail)
+
+
+def _record_event_in(conn, type: str, *, user_id: str | None = None, email: str | None = None, country: str | None = None,
+                     timezone_name: str | None = None, detail: dict | None = None) -> None:
+    """Writes an event inside the caller's transaction."""
+    import json
+    conn.execute(
+        "INSERT INTO events (at, type, user_id, email, country, timezone, detail) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (_now(), type, user_id, email, country, timezone_name, json.dumps(detail) if detail else None))
 
 
 def list_events(*, types: list[str] | None = None, user_id: str | None = None, since: str | None = None,

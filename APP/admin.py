@@ -165,9 +165,6 @@ class StatusChange(BaseModel):
     reason: str | None = Field(default=None, max_length=300)
 
 
-_ACTION_STATUS = {"approve": "approved", "decline": "declined", "suspend": "suspended", "unsuspend": "approved"}
-
-
 def _target(user_id: str, admin) -> dict:
     user = db.get_user_by_id(user_id)
     if user is None:
@@ -180,21 +177,19 @@ def _target(user_id: str, admin) -> dict:
 @router.post("/users/{user_id}/status")
 def change_status(user_id: str, change: StatusChange, request: Request, admin=Depends(require_admin)) -> dict:
     user = _target(user_id, admin)
-    status = _ACTION_STATUS[change.action]
-    if change.action == "unsuspend" and user["status"] != "suspended":
-        raise HTTPException(status_code=400, detail="This account isn't suspended.")
-    db.set_user_status(user_id, status, change.reason if change.action in ("suspend", "decline") else None)
-    if change.action == "approve" and user["status"] in ("pending", "declined"):
-        db.approve_access(user["email"])
+    try:
+        db.transition_account(user_id, change.action, actor=admin, reason=change.reason,
+                              country=activity.country_of(ac.client_ip(request)))
+    except db.TransitionRefused as refused:
+        raise HTTPException(status_code=409, detail=f"This account is {refused.current}, so it can't be given "
+                                                    f"'{change.action}'. Reload to see its current status.") from refused
+    status = db.ACCOUNT_TRANSITIONS[change.action][1]
+    if change.action == "approve":
         _send(mail.send_account_approved_email, user["email"])
-    elif change.action == "decline" and user["status"] != "declined":
+    elif change.action == "decline":
         _send(mail.send_account_declined_email, user["email"])
-    elif change.action == "suspend":
-        db.forget_trusted_browsers(user_id)
     if status != "approved":
         presence.end(user_id)                     # blocked from now on: offline at once
-    activity.record(f"admin.{change.action}", request=request, user=admin,
-                    detail={"target": user["email"], **({"reason": change.reason} if change.reason else {})})
     return {"id": user_id, "status": status}
 
 
@@ -291,7 +286,7 @@ def approve_demo_request(request_id: str, request: Request, admin=Depends(requir
     row = db.get_demo_request(request_id)
     if row is None:
         raise HTTPException(status_code=404, detail="Request not found.")
-    result = approve_email(row["email"])
+    result = approve_email(row["email"], actor=admin, country=activity.country_of(ac.client_ip(request)))
     activity.record("admin.approve_request", request=request, user=admin, detail={"target": row["email"]})
     return {"email": row["email"], "approved": True, **result}
 
