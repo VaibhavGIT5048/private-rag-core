@@ -79,16 +79,18 @@ def send_access_approved_email(email_address: str) -> None:
 def approve_email(email_address: str, *, actor=None, country: str | None = None) -> dict:
     """Approves an address. A pending or declined account for it is approved
     through the account machine and told so; an approved one only has its
-    requests marked approved; a suspended one is left exactly as it is. Without
-    an account the person is invited to sign up. Returns {"newly": bool, "account": bool}."""
+    requests marked approved; a suspended one is left exactly as it is and
+    db.TransitionRefused is raised. Without an account the person is invited
+    to sign up. Returns {"newly": bool, "account": bool}."""
     from APP.accounts.access_control import canonical_email
     user = db.get_user_by_canonical_email(canonical_email(email_address))
     if user is not None:
         try:
             db.transition_account(user["id"], "approve", actor=actor, country=country, detail={"via": "request"})
         except db.TransitionRefused as refused:
-            if refused.current == "approved":
-                db.approve_access(user["email"])
+            if refused.current != "approved":
+                raise
+            db.approve_access(user["email"])
             return {"newly": False, "account": True}
         _send(mail.send_account_approved_email, user["email"])
         return {"newly": True, "account": True}

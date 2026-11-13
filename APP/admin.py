@@ -286,7 +286,11 @@ def approve_demo_request(request_id: str, request: Request, admin=Depends(requir
     row = db.get_demo_request(request_id)
     if row is None:
         raise HTTPException(status_code=404, detail="Request not found.")
-    result = approve_email(row["email"], actor=admin, country=activity.country_of(ac.client_ip(request)))
+    try:
+        result = approve_email(row["email"], actor=admin, country=activity.country_of(ac.client_ip(request)))
+    except db.TransitionRefused as refused:
+        raise HTTPException(status_code=409, detail=f"This person's account is {refused.current}, so the request "
+                                                    "can't be approved. Change the account first.") from refused
     activity.record("admin.approve_request", request=request, user=admin, detail={"target": row["email"]})
     return {"email": row["email"], "approved": True, **result}
 

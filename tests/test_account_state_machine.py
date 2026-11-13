@@ -210,8 +210,11 @@ class AdminRouteTest(Base):
         self.act("suspend")
         request_id = db.create_demo_request("Judge", "judge@example.org", None, None)
         r = self.client.post(f"/admin/demo-requests/{request_id}/approve", headers=self.headers(self.admin))
-        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.status_code, 409)              # never "approved": nothing was
+        self.assertIn("suspended", r.json()["detail"])
         self.assertEqual(db.get_user_by_id(self.member["id"])["status"], "suspended")
+        self.assertEqual(db.get_demo_request(request_id)["status"], "pending")
+        self.assertEqual(self.events("admin.approve_request"), [])
 
     def test_approving_a_request_moves_a_pending_account_through_the_machine(self):
         force_status(self.member["id"], "pending")
