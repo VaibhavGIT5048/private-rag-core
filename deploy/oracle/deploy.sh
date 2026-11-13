@@ -31,7 +31,7 @@ case "$TARGET" in
   # reach ports 80/443 (README, "Cloudflare in front"): Caddy then refuses any connection that did not come
   # through it. Switching it on before the DNS change takes that API offline.
   dev)  HOST=dev-api.citelyapp.tech; API_MEM=2g; QDRANT_MEM=768m; REDIS_MAX=128mb; REDIS_MEM=192m; PG_MEM=384m; CF=on  ;;
-  prod) HOST=api.citelyapp.tech;     API_MEM=4g; QDRANT_MEM=2g;   REDIS_MAX=768mb; REDIS_MEM=1g;   PG_MEM=1g; CF=off ;;
+  prod) HOST=api.citelyapp.tech;     API_MEM=4g; QDRANT_MEM=2g;   REDIS_MAX=768mb; REDIS_MEM=1g;   PG_MEM=1g; CF=on  ;;
   *) echo "Unknown environment '$TARGET' (expected dev or prod)" >&2; exit 2 ;;
 esac
 

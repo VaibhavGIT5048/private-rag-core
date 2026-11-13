@@ -129,9 +129,12 @@ jobs:
           DIGEST=$(digest_of "$IMAGE:$TAG")
           [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::Could not read the digest of $IMAGE:$TAG ('$DIGEST')"; exit 1; }
           if [ "${{ inputs.target }}" = prod ]; then
+            # The -devok marker is a manifest list that WRAPS the image dev ran, so its own digest is never the image's:
+            # the question is whether it wraps the digest about to be deployed (.github/scripts/ran-on-dev.py). An
+            # unreadable marker stops the deploy as well.
             TESTED=$(digest_of "$IMAGE:$TAG-devok")
-            if [ "$TESTED" != "$DIGEST" ]; then
-              echo "::error::$TAG now points at $DIGEST, which differs from the one that ran on dev ($TESTED). Prod only takes the image that ran on dev."
+            if ! docker buildx imagetools inspect "$IMAGE:$TAG-devok" --raw | python3 .github/scripts/ran-on-dev.py "$DIGEST" "$TESTED"; then
+              echo "::error::$TAG now points at $DIGEST, which differs from the one that ran on dev (the -devok marker is $TESTED). Prod only takes the image that ran on dev."
               exit 1
             fi
           fi
