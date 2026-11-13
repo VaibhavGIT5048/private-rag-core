@@ -657,6 +657,7 @@ def create_app() -> FastAPI:
         if token is None:  # kept explicit even though the dependency already rejects it
             raise HTTPException(status_code=401, detail="Missing or malformed Authorization header")
         auth.revoke_session(token, current_user["id"])
+        activity.record("auth.logout", request=request, user=current_user)
         request.state.session_cookie = ""
         return {"signed_out": True}
 

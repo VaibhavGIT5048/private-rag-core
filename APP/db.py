@@ -852,13 +852,10 @@ def reset_password_with_token(user_id: str, token_hash: str, new_password_hash: 
             "UPDATE password_reset_tokens SET consumed_at = ? WHERE user_id = ? AND consumed_at IS NULL",
             (now, user_id),
         )
-        # A new password also forgets every browser trusted to skip the
-        # sign-in code: whoever had the old password may have trusted one.
-        conn.execute("DELETE FROM trusted_browsers WHERE user_id = ?", (user_id,))
-        conn.execute(
-            "UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE id = ?",
-            (new_password_hash, user_id),
-        )
+        # A new password ends every session, trusted browser and sign-in code:
+        # whoever had the old password may hold any of them.
+        conn.execute("UPDATE users SET password_hash = ? WHERE id = ?", (new_password_hash, user_id))
+        _end_sessions_in(conn, user_id)
     return True
 
 
@@ -1506,9 +1503,8 @@ def transition_account(user_id: str, action: str, *, actor, reason: str | None =
         if before is None:
             raise LookupError(user_id)
         marks = ", ".join("?" for _ in sources)
-        bump = "" if grants else ", token_version = token_version + 1"
         moved = conn.execute(
-            f"UPDATE users SET status = ?, status_reason = ?, status_changed_at = ?{bump} WHERE id = ? AND status IN ({marks})",
+            f"UPDATE users SET status = ?, status_reason = ?, status_changed_at = ? WHERE id = ? AND status IN ({marks})",
             (target, None if grants else reason, _now(), user_id, *sources)).rowcount
         if moved != 1:
             current = conn.execute("SELECT status FROM users WHERE id = ?", (user_id,)).fetchone()
@@ -1521,8 +1517,7 @@ def transition_account(user_id: str, action: str, *, actor, reason: str | None =
                          (now, inbox))
         else:
             conn.execute("DELETE FROM access_approvals WHERE email_canonical = ?", (inbox,))
-            conn.execute("DELETE FROM trusted_browsers WHERE user_id = ?", (user_id,))
-            conn.execute("UPDATE otp_codes SET consumed_at = ? WHERE user_id = ? AND consumed_at IS NULL", (now, user_id))
+            _end_sessions_in(conn, user_id)
             conn.execute("UPDATE demo_requests SET status = 'declined', decided_at = ? WHERE email_canonical = ? AND status = 'pending'",
                          (now, inbox))
         _record_event_in(conn, f"admin.{action}", user_id=actor["id"] if actor is not None else None,
@@ -2093,9 +2088,17 @@ def session_is_revoked(token_hash: str) -> bool:
         ).fetchone() is not None
 
 
+def _end_sessions_in(conn, user_id: str) -> None:
+    """Ends every session of an account, inside the caller's transaction: every
+    issued token stops working (token_version), every trusted browser is
+    forgotten, and every live sign-in code is retired, so a sign-in started
+    before this can never be finished after it. The one way any path does it."""
+    conn.execute("UPDATE users SET token_version = token_version + 1 WHERE id = ?", (user_id,))
+    conn.execute("DELETE FROM trusted_browsers WHERE user_id = ?", (user_id,))
+    conn.execute("UPDATE otp_codes SET consumed_at = ? WHERE user_id = ? AND consumed_at IS NULL", (_now(), user_id))
+
+
 def end_all_sessions(user_id: str) -> None:
-    """Signs the account out everywhere: every issued token stops working
-    (token_version) and every trusted browser is forgotten."""
+    """Signs the account out everywhere (see _end_sessions_in)."""
     with _connect() as conn:
-        conn.execute("UPDATE users SET token_version = token_version + 1 WHERE id = ?", (user_id,))
-        conn.execute("DELETE FROM trusted_browsers WHERE user_id = ?", (user_id,))
+        _end_sessions_in(conn, user_id)
