@@ -30,6 +30,8 @@ Dev and prod share ONE VM and one address (`89.168.111.203`), so the firewall st
 3. **Do NOT restrict ports 80/443 yet.** Prod's `api` record is still DNS only, so a firewall limited to Cloudflare's ranges would take prod's API offline.
 4. After the prod promotion (its website then carries the policy text that names Cloudflare), proxy `api`, set prod `CF=on`, and only then lock the firewall.
 
+**Status, 10 November 2026:** the zone is on Cloudflare; `dev-api` and `api` are both proxied; `CF=on` for dev (#172, #173) and prod. The firewall step (section 4) is the one left.
+
 ## 0. Before anything
 
 - **Privacy:** once proxied, Cloudflare decrypts every API request: questions, answers, sign-in details and uploaded document bytes pass
