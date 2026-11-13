@@ -160,6 +160,6 @@ class DrainOnShutdownTest(Base):
     def test_the_background_sender_is_drained_when_the_app_stops(self):
         from fastapi.testclient import TestClient
         with patch.object(main_module.otp_email, "drain") as drained:
-            with TestClient(main_module.app):
+            with patch.dict("os.environ", {"CITELY_ENV": "local"}), TestClient(main_module.app):
                 pass
         drained.assert_called()

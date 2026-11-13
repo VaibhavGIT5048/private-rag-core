@@ -1,8 +1,11 @@
 """Startup check: a service must know which environment it is, hold that environment's secrets, and carry no
 leftover from the other one. Run first thing at startup (APP/main.py lifespan); a problem stops the start.
 
-Only on when CITELY_REQUIRE_ENV=1, which the Oracle environments set (deploy/oracle/settings/*.env). A laptop run, the
-tests and other hosts are not affected.
+Always on. CITELY_ENV must name where the service runs: dev or prod (deploy/oracle/settings/*.env) get every check;
+local (a laptop, the tests, the image check in CI) gets none, and says so explicitly. A missing or unknown name stops
+the start, so losing a variable can never switch the checks off, and a deployed app.env (SECRETS_FOR) can't run as
+local. In dev and prod the user-protecting switches must be on: the emailed sign-in code, the shared rate-limit
+store and a stated access mode.
 
 Messages carry variable NAMES only, never a value. Provider keys are opaque strings, so "this key belongs to prod"
 cannot be read from the key itself. The control is the marker SECRETS_FOR=<env> inside each environment's app.env
@@ -42,20 +45,27 @@ def _origins(env: Mapping[str, str]) -> list[str]:
 
 
 def problems(env: Mapping[str, str]) -> list[str]:
-    if not _on(env, "CITELY_REQUIRE_ENV"):
-        return []
-    found: list[str] = []
     name = str(env.get("CITELY_ENV", "")).strip().lower()
-    if not name:
-        found.append("CITELY_ENV is not set")
-    elif name not in ENVIRONMENTS:
-        found.append("CITELY_ENV must be dev or prod")
-
     marker = str(env.get("SECRETS_FOR", "")).strip().lower()
+    if not name:
+        return ["CITELY_ENV is not set (dev, prod or local)"]
+    if name == "local":
+        return [f"CITELY_ENV is local, but this app.env belongs to {marker} (SECRETS_FOR)"] if marker else []
+    if name not in ENVIRONMENTS:
+        return ["CITELY_ENV must be dev, prod or local"]
+    found: list[str] = []
+
     if not marker:
         found.append("SECRETS_FOR is not set")
-    elif name in ENVIRONMENTS and marker != name:
+    elif marker != name:
         found.append("SECRETS_FOR does not match CITELY_ENV: this app.env belongs to another environment")
+
+    if str(env.get("LOGIN_EMAIL_CODE", "")).strip().lower() != "on":
+        found.append("LOGIN_EMAIL_CODE must be on")
+    if not str(env.get("REDIS_STATE_URL", "")).strip().lower().startswith(("redis://", "rediss://")):
+        found.append("REDIS_STATE_URL must point at the shared Redis (redis:// or rediss://)")
+    if str(env.get("ACCESS_MODE", "")).strip().lower() not in ("review", "open"):
+        found.append("ACCESS_MODE must be review or open")
 
     for var in ("JWT_SECRET_KEY", "APP_PUBLIC_URL", "CORS_ALLOWED_ORIGINS"):
         if not _set(env, var):

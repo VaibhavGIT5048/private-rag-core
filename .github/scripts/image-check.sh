@@ -16,7 +16,7 @@ print('imports and reranker OK')"
 
 echo "2/2 Server starts and answers /health"
 docker run -d --name api-check -p 8000:8000 \
-  -e JWT_SECRET_KEY=ci-image-check -e QDRANT_URL=http://127.0.0.1:9 "$IMAGE" >/dev/null
+  -e CITELY_ENV=local -e JWT_SECRET_KEY=ci-image-check -e QDRANT_URL=http://127.0.0.1:9 "$IMAGE" >/dev/null
 trap 'docker rm -f api-check >/dev/null 2>&1 || true' EXIT
 for i in $(seq 1 30); do
   if curl -fsS --max-time 3 http://127.0.0.1:8000/health >/tmp/health.json 2>/dev/null; then
