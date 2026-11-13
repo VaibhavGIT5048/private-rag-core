@@ -1,0 +1,361 @@
+# Implicit state machines in Citely
+
+Written for the owner and for whoever fixes these, human or agent. Found on 2026-11-13 by reading the whole system
+(backend `APP/`, frontend `Citely-Modernist-Next-Final/`, `deploy/oracle/`, `.github/`), then re-checked against
+`main` (`153805e`) for the most serious ones. Status as of 2026-11-14.
+
+## What an implicit state machine is
+
+Something that moves through states (an account, a session, a job, an upload, a sign-in, a deploy, a screen) without
+those states and the moves between them being declared in one place. The states hide in a status column, booleans,
+nullable timestamps, counters, Redis keys, JWT claims, cookies, `localStorage` keys, marker files or image tags, and the
+moves are scattered `UPDATE`s and `if`s. Stateful or stateless is a different question: it only says where the state
+lives. Almost every machine is stateful by nature; being stateful is fine, being implicit is the bug.
+
+The rule from now on (the `tdd-pentest` skill, section 1): no new implicit state machine, and every fix below turns one
+into an explicit one. Frontend and backend halves of a machine are fixed together, in the same piece of work.
+
+## Why they keep appearing: three root causes
+
+1. **No single owner.** The same fact lives in two to four places (database, Redis, `localStorage`, memory) and the
+   copies drift. Typical case: the server knows an account is suspended, the browser still shows it as signed in.
+2. **Scattered, unguarded moves.** Plain `UPDATE`s with no check of the current state, check-then-act instead of an
+   atomic compare-and-set, side effects and audit written separately or not at all.
+3. **No exit from non-terminal states.** Nothing times out a crashed job, an `ingesting` row or a stuck `running`
+   region; a crash, restart or closed tab leaves them forever.
+
+## The permanent fix, the same pattern every time
+
+- **One owner.** The server owns business state; the frontend renders what `/me` and the API return and never keeps an
+  authoritative copy.
+- **Declared states and moves.** One enum or constrained column, one allowed-transitions table, and one transition
+  function that every caller uses. No other code writes the state.
+- **Atomic, guarded moves.** `UPDATE ... WHERE id = ? AND state = ?` (or Redis `INCR` and decide on the returned value);
+  the side effects of the move and its audit event in the same transaction.
+- **An exit from every non-terminal state.** A reconciler, timeout or retry policy for anything a crash or closed tab
+  can interrupt; nothing that must survive a restart lives only in memory.
+- **Idempotent retries.** A retried request carries an idempotency key and cannot charge, create or apply twice.
+- **Tests.** Every allowed move, every refused move, two moves at once, and recovery from each interrupted state.
+- **Frontend.** One reducer per flow with named states instead of booleans that combine into impossible states; stale
+  requests cancelled; a 401 handled the same way everywhere.
+
+## All 21 machines
+
+Twelve span both sides (the server holds the truth, the client caches or drives it), six are backend only, three are
+frontend only. Risk: 7 high, 8 medium, 6 low. "Kind" says where the state lives: stateful means it outlives one
+process (database, Redis, disk, registry, browser storage); stateless means a token, environment variables or memory.
+
+| # | Machine | Part | Kind | Risk | Status |
+|---|---|---|---|---|---|
+| 1 | Account access status, approvals, demo status | Both | Stateful | High | Backend done; frontend open |
+| 2 | Session validity and identity | Both | Mixed (token, database, `localStorage`) | High | Backend done; frontend open |
+| 3 | Sign-in: password lock, emailed code, code lock, trusted browser | Both | Mixed (Redis, database, ticket JWT) | High | Open |
+| 4 | Held sign-up and verify | Both | Stateful | High | Open (not yet in Phase A) |
+| 5 | Password reset | Both | Stateful | Medium | Open |
+| 6 | Privacy policy acceptance | Both | Stateful | Medium | Open |
+| 7 | Document upload, ingest, ready or failed | Both | Stateful + in-memory jobs | High | Open |
+| 8 | Asking a question, chat save and charge | Both | Stateful | Medium | Open |
+| 9 | Usage quota and refunds | Both | Stateful | Medium | Open |
+| 10 | OCR evidence jobs and charges | Backend | Stateful | Medium | Open |
+| 11 | Categorization | Backend | Stateful | Low | Open |
+| 12 | Image promotion in CI (tag, `-devok`, prod) | Backend | Stateful (registry) | Medium | Open |
+| 13 | VM deploy (`deploy.sh`) | Backend | Stateful (disk) | High | Open |
+| 14 | Startup config gates | Backend | Stateless (environment) | High | **Done** |
+| 15 | Admin console environment state | Frontend | Browser memory + `sessionStorage` | Medium | Open |
+| 16 | Document viewers | Frontend | Memory | Low | Open |
+| 17 | Cookie consent and the analytics beacon | Frontend | `localStorage` | Medium | Open |
+| 18 | Dev-key unlock | Both (frontend + Caddy) | `localStorage` | Low | Open |
+| 19 | Demo request | Both | Stateful | Low | Open |
+| 20 | Optimistic revisions (state, notes) | Backend | Stateful | Low | Open |
+| 21 | Presence and warmup | Both | Memory | Low | Open (formalise only) |
+
+### Phase A (the high-risk set, fixed first)
+
+#1, #2, #3, #7, #13 and #14, each with its frontend and backend halves together. Work happens on the local branch
+`fix/account-state-machine` (worktree `citely-worktrees/state-machines`), committed locally, not yet pushed.
+
+| # | Done | Left |
+|---|---|---|
+| 1 | Backend: `db.transition_account`, one account per inbox, OAuth by inbox (`897d674`); a demo request for a suspended account is a 409 (`8f85061`) | Frontend: status always from `/me`; a "check again" button on the declined page |
+| 2 | Backend: `db._end_sessions_in` used by suspend, decline, password reset and sign-out-everywhere; logout audited (`d0c36d9`) | Frontend: `/me` as the only identity; sign-out reaches every tab; the admin console gets its own session cookie (frontend, backend and Caddy) |
+| 3 | Nothing yet | Everything (see section 3 below) |
+| 7 | Nothing yet | Everything (see section 7 below) |
+| 13 | Nothing yet | Everything (see section 13 below) |
+| 14 | Always-on guard; `LOGIN_EMAIL_CODE`, `REDIS_STATE_URL`, `ACCESS_MODE` required in dev and prod (`ada4a57`) | Nothing |
+
+Tests at the last phase-end run: backend 1242 OK on SQLite and on PostgreSQL; browser suite 337 passed; admin browser
+suite 4 passed. Before #1 deploys, dev and prod were checked for two accounts on one inbox: 0 on both.
+
+## Each machine in detail
+
+File and line references were taken on 2026-11-13 and shift as code changes; search for the function names if a line
+has moved. "Verified" means confirmed by reading the code path (and, where marked, by a failing test); "unverified"
+means a likely problem not yet proven.
+
+### 1. Account access status, approvals, demo status (both, high)
+
+- **State:** `users.status` (`pending`, `approved`, `declined`, `suspended`) with `status_reason` and
+  `status_changed_at`; an `access_approvals` row per canonical email; `demo_requests.status` (`pending`, `approved`,
+  `declined`); `users.email_verified`. On the frontend, `rag.user.status` in `localStorage`, set at sign-in and never
+  refreshed, and the `X-Citely-Account` response header.
+- **Moves before the fix:** the admin route (`APP/admin.py`, `change_status`), `approve_email`
+  (`APP/accounts/demo_access.py`), `approve_access` (`APP/db.py`) and the starting status from `initial_status`
+  (`APP/accounts/account_access.py`).
+- **What was wrong (verified):**
+  - `set_user_status` wrote without checking the current status: approve revived a suspended account, decline weakened
+    a suspension.
+  - Suspend and decline kept the inbox's approval; OAuth matched the email exactly, not by inbox, and
+    `email_canonical` had no unique index. A suspended user could sign in with a `name+tag@` alias and get a second,
+    approved account.
+  - `demo_requests.declined` could never be set (`mark_demo_requests` had no callers).
+  - Read-then-write without a lock in the admin route; the status change by `approve_email` was not audited.
+  - Frontend: `landingFor` uses the status from sign-in, so an account approved later still lands on `/review`; the
+    declined page has no re-check button; anything but declined reads as "under review".
+- **Fix (backend, done):** `db.ACCOUNT_TRANSITIONS` declares approve (pending, declined), decline (pending), suspend
+  (approved), unsuspend (suspended); `db.transition_account` is the only writer of `users.status`, a compare-and-set
+  that raises `TransitionRefused` (409 at the route). In the same transaction: moves that take access away end every
+  session, withdraw the approval and decline pending demo requests; moves that grant access record the approval; the
+  audit event is written. A unique index on `users.email_canonical`; startup refuses a database that already breaks it
+  (a count, never the addresses). OAuth links an alias to the existing account.
+- **Fix (frontend, open):** read the status from `/me` on every load; add "check again" to the declined page; show
+  each status as itself.
+
+### 2. Session validity and identity (both, high)
+
+- **State:** `users.token_version` against the JWT claim `tv`; `revoked_sessions`; the `citely_session` cookie
+  (host-only on the API host). Frontend: `rag.user` and `rag.jwt` in `localStorage`, Shell's `session` and `loading`,
+  and the `rag:signed-out` window event.
+- **What was wrong:**
+  - Backend (verified): suspend, decline and admin-sent reset links did not bump `token_version`, so unsuspend revived
+    every old token, including a stolen one. Live sign-in codes survived a password reset and sign-out-everywhere: a
+    sign-in started before the reset could be finished after it (proved by a failing test). Logout wrote no event.
+  - Frontend (verified): `session()` calls `getMe()` and throws the answer away, so the shown user is always the
+    `localStorage` copy (`lib/adapter.ts:35-38`). The admin console sets the same cookie as the workspace, so an admin
+    sign-in in the same browser makes the workspace show user X while it works on the admin's data, and signing out of
+    the console signs the workspace out. No `storage` listener anywhere, and the Next pages don't listen for
+    `rag:signed-out`. A 403 without an account header leaves `rag.user` in place. A race at page load can delete a
+    fresh `rag.user` (unverified).
+- **Fix (backend, done):** `db._end_sessions_in` moves the token version on, forgets trusted browsers and retires live
+  sign-in codes; `transition_account`, `reset_password_with_token` and `end_all_sessions` all use it. Logout records
+  `auth.logout`.
+- **Fix (frontend, open):** `/me` is the only identity, refreshed on load; Shell listens for `rag:signed-out` and
+  `storage`; the admin console gets its own session (its own cookie name and path, or its own API host), which needs a
+  backend and Caddy change too.
+
+### 3. Sign-in: password lock, emailed code, code lock, trusted browser (both, high)
+
+- **State:** Redis `login-fail` per canonical email ("5 per 15 minutes"); the ticket JWT (`typ=login_ticket`, 10
+  minutes); `otp_codes` with `purpose='login'`; `users.failed_code_attempts` and `code_locked_until`; Redis `login-code`
+  cooldown; `trusted_browsers` plus the `citely_trusted_browser` cookie. Frontend: `Auth.tsx` state (`mode`, `busy`,
+  `challenge`), `CodeStep`, sessionStorage `rag.oauthState`.
+- **What is wrong:**
+  - The password lock checks (`throttle.allowed`) and counts (`throttle.take`) in separate steps, so a parallel burst
+    passes the check before any failure is counted (verified).
+  - Dead columns `users.failed_login_attempts` and `locked_until` are never read or written, so the schema suggests a
+    lock that does not exist (verified).
+  - The code-failure counter never decays; it resets only at 10 failures or a correct code (verified).
+  - A sign-in through `verify_otp` writes `auth.signup` but no `auth.login` (verified).
+  - Frontend: "Trust this browser" is ticked by default (`Auth.tsx`, `Admin.tsx`); coming back with Back after starting
+    OAuth can leave every button disabled (unverified).
+- **Fix:** an atomic Redis `INCR` with expiry that decides on the returned value, as the only lock store; drop the dead
+  columns; a time-windowed code-failure counter; `auth.login` on every sign-in path. Frontend: "trust" unticked by
+  default; reset the sign-in screen on `pageshow`.
+
+### 4. Held sign-up and verify (both, high)
+
+- **State:** a `pending_signups` row per canonical email (`code_hash`, `attempts`, `attempts_total`, `sends`,
+  `code_expires_at`, `expires_at`, `handle_hash`); Redis `signup-code` cooldown. Frontend: sessionStorage
+  `rag.signupId` and `rag.pendingEmail`.
+- **What is wrong (verified):** a different browser handle deletes the row and starts a fresh budget, despite the
+  comment "nothing resets" (`hold_pending_signup`); repeating that every 60 seconds gives 5 new guesses each time.
+  Codes are created even when the email cap stops the send. The real bounds are only per IP and Turnstile. A verify
+  link in another tab fails exactly like a wrong code. `create_otp` (purpose `signup`) has no callers.
+- **Fix:** key the budget by inbox and never reset it (a handle change rebinds the row but keeps its counters); create
+  the code only after the send is accepted; a per-inbox daily guess cap; a distinct "open this in the tab you signed up
+  from" message.
+
+### 5. Password reset (both, medium)
+
+- **State:** `password_reset_tokens` (`consumed_at`, `expires_at`); Redis `reset` cooldown; frontend
+  `rag.pendingEmail`.
+- **What is wrong (verified):** the request looks the account up by exact email, the reset by `_find_user` (lower case
+  and canonical too), so a different spelling silently sends nothing. Neither a requested nor a completed reset is
+  audited (only the admin-sent link is). `rag.pendingEmail` is never cleared and a successful reset shows no
+  confirmation. The consume step itself is correct (one atomic `UPDATE`).
+- **Fix:** normalise email once at the schema boundary so every lookup uses the canonical form; audit request and
+  completion; the frontend clears `pendingEmail` and confirms.
+
+### 6. Privacy policy acceptance (both, medium)
+
+- **State:** `users.privacy_policy_version` and `privacy_policy_accepted_at` against `PRIVACY_POLICY_VERSION`; frontend
+  `rag.user.privacyPolicyAccepted` and the hard-coded `siteConfig.privacyVersion` (`lib/config.ts`).
+- **What is wrong (verified):** only the frontend enforces it; `/me` does not return it and no endpoint refuses an
+  account that has not accepted. A stored `true` always maps to the client's current version, so bumping the version
+  never asks signed-in users again. Acceptance is not audited. A 401 during acceptance leaves the modal with only
+  "Sign out instead".
+- **Fix:** the server refuses non-open paths until the accepted version equals the current one; `/me` returns both
+  versions and the frontend reads them; audit the acceptance.
+
+### 7. Document upload, ingest, ready or failed (both, high)
+
+- **State:** `documents.status` (`ingesting`, `ready`); `storage_ledger` and `storage_reservations`; the in-memory
+  `Job.status` (`queued`, `running`, `succeeded`, `failed`, `APP/ops/jobs.py`); quota counters; spool files. Frontend:
+  per row in the saved catalog `d.status` (`Queued`, `Processing`, `Ready`, `Failed`), `d.jobId`, `d.uploadError`,
+  `d.uploadNote`, `d.id`; in memory `pendingFiles`, `uploadControllers`, `uploadsStopped` (`public/citely.js`).
+- **What is wrong:**
+  - Backend (verified): a crash or restart mid-ingest leaves a document in `ingesting` and a storage reservation that
+    counts against the owner forever; jobs live only in memory, so after a restart a poll gets 404 and the upload quota
+    is never given back; `JobStore.mark` accepts any status; `get_document` ignores status, so `/query` and `DELETE`
+    accept an `ingesting` document.
+  - Frontend (verified): `delete d.jobId` runs before `await saveCatalog()`, so a failed save (for example a 409 from
+    another tab) marks a document the server has indexed as Failed (`citely.js:999-1001`); retry after a reload sends
+    `file: undefined`; a job that finishes while the tab is closed leaves two rows with the same id; `pagehide` sets
+    `uploadsStopped` and nothing resets it on `pageshow`; rows stuck "Processing" with an error are not resumed; there
+    is no `e.limit` branch, so over-limit uploads become Failed rows.
+- **Fix:** a persistent jobs table with explicit states and guarded moves; a startup and periodic reconciler that moves
+  stale `ingesting` rows to failed, releases the reservation and refunds the quota; query and delete only accept
+  `ready`. Frontend: reconcile from the server's job-to-document mapping; clear `jobId` only after the save succeeds;
+  retry reopens the file picker when the file is gone; reset upload state on `pageshow`; show the limit message.
+
+### 8. Asking a question, chat save and charge (both, medium)
+
+- **State:** frontend globals `busy`, `draft`, `work.messages`, `storageVersions`, the `#thinking` node; server chat
+  history and the question charge.
+- **What is wrong (verified):** a failed save after a good answer looks like a failed question, so re-asking charges
+  again and duplicates the question; a chat-record 409 repeats until reload; a question cannot be cancelled (only a
+  120-second timer); `JSON.parse` of a stream line is unguarded; Enter does nothing while notes save.
+- **Fix:** the server is the only writer of chat history; an idempotency key per question so a retry returns the same
+  answer without a second charge; cancel with `AbortController`; a malformed stream is a clean error.
+
+### 9. Usage quota and refunds (both, medium)
+
+- **State:** `usage_totals`, `usage_account_daily`, `usage_daily`; limits in `app_settings['limits']` (cached 5
+  seconds); the "paid work started" flag; frontend `usageInfo` and `ApiError.limit`.
+- **What is wrong (verified):** the unanswered-question refund cap counts events, then writes, so parallel requests can
+  exceed it; refunds use the UTC day and quotas use `QUOTA_TIMEZONE` (Asia/Kolkata); a failed `/me/usage` is treated as
+  unlimited.
+- **Fix:** enforce the refund cap in the same locked counter transaction as the quota; one definition of "day"; the
+  frontend shows "usage unknown".
+
+### 10. OCR evidence jobs and charges (backend, medium)
+
+- **State:** `evidence_jobs.state` (`queued`, `running`, `indexed_pending`, `done`, `blocked`, `pending`), mirrored in
+  `evidence_regions.state` (plus `unsupported`); `extraction_charges.state` (`reserved`, `released`, `pending`,
+  `reconciled`); `evidence_files.revision`.
+- **What is wrong (verified):** `pending` is a dead end, never retried, and the user re-queue excludes it; a database
+  error after extraction (outside the try in `APP/extraction/worker.py`) leaves the job `running` until restart, and
+  recovery then marks it `pending` forever; job and region state are stored twice; `recover()` is unsafe with more than
+  one replica.
+- **Fix:** one state column, regions derived from it; a retry policy with backoff and a maximum leading to a visible
+  terminal failed state the user can retry; wrap the whole step so it always ends in a terminal state; a database
+  advisory lock for recovery.
+
+### 11. Categorization (backend, low)
+
+- **State:** `documents.categorized_at` (NULL means to do) and the category columns.
+- **What is wrong (verified):** a document that can't be tagged stays NULL and goes to the paid classifiers again on
+  every startup, although a comment says such documents are marked.
+- **Fix:** a terminal `uncategorizable` state with an attempt count; the backlog skips it.
+
+### 12. Image promotion in CI (backend, medium)
+
+- **State:** GHCR tags `content-<hash>-arm64`, `<tag>-devok`, `oracle-dev`, `oracle-prod`; the tag hash covers only
+  `APP prompts docker requirements-api.txt .dockerignore`.
+- **What is wrong (verified):** `-devok` certifies the image, not the release, so changes to `deploy/oracle/*` reach
+  prod on an older `-devok` even if their dev deploy failed; the tag and `-devok` can drift (a failed dev deploy after
+  the tag moved blocks prod); `-devok` is never withdrawn; the GHCR cleanup can delete an image still waiting for prod.
+- **Fix:** promote a release (image digest plus a hash of the deploy files), marked by `-devok`; withdraw it when dev
+  fails; the cleanup never deletes an approved release that has not been promoted.
+
+### 13. VM deploy, `deploy.sh` (backend, high)
+
+- **State:** `runtime.env` and `runtime.env.previous`, `pg/migrated`, `Caddyfile.prev`, `sites/<env>.caddy(.prev)`, the
+  per-environment `CF` switch, `SECRETS_FOR` in `app.env`, `PREVIOUS_IMAGE`.
+- **What is wrong (verified unless noted):** `pg/migrated` is touched before the new API is proven, so a rollback on
+  the first PostgreSQL switch runs the old API on SQLite while the marker says migrated, and writes made in between are
+  lost; the `.prev` site blocks are deleted before the public check, so a site-block failure can't be rolled back;
+  rollback restores the old image and `runtime.env` but keeps the new settings file; the CF setting lives in three
+  places (deploy.sh, Cloudflare proxying, the VM firewall); a missing `DEV_API_KEY` is detected only after the open site
+  block is applied; dev and prod deploys can write the shared Caddy files at once (unverified).
+- **Fix:** each release in its own directory, switched with an atomic symlink; rollback restores image, environment,
+  site block and marker together; the marker is written only after the public check passes; `DEV_API_KEY` is checked
+  in preflight before any change; one deploy lock (`flock`) across dev and prod.
+
+### 14. Startup config gates (backend, high), done
+
+- **What was wrong (verified):** the guard ran only when `CITELY_REQUIRE_ENV=1`, so losing that line turned every check
+  off; `LOGIN_EMAIL_CODE` defaulted to off and was not required, so prod could silently lose its second factor; without
+  `REDIS_STATE_URL` the sign-in locks fell back to one process's memory, reset on every restart.
+- **Fix (done, `ada4a57`):** `CITELY_ENV` is required and is the only switch: dev and prod get every check, `local`
+  (laptop, tests, the CI image check) gets none and must say so, a missing or unknown name stops the start; a deployed
+  `app.env` (`SECRETS_FOR`) can't run as local; dev and prod must have `LOGIN_EMAIL_CODE=on`, `REDIS_STATE_URL` on
+  Redis and `ACCESS_MODE` review or open. Both running environments already met these rules when checked on the VM.
+
+### 15. Admin console environment state (frontend, medium)
+
+- **State:** `states[env]` (`checking`, `signin`, `ready`, `notadmin`, `unavailable`, `error`); sessionStorage
+  `citely.admin.<env>.ok`, `.signedin`, `.token`; `localStorage` `citely.admin.<env>.email`; the URL hash; the module
+  store in `lib/admin.ts`.
+- **What is wrong (verified):** a 401 inside a section leaves the console in `ready`, and Retry repeats the 401; sign-out
+  with an expired cookie fails and never shows sign-in; one `rowBusy` string covers every row, so two approvals at once
+  re-enable each other's buttons; "Load more" in Activity can write the old filter's events over the new view and has
+  no error handling; the Limits form can be overwritten by a refetch while it is being edited.
+- **Fix:** one reducer with explicit states; any 401 moves to `signin`; a 401 from logout counts as signed out; busy
+  state per row; `AbortController` keyed on the filter; a dirty-guard on the form.
+
+### 16. Document viewers (frontend, low)
+
+- **State:** per document `originalInfo`, `viewerLoads`, `viewerRoots` (at most 3), `viewerFailed`, `viewerKinds`,
+  `viewerPage`, `viewerRevealed`, guarded by `deskEpoch`.
+- **What is wrong:** a transient download failure pins the document to the text fallback until reload (verified); a
+  render that never settles leaves the viewer loading forever (unverified); eviction is by insertion order, not least
+  recently used (unverified flicker).
+- **Fix:** an explicit failed state with retry; a render timeout; LRU eviction.
+
+### 17. Cookie consent and the analytics beacon (frontend, medium)
+
+- **State:** `localStorage` `citely.consent` (`{v:1, analytics, at}`), the events `citely:consent-open` and
+  `citely:consent-changed`, and whether the beacon script is in the page.
+- **What is wrong:** the private-page gate is checked only when the beacon loads, so after it loads on a public page,
+  in-app navigation to `/signin?email=…`, `/home` or `/review` keeps it running (unverified that it sends those paths);
+  a choice changed in another tab does not reach open tabs.
+- **Fix:** check the gate on every navigation and never run the beacon on private routes; sync through the `storage`
+  event.
+
+### 18. Dev-key unlock (both: frontend and Caddy, low)
+
+- **State:** `localStorage` `citely.devkey`, captured from `#unlock=<key>`; Caddy refuses a wrong or missing
+  `X-Dev-Key` with a plain-text 403 except `/health`, `/ready` and OPTIONS.
+- **What is wrong (verified):** locked and wrong-key look the same as an ordinary error (a generic `HTTP 403`), and the
+  reachability check says the server is up; the lock's 403 has no account header, so `rag.user` is left in place.
+- **Fix:** the lock answers JSON with a distinct code; the frontend says "this browser is not unlocked".
+
+### 19. Demo request (both, low)
+
+- **State:** `localStorage` `citely.demoRequest` (`{id, token, email}`); server `demo_requests.status`.
+- **What is wrong (verified):** declined is a dead end in that browser forever; approved clears the ticket only if the
+  person clicks "Create your account"; a success without `request_id` shows "sent" but stores nothing. On the server,
+  `declined` could never be set until #1 wired it.
+- **Fix:** the server's decline move (now done as part of #1); "request again" after a cool-off; store the ticket only
+  when the server returns its ids.
+
+### 20. Optimistic revisions (backend, low)
+
+- **State:** `user_state.revision` and `notes.current_revision`.
+- **What is wrong (verified):** the guards are correct, but delete and re-create restarts the revision at 1, so a stale
+  tab holding revision 1 can overwrite (an ABA case).
+- **Fix:** a revision that never goes back (a global sequence or a tombstone).
+
+### 21. Presence and warmup (both, low)
+
+- **State:** an in-memory per-tab presence machine (`active`, `idle`, `hidden`, `closed`, `signed_out`, guarded by
+  `seq`, `APP/accounts/presence.py`; `lib/presence.mjs` on the frontend); warmup `app.state.warming/warm` under a lock;
+  readiness `starting`, `ready`, `degraded`.
+- **What is wrong:** already explicit and guarded; presence is lost on restart, which is acknowledged.
+- **Fix:** formalise as named enums with one transition function; no behaviour change needed.
+
+## Smaller notes found on the way
+
+- sessionStorage `citely.pending-profile` is read (`studio-api.ts`) and nothing writes it.
+- The non-unique index `idx_users_email_canonical` is redundant now that the unique one exists.
+- Alias schemes other than `+tag` and Gmail dots are not treated as the same inbox; no concrete case yet.
