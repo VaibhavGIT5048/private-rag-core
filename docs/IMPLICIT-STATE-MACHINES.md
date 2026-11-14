@@ -61,7 +61,7 @@ process (database, Redis, disk, registry, browser storage); stateless means a to
 | 12 | Release promotion in CI (dev → prod) | Backend | Stateful (registry) | Medium | Fixed, local |
 | 13 | VM deploy (`deploy.sh`) | Backend | Stateful (disk) | High | **Done** |
 | 14 | Startup config gates | Backend | Stateless (environment) | High | **Done** |
-| 15 | Admin console environment state | Frontend | Browser memory + `sessionStorage` | Medium | Open |
+| 15 | Admin console environment state | Frontend | Browser memory + `sessionStorage` | Medium | Fixed, local |
 | 16 | Document viewers | Frontend | Memory | Low | Open |
 | 17 | Cookie consent and the analytics beacon | Frontend | `localStorage` | Medium | Open |
 | 18 | Dev-key unlock | Both (frontend + Caddy) | `localStorage` | Low | Open |
@@ -318,17 +318,27 @@ means a likely problem not yet proven.
   `app.env` (`SECRETS_FOR`) can't run as local; dev and prod must have `LOGIN_EMAIL_CODE=on`, `REDIS_STATE_URL` on
   Redis and `ACCESS_MODE` review or open. Both running environments already met these rules when checked on the VM.
 
-### 15. Admin console environment state (frontend, medium)
+### 15. Admin console environment state (frontend, medium), fixed, local
 
-- **State:** `states[env]` (`checking`, `signin`, `ready`, `notadmin`, `unavailable`, `error`); sessionStorage
-  `citely.admin.<env>.ok`, `.signedin`, `.token`; `localStorage` `citely.admin.<env>.email`; the URL hash; the module
-  store in `lib/admin.ts`.
-- **What is wrong (verified):** a 401 inside a section leaves the console in `ready`, and Retry repeats the 401; sign-out
-  with an expired cookie fails and never shows sign-in; one `rowBusy` string covers every row, so two approvals at once
-  re-enable each other's buttons; "Load more" in Activity can write the old filter's events over the new view and has
-  no error handling; the Limits form can be overwritten by a refetch while it is being edited.
-- **Fix:** one reducer with explicit states; any 401 moves to `signin`; a 401 from logout counts as signed out; busy
-  state per row; `AbortController` keyed on the filter; a dirty-guard on the form.
+- **State:** per environment `checking`, `signin`, `ready`, `notadmin`, `unavailable`, `error` (with its message);
+  sessionStorage `citely.admin.<env>.ok` (now derived from the state), `.signedin`, `.token`; `localStorage`
+  `citely.admin.<env>.email`; the URL hash; the module store in `lib/admin.ts`.
+- **What was wrong (verified):** a 401 inside a section left the console in `ready`, and Retry repeated the 401;
+  sign-out with an expired cookie had to be treated as signed out; one `rowBusy` string covered every row, so two
+  approvals at once re-enabled each other's buttons; "Load more" in Activity could write the old filter's events over
+  the new view and had no error handling; the Limits form could be overwritten by a refetch while it was being edited.
+- **Fix (fixed, local, branch `fix/sm-15-admin-console`):** `lib/admin-console.mjs` declares the states, the only
+  allowed moves and one transition function (`envTransition`); the console keeps one entry per environment and changes
+  it only through `dispatch`, and `.ok` follows the state. Every end of a session (any 401 from any admin call, or
+  signing out, including a 401 from logout) goes through `signOutOf`, which tells the console, so that environment moves
+  to `signin`; `signin` accepts only a new check, so a late success can't bring the console back. A session epoch per
+  environment (`lib/admin-session.mjs`) means a late 401 from before a new sign-in can't sign the admin out again. Row
+  actions (Pending review, Demo requests) are busy per row and refuse a second click. Activity's "Load more" belongs to
+  its filter: changing the filter aborts it (`AbortController`), a stale answer is dropped, a failure is shown with the
+  button left to retry. The Limits form rebases on each refetch (`rebaseForm`): edited fields stay, untouched ones
+  follow the server.
+- **Tests:** `tests/admin-console.test.mjs` (every allowed and refused move, failure mapping, the form rebase, epochs);
+  browser tests in `tests/browser/admin.spec.ts` and `tests/browser/admin-switch.spec.ts` for each of the five bugs.
 
 ### 16. Document viewers (frontend, low)
 

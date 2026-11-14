@@ -9,14 +9,23 @@ const token = () => 'e30.' + Buffer.from(JSON.stringify({exp: 9999999999})).toSt
 const day = (back: number) => new Date(Date.now() - back * 86400000).toISOString().slice(0, 10);
 
 type Opts = {overviewStatus?: number; vectorsError?: boolean; vectorsEmpty?: boolean; traffic?: 'ok' | 'missing' | 'refused'; uptime?: boolean; healthDown?: boolean; overviewDelayMs?: () => number;
-  notices?: 'ok' | 'failed' | 'absent'; testNotice?: 'sent' | 'failed' | 'refused'};
+  notices?: 'ok' | 'failed' | 'absent'; testNotice?: 'sent' | 'failed' | 'refused';
+  morePending?: boolean;                       // a second account waiting for review (u-pend2)
+  statusDelayMs?: Record<string, number>;      // account id -> how long its status change takes
+  eventPages?: boolean;                        // All activity answers a full page of 50, and older pages after it
+};
+
+/** What a test changes while the page runs: the session ending on the server, slow or changed limits, failing pages. */
+type Control = {expired: boolean; usersDelayMs: number; limitsDelayMs: number; moreEventsDelayMs: number; moreEventsFail: boolean; setLimits: (patch: any) => void};
 
 async function adminApi(page: Page, opts: Opts = {}) {
+  const ctl: Control = {expired: false, usersDelayMs: 0, limitsDelayMs: 0, moreEventsDelayMs: 0, moreEventsFail: false, setLimits: patch => { limits = {...limits, ...patch}; }};
   const users: any[] = [
     {id: 'u-admin', email: ADMIN, status: 'approved', created_at: '2026-09-01T10:00:00Z', last_seen_at: new Date().toISOString(), documents: 0, questions: 0, providers: [], has_password: true, is_admin: true, online: true, presence: 'online'},
     {id: 'u-pend', email: 'waiting@example.org', status: 'pending', created_at: '2026-10-09T10:00:00Z', last_seen_at: null, documents: 0, questions: 0, providers: ['google'], has_password: false, is_admin: false, online: false, presence: null},
     {id: 'u-mem', email: 'member@example.org', status: 'approved', created_at: '2026-09-20T10:00:00Z', last_seen_at: '2026-10-08T10:00:00Z', documents: 3, questions: 12, providers: [], has_password: true, is_admin: false, online: false, presence: 'offline'},
   ];
+  if (opts.morePending) users.push({id: 'u-pend2', email: 'second@example.org', status: 'pending', created_at: '2026-10-10T10:00:00Z', last_seen_at: null, documents: 0, questions: 0, providers: [], has_password: true, is_admin: false, online: false, presence: null});
   const log: {method: string; path: string; query: string; body?: any}[] = [];
   const LIMIT_DEFAULTS = {enabled: true, uploads: 3, questions: 5, period: 'total', daily_uploads: 3, daily_questions: 10, max_upload_mb: 10, max_pages: 200};
   let limits: any = LIMIT_DEFAULTS;
@@ -33,7 +42,8 @@ async function adminApi(page: Page, opts: Opts = {}) {
     let body: any; try { body = req.postDataJSON(); } catch { body = undefined; }
     log.push({method, path, query: url.search, body});
     const json = (status: number, data: any) => route.fulfill({status, contentType: 'application/json', headers: {'access-control-allow-origin': '*'}, body: JSON.stringify(data)});
-    const signedIn = (req.headers()['authorization'] || '').startsWith('Bearer ');
+    const signedIn = (req.headers()['authorization'] || '').startsWith('Bearer ') && !ctl.expired;
+    if (path === '/admin/users' && ctl.usersDelayMs) await new Promise(r => setTimeout(r, ctl.usersDelayMs));   // answered as the session stood when it arrived
     if (path === '/auth/login') {
       if (body.password !== 'Velvet-Harbor-73x') return json(401, {detail: 'Incorrect email or password.'});
       return json(200, {access_token: null, email: body.email, code_required: true, ticket: 't1', sent_to: 'c••••@gmail.com', status: 'approved'});
@@ -52,6 +62,7 @@ async function adminApi(page: Page, opts: Opts = {}) {
     if (!path.startsWith('/admin/')) return json(404, {detail: 'Not Found'});
     if (!signedIn) return json(401, {detail: 'Not authenticated'});
     if (path === '/admin/limits') {
+      if (method === 'GET' && ctl.limitsDelayMs) await new Promise(r => setTimeout(r, ctl.limitsDelayMs));
       if (method === 'PUT') { limits = body; return json(200, {limits, defaults: LIMIT_DEFAULTS, saved: true, max_upload_mb_cap: 50}); }
       return json(200, {limits, defaults: LIMIT_DEFAULTS, saved: limits !== LIMIT_DEFAULTS, max_upload_mb_cap: 50});
     }
@@ -75,6 +86,8 @@ async function adminApi(page: Page, opts: Opts = {}) {
       const u = users.find(x => x.id === m[1]);
       if (!u) return json(404, {detail: 'User not found.'});
       if (m[2] === 'status') {
+        const wait = opts.statusDelayMs?.[u.id];
+        if (wait) await new Promise(r => setTimeout(r, wait));
         u.status = ({approve: 'approved', decline: 'declined', suspend: 'suspended', unsuspend: 'approved'} as any)[body.action];
         u.presence = u.status === 'approved' ? (u.presence || 'offline') : u.status === 'suspended' ? 'offline' : null;   // as the server does
         return json(200, {id: u.id, status: u.status});
@@ -116,6 +129,14 @@ async function adminApi(page: Page, opts: Opts = {}) {
       return json(200, data);
     }
     if (path === '/admin/events' && url.searchParams.get('type') === 'admin.notified') return json(200, {items: notified});
+    if (path === '/admin/events' && opts.eventPages && !url.searchParams.get('type')) {
+      const before = Number(url.searchParams.get('before_id') || 1000);
+      if (url.searchParams.get('before_id')) {
+        if (ctl.moreEventsDelayMs) await new Promise(r => setTimeout(r, ctl.moreEventsDelayMs));
+        if (ctl.moreEventsFail) return json(500, {detail: 'The events table is busy.'});
+      }
+      return json(200, {items: Array.from({length: 50}, (_, i) => ({id: before - 1 - i, at: new Date().toISOString(), type: 'session.start', email: `visitor${before - 1 - i}@example.org`, country: null, timezone: null, detail: null}))});
+    }
     if (path === '/admin/events') return json(200, {items: [
       {id: 2, at: new Date().toISOString(), type: 'upload', email: 'member@example.org', country: 'IN', timezone: 'Asia/Kolkata', detail: {kind: 'pdf', pages: 12}},
       {id: 1, at: new Date().toISOString(), type: 'auth.login', email: 'member@example.org', country: 'DE', timezone: 'Europe/Berlin', detail: null}]});
@@ -154,7 +175,7 @@ async function adminApi(page: Page, opts: Opts = {}) {
     if (path === '/admin/samples') return json(200, {items: [{id: 's1', name: 'Annual report', filename: 'annual.pdf', kind: 'PDF', bytes: 300000}]});
     return json(404, {detail: 'Not Found'});
   });
-  return {log, users};
+  return {log, users, ctl};
 }
 
 async function signIn(page: Page, trust = false) {
@@ -741,4 +762,141 @@ test('the console opens under the Citely loader, which leaves once the overview 
   await expect(page.locator('[data-citely-loader="admin"]')).toBeVisible();
   await expect(page.locator('.adm-tile').filter({hasText: 'MEMBERS'})).toBeVisible();
   await expect(page.locator('[data-citely-loader]')).toHaveCount(0, {timeout: 5000});
+});
+
+// ---- the console's state per environment (docs/IMPLICIT-STATE-MACHINES.md #15) ----
+
+test('a 401 inside a section signs out of that environment and shows the sign-in form, never a Try again that repeats it', async ({page}) => {
+  const api = await adminApi(page);
+  await signedIn(page);
+  await page.goto('admin/#this/users');
+  await expect(page.getByRole('button', {name: 'member@example.org'})).toBeVisible();
+  await page.waitForLoadState('networkidle');
+  api.ctl.expired = true;                                    // the session ended on the server meanwhile
+  await page.getByRole('button', {name: 'Approved', exact: true}).click();
+  await expect(page.getByRole('heading', {name: 'Sign in to This site.'})).toBeVisible();
+  await expect(page.getByRole('button', {name: 'Try again'})).toHaveCount(0);
+  await expect(sections(page)).toHaveCount(0);
+  expect(await page.evaluate(() => [sessionStorage.getItem('citely.admin.this.token'), sessionStorage.getItem('citely.admin.this.ok')])).toEqual([null, null]);
+  // Signing in again brings the console back where it was.
+  api.ctl.expired = false;
+  await signIn(page);
+  await expect(page.getByRole('heading', {name: 'Users'})).toBeVisible();
+});
+
+test('signing out after the session already expired on the server still ends at the sign-in screen, without an error', async ({page}) => {
+  const api = await adminApi(page);
+  await signedIn(page);
+  await page.goto('admin/#this/overview');
+  await expect(page.getByRole('heading', {name: 'Overview'})).toBeVisible();
+  await page.waitForLoadState('networkidle');                // nothing in flight that the expiry would answer with a 401 first
+  api.ctl.expired = true;
+  await page.getByRole('button', {name: 'Account for This site'}).click();
+  await page.getByRole('menuitem', {name: 'Sign out of This site'}).click();
+  await expect(page.getByRole('heading', {name: 'Sign in to This site.'})).toBeVisible();
+  await expect(page.locator('.adm [role=alert]')).toHaveCount(0);
+  expect(api.log.filter(r => r.path === '/auth/logout' && r.method === 'POST')).toHaveLength(1);
+});
+
+test('two approvals at once: each row stays busy until its own request ends', async ({page}) => {
+  const api = await adminApi(page, {morePending: true, statusDelayMs: {'u-pend': 2500, 'u-pend2': 300}});
+  await signedIn(page);
+  await page.goto('admin/#this/pending');
+  const first = page.getByRole('row').filter({hasText: 'waiting@example.org'}), second = page.getByRole('row').filter({hasText: 'second@example.org'});
+  await first.getByRole('button', {name: 'Approve'}).dblclick();     // a double click sends it once
+  await second.getByRole('button', {name: 'Approve'}).click();
+  await expect(page.locator('.adm-note')).toHaveText('second@example.org approved and emailed.');
+  await expect(second).toHaveCount(0);                       // the list reloaded without it
+  // The first approval is still on its way: its buttons stay disabled (no second click can send it twice).
+  await expect(first.getByRole('button', {name: 'Approve'})).toBeDisabled();
+  await expect(first.getByRole('button', {name: 'Decline'})).toBeDisabled();
+  await expect(page.locator('.adm-note')).toHaveText('waiting@example.org approved and emailed.', {timeout: 5000});
+  await expect(page.getByText('Nobody is waiting for review.')).toBeVisible();
+  expect(api.log.filter(r => r.path === '/admin/users/u-pend/status')).toHaveLength(1);
+});
+
+test('a late 401 from before signing in again does not sign the admin out of the new session', async ({page}) => {
+  const api = await adminApi(page);
+  await signedIn(page);
+  await page.goto('admin/#this/overview');
+  await expect(page.getByRole('heading', {name: 'Overview'})).toBeVisible();
+  await page.waitForLoadState('networkidle');
+  // The session ends on the server while a slow list request is on its way: its 401 comes back late.
+  api.ctl.expired = true;
+  api.ctl.usersDelayMs = 4000;
+  await sections(page).getByRole('button', {name: 'Users'}).click();
+  await page.getByRole('button', {name: 'Account for This site'}).click();
+  await page.getByRole('menuitem', {name: 'Sign out of This site'}).click();
+  await expect(page.getByRole('heading', {name: 'Sign in to This site.'})).toBeVisible();
+  api.ctl.expired = false;
+  api.ctl.usersDelayMs = 0;
+  await signIn(page);
+  await expect(page.getByRole('heading', {name: 'Users'})).toBeVisible();
+  await expect.poll(() => api.log.filter(r => r.path === '/admin/users').length).toBeGreaterThanOrEqual(2);
+  await page.waitForTimeout(4500);                           // the old request's 401 has arrived by now
+  await expect(page.getByRole('heading', {name: 'Users'})).toBeVisible();
+  await expect(page.getByRole('heading', {name: 'Sign in to This site.'})).toHaveCount(0);
+  expect(await page.evaluate(() => !!sessionStorage.getItem('citely.admin.this.token'))).toBe(true);
+});
+
+test("Activity: a Load more still on its way when the filter changes never writes the old filter's events over the new view", async ({page}) => {
+  const api = await adminApi(page, {eventPages: true});
+  await signedIn(page);
+  await page.goto('admin/#this/activity');
+  await expect(page.locator('.adm-event')).toHaveCount(50);
+  api.ctl.moreEventsDelayMs = 1500;
+  await page.getByRole('button', {name: 'Load more'}).click();
+  await expect(page.getByRole('button', {name: 'Loading…'})).toBeVisible();
+  await page.getByRole('button', {name: 'Sign-ins'}).click();
+  await expect(page.locator('.adm-event')).toHaveCount(2);
+  await page.waitForTimeout(2000);                           // the old page has arrived by now
+  await expect(page.locator('.adm-event')).toHaveCount(2);
+  await expect(page.locator('.adm-feed')).not.toContainText('visitor');
+  // Back on All: its own first page, and Load more works there.
+  api.ctl.moreEventsDelayMs = 0;
+  await page.getByRole('button', {name: 'All', exact: true}).click();
+  await expect(page.locator('.adm-event')).toHaveCount(50);
+  await page.getByRole('button', {name: 'Load more'}).click();
+  await expect(page.locator('.adm-event')).toHaveCount(100);
+});
+
+test('Activity: a Load more that fails says why, and can be tried again', async ({page}) => {
+  const api = await adminApi(page, {eventPages: true});
+  await signedIn(page);
+  await page.goto('admin/#this/activity');
+  await expect(page.locator('.adm-event')).toHaveCount(50);
+  api.ctl.moreEventsFail = true;
+  await page.getByRole('button', {name: 'Load more'}).click();
+  await expect(page.locator('.adm-error[role=alert]')).toHaveText('Couldn’t load more: The events table is busy.');
+  await expect(page.locator('.adm-event')).toHaveCount(50);
+  api.ctl.moreEventsFail = false;
+  await page.getByRole('button', {name: 'Load more'}).click();
+  await expect(page.locator('.adm-event')).toHaveCount(100);
+  await expect(page.locator('.adm-error[role=alert]')).toHaveCount(0);
+});
+
+test('Limits: a refresh that lands while the form is being edited keeps the edits, and takes the fields left alone', async ({page}) => {
+  await page.clock.install();
+  const api = await adminApi(page);
+  await signedIn(page);
+  await page.goto('admin/#this/limits');
+  const uploads = page.getByLabel('Uploads', {exact: true}), questions = page.getByLabel('Questions', {exact: true});
+  await expect(uploads).toHaveValue('3');
+  await sections(page).getByRole('button', {name: 'Overview'}).click();
+  await expect(page.getByRole('heading', {name: 'Overview'})).toBeVisible();
+  // Some time later someone else changes the question limit, and this server answers slowly.
+  await page.clock.fastForward(20_000);
+  api.ctl.setLimits({questions: 7});
+  api.ctl.limitsDelayMs = 1500;
+  const reads = api.log.filter(r => r.path === '/admin/limits' && r.method === 'GET').length;
+  await sections(page).getByRole('button', {name: 'Limits'}).click();
+  await expect(uploads).toHaveValue('3');                    // the last answer, at once
+  await uploads.fill('9');                                    // edited while the refresh is on its way
+  await expect.poll(() => api.log.filter(r => r.path === '/admin/limits' && r.method === 'GET').length).toBe(reads + 1);
+  await expect(questions).toHaveValue('7');                   // the refresh landed
+  await expect(uploads).toHaveValue('9');                     // and did not replace the edit
+  await page.getByRole('button', {name: 'Save limits'}).click();
+  await expect(page.locator('.adm-note')).toHaveText('Saved. The new limits apply straight away.');
+  expect(api.log.find(r => r.path === '/admin/limits' && r.method === 'PUT')!.body).toMatchObject({uploads: 9, questions: 7});
+  await expect(page.getByRole('button', {name: 'Save limits'})).toBeDisabled();
 });

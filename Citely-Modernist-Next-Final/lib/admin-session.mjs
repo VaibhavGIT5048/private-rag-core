@@ -18,6 +18,13 @@ export function requestAuth(envId, token) {
   } };
 }
 
+// Each sign-in and sign-out starts a new session epoch for that environment (this tab only). A request
+// remembers the epoch it was sent in, and its 401 ends the session only if that session is still the
+// current one: a late 401 from before a new sign-in can't sign the admin out again.
+const epochs = new Map();
+export const sessionEpoch = (envId) => epochs.get(envId) || 0;
+export const bumpSessionEpoch = (envId) => { epochs.set(envId, sessionEpoch(envId) + 1); };
+
 /** A production admin build must never silently fall back to whichever API
  * happened to be compiled into the page. */
 export function requireProductionAdminEnv(envs, adminSite) {
