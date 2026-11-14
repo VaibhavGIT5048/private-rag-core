@@ -214,6 +214,13 @@ def _signed_in(scope) -> bool:
     return True
 
 
+def question_fingerprint(payload: QueryRequest) -> str:
+    """What a question asks (its documents, in any order, and its text), so a question id names one question only."""
+    import hashlib
+    docs = sorted({payload.document_id, *payload.document_ids})
+    return hashlib.sha256(json.dumps([payload.document_id, docs, payload.question, payload.top_k]).encode()).hexdigest()
+
+
 def _checked_upload_size(file: UploadFile) -> None:
     """Rejects an oversized upload using the size the server already knows,
     before reading it into memory. The upload itself is spooled to disk."""
@@ -901,9 +908,11 @@ def create_app() -> FastAPI:
         answers it. A question still being answered by another request is refused, never answered twice."""
         if payload.client_question_id is None:
             return None
-        state, stored = db.claim_question(current_user["id"], payload.client_question_id)
+        state, stored = db.claim_question(current_user["id"], payload.client_question_id, question_fingerprint(payload))
         if state == "answered":
             return QueryResponse.model_validate_json(stored)
+        if state == "other":
+            raise HTTPException(status_code=409, detail="This question id was already used for a different question. Ask again.")
         if state == "busy":
             raise HTTPException(status_code=409, detail="This question is still being answered. Wait a moment, then try again.")
         return None

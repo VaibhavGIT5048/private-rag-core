@@ -203,6 +203,7 @@ CREATE INDEX IF NOT EXISTS idx_ingest_jobs_status ON ingest_jobs(status, updated
 CREATE TABLE IF NOT EXISTS question_requests (
     owner_id TEXT NOT NULL,
     client_key TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,              -- what was asked (documents and question): the id names this question only
     state TEXT NOT NULL CHECK (state IN ('asked', 'answered')),
     response TEXT,
     updated_at REAL NOT NULL,
@@ -723,24 +724,28 @@ QUESTION_STALE_SECONDS = 600
 QUESTION_RETENTION_SECONDS = 86400
 
 
-def claim_question(owner_id: str, client_key: str) -> tuple[str, str | None]:
+def claim_question(owner_id: str, client_key: str, fingerprint: str) -> tuple[str, str | None]:
     """The one move into `asked`. Returns ("new", None) when this request owns the
     question now (no row, or a stale abandoned claim taken over), ("answered",
     response_json) when it was answered before, or ("busy", None) while another
-    request is answering it. One statement decides, so two requests can never both get "new"."""
+    request is answering it, or ("other", None) when the id was used for a different question.
+    One statement decides, so two requests can never both get "new"."""
     now = time.time()
     with _connect() as conn:
         conn.execute("DELETE FROM question_requests WHERE owner_id = ? AND updated_at < ?",
                      (owner_id, now - QUESTION_RETENTION_SECONDS))
         won = conn.execute(
-            "INSERT INTO question_requests (owner_id, client_key, state, updated_at) VALUES (?, ?, 'asked', ?) "
+            "INSERT INTO question_requests (owner_id, client_key, fingerprint, state, updated_at) VALUES (?, ?, ?, 'asked', ?) "
             "ON CONFLICT (owner_id, client_key) DO UPDATE SET updated_at = excluded.updated_at "
-            "WHERE question_requests.state = 'asked' AND question_requests.updated_at < ? RETURNING state",
-            (owner_id, client_key, now, now - QUESTION_STALE_SECONDS)).fetchone()
+            "WHERE question_requests.state = 'asked' AND question_requests.updated_at < ? "
+            "AND question_requests.fingerprint = excluded.fingerprint RETURNING state",
+            (owner_id, client_key, fingerprint, now, now - QUESTION_STALE_SECONDS)).fetchone()
         if won is not None:
             return "new", None
-        row = conn.execute("SELECT state, response FROM question_requests WHERE owner_id = ? AND client_key = ?",
+        row = conn.execute("SELECT state, response, fingerprint FROM question_requests WHERE owner_id = ? AND client_key = ?",
                            (owner_id, client_key)).fetchone()
+    if row is not None and row["fingerprint"] != fingerprint:
+        return "other", None
     return ("answered", row["response"]) if row is not None and row["state"] == "answered" else ("busy", None)
 
 

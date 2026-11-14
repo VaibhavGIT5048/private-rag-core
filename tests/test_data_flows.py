@@ -12,7 +12,7 @@ FRONTEND = ROOT / "Citely-Modernist-Next-Final"
 
 # Addresses that are only a link, a comment or a schema name: nothing is sent to them.
 LINK_ONLY = {"schema.org", "doi.org", "x.com", "www.instagram.com", "learn.microsoft.com", "www.w3.org", "schemas.openxmlformats.org"}
-OUR_OWN = ("citelyapp.tech", "localhost", "127.0.0.1", "example.com", "example.org")
+OUR_OWN = ("citelyapp.tech", "localhost", "127.0.0.1", "example.com", "example.org", ".invalid")   # .invalid never resolves (RFC 2606)
 HOST = re.compile(r"https?://([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)")
 ENV = re.compile(r"os\.(?:getenv|environ(?:\.get)?)\(?\[?[\"']([A-Z][A-Z0-9_]+)[\"']")
 SECRET_SETTING = re.compile(r"ENDPOINT|_KEY$|TOKEN$|SECRET|CONNECTION|_URL$")

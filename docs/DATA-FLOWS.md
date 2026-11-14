@@ -98,6 +98,7 @@ PostgreSQL, one database per environment on the VM. Every row below is keyed by 
 | `storage_ledger` | Bytes each owner has stored |
 | `storage_reservations` | Bytes held for uploads in progress |
 | `ingest_jobs` | Each upload's progress (queued, running, succeeded, failed), its file name, the result or error; kept a day after it ends |
+| `question_requests` | Each question the workspace named by id: asked or answered, a fingerprint of what was asked, and the answer kept for a retry; kept a day |
 | `usage_totals` | Running usage counts per owner |
 | `usage_daily` | Daily usage counts |
 | `usage_account_daily` | Daily usage counts per account |

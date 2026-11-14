@@ -10,7 +10,7 @@ export type MockOptions = {
   queryDelayMs?: number;
   queryFailures?: number;            // leading /query(/stream) calls answering 503
   chatSaveFailures?: number;         // leading saves of a conversation record (chat:*) answering 500
-  chatConflictOnce?: boolean;        // the first conversation save meets a newer record (another tab added a message)
+  chatConflictOnce?: boolean | 'deleted';   // the first conversation save meets a newer record (another tab added a message), or none ('deleted')
   answer?: string;                  // the text every /query answers with (default 'ANSWER FOR <document>')
   loginFailures?: number;            // leading /auth/login calls answering 503
   logoutStatus?: number;             // /auth/logout response (default 200)
@@ -176,6 +176,7 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
       const key = path.slice(7), rec = records.get(key) || {value: null, revision: 0};
       const chatSave = method === 'PUT' && key.startsWith('chat:') && ++chatSaves;
       if (chatSave && chatSave <= (opts.chatSaveFailures || 0)) { status = 500; data = {detail: 'Internal server error'}; }
+      else if (chatSave === 1 && opts.chatConflictOnce === 'deleted') { records.delete(key); status = 409; data = {detail: 'conflict'}; }
       else if (chatSave === 1 && opts.chatConflictOnce) {
         const other = {...(body.value || {}), messages: [{id: 'other-tab', role: 'user', name: 'You', text: 'Asked in another tab', time: '', citations: []}]};
         records.set(key, {value: other, revision: rec.revision + 1}); status = 409; data = {detail: 'conflict'};

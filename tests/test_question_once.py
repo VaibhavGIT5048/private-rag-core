@@ -39,6 +39,11 @@ class QuestionOnceTest(Base):
     def ask(self, path="/query", **extra):
         return self.client.post(path, headers=self.headers(self.member), json={**self.body, **extra})
 
+    def fingerprint(self):
+        from APP.main import question_fingerprint
+        from APP.schemas import QueryRequest
+        return question_fingerprint(QueryRequest(**self.body))
+
     def used(self):
         return usage.snapshot(self.member)["questions"]["used"]
 
@@ -69,20 +74,20 @@ class QuestionOnceTest(Base):
         self.assertEqual((self.service.answer.call_count, self.used()), (2, 1))
 
     def test_a_question_still_being_answered_is_not_answered_twice(self):
-        self.assertEqual(db.claim_question(self.member["id"], KEY), ("new", None))
+        self.assertEqual(db.claim_question(self.member["id"], KEY, self.fingerprint()), ("new", None))
         r = self.ask()
         self.assertEqual(r.status_code, 409)
         self.assertEqual((self.service.answer.call_count, self.used()), (0, 0))
 
     def test_a_claim_left_by_a_crash_is_taken_over_once_stale(self):
-        self.assertEqual(db.claim_question(self.member["id"], KEY), ("new", None))
+        self.assertEqual(db.claim_question(self.member["id"], KEY, self.fingerprint()), ("new", None))
         with patch.object(db, "QUESTION_STALE_SECONDS", -1):
             self.assertEqual(self.ask().status_code, 200)
         self.assertEqual(self.service.answer.call_count, 1)
 
     def test_ids_are_per_account(self):
         other = self.user("other@example.org")
-        self.assertEqual(db.claim_question(other["id"], KEY), ("new", None))
+        self.assertEqual(db.claim_question(other["id"], KEY, "x"), ("new", None))
         self.assertEqual(self.ask().status_code, 200)
 
     def test_without_an_id_every_request_is_a_new_question(self):
@@ -90,6 +95,14 @@ class QuestionOnceTest(Base):
         for _ in range(2):
             self.assertEqual(self.client.post("/query", headers=self.headers(self.member), json=body).status_code, 200)
         self.assertEqual(self.used(), 2)
+
+    def test_an_id_reused_for_a_different_question_is_refused_not_answered_with_the_old_one(self):
+        self.assertEqual(self.ask().status_code, 200)
+        r = self.ask(question="what is the discount")
+        self.assertEqual(r.status_code, 409)
+        other = db.create_document(self.member["id"], "b.pdf")
+        self.assertEqual(self.ask(document_id=other).status_code, 409)
+        self.assertEqual(self.service.answer.call_count, 1)
 
     def test_a_malformed_id_is_refused(self):
         self.assertEqual(self.ask(client_question_id="bad id!").status_code, 422)

@@ -113,7 +113,10 @@ function writeRecord(key,value){const run=async()=>{const data=await window.Cite
 async function saveChat(){const saved=await writeChat(chatSnapshot());chatBase=JSON.stringify(saved);dirty=unsaved()}
 function unsaved(){return JSON.stringify(chatSnapshot())!==chatBase||dirtyAnn.size>0||work.notes!==noteBase.content}
 async function writeChat(snapshot){const key=workKey();try{await writeRecord(key,snapshot);return snapshot}catch(e){if(e.status!==409)throw e}
- const theirs=(await readRecord(key))?.messages||[],known=new Set(theirs.map(m=>m.id)),mine=new Set(snapshot.messages.map(m=>m.id));
+ const current=await readRecord(key);
+ // Deleted or cleared elsewhere: never written back from this tab's older copy.
+ if(!current)throw Error('This conversation was cleared or deleted in another tab. Reload to continue.');
+ const theirs=current.messages||[],known=new Set(theirs.map(m=>m.id)),mine=new Set(snapshot.messages.map(m=>m.id));
  const merged={...snapshot,messages:[...theirs,...snapshot.messages.filter(m=>!known.has(m.id))]};
  await writeRecord(key,merged);
  if(theirs.some(m=>!mine.has(m.id))){work.messages=merged.messages.map(m=>mine.has(m.id)?work.messages.find(x=>x.id===m.id):{...m,citations:mapCitations(m.citations||[],desk.id)});render()}

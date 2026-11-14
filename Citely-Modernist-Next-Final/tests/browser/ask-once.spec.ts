@@ -53,6 +53,16 @@ test('a conversation saved meanwhile by another tab is merged, not refused forev
   await expect(page.locator('#messages')).toContainText('ANSWER FOR doc1');
 });
 
+test('a conversation deleted in another tab is never written back from this one', async ({page}) => {
+  await signedIn(page);
+  const api = await mockApi(page, {chatConflictOnce: 'deleted'});
+  await open(page);
+  await send(page, 'What is the price?');
+  await expect(page.locator('#messages')).toContainText('ANSWER FOR doc1');
+  await expect(page.locator('#toast')).toContainText('This conversation was cleared or deleted in another tab. Reload to continue.');
+  expect([...api.records.keys()].some(k => k.startsWith('chat:'))).toBe(false);
+});
+
 /** /query/stream answered only when the test says, and abandoned when the page aborts it. */
 async function heldStream(page: Page, firstLine?: string) {
   await page.addInitScript(line => {
