@@ -37,7 +37,7 @@ function refreshOriginalInfo(){
  })();
 }
 const params=new URLSearchParams(location.search);
-let dark=false, catalog=null, currentSpace=params.get('space')||'org',folderId=null,view='overview',fileView='list',query='',selection=new Set(),deskId=params.get('desk'),desk=null,work=null,annotationRecords={},activeDocId=null,currentPage=4,zoom=100,landscape=false,dirty=false,dirtyAnn=new Set(),busy=false,mobilePane='document',highlightTool=false,tempCitations=[],docFilter='all',tabScroll=0,chatScroll=null,guest=null,signedIn=true,draft='',storageVersions=new Map(),asking=false,askController=null,pendingQuestion=null;
+let dark=false, catalog=null, currentSpace=params.get('space')||'org',folderId=null,view='overview',fileView='list',query='',selection=new Set(),deskId=params.get('desk'),desk=null,work=null,annotationRecords={},activeDocId=null,currentPage=4,zoom=100,landscape=false,dirty=false,dirtyAnn=new Set(),busy=false,mobilePane='document',highlightTool=false,tempCitations=[],docFilter='all',tabScroll=0,chatScroll=null,guest=null,signedIn=true,draft='',storageVersions=new Map(),asking=false,askController=null,pendingQuestion=null,legacyMessages=[];
 try{dark=(localStorage.getItem('citely-'+theme+'-mode')||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'))==='dark'}catch{}
 // The embedded demo follows the website theme without changing product sessions.
 if(window.CitelyAPI.demo)window.addEventListener('message',e=>{if(e.origin!==location.origin||e.source!==parent||e.data?.type!=='citely-demo-theme'||!['light','dark'].includes(e.data.theme))return;dark=e.data.theme==='dark';if(catalog)render();});
@@ -113,14 +113,10 @@ function writeRecord(key,value){const run=async()=>{const data=await window.Cite
 async function saveChat(){const saved=await writeChat(chatSnapshot());chatBase=JSON.stringify(saved);dirty=unsaved()}
 function unsaved(){return JSON.stringify(chatSnapshot())!==chatBase||dirtyAnn.size>0||work.notes!==noteBase.content}
 async function writeChat(snapshot){const key=workKey();try{await writeRecord(key,snapshot);return snapshot}catch(e){if(e.status!==409)throw e}
- const current=await readRecord(key);
- // Deleted or cleared elsewhere: never written back from this tab's older copy.
- if(!current)throw Error('This conversation was cleared or deleted in another tab. Reload to continue.');
- const theirs=current.messages||[],known=new Set(theirs.map(m=>m.id)),mine=new Set(snapshot.messages.map(m=>m.id));
- const merged={...snapshot,messages:[...theirs,...snapshot.messages.filter(m=>!known.has(m.id))]};
- await writeRecord(key,merged);
- if(theirs.some(m=>!mine.has(m.id))){work.messages=merged.messages.map(m=>mine.has(m.id)?work.messages.find(x=>x.id===m.id):{...m,citations:mapCitations(m.citations||[],desk.id)});render()}
- return merged}
+ // Another tab saved this record meanwhile (it holds no chat history to lose): take its revision and write again.
+ // Deleted or cleared elsewhere: never written back from this tab's copy.
+ if(!await readRecord(key))throw Error('This conversation was cleared or deleted in another tab. Reload to continue.');
+ await writeRecord(key,snapshot);return snapshot}
 let catalogWrites=Promise.resolve();
 function saveCatalog(){const save=catalogWrites.catch(()=>{}).then(()=>writeRecord('catalog',clone(catalog)));catalogWrites=save;return save}
 // A dialog that changes the catalog. One submission at a time, with the button
@@ -152,8 +148,13 @@ async function loadDesk(){
  const f=space().folders.find(f=>f.id===deskId),d=doc(deskId);
  if(!f&&!d){deskId=null;history.replaceState(null,'',window.CitelyAPI.asset('/studio.html'));toast('This item is no longer available.');return}
  desk={type:f?'folder':'file',id:deskId,name:f?.name||d.name};
- const record=await readRecord(workKey());if(stale())return;work=record;
- if(!work){work=newWork();if(desk.type==='file'){const history=await window.CitelyAPI.history(desk.id);if(stale())return;work.messages=history.flatMap(t=>[{id:t.id+'-question',role:'user',name:directory[0].name,text:t.question,time:new Date(t.created_at).toLocaleTimeString(),citations:[]},{id:t.id,role:'assistant',name:'Citely',text:t.answer,time:new Date(t.created_at).toLocaleTimeString(),citations:mapCitations(t.sources,desk.id)}]);}}
+ // The conversation's messages are the server's turns, its only writer. Messages a record kept from before that
+ // (or, for a file never opened, its document's turns from before) are shown first, read-only, and never rewritten.
+ const record=await readRecord(workKey());if(stale())return;work=record||newWork();
+ const older=record?(record.messages||[]):desk.type==='file'?turnMessages(await window.CitelyAPI.history(desk.id)):[];if(stale())return;
+ const turns=turnMessages(await window.CitelyAPI.turns(conversationId()));if(stale())return;
+ legacyMessages=record?.messages||[];
+ const seen=new Set();work.messages=[...older,...turns].filter(m=>!seen.has(m.id)&&seen.add(m.id));
  work.notes ||= '';work.messages.forEach(m=>{m.id ||= uid();m.citations=mapCitations(m.citations||[],desk.id)});
  chatBase=JSON.stringify(chatSnapshot());annotationRecords={};
  const last=work.messages.filter(m=>m.role==='assistant').at(-1);tempCitations=last?.citations||[];activeMessageId=last?.id||null;
@@ -602,7 +603,10 @@ function bindDx(){
  $$('[data-dx-hl]').forEach(b=>b.onclick=()=>$('#highlight-tool').click());
  $$('[data-dx-howto]').forEach(b=>b.onclick=dxHowto);
  $$('[data-dx-copy-chat]').forEach(b=>b.onclick=()=>{dxClosePop();(navigator.clipboard?navigator.clipboard.writeText(dxChatText()):Promise.reject()).then(()=>toast('Conversation copied.'),()=>toast('Copy was blocked by the browser.'))});
- $$('[data-dx-clear-chat]').forEach(b=>b.onclick=()=>{dxClosePop();if(!work.messages.length){toast('The conversation is already empty.');return}if(!confirm('Clear every message in this conversation? Notes and highlights stay. Save to make it permanent.'))return;work.messages=[];tempCitations=[];activeMessageId=null;activeCitationId=null;docFilter='all';chatScroll=null;markDirty();render();toast('Conversation cleared. Save to keep this change.')});
+ $$('[data-dx-clear-chat]').forEach(b=>b.onclick=async()=>{dxClosePop();if(!work.messages.length){toast('The conversation is already empty.');return}if(!confirm('Clear every message in this conversation? Notes and highlights stay. This cannot be undone.'))return;
+  // The messages are the server's: cleared there (and any a record kept from before), at once.
+  try{await Promise.all([window.CitelyAPI.deleteTurns(conversationId()),desk.type==='file'?window.CitelyAPI.deleteHistory(desk.id):null]);legacyMessages=[];work.messages=[];await saveChat()}catch(e){fail(e);return}
+  tempCitations=[];activeMessageId=null;activeCitationId=null;docFilter='all';chatScroll=null;render();toast('Conversation cleared.')});
  $$('[data-copy-answer]').forEach(b=>b.onclick=()=>{const m=work.messages[Number(b.dataset.copyAnswer)];(navigator.clipboard?navigator.clipboard.writeText(plainAnswer(m)):Promise.reject()).then(()=>toast('Answer copied.'),()=>toast('Copy was blocked by the browser.'))});
  $$('[data-dx-theme-flip]').forEach(b=>b.onclick=()=>setThemeChoice(dark?'light':'dark'));
  $$('[data-theme-choice]').forEach(b=>b.onclick=()=>setThemeChoice(b.dataset.themeChoice));
@@ -830,7 +834,7 @@ async function sendMessage(){const text=draft.trim();if(!text||asking)return;if(
  asking=true;askController=new AbortController();draft='';
  const question={role:'user',name:directory[0].name,text,time:clock(),citations:[]};appendMessage(question);
  const input=$('#message-input');input.value='';input.disabled=true;showSend();showThinking();let result;
- try{result=await window.CitelyAPI.ask(scopeDocs().filter(d=>d.status==='Ready').map(d=>d.id),text,{onDelta:showDraft,onReset:draftReset,questionId:pendingQuestion.id,signal:askController.signal})}
+ try{result=await window.CitelyAPI.ask(scopeDocs().filter(d=>d.status==='Ready').map(d=>d.id),text,{onDelta:showDraft,onReset:draftReset,questionId:pendingQuestion.id,signal:askController.signal,conversationId:conversationId()})}
  catch(e){
   // Not answered: the question goes back to the box (not left in the conversation to be sent twice).
   if(epoch===deskEpoch){work.messages=work.messages.filter(m=>m!==question);draft=text}
@@ -840,11 +844,10 @@ async function sendMessage(){const text=draft.trim();if(!text||asking)return;if(
  finally{hideThinking();asking=false;askController=null;render()}
  if(epoch!==deskEpoch){toast('The answer arrived after you left that conversation. Ask it there again to see it; it is not counted twice.');return}
  pendingQuestion=null;
- const c=mapCitations(result.sources,desk.id);appendMessage({role:'assistant',name:'Citely',text:result.answer,time:clock(),citations:c});tempCitations=c;activeMessageId=work.messages.at(-1).id;activeCitationId=null;docFilter=c.length?'cited':'all';if(c.length){activeDocId=c[0].docId;currentPage=c[0].page;setActiveView()}markDirty();void refreshUsage();
- // Saving is separate from asking: a save that fails leaves the answer here and the conversation unsaved, never a failed question.
- try{await saveChat();toast('Answer saved.')}
- catch(e){dirty=true;notifyStatus('The answer is here, but the conversation could not be saved yet ('+e.message+'). Save to try again.')}
- render()}
+ // The server saved the answer as a turn of this conversation: nothing to save here. Ids follow that turn, as on reload.
+ if(result.turn_id)question.id=result.turn_id+'-question';
+ const c=mapCitations(result.sources,desk.id);appendMessage({id:result.turn_id||undefined,role:'assistant',name:'Citely',text:result.answer,time:clock(),citations:c});tempCitations=c;activeMessageId=work.messages.at(-1).id;activeCitationId=null;docFilter=c.length?'cited':'all';if(c.length){activeDocId=c[0].docId;currentPage=c[0].page;setActiveView()}void refreshUsage();
+ toast('Answer saved.');render()}
 // While a question is being answered, the send button is Stop.
 function sendButtonHTML(lim){return asking?`<button class="dx-send" type="button" data-stop-question aria-label="Stop answering">${ms('stop')}</button>`:`<button class="dx-send" aria-label="Send message" type="submit" ${lim||!draft.trim()?'disabled':''}>${ms('arrow_upward')}</button>`}
 function showSend(){const b=$('.dx-send');if(b)b.outerHTML=sendButtonHTML(outOf('questions'))}
@@ -1063,7 +1066,10 @@ async function retryUpload(id){const d=doc(id),file=window.CitelyAPI.pendingFile
  if(!d.jobId&&!file){const w=space();w.docs=w.docs.filter(x=>x!==d);render();void saveCatalog().catch(()=>{});uploadModal();return}
  await processUpload(d,file)}
 function conversationId(){return currentSpace+':'+desk.id}
-function chatSnapshot(){const {notes,...chat}=work;return chat}
+// What this browser writes to the conversation record: everything but the notes (their own API) and the messages
+// (the server's turns); messages the record kept from before stay as they were.
+function chatSnapshot(){const {notes,messages,...chat}=work;return {...chat,messages:legacyMessages}}
+function turnMessages(turns){return turns.flatMap(t=>[{id:t.id+'-question',role:'user',name:directory[0].name,text:t.question,time:new Date(t.created_at).toLocaleTimeString(),citations:[]},{id:t.id,role:'assistant',name:'Citely',text:t.answer,time:new Date(t.created_at).toLocaleTimeString(),citations:mapCitations(t.sources,desk.id)}])}
 function paintPageText(){const container=$('[data-page-text]'),d=activeDoc(),page=d&&pageFor(d.id,currentPage);if(container&&page)R.paintRanges(container,page,tempCitations.filter(c=>c.docId===d.id&&c.page===currentPage&&(c.evidence_role==='cited'||c.citation_id===activeCitationId)),savedAnnotations.filter(a=>a.document_id===d.id&&a.page_number===currentPage),activeCitationId)}
 function mountOriginal(){
  const shown=deskId&&activeDoc();

@@ -89,7 +89,7 @@ PostgreSQL, one database per environment on the VM. Every row below is keyed by 
 | `demo_requests` | Name, email, phone and comment from the demo form (not keyed by user) |
 | `documents` | File name and counts for each upload |
 | `sample_documents` | The shared sample workspace files (not keyed by user) |
-| `chat_turns` | Questions, answers and sources |
+| `chat_turns` | Questions, answers and sources, with the conversation each belongs to and the question's id: the only copy of chat history (the workspace reads it, never writes it) |
 | `answer_cache` | Cached answers and sources |
 | `annotations` | Highlights anchored in a document |
 | `notes` | Each conversation's notes |

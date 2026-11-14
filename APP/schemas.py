@@ -97,6 +97,9 @@ class PresenceSignal(BaseModel):
     path: str | None = Field(default=None, max_length=200)
 
 
+CONVERSATION_ID_PATTERN = r"^[A-Za-z0-9_-]{1,80}:[A-Za-z0-9_-]{1,80}$"   # "<space>:<desk>"
+
+
 class QueryRequest(BaseModel):
     document_id: str = Field(max_length=64)
     question: str = Field(min_length=1, max_length=4000)
@@ -107,11 +110,15 @@ class QueryRequest(BaseModel):
     document_ids: list[Annotated[str, Field(max_length=64)]] = Field(default_factory=list, max_length=25)
     # Made by the browser once per question and sent again on a retry: the server answers and charges it once.
     client_question_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{8,64}$")
+    # The conversation this question belongs to (the workspace's "<space>:<desk>"): its turn is saved there, and
+    # the question is read in that conversation's context. The server is the only writer of chat history.
+    conversation_id: str | None = Field(default=None, pattern=CONVERSATION_ID_PATTERN)
 
 
 class QueryResponse(BaseModel):
     request_id: str
     answer: str
+    turn_id: str | None = None            # the chat turn the server saved this answer as
     sources: list[SourceChunk] = Field(default_factory=list)
     model: str
     collection_name: str
@@ -246,6 +253,7 @@ class DocumentSummary(BaseModel):
 
 class ChatTurnSummary(BaseModel):
     id: str
+    client_question_id: str | None = None
     question: str
     answer: str
     sources: list[SourceChunk] = Field(default_factory=list)

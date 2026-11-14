@@ -2,7 +2,7 @@ import * as api from './services/api';
 import { adapter } from './lib/adapter';
 import { asset, INGEST_DEFAULTS, TIMEOUTS } from './config';
 const pendingFiles = new Map<string, File>();
-import type { DocumentPage, Annotation, AnnotationCreate, Note, NoteRevision } from './types/api';
+import type { DocumentPage, Annotation, AnnotationCreate, Note, NoteRevision, ChatTurnSummary } from './types/api';
 import * as ranges from './lib/ranges.mjs';
 import {pollUpload} from './lib/upload-poll.mjs';
 import {startUpload as startUploadSafely} from './lib/upload-start.mjs';
@@ -130,6 +130,9 @@ const bridge = {
  noteHistory: (conversation:string) => request<NoteRevision[]>('/conversations/'+encodeURIComponent(conversation)+'/notes/versions'),
  restoreNote: (conversation:string, revision:number) => request<Note>('/conversations/'+encodeURIComponent(conversation)+'/notes/versions/'+revision+'/restore','POST'),
  history: (id:string) => retryRead(() => api.getChatHistory(id)),
+ // A conversation's messages: the server saves each answer as a turn and is their only writer.
+ turns: (conversation:string) => retryRead(() => request<ChatTurnSummary[]>('/conversations/'+encodeURIComponent(conversation)+'/turns')),
+ deleteTurns: (conversation:string) => request('/conversations/'+encodeURIComponent(conversation)+'/turns','DELETE'),
  deleteHistory: (id:string) => request('/documents/'+encodeURIComponent(id)+'/history','DELETE'),
  async deleteConversation(spaceId:string, deskId:string, deskType:'file'|'folder') {
   // Order matters only in that each step is independently safe to retry: if
@@ -139,6 +142,7 @@ const bridge = {
    bridge.deleteState('chat:'+spaceId+':'+deskId),
    bridge.deleteNote(spaceId+':'+deskId),
    bridge.deleteConversationAnnotations(spaceId+':'+deskId),
+   bridge.deleteTurns(spaceId+':'+deskId),
    deskType==='file' ? bridge.deleteHistory(deskId) : Promise.resolve(),
   ]);
  },

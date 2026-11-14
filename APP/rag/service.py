@@ -738,18 +738,16 @@ class RAGService:
             # No retrieval, no generation: a document-grounded answer is the
             # wrong response to someone in crisis, however well-cited.
             logger.warning("crisis_language_detected", document_id=request.document_id)
-            db.create_chat_turn(
-                request.document_id, owner_id, request.question, CRISIS_SUPPORT_MESSAGE, json.dumps([]),
-            )
+            turn_id = self._save_turn(owner_id, request, CRISIS_SUPPORT_MESSAGE, json.dumps([]))
             return QueryResponse(
-                request_id=str(uuid4()),
+                request_id=str(uuid4()), turn_id=turn_id,
                 answer=CRISIS_SUPPORT_MESSAGE,
                 sources=[],
                 model="safety-response",
                 collection_name=self.settings.qdrant_collection,
             )
 
-        history = [dict(t) for t in db.list_chat_turns(request.document_id, owner_id)]
+        history = [dict(t) for t in db.context_turns(request.document_id, owner_id, request.conversation_id)]
         question = self._rewrite_query_if_needed(clean_question, history, chat_provider)
         _mark("rewrite_ms")
 
@@ -762,9 +760,9 @@ class RAGService:
         if cache_key:
             hit = db.cached_answer(cache_key, owner_id)
             if hit is not None:
-                db.create_chat_turn(request.document_id, owner_id, request.question, hit["answer"], hit["sources_json"])
+                turn_id = self._save_turn(owner_id, request, hit["answer"], hit["sources_json"])
                 logger.info("query_timings", document_id=request.document_id, cached=True, **timings)
-                return QueryResponse(request_id=str(uuid4()), answer=hit["answer"],
+                return QueryResponse(request_id=str(uuid4()), turn_id=turn_id, answer=hit["answer"],
                                      sources=[SourceChunk(**s) for s in json.loads(hit["sources_json"])],
                                      model=chat_provider.chat_model, collection_name=self.settings.qdrant_collection)
 
@@ -887,7 +885,7 @@ class RAGService:
         answer = re.sub(r'\[C(p?\d+)\]', lambda m: ''.join(f'[{number}]' for number in replacements.get(m[1], [])), answer)
         answer = re.sub(r'\[E(\d+)\]', lambda m: ''.join(f'[{n}]' for n in replacements.get('e' + m[1], [])), answer)
         sources_json = json.dumps([s.model_dump() for s in sources])
-        db.create_chat_turn(request.document_id, owner_id, request.question, answer, sources_json)
+        turn_id = self._save_turn(owner_id, request, answer, sources_json)
         if cache_key and validation_reason == 'accepted' and sources:
             db.remember_answer(cache_key, owner_id, [a[0] for a in artifacts], answer, sources_json)
         logger.info(
@@ -903,6 +901,7 @@ class RAGService:
         )
         return QueryResponse(
             request_id=str(uuid4()),
+            turn_id=turn_id,
             answer=answer,
             sources=sources,
             model=chat_provider.chat_model,
@@ -995,15 +994,20 @@ class RAGService:
         version = 'legacy-preview-' + hashlib.sha256(json.dumps(preview, ensure_ascii=False).encode()).hexdigest()[:20]
         return [{"page": p, "text": text, "extraction_version": version} for p, text in preview.items()]
 
+    @staticmethod
+    def _save_turn(owner_id: str, request: QueryRequest, answer: str, sources_json: str) -> str:
+        return db.create_chat_turn(request.document_id, owner_id, request.question, answer, sources_json,
+                                   conversation_id=request.conversation_id, client_question_id=request.client_question_id)
+
+    @staticmethod
+    def turn_summary(row) -> ChatTurnSummary:
+        return ChatTurnSummary(id=row["id"], client_question_id=row["client_question_id"], question=row["question"],
+                               answer=row["answer"], sources=[SourceChunk(**s) for s in json.loads(row["sources_json"] or "[]")],
+                               created_at=row["created_at"])
+
     def get_chat_history(self, document_id: str, owner_id: str, limit: int | None = None, offset: int = 0) -> list[ChatTurnSummary]:
-        return [
-            ChatTurnSummary(
-                id=row["id"], question=row["question"], answer=row["answer"],
-                sources=[SourceChunk(**s) for s in json.loads(row["sources_json"] or "[]")],
-                created_at=row["created_at"],
-            )
-            for row in db.list_chat_turns(document_id, owner_id, limit, offset)
-        ]
+        """A document's turns from before conversations were named (newer ones belong to their conversation)."""
+        return [self.turn_summary(row) for row in db.list_chat_turns(document_id, owner_id, limit, offset, unnamed_only=True)]
 
     def remove_document(self, document_id: str, owner_id: str) -> bool:
         # Drop the cached artifacts first: leaving them behind would keep a

@@ -54,7 +54,7 @@ process (database, Redis, disk, registry, browser storage); stateless means a to
 | 5 | Password reset | Both | Stateful | Medium | Fixed, local |
 | 6 | Privacy policy acceptance | Both | Stateful | Medium | Fixed, local |
 | 7 | Document upload, ingest, ready or failed | Both | Stateful + in-memory jobs | High | **Done** |
-| 8 | Asking a question, chat save and charge | Both | Stateful | Medium | Fixed, local (one part deferred, below) |
+| 8 | Asking a question, chat save and charge | Both | Stateful | Medium | Fixed, local |
 | 9 | Usage quota and refunds | Both | Stateful | Medium | Fixed, local |
 | 10 | OCR evidence jobs and charges | Backend | Stateful | Medium | Fixed, local |
 | 11 | Categorization | Backend | Stateful | Low | Open |
@@ -102,10 +102,17 @@ and #17 built on their own branches and merged in). Not yet pushed.
 | 15 | `58cbc0a`, `625e559` | see its section |
 | 17 | `9439f31` | see its section |
 
-Deferred from #8: the server is not yet the only writer of chat history. The workspace record still keeps the
-messages it shows, beside the server's chat turns. With the question id and the separate save, a retry can no
-longer charge twice or duplicate a question; making the workspace read its messages from the server's turns is a
-larger change (citations, folder conversations, annotations keyed by message) left for its own piece of work.
+The findings from the Phase B pen test are fixed too, each permanently:
+
+| # | Finding | Fix |
+|---|---|---|
+| 8 | A question id reused for another question returned the old answer | the id is bound to a fingerprint of what was asked (`037fed7`) |
+| 8 | The server was not the only writer of chat history (the workspace record kept the messages too) | every answer is a turn of its conversation (`conversation_id`, `client_question_id`), the answer names its `turn_id`, the workspace reads `GET /conversations/{id}/turns` and never writes messages; a record's older messages are shown read-only and never rewritten; Clear deletes the conversation's turns on the server; a document's old history route and its delete reach only turns from before conversations were named |
+| 8 | A save meeting a conversation deleted in another tab wrote it back | refused with a message (`037fed7`) |
+| 12 | Anyone able to run a workflow with package write access could hand-write an approval | records are signed with `RELEASE_SIGNING_KEY` (oracle-dev / oracle-prod environment secret, develop / main only); prod's last check verifies the signature (`120f9f3`) |
+| 17 | A loaded script sent one last report as the page reloaded after a withdrawal | every report is gated when sent (sendBeacon, fetch, XHR): consent, a counted address, not leaving for a private page (`4c19042`) |
+| 15 | Leaving and coming back mid-approval re-enabled the row | busy rows live in one store outside the section; the section showing that scope reloads when the change ends (`2a1139a`) |
+| 6 | A page without the version check could still accept | a request that does not name the version is refused with 409 and asked to reload (`5a51376`) |
 
 ## Each machine in detail
 

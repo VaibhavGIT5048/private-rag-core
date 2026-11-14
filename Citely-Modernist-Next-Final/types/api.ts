@@ -69,6 +69,8 @@ export interface SlideAnchor {
 export interface QueryResponse {
   request_id: string
   answer: string
+  /** The chat turn the server saved this answer as (its conversation's history is the server's alone). */
+  turn_id?: string | null
   sources: SourceChunk[]
   model: string
 }
@@ -139,6 +141,7 @@ export interface DocumentSummary {
 
 export interface ChatTurnSummary {
   id: string
+  client_question_id?: string | null
   question: string
   answer: string
   sources: SourceChunk[]

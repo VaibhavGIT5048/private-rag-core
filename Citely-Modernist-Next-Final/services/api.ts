@@ -611,6 +611,8 @@ export interface AnswerProgress {
   questionId?: string
   /** Aborting it stops waiting for the answer (Stop); the request ends with a cancelled ApiError. */
   signal?: AbortSignal
+  /** The conversation ("<space>:<desk>") the server saves the answer to. */
+  conversationId?: string
 }
 
 /** The same answer as query(), shown while it is written. Falls back to
@@ -630,7 +632,8 @@ export async function queryStream(documentId: string, question: string, topK: nu
         headers: withDevKey(authHeaders({ ...jsonHeaders })),
         credentials: BEARER_SESSION ? 'omit' : 'include',
         body: JSON.stringify({ document_id: documentId, question, top_k: topK, document_ids: documentIds,
-          ...(progress.questionId ? { client_question_id: progress.questionId } : {}) }),
+          ...(progress.questionId ? { client_question_id: progress.questionId } : {}),
+          ...(progress.conversationId ? { conversation_id: progress.conversationId } : {}) }),
         signal: controller.signal,
       })
     } catch (err) {

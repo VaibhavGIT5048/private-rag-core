@@ -97,7 +97,9 @@ CREATE TABLE IF NOT EXISTS chat_turns (
     question TEXT NOT NULL,
     answer TEXT NOT NULL,
     sources_json TEXT,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    conversation_id TEXT,        -- NULL: saved before conversations were named (then found by its document)
+    client_question_id TEXT
 );
 
 -- Saved evidence: a kept citation or a hand-made highlight. Both are the same
@@ -473,6 +475,9 @@ _MIGRATIONS = (
     "ALTER TABLE users ADD COLUMN privacy_policy_version TEXT",
     "ALTER TABLE users ADD COLUMN privacy_policy_accepted_at TEXT",
     "ALTER TABLE usage_account_daily ADD COLUMN refunded INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE chat_turns ADD COLUMN conversation_id TEXT",
+    "ALTER TABLE chat_turns ADD COLUMN client_question_id TEXT",
+    "CREATE INDEX IF NOT EXISTS idx_chat_turns_conversation ON chat_turns(owner_id, conversation_id, created_at)",
     # Bumped on every password reset and "sign out everywhere"; embedded in
     # session tokens as the `tv` claim so get_current_user can reject tokens
     # issued before it. A token without `tv` is refused (APP/auth/service.py).
@@ -1057,19 +1062,49 @@ def remember_answer(cache_key: str, owner_id: str, document_ids: list[str], answ
 # Chat turns
 # --------------------------------------------------------------------------- #
 
-def create_chat_turn(document_id: str, owner_id: str, question: str, answer: str, sources_json: str) -> str:
+def create_chat_turn(document_id: str, owner_id: str, question: str, answer: str, sources_json: str, *,
+                     conversation_id: str | None = None, client_question_id: str | None = None) -> str:
+    """The only writer of chat history: one answered question of one conversation."""
     turn_id = _new_id()
     with _connect() as conn:
         conn.execute(
-            "INSERT INTO chat_turns (id, document_id, owner_id, question, answer, sources_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (turn_id, document_id, owner_id, question, answer, sources_json, _now()),
+            "INSERT INTO chat_turns (id, document_id, owner_id, question, answer, sources_json, created_at, conversation_id, "
+            "client_question_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (turn_id, document_id, owner_id, question, answer, sources_json, _now(), conversation_id, client_question_id),
         )
     return turn_id
 
 
-def list_chat_turns(document_id: str, owner_id: str, limit: int | None = None, offset: int = 0) -> list[Row]:
-    """Oldest first. Without a limit, all of them (the answer prompt takes the last few itself)."""
-    sql = "SELECT * FROM chat_turns WHERE document_id = ? AND owner_id = ? ORDER BY created_at ASC, id ASC"
+def list_conversation_turns(owner_id: str, conversation_id: str) -> list[Row]:
+    """A conversation's turns, oldest first."""
+    with _connect() as conn:
+        return conn.execute("SELECT * FROM chat_turns WHERE owner_id = ? AND conversation_id = ? ORDER BY created_at ASC, id ASC",
+                            (owner_id, conversation_id)).fetchall()
+
+
+def context_turns(document_id: str, owner_id: str, conversation_id: str | None) -> list[Row]:
+    """The turns a new question is read with: its conversation's, plus its document's turns from before
+    conversations were named. Without a conversation, the document's (as before)."""
+    if conversation_id is None:
+        return list_chat_turns(document_id, owner_id)
+    with _connect() as conn:
+        return conn.execute("SELECT * FROM chat_turns WHERE owner_id = ? AND (conversation_id = ? OR "
+                            "(conversation_id IS NULL AND document_id = ?)) ORDER BY created_at ASC, id ASC",
+                            (owner_id, conversation_id, document_id)).fetchall()
+
+
+def delete_conversation_turns(owner_id: str, conversation_id: str) -> int:
+    with _connect() as conn:
+        return conn.execute("DELETE FROM chat_turns WHERE owner_id = ? AND conversation_id = ?",
+                            (owner_id, conversation_id)).rowcount
+
+
+def list_chat_turns(document_id: str, owner_id: str, limit: int | None = None, offset: int = 0, *,
+                    unnamed_only: bool = False) -> list[Row]:
+    """Oldest first. Without a limit, all of them (the answer prompt takes the last few itself).
+    unnamed_only: only turns saved before conversations were named (a named one is read by its conversation)."""
+    sql = ("SELECT * FROM chat_turns WHERE document_id = ? AND owner_id = ?"
+           + (" AND conversation_id IS NULL" if unnamed_only else "") + " ORDER BY created_at ASC, id ASC")
     args: tuple = (document_id, owner_id)
     if limit is not None:
         sql, args = sql + " LIMIT ? OFFSET ?", (*args, limit, offset)
@@ -1305,13 +1340,13 @@ def delete_note(owner_id: str, conversation_id: str) -> bool:
 
 
 def delete_chat_turns_for_document(document_id: str, owner_id: str) -> int:
-    """Clears a document's stored Q&A history without touching the document,
-    its index, or its files — used when a conversation is deleted, so a
-    single-document desk doesn't reseed the just-deleted messages from this
-    table the next time it's opened."""
+    """Clears a document's Q&A history from before conversations were named, without touching the document,
+    its index, or its files — used when a conversation is deleted or cleared, so a single-document desk doesn't
+    reseed the just-deleted messages from this table the next time it's opened. Named turns belong to their
+    conversation and are deleted with it (delete_conversation_turns), never by another one."""
     with _connect() as conn:
         return conn.execute(
-            "DELETE FROM chat_turns WHERE document_id = ? AND owner_id = ?",
+            "DELETE FROM chat_turns WHERE document_id = ? AND owner_id = ? AND conversation_id IS NULL",
             (document_id, owner_id),
         ).rowcount
 

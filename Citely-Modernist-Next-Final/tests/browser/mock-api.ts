@@ -58,6 +58,8 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
     ['catalog', {value: {orgs: [{id: 'personal', name: 'Personal', spaces: [{id: 'org', name: 'My workspace', folders: [],
       docs: docs.map(({category_label, ...d}) => ({...d, name: d.filename, status: 'Ready', folder: null}))}]}]}, revision: 1}],
   ]);
+  // Chat turns per conversation, as the server saves them (its only writer): each answer with a conversation_id.
+  const turns = new Map<string, {id: string; client_question_id?: string; question: string; answer: string; sources: any[]; created_at: string}[]>();
   const notes = new Map<string, {content: string; revision: number}>([
     ['org:doc1', {content: 'Notes for ALPHA', revision: 1}],
     ['org:doc2', {content: 'Notes for BETA', revision: 1}],
@@ -187,6 +189,11 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
       } else if (method === 'DELETE') { records.delete(key); data = {deleted: true}; }
       else data = rec;
     }
+    else if (path.endsWith('/turns')) {
+      const conv = path.split('/')[2];
+      if (method === 'DELETE') { data = {deleted: (turns.get(conv) || []).length}; turns.delete(conv); }
+      else data = turns.get(conv) || [];
+    }
     else if (path.endsWith('/annotations')) data = [];
     else if (path.endsWith('/notes/versions')) data = [];
     else if (path.endsWith('/notes')) {
@@ -208,6 +215,12 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
     else if (path === '/query' || path === '/query/stream') {
       if (opts.queryDelayMs) await new Promise(r => setTimeout(r, opts.queryDelayMs));
       data = {request_id: 'q', answer: opts.answer ?? 'ANSWER FOR ' + body.document_id, sources: [], model: 'm', collection_name: 'c'};
+      if (body.conversation_id) {
+        const list = turns.get(body.conversation_id) || [], id = 'turn-' + (list.length + 1);
+        list.push({id, client_question_id: body.client_question_id, question: body.question, answer: data.answer, sources: [], created_at: '2026-11-15T10:00:00Z'});
+        turns.set(body.conversation_id, list);
+        data.turn_id = id;
+      }
       if (path === '/query/stream') {
         // The whole stream at once (a route can't send it in pieces): the
         // answer so far, then the final answer, one JSON object per line.
@@ -229,7 +242,7 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
     return out;
   };
   const online = () => [...tabs().values()].some(t => t.state === 'active');
-  return {log, records, notes, ingested, presence, tabs, online, account};
+  return {log, records, notes, turns, ingested, presence, tabs, online, account};
 }
 
 export async function signedIn(page: Page) {

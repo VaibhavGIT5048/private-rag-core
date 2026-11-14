@@ -20,6 +20,7 @@ import openai
 import structlog
 import uvicorn
 from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
+from fastapi import Path as PathParam
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from slowapi import Limiter, _rate_limit_exceeded_handler
@@ -49,6 +50,7 @@ from APP.auth.service import PRIVACY_POLICY_VERSION, refuse_suspended
 from APP import admin as admin_api
 from APP.ops.jobs import job_store
 from APP.schemas import (
+    CONVERSATION_ID_PATTERN,
     AuthTokenResponse,
     ChatTurnSummary,
     DeleteDocumentResponse,
@@ -1478,6 +1480,18 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=404, detail="Document not found")
         activity.record("document.deleted", request=request, user=current_user)
         return DeleteDocumentResponse(document_id=document_id, deleted=True)
+
+    @app.get("/conversations/{conversation_id}/turns", response_model=list[ChatTurnSummary])
+    def conversation_turns(conversation_id: str = PathParam(pattern=CONVERSATION_ID_PATTERN),
+                           current_user=Depends(get_current_user)) -> list[ChatTurnSummary]:
+        """A conversation's messages, as the server saved them: the workspace's only source for them."""
+        from APP.rag.service import RAGService
+        return [RAGService.turn_summary(t) for t in db.list_conversation_turns(current_user["id"], conversation_id)]
+
+    @app.delete("/conversations/{conversation_id}/turns")
+    def delete_conversation_turns(conversation_id: str = PathParam(pattern=CONVERSATION_ID_PATTERN),
+                                  current_user=Depends(get_current_user)) -> dict[str, int]:
+        return {"deleted": db.delete_conversation_turns(current_user["id"], conversation_id)}
 
     @app.delete("/documents/{document_id}/history")
     def delete_document_history(document_id: str, current_user=Depends(get_current_user)) -> dict[str, int]:

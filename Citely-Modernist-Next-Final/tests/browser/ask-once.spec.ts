@@ -28,37 +28,72 @@ test('a question that failed goes back to the box once, and asking again reuses 
   expect(second.client_question_id).toBe(first.client_question_id);
 });
 
-test('an answer whose save failed stays, and is never shown as a failed question', async ({page}) => {
+test('an answer is kept by the server: nothing is saved from the browser, and a reload shows it', async ({page}) => {
   await signedIn(page);
-  const api = await mockApi(page, {chatSaveFailures: 1});
+  const api = await mockApi(page, {chatSaveFailures: 5});            // any save of the conversation record would fail
   await open(page);
   await send(page, 'What is the price?');
   await expect(page.locator('#messages')).toContainText('ANSWER FOR doc1');
   await expect(page.locator('#message-input')).toHaveValue('');
-  await expect(page.locator('#save-state')).toContainText('Unsaved changes');
-  await page.locator('#save-changes').click();
   await expect(page.locator('#save-state')).toContainText('All changes saved');
+  expect(api.log.filter((r: any) => r.method === 'PUT' && r.path.startsWith('/state/chat:'))).toEqual([]);
+  expect(asked(api)[0].conversation_id).toBe('org:doc1');
+  await page.reload();
+  await expect(page.locator('#messages')).toContainText('What is the price?');
+  await expect(page.locator('#messages')).toContainText('ANSWER FOR doc1');
   expect(asked(api)).toHaveLength(1);                                  // nothing asked (or charged) twice
 });
 
-test('a conversation saved meanwhile by another tab is merged, not refused forever', async ({page}) => {
+test('a question asked in another tab is part of the same conversation here', async ({page}) => {
   await signedIn(page);
-  await mockApi(page, {chatConflictOnce: true});
+  const api = await mockApi(page);
+  api.turns.set('org:doc1', [{id: 'turn-other', question: 'Asked in another tab', answer: 'Answered there', sources: [], created_at: '2026-11-15T09:00:00Z'}]);
+  await open(page);
+  await expect(page.locator('#messages')).toContainText('Asked in another tab');
+  await send(page, 'What is the price?');
+  await expect(page.locator('#messages')).toContainText('ANSWER FOR doc1');
+  await page.reload();
+  await expect(page.locator('#messages')).toContainText('Answered there');
+  await expect(page.locator('#messages')).toContainText('ANSWER FOR doc1');
+});
+
+test('messages a conversation record kept from before are still shown, and never rewritten', async ({page}) => {
+  await signedIn(page);
+  const api = await mockApi(page);
+  const older = [{id: 'old-q', role: 'user', name: 'You', text: 'An older question', time: '', citations: []}];
+  api.records.set('chat:org:doc1', {value: {members: [], invites: [], access: 'private', messages: older}, revision: 1});
+  await open(page);
+  await expect(page.locator('#messages')).toContainText('An older question');
+  await send(page, 'What is the price?');
+  await expect(page.locator('#messages')).toContainText('ANSWER FOR doc1');
+  await page.locator('#notes-editor').fill('A note');
+  await page.locator('#save-changes').click();
+  await expect(page.locator('#save-state')).toContainText('All changes saved');
+  expect(api.records.get('chat:org:doc1')!.value.messages).toEqual(older);
+});
+
+test('clearing a conversation clears its messages on the server', async ({page}) => {
+  await signedIn(page);
+  const api = await mockApi(page);
+  page.on('dialog', d => d.accept());
   await open(page);
   await send(page, 'What is the price?');
   await expect(page.locator('#messages')).toContainText('ANSWER FOR doc1');
-  await expect(page.locator('#save-state')).toContainText('All changes saved');
+  await page.locator('[data-dx-pop="chat"]').click();
+  await page.locator('[data-dx-clear-chat]').click();
+  await expect(page.locator('#toast')).toContainText('Conversation cleared.');
+  expect(api.turns.get('org:doc1')).toBeUndefined();
   await page.reload();
-  await expect(page.locator('#messages')).toContainText('Asked in another tab');
-  await expect(page.locator('#messages')).toContainText('ANSWER FOR doc1');
+  await expect(page.locator('#messages')).not.toContainText('ANSWER FOR doc1');
 });
 
 test('a conversation deleted in another tab is never written back from this one', async ({page}) => {
   await signedIn(page);
   const api = await mockApi(page, {chatConflictOnce: 'deleted'});
   await open(page);
-  await send(page, 'What is the price?');
-  await expect(page.locator('#messages')).toContainText('ANSWER FOR doc1');
+  await expect(page.locator('#notes-editor')).toBeEnabled();
+  await page.locator('#notes-editor').fill('A note');
+  await page.locator('#save-changes').click();
   await expect(page.locator('#toast')).toContainText('This conversation was cleared or deleted in another tab. Reload to continue.');
   expect([...api.records.keys()].some(k => k.startsWith('chat:'))).toBe(false);
 });
