@@ -51,12 +51,12 @@ process (database, Redis, disk, registry, browser storage); stateless means a to
 | 2 | Session validity and identity | Both | Mixed (token, database, `localStorage`) | High | **Done** |
 | 3 | Sign-in: password lock, emailed code, code lock, trusted browser | Both | Mixed (Redis, database, ticket JWT) | High | **Done** |
 | 4 | Held sign-up and verify | Both | Stateful | High | Open (not yet in Phase A) |
-| 5 | Password reset | Both | Stateful | Medium | Open |
-| 6 | Privacy policy acceptance | Both | Stateful | Medium | Open |
+| 5 | Password reset | Both | Stateful | Medium | Fixed, local |
+| 6 | Privacy policy acceptance | Both | Stateful | Medium | Fixed, local |
 | 7 | Document upload, ingest, ready or failed | Both | Stateful + in-memory jobs | High | **Done** |
-| 8 | Asking a question, chat save and charge | Both | Stateful | Medium | Open |
-| 9 | Usage quota and refunds | Both | Stateful | Medium | Open |
-| 10 | OCR evidence jobs and charges | Backend | Stateful | Medium | Open |
+| 8 | Asking a question, chat save and charge | Both | Stateful | Medium | Fixed, local (one part deferred, below) |
+| 9 | Usage quota and refunds | Both | Stateful | Medium | Fixed, local |
+| 10 | OCR evidence jobs and charges | Backend | Stateful | Medium | Fixed, local |
 | 11 | Categorization | Backend | Stateful | Low | Open |
 | 12 | Release promotion in CI (dev → prod) | Backend | Stateful (registry) | Medium | Fixed, local |
 | 13 | VM deploy (`deploy.sh`) | Backend | Stateful (disk) | High | **Done** |
@@ -85,6 +85,27 @@ way, SQLite was removed: PostgreSQL is the only database (`3c91f18`), which also
 | 14 | `ada4a57` | the startup guard is always on; the user-protecting switches are required in dev and prod |
 
 Getting onto the VM is `scripts/ssh-vm.sh` through OCI Bastion (docs/VM-ACCESS.md).
+
+### Phase B (the medium set): fixed locally
+
+#5, #6, #8, #9, #10, #12, #15 and #17, both halves together where a machine has two, on the same branch (#12, #15
+and #17 built on their own branches and merged in). Not yet pushed.
+
+| # | Commits | What changed |
+|---|---|---|
+| 5 | `05b36f2` | the request finds the account the way the reset does and writes to the account's address; request and completion audited (completion in the same transaction as the password); the verify address forgotten once used; a finished reset confirms |
+| 6 | `05b36f2` | the server refuses workspace routes until the current version is accepted (admin console exempt); `/me` and sign-in return both versions; accepting names the version shown (409 if not current); audited in the same transaction |
+| 8 | `05b36f2`, `5c1cd74` | `client_question_id`: claimed (asked), answered (response kept), retried for free, freed on failure, taken over when stale, 409 while busy; the workspace keeps one id per question, separates saving from asking, merges a conflicting save by message id, has Stop, reads a garbled stream as an error, queues writes per record and saves the conversation as it is when the write runs |
+| 9 | `05b36f2` | the unanswered-question refund cap is one guarded update of the charged counter row (`usage_account_daily.refunded`), on the quota's day; the workspace shows "usage unknown" instead of unlimited |
+| 10 | `c47f2f9` | `store.move_job` is the only writer of job and region state (declared moves, compare-and-set); `pending` became a retryable `failed`; every claimed run ends; interrupted work found by age (replica-safe) instead of a startup sweep |
+| 12 | `a86295c`, `ecaf72b` | see its section |
+| 15 | `58cbc0a`, `625e559` | see its section |
+| 17 | `9439f31` | see its section |
+
+Deferred from #8: the server is not yet the only writer of chat history. The workspace record still keeps the
+messages it shows, beside the server's chat turns. With the question id and the separate save, a retry can no
+longer charge twice or duplicate a question; making the workspace read its messages from the server's turns is a
+larger change (citations, folder conversations, annotations keyed by message) left for its own piece of work.
 
 ## Each machine in detail
 
