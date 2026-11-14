@@ -22,3 +22,11 @@ test('every app route is either listed as public or deliberately not', () => {
   const notCounted = new Set(['/admin', '/auth', '/llms.txt', '/forgot-password', '/home', '/reset-password', '/review', '/verify-email', '/workbench']);
   for (const route of routes) assert.ok(PUBLIC_PAGES.includes(route) || notCounted.has(route), `${route} is in neither list: decide whether analytics may count it`);
 });
+
+test('a query string is counted only when every parameter is a declared one with a harmless value', () => {
+  for (const path of ['/signin?mode=signup', '/signin/?mode=signin', '/blog?category=Guides', '/faq?', '/privacy#policy-section-3'])
+    assert.equal(countsPage(path), true, path);
+  for (const path of ['/signin?email=a%40b.example', '/signin/?mode=signup&email=a%40b.example', '/faq?utm_source=x', '/signin?mode=a%40b.example',
+    '/signin?reason=suspended', '/signin?mode=signup&mode=x', '/blog?category=a.b%40c', '/home?mode=signup', '/faq?token=abc', '//faq', '/\\faq', 'faq', ''])
+    assert.equal(countsPage(path), false, path);
+});

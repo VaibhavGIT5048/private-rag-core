@@ -278,6 +278,9 @@ jobs:
           # The admin console's browser tests open it at /admin, which only test and local
           # builds have; the deployed admin console is its own site (admin.citelyapp.tech).
           CITELY_LOCAL_ADMIN: '1'
+          # A made-up Web Analytics site token, so the analytics loader runs as it does on the deployed sites;
+          # the browser tests answer for Cloudflare's script (tests/browser/analytics.spec.ts).
+          NEXT_PUBLIC_CF_BEACON_TOKEN: 0123456789abcdef0123456789abcdef
 
       # The browser's system packages come from Ubuntu's mirror, which now and then stalls on a
       # download (the step normally takes about 25 seconds). A stalled connection must end and be
