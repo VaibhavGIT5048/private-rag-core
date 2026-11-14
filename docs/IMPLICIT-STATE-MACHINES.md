@@ -63,7 +63,7 @@ process (database, Redis, disk, registry, browser storage); stateless means a to
 | 14 | Startup config gates | Backend | Stateless (environment) | High | **Done** |
 | 15 | Admin console environment state | Frontend | Browser memory + `sessionStorage` | Medium | Open |
 | 16 | Document viewers | Frontend | Memory | Low | Open |
-| 17 | Cookie consent and the analytics beacon | Frontend | `localStorage` | Medium | Open |
+| 17 | Cookie consent and the analytics beacon | Frontend | `localStorage` | Medium | Fixed, local |
 | 18 | Dev-key unlock | Both (frontend + Caddy) | `localStorage` | Low | Open |
 | 19 | Demo request | Both | Stateful | Low | Open |
 | 20 | Optimistic revisions (state, notes) | Backend | Stateful | Low | Open |
@@ -312,15 +312,40 @@ means a likely problem not yet proven.
   recently used (unverified flicker).
 - **Fix:** an explicit failed state with retry; a render timeout; LRU eviction.
 
-### 17. Cookie consent and the analytics beacon (frontend, medium)
+### 17. Cookie consent and the analytics beacon (frontend, medium) — Fixed, local
 
 - **State:** `localStorage` `citely.consent` (`{v:1, analytics, at}`), the events `citely:consent-open` and
   `citely:consent-changed`, and whether the beacon script is in the page.
-- **What is wrong:** the private-page gate is checked only when the beacon loads, so after it loads on a public page,
-  in-app navigation to `/signin?email=…`, `/home` or `/review` keeps it running (unverified that it sends those paths);
-  a choice changed in another tab does not reach open tabs.
-- **Fix:** check the gate on every navigation and never run the beacon on private routes; sync through the `storage`
-  event.
+- **What was wrong (verified):** the private-page gate was checked only when the beacon loaded. Run against the real
+  Cloudflare script (`beacon.min.js` 2026.10.1, served locally in a browser test), signing in from a counted `/signin/`
+  page sent `location: /dev/home/` (approved account) or `/dev/review/` (pending account), each with `referrer:
+  /dev/signin/`, on the in-app move and again when the page was hidden. That script version strips the query string
+  (so the `?email=` of `/signin/?mode=signup&email=…` was not sent), but nothing on our side guaranteed it, and
+  `/signin` was counted with any query. A choice changed in another tab did not reach open tabs.
+- **What was done:**
+  - `lib/consent.mjs` is the one owner of the choice: declared states (`unset`, `essential`, `analytics`), one move
+    (`saveConsent`, which also tells this tab), and `onConsentChange`, which hears a move from this tab or, through the
+    `storage` event, from any other (same pattern as the sign-out sync in `services/api.ts`).
+  - `lib/beacon.mjs` is the one place that loads the script; whether it runs is derived each time from (consent,
+    address) and never stored. The script cannot be unloaded and reports every address its page shows, so the rule is
+    about the page: it loads only into a page that has only ever shown counted addresses (back would show the others
+    to it); while it is in the page, a `pushState`/`replaceState` to an uncounted address becomes a full page load,
+    checked before the script's own wrapper sees it (re-wrapped after the script runs), and the new page starts
+    without it; when the choice stops being `analytics`, here or in another tab, the page is loaded afresh without it.
+    A full page load was chosen over filtering the script's reports because the script sends with `sendBeacon` and a
+    `Blob` body that cannot be read synchronously, and its last report on page hide reads whatever address is current.
+  - `lib/analytics-pages.mjs`: an address with a query string counts only when every parameter is declared with a
+    harmless value (`mode=signin|signup`, `category=<letters>`); anything else (an email, a code, a token, a tracking
+    tag) makes it uncounted.
+  - The cookie notice closes in every open tab once one tab answers.
+  - Tests: unit (`tests/beacon.test.mjs`, `tests/consent.test.mjs`, `tests/analytics-pages.test.mjs`) and browser
+    (`tests/browser/analytics.spec.ts`, with a stand-in for the script that reports like the real one and keeps the
+    query). The CI test build now carries a made-up site token so the loader runs as in prod.
+- **Still open:** withdrawing consent reloads the page, and the script sends one last report of the current (public)
+  address as that page unloads; nothing on our side can stop a loaded script doing that. A loaded script can also see
+  where a full page load is going (the Navigation API's `navigate` event); the current version does not send it.
+  Only `pushState`/`replaceState` are guarded, which is how Next.js moves; nothing in the app uses
+  `navigation.navigate()`.
 
 ### 18. Dev-key unlock (both: frontend and Caddy, low)
 
