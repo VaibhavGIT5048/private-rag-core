@@ -3,8 +3,8 @@ name: CI
 # The gate for pull requests, and the deploy for merges. Nothing is run by hand:
 #   pull request  → secret scan + the checks the change needs
 #   merge to develop → dev on the Oracle VM updates itself      (optimistic: every merge ships to dev)
-#   merge to main    → prod on the Oracle VM updates itself     (pessimistic: only an image that
-#                      already ran on dev, with automatic rollback if prod does not come up)
+#   merge to main    → prod on the Oracle VM updates itself     (pessimistic: only a release, image plus
+#                      deploy files, approved on dev, with automatic rollback if prod does not come up)
 # The websites follow the same merges (deploy-frontend.yml).
 #
 # Each change runs only the checks it can affect (.github/scripts/classify-changes.sh):
@@ -18,8 +18,8 @@ name: CI
 # The API image is checked on the pull request (arm64, tagged by the hash of the files it is
 # built from: .github/scripts/image-tag.sh) but never published from there. The dev deploy
 # builds the image that ships and pushes it itself; the same digest then goes to prod, which
-# refuses a digest that did not run healthy on dev. So no pull request can put an image in the
-# registry for a deploy to trust.
+# takes only the digest of a release dev approved (.github/scripts/release.py). So no pull
+# request can put an image in the registry for a deploy to trust.
 
 on:
   push:
@@ -456,9 +456,9 @@ jobs:
     secrets: inherit
 
   deploy-prod:
-    # A merge to main ships to prod on its own, but only an image that already ran on
-    # dev (deploy-oracle.yml refuses anything else), and it rolls back by itself if prod
-    # does not come up healthy.
+    # A merge to main ships to prod on its own, but only a release (image and deploy files)
+    # whose dev deploy came up healthy (deploy-oracle.yml refuses anything else), and it
+    # rolls back by itself if prod does not come up healthy.
     name: Deploy backend to prod
     needs: [changes, backend-tests]
     if: >-

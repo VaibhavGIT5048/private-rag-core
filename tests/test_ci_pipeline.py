@@ -206,22 +206,20 @@ class ProdTakesOnlyWhatRanOnDev(unittest.TestCase):
         self.oracle = workflow("deploy-oracle.yml")
         self.image_steps = self.oracle["jobs"]["image"]["steps"]
 
-    def test_prod_requires_the_devok_marker(self):
-        guard = next(s for s in self.image_steps if s.get("name", "").startswith("Prod takes only"))
+    def test_prod_requires_a_release_approved_on_dev(self):
+        # The release states and moves: tests/test_release_promotion.py.
+        guard = next(s for s in self.image_steps if s.get("name", "").startswith("Prod: the digest dev approved"))
         self.assertEqual(guard["if"], "inputs.target == 'prod'")
-        self.assertIn("-devok", guard["run"])
-        self.assertIn("exit 1", guard["run"])
+        self.assertIn("release.py approved", guard["run"])
 
     def test_prod_never_builds(self):
         for step in self.image_steps:
             if "build-push-action" in step.get("uses", "") or step.get("name", "").startswith(("Prove", "Push")):
                 self.assertIn("inputs.target == 'dev'", flat(step.get("if", "")), step.get("name") or step.get("uses"))
 
-    def test_only_a_healthy_dev_deploy_marks_an_image_devok(self):
-        label = next(s for s in self.oracle["jobs"]["deploy"]["steps"] if s.get("name") == "Label the image with its environment")
-        self.assertRegex(label["run"], r'if \[ "\$\{\{ inputs.target \}\}" = dev \]; then docker buildx imagetools create -t "\$IMAGE:\$TAG-devok"')
+    def test_only_a_healthy_deploy_approves_or_promotes_the_release(self):
         steps = [s.get("name") for s in self.oracle["jobs"]["deploy"]["steps"]]
-        self.assertLess(steps.index("Deploy (rolls back by itself if the new version is not healthy)"), steps.index("Label the image with its environment"))
+        self.assertLess(steps.index("Deploy (rolls back by itself if the new version is not healthy)"), steps.index("Approve or promote the release"))
 
     def test_deploys_are_never_cancelled_halfway(self):
         self.assertIs(self.oracle["concurrency"]["cancel-in-progress"], False)
