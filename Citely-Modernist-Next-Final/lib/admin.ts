@@ -5,7 +5,7 @@
 
 import { API_BASE_URL, GOOGLE_CLIENT_ID, asset } from '@/config'
 import { withDevKey } from '@/lib/dev-key.mjs'
-import { usesCookie, requestAuth, requireProductionAdminEnv } from '@/lib/admin-session.mjs'
+import { usesCookie, requestAuth, requireProductionAdminEnv, sessionEpoch, bumpSessionEpoch } from '@/lib/admin-session.mjs'
 
 export type AdminEnv = { id: string; name: string; site: string; api: string }
 export type AccountStatus = 'approved' | 'pending' | 'declined' | 'suspended'
@@ -63,7 +63,14 @@ export const hasSession = (env: string) => {
   write(key(env, 'token'), null)
   return sread(key(env, 'signedin')) === '1'
 }
-export const signOutOf = (env: string) => { setToken(env, null); swrite(key(env, 'signedin'), null); write(key(env, 'email'), null); forgetEnv(env) }
+// The console listens here: every end of a session (any 401 from the API, or signing out) reaches it in this one place.
+const signedOutListeners = new Set<(env: string) => void>()
+export const onSignedOut = (fn: (env: string) => void) => { signedOutListeners.add(fn); return () => { signedOutListeners.delete(fn) } }
+export const signOutOf = (env: string) => {
+  setToken(env, null); swrite(key(env, 'signedin'), null); swrite(key(env, 'ok'), null); write(key(env, 'email'), null); forgetEnv(env)
+  bumpSessionEpoch(env)
+  for (const fn of signedOutListeners) fn(env)
+}
 /** Ends the console's session on the API (a cookie environment has its own logout, which never touches the
  *  workspace's session), then here. A session the server already ended counts as signed out, not as an error. */
 export const logoutOf = async (env: AdminEnv) => {
@@ -79,9 +86,13 @@ export class AdminError extends Error {
   constructor(public status: number | null, message: string) { super(message) }
 }
 
-async function call<T>(env: AdminEnv, path: string, init: { method?: string; body?: unknown; form?: FormData; auth?: boolean; timeout?: number } = {}): Promise<T> {
+async function call<T>(env: AdminEnv, path: string, init: { method?: string; body?: unknown; form?: FormData; auth?: boolean; timeout?: number; signal?: AbortSignal } = {}): Promise<T> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), init.timeout ?? 30_000)
+  // The caller can cancel (a view that moved on): the request stops and its AbortError reaches the caller, never a message.
+  const cancel = () => controller.abort()
+  init.signal?.addEventListener('abort', cancel)
+  const epoch = sessionEpoch(env.id)
   const headers: Record<string, string> = {}
   const auth = requestAuth(env.id, init.auth !== false && !usesCookie(env.id) ? bearerFor(env.id) : null)
   Object.assign(headers, auth.headers)
@@ -91,13 +102,15 @@ async function call<T>(env: AdminEnv, path: string, init: { method?: string; bod
   try {
     response = await fetch(env.api + path, { method: init.method ?? 'GET', headers, signal: controller.signal, credentials: auth.credentials as RequestCredentials,
       body: init.form ?? (init.body !== undefined ? JSON.stringify(init.body) : undefined) })
-  } catch {
+  } catch (e) {
+    if (init.signal?.aborted) throw e
     throw new AdminError(null, `Couldn't reach ${env.name}'s server. Check your connection and try again.`)
-  } finally { clearTimeout(timer) }
+  } finally { clearTimeout(timer); init.signal?.removeEventListener('abort', cancel) }
   let data: any = null
   try { data = await response.json() } catch { /* empty body */ }
   if (!response.ok) {
-    if (response.status === 401 && init.auth !== false) signOutOf(env.id)
+    // The session this request was sent with has ended: sign out here too (only if no newer sign-in replaced it).
+    if (response.status === 401 && init.auth !== false && sessionEpoch(env.id) === epoch) signOutOf(env.id)
     const detail = typeof data?.detail === 'string' ? data.detail : `HTTP ${response.status}`
     throw new AdminError(response.status, detail)
   }
@@ -176,6 +189,7 @@ function finish(env: AdminEnv, r: any): SignInStep {
   }
   write(key(env.id, 'email'), r.email)
   write(key(env.id, 'trusted'), null)
+  bumpSessionEpoch(env.id)
   return { done: true }
 }
 
@@ -248,9 +262,9 @@ export const api = {
   revokeBrowsers: (env: AdminEnv, id: string) => call<any>(env, `/admin/users/${encodeURIComponent(id)}/revoke-browsers`, { method: 'POST' }),
   demoRequests: (env: AdminEnv) => call<{ items: any[] }>(env, '/admin/demo-requests'),
   approveRequest: (env: AdminEnv, id: string) => call<any>(env, `/admin/demo-requests/${encodeURIComponent(id)}/approve`, { method: 'POST' }),
-  events: (env: AdminEnv, q: { type?: string; user_id?: string; before_id?: number }) =>
+  events: (env: AdminEnv, q: { type?: string; user_id?: string; before_id?: number }, signal?: AbortSignal) =>
     call<{ items: any[] }>(env, '/admin/events?' + new URLSearchParams(
-      Object.entries({ type: q.type || '', user_id: q.user_id || '', before_id: q.before_id ? String(q.before_id) : '', limit: '50' }).filter(([, v]) => v !== '') as [string, string][])),
+      Object.entries({ type: q.type || '', user_id: q.user_id || '', before_id: q.before_id ? String(q.before_id) : '', limit: '50' }).filter(([, v]) => v !== '') as [string, string][]), { signal }),
   database: (env: AdminEnv) => call<any>(env, '/admin/database'),
   // Admin notifications: the address (masked), recent outcomes, failures; with testId, how that test went.
   notifications: (env: AdminEnv, testId?: string) => call<any>(env, '/admin/notifications' + (testId ? '?test_id=' + encodeURIComponent(testId) : '')),

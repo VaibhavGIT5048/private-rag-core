@@ -178,3 +178,17 @@ test('an environment not signed in is woken once on opening, not kept awake whil
   expect(api.log.filter(c => c.env === 'dev').map(c => c.path)).toEqual(['/health']);
   expect(api.log.filter(c => c.env === 'prod').length).toBeGreaterThanOrEqual(3);     // the one in use stays awake
 });
+
+test('a 401 inside a section signs out of that environment only: Prod shows its sign-in, Dev stays open', async ({page}) => {
+  const api = await twoEnvironments(page);
+  await page.goto('admin/#prod/overview');
+  await expect(membersTile(page)).toHaveText('120');
+  await page.waitForLoadState('networkidle');
+  api.signed.delete('prod');                                 // Prod's console session expired on the server
+  await sections(page).getByRole('button', {name: 'Database'}).click();
+  await expect(page.getByRole('heading', {name: 'Sign in to Prod.'})).toBeVisible();
+  await expect(page.getByRole('button', {name: 'Try again'})).toHaveCount(0);
+  expect(await page.evaluate(() => [sessionStorage.getItem('citely.admin.prod.signedin'), sessionStorage.getItem('citely.admin.dev.signedin')])).toEqual([null, '1']);
+  await envTab(page, 'Dev').click();
+  await expect(page.locator('.adm-tile').filter({hasText: 'VECTORS'})).toContainText('chunks_dev');
+});
