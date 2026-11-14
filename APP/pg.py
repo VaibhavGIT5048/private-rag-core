@@ -13,6 +13,7 @@ def _code(text: str, params: bool) -> str:
     text = re.sub(r"\bINTEGER\b", "BIGINT", text)
     text = re.sub(r"\bREAL\b", "DOUBLE PRECISION", text)
     text = re.sub(r"\bADD COLUMN\b", "ADD COLUMN IF NOT EXISTS", text)
+    text = re.sub(r"\bDROP COLUMN\b(?! IF EXISTS)", "DROP COLUMN IF EXISTS", text)
     text = _MAX2.sub(r"GREATEST(\1,\2)", text)
     text = re.sub(r"\bGROUP_CONCAT\(([^(),]+)\)", r"STRING_AGG(\1, ',')", text)
     return text.replace("%", "%%").replace("?", "%s") if params else text

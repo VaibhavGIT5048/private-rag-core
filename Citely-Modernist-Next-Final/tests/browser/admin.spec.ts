@@ -157,11 +157,14 @@ async function adminApi(page: Page, opts: Opts = {}) {
   return {log, users};
 }
 
-async function signIn(page: Page) {
+async function signIn(page: Page, trust = false) {
   await page.getByLabel('Email').fill(ADMIN);
   await page.getByLabel('Password').fill('Velvet-Harbor-73x');
   await page.getByRole('button', {name: 'Sign in', exact: true}).click();
   await expect(page.getByRole('heading', {name: 'Check your inbox.'})).toBeVisible();
+  const trustBox = page.getByLabel('Trust this browser for 30 days');
+  await expect(trustBox).not.toBeChecked();                 // never trusted unless asked
+  if (trust) await trustBox.check();
   await page.getByLabel('Sign-in code').fill('123456');
   await page.getByRole('button', {name: 'Verify and continue'}).click();
 }
@@ -178,7 +181,7 @@ test('signs in with the emailed code, requests browser trust without storing its
   await page.getByLabel('Password').fill('wrong-password');
   await page.getByRole('button', {name: 'Sign in', exact: true}).click();
   await expect(page.locator('.adm-signin [role=alert]')).toHaveText('Incorrect email or password.');
-  await signIn(page);
+  await signIn(page, true);
   await expect(page.getByRole('heading', {name: 'Overview'})).toBeVisible();
   expect(api.log.find(r => r.path === '/auth/login-code')!.body).toMatchObject({trust_browser: true, browser_label: 'Admin console'});
   expect(await page.evaluate(() => [localStorage.getItem('citely.admin.this.trusted'), sessionStorage.getItem('citely.admin.this.trusted')])).toEqual([null, null]);

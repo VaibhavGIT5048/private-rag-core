@@ -24,7 +24,8 @@ test('an approved account confirms sign-in with the emailed code, and can trust 
   await expect(page.getByRole('heading', {name: 'Check your inbox.'})).toBeVisible();
   await expect(page.locator('.code-step')).toContainText('t••••@example.com');
   const trust = page.getByLabel('Trust this browser for 30 days');
-  await expect(trust).toBeChecked();                                  // ticked by default
+  await expect(trust).not.toBeChecked();                              // never trusted unless asked: it may be a shared computer
+  await trust.check();
   await page.getByLabel('Sign-in code').fill('000000');
   await page.getByRole('button', {name: /Verify and sign in/}).click();
   await expect(page.locator('.code-step [role=alert]')).toContainText("That code isn't right");
@@ -44,7 +45,7 @@ test('an approved account confirms sign-in with the emailed code, and can trust 
   expect(logins.at(-1)!.body.trusted_browser).toBeUndefined();
 });
 
-test('unticking trust keeps nothing on this browser; resend and "different account" work', async ({page}) => {
+test('without ticking trust nothing is kept on this browser; resend and "different account" work', async ({page}) => {
   const api = await mockApi(page, {account: {codeRequired: true}});
   await page.goto('signin/');
   await signIn(page);
@@ -52,7 +53,7 @@ test('unticking trust keeps nothing on this browser; resend and "different accou
   await page.getByRole('button', {name: 'Use a different account'}).click();
   await expect(page.getByRole('heading', {name: 'Back to better thinking.'})).toBeVisible();
   await signIn(page);
-  await page.getByLabel('Trust this browser for 30 days').uncheck();
+  await expect(page.getByLabel('Trust this browser for 30 days')).not.toBeChecked();
   await page.getByLabel('Sign-in code').fill('123456');
   await page.getByRole('button', {name: /Verify and sign in/}).click();
   await arrived(page);
@@ -137,4 +138,17 @@ test('trusted browsers can be reviewed and removed, and sign out everywhere ends
   await page.waitForURL(/\/signin\/?/);
   expect(api.account.signedOutEverywhere).toBe(1);
   expect(await page.evaluate(() => localStorage.getItem('rag.jwt'))).toBeNull();
+});
+
+test('coming back to the sign-in page with Back never leaves it stuck on a sign-in that was under way', async ({page}) => {
+  await mockApi(page, {delayMs: {'/auth/login': 60_000}});             // a sign-in that never finishes
+  await page.goto('signin/');
+  await signIn(page);
+  const submit = page.locator('.submit-button');
+  await expect(submit).toContainText('Please wait');
+  // What a back-forward cache restore delivers: the page as it was, frozen mid-sign-in.
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', {persisted: true})));
+  await expect(submit).toContainText('Log in');
+  await submit.click();                                               // and it can be used again
+  await expect(submit).toContainText('Please wait');
 });

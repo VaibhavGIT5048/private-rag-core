@@ -112,6 +112,9 @@ PENDING_SIGNUP_MINUTES = 30
 CODE_LOCK_THRESHOLD = 10
 CODE_LOCK_MINUTES = 30
 CODE_LOCKED_DETAIL = "Too many wrong codes. Try again in 30 minutes."
+# Kept in the shared store as a moving window: each guess is counted before it is checked (so guesses arriving
+# together can't exceed it), a correct code clears it, and old mistakes age out on their own.
+CODE_FAILURE_RULE = f"{CODE_LOCK_THRESHOLD} per {CODE_LOCK_MINUTES} minutes"
 # Guesses at a sign-up code, and requests for a new one, per visitor.
 OTP_RATE_LIMIT = os.getenv("OTP_RATE_LIMIT", "10/minute;30/hour")
 # Wrong passwords per address (whether or not it has an account, so the lock
@@ -1141,6 +1144,7 @@ def create_app() -> FastAPI:
                 user = _find_user(pending["email"])
         _refuse_if_suspended(request, user, "email-code")
         # The code just proved the inbox: no second code for this sign-in.
+        activity.record("auth.login", request=request, user=user, detail={"method": "signup-code"})
         return _token_response(request, user)
 
     def _resend_work(email_address: str, handle: str) -> None:
@@ -1168,7 +1172,9 @@ def create_app() -> FastAPI:
         # Counted per address in the shared store, whether or not it has an
         # account: so the lock never says which addresses do.
         failures = ("login-fail", throttle.private(ac.canonical_email(payload.email)))
-        if not throttle.allowed(LOGIN_FAILURE_RULE, *failures):
+        # The attempt is counted before the password is checked (one atomic step in the store), so a burst of
+        # requests arriving together gets no more guesses than the rule allows. A correct password gives it back.
+        if not throttle.take(LOGIN_FAILURE_RULE, *failures):
             raise HTTPException(status_code=423, detail=LOGIN_LOCKED_DETAIL)
         user = _find_user(payload.email)
         # A real check against a stand-in hash when there is no password to
@@ -1176,7 +1182,6 @@ def create_app() -> FastAPI:
         stored = user["password_hash"] if user is not None and user["password_hash"] else _stand_in_password_hash()
         password_ok = auth.verify_password(payload.password, stored)
         if user is None or not user["password_hash"] or not password_ok:
-            throttle.take(LOGIN_FAILURE_RULE, *failures)
             if user is not None:
                 activity.record("auth.login_failed", request=request, user=user, detail={"method": "password"})
             raise HTTPException(status_code=401, detail="Incorrect email or password")
@@ -1214,7 +1219,7 @@ def create_app() -> FastAPI:
         if matched_trust:
             request.state.trusted_browser_cookie = matched_trust
         if user["status"] == "approved" and access.login_code_required() and not matched_trust:
-            if db.code_locked(user):
+            if not throttle.allowed(CODE_FAILURE_RULE, "code-fail", user["id"]):
                 raise HTTPException(status_code=423, detail=CODE_LOCKED_DETAIL)
             # Starts the resend cooldown. Signing in again always sends a fresh code.
             throttle.take(_CODE_COOLDOWN, "login-code", user["id"])
@@ -1257,27 +1262,25 @@ def create_app() -> FastAPI:
     @limiter.limit(LOGIN_RATE_LIMIT)
     def login_code(request: Request, payload: LoginCodeRequest) -> AuthTokenResponse:
         user, code_id = _ticket_user(payload.ticket)
-        if db.code_locked(user):
-            raise HTTPException(status_code=423, detail=CODE_LOCKED_DETAIL)
         code = db.get_live_login_code(code_id, user["id"])
         if code is None:
             raise HTTPException(status_code=400, detail="This code has expired or was replaced. Send a new one.")
         # The guess is counted before the code is checked, so parallel guesses cannot exceed the cap.
         if not db.claim_code_attempt(code_id, user["id"], max_attempts=access.MAX_LOGIN_CODE_ATTEMPTS):
             raise HTTPException(status_code=400, detail="Too many wrong codes. Please sign in again.")
+        # The account's budget, counted before the code is checked (see CODE_FAILURE_RULE).
+        if not throttle.take(CODE_FAILURE_RULE, "code-fail", user["id"]):
+            db.consume_otp(code_id)
+            activity.record("auth.login_failed", request=request, user=user, detail={"method": "code", "reason": "codes locked"})
+            raise HTTPException(status_code=423, detail=CODE_LOCKED_DETAIL)
         if not auth.verify_otp_code(payload.code, code["code_hash"]):
-            locked = db.record_failed_code(user["id"], threshold=CODE_LOCK_THRESHOLD, minutes=CODE_LOCK_MINUTES)
-            if locked:
-                db.consume_otp(code_id)
-                activity.record("auth.login_failed", request=request, user=user, detail={"method": "code", "reason": "codes locked"})
-                raise HTTPException(status_code=423, detail=CODE_LOCKED_DETAIL)
             if db.code_attempts(code_id) >= access.MAX_LOGIN_CODE_ATTEMPTS:
                 db.consume_otp(code_id)
                 activity.record("auth.login_failed", request=request, user=user, detail={"method": "code", "reason": "too many codes"})
                 raise HTTPException(status_code=400, detail="Too many wrong codes. Please sign in again.")
             raise HTTPException(status_code=400, detail="That code isn't right. Check the email and try again.")
         db.consume_otp(code_id)
-        db.reset_failed_codes(user["id"])
+        throttle.give_back(CODE_FAILURE_RULE, "code-fail", user["id"])
         user = db.get_user_by_id(user["id"])
         _refuse_if_suspended(request, user, "code")
         trusted = access.trust_browser(user["id"], payload.browser_label) if payload.trust_browser else None
@@ -1291,7 +1294,7 @@ def create_app() -> FastAPI:
     def login_code_resend(request: Request, payload: LoginCodeResendRequest) -> dict:
         user, _code_id = _ticket_user(payload.ticket)
         _refuse_if_suspended(request, user, "code")
-        if db.code_locked(user):
+        if not throttle.allowed(CODE_FAILURE_RULE, "code-fail", user["id"]):
             raise HTTPException(status_code=423, detail=CODE_LOCKED_DETAIL)
         # Claimed atomically before sending, so presses arriving together send one code.
         if not throttle.take(_CODE_COOLDOWN, "login-code", user["id"]):

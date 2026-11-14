@@ -129,6 +129,15 @@ function ErrorMessage({ error }: { error: string }) {
     </div>
   ) : null;
 }
+/** A page restored by Back (the back-forward cache) comes back exactly as it was left, including a sign-in that was
+ *  under way when the browser went to Google or GitHub: nothing will ever finish it, so the form is freed again. */
+function useFreedOnRestore(free: () => void) {
+  useEffect(() => {
+    const restored = (e: PageTransitionEvent) => { if (e.persisted) free(); };
+    window.addEventListener("pageshow", restored);
+    return () => window.removeEventListener("pageshow", restored);
+  }, [free]);
+}
 /** "Check your inbox": the code emailed to an approved account at sign-in.
  *  Trusting the browser skips this step there for 30 days. */
 export function CodeStep({ challenge, onDone, onCancel }: {
@@ -137,11 +146,12 @@ export function CodeStep({ challenge, onDone, onCancel }: {
   const [ticket, setTicket] = useState(challenge.ticket),
     [sentTo, setSentTo] = useState(challenge.sentTo),
     [code, setCode] = useState(""),
-    [trust, setTrust] = useState(true),
+    [trust, setTrust] = useState(false),       // never trusted unless asked: it may be a shared computer
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [cooldown, setCooldown] = useState(60);
   const inFlight = useRef(false);
+  useFreedOnRestore(useCallback(() => { inFlight.current = false; setBusy(false); }, []));
   useEffect(() => {
     if (cooldown <= 0) return;
     const t = setTimeout(() => setCooldown((c) => Math.max(0, c - 1)), 1000);
@@ -233,6 +243,7 @@ export function SignIn() {
   // `busy` disables the form only after React re-renders; a second Enter
   // press can land before that. The ref blocks it synchronously.
   const inFlight = useRef(false);
+  useFreedOnRestore(useCallback(() => { inFlight.current = false; setBusy(false); }, []));
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (inFlight.current) return;

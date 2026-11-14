@@ -165,7 +165,7 @@ type Challenge = { ticket: string; sentTo: string };
 function SignInPanel({ env, onDone, initial = null }: { env: AdminEnv; onDone: () => void; initial?: Challenge | null }) {
   const [email, setEmail] = useState(emailFor(env.id) || ""), [password, setPassword] = useState(""),
     [challenge, setChallenge] = useState<Challenge | null>(initial),
-    [code, setCode] = useState(""), [trust, setTrust] = useState(true), [busy, setBusy] = useState(false), [error, setError] = useState("");
+    [code, setCode] = useState(""), [trust, setTrust] = useState(false),   /* never trusted unless asked */ [busy, setBusy] = useState(false), [error, setError] = useState("");
   const run = async (fn: () => Promise<void>) => { setBusy(true); setError(""); try { await fn(); } catch (e) { setError((e as Error).message); } finally { setBusy(false); } };
   const after = (step: any) => { if (step.done) onDone(); else { setChallenge({ ticket: step.ticket, sentTo: step.sentTo }); setCode(""); } };
   const submit = (e: FormEvent) => { e.preventDefault(); return run(async () => after(await signIn(env, email.trim(), password))); };
