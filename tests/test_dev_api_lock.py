@@ -68,7 +68,7 @@ class DeployScriptTests(unittest.TestCase):
         self.assertIn('DEV_API_KEY', self.script)
 
     def test_a_locked_site_file_is_readable_only_by_its_owner(self):
-        self.assertRegex(self.script, r'if \[ -n "\$DEV_API_KEY" \]; then chmod 600 "\$site.tmp"; else chmod 644 "\$site.tmp"; fi')
+        self.assertRegex(self.script, r'if \[ -n "\$DEV_API_KEY" \]; then chmod 600 "\$SITE.tmp"; else chmod 644 "\$SITE.tmp"; fi')
 
     def test_a_bad_caddy_reload_puts_the_previous_site_back(self):
         # One Caddy serves dev and prod: a rejected config must not stay on disk for the next restart.

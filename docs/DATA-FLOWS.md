@@ -97,6 +97,7 @@ PostgreSQL, one database per environment on the VM. Every row below is keyed by 
 | `user_state` | Workspace state: folders, conversations, settings |
 | `storage_ledger` | Bytes each owner has stored |
 | `storage_reservations` | Bytes held for uploads in progress |
+| `ingest_jobs` | Each upload's progress (queued, running, succeeded, failed), its file name, the result or error; kept a day after it ends |
 | `usage_totals` | Running usage counts per owner |
 | `usage_daily` | Daily usage counts |
 | `usage_account_daily` | Daily usage counts per account |
