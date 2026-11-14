@@ -604,13 +604,24 @@ export function query(documentId: string, question: string, topK: number, byoOpe
 /** What a streamed answer reports while it is written. `onDelta` gets the
  *  checked answer so far (whole sentences; replace, don't append); `onReset`
  *  means that text is set aside while the answer is written again. */
-export interface AnswerProgress { onDelta?: (text: string) => void; onReset?: () => void }
+export interface AnswerProgress {
+  onDelta?: (text: string) => void
+  onReset?: () => void
+  /** The question's own id, the same on every retry of it: the server answers and charges it once. */
+  questionId?: string
+  /** Aborting it stops waiting for the answer (Stop); the request ends with a cancelled ApiError. */
+  signal?: AbortSignal
+}
 
 /** The same answer as query(), shown while it is written. Falls back to
  *  query() against a server without the streaming route. */
 export async function queryStream(documentId: string, question: string, topK: number, documentIds: string[] = [], progress: AnswerProgress = {}): Promise<QueryResponse> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), TIMEOUTS.query)
+  const stop = () => controller.abort()
+  if (progress.signal?.aborted) controller.abort()
+  progress.signal?.addEventListener('abort', stop)
+  const stopped = () => progress.signal?.aborted ? new ApiError(null, CANCELLED, null) : null
   try {
     let response: Response
     try {
@@ -618,10 +629,12 @@ export async function queryStream(documentId: string, question: string, topK: nu
         method: 'POST',
         headers: withDevKey(authHeaders({ ...jsonHeaders })),
         credentials: BEARER_SESSION ? 'omit' : 'include',
-        body: JSON.stringify({ document_id: documentId, question, top_k: topK, document_ids: documentIds }),
+        body: JSON.stringify({ document_id: documentId, question, top_k: topK, document_ids: documentIds,
+          ...(progress.questionId ? { client_question_id: progress.questionId } : {}) }),
         signal: controller.signal,
       })
     } catch (err) {
+      const cancelled = stopped(); if (cancelled) throw cancelled
       const aborted = err instanceof DOMException && err.name === 'AbortError'
       throw new ApiError(null, aborted ? `Request timed out after ${Math.round(TIMEOUTS.query / 1000)}s`
         : UNREACHABLE, null)
@@ -643,7 +656,7 @@ export async function queryStream(documentId: string, question: string, topK: nu
     for (;;) {
       let chunk: ReadableStreamReadResult<Uint8Array>
       try { chunk = await reader.read() }
-      catch { throw new ApiError(null, controller.signal.aborted ? `Request timed out after ${Math.round(TIMEOUTS.query / 1000)}s` : 'The answer was interrupted. Please ask again.', null) }
+      catch { throw stopped() ?? new ApiError(null, controller.signal.aborted ? `Request timed out after ${Math.round(TIMEOUTS.query / 1000)}s` : 'The answer was interrupted. Please ask again.', null) }
       if (chunk.done) break
       buffer += decoder.decode(chunk.value, { stream: true })
       let newline: number
@@ -651,7 +664,9 @@ export async function queryStream(documentId: string, question: string, topK: nu
         const line = buffer.slice(0, newline).trim()
         buffer = buffer.slice(newline + 1)
         if (!line) continue
-        const event = JSON.parse(line)
+        let event: any
+        try { event = JSON.parse(line) }
+        catch { throw new ApiError(null, 'The answer could not be read. Please ask again.', response.headers.get('X-Request-ID')) }
         if (event.type === 'delta') progress.onDelta?.(event.text)
         else if (event.type === 'reset') progress.onReset?.()
         else if (event.type === 'done') return event.response as QueryResponse
@@ -661,5 +676,6 @@ export async function queryStream(documentId: string, question: string, topK: nu
     throw new ApiError(null, 'The answer was interrupted. Please ask again.', response.headers.get('X-Request-ID'))
   } finally {
     clearTimeout(timer)
+    progress.signal?.removeEventListener('abort', stop)
   }
 }

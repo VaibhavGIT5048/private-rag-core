@@ -8,6 +8,9 @@ export type MockOptions = {
   failOnce?: string[];               // path prefixes answering 503 the first time
   delayMs?: Record<string, number>;  // path prefix -> artificial latency
   queryDelayMs?: number;
+  queryFailures?: number;            // leading /query(/stream) calls answering 503
+  chatSaveFailures?: number;         // leading saves of a conversation record (chat:*) answering 500
+  chatConflictOnce?: boolean;        // the first conversation save meets a newer record (another tab added a message)
   answer?: string;                  // the text every /query answers with (default 'ANSWER FOR <document>')
   loginFailures?: number;            // leading /auth/login calls answering 503
   logoutStatus?: number;             // /auth/logout response (default 200)
@@ -61,7 +64,7 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
   ]);
   const log: {method: string; path: string; body?: any; t: number; status?: number; auth?: string}[] = [];
   const failed = new Set<string>();
-  let readyCalls = 0, loginCalls = 0, uploadCalls = 0;
+  let readyCalls = 0, loginCalls = 0, uploadCalls = 0, queryCalls = 0, chatSaves = 0;
   const jobs = new Map<string, {id: string; filename: string; doc: string; polls?: number}>();   // by client_upload_id
   const ingested: string[] = [];
   const t0 = Date.now();
@@ -171,7 +174,13 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
     else if (path.endsWith('/history')) data = [];
     else if (path.startsWith('/state/')) {
       const key = path.slice(7), rec = records.get(key) || {value: null, revision: 0};
-      if (method === 'PUT') {
+      const chatSave = method === 'PUT' && key.startsWith('chat:') && ++chatSaves;
+      if (chatSave && chatSave <= (opts.chatSaveFailures || 0)) { status = 500; data = {detail: 'Internal server error'}; }
+      else if (chatSave === 1 && opts.chatConflictOnce) {
+        const other = {...(body.value || {}), messages: [{id: 'other-tab', role: 'user', name: 'You', text: 'Asked in another tab', time: '', citations: []}]};
+        records.set(key, {value: other, revision: rec.revision + 1}); status = 409; data = {detail: 'conflict'};
+      }
+      else if (method === 'PUT') {
         if (body.revision !== rec.revision) { status = 409; data = {detail: 'conflict'}; }
         else { records.set(key, {value: body.value, revision: rec.revision + 1}); data = {revision: rec.revision + 1, updated: 'now'}; }
       } else if (method === 'DELETE') { records.delete(key); data = {deleted: true}; }
@@ -191,6 +200,9 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
     }
     else if ((path === '/query' || path === '/query/stream') && opts.queryLimit) {
       return route.fulfill({status: 429, contentType: 'application/json', headers: {'X-Citely-Limit': opts.queryLimit.header, 'Access-Control-Expose-Headers': 'X-Citely-Limit'}, body: JSON.stringify({detail: opts.queryLimit.message})});
+    }
+    else if ((path === '/query' || path === '/query/stream') && ++queryCalls <= (opts.queryFailures || 0)) {
+      status = 503; data = {detail: 'Service unavailable'};
     }
     else if (path === '/query' || path === '/query/stream') {
       if (opts.queryDelayMs) await new Promise(r => setTimeout(r, opts.queryDelayMs));
