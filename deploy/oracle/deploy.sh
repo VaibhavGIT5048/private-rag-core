@@ -40,6 +40,8 @@ export API_MEM_LIMIT="$API_MEM" QDRANT_MEM_LIMIT="$QDRANT_MEM" REDIS_MAXMEMORY="
 export DATA_ROOT="/srv/citely-$TARGET" CONFIG_ROOT="/opt/citely/env/$TARGET"
 PROJECT="citely-$TARGET"
 CADDY_CONF=/opt/citely/caddy/conf
+SITE="$CADDY_CONF/sites/$TARGET.caddy"
+EDGE_CHANGED=""
 
 fail() { echo "::error::$*" >&2; exit 1; }
 
@@ -72,7 +74,9 @@ grep -q "^SECRETS_FOR=$TARGET\$" "$CONFIG_ROOT/app.env" \
 DEV_API_KEY=""
 if [ "$TARGET" = dev ]; then
   DEV_API_KEY="$(sed -n 's/^DEV_API_KEY=//p' "$CONFIG_ROOT/app.env" | tail -n 1)"
-  [ -z "$DEV_API_KEY" ] || site_block "$HOST" "$API_ALIAS" "$TARGET" "$DEV_API_KEY" >/dev/null || fail "DEV_API_KEY in $CONFIG_ROOT/app.env is malformed"
+  # Dev is never served open: without its key the deploy stops here, before anything changes.
+  [ -n "$DEV_API_KEY" ] || fail "DEV_API_KEY is not set in $CONFIG_ROOT/app.env (add DEV_API_KEY=<24-128 letters and digits>): dev is never served open"
+  site_block "$HOST" "$API_ALIAS" "$TARGET" "$DEV_API_KEY" >/dev/null || fail "DEV_API_KEY in $CONFIG_ROOT/app.env is malformed"
 fi
 
 # PostgreSQL: TLS only, with certificates and two random passwords made once on this machine (never in git).
@@ -93,6 +97,15 @@ export COMPOSE_PROFILES=postgres PG_MEM_LIMIT="$PG_MEM"
 # deploy here, not after the new API is already running.
 caddyfile >/dev/null || fail "Could not render the Caddyfile (cloudflare-ips.txt is missing or has a line that is not a network)"
 
+# One deploy at a time on this VM: dev and prod share Caddy's files (and the machine). The lock lives in the
+# folder both runner users already write; it is released when this script ends, however it ends.
+mkdir -p "$CADDY_CONF/sites"
+DEPLOY_LOCK="$CADDY_CONF/.deploy.lock"
+[ -e "$DEPLOY_LOCK" ] || (umask 000; : > "$DEPLOY_LOCK")
+exec 9<>"$DEPLOY_LOCK" || fail "Cannot open $DEPLOY_LOCK: both runner users must be able to write it"
+echo "Waiting for any other deploy on this VM to finish"
+flock -w 1800 9 || fail "Another deploy held $DEPLOY_LOCK for 30 minutes"
+
 # What runs now, so a deploy that does not come up healthy can put it back.
 PREVIOUS_IMAGE="$(docker inspect -f '{{.Config.Image}}' "$PROJECT-api-1" 2>/dev/null || true)"
 umask 077
@@ -112,6 +125,12 @@ for metadata in runtime.env runtime.env.previous; do
   fi
 done
 if [ -f "$CONFIG_ROOT/runtime.env" ]; then cp -p "$CONFIG_ROOT/runtime.env" "$CONFIG_ROOT/runtime.env.previous"; fi
+# The settings file this release runs with is frozen next to its runtime values (compose.app.yml reads the copy, not
+# the checkout), so a rollback runs the previous image with the settings it ran with. The very first deploy of this
+# scheme has no frozen copy yet; it keeps the new settings as the previous ones.
+if [ -f "$CONFIG_ROOT/settings.env" ]; then cp -p "$CONFIG_ROOT/settings.env" "$CONFIG_ROOT/settings.env.previous"
+else cp "$HERE/settings/$TARGET.env" "$CONFIG_ROOT/settings.env.previous"; fi
+cp "$HERE/settings/$TARGET.env" "$CONFIG_ROOT/settings.env"
 
 # This deploy's values, written whole and then moved into place.
 runtime="$(mktemp "$CONFIG_ROOT/runtime.env.XXXXXX")"
@@ -194,8 +213,18 @@ public_check() {
   return 1
 }
 
-# A deploy that is not healthy is never left running: the previous image (and the
-# values it ran with) comes back, and the deploy still fails so it is seen.
+# This environment's Caddy files as they were before this deploy, and a reload. Only once they were changed.
+restore_edge() {
+  [ -n "$EDGE_CHANGED" ] || return 0
+  if [ -f "$CADDY_CONF/Caddyfile.prev" ]; then mv "$CADDY_CONF/Caddyfile.prev" "$CADDY_CONF/Caddyfile"; fi
+  if [ -f "$SITE.prev" ]; then mv "$SITE.prev" "$SITE"; else rm -f "$SITE"; fi
+  docker compose -p citely-edge -f "$HERE/compose.edge.yml" exec -T caddy \
+    caddy reload --config /etc/caddy/Caddyfile --force || true
+  EDGE_CHANGED=""
+}
+
+# A deploy that is not healthy is never left running: the previous release comes back whole (image, runtime values,
+# settings, Caddy files), and the deploy still fails so it is seen.
 rollback_and_fail() {
   local reason="$1" previous_commit
   docker compose -p "$PROJECT" -f "$HERE/compose.app.yml" logs --tail 80 api qdrant || true
@@ -203,7 +232,9 @@ rollback_and_fail() {
     fail "$reason (no earlier image to roll back to)"
   fi
   echo "::warning::Rolling $TARGET back to $PREVIOUS_IMAGE"
+  restore_edge
   if [ -f "$CONFIG_ROOT/runtime.env.previous" ]; then cp -p "$CONFIG_ROOT/runtime.env.previous" "$CONFIG_ROOT/runtime.env"; fi
+  if [ -f "$CONFIG_ROOT/settings.env.previous" ]; then cp -p "$CONFIG_ROOT/settings.env.previous" "$CONFIG_ROOT/settings.env"; fi
   previous_commit="$(sed -n 's/^DEPLOYED_COMMIT=//p' "$CONFIG_ROOT/runtime.env" 2>/dev/null || true)"
   if start "$PREVIOUS_IMAGE" && public_check "$previous_commit" "$(image_version "$PREVIOUS_IMAGE")"; then
     fail "$reason. Rolled back: $TARGET runs $PREVIOUS_IMAGE again."
@@ -239,37 +270,29 @@ start "$IMAGE" || rollback_and_fail "$PROJECT did not become healthy"
 
 # This environment's site on the shared Caddy, then a reload (certificates
 # are kept in Caddy's data folder, so nothing is requested again).
-mkdir -p "$CADDY_CONF/sites" /opt/citely/caddy/data /opt/citely/caddy/config
+mkdir -p /opt/citely/caddy/data /opt/citely/caddy/config
 caddyfile > "$CADDY_CONF/Caddyfile.tmp" || fail "Could not render the Caddyfile (cloudflare-ips.txt is missing or has a line that is not a network)"
 chmod 644 "$CADDY_CONF/Caddyfile.tmp"
 if [ -f "$CADDY_CONF/Caddyfile" ]; then cp -p "$CADDY_CONF/Caddyfile" "$CADDY_CONF/Caddyfile.prev"; else rm -f "$CADDY_CONF/Caddyfile.prev"; fi
+EDGE_CHANGED=1                                      # from here a rollback puts the old Caddy files back
 mv "$CADDY_CONF/Caddyfile.tmp" "$CADDY_CONF/Caddyfile"
-site="$CADDY_CONF/sites/$TARGET.caddy"
-site_block "$HOST" "$API_ALIAS" "$TARGET" "$DEV_API_KEY" "$CF" > "$site.tmp"
+site_block "$HOST" "$API_ALIAS" "$TARGET" "$DEV_API_KEY" "$CF" > "$SITE.tmp"
 # The block holds the dev key when locked, so only its owner reads it (Caddy runs as root).
-if [ -n "$DEV_API_KEY" ]; then chmod 600 "$site.tmp"; else chmod 644 "$site.tmp"; fi
+if [ -n "$DEV_API_KEY" ]; then chmod 600 "$SITE.tmp"; else chmod 644 "$SITE.tmp"; fi
 # One Caddy serves dev and prod: if it refuses the new block, the old one goes back, so a restart
 # of Caddy never meets a config it cannot load.
-if [ -f "$site" ]; then cp -p "$site" "$site.prev"; else rm -f "$site.prev"; fi
-mv "$site.tmp" "$site"
+if [ -f "$SITE" ]; then cp -p "$SITE" "$SITE.prev"; else rm -f "$SITE.prev"; fi
+mv "$SITE.tmp" "$SITE"
 docker compose -p citely-edge -f "$HERE/compose.edge.yml" up -d
 if ! docker compose -p citely-edge -f "$HERE/compose.edge.yml" exec -T caddy \
      caddy reload --config /etc/caddy/Caddyfile --force; then
-  if [ -f "$CADDY_CONF/Caddyfile.prev" ]; then mv "$CADDY_CONF/Caddyfile.prev" "$CADDY_CONF/Caddyfile"; fi
-  if [ -f "$site.prev" ]; then mv "$site.prev" "$site"; else rm -f "$site"; fi
-  docker compose -p citely-edge -f "$HERE/compose.edge.yml" exec -T caddy \
-    caddy reload --config /etc/caddy/Caddyfile --force || true
   rollback_and_fail "Caddy refused the site block for $HOST"
 fi
-rm -f "$site.prev" "$CADDY_CONF/Caddyfile.prev"
 
 public_check "${DEPLOYED_COMMIT:-}" "$(image_version "$IMAGE")" || rollback_and_fail "https://$HOST did not come up healthy with this deployment"
+# Healthy from outside: only now are the old Caddy files no longer needed.
+rm -f "$SITE.prev" "$CADDY_CONF/Caddyfile.prev"
 
 # Old images the containers no longer use (a month's worth stays for rollback).
 docker image prune -af --filter "until=720h" >/dev/null
 echo "Deployed $IMAGE to $TARGET"
-# Deployed and healthy, but not private: fail so it is seen. (Add DEV_API_KEY=<24-128 letters and
-# digits> to $CONFIG_ROOT/app.env, and redeploy.)
-if [ "$TARGET" = dev ] && [ -z "$DEV_API_KEY" ]; then
-  fail "DEV_API_KEY is not set in $CONFIG_ROOT/app.env: the dev API is deployed but OPEN to everyone"
-fi

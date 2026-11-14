@@ -197,3 +197,36 @@ class RunnerOwnershipTests(unittest.TestCase):
 
     def test_the_message_names_the_runner_to_use(self):
         self.assertIn("deploys on its own runner", self.text)
+
+
+class ReleaseIsRestoredWhole(unittest.TestCase):
+    """A rollback brings back everything the previous release ran with, together: image, runtime values, the
+    settings file, this environment's Caddy site block and the Caddyfile. Dev and prod never deploy at once."""
+
+    def setUp(self):
+        self.script = (ORACLE / "deploy.sh").read_text()
+        self.compose = (ORACLE / "compose.app.yml").read_text()
+        self.rollback = self.script.split("rollback_and_fail() {", 1)[1].split("\n}\n", 1)[0]
+
+    def test_one_deploy_at_a_time_on_the_vm(self):
+        self.assertIn('DEPLOY_LOCK="$CADDY_CONF/.deploy.lock"', self.script)       # the folder both runner users write
+        self.assertRegex(self.script, r"flock -w \d+ 9")
+        self.assertLess(self.script.index("flock -w"), self.script.index('PREVIOUS_IMAGE="$(docker inspect'))
+
+    def test_dev_without_its_key_stops_before_anything_changes(self):
+        missing = self.script.index("DEV_API_KEY is not set in")
+        self.assertLess(missing, self.script.index('echo "Pulling $IMAGE"'))
+        self.assertNotIn("deployed but OPEN", self.script)
+
+    def test_the_settings_a_release_ran_with_come_back_with_it(self):
+        self.assertIn("${CONFIG_ROOT:?}/settings.env", self.compose)
+        self.assertNotIn("settings/${CITELY_ENV:?}.env", self.compose)
+        self.assertIn('"$CONFIG_ROOT/settings.env.previous"', self.script)
+        self.assertIn("settings.env.previous", self.rollback)
+        self.assertIn("runtime.env.previous", self.rollback)
+
+    def test_a_failed_public_check_puts_the_old_site_back(self):
+        self.assertIn("restore_edge", self.rollback)
+        cleanup = self.script.index('rm -f "$SITE.prev" "$CADDY_CONF/Caddyfile.prev"')
+        self.assertGreater(cleanup, self.script.index('public_check "${DEPLOYED_COMMIT:-}"'))
+

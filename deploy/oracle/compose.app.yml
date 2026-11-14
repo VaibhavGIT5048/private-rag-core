@@ -1,7 +1,7 @@
 # One Citely environment on the Oracle VM: the API, its own Qdrant, its own
 # Redis document cache and its own Redis for rate limits and cooldowns.
 # deploy.sh runs it as project citely-dev or citely-prod with these set:
-#   CITELY_ENV        dev | prod (picks settings/<env>.env)
+#   CITELY_ENV        dev | prod (deploy.sh freezes settings/<env>.env into $CONFIG_ROOT/settings.env)
 #   API_IMAGE         the arm64 image to run
 #   EDGE_NETWORK      citely-edge-dev | citely-edge-prod, this environment's network with Caddy
 #   EDGE_SUBNET       that network's address range (the API trusts X-Forwarded-For only from it)
@@ -122,7 +122,7 @@ services:
     # settings/<env>.env what every deploy sets, runtime.env this deploy's values.
     env_file:
       - ${CONFIG_ROOT:?}/app.env
-      - settings/${CITELY_ENV:?}.env
+      - ${CONFIG_ROOT:?}/settings.env     # this release's frozen copy of settings/<env>.env (deploy.sh), so a rollback gets the old one
       - ${CONFIG_ROOT:?}/runtime.env
     environment:
       # uvicorn trusts X-Forwarded-For only from Caddy's network (deploy.sh reads it from Docker).
