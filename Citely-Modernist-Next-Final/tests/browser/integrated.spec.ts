@@ -9,7 +9,7 @@ test.beforeAll(async({request})=>{
  docs=await (await request.get(api+'/documents',{headers})).json();
 });
 test.beforeEach(async({page})=>{
- await page.addInitScript(s=>{localStorage.setItem('rag.jwt',s.access_token);localStorage.setItem('rag.user',JSON.stringify({id:s.user_id,email:s.email,privacyPolicyAccepted:true}));},session);
+ await page.addInitScript(s=>{localStorage.setItem('rag.jwt',s.access_token);localStorage.setItem('rag.user',JSON.stringify({id:s.user_id,email:s.email,acceptedPrivacyVersion: '1.4'}));},session);
 });
 async function select(page:Page,start:number,end:number,backward=false){
  await page.evaluate(({start,end,backward})=>{

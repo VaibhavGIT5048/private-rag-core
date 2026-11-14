@@ -236,9 +236,12 @@ def bearer_token(headers) -> str | None:
     return value.strip() or None if scheme.lower() == "bearer" else None
 
 
+def _admin_path(path: str | None) -> bool:
+    return bool(path) and (path == ADMIN_PATH or path.startswith(ADMIN_PATH + "/"))
+
+
 def _admin_route(request: Request) -> bool:
-    path = request.scope.get("path") or ""       # also read by the rate-limit key, which may see a bare request
-    return path == ADMIN_PATH or path.startswith(ADMIN_PATH + "/")
+    return _admin_path(request.scope.get("path"))   # also read by the rate-limit key, which may see a bare request
 
 
 def _console_session(request: Request) -> bool:
@@ -319,6 +322,12 @@ ACCOUNT_OPEN_PATHS = frozenset({"/me", "/me/usage", "/me/sign-out-everywhere", "
 # revoked on the server, and comes back to life if the account is reinstated.
 SUSPENDED_OPEN_PATHS = frozenset({"/auth/logout", "/admin/session/logout"})
 
+# Bump this to re-prompt every signed-in user for consent, even ones who
+# already accepted an older version: the gate below compares against this
+# exact string, not just "accepted at all".
+PRIVACY_POLICY_VERSION = os.getenv("PRIVACY_POLICY_VERSION", "1.4")
+PRIVACY_DETAIL = "Please read and accept the privacy policy to continue."
+
 SUSPENDED_DETAIL = "This account is suspended. If you think this is a mistake, contact hello@citelyapp.tech."
 STATUS_DETAILS = {
     "pending": "Your account is under review. We'll email you when it's approved.",
@@ -337,6 +346,11 @@ def account_block(user, path: str | None = None) -> HTTPException | None:
     if state in STATUS_DETAILS and path not in ACCOUNT_OPEN_PATHS:
         return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=STATUS_DETAILS[state],
                              headers={"X-Citely-Account": state})
+    # The workspace needs the current policy accepted; the admin console is the operator's, not a user's workspace.
+    if (user["privacy_policy_version"] != PRIVACY_POLICY_VERSION and path not in ACCOUNT_OPEN_PATHS
+            and not _admin_path(path)):
+        return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=PRIVACY_DETAIL,
+                             headers={"X-Citely-Account": "privacy"})
     return None
 
 

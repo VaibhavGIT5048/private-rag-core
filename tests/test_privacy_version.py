@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parent.parent
 class PrivacyVersionTests(unittest.TestCase):
     def versions(self):
         front = re.search(r'privacyVersion:\s*"([^"]+)"', (ROOT / "Citely-Modernist-Next-Final/lib/config.ts").read_text()).group(1)
-        backend = re.search(r'PRIVACY_POLICY_VERSION",\s*"([^"]+)"', (ROOT / "APP/main.py").read_text()).group(1)
+        backend = re.search(r'PRIVACY_POLICY_VERSION",\s*"([^"]+)"', (ROOT / "APP/auth/service.py").read_text()).group(1)
         envs = {e: re.search(r"^PRIVACY_POLICY_VERSION=(.+)$", (ROOT / f"deploy/oracle/settings/{e}.env").read_text(), re.M).group(1) for e in ("dev", "prod")}
         return front, backend, envs
 

@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import threading
+import time
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -197,6 +198,17 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_ingest_jobs_live_key ON ingest_jobs(owner_
     WHERE client_key IS NOT NULL AND status <> 'failed';
 CREATE INDEX IF NOT EXISTS idx_ingest_jobs_status ON ingest_jobs(status, updated_at);
 
+-- One row per question the browser named (client_question_id): asked while it is being answered, then
+-- answered with the response kept, so a retry gets it back instead of a second answer and charge.
+CREATE TABLE IF NOT EXISTS question_requests (
+    owner_id TEXT NOT NULL,
+    client_key TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('asked', 'answered')),
+    response TEXT,
+    updated_at REAL NOT NULL,
+    PRIMARY KEY (owner_id, client_key)
+);
+
 CREATE TABLE IF NOT EXISTS storage_reservations (
     id TEXT PRIMARY KEY,
     owner_id TEXT NOT NULL,
@@ -238,6 +250,7 @@ CREATE TABLE IF NOT EXISTS usage_account_daily (
     day TEXT NOT NULL,
     kind TEXT NOT NULL,
     used INTEGER NOT NULL DEFAULT 0,
+    refunded INTEGER NOT NULL DEFAULT 0,   -- uses given back that day (refund_usage), capped
     PRIMARY KEY (owner_id, day, kind)
 );
 
@@ -458,6 +471,7 @@ _MIGRATIONS = (
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_documents_id_owner ON documents(id, owner_id)",
     "ALTER TABLE users ADD COLUMN privacy_policy_version TEXT",
     "ALTER TABLE users ADD COLUMN privacy_policy_accepted_at TEXT",
+    "ALTER TABLE usage_account_daily ADD COLUMN refunded INTEGER NOT NULL DEFAULT 0",
     # Bumped on every password reset and "sign out everywhere"; embedded in
     # session tokens as the `tv` claim so get_current_user can reject tokens
     # issued before it. A token without `tv` is refused (APP/auth/service.py).
@@ -703,6 +717,65 @@ def release_usage(owner_id: str, kind: str, *, day: str) -> None:
         conn.execute("UPDATE usage_daily SET used = MAX(used - 1, 0) WHERE day = ? AND kind = ?", (day, kind))
 
 
+# A claim older than this is a request that died (crash, restart) and may be taken over; well past the
+# longest answer. Answered rows are kept a day, long enough for any retry.
+QUESTION_STALE_SECONDS = 600
+QUESTION_RETENTION_SECONDS = 86400
+
+
+def claim_question(owner_id: str, client_key: str) -> tuple[str, str | None]:
+    """The one move into `asked`. Returns ("new", None) when this request owns the
+    question now (no row, or a stale abandoned claim taken over), ("answered",
+    response_json) when it was answered before, or ("busy", None) while another
+    request is answering it. One statement decides, so two requests can never both get "new"."""
+    now = time.time()
+    with _connect() as conn:
+        conn.execute("DELETE FROM question_requests WHERE owner_id = ? AND updated_at < ?",
+                     (owner_id, now - QUESTION_RETENTION_SECONDS))
+        won = conn.execute(
+            "INSERT INTO question_requests (owner_id, client_key, state, updated_at) VALUES (?, ?, 'asked', ?) "
+            "ON CONFLICT (owner_id, client_key) DO UPDATE SET updated_at = excluded.updated_at "
+            "WHERE question_requests.state = 'asked' AND question_requests.updated_at < ? RETURNING state",
+            (owner_id, client_key, now, now - QUESTION_STALE_SECONDS)).fetchone()
+        if won is not None:
+            return "new", None
+        row = conn.execute("SELECT state, response FROM question_requests WHERE owner_id = ? AND client_key = ?",
+                           (owner_id, client_key)).fetchone()
+    return ("answered", row["response"]) if row is not None and row["state"] == "answered" else ("busy", None)
+
+
+def finish_question(owner_id: str, client_key: str, response_json: str) -> bool:
+    """asked -> answered, keeping the response for retries."""
+    with _connect() as conn:
+        cur = conn.execute("UPDATE question_requests SET state = 'answered', response = ?, updated_at = ? "
+                           "WHERE owner_id = ? AND client_key = ? AND state = 'asked'",
+                           (response_json, time.time(), owner_id, client_key))
+    return cur.rowcount == 1
+
+
+def drop_question(owner_id: str, client_key: str) -> None:
+    """asked -> gone: the answer failed, so the same id may be asked again."""
+    with _connect() as conn:
+        conn.execute("DELETE FROM question_requests WHERE owner_id = ? AND client_key = ? AND state = 'asked'",
+                     (owner_id, client_key))
+
+
+def refund_usage(owner_id: str, kind: str, *, day: str, cap: int) -> bool:
+    """Gives back one use charged on `day`, if fewer than `cap` were given back
+    that day; returns whether it was. The cap check and the give-back are one
+    guarded UPDATE of the row the use was charged to, so simultaneous refunds
+    can never pass the cap."""
+    with _immediate() as conn:
+        cur = conn.execute("UPDATE usage_account_daily SET used = used - 1, refunded = refunded + 1 "
+                           "WHERE owner_id = ? AND day = ? AND kind = ? AND used > 0 AND refunded < ?",
+                           (owner_id, day, kind, cap))
+        if cur.rowcount == 0:
+            return False
+        conn.execute("UPDATE usage_totals SET used = MAX(used - 1, 0) WHERE owner_id = ? AND kind = ?", (owner_id, kind))
+        conn.execute("UPDATE usage_daily SET used = MAX(used - 1, 0) WHERE day = ? AND kind = ?", (day, kind))
+    return True
+
+
 def usage_counts(owner_id: str, day: str) -> dict:
     with _connect() as conn:
         mine = {r["kind"]: r["used"] for r in conn.execute("SELECT kind, used FROM usage_totals WHERE owner_id = ?", (owner_id,))}
@@ -742,6 +815,7 @@ def record_privacy_policy_acceptance(user_id: str, version: str) -> None:
             "UPDATE users SET privacy_policy_version = ?, privacy_policy_accepted_at = ? WHERE id = ?",
             (version, _now(), user_id),
         )
+        _record_event_in(conn, "account.privacy_accepted", user_id=user_id, detail={"version": version})
 
 
 def link_identity(user_id: str, provider: str, provider_user_id: str) -> None:
@@ -819,7 +893,8 @@ def reset_token_is_live(user_id: str, token_hash: str) -> bool:
     return row is not None
 
 
-def reset_password_with_token(user_id: str, token_hash: str, new_password_hash: str) -> bool:
+def reset_password_with_token(user_id: str, token_hash: str, new_password_hash: str, *,
+                              email: str | None = None, country: str | None = None) -> bool:
     """Verifies + consumes a password-reset token and updates the account's
     password and token_version, all in one transaction.
 
@@ -858,6 +933,7 @@ def reset_password_with_token(user_id: str, token_hash: str, new_password_hash: 
         # whoever had the old password may hold any of them.
         conn.execute("UPDATE users SET password_hash = ? WHERE id = ?", (new_password_hash, user_id))
         _end_sessions_in(conn, user_id)
+        _record_event_in(conn, "auth.password_reset", user_id=user_id, email=email, country=country)
     return True
 
 
@@ -1431,6 +1507,7 @@ ACCOUNT_STATUSES = ("pending", "approved", "declined", "suspended")
 # Tables holding one owner's data, child tables before their parents so a
 # delete never trips a foreign key.
 _OWNER_TABLES = ("annotations", "chat_turns", "answer_cache", "user_state", "usage_totals", "storage_reservations", "ingest_jobs",
+                 "question_requests",
                  "storage_ledger", "extraction_cache", "documents")
 _USER_TABLES = ("otp_codes", "password_reset_tokens", "auth_identities", "trusted_browsers", "revoked_sessions")
 
@@ -1685,13 +1762,6 @@ def admin_notice_summary(since: str) -> tuple[int, Row | None, Row | None]:
         last = lambda o: conn.execute(f"SELECT * FROM events WHERE type = 'admin.notified' AND at >= ? AND {outcome} = ? ORDER BY id DESC LIMIT 1",
                                       (since, o)).fetchone()
         return failed, last("failed"), last("sent")
-
-
-def count_user_events(user_id: str, types: list[str], since: str) -> int:
-    marks = ",".join("?" for _ in types)
-    with _connect() as conn:
-        return conn.execute(f"SELECT COUNT(*) FROM events WHERE user_id = ? AND at >= ? AND type IN ({marks})",
-                            (user_id, since, *types)).fetchone()[0]
 
 
 def reset_user_usage(owner_id: str, day: str) -> dict:

@@ -60,8 +60,13 @@ class Base(unittest.TestCase):
         found = [s for s in self.sent if s[0] == kind]
         return found[-1] if found else None
 
-    def member(self, email="judge@example.org", status="approved"):
-        return db.get_user_by_id(db.create_user(email, password_hash=auth.hash_password(STRONG), email_verified=True, status=status))
+    def member(self, email="judge@example.org", status="approved", privacy="current"):
+        """An account; by default one that has accepted the current privacy policy, as anyone using the workspace has."""
+        user_id = db.create_user(email, password_hash=auth.hash_password(STRONG), email_verified=True, status=status)
+        if privacy is not None:
+            from APP.main import PRIVACY_POLICY_VERSION
+            db.record_privacy_policy_acceptance(user_id, PRIVACY_POLICY_VERSION if privacy == "current" else privacy)
+        return db.get_user_by_id(user_id)
 
     def headers(self, user):
         user = db.get_user_by_id(user["id"])

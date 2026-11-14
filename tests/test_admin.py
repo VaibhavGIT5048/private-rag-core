@@ -64,8 +64,13 @@ class Base(unittest.TestCase):
         self.addCleanup(p.stop)
         self.client = TestClient(app)
 
-    def user(self, email, **kw):
-        return db.get_user_by_id(db.create_user(email, email_verified=True, **kw))
+    def user(self, email, privacy="current", **kw):
+        """An account; by default one that has accepted the current privacy policy, as anyone using the workspace has."""
+        user_id = db.create_user(email, email_verified=True, **kw)
+        if privacy is not None:
+            from APP.main import PRIVACY_POLICY_VERSION
+            db.record_privacy_policy_acceptance(user_id, PRIVACY_POLICY_VERSION if privacy == "current" else privacy)
+        return db.get_user_by_id(user_id)
 
     def headers(self, user):
         return {"Authorization": "Bearer " + auth.create_access_token(user["id"], user["token_version"])}

@@ -45,7 +45,7 @@ from APP.rag.evidence import codepoint_offset
 from APP.rag.vector_store import warm_reranker
 from APP.providers.embedding import EmbeddingCapacityError
 from APP.auth import get_current_user
-from APP.auth.service import refuse_suspended
+from APP.auth.service import PRIVACY_POLICY_VERSION, refuse_suspended
 from APP import admin as admin_api
 from APP.ops.jobs import job_store
 from APP.schemas import (
@@ -61,6 +61,7 @@ from APP.schemas import (
     IngestJobStatus,
     LoginRequest,
     OAuthCallbackRequest,
+    PrivacyPolicyAcceptanceRequest,
     PrivacyPolicyAcceptanceResponse,
     QueryRequest,
     QueryResponse,
@@ -211,11 +212,6 @@ def _signed_in(scope) -> bool:
     except Exception:
         return False
     return True
-
-# Bump this to re-prompt every signed-in user for consent, even ones who
-# already accepted an older version — db.has_accepted_privacy_policy compares
-# against this exact string, not just "accepted at all".
-PRIVACY_POLICY_VERSION = os.getenv("PRIVACY_POLICY_VERSION", "1.4")
 
 
 def _checked_upload_size(file: UploadFile) -> None:
@@ -651,7 +647,9 @@ def create_app() -> FastAPI:
         whether the current privacy policy is accepted."""
         return {"id": current_user["id"], "email": current_user["email"], "status": current_user["status"],
                 "is_admin": ac.is_admin_email(current_user["email"]),
-                "privacy_policy_accepted": db.has_accepted_privacy_policy(current_user, PRIVACY_POLICY_VERSION)}
+                "privacy_policy_accepted": db.has_accepted_privacy_policy(current_user, PRIVACY_POLICY_VERSION),
+                "privacy_policy_version": PRIVACY_POLICY_VERSION,
+                "accepted_privacy_policy_version": current_user["privacy_policy_version"]}
 
     @app.get("/me/trusted-browsers")
     def my_trusted_browsers(current_user=Depends(get_current_user)) -> dict:
@@ -866,13 +864,12 @@ def create_app() -> FastAPI:
             # the question is given back and the attempt recorded for the
             # admin console. Capped per account per day, so asking things the
             # document can't answer is not a way to ask without limit.
+            # The cap is kept by the counter itself, on the day the question was charged (usage.today()).
             kind = "question.unverified" if response.answer == UNVERIFIED_ANSWER else "question.unanswered"
-            day_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
-            free = await asyncio.to_thread(db.count_user_events, current_user["id"], ["question.unverified", "question.unanswered"], day_start)
-            if free < FREE_UNANSWERED_PER_DAY:
-                await asyncio.to_thread(usage.release, current_user, usage.QUESTION, day)
+            refunded = day is not None and await asyncio.to_thread(
+                db.refund_usage, current_user["id"], usage.QUESTION, day=day, cap=FREE_UNANSWERED_PER_DAY)
             await asyncio.to_thread(activity.record, kind, request=request, user=current_user,
-                                    detail={"documents": documents, "refunded": free < FREE_UNANSWERED_PER_DAY})
+                                    detail={"documents": documents, "refunded": refunded})
         else:
             await asyncio.to_thread(activity.record, "question", request=request, user=current_user, detail={"documents": documents})
         return response.model_copy(update={"request_id": getattr(request.state, "request_id", response.request_id)})
@@ -899,6 +896,38 @@ def create_app() -> FastAPI:
             if db.get_document(document_id, current_user["id"]) is None:
                 raise HTTPException(status_code=404, detail="Document not found")
 
+    def _claim_question(payload: QueryRequest, current_user) -> QueryResponse | None:
+        """The answer kept for a question this browser already asked (a retry), or None when this request
+        answers it. A question still being answered by another request is refused, never answered twice."""
+        if payload.client_question_id is None:
+            return None
+        state, stored = db.claim_question(current_user["id"], payload.client_question_id)
+        if state == "answered":
+            return QueryResponse.model_validate_json(stored)
+        if state == "busy":
+            raise HTTPException(status_code=409, detail="This question is still being answered. Wait a moment, then try again.")
+        return None
+
+    def _forget_question(payload: QueryRequest, current_user) -> None:
+        if payload.client_question_id is not None:
+            db.drop_question(current_user["id"], payload.client_question_id)
+
+    def _remember_answer(payload: QueryRequest, current_user, response: QueryResponse) -> None:
+        if payload.client_question_id is not None:
+            db.finish_question(current_user["id"], payload.client_question_id, response.model_dump_json())
+
+    async def _start_question(payload: QueryRequest, current_user):
+        """Claims the question, then reserves its use. Returns (kept answer, None) for a retry, or
+        (None, day) for a new question; a refused reservation frees the claim."""
+        replay = await asyncio.to_thread(_claim_question, payload, current_user)
+        if replay is not None:
+            return replay, None
+        try:
+            return None, await asyncio.to_thread(_reserve_or_429, current_user, usage.QUESTION)
+        except BaseException:
+            await asyncio.to_thread(_forget_question, payload, current_user)
+            raise
+
     @app.post("/query", response_model=QueryResponse)
     @limiter.shared_limit(lambda: QUERY_RATE_LIMIT, scope="query")
     async def query(
@@ -911,17 +940,22 @@ def create_app() -> FastAPI:
         await asyncio.to_thread(_require_owned_documents, payload, current_user)
         # A question counts only once it is answered: the use is taken up front
         # (so parallel requests can't exceed the limit) and given back on failure.
-        day = await asyncio.to_thread(_reserve_or_429, current_user, usage.QUESTION)
+        replay, day = await _start_question(payload, current_user)
+        if replay is not None:
+            return replay.model_copy(update={"request_id": getattr(request.state, "request_id", replay.request_id)})
         work = usage.track()
         try:
             response = await asyncio.to_thread(service.answer, current_user["id"], payload, x_openai_api_key)
         except BaseException as exc:
             await asyncio.to_thread(usage.release, current_user, usage.QUESTION, day, work)
+            await asyncio.to_thread(_forget_question, payload, current_user)
             mapped = _answer_error(exc)
             if mapped is not None:
                 raise mapped from exc
             raise
-        return await _finish_answer(request, payload, current_user, day, response)
+        final = await _finish_answer(request, payload, current_user, day, response)
+        await asyncio.to_thread(_remember_answer, payload, current_user, final)
+        return final
 
     @app.post("/query/stream")
     @limiter.shared_limit(lambda: QUERY_RATE_LIMIT, scope="query")
@@ -940,7 +974,12 @@ def create_app() -> FastAPI:
         "limit reached" is still an ordinary 429."""
         service = get_service(request)
         await asyncio.to_thread(_require_owned_documents, payload, current_user)
-        day = await asyncio.to_thread(_reserve_or_429, current_user, usage.QUESTION)
+        replay, day = await _start_question(payload, current_user)
+        if replay is not None:                  # a retry: the kept answer, as the one final event
+            kept = replay.model_copy(update={"request_id": getattr(request.state, "request_id", replay.request_id)})
+            line = json.dumps({"type": "done", "response": kept.model_dump(mode="json")}, ensure_ascii=False) + "\n"
+            return StreamingResponse(iter([line]), media_type="application/x-ndjson",
+                                     headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"})
         work = usage.track()
         loop = asyncio.get_running_loop()
         events: asyncio.Queue = asyncio.Queue()
@@ -953,6 +992,7 @@ def create_app() -> FastAPI:
                 response = await asyncio.to_thread(service.answer, current_user["id"], payload, x_openai_api_key, on_event)
             except BaseException as exc:  # noqa: BLE001 — reported in the stream, never swallowed
                 await asyncio.to_thread(usage.release, current_user, usage.QUESTION, day, work)
+                await asyncio.to_thread(_forget_question, payload, current_user)
                 mapped = _answer_error(exc)
                 if mapped is None:
                     logger.exception("query_stream_failed")
@@ -960,6 +1000,7 @@ def create_app() -> FastAPI:
                                   "detail": mapped.detail if mapped else "Internal server error"})
                 return
             final = await _finish_answer(request, payload, current_user, day, response)
+            await asyncio.to_thread(_remember_answer, payload, current_user, final)
             await events.put({"type": "done", "response": final.model_dump(mode="json")})
 
         async def lines():
@@ -1219,6 +1260,7 @@ def create_app() -> FastAPI:
             access_token=token if _bearer_login_requested(request) else None,
             user_id=user["id"], email=user["email"], status=user["status"],
             privacy_policy_accepted=db.has_accepted_privacy_policy(user, PRIVACY_POLICY_VERSION),
+            accepted_privacy_policy_version=user["privacy_policy_version"],
         )
 
     def _sign_in(request: Request, user, method: str, trusted: list[str]) -> AuthTokenResponse:
@@ -1334,11 +1376,14 @@ def create_app() -> FastAPI:
         "use your provider" notice, or nothing) never shows in the answer or
         in how long it took. The notice goes at most once a day per address,
         so asking cannot be used to fill someone's inbox."""
-        user = db.get_user_by_email(email_address)
+        # Found the same way the reset finds it, and written to the address on
+        # the account: any spelling of the inbox reaches the same place.
+        user = _find_user(email_address)
         if user is not None and user["password_hash"]:
-            _issue_and_send_reset(user["id"], email_address)
+            _issue_and_send_reset(user["id"], user["email"])
+            activity.record("auth.password_reset_requested", user=user)
         elif user is not None and throttle.take(OAUTH_NOTICE_RULE, "oauth-notice", throttle.private(ac.canonical_email(email_address))):
-            otp_email.send_oauth_only_reset_notice(email_address)
+            otp_email.send_oauth_only_reset_notice(user["email"])
 
     @app.post("/auth/request-password-reset", status_code=202)
     @limiter.limit(PASSWORD_RESET_RATE_LIMIT)
@@ -1377,7 +1422,8 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=400, detail=problem)
 
         # Consumes the token atomically: a second request racing this one fails here.
-        ok = db.reset_password_with_token(user["id"], token_hash, auth.hash_password(payload.new_password))
+        ok = db.reset_password_with_token(user["id"], token_hash, auth.hash_password(payload.new_password),
+                                          email=user["email"], country=activity.country_of(ac.client_ip(request)))
         if not ok:
             raise HTTPException(status_code=400, detail="Invalid or expired reset link")
         presence.end(user["id"])                  # every session just ended
@@ -1389,7 +1435,12 @@ def create_app() -> FastAPI:
         return {"detail": "Password reset. Please sign in with your new password."}
 
     @app.post("/auth/accept-privacy-policy", response_model=PrivacyPolicyAcceptanceResponse)
-    def accept_privacy_policy(current_user=Depends(get_current_user)) -> PrivacyPolicyAcceptanceResponse:
+    def accept_privacy_policy(payload: PrivacyPolicyAcceptanceRequest | None = None,
+                              current_user=Depends(get_current_user)) -> PrivacyPolicyAcceptanceResponse:
+        # The version the person read. A browser showing another version's text is refused, never recorded as
+        # agreeing to this one. (No body: a page built before this check; it accepts the current version.)
+        if payload is not None and payload.version != PRIVACY_POLICY_VERSION:
+            raise HTTPException(status_code=409, detail="The privacy policy has changed. Reload the page to read the current version.")
         db.record_privacy_policy_acceptance(current_user["id"], PRIVACY_POLICY_VERSION)
         return PrivacyPolicyAcceptanceResponse(
             detail="Privacy policy acceptance recorded", privacy_policy_version=PRIVACY_POLICY_VERSION

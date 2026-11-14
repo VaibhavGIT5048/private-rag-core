@@ -94,7 +94,7 @@ class AdminSessionTest(Base):
 
 class MeIsTheIdentity(Base):
     def test_me_says_who_is_signed_in_and_whether_the_current_policy_is_accepted(self):
-        user = self.member()
+        user = self.member(privacy=None)
         body = self.client.get("/me", headers=self.headers(user)).json()
         self.assertEqual((body["id"], body["email"], body["status"], body["privacy_policy_accepted"]),
                          (user["id"], "judge@example.org", "approved", False))

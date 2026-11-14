@@ -16,3 +16,8 @@ export function pendingEmail(storage = globalThis.sessionStorage) {
     return LOOKS_LIKE_AN_ADDRESS.test(value) ? value : '';
   } catch { return ''; }
 }
+
+/** Called once the account is verified: the address has done its job and is not kept any longer. */
+export function forgetPendingEmail(storage = globalThis.sessionStorage) {
+  try { storage.removeItem(PENDING_EMAIL_STORAGE); } catch { /* storage blocked: nothing was kept */ }
+}

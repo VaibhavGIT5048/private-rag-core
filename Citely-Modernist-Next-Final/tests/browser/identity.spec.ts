@@ -18,7 +18,7 @@ test('the signed-in identity comes from the server, not from this browser\'s cop
 
 test('a policy the server says is not accepted is asked for again, whatever this browser stored', async ({page}) => {
   await signedIn(page);                                                  // the copy says accepted
-  await mockApi(page, {me: {privacyAccepted: false}});
+  await mockApi(page, {me: {acceptedVersion: null}});
   await page.goto('home/');
   await expect(page.getByRole('heading', {name: 'Your privacy, before we begin.'})).toBeVisible();
 });
@@ -49,7 +49,7 @@ test('another account signing in elsewhere reloads this tab as that account', as
   await expect(workspace.locator('#file-search')).toBeVisible();
   await markDocument(workspace);
   await other.goto('404.html');
-  await other.evaluate(() => localStorage.setItem('rag.user', JSON.stringify({id: 'u2', email: 'second@example.com', privacyPolicyAccepted: true})));
+  await other.evaluate(() => localStorage.setItem('rag.user', JSON.stringify({id: 'u2', email: 'second@example.com', acceptedPrivacyVersion: '1.4'})));
   await expect.poll(() => isSameDocument(workspace).catch(() => false)).toBe(false);
   await expect(workspace.locator('#file-search')).toBeVisible();
 });

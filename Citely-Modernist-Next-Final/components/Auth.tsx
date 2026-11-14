@@ -11,7 +11,7 @@ import CitelyLoader from "./CitelyLoader";
 import { ThemeButton, useSession } from "./Shell";
 import { Turnstile, TURNSTILE_SITE_KEY } from "./Turnstile";
 import { passwordChecks, passwordStrength } from "@/lib/password-rules.mjs";
-import { pendingEmail, rememberPendingEmail } from "@/lib/pending-email.mjs";
+import { forgetPendingEmail, pendingEmail, rememberPendingEmail } from "@/lib/pending-email.mjs";
 
 const RETRY_AFTER_RESTART =
   "The server didn’t answer in time. It is answering now — please try again.";
@@ -543,6 +543,7 @@ export function AccountPage({
     return once(async () => {
       if (kind === "verify") {
         const session = await adapter.verifyEmail(email, code);
+        forgetPendingEmail();
         setSession(session);
         router.push(landingFor(session));
       }
@@ -554,7 +555,9 @@ export function AccountPage({
       }
       if (kind === "reset") {
         await adapter.resetPassword(email, token!, password);
-        router.push("/signin");
+        // The link is spent: say so here, with the way back to sign in, rather than leaving without a word.
+        setSentNote("Your password is changed. Sign in with your new password.");
+        setSent(true);
       }
     });
   };

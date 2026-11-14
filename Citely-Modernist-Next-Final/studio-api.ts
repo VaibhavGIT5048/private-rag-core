@@ -69,7 +69,7 @@ const bridge = {
  originalFile: (id: string, signal?: AbortSignal) => api.fetchOriginal(id, signal),
  inflightWrites: () => inflightWrites,
  /** Demo allowance for the signed-in account (404 from an older backend reads as unlimited). */
- usage: () => retryRead(() => api.getUsage()).catch(e => { if (e instanceof api.ApiError && e.status === 404) return { limited: false }; throw e; }),
+ usage: () => retryRead(() => api.getUsage()),
  /** The signed-in user from this device's session, without asking the
   *  server — null when signed out or the privacy policy is not accepted. */
  async sessionUser() { const s = await adapter.session(); return s?.acceptedPrivacyVersion ? s.user : null; },

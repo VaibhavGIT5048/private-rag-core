@@ -101,6 +101,8 @@ export interface AuthTokenResponse {
   user_id: string
   email: string
   privacy_policy_accepted: boolean
+  /** The version this account accepted, or null: compared with the policy text this page shows. */
+  accepted_privacy_policy_version?: string | null
   status: AccountStatus
   code_required?: boolean
   ticket?: string | null

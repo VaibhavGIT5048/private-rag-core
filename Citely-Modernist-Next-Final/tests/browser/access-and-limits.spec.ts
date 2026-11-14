@@ -101,6 +101,15 @@ test.describe('creating an account', () => {
   });
 });
 
+test('an allowance that cannot be loaded is shown as unknown, never as unlimited', async ({page}) => {
+  await signedIn(page);
+  await mockApi(page, {usage: 'error'});
+  await page.goto('studio.html?space=org');
+  await expect(page.locator('#file-search')).toBeVisible();
+  await page.locator('button.lx-name[data-open="doc1"]').click();
+  await expect(page.locator('.usage-note')).toHaveText('Usage unknown: your allowance could not be loaded. Limits still apply.');
+});
+
 const limited = (questionsLeft: number, uploadsLeft: number, daily = false) => ({
   limited: true, max_upload_mb: 10, max_pages: 30,
   questions: {used: 5 - questionsLeft, limit: 5, remaining: questionsLeft, daily_exhausted: daily},

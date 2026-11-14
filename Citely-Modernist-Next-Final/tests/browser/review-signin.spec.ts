@@ -8,7 +8,7 @@ const arrived = (page: any) => page.waitForURL(/studio\.html/);
 const signInOnce = async (page: any) => {
   await page.goto('signin/');
   await page.evaluate(() => {
-    localStorage.setItem('rag.user', JSON.stringify({id: 'test-owner', email: 'test@example.com', privacyPolicyAccepted: true}));
+    localStorage.setItem('rag.user', JSON.stringify({id: 'test-owner', email: 'test@example.com', acceptedPrivacyVersion: '1.4'}));
   });
 };
 const signIn = async (page: any) => {

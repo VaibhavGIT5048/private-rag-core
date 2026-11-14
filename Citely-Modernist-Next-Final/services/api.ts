@@ -217,6 +217,8 @@ function failFrom(response: Response, payload: unknown, opts: { skipAuthRedirect
       // flag, not by URL: hosts may serve studio.html as /studio).
       if (!(window as any).__citelySignOutRedirects) window.location.assign(asset('/signin/') + '?reason=suspended')
     }
+    // The current privacy policy is not accepted yet: /home asks for it, then continues to the workspace.
+    else if (account === 'privacy') { if (!window.location.pathname.includes('/home')) window.location.assign(asset('/home/')) }
     else if (!window.location.pathname.includes('/review')) window.location.assign(asset('/review/'))
   }
   const detail =
@@ -424,7 +426,8 @@ export function resendLoginCode(ticket: string) {
 
 /** Who this session is, as the server knows it now: the only source for identity, status and policy acceptance. */
 export function getMe() {
-  return request<{ id: string; email: string; status: AccountStatus; is_admin: boolean; privacy_policy_accepted: boolean }>(ROUTES.me, {
+  return request<{ id: string; email: string; status: AccountStatus; is_admin: boolean; privacy_policy_accepted: boolean;
+    privacy_policy_version: string; accepted_privacy_policy_version: string | null }>(ROUTES.me, {
     headers: authHeaders(),
     timeout: TIMEOUTS.auth,
   })
@@ -446,10 +449,12 @@ export function signOutEverywhere() {
   return request<{ signed_out: boolean }>(ROUTES.signOutEverywhere, { method: 'POST', headers: authHeaders(), timeout: TIMEOUTS.auth })
 }
 
-export function acceptPrivacyPolicy() {
+/** `version` is the policy text this page showed; the server refuses it (409) unless it is the current one. */
+export function acceptPrivacyPolicy(version: string) {
   return request<{ detail: string; privacy_policy_version: string }>(ROUTES.authAcceptPrivacyPolicy, {
     method: 'POST',
-    headers: authHeaders(),
+    headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+    body: JSON.stringify({ version }),
     timeout: TIMEOUTS.auth,
   })
 }

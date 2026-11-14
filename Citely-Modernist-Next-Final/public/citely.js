@@ -51,8 +51,12 @@ function initials(n){return n.split(' ').slice(0,2).map(n=>n[0]||'').join('').to
 let toastTimer,editRevision=0,unreadMessages=false;
 // Demo allowance from /me/usage ({limited:false} for the admin or when off).
 // The server enforces it; this only explains it and avoids pointless requests.
-let usageInfo={limited:false};
-async function refreshUsage(){try{const next=await window.CitelyAPI.usage();const changed=JSON.stringify(next)!==JSON.stringify(usageInfo);usageInfo=next;if(changed)render()}catch{}}
+// The allowance as the server last said it; {unknown:true} until it has said, or when it could not be asked
+// and nothing is known yet. Unknown is shown as unknown, never as unlimited (the server still enforces limits).
+const USAGE_UNKNOWN='Usage unknown: your allowance could not be loaded. Limits still apply.';
+let usageInfo={unknown:true};
+async function refreshUsage(){let next;try{next=await window.CitelyAPI.usage()}catch{next=usageInfo.unknown?{unknown:true}:usageInfo}
+ const changed=JSON.stringify(next)!==JSON.stringify(usageInfo);usageInfo=next;if(changed)render()}
 function allowance(kind){return usageInfo.limited?usageInfo[kind]:null}
 const dailyAllowance=()=>usageInfo?.period==='daily';
 function limitText(kind){const a=allowance(kind);if(!a)return '';const noun=kind==='questions'?'questions':'document uploads';
@@ -63,11 +67,11 @@ function limitText(kind){const a=allowance(kind);if(!a)return '';const noun=kind
 // reset is explained instead of looking like the reset didn't work.
 const heldBack=a=>Math.max(0,a.limit-Math.min(a.used,a.limit)-a.remaining);
 const heldNote=a=>heldBack(a)?` · ${heldBack(a)} held back by the live demo's shared daily limit`:'';
-function usageNote(kind){const a=allowance(kind);if(!a)return '';return a.remaining>0?`${a.remaining} of ${a.limit} demo ${kind} left${dailyAllowance()?' today':''}${heldNote(a)}`:limitText(kind)}
+function usageNote(kind){if(usageInfo.unknown)return USAGE_UNKNOWN;const a=allowance(kind);if(!a)return '';return a.remaining>0?`${a.remaining} of ${a.limit} demo ${kind} left${dailyAllowance()?' today':''}${heldNote(a)}`:limitText(kind)}
 const outOf=kind=>{const a=allowance(kind);return !!a&&a.remaining<=0};
 // The upload allowance as a meter, shown in the Upload dialog: a bar of the
 // account's uploads plus the per-file limits, or the note once they're used up.
-function uploadMeter(){const a=allowance('uploads');if(!a)return '';
+function uploadMeter(){if(usageInfo.unknown)return `<div class="usage-meter" role="status">${esc(USAGE_UNKNOWN)}</div>`;const a=allowance('uploads');if(!a)return '';
  // The bar and the words must say the same thing. remaining is what is really
  // left: the account's own uploads, further limited by the whole site's daily
  // cap (shared by everyone). Boxes the account owns but the daily cap holds
@@ -141,7 +145,8 @@ async function loadDesk(){
 function setActiveView(){const a=annotations(activeDocId);landscape=a.layout==='landscape';zoom=a.zoom||100;currentPage=Math.min(currentPage,activeDoc()?.pages||1)}
 function modeButton(){return `<button class="icon-button appearance" data-mode title="Switch to ${dark?'light':'dark'} mode" aria-label="Switch to ${dark?'light':'dark'} mode">${ico('sun')}</button>`}
 function background(){return '<div class="art-background" aria-hidden="true"><i></i><i></i><i></i><div class="grid-lines"></div></div>'}
-function render(){if(!catalog)return;
+// A conversation still loading (desk chosen, its record not read yet) is not drawn: loadDesk renders once it is.
+function render(){if(!catalog||(deskId&&desk&&!work))return;
  // Re-rendering replaces the whole workspace, which used to drop keyboard
  // focus: typing in the notes or question box while something loaded in the
  // background lost keystrokes. Remember the focused field and caret, restore
@@ -238,7 +243,7 @@ function settingsHTML(){const profile=catalog.profile||{},tabs=['Profile','Appea
  return `<div class="original-content settings-page">${heading}<div class="settings-layout"><nav aria-label="Settings sections">${tabs.map(t=>`<button data-settings-tab="${esc(t)}" class="${settingsTab===t?'selected':''}" ${settingsTab===t?'aria-current="page"':''}>${t}</button>`).join('')}</nav><section class="settings-panel">${content}</section></div></div>`}
 function allowancePanelHTML(){const storage=usageInfo.storage;
  const meter=(a,noun)=>a?`<div class="ov-meter"><span>${noun[0].toUpperCase()+noun.slice(1)}</span><div><strong>${a.remaining}</strong><span>of ${a.limit} ${noun} left</span></div><small>${a.used??(a.limit-a.remaining)} used${dailyAllowance()?' today':''}</small>${heldBack(a)?`<small class="ov-held">${heldBack(a)} held back by the live demo's shared daily limit (it resets at midnight, India time)</small>`:''}</div>`:'';
- return `<section class="allowance-panel"><h2>${usageInfo.limited?'Demo allowance':'Workspace usage'}</h2><div class="allowance-grid">${meter(allowance('uploads'),'uploads')}${meter(allowance('questions'),'questions')}<div class="ov-meter"><span>Storage</span><div><strong>${storage?sizeText(storage.used_bytes):'—'}</strong><span>${storage?'of '+sizeText(storage.limit_bytes):'Usage unavailable'}</span></div>${storage?`<small>${sizeText(storage.remaining_bytes)} available${storage.reserved_bytes?' · '+sizeText(storage.reserved_bytes)+' uploading':''}</small><progress max="${Math.max(1,storage.limit_bytes)}" value="${Math.min(storage.limit_bytes,storage.used_bytes+storage.reserved_bytes)}" aria-label="Storage used"></progress><small>Stored source files${storage.enabled===false?' · file retention is off':''}</small>`:''}</div><div class="ov-meter"><span>Library</span><div><strong>${space().docs.length}</strong><span>sources</span></div><small>${space().folders.length} folders · ${collections().length} collections</small>${usageInfo.max_upload_mb?`<small>Up to ${usageInfo.max_upload_mb} MB / ${usageInfo.max_pages} pages per file</small>`:''}</div></div></section>`}
+ return `<section class="allowance-panel"><h2>${usageInfo.limited?'Demo allowance':'Workspace usage'}</h2>${usageInfo.unknown?`<p class="usage-note" role="status">${esc(USAGE_UNKNOWN)}</p>`:''}<div class="allowance-grid">${meter(allowance('uploads'),'uploads')}${meter(allowance('questions'),'questions')}<div class="ov-meter"><span>Storage</span><div><strong>${storage?sizeText(storage.used_bytes):'—'}</strong><span>${storage?'of '+sizeText(storage.limit_bytes):'Usage unavailable'}</span></div>${storage?`<small>${sizeText(storage.remaining_bytes)} available${storage.reserved_bytes?' · '+sizeText(storage.reserved_bytes)+' uploading':''}</small><progress max="${Math.max(1,storage.limit_bytes)}" value="${Math.min(storage.limit_bytes,storage.used_bytes+storage.reserved_bytes)}" aria-label="Storage used"></progress><small>Stored source files${storage.enabled===false?' · file retention is off':''}</small>`:''}</div><div class="ov-meter"><span>Library</span><div><strong>${space().docs.length}</strong><span>sources</span></div><small>${space().folders.length} folders · ${collections().length} collections</small>${usageInfo.max_upload_mb?`<small>Up to ${usageInfo.max_upload_mb} MB / ${usageInfo.max_pages} pages per file</small>`:''}</div></div></section>`}
 let filePlace='all';
 function placeDocs(){return filterSources(filePlace==='recent'&&!query?recentDocs():visibleDocs())}
 function filesHTML(embedded=false){const w=space(),f=w.folders.find(f=>f.id===folderId),inFolder=f&&filePlace==='all',c=collections().find(c=>c.id===collectionId);
@@ -518,7 +523,7 @@ function deskHTML(){
    <div class="message-region"><div class="messages" id="messages" role="log" aria-label="Chat messages" aria-live="polite"><div class="dx-welcome"><div class="dx-who"><span class="dx-label">CITELY</span></div><p>Ask anything about <b>${esc(desk.name)}</b>. Answers come only from your files, and each claim links to the ${n===1&&ad&&viewerKind(ad)==='pptx'?'slide':'passage'} it came from.</p></div>${work.messages.map(messageHTML).join('')}</div><button class="new-messages" id="new-messages" ${unreadMessages?'':'hidden'}>↓ New messages</button></div>
    <form id="chat-form" class="composer"><div class="dx-box"><textarea id="message-input" aria-label="Message Citely" ${lim?'disabled':''} placeholder="${lim?esc(limitText('questions')):`Ask about ${folderDesk?'these files':'this document'}...`}" rows="1">${esc(draft)}</textarea><div class="dx-boxrow"><small>${ms('description',15)}${n} ${n===1?'source':'sources'}</small><button class="dx-send" aria-label="Send message" type="submit" ${lim||!draft.trim()?'disabled':''}>${ms('arrow_upward')}</button></div></div>
     <div class="prompt-suggestions">${demo?demo.prompts(docs.map(d=>d.id)).map(p=>`<button type="button" data-prompt="${esc(p.question)}">${esc(p.label)}</button>`).join(''):'<button type="button" data-prompt="Summarize the key takeaways.">Key takeaways</button><button type="button" data-prompt="What are the main risks?">Main risks</button>'+(n===1&&ad?`<button type="button" data-prompt="Explain ${pageWord(ad).toLowerCase()} ${currentPage}.">Explain this ${pageWord(ad).toLowerCase()}</button>`:'')}</div>
-    ${usageInfo.limited?`<small class="usage-note${lim?' exhausted':''}" role="status">${esc(usageNote('questions'))}</small>`:''}</form>
+    ${usageInfo.limited||usageInfo.unknown?`<small class="usage-note${lim?' exhausted':''}" role="status">${esc(usageNote('questions'))}</small>`:''}</form>
    <div class="dx-resize" data-dx-resize="left" role="separator" aria-orientation="vertical" aria-label="Resize chat" aria-valuemin="280" aria-valuemax="560" aria-valuenow="${dxW.left}" tabindex="0" title="Drag to resize. Double-click to reset."></div>
   </section>
   <section class="dx-col dx-doc document-pane" aria-label="Document">

@@ -66,6 +66,7 @@ class PasswordResetTestBase(unittest.TestCase):
 
     def _create_password_user(self, email="user@gmail.com", password="hunter2222"):
         user_id = db.create_user(email, password_hash=auth.hash_password(password), email_verified=True)
+        db.record_privacy_policy_acceptance(user_id, main_module.PRIVACY_POLICY_VERSION)   # a workspace user
         return user_id
 
     def _create_oauth_user(self, email="oauth@gmail.com"):

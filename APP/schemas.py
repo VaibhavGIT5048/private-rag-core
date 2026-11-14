@@ -105,6 +105,8 @@ class QueryRequest(BaseModel):
     # `document_id` stays the primary document — it anchors stored history and
     # the saved turn — while retrieval runs over this whole set.
     document_ids: list[Annotated[str, Field(max_length=64)]] = Field(default_factory=list, max_length=25)
+    # Made by the browser once per question and sent again on a retry: the server answers and charges it once.
+    client_question_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{8,64}$")
 
 
 class QueryResponse(BaseModel):
@@ -205,6 +207,12 @@ class AuthTokenResponse(BaseModel):
     # the frontend uses this to gate the mandatory consent modal without a
     # separate round-trip right after signing in.
     privacy_policy_accepted: bool = False
+    # The version this account accepted (None: none yet); the browser compares it with the text it shows.
+    accepted_privacy_policy_version: str | None = None
+
+
+class PrivacyPolicyAcceptanceRequest(BaseModel):
+    version: str = Field(min_length=1, max_length=32)
 
 
 class PrivacyPolicyAcceptanceResponse(BaseModel):
