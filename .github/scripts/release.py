@@ -15,17 +15,22 @@ writes a new record over that tag and reads it back. States and moves:
 A new dev attempt withdraws any earlier approval of the same release at once, so a dev run that dies halfway leaves
 `built`, which prod refuses; the next dev run of that release moves it on. Every other move must name the digest the
 record holds. Prod deploys only a dev-approved (or promoted) release, and only the digest its record names.
+Every record is signed (HMAC-SHA256 over release, state and digest) with RELEASE_SIGNING_KEY, a secret of the
+oracle-dev and oracle-prod environments, which GitHub gives only to jobs on develop and main. So only a real deploy
+job can write a state, and prod's last check before deploy.sh (`approved --signed`) refuses any record that a
+workflow on another branch, or anyone with package write access, wrote by hand.
 The registry has no compare-and-set: moves of one environment are serialised by the workflow's concurrency group, and
 prod checks again right before deploy.sh, so the remaining window is one prod deploy against a concurrent dev attempt.
 
 Usage (IMAGE=ghcr.io/<owner>/<package> in the environment, a registry login already done):
     release.py key                                print this commit's release key
-    release.py approved <release> [<digest>]      print the approved digest, or fail
+    release.py approved [--signed] <release> [<digest>]   print the approved digest, or fail (--signed: verify the record's signature)
     release.py move <release> <state> <digest>    a guarded move
     release.py point <dev|prod> <digest>          oracle-<env> now points at what that environment runs
     release.py cleanup-plan <versions.jsonl>      the package versions the cleanup may delete (id<TAB>description)
 """
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -53,6 +58,17 @@ KEEP_NEWEST, KEEP_DAYS = 5, 14
 
 class Refused(Exception):
     pass
+
+
+SIGNATURE_LABEL = "org.citely.release.signature"
+
+
+def signature(release: str, state: str, digest: str) -> str:
+    key = os.environ.get("RELEASE_SIGNING_KEY", "")
+    if not key:
+        raise Refused("RELEASE_SIGNING_KEY is not set: only a deploy job in the oracle-dev or oracle-prod environment "
+                      "may write or verify a release record")
+    return hmac.new(key.encode(), f"{release}\n{state}\n{digest}".encode(), hashlib.sha256).hexdigest()
 
 
 def image() -> str:
@@ -83,13 +99,21 @@ def key() -> str:
     return check(f"release-{tag.removeprefix('content-')}-{tree_hash(*DEPLOY_INPUTS)}", RELEASE_RE, "release key")
 
 
-def read(release: str) -> tuple[str, str]:
-    """(state, digest) of a release's record. Missing, unreadable or odd: Refused (never 'probably fine')."""
+def read(release: str, *, verify: bool = False) -> tuple[str, str]:
+    """(state, digest) of a release's record. Missing, unreadable or odd: Refused (never 'probably fine').
+    verify: the record must carry the signature of a deploy job for exactly this release, state and digest."""
+    return parse(release, fetch(release), verify=verify)
+
+
+def fetch(release: str):
     out = docker("buildx", "imagetools", "inspect", f"{image()}:{release}", "--format", "{{json .Image.Config.Labels}}")
     try:
-        labels = json.loads(out)
+        return json.loads(out)
     except ValueError:
         raise Refused(f"{release}: the record is not readable")
+
+
+def parse(release: str, labels, *, verify: bool = False) -> tuple[str, str]:
     if not isinstance(labels, dict):
         raise Refused(f"{release}: the record has no labels")
     named, state, digest = (labels.get(f"org.citely.release{k}") for k in ("", ".state", ".image"))
@@ -97,20 +121,25 @@ def read(release: str) -> tuple[str, str]:
         raise Refused(f"{release}: the record names release {named!r}")
     if state not in STATES or not isinstance(digest, str) or not DIGEST_RE.fullmatch(digest):
         raise Refused(f"{release}: the record holds state {state!r} and image {digest!r}")
+    if verify and not hmac.compare_digest(str(labels.get(SIGNATURE_LABEL, "")), signature(release, state, digest)):
+        raise Refused(f"{release}: the record is not signed by a deploy job (written by hand, or edited after signing)")
     return state, digest
 
 
 def write(release: str, state: str, digest: str) -> None:
     ref = f"{image()}:{release}"
-    labels = {"org.citely.release": release, "org.citely.release.state": state, "org.citely.release.image": digest}
+    labels = {"org.citely.release": release, "org.citely.release.state": state, "org.citely.release.image": digest,
+              SIGNATURE_LABEL: signature(release, state, digest)}
     with tempfile.TemporaryDirectory() as context:
         # One small file as its layer: a record with no layers at all is not a valid image for every registry.
         Path(context, "release.json").write_text(json.dumps({"release": release, "state": state, "image": digest}))
         Path(context, "Dockerfile").write_text("FROM scratch\nCOPY release.json /release.json\n")
         docker("build", "--quiet", *[a for k, v in labels.items() for a in ("--label", f"{k}={v}")], "-t", ref, context)
     docker("push", "--quiet", ref)
-    if read(release) != (state, digest):
+    back = fetch(release)
+    if parse(release, back) != (state, digest):
         raise Refused(f"{release}: the registry does not hold the {state} record just written (another deploy at the same time?)")
+    parse(release, back, verify=True)
 
 
 def move(release: str, to: str, digest: str) -> None:
@@ -118,9 +147,10 @@ def move(release: str, to: str, digest: str) -> None:
     check(digest, DIGEST_RE, "digest")
     if to not in MOVES:
         raise Refused(f"unknown state {to!r} (states: {', '.join(STATES)})")
+    signature(release, to, digest)         # no key, no move: refused before anything is read or written
     if to != "built":                      # a new dev attempt starts from anything; every other move is guarded
         try:
-            state, held = read(release)
+            state, held = read(release, verify=True)
         except Refused as e:
             raise Refused(f"{release} cannot become {to}: {e}")
         if state not in MOVES[to]:
@@ -131,12 +161,14 @@ def move(release: str, to: str, digest: str) -> None:
     print(f"{release} is now {to} ({digest})")
 
 
-def approved(release: str, digest: str | None = None) -> str:
+def approved(release: str, digest: str | None = None, *, signed: bool = False) -> str:
+    """The digest dev approved for this release. signed (the deploy job, right before deploy.sh): the record's
+    signature must verify. Unsigned only where it cannot deploy anything (the image job names the digest)."""
     check(release, RELEASE_RE, "release key")
     if digest is not None:
         check(digest, DIGEST_RE, "digest")
     try:
-        state, held = read(release)
+        state, held = read(release, verify=signed)
     except Refused as e:
         raise Refused(f"{release} has not been approved on dev ({e}). Merge it to develop and let the dev deploy finish first.")
     if state not in DEPLOYABLE:
@@ -193,6 +225,8 @@ def main(argv: list[str]) -> int:
     try:
         if cmd == "key" and not args:
             print(key())
+        elif cmd == "approved" and args[:1] == ["--signed"] and len(args) in (2, 3):
+            print(approved(*args[1:], signed=True))
         elif cmd == "approved" and len(args) in (1, 2):
             print(approved(*args))
         elif cmd == "move" and len(args) == 3:
@@ -205,7 +239,7 @@ def main(argv: list[str]) -> int:
             for v in cleanup_plan(versions, now):
                 print(f"{v['id']}\t{', '.join(v['metadata']['container']['tags'])} ({v['created_at'][:10]})")
         else:
-            raise Refused("usage: release.py key | approved <release> [<digest>] | move <release> <state> <digest> | "
+            raise Refused("usage: release.py key | approved [--signed] <release> [<digest>] | move <release> <state> <digest> | "
                           "point <dev|prod> <digest> | cleanup-plan <versions.jsonl>")
     except Refused as e:
         print(f"::error::{e}", file=sys.stderr)

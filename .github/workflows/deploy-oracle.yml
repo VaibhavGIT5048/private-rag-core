@@ -168,6 +168,9 @@ jobs:
     env:
       RELEASE: ${{ needs.image.outputs.release }}
       DIGEST: ${{ needs.image.outputs.digest }}
+      # Signs every release record this job writes, and verifies prod's approval. An environment secret, so only
+      # jobs on develop (oracle-dev) and main (oracle-prod) have it (see the release script and the top of this file).
+      RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
       HOST: ${{ inputs.target == 'prod' && 'api.citelyapp.tech' || 'dev-api.citelyapp.tech' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -202,7 +205,7 @@ jobs:
       - name: Prod deploys only a release still approved on dev
         # Checked again here: prod may have waited for approval while a new dev attempt withdrew this release.
         if: steps.guard.outputs.stale != 'true' && inputs.target == 'prod'
-        run: python3 .github/scripts/release.py approved "$RELEASE" "$DIGEST" >/dev/null
+        run: python3 .github/scripts/release.py approved --signed "$RELEASE" "$DIGEST" >/dev/null
 
       - name: A dev attempt marks the release built (withdrawing any earlier approval of it)
         # If this run dies halfway the release stays built, which prod refuses; the next dev run moves it on.

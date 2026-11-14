@@ -37,6 +37,7 @@ D2 = "sha256:" + "2" * 64
 D3 = "sha256:" + "3" * 64
 K = "release-" + "a" * 20 + "-" + "b" * 20
 K2 = "release-" + "a" * 20 + "-" + "c" * 20      # same image files, different deploy files
+SIGNING_KEY = "test-only-release-signing-key"   # RELEASE_SIGNING_KEY: an oracle-dev / oracle-prod environment secret
 
 FAKE_DOCKER = r'''#!/usr/bin/env python3
 """A registry and a docker CLI, just enough for release.py. State in $FAKE_DOCKER_STORE (JSON)."""
@@ -97,10 +98,14 @@ class FakeRegistry:
         docker.chmod(docker.stat().st_mode | stat.S_IEXEC)
         self.store = self.dir / "store.json"
         self.env = {**os.environ, "PATH": f"{self.dir}{os.pathsep}{os.environ['PATH']}", "IMAGE": IMAGE,
-                    "FAKE_DOCKER_STORE": str(self.store)}
+                    "FAKE_DOCKER_STORE": str(self.store), "RELEASE_SIGNING_KEY": SIGNING_KEY}
 
-    def run(self, *args, fail_on: str = "", race: str = "") -> subprocess.CompletedProcess:
+    def run(self, *args, fail_on: str = "", race: str = "", key: str | None = SIGNING_KEY) -> subprocess.CompletedProcess:
         env = dict(self.env, FAKE_DOCKER_FAIL=fail_on, FAKE_DOCKER_RACE=race)
+        if key is None:
+            env.pop("RELEASE_SIGNING_KEY", None)
+        else:
+            env["RELEASE_SIGNING_KEY"] = key
         return subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True, env=env)
 
     def data(self) -> dict:
@@ -244,6 +249,37 @@ class ReleaseStateMachineTests(unittest.TestCase):
             self.reg.put(K, {"kind": "record", "labels": labels})
             self.refused("approved", K)
             self.refused("move", K, "promoted", D1)
+
+    # --- only a deploy job (which holds RELEASE_SIGNING_KEY) can write a state prod accepts ---
+    def test_a_record_written_by_hand_is_never_deployed_to_prod(self):
+        forged = {"org.citely.release": K, "org.citely.release.state": "dev-approved", "org.citely.release.image": D1}
+        for signature in (None, "0" * 64, "nonsense"):
+            labels = forged if signature is None else {**forged, "org.citely.release.signature": signature}
+            self.reg.put(K, {"kind": "record", "labels": labels})
+            r = self.refused("approved", "--signed", K, D1)
+            self.assertIn("signed", r.stderr)
+            self.refused("move", K, "promoted", D1)
+
+    def test_a_record_signed_with_another_key_or_for_another_state_does_not_count(self):
+        self.ok("move", K, "built", D1)
+        self.refused("approved", "--signed", K, D1)                       # built, honestly signed: still not approved
+        built = self.reg.data()["registry"][K]["labels"]
+        self.reg.put(K, {"kind": "record", "labels": {**built, "org.citely.release.state": "dev-approved"}})
+        self.refused("approved", "--signed", K, D1)                       # the state was edited after signing
+        self.ok("move", K, "built", D1)
+        self.ok("move", K, "dev-approved", D1)
+        self.refused("approved", "--signed", K, D1, key="another-key")
+
+    def test_no_move_is_written_without_the_signing_key(self):
+        r = self.refused("move", K, "built", D1, key=None)
+        self.assertIn("RELEASE_SIGNING_KEY", r.stderr)
+        self.assertIsNone(self.reg.record(K))
+        self.refused("approved", "--signed", K, D1, key=None)
+
+    def test_a_signed_approval_is_accepted(self):
+        self.ok("move", K, "built", D1)
+        self.ok("move", K, "dev-approved", D1)
+        self.assertEqual(self.ok("approved", "--signed", K, D1).strip(), D1)
 
     def test_a_registry_failure_fails_the_move_and_says_so(self):
         self.ok("move", K, "built", D1)
@@ -472,8 +508,13 @@ class DeployWorkflowUsesTheReleaseTests(unittest.TestCase):
     def test_prod_checks_again_right_before_deploying(self):
         check = self.step(self.dsteps, "Prod deploys only a release still approved on dev")
         self.assertEqual(flat(check["if"]), "steps.guard.outputs.stale != 'true' && inputs.target == 'prod'")
-        self.assertIn('release.py approved "$RELEASE" "$DIGEST"', check["run"])
+        self.assertIn('release.py approved --signed "$RELEASE" "$DIGEST"', check["run"])
         self.assertLess(self.index("Prod deploys only a release still approved"), self.index("Deploy (rolls back"))
+
+    def test_only_the_deploy_job_holds_the_signing_key(self):
+        self.assertEqual(self.deploy["env"]["RELEASE_SIGNING_KEY"], "${{ secrets.RELEASE_SIGNING_KEY }}")
+        self.assertIn("environment", self.deploy)                          # an environment secret: develop / main only
+        self.assertNotIn("RELEASE_SIGNING_KEY", json.dumps(self.image))
 
     def test_a_dev_attempt_withdraws_any_approval_before_deploying(self):
         attempt = self.step(self.dsteps, "A dev attempt")

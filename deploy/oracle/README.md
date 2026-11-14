@@ -34,6 +34,11 @@ Files here:
    `dev-approved`, and only the digest that release's record names; once prod is healthy
    it becomes `promoted`. Prod never builds. The prod website rebuilds too.
    The states, the allowed moves and the registry tags live in `.github/scripts/release.py`.
+   Every record is signed with `RELEASE_SIGNING_KEY`, a secret of both the `oracle-dev` and `oracle-prod`
+   environments (the same value in each). GitHub gives it only to jobs on develop and main, so a record written by
+   hand, or by a workflow on another branch, is refused before prod deploys. Without it every deploy stops at its
+   first release step. One-time setup, never printed:
+   `KEY=$(openssl rand -hex 32); for e in oracle-dev oracle-prod; do printf %s "$KEY" | gh secret set RELEASE_SIGNING_KEY --env $e; done; unset KEY`
 4. **Every deploy** counts only once the public address reports its commit and `/ready`
    is 200. If not, `deploy.sh` puts the previous image back and the run fails.
    An older commit never overwrites a newer one.
