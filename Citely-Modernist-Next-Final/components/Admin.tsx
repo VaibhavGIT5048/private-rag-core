@@ -4,7 +4,7 @@
 // console signs in to each separately and labels everything with where it
 // came from. Only the Citely admin account gets past the server's checks.
 
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
 import { ThemeButton } from "./Shell";
 import CitelyLoader from "./CitelyLoader";
 import { asset } from "@/lib/config";
@@ -263,14 +263,31 @@ function useLoad<T>(v: View<T>, deps: unknown[]) {
 
 /** Which rows have a request on its way, each on its own: one row finishing never re-enables another,
  *  and a row already busy refuses a second click (it can't send the same change twice). */
-function useRowBusy() {
-  const [busy, setBusy] = useState<ReadonlySet<string>>(() => new Set());
-  const running = useRef(new Set<string>());
+// Rows with a change on its way, kept outside any one section (scope: environment and section), so leaving the
+// section and coming back mid-request still shows the row busy and refuses a second click. When a row's change
+// ends, the section showing that scope now (not the one that started it, which may be gone) reloads its list.
+const rowsInFlight = new Set<string>();
+const rowListeners = new Set<(finished?: string) => void>();
+let rowsVersion = 0;
+const rowsChanged = (finished?: string) => { rowsVersion++; rowListeners.forEach((f) => f(finished)); };
+function useRowBusy(scope: string, onSettled: () => unknown) {
+  const settled = useRef(onSettled);
+  settled.current = onSettled;
+  const subscribe = useCallback((notify: () => void) => {
+    const listener = (finished?: string) => { notify(); if (finished === scope) void settled.current(); };
+    rowListeners.add(listener);
+    return () => { rowListeners.delete(listener); };
+  }, [scope]);
+  const version = useSyncExternalStore(subscribe, () => rowsVersion, () => rowsVersion);
+  const busy = useMemo<ReadonlySet<string>>(
+    () => new Set([...rowsInFlight].filter((k) => k.startsWith(scope + "|")).map((k) => k.slice(scope.length + 1))),
+    [scope, version]);
   const run = useCallback(async (id: string, fn: () => Promise<void>) => {
-    if (running.current.has(id)) return;
-    running.current.add(id); setBusy(new Set(running.current));
-    try { await fn(); } finally { running.current.delete(id); setBusy(new Set(running.current)); }
-  }, []);
+    const key = scope + "|" + id;
+    if (rowsInFlight.has(key)) return;
+    rowsInFlight.add(key); rowsChanged();
+    try { await fn(); } finally { rowsInFlight.delete(key); rowsChanged(scope); }
+  }, [scope]);
   return { busy, run };
 }
 
@@ -762,7 +779,7 @@ function Users({ env, pendingOnly = false, onNotices }: { env: AdminEnv; pending
   useEffect(() => { const t = setTimeout(() => setDebounced(query), 300); return () => clearTimeout(t); }, [query]);
   const { data, error, busy, reload } = useLoad(view.users(env, debounced, status), [env.id, debounced, status]);
   useLiveRefresh(reload);
-  const rows = useRowBusy(), [note, setNote] = useState("");
+  const rows = useRowBusy(env.id + ":users", reload), [note, setNote] = useState("");
   const quick = (id: string, action: string, done: string) => rows.run(id, async () => {
     setNote("");
     try { await api.setStatus(env, id, action); setNote(done); await reload(); } catch (e) { setNote((e as Error).message); }
@@ -853,7 +870,7 @@ function Activity({ env, type, setType }: { env: AdminEnv; type: string; setType
 
 function Requests({ env }: { env: AdminEnv }) {
   const { data, error, reload } = useLoad(view.requests(env), [env.id]);
-  const rows = useRowBusy(), [note, setNote] = useState("");
+  const rows = useRowBusy(env.id + ":requests", reload), [note, setNote] = useState("");
   if (error) return <Problem error={error} retry={reload} />;
   if (!data) return <Loading />;
   return (

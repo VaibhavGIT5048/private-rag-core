@@ -815,6 +815,21 @@ test('two approvals at once: each row stays busy until its own request ends', as
   expect(api.log.filter(r => r.path === '/admin/users/u-pend/status')).toHaveLength(1);
 });
 
+test('leaving Pending review mid-approval and coming back keeps that row busy, then shows the result', async ({page}) => {
+  const api = await adminApi(page, {statusDelayMs: {'u-pend': 2500}});
+  await signedIn(page);
+  await page.goto('admin/#this/pending');
+  const row = () => page.getByRole('row').filter({hasText: 'waiting@example.org'});
+  await row().getByRole('button', {name: 'Approve'}).click();
+  await page.goto('admin/#this/overview');
+  await expect(page.getByRole('heading', {name: 'Overview'})).toBeVisible();
+  await page.goto('admin/#this/pending');
+  await expect(row().getByRole('button', {name: 'Approve'})).toBeDisabled();          // still on its way: no second click
+  await expect(row().getByRole('button', {name: 'Decline'})).toBeDisabled();
+  await expect(page.getByText('Nobody is waiting for review.')).toBeVisible({timeout: 5000});   // the list follows the result
+  expect(api.log.filter(r => r.path === '/admin/users/u-pend/status')).toHaveLength(1);
+});
+
 test('a late 401 from before signing in again does not sign the admin out of the new session', async ({page}) => {
   const api = await adminApi(page);
   await signedIn(page);

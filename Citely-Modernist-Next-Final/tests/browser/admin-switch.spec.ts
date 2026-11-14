@@ -89,6 +89,7 @@ test('signing out after the console session already expired still ends at the si
   const api = await twoEnvironments(page, ['prod']);
   await page.goto('admin/#prod/overview');
   await expect(membersTile(page)).toHaveText('120');
+  await page.waitForLoadState('networkidle');                // no request still on its way to meet the 401 first
   api.signed.delete('prod');                                 // the session expired on the server meanwhile
   await page.getByRole('button', {name: 'Account for Prod'}).click();
   await page.getByRole('menuitem', {name: 'Sign out of Prod'}).click();
