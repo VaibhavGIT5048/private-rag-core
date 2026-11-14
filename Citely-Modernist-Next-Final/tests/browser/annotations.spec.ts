@@ -13,6 +13,7 @@ async function setup(page:Page,sources=[range('first',0,327),range('second',328,
   else if(path==='/warmup')data={status:'ok'};
   else if(path==='/documents')data=docs;
   else if(path.endsWith('/pages')){if(state.failPages){status=503;data={detail:'Page loading failed'}}else data=[1,2].map(page=>({page,text:pageText,extraction_version:sources[0]?.extraction_version==='1'?'1':'v1'}));}
+  else if(path.endsWith('/turns'))data=[];   // a conversation's turns (none yet: the fixture is in the document's older history)
   else if(path.endsWith('/history'))data=[{id:'answer-turn',question:'Summarize the evidence',answer,sources,created_at:'2026-09-19T00:00:00Z'}];
   else if(path.startsWith('/state/')){const key=path.slice(7),record=records.get(key)||{value:null,revision:0};if(req.method()==='PUT'){const body=req.postDataJSON();if(body.revision!==record.revision){status=409;data={detail:'State conflict'}}else{data={revision:record.revision+1};records.set(key,{...data,value:body.value})}}else data=record;}
   else if(path.endsWith('/annotations')){if(req.method()==='POST'){if(state.failAnnotation){status=503;data={detail:'Annotation service unavailable'}}else{state.creates++;data={...req.postDataJSON(),id:'a'+state.creates,conversation_id:'org:doc1',created_at:'2026-09-19',updated_at:'2026-09-19'};state.annotations.push(data)}}else data=state.annotations;}

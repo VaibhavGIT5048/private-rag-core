@@ -40,6 +40,7 @@ async function setup(page: Page, o: Opts = {}) {
       return json({attached: true, compatible: false});
     }
     if (p.endsWith('/pages')) return json([{page: 1, text: p.includes('doc1') ? (o.pagesText ?? PAGE) : 'Plain notes text.', extraction_version: 'v1'}]);
+    if (p.endsWith('/turns')) return json([]);   // a conversation's turns: none yet
     if (p.endsWith('/history')) return json(p.includes('doc1') ? [{id: 't1', question: 'Where is the evidence?', answer: 'See [1] [2] [3].', sources: [cite('a', QA), cite('b', QB), cite('c', QC)], created_at: '2026-10-01T00:00:00Z'}] : []);
     if (p.startsWith('/state/catalog')) {
       if (m === 'PUT') return json({revision: 2, updated: 'now'});
