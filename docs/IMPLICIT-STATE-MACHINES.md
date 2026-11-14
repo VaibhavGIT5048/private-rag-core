@@ -58,7 +58,7 @@ process (database, Redis, disk, registry, browser storage); stateless means a to
 | 9 | Usage quota and refunds | Both | Stateful | Medium | Open |
 | 10 | OCR evidence jobs and charges | Backend | Stateful | Medium | Open |
 | 11 | Categorization | Backend | Stateful | Low | Open |
-| 12 | Image promotion in CI (tag, `-devok`, prod) | Backend | Stateful (registry) | Medium | Open |
+| 12 | Release promotion in CI (dev → prod) | Backend | Stateful (registry) | Medium | Fixed, local |
 | 13 | VM deploy (`deploy.sh`) | Backend | Stateful (disk) | High | **Done** |
 | 14 | Startup config gates | Backend | Stateless (environment) | High | **Done** |
 | 15 | Admin console environment state | Frontend | Browser memory + `sessionStorage` | Medium | Open |
@@ -257,15 +257,42 @@ means a likely problem not yet proven.
   every startup, although a comment says such documents are marked.
 - **Fix:** a terminal `uncategorizable` state with an attempt count; the backlog skips it.
 
-### 12. Image promotion in CI (backend, medium)
+### 12. Release promotion in CI (backend, medium), fixed, local
 
-- **State:** GHCR tags `content-<hash>-arm64`, `<tag>-devok`, `oracle-dev`, `oracle-prod`; the tag hash covers only
-  `APP prompts docker requirements-api.txt .dockerignore`.
-- **What is wrong (verified):** `-devok` certifies the image, not the release, so changes to `deploy/oracle/*` reach
-  prod on an older `-devok` even if their dev deploy failed; the tag and `-devok` can drift (a failed dev deploy after
-  the tag moved blocks prod); `-devok` is never withdrawn; the GHCR cleanup can delete an image still waiting for prod.
-- **Fix:** promote a release (image digest plus a hash of the deploy files), marked by `-devok`; withdraw it when dev
-  fails; the cleanup never deletes an approved release that has not been promoted.
+- **Was:** GHCR tags `content-<hash>-arm64`, `<tag>-devok`, `oracle-dev`, `oracle-prod`; the tag hash covered only
+  `APP prompts docker requirements-api.txt .dockerignore`. Verified faults: `-devok` certified the image, not the
+  release, so changes to `deploy/oracle/*` reached prod on an older `-devok` even if their dev deploy failed; the tag and
+  `-devok` could drift (a failed dev deploy after the tag moved blocked prod); `-devok` was never withdrawn; the GHCR
+  cleanup could delete an image still waiting for prod, and even the image `oracle-dev`/`oracle-prod` wrapped (it
+  protected only the pointer's own version).
+- **Now (`a86295c`, branch `fix/sm-12-ci-promotion`):** a release is the image digest plus the deploy files
+  (`deploy/oracle/` and `deploy-oracle.yml`), keyed `release-<image hash>-<deploy hash>` from git, so develop and its
+  merge into main name the same release. Its state is one registry tag, the key itself: a small record image whose
+  labels hold the release, state and digest (labels, because GHCR's Docker manifest lists drop annotations, seen on a
+  local registry). `.github/scripts/release.py` is the only writer; it declares the states and moves and reads back
+  every write:
+
+  | From | To | Who |
+  |---|---|---|
+  | none or any state | `built` | a dev attempt, before `deploy.sh` (withdraws any earlier approval of that release) |
+  | `built` | `dev-approved` | dev healthy |
+  | `built` | `dev-failed` | dev failed, rollback included, or a later step failed |
+  | `dev-approved`, `promoted` | `promoted` | prod healthy (a redeploy of the same release too) |
+
+  Every move but a new attempt must name the digest the record holds. Prod takes only a `dev-approved` or `promoted`
+  release and only the digest its record names (it never asks the image tag), and checks again right before
+  `deploy.sh`. A dev run that dies halfway leaves `built`, which prod refuses; the next dev run of that release moves it
+  on. `oracle-dev`/`oracle-prod` are set by the same script, before the release moves. The cleanup asks the script
+  which versions may go and never deletes what either pointer wraps, nor the image or record of a `dev-approved`
+  release; an unreadable pointer or record stops it before anything is deleted.
+- **Limits:** the registry has no compare-and-set. Moves of one environment are serialised by the workflow's
+  concurrency group and the read-back catches an overtaken write, but a dev attempt started while a prod deploy is
+  running can still leave prod on a release that dev has just withdrawn (prod's own move to `promoted` then fails, so
+  it is seen). Anyone who can run a workflow with `packages: write` (any branch of this repository) could still write a
+  record by hand, as they could write `-devok` before.
+- **Proven by:** `tests/test_release_promotion.py` (every move, every refused move, a copied or odd record, a lost
+  write, the key from git, the cleanup plan); the record moves were also run against a local `registry:2`. Only a real
+  CI run proves `docker build` and `push` of the record on the VM runner and reading it on GitHub's runners.
 
 ### 13. VM deploy, `deploy.sh` (backend, high)
 

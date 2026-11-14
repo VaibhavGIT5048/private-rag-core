@@ -8,14 +8,19 @@ name: Deploy backend to Oracle
 # A manual run (Actions → Run workflow) is only for emergencies, such as
 # redeploying the same version.
 #
+# What is promoted is a RELEASE: the image (by digest) together with the deploy files it runs with
+# (deploy/oracle/ and this workflow). Its key, release-<image hash>-<deploy hash>, comes from git, and
+# its state is one registry tag, written only by .github/scripts/release.py (the states and moves are
+# declared there): built -> dev-approved | dev-failed -> promoted.
 # Dev is optimistic: it always builds the arm64 image it ships (content-<hash>-arm64) and
 # pushes it itself, never reusing a tag it did not just build: pull requests cannot push, so
-# nothing else is trusted to put an image there. Once dev is healthy, the image is also
-# tagged <tag>-devok. (GitHub build attestations would prove who built it, but GitHub does not
-# offer them for a private repository on a personal account.)
-# Prod is pessimistic: it never builds, and refuses any image without that
-# -devok tag, so prod only ever runs an image that already ran on dev. deploy.sh
-# puts the previous version back by itself if the new one does not come up.
+# nothing else is trusted to put an image there. A dev attempt marks the release built (which
+# withdraws any earlier approval of it), then dev-approved once dev is healthy or dev-failed if not.
+# (GitHub build attestations would prove who built it, but GitHub does not offer them for a
+# private repository on a personal account.)
+# Prod is pessimistic: it never builds, and deploys only a release that is dev-approved, and only
+# the digest that release's record names, so prod only ever runs what already ran on dev with the
+# same deploy files. deploy.sh puts the previous version back by itself if the new one does not come up.
 # The deploy job runs on the self-hosted runner on the VM, which only connects
 # out to GitHub, so nothing has to reach into the VM.
 
@@ -55,7 +60,8 @@ jobs:
     timeout-minutes: 30
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
-      digest: ${{ steps.digest.outputs.digest }}
+      release: ${{ steps.release.outputs.release }}
+      digest: ${{ steps.dev_digest.outputs.digest || steps.prod_digest.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -63,21 +69,27 @@ jobs:
         id: tag
         run: echo "tag=$(.github/scripts/image-tag.sh)-arm64" | tee -a "$GITHUB_OUTPUT"
 
+      - name: Release (the image's files and the deploy's files, from git)
+        id: release
+        run: echo "release=$(python3 .github/scripts/release.py key)" | tee -a "$GITHUB_OUTPUT"
+
       - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Prod takes only an image that already ran on dev
+      - name: 'Prod: the digest dev approved for exactly this release'
+        # Never what a tag points at now: the release's own record names the digest, and it must be dev-approved
+        # (or already promoted). Anything else, or an unreadable record, stops here.
         if: inputs.target == 'prod'
+        id: prod_digest
+        env:
+          RELEASE: ${{ steps.release.outputs.release }}
         run: |
-          TAG="${{ steps.tag.outputs.tag }}"
-          if ! docker buildx imagetools inspect "$IMAGE:$TAG-devok" >/dev/null 2>&1; then
-            echo "::error::$TAG has not run on dev yet ($TAG-devok is missing). Merge it to develop and let the dev deploy finish first; prod never builds or runs an untested image."
-            exit 1
-          fi
-          echo "$TAG ran healthy on dev: promoting it to prod"
+          DIGEST=$(python3 .github/scripts/release.py approved "$RELEASE")
+          echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
+          echo "$RELEASE ran healthy on dev with $DIGEST: promoting it to prod"
 
       # Builder image from a mirror, with one retry (see ci.yml).
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
@@ -119,25 +131,15 @@ jobs:
         if: inputs.target == 'dev'
         run: docker push "$IMAGE:${{ steps.tag.outputs.tag }}"
 
-      - name: Record the image's digest
-        # A tag can be moved to another image after it was tested; a digest cannot. The deploy
-        # runs this digest, and prod refuses a tag that no longer points at what ran on dev.
-        id: digest
+      - name: 'Dev: the digest of the image it just pushed'
+        # A tag can be moved to another image later; a digest cannot. The deploy runs this digest, and the
+        # release's record holds it, so prod later takes exactly this image.
+        if: inputs.target == 'dev'
+        id: dev_digest
         run: |
-          digest_of() { docker buildx imagetools inspect "$1" --format '{{json .Manifest}}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["digest"])'; }
           TAG="${{ steps.tag.outputs.tag }}"
-          DIGEST=$(digest_of "$IMAGE:$TAG")
+          DIGEST=$(docker buildx imagetools inspect "$IMAGE:$TAG" --format '{{json .Manifest}}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["digest"])')
           [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::Could not read the digest of $IMAGE:$TAG ('$DIGEST')"; exit 1; }
-          if [ "${{ inputs.target }}" = prod ]; then
-            # The -devok marker is a manifest list that WRAPS the image dev ran, so its own digest is never the image's:
-            # the question is whether it wraps the digest about to be deployed (.github/scripts/ran-on-dev.py). An
-            # unreadable marker stops the deploy as well.
-            TESTED=$(digest_of "$IMAGE:$TAG-devok")
-            if ! docker buildx imagetools inspect "$IMAGE:$TAG-devok" --raw | python3 .github/scripts/ran-on-dev.py "$DIGEST" "$TESTED"; then
-              echo "::error::$TAG now points at $DIGEST, which differs from the one that ran on dev (the -devok marker is $TESTED). Prod only takes the image that ran on dev."
-              exit 1
-            fi
-          fi
           echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
           echo "Deploying $IMAGE@$DIGEST"
 
@@ -164,7 +166,7 @@ jobs:
       name: oracle-${{ inputs.target }}
       url: ${{ inputs.target == 'prod' && 'https://api.citelyapp.tech' || 'https://dev-api.citelyapp.tech' }}
     env:
-      TAG: ${{ needs.image.outputs.tag }}
+      RELEASE: ${{ needs.image.outputs.release }}
       DIGEST: ${{ needs.image.outputs.digest }}
       HOST: ${{ inputs.target == 'prod' && 'api.citelyapp.tech' || 'dev-api.citelyapp.tech' }}
     steps:
@@ -197,6 +199,17 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Prod deploys only a release still approved on dev
+        # Checked again here: prod may have waited for approval while a new dev attempt withdrew this release.
+        if: steps.guard.outputs.stale != 'true' && inputs.target == 'prod'
+        run: python3 .github/scripts/release.py approved "$RELEASE" "$DIGEST" >/dev/null
+
+      - name: A dev attempt marks the release built (withdrawing any earlier approval of it)
+        # If this run dies halfway the release stays built, which prod refuses; the next dev run moves it on.
+        id: attempt
+        if: steps.guard.outputs.stale != 'true' && inputs.target == 'dev'
+        run: python3 .github/scripts/release.py move "$RELEASE" built "$DIGEST"
+
       - name: Deploy (rolls back by itself if the new version is not healthy)
         if: steps.guard.outputs.stale != 'true'
         env:
@@ -209,14 +222,22 @@ jobs:
           UPTIMEROBOT_READONLY_KEY: ${{ inputs.target == 'prod' && secrets.UPTIMEROBOT_READONLY_KEY || '' }}
         run: deploy/oracle/deploy.sh "${{ inputs.target }}" "$IMAGE@$DIGEST"
 
-      - name: Label the image with its environment
-        # :oracle-dev / :oracle-prod point at what each environment runs, and <tag>-devok
-        # marks an image that came up healthy on dev, the one thing prod accepts. The
-        # cleanup job never deletes an image labelled oracle-dev or oracle-prod.
+      - name: Point the environment at what it now runs
+        # :oracle-dev / :oracle-prod; the cleanup never deletes the image either points at. Set before the release
+        # moves, so the running image stays protected even if that move fails.
         if: steps.guard.outputs.stale != 'true'
-        run: |
-          docker buildx imagetools create -t "$IMAGE:oracle-${{ inputs.target }}" "$IMAGE@$DIGEST"
-          if [ "${{ inputs.target }}" = dev ]; then docker buildx imagetools create -t "$IMAGE:$TAG-devok" "$IMAGE@$DIGEST"; fi
+        run: python3 .github/scripts/release.py point "${{ inputs.target }}" "$DIGEST"
+
+      - name: Approve or promote the release
+        # Dev: built -> dev-approved, the one thing prod accepts. Prod: dev-approved -> promoted.
+        if: steps.guard.outputs.stale != 'true'
+        run: python3 .github/scripts/release.py move "$RELEASE" "${{ inputs.target == 'prod' && 'promoted' || 'dev-approved' }}" "$DIGEST"
+
+      - name: A failed dev deploy marks the release dev-failed
+        # deploy.sh failed (rolled back or not) or a later step did: prod must not take this release. The job
+        # still fails, and so does this step if the record cannot be written.
+        if: failure() && steps.attempt.outcome == 'success'
+        run: python3 .github/scripts/release.py move "$RELEASE" dev-failed "$DIGEST"
 
       - name: Sign out of the registry
         if: always()

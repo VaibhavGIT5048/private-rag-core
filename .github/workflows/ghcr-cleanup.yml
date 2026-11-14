@@ -1,16 +1,17 @@
 name: Clean up old API images
 
 # Deletes API images nothing will deploy again, so the registry doesn't grow
-# with every pull request. Never deletes:
-#   - an image tagged latest, staging or hack (what production, dev and the hackathon environment run),
-#     oracle-dev or oracle-prod (what the Oracle VM runs, deploy-oracle.yml),
-#     or buildcache / buildcache-arm64 (the layers CI reuses to build quickly);
-#     (an image's <tag>-devok marker, which lets prod take it, is on the same version as the
-#     image itself, so it goes only when that image goes)
-#   - the 5 newest content-* images and the 3 newest older-style (commit-id)
-#     images, kept for rollback;
+# with every pull request. What may go is decided by .github/scripts/release.py
+# (cleanup-plan), which owns the release states. Never deletes:
+#   - the image oracle-dev or oracle-prod points at (what the Oracle VM runs), nor those tags;
+#   - the image of a release that is dev-approved and waiting for prod, nor its record;
+#   - an image tagged latest, staging or hack, or buildcache / buildcache-arm64
+#     (the layers CI reuses to build quickly);
+#   - the 5 newest content-* images, the 5 newest release records and the 3 newest
+#     older-style (commit-id) images, kept for rollback;
 #   - anything younger than 14 days;
 #   - untagged versions (parts of other images may be among them).
+# A pointer or record it cannot read stops the run before anything is deleted.
 # A manual run is a dry run unless "delete" is ticked.
 
 on:
@@ -29,34 +30,40 @@ permissions:
 jobs:
   cleanup:
     permissions:
+      contents: read      # the plan script
       packages: write
     runs-on: ubuntu-latest
     timeout-minutes: 10     # backstop: a hung run must end, not hold a runner for hours
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Delete old images
         env:
           GH_TOKEN: ${{ github.token }}
           OWNER: vaibhavgit5048
           PACKAGE: private-rag-core-api
+          IMAGE: ghcr.io/vaibhavgit5048/private-rag-core-api
           DELETE: ${{ github.event_name == 'schedule' || inputs.delete }}
         run: |
           gh api --paginate "/users/$OWNER/packages/container/$PACKAGE/versions?per_page=100" --jq '.[]' > versions.jsonl
-          python3 - <<'EOF'
-          import json, os, re, subprocess
-          from datetime import datetime, timedelta, timezone
-          versions = [json.loads(l) for l in open("versions.jsonl") if l.strip()]
-          now = datetime.now(timezone.utc)
-          def tags(v): return v["metadata"]["container"]["tags"]
-          def age(v): return now - datetime.fromisoformat(v["created_at"].replace("Z", "+00:00"))
-          newest_first = sorted(versions, key=lambda v: v["created_at"], reverse=True)
-          content = [v for v in newest_first if tags(v) and all(t.startswith("content-") for t in tags(v))]
-          # The "buildcache" tag (shared layer cache) is deliberately not matched here: it must never be deleted.
-          legacy = [v for v in newest_first if tags(v) and all(re.fullmatch(r"[0-9a-f]{40}", t) for t in tags(v))]
-          doomed = [v for v in content[5:] + legacy[3:] if age(v) > timedelta(days=14)]
-          print(f"{len(versions)} versions; {len(content)} content-*, {len(legacy)} older-style; {len(doomed)} to delete")
-          for v in doomed:
-              print(f"  {'deleting' if os.environ['DELETE'] == 'true' else 'would delete'} {', '.join(tags(v))} ({age(v).days} days old)")
-              if os.environ["DELETE"] == "true":
-                  subprocess.run(["gh", "api", "-X", "DELETE",
-                                  f"/users/{os.environ['OWNER']}/packages/container/{os.environ['PACKAGE']}/versions/{v['id']}"], check=True)
-          EOF
+          # The whole plan first: if any pointer or record cannot be read, this fails and nothing is deleted.
+          python3 .github/scripts/release.py cleanup-plan versions.jsonl > doomed.tsv
+          echo "$(wc -l < versions.jsonl) versions; $(wc -l < doomed.tsv) to delete"
+          while IFS=$'\t' read -r id what; do
+            if [ "$DELETE" = true ]; then
+              echo "  deleting $what"
+              gh api -X DELETE "/users/$OWNER/packages/container/$PACKAGE/versions/$id"
+            else
+              echo "  would delete $what"
+            fi
+          done < doomed.tsv
+
+      - name: Sign out of the registry
+        if: always()
+        run: docker logout ghcr.io
