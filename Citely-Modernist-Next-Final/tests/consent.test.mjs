@@ -50,7 +50,7 @@ test('the visit counter loads only with a token, on a public page, after the vis
 test('no page loads the counter by any other route than lib/beacon.mjs asking beaconWanted', () => {
   const owner = readFileSync(new URL('../lib/beacon.mjs', import.meta.url), 'utf8');
   assert.match(owner, /beaconWanted\(/);
-  assert.equal([...owner.matchAll(/cloudflareinsights/g)].length, 1);
+  assert.equal([...owner.matchAll(/static\.cloudflareinsights\.com/g)].length, 1);   // the script's one address (the report gate names the report host)
   const component = readFileSync(new URL('../components/WebAnalytics.tsx', import.meta.url), 'utf8');
   assert.doesNotMatch(component, /cloudflareinsights|createElement/);
 });

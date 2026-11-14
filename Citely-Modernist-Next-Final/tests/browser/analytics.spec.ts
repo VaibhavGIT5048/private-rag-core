@@ -140,6 +140,28 @@ test.describe('after accepting analytics', () => {
 test.describe('several open tabs', () => {
   test.use({storageState: withConsent(true)});
 
+  test('withdrawing sends no last report as the page reloads, whatever the script tries', async ({page, context}) => {
+    const {reported} = await watch(context);
+    await page.goto('faq/');
+    await counting(page);
+    await page.evaluate(() => {
+      // What a loaded script does as a page goes away: one last report, by every way it has.
+      const rum = 'https://cloudflareinsights.com/cdn-cgi/rum';
+      addEventListener('pagehide', () => {
+        navigator.sendBeacon(rum, 'goodbye-beacon');
+        fetch(rum, {method: 'POST', keepalive: true, body: 'goodbye-fetch'});
+        const x = new XMLHttpRequest(); x.open('POST', rum); x.send('goodbye-xhr');
+      });
+    });
+    const before = reported.length;
+    await page.getByRole('button', {name: 'Cookie settings'}).click();
+    await page.locator('[data-testid=consent-notice]').getByRole('button', {name: 'Essential only'}).click();
+    await page.waitForLoadState('load');
+    await page.waitForTimeout(500);
+    expect(reported.slice(before)).toEqual([]);
+    await expect(beaconTags(page)).toHaveCount(0);
+  });
+
   test('withdrawing in one tab stops the counter in the other; accepting again starts it there', async ({context}) => {
     await watch(context);
     const [a, b] = [await context.newPage(), await context.newPage()];

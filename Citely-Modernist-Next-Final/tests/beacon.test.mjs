@@ -9,7 +9,10 @@ function fakeWindow(href) {
   const log = [];
   const scripts = [];
   const move = (kind) => function (state, unused, url) { log.push([kind, String(url)]); if (url != null) win.location.href = new URL(url, win.location.href).href; };
+  const sent = [];
   const win = {
+    navigator: { sendBeacon: (u, d) => { sent.push(['beacon', String(u)]); return true; } },
+    fetch: (u) => { sent.push(['fetch', String(u)]); return Promise.resolve({ ok: true }); },
     location: { href, assign: (u) => log.push(['assign', String(u)]), replace: (u) => log.push(['replace', String(u)]), reload: () => log.push(['reload']) },
     history: { pushState: move('push'), replaceState: move('replaceState') },
     document: {
@@ -18,7 +21,7 @@ function fakeWindow(href) {
       head: { appendChild: (s) => scripts.push(s) },
     },
   };
-  return { win, log, scripts };
+  return { win, log, scripts, sent };
 }
 const start = (href, opts = {}) => { const w = fakeWindow(href); w.update = startAnalytics({ win: w.win, token: TOKEN, basePath: '/dev', ...opts }); return w; };
 
@@ -112,4 +115,44 @@ test('a move to another origin is left to the browser, which refuses it, never t
   w.update('analytics');
   w.win.history.pushState({}, '', 'https://evil.test/dev/home/');
   assert.deepEqual(w.log, [['push', 'https://evil.test/dev/home/']]);   // the fake history records it; a real one throws
+});
+
+const RUM = 'https://cloudflareinsights.com/cdn-cgi/rum';
+const reports = (w) => w.sent.filter(([, u]) => u.startsWith(RUM)).length;
+
+test('a report goes out only while analytics is accepted and the page shows a counted address', () => {
+  const w = start('https://x.test/dev/faq/');
+  w.update('analytics');
+  w.win.navigator.sendBeacon(RUM, 'x');
+  w.win.fetch(RUM, { method: 'POST', keepalive: true });
+  assert.equal(reports(w), 2);
+  w.win.navigator.sendBeacon('https://x.test/other', 'x');           // anything else is never touched
+  assert.equal(w.sent.length, 3);
+});
+
+test('withdrawing consent stops the report the reload would send', () => {
+  const w = start('https://x.test/dev/faq/');
+  w.update('analytics');
+  w.update('essential');                                              // reloads; the script's goodbye report is dropped
+  assert.deepEqual(w.log.at(-1), ['reload']);
+  w.win.navigator.sendBeacon(RUM, 'goodbye');
+  w.win.fetch(RUM, { method: 'POST', keepalive: true });
+  assert.equal(reports(w), 0);
+});
+
+test('leaving for a private page stops every later report, whatever the script reads', () => {
+  const w = start('https://x.test/dev/faq/');
+  w.update('analytics');
+  w.scripts[0].onload?.();
+  w.win.history.pushState(null, '', '/dev/home/');                   // a full load instead
+  w.win.navigator.sendBeacon(RUM, '/dev/home/');
+  assert.equal(reports(w), 0);
+});
+
+test('a page that shows an uncounted address sends nothing', () => {
+  const w = start('https://x.test/dev/faq/');
+  w.update('analytics');
+  w.win.location.href = 'https://x.test/dev/signin/?email=a%40b.c';
+  w.win.navigator.sendBeacon(RUM, 'x');
+  assert.equal(reports(w), 0);
 });
