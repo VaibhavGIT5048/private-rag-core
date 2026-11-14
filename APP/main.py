@@ -1446,9 +1446,9 @@ def create_app() -> FastAPI:
     @app.post("/auth/accept-privacy-policy", response_model=PrivacyPolicyAcceptanceResponse)
     def accept_privacy_policy(payload: PrivacyPolicyAcceptanceRequest | None = None,
                               current_user=Depends(get_current_user)) -> PrivacyPolicyAcceptanceResponse:
-        # The version the person read. A browser showing another version's text is refused, never recorded as
-        # agreeing to this one. (No body: a page built before this check; it accepts the current version.)
-        if payload is not None and payload.version != PRIVACY_POLICY_VERSION:
+        # The version the person read. A browser showing another version's text, or one too old to say which
+        # (a page from before this check), is refused and asked to reload: never recorded as agreeing to this one.
+        if payload is None or payload.version != PRIVACY_POLICY_VERSION:
             raise HTTPException(status_code=409, detail="The privacy policy has changed. Reload the page to read the current version.")
         db.record_privacy_policy_acceptance(current_user["id"], PRIVACY_POLICY_VERSION)
         return PrivacyPolicyAcceptanceResponse(

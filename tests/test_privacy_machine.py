@@ -60,6 +60,13 @@ class PrivacyGateTest(Base):
                 db.record_privacy_policy_acceptance(other["id"], CURRENT)
         self.assertIsNone(db.get_user_by_id(other["id"])["privacy_policy_version"])
 
+    def test_accepting_without_naming_the_version_shown_is_refused(self):
+        user = self.member(privacy=None)
+        r = self.client.post("/auth/accept-privacy-policy", headers=self.headers(user))
+        self.assertEqual(r.status_code, 409)
+        self.assertIn("Reload", r.json()["detail"])
+        self.assertIsNone(db.get_user_by_id(user["id"])["privacy_policy_version"])
+
     def test_the_admin_console_is_not_behind_the_workspace_policy(self):
         admin = self.member(ADMIN, privacy=None)
         headers = {**self.headers(admin), "X-Citely-Client": "admin"}

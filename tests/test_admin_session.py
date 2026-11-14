@@ -98,5 +98,6 @@ class MeIsTheIdentity(Base):
         body = self.client.get("/me", headers=self.headers(user)).json()
         self.assertEqual((body["id"], body["email"], body["status"], body["privacy_policy_accepted"]),
                          (user["id"], "judge@example.org", "approved", False))
-        self.client.post("/auth/accept-privacy-policy", headers=self.headers(user))
+        from APP.main import PRIVACY_POLICY_VERSION
+        self.client.post("/auth/accept-privacy-policy", headers=self.headers(user), json={"version": PRIVACY_POLICY_VERSION})
         self.assertTrue(self.client.get("/me", headers=self.headers(user)).json()["privacy_policy_accepted"])
