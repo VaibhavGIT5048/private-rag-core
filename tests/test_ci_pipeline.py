@@ -120,8 +120,8 @@ class BackendTestsRunAgainstPostgres(unittest.TestCase):
         step = next(s for s in self.job["steps"] if s.get("name") == "Run unit tests")
         self.assertIn("CITELY_TEST_PG_URL", step["env"])
 
-    def test_the_whole_suite_also_runs_with_postgres_as_the_database(self):
-        step = next(s for s in self.job["steps"] if s.get("name") == "Run unit tests on PostgreSQL")
+    def test_the_whole_suite_runs_with_postgres_as_the_database(self):
+        step = next(s for s in self.job["steps"] if s.get("name") == "Run unit tests")
         self.assertTrue(step["env"]["DATABASE_URL"].startswith("postgresql://"))
         self.assertEqual(str(step["env"]["CITELY_PG_SCHEMA_PER_DB_PATH"]), "1")
         # As the API's limited role, with every request strict: row-level security is exercised by the whole suite.
@@ -130,9 +130,12 @@ class BackendTestsRunAgainstPostgres(unittest.TestCase):
         self.assertIn("unittest discover -s tests", step["run"])
 
     def test_the_tls_tests_run_in_ci(self):
-        for name in ("Run unit tests", "Run unit tests on PostgreSQL"):     # tests/test_pg_tls.py fails either step otherwise
-            step = next(s for s in self.job["steps"] if s.get("name") == name)
-            self.assertEqual(str(step["env"].get("CITELY_TEST_DOCKER")), "1", name)
+        step = next(s for s in self.job["steps"] if s.get("name") == "Run unit tests")   # tests/test_pg_tls.py fails otherwise
+        self.assertEqual(str(step["env"].get("CITELY_TEST_DOCKER")), "1")
+
+    def test_there_is_one_run_on_postgres_and_none_on_any_other_database(self):
+        runs = [s for s in self.job["steps"] if "unittest discover" in str(s.get("run", ""))]
+        self.assertEqual([s["name"] for s in runs], ["Run unit tests"])
 
     def test_the_service_is_healthy_before_the_tests_start(self):
         self.assertIn("pg_isready", flat(self.job["services"]["postgres"]["options"]))
@@ -150,11 +153,9 @@ class BackendTestsRunAgainstRedis(unittest.TestCase):
         self.assertTrue(str(redis["image"]).startswith("redis:7"))
         self.assertIn("redis-cli ping", flat(redis["options"]))
 
-    def test_both_runs_check_the_shared_store_and_one_runs_the_suite_on_redis(self):
-        for name in ("Run unit tests", "Run unit tests on PostgreSQL"):
-            step = next(s for s in self.job["steps"] if s.get("name") == name)
-            self.assertTrue(step["env"]["CITELY_TEST_REDIS_URL"].startswith("redis://"), name)
-        step = next(s for s in self.job["steps"] if s.get("name") == "Run unit tests on PostgreSQL")
+    def test_the_run_checks_the_shared_store_and_runs_the_suite_on_redis(self):
+        step = next(s for s in self.job["steps"] if s.get("name") == "Run unit tests")
+        self.assertTrue(step["env"]["CITELY_TEST_REDIS_URL"].startswith("redis://"))
         self.assertTrue(step["env"]["REDIS_STATE_URL"].startswith("redis://"))
 
 

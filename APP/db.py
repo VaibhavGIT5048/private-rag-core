@@ -1,6 +1,7 @@
-"""SQLite metadata store: users, linked auth identities, OTP codes, documents,
-and chat history. Lives on the same Azure Files volume as the rest of data/,
-so no new Azure resource. Single-writer is fine given maxReplicas: 1.
+"""The metadata store, on PostgreSQL (the only database): users, linked auth identities, sign-in codes,
+documents, chat history and the rest. DATABASE_URL must be set; without it nothing starts.
+
+The SQL below is written in the dialect APP/pg.py translates on the way in (`?` placeholders and the like).
 """
 
 from __future__ import annotations
@@ -9,7 +10,6 @@ import contextvars
 import hashlib
 import json
 import os
-import sqlite3
 import threading
 import uuid
 from contextlib import contextmanager
@@ -19,12 +19,14 @@ from typing import Iterator
 
 from APP import pg, rls
 
-try:
-    import psycopg
-    IntegrityError = (sqlite3.IntegrityError, psycopg.IntegrityError)
-except ImportError:  # SQLite-only installs
-    IntegrityError = sqlite3.IntegrityError
+import psycopg
 
+from APP.pg import Row
+
+IntegrityError = psycopg.IntegrityError
+
+# Tests only (CITELY_PG_SCHEMA_PER_DB_PATH): each test patches this to its own path, and that path picks its own
+# PostgreSQL schema, so the suite runs isolated on one server. Nothing is ever written to this path.
 DB_PATH = Path("data/rag.db")
 
 SCHEMA = """
@@ -332,8 +334,11 @@ def _new_id() -> str:
 
 
 def _database_url() -> str:
-    """Set (DATABASE_URL) means PostgreSQL; empty means the SQLite file at DB_PATH."""
-    return os.getenv("DATABASE_URL", "").strip()
+    """The PostgreSQL address. There is no other database: without it nothing can start."""
+    url = os.getenv("DATABASE_URL", "").strip()
+    if not url:
+        raise RuntimeError("DATABASE_URL is not set: Citely runs on PostgreSQL only (see .env.example).")
+    return url
 
 
 # Who the database work in this thread or request is for (PostgreSQL row-level security, APP/rls.py).
@@ -413,7 +418,7 @@ def _pg_transaction(conn, lock: bool, owner: bool = False):
             # Tests only: the suite connects as a superuser, so it takes the API's limited role per transaction.
             conn.execute(f"SET LOCAL ROLE {role}")
         if lock:
-            conn.execute("SELECT pg_advisory_xact_lock(1)")   # one writer at a time, as BEGIN IMMEDIATE gives SQLite
+            conn.execute("SELECT pg_advisory_xact_lock(1)")   # one writer at a time: a check and its write are serialised
         yield conn
         conn.commit()
     except BaseException:
@@ -422,25 +427,10 @@ def _pg_transaction(conn, lock: bool, owner: bool = False):
 
 
 @contextmanager
-def _connect(owner: bool = False) -> Iterator[sqlite3.Connection]:
+def _connect(owner: bool = False) -> Iterator[pg.Conn]:
     """`owner`: the table owner (migrations and RLS setup), which the tests would otherwise restrict."""
-    if _database_url():
-        with _pg_connection(owner=owner) as conn:
-            yield conn
-        return
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH, timeout=30)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
-    # Not WAL: data/ is an Azure Files (SMB) mount, and WAL needs shared-memory
-    # mmap plus byte-range locks that SMB doesn't provide — every connection
-    # dies with "database is locked". Single-writer holds given maxReplicas: 1.
-    conn.execute("PRAGMA journal_mode = DELETE")
-    try:
+    with _pg_connection(owner=owner) as conn:
         yield conn
-        conn.commit()
-    finally:
-        conn.close()
 
 
 # Columns added after the table already existed in deployed databases —
@@ -519,8 +509,7 @@ _MIGRATIONS = (
 )
 
 
-# Constraints only PostgreSQL can add to an existing table (SQLite would need the table rebuilt, and runs
-# only locally and in tests). Idempotent. NOT VALID: rows saved before this are not re-checked, every new
+# Constraints added to tables that already exist. Idempotent. NOT VALID: rows saved before this are not re-checked, every new
 # or changed row is.
 _PG_CONSTRAINTS = (
     # A chat turn's owner must be the owner of its document, so a turn can never be saved against
@@ -541,14 +530,10 @@ def init_db() -> None:
         from APP.extraction.store import SCHEMA as EVIDENCE_SCHEMA
         conn.executescript(EVIDENCE_SCHEMA)
         for migration in _MIGRATIONS:
-            try:
-                conn.execute(migration)
-            except sqlite3.OperationalError:
-                pass  # column already exists
-        if _database_url():
-            for statement in _PG_CONSTRAINTS:
-                conn.execute(statement)
-            rls.apply(conn)
+            conn.execute(migration)      # repeatable: APP/pg.py turns ADD COLUMN into ADD COLUMN IF NOT EXISTS
+        for statement in _PG_CONSTRAINTS:
+            conn.execute(statement)
+        rls.apply(conn)
         from APP.accounts.access_control import canonical_email
         for row in conn.execute("SELECT id, email FROM users WHERE email_canonical IS NULL").fetchall():
             conn.execute("UPDATE users SET email_canonical = ? WHERE id = ?", (canonical_email(row["email"]), row["id"]))
@@ -563,17 +548,17 @@ def init_db() -> None:
 # Users / auth identities
 # --------------------------------------------------------------------------- #
 
-def get_user_by_email(email: str) -> sqlite3.Row | None:
+def get_user_by_email(email: str) -> Row | None:
     with _connect() as conn:
         return conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
 
 
-def get_user_by_id(user_id: str) -> sqlite3.Row | None:
+def get_user_by_id(user_id: str) -> Row | None:
     with _connect() as conn:
         return conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
 
 
-def get_user_by_identity(provider: str, provider_user_id: str) -> sqlite3.Row | None:
+def get_user_by_identity(provider: str, provider_user_id: str) -> Row | None:
     with _connect() as conn:
         return conn.execute(
             """
@@ -596,7 +581,7 @@ def create_user(email: str, *, password_hash: str | None = None, email_verified:
     return user_id
 
 
-def get_user_by_canonical_email(canonical: str) -> sqlite3.Row | None:
+def get_user_by_canonical_email(canonical: str) -> Row | None:
     with _connect() as conn:
         return conn.execute(
             "SELECT * FROM users WHERE email_canonical = ? ORDER BY email_verified DESC, created_at LIMIT 1", (canonical,)
@@ -727,7 +712,7 @@ def set_setting(key: str, value: dict) -> None:
 # Privacy policy consent
 # --------------------------------------------------------------------------- #
 
-def has_accepted_privacy_policy(user: sqlite3.Row, current_version: str) -> bool:
+def has_accepted_privacy_policy(user: Row, current_version: str) -> bool:
     """Versioned, not a one-time flag: bumping `current_version` re-prompts
     everyone who agreed to an older version rather than grandfathering them in.
     """
@@ -881,7 +866,7 @@ def update_document_counts(document_id: str, *, chunks: int, indexed_chunks: int
         )
 
 
-def list_documents(owner_id: str) -> list[sqlite3.Row]:
+def list_documents(owner_id: str) -> list[Row]:
     # Only finished documents: a row mid-ingest has no index yet.
     with _connect() as conn:
         return conn.execute(
@@ -899,7 +884,7 @@ def set_document_category(document_id: str, owner_id: str, tag) -> None:
         )
 
 
-def documents_to_categorize(limit: int = 50) -> list[sqlite3.Row]:
+def documents_to_categorize(limit: int = 50) -> list[Row]:
     """Finished documents never tagged, oldest first (every owner)."""
     with _connect() as conn:
         return conn.execute(
@@ -908,7 +893,7 @@ def documents_to_categorize(limit: int = 50) -> list[sqlite3.Row]:
         ).fetchall()
 
 
-def get_document(document_id: str, owner_id: str) -> sqlite3.Row | None:
+def get_document(document_id: str, owner_id: str) -> Row | None:
     with _connect() as conn:
         return conn.execute(
             "SELECT * FROM documents WHERE id = ? AND owner_id = ?", (document_id, owner_id)
@@ -982,7 +967,7 @@ def create_chat_turn(document_id: str, owner_id: str, question: str, answer: str
     return turn_id
 
 
-def list_chat_turns(document_id: str, owner_id: str, limit: int | None = None, offset: int = 0) -> list[sqlite3.Row]:
+def list_chat_turns(document_id: str, owner_id: str, limit: int | None = None, offset: int = 0) -> list[Row]:
     """Oldest first. Without a limit, all of them (the answer prompt takes the last few itself)."""
     sql = "SELECT * FROM chat_turns WHERE document_id = ? AND owner_id = ? ORDER BY created_at ASC, id ASC"
     args: tuple = (document_id, owner_id)
@@ -1027,7 +1012,7 @@ def create_annotation(
     note: str | None = None,
     extraction_version: str = "",
     anchor: str | None = None,
-) -> sqlite3.Row:
+) -> Row:
     annotation_id = _new_id()
     now = _now()
     with _immediate() as conn:         # the count and the insert in one locked transaction, so parallel requests cannot overshoot
@@ -1050,7 +1035,7 @@ def create_annotation(
         return conn.execute("SELECT * FROM annotations WHERE id = ?", (annotation_id,)).fetchone()
 
 
-def list_annotations(owner_id: str, conversation_id: str, limit: int = 1000, offset: int = 0) -> list[sqlite3.Row]:
+def list_annotations(owner_id: str, conversation_id: str, limit: int = 1000, offset: int = 0) -> list[Row]:
     with _connect() as conn:
         return conn.execute(
             "SELECT * FROM annotations WHERE owner_id = ? AND conversation_id = ?"
@@ -1059,7 +1044,7 @@ def list_annotations(owner_id: str, conversation_id: str, limit: int = 1000, off
         ).fetchall()
 
 
-def update_annotation(annotation_id: str, owner_id: str, *, note: str | None, quote: str | None) -> sqlite3.Row | None:
+def update_annotation(annotation_id: str, owner_id: str, *, note: str | None, quote: str | None) -> Row | None:
     with _connect() as conn:
         current = conn.execute(
             "SELECT * FROM annotations WHERE id = ? AND owner_id = ?", (annotation_id, owner_id)
@@ -1157,7 +1142,7 @@ def save_note(
             (new_revision, owner_id, now, note_id, current_revision),
         )
         if not updated.rowcount:
-            raise sqlite3.IntegrityError("note revision advanced concurrently")
+            raise RuntimeError("note revision advanced concurrently")   # cannot happen under the write lock; rolls back
         # Only the newest NOTE_REVISIONS_KEPT stay. The oldest go in the same transaction.
         conn.execute("DELETE FROM note_revisions WHERE note_id = ? AND revision <= ?",
                      (note_id, new_revision - NOTE_REVISIONS_KEPT))
@@ -1172,7 +1157,7 @@ def save_note(
     }
 
 
-def list_note_revisions(owner_id: str, conversation_id: str, limit: int = 1000, offset: int = 0) -> list[sqlite3.Row]:
+def list_note_revisions(owner_id: str, conversation_id: str, limit: int = 1000, offset: int = 0) -> list[Row]:
     with _connect() as conn:
         return conn.execute(
             "SELECT r.revision, r.content, r.created_by, r.created_at FROM note_revisions r"
@@ -1182,7 +1167,7 @@ def list_note_revisions(owner_id: str, conversation_id: str, limit: int = 1000, 
         ).fetchall()
 
 
-def get_note_revision(owner_id: str, conversation_id: str, revision: int) -> sqlite3.Row | None:
+def get_note_revision(owner_id: str, conversation_id: str, revision: int) -> Row | None:
     with _connect() as conn:
         return conn.execute(
             "SELECT r.revision, r.content FROM note_revisions r JOIN notes n ON n.id = r.note_id"
@@ -1306,34 +1291,12 @@ _reserve_window_hook = None
 
 
 @contextmanager
-def _immediate() -> Iterator[sqlite3.Connection]:
-    """A write transaction that takes the database write lock up front.
-
-    Python's default (deferred) transaction reads before locking, so two
-    threads could both see room under a cap and both reserve. BEGIN IMMEDIATE
-    serialises the check with the write. Verified on the staging Azure Files
-    mount: 20 concurrent reservations against a cap of 10 granted exactly 10,
-    across threads and across processes.
-    """
-    if _database_url():
-        with _pg_connection(lock=True) as conn:
-            yield conn
-        return
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH, timeout=30, isolation_level=None)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
-    conn.execute("PRAGMA journal_mode = DELETE")
-    try:
-        conn.execute("BEGIN IMMEDIATE")
-        try:
-            yield conn
-            conn.execute("COMMIT")
-        except BaseException:
-            conn.execute("ROLLBACK")
-            raise
-    finally:
-        conn.close()
+def _immediate() -> Iterator[pg.Conn]:
+    """A write transaction that takes the database write lock (a transaction-scoped advisory lock) up front, so
+    a check and the write it allows are serialised: two requests can never both see room under a cap and both
+    reserve."""
+    with _pg_connection(lock=True) as conn:
+        yield conn
 
 
 def storage_usage(owner_id: str) -> tuple[int, int]:
@@ -1406,7 +1369,7 @@ def finish_ingest(
     return True
 
 
-def _commit_reservation(conn: sqlite3.Connection, reservation_id: str) -> None:
+def _commit_reservation(conn: pg.Conn, reservation_id: str) -> None:
     row = conn.execute(
         "SELECT owner_id, bytes FROM storage_reservations WHERE id = ?", (reservation_id,)
     ).fetchone()
@@ -1442,7 +1405,7 @@ _OWNER_TABLES = ("annotations", "chat_turns", "answer_cache", "user_state", "usa
 _USER_TABLES = ("otp_codes", "password_reset_tokens", "auth_identities", "trusted_browsers", "revoked_sessions")
 
 
-def _delete_unverified_users(conn: sqlite3.Connection) -> int:
+def _delete_unverified_users(conn: pg.Conn) -> int:
     ids = [r["id"] for r in conn.execute(
         "SELECT id FROM users WHERE email_verified = 0 AND id NOT IN (SELECT owner_id FROM documents)").fetchall()]
     for user_id in ids:
@@ -1484,7 +1447,7 @@ class TransitionRefused(Exception):
 
 
 def transition_account(user_id: str, action: str, *, actor, reason: str | None = None,
-                       country: str | None = None, detail: dict | None = None) -> sqlite3.Row:
+                       country: str | None = None, detail: dict | None = None) -> Row:
     """Moves an account along ACCOUNT_TRANSITIONS, atomically, and returns the
     account as it was before. In the same transaction: a move that takes access
     away ends every session (token version), forgets trusted browsers, retires
@@ -1621,7 +1584,7 @@ def retire_pending_code(email: str) -> None:
         conn.execute("UPDATE pending_signups SET code_hash = '' WHERE email_canonical = ?", (canonical_email(email),))
 
 
-def get_pending_signup(email: str) -> sqlite3.Row | None:
+def get_pending_signup(email: str) -> Row | None:
     """The live sign-up for an inbox, or None. An expired one is removed."""
     from APP.accounts.access_control import canonical_email
     with _connect() as conn:
@@ -1666,7 +1629,7 @@ def _record_event_in(conn, type: str, *, user_id: str | None = None, email: str 
 
 
 def list_events(*, types: list[str] | None = None, user_id: str | None = None, since: str | None = None,
-                before_id: int | None = None, limit: int = 100) -> list[sqlite3.Row]:
+                before_id: int | None = None, limit: int = 100) -> list[Row]:
     where, args = [], []
     if types:
         where.append("(" + " OR ".join("type = ? OR type LIKE ?" for _ in types) + ")")
@@ -1683,7 +1646,7 @@ def list_events(*, types: list[str] | None = None, user_id: str | None = None, s
         return conn.execute(sql, (*args, max(1, min(limit, 500)))).fetchall()
 
 
-def admin_notice_summary(since: str) -> tuple[int, sqlite3.Row | None, sqlite3.Row | None]:
+def admin_notice_summary(since: str) -> tuple[int, Row | None, Row | None]:
     """Admin notifications since `since`: how many failed (all of them, not a
     page), the latest failed one and the latest sent one."""
     outcome = "json_extract(detail, '$.outcome')"
@@ -1757,14 +1720,14 @@ def demo_request_status(request_id: str, check_token_hash: str) -> str | None:
     return status
 
 
-def list_demo_requests(status: str | None = None, limit: int = 200) -> list[sqlite3.Row]:
+def list_demo_requests(status: str | None = None, limit: int = 200) -> list[Row]:
     with _connect() as conn:
         if status:
             return conn.execute("SELECT * FROM demo_requests WHERE status = ? ORDER BY at DESC LIMIT ?", (status, limit)).fetchall()
         return conn.execute("SELECT * FROM demo_requests ORDER BY at DESC LIMIT ?", (limit,)).fetchall()
 
 
-def get_demo_request(request_id: str) -> sqlite3.Row | None:
+def get_demo_request(request_id: str) -> Row | None:
     with _connect() as conn:
         return conn.execute("SELECT * FROM demo_requests WHERE id = ?", (request_id,)).fetchone()
 
@@ -1790,7 +1753,7 @@ def add_api_requests(rows: dict[tuple[str, str], tuple[int, int]]) -> None:
             [(day, bucket, n, e) for (day, bucket), (n, e) in rows.items()])
 
 
-def api_requests_since(day: str) -> list[sqlite3.Row]:
+def api_requests_since(day: str) -> list[Row]:
     with _connect() as conn:
         return conn.execute("SELECT * FROM api_requests_daily WHERE day >= ? ORDER BY day", (day,)).fetchall()
 
@@ -1799,7 +1762,7 @@ def api_requests_since(day: str) -> list[sqlite3.Row]:
 # Admin views
 # --------------------------------------------------------------------------- #
 
-def admin_user_list(query: str = "", status: str | None = None, limit: int = 50, offset: int = 0) -> tuple[list[sqlite3.Row], int]:
+def admin_user_list(query: str = "", status: str | None = None, limit: int = 50, offset: int = 0) -> tuple[list[Row], int]:
     where, args = [], []
     if query:
         where.append("u.email LIKE ?"); args.append(f"%{query.strip().lower()}%")
@@ -1903,18 +1866,13 @@ def delete_user_rows(user_id: str) -> None:
 
 def database_info() -> dict:
     """Engine, location and size for the admin page. Never the PostgreSQL URL: it holds the password."""
-    if _database_url():
-        with _connect() as conn:
-            size = conn.execute("SELECT pg_database_size(current_database())").fetchone()[0]
-        return {"engine": "PostgreSQL", "path": None, "bytes": size, "modified_at": None}
-    stat = DB_PATH.stat() if DB_PATH.exists() else None
-    return {"engine": "SQLite", "path": str(DB_PATH), "bytes": stat.st_size if stat else 0,
-            "modified_at": datetime.fromtimestamp(stat.st_mtime, timezone.utc).isoformat() if stat else None}
+    with _connect() as conn:
+        size = conn.execute("SELECT pg_database_size(current_database())").fetchone()[0]
+    return {"engine": "PostgreSQL", "path": None, "bytes": size, "modified_at": None}
 
 
 def table_counts() -> dict[str, int]:
-    listing = ("SELECT table_name AS name FROM information_schema.tables WHERE table_schema = current_schema() ORDER BY table_name"
-               if _database_url() else "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+    listing = "SELECT table_name AS name FROM information_schema.tables WHERE table_schema = current_schema() ORDER BY table_name"
     with _connect() as conn:
         names = [r["name"] for r in conn.execute(listing)]
         return {name: conn.execute(f'SELECT COUNT(*) FROM "{name}"').fetchone()[0] for name in names}
@@ -1932,12 +1890,12 @@ def create_sample(name: str, filename: str, kind: str, nbytes: int, sha256: str,
     return sample_id
 
 
-def list_samples() -> list[sqlite3.Row]:
+def list_samples() -> list[Row]:
     with _connect() as conn:
         return conn.execute("SELECT * FROM sample_documents ORDER BY kind, name").fetchall()
 
 
-def get_sample(sample_id: str) -> sqlite3.Row | None:
+def get_sample(sample_id: str) -> Row | None:
     with _connect() as conn:
         return conn.execute("SELECT * FROM sample_documents WHERE id = ?", (sample_id,)).fetchone()
 
@@ -1947,7 +1905,7 @@ def rename_sample(sample_id: str, name: str) -> bool:
         return conn.execute("UPDATE sample_documents SET name = ? WHERE id = ?", (name, sample_id)).rowcount == 1
 
 
-def delete_sample(sample_id: str) -> sqlite3.Row | None:
+def delete_sample(sample_id: str) -> Row | None:
     with _connect() as conn:
         row = conn.execute("SELECT * FROM sample_documents WHERE id = ?", (sample_id,)).fetchone()
         if row is not None:
@@ -1971,7 +1929,7 @@ def create_login_code(user_id: str, code_hash: str, *, ttl_minutes: int = 10) ->
     return otp_id
 
 
-def get_live_login_code(otp_id: str, user_id: str) -> sqlite3.Row | None:
+def get_live_login_code(otp_id: str, user_id: str) -> Row | None:
     with _connect() as conn:
         return conn.execute(
             "SELECT * FROM otp_codes WHERE id = ? AND user_id = ? AND purpose = 'login' AND consumed_at IS NULL AND expires_at > ?",
@@ -2000,7 +1958,7 @@ def code_attempts(otp_id: str) -> int:
 # password lockout, which a correct password clears: the code is the second
 # factor, so only a correct code clears this one.
 
-def code_locked(user: sqlite3.Row) -> bool:
+def code_locked(user: Row) -> bool:
     until = user["code_locked_until"]
     return bool(until) and datetime.now(timezone.utc) < datetime.fromisoformat(until)
 
@@ -2051,7 +2009,7 @@ def use_trusted_browser(user_id: str, token_hashes: list[str]) -> bool:
         return True
 
 
-def list_trusted_browsers(user_id: str) -> list[sqlite3.Row]:
+def list_trusted_browsers(user_id: str) -> list[Row]:
     with _connect() as conn:
         return conn.execute(
             "SELECT id, label, created_at, expires_at, last_used_at FROM trusted_browsers WHERE user_id = ? AND expires_at > ? ORDER BY created_at DESC",

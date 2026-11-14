@@ -12,7 +12,7 @@
 
 <img src="docs/readme/badges/nextjs-15.svg" alt="Next.js 15" height="28"> <img src="docs/readme/badges/react-19.svg" alt="React 19" height="28"> <img src="docs/readme/badges/typescript.svg" alt="TypeScript" height="28"> <img src="docs/readme/badges/fastapi.svg" alt="FastAPI" height="28"> <img src="docs/readme/badges/python.svg" alt="Python" height="28"><br>
 <img src="docs/readme/badges/qdrant.svg" alt="Qdrant" height="28"> <img src="docs/readme/badges/bm25.svg" alt="BM25" height="28"> <img src="docs/readme/badges/bge-m3.svg" alt="bge-m3" height="28"> <img src="docs/readme/badges/rrf-and-flashrank.svg" alt="RRF + FlashRank" height="28"> <img src="docs/readme/badges/azure-openai.svg" alt="Azure OpenAI" height="28"><br>
-<img src="docs/readme/badges/oracle-cloud.svg" alt="Oracle Cloud" height="28"> <img src="docs/readme/badges/github-pages.svg" alt="GitHub Pages" height="28"> <img src="docs/readme/badges/sqlite.svg" alt="SQLite" height="28">
+<img src="docs/readme/badges/oracle-cloud.svg" alt="Oracle Cloud" height="28"> <img src="docs/readme/badges/github-pages.svg" alt="GitHub Pages" height="28">
 
 <p><a href="#the-experience">Experience</a> · <a href="#the-product-as-a-skeleton">Skeleton</a> · <a href="#the-pipeline">Pipeline</a> · <a href="#behind-the-product">Posters</a> · <a href="#engineering-map">Engineering</a> · <a href="#local-development">Development</a></p>
 
@@ -186,7 +186,7 @@ flowchart TD
     CONTEXT --> MODEL["Configured generation provider · Azure OpenAI"]
     MODEL --> VALIDATE["Answer validation · citation resolution"]
     VALIDATE --> READER["Answer + source navigation + exact range"]
-    API <--> DB[("SQLite · accounts · conversations · annotations · note revisions")]
+    API <--> DB[("PostgreSQL · accounts · conversations · annotations · note revisions")]
     READER --> SAVE["Keep citation · highlight · edit notes"]
     SAVE --> API
 ```
@@ -252,7 +252,7 @@ Campaign posters from the *Building in public* series. They explain the mechanis
 | Extraction | Parser routing, native Office extraction, PDF handling, optional Azure Document Intelligence and Mistral OCR paths. |
 | Retrieval | bge-m3 embeddings (local, or Cloudflare Workers AI when deployed), Qdrant, BM25, Reciprocal Rank Fusion, and FlashRank. |
 | Generation | Provider abstraction, context assembly, evidence handling, and answer validation. |
-| Persistence | SQLite plus file storage; conversations, annotations, note revisions, and document indexes. |
+| Persistence | PostgreSQL (the only database, row-level security per account) plus file storage for originals and document indexes. |
 | Delivery | Static frontend on GitHub Pages (review and admin sites on Cloudflare Pages); containerized backend, with its own Qdrant and Redis behind Caddy, on an Oracle Cloud VM in Frankfurt, Germany. |
 | Verification | Python tests, frontend unit tests, TypeScript checks, static export, browser tests, and container builds. |
 

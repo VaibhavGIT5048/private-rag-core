@@ -121,7 +121,7 @@ async function adminApi(page: Page, opts: Opts = {}) {
       {id: 1, at: new Date().toISOString(), type: 'auth.login', email: 'member@example.org', country: 'DE', timezone: 'Europe/Berlin', detail: null}]});
     if (path === '/admin/demo-requests') return json(200, {items: [{id: 'r1', at: '2026-10-09T08:00:00Z', name: 'Asha', email: 'asha@example.org', phone: '+91 90000 00000', comment: 'For our research group.', status: 'pending'}]});
     if (path === '/admin/demo-requests/r1/approve') return json(200, {email: 'asha@example.org', approved: true});
-    if (path === '/admin/database') return json(200, {database: {engine: 'SQLite', bytes: 1_200_000, modified_at: new Date().toISOString(), tables: {users: 3, documents: 3, events: 40}},
+    if (path === '/admin/database') return json(200, {database: {engine: 'PostgreSQL', bytes: 1_200_000, modified_at: new Date().toISOString(), tables: {users: 3, documents: 3, events: 40}},
       storage: {areas: {originals: {bytes: 9_000_000, files: 3}}, disk: {total_bytes: 100e9, used_bytes: 1e9, free_bytes: 99e9}},
       vectors: opts.vectorsError ? {collection: 'chunks_dev', status: 'error', error: 'ResponseHandlingException: connection refused'}
         : opts.vectorsEmpty ? {collection: 'chunks_dev', status: 'empty', points: 0, indexed: 0, segments: 0} : {collection: 'chunks_dev', status: 'green', points: 420}});

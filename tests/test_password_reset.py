@@ -1,7 +1,7 @@
 """Password reset: atomic consumption+expiry, session invalidation via
 token_version, enumeration safety (including the OAuth-only case), and rate
 limiting. No auth-route test coverage existed before this file, so this also
-establishes the pattern for pointing APP.db at a throwaway SQLite file rather
+establishes the pattern for pointing APP.db at its own throwaway database (a PostgreSQL schema per test) rather
 than the real data/rag.db.
 """
 

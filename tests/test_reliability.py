@@ -163,7 +163,7 @@ class EventLoopIsNotBlockedTests(unittest.IsolatedAsyncioTestCase):
 
         def slow_read(owner_id, key):
             entered.set()
-            time.sleep(1.5)          # stands in for SQLite on a slow SMB mount
+            time.sleep(1.5)          # stands in for a slow database write
             return None, 0
 
         transport = httpx.ASGITransport(app=app)

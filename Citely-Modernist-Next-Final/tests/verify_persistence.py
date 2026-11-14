@@ -1,4 +1,5 @@
-"""Exercise the real annotation/notes routes against isolated SQLite storage.
+"""Exercise the real annotation/notes routes against isolated storage: a fresh PostgreSQL schema on the
+throwaway server DATABASE_URL names (with CITELY_PG_SCHEMA_PER_DB_PATH=1), never a real environment.
 Run from repository root: .venv/bin/python Citely-Modernist-Next-Final/tests/verify_persistence.py
 No production account, database, email, or model calls are involved.
 """

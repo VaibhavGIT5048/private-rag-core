@@ -12,7 +12,7 @@ drift quietly. What the code cannot show (a provider's own retention) is marked 
    details and the visitor's IP address, and caches no API response. Cloudflare Turnstile and the sign-in providers only see sign-in, never files.
 2. **API** (Oracle VM) checks type, size and the owner's storage allowance (`storage_ledger`,
    `storage_reservations`), writes the original under `data/documents/<owner>/<document>/` and a row in
-   `documents` (file name, page and chunk counts). The file name is the only document detail kept in SQLite.
+   `documents` (file name, page and chunk counts). The file name is the only document detail kept in the database.
 3. **Parsing** picks a parser by extension (`APP/parsers/router.py`):
    - `.txt .md .json .log .csv` never leave the server.
    - `.pdf`, `.pptx`, `.xlsx` are read locally first; the whole file goes to Azure Document Intelligence, then
@@ -66,7 +66,7 @@ retention terms before promising full erasure.
 | Cloudflare Web Analytics | Cloudflare | Page views from the visitor's browser (no account data), only if the visitor accepted analytics in the cookie notice (`lib/consent.mjs`); we read the counts back | `static.cloudflareinsights.com`, `CLOUDFLARE_ANALYTICS_TOKEN` |
 | UptimeRobot | UptimeRobot | Nothing about users; we read uptime numbers | `api.uptimerobot.com`, `UPTIMEROBOT_READONLY_KEY` |
 | Google Fonts | Google | The reader's IP, when they open one of our emails | `fonts.googleapis.com` |
-| Oracle Cloud VM | Oracle, Frankfurt | Everything stored: API, SQLite, Qdrant, Redis, originals, backups, container logs | `DATABASE_URL`, `DATABASE_ADMIN_URL`, `APP_ROLE_PASSWORD`, `QDRANT_URL`, `QDRANT_API_KEY`, `REDIS_URL`, `REDIS_STATE_URL`, `JWT_SECRET_KEY`, `DEV_API_KEY` (dev only: the API refuses requests without it) |
+| Oracle Cloud VM | Oracle, Frankfurt | Everything stored: API, PostgreSQL, Qdrant, Redis, originals, backups, container logs | `DATABASE_URL`, `DATABASE_ADMIN_URL`, `APP_ROLE_PASSWORD`, `QDRANT_URL`, `QDRANT_API_KEY`, `REDIS_URL`, `REDIS_STATE_URL`, `JWT_SECRET_KEY`, `DEV_API_KEY` (dev only: the API refuses requests without it) |
 | Cloudflare Pages | Cloudflare | Dev, hack and admin sites: static files only | `ADMIN_CONSOLE_URL`, `APP_PUBLIC_URL` |
 | Cloudflare proxy (API) | Cloudflare | Every request to `api.` / `dev-api.citelyapp.tech`, in the clear inside Cloudflare while in transit: files, questions, answers, sign-in details, IP address. Not cached. Applies once the API records are proxied and `CF=on` (docs/CLOUDFLARE-FRONT.md) | `deploy/oracle/cloudflare-ips.txt` |
 | GitHub Pages | GitHub | Prod website: static files only | `vaibhavgit5048.github.io` |
@@ -74,7 +74,7 @@ retention terms before promising full erasure.
 
 ## Stores
 
-SQLite, one file per environment on the VM. Every row below is keyed by `owner_id` or `user_id` unless noted.
+PostgreSQL, one database per environment on the VM. Every row below is keyed by `owner_id` or `user_id` unless noted.
 
 | Table | Holds |
 |---|---|
@@ -130,8 +130,8 @@ Open:
 4. **No tenant column.** Closed on PostgreSQL (T1.1.3), which dev runs now and prod runs from its switch
    (Nov 2026): the API logs in as a role that row-level security confines to the tenant the server sets from the
    verified login (each user is their own tenant; the policies read `owner_id`; see `APP/rls.py`). Admin pages and
-   background workers are marked as the system. Still open: SQLite (local runs and most tests) has no
-   row-level security; and the identity tables (`users`, sign-in codes, `events`) are read before anyone is
+   background workers are marked as the system. PostgreSQL is the only database (local runs and the tests too),
+   so row-level security applies everywhere. Still open: the identity tables (`users`, sign-in codes, `events`) are read before anyone is
    logged in, so they are guarded by application checks, not by policies.
 
 ## Admin console policy

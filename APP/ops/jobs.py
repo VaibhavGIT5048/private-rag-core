@@ -6,7 +6,7 @@ default. Phase 3's parser router adds per-file OCR round-trips on top, so the
 synchronous path only gets slower. Returning a job id immediately decouples
 ingest duration from any HTTP timeout.
 
-Deliberately in-memory, not SQLite: jobs are ephemeral progress state, worth
+Deliberately in-memory, not in the database: jobs are ephemeral progress state, worth
 nothing after a restart, and the app already runs at maxReplicas 1 so there's
 no second process to share them with. If replicas ever go above 1, this must
 move into the database — a job created on one replica is invisible to another.

@@ -333,7 +333,7 @@ class DatabaseAndServerTest(Base):
         response = self.client.get("/admin/database", headers=self.headers(admin_user))
         body = response.json()
         url = os.getenv("DATABASE_URL", "")
-        self.assertEqual(body["database"]["engine"], "PostgreSQL" if url else "SQLite")
+        self.assertEqual(body["database"]["engine"], "PostgreSQL")
         if url:
             self.assertNotIn(url, response.text)          # the URL holds the database password
         self.assertEqual(body["database"]["tables"]["users"], 1)

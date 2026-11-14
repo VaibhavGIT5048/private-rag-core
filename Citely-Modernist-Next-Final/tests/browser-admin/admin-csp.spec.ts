@@ -34,7 +34,7 @@ async function signedInConsole(page: Page) {
       online_now: 1, active_24h: 2, documents: 3, questions: 12, demo_requests_pending: 0, demo_requests_total: 0},
       per_day: Array.from({length: 14}, (_, i) => ({day: day(13 - i), uploads: 0, questions: 0, signups: 0, requests: 1, errors: 0})),
       limits: {enabled: true, period: 'total', uploads_per_account: 3, questions_per_account: 5, uploads_per_day: 200, questions_per_day: 1000, max_upload_mb: 50, max_pages: 300}, usage_today: {upload: 0, question: 0}});
-    if (path === '/admin/database') return json({database: {engine: 'SQLite', bytes: 1_200_000, modified_at: new Date().toISOString(), tables: {users: 10, events: 40}},
+    if (path === '/admin/database') return json({database: {engine: 'PostgreSQL', bytes: 1_200_000, modified_at: new Date().toISOString(), tables: {users: 10, events: 40}},
       storage: {areas: {originals: {bytes: 9_000_000, files: 3}}, disk: {total_bytes: 100e9, used_bytes: 1e9, free_bytes: 99e9}, measured_at: new Date().toISOString(), refresh_error: null},
       vectors: {collection: 'chunks', status: 'green', points: 420}});
     if (path === '/admin/notifications') return json({detail: 'Not Found'}, 404);       // an older server: the console shows nothing

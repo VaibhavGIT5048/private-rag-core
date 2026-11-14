@@ -26,7 +26,7 @@ cd "$HERE"
 case "$TARGET" in
   # Dev is capped below prod so a heavy test can never starve production.
   # Redis: a hard ceiling for the cache (maxmemory) and a container cap just above it.
-  # PG_MEM: PostgreSQL's cap where it runs; empty means the environment stays on SQLite.
+  # PG_MEM: PostgreSQL's memory cap (every environment runs PostgreSQL; there is no other database).
   # CF: "on" once Cloudflare proxies this environment's API host AND the VM's firewall lets only Cloudflare
   # reach ports 80/443 (README, "Cloudflare in front"): Caddy then refuses any connection that did not come
   # through it. Switching it on before the DNS change takes that API offline.
@@ -53,7 +53,7 @@ done
 # Rate limits and cooldowns are saved here (compose.app.yml, redis-state).
 [ -d "$DATA_ROOT/redis-state" ] || fail "$DATA_ROOT/redis-state is missing (sudo mkdir $DATA_ROOT/redis-state)"
 # The API runs as the image's appuser, uid 1000 (on this VM that uid is opc, not
-# ubuntu). Otherwise the app could not write rag.db or a single upload.
+# ubuntu). Otherwise the app could not write a single upload.
 [ "$(stat -c %u "$DATA_ROOT/app-data")" = 1000 ] \
   || fail "$DATA_ROOT/app-data must be owned by uid 1000 (sudo chown -R 1000:1000 $DATA_ROOT/app-data)"
 # Each environment's config folder belongs to its own runner user (docs/VM-RUNNER-SPLIT.md). Another user's
@@ -75,23 +75,19 @@ if [ "$TARGET" = dev ]; then
   [ -z "$DEV_API_KEY" ] || site_block "$HOST" "$API_ALIAS" "$TARGET" "$DEV_API_KEY" >/dev/null || fail "DEV_API_KEY in $CONFIG_ROOT/app.env is malformed"
 fi
 
-# PostgreSQL, where PG_MEM is set: TLS only, with certificates and two random passwords made once on this
-# machine (never in git). The API logs in as the limited role citely_app (row-level security applies to it) and
-# gets the CA certificate alone, in pg-public/. The owner's password stays here, for the setup step below.
-DATABASE_URL=""
-DATABASE_SCHEMA_MANAGED=""
+# PostgreSQL: TLS only, with certificates and two random passwords made once on this machine (never in git).
+# The API logs in as the limited role citely_app (row-level security applies to it) and gets the CA certificate
+# alone, in pg-public/. The owner's password stays here, for the setup step below.
 mkdir -p "$CONFIG_ROOT/pg-public"
-if [ -n "$PG_MEM" ]; then
-  [ -d "$DATA_ROOT/postgres" ] || fail "$DATA_ROOT/postgres is missing (sudo mkdir $DATA_ROOT/postgres)"
-  "$HERE/pg-certs.sh" "$CONFIG_ROOT/pg" postgres
-  [ -s "$CONFIG_ROOT/pg/password" ] || (umask 077; openssl rand -hex 32 > "$CONFIG_ROOT/pg/password")
-  [ -s "$CONFIG_ROOT/pg/app-password" ] || (umask 077; openssl rand -hex 32 > "$CONFIG_ROOT/pg/app-password")
-  install -m 644 "$CONFIG_ROOT/pg/ca.crt" "$CONFIG_ROOT/pg-public/ca.crt"
-  TLS="sslmode=verify-full&sslrootcert=/run/citely-pg/ca.crt"
-  DATABASE_URL="postgresql://citely_app:$(cat "$CONFIG_ROOT/pg/app-password")@postgres:5432/citely?$TLS"
-  DATABASE_SCHEMA_MANAGED=1
-  export COMPOSE_PROFILES=postgres PG_MEM_LIMIT="$PG_MEM"
-fi
+[ -d "$DATA_ROOT/postgres" ] || fail "$DATA_ROOT/postgres is missing (sudo mkdir $DATA_ROOT/postgres)"
+"$HERE/pg-certs.sh" "$CONFIG_ROOT/pg" postgres
+[ -s "$CONFIG_ROOT/pg/password" ] || (umask 077; openssl rand -hex 32 > "$CONFIG_ROOT/pg/password")
+[ -s "$CONFIG_ROOT/pg/app-password" ] || (umask 077; openssl rand -hex 32 > "$CONFIG_ROOT/pg/app-password")
+install -m 644 "$CONFIG_ROOT/pg/ca.crt" "$CONFIG_ROOT/pg-public/ca.crt"
+TLS="sslmode=verify-full&sslrootcert=/run/citely-pg/ca.crt"
+DATABASE_URL="postgresql://citely_app:$(cat "$CONFIG_ROOT/pg/app-password")@postgres:5432/citely?$TLS"
+DATABASE_SCHEMA_MANAGED=1
+export COMPOSE_PROFILES=postgres PG_MEM_LIMIT="$PG_MEM"
 
 # The shared Caddy's global config must render before anything changes: a bad cloudflare-ips.txt stops the
 # deploy here, not after the new API is already running.
@@ -226,7 +222,7 @@ pg_owner() {   # pg_owner <command...>: runs it in a one-shot container on this 
     "$(cat "$CONFIG_ROOT/pg/password")" "$TLS" "$(cat "$CONFIG_ROOT/pg/password")" "$TLS" "$(cat "$CONFIG_ROOT/pg/app-password")" > "$CONFIG_ROOT/pg/admin.env")
   local status=0
   docker run --rm --pull=never --network "${PROJECT}_internal" --env-file "$CONFIG_ROOT/pg/admin.env" \
-    --env-file "$HERE/settings/$TARGET.env" -v "$CONFIG_ROOT/pg-public:/run/citely-pg:ro" "${EXTRA_MOUNT[@]}" "$IMAGE" "$@" || status=$?
+    --env-file "$HERE/settings/$TARGET.env" -v "$CONFIG_ROOT/pg-public:/run/citely-pg:ro" "$IMAGE" "$@" || status=$?
   rm -f "$CONFIG_ROOT/pg/admin.env"
   return $status
 }
@@ -235,34 +231,8 @@ compose() { docker compose -p "$PROJECT" -f "$HERE/compose.app.yml" "$@"; }
 
 # PostgreSQL, on every deploy: start it, then the owner's one-shot sets up the schema, row-level security and the
 # API role's password. A failure leaves the running API untouched.
-EXTRA_MOUNT=()
-if [ -n "$PG_MEM" ]; then
-  compose up -d --wait --wait-timeout 120 postgres || fail "PostgreSQL did not become healthy; $TARGET keeps running what it ran"
-  pg_owner python -m APP.ops.pg_setup || fail "The PostgreSQL schema step failed; $TARGET keeps running what it ran"
-fi
-
-# The first switch to PostgreSQL: the API stops (so nothing is written to SQLite after the copy), the data
-# is copied and proved table by table, a dump is restored to show it can be, and only then does the API
-# start on PostgreSQL. Anything failing starts the old API on SQLite again. The SQLite file is mounted
-# read-only and kept: it is the rollback.
-if [ -n "$PG_MEM" ] && [ ! -f "$CONFIG_ROOT/pg/migrated" ]; then
-  echo "First switch of $TARGET to PostgreSQL"
-  [ -z "$PREVIOUS_IMAGE" ] || compose stop api
-  back_to_sqlite() {
-    [ -z "$PREVIOUS_IMAGE" ] || compose start api || true
-    fail "$1; $TARGET stays on SQLite"
-  }
-  EXTRA_MOUNT=(-v "$DATA_ROOT/app-data:/home/appuser/app/data:ro")
-  pg_owner python -m APP.ops.sqlite_to_pg data/rag.db || back_to_sqlite "The copy into PostgreSQL did not match"
-  EXTRA_MOUNT=()
-  began=$(date +%s)
-  compose exec -T -u postgres postgres sh -c 'dropdb --if-exists restore_check && createdb restore_check \
-    && pg_dump -Fc citely | pg_restore --no-owner -d restore_check \
-    && echo "restored users: $(psql -d restore_check -tAc "SELECT COUNT(*) FROM users")"; status=$?; dropdb --if-exists restore_check; exit $status' \
-    || back_to_sqlite "A dump of the copy could not be restored"
-  echo "Dump and restore took $(( $(date +%s) - began ))s"
-  touch "$CONFIG_ROOT/pg/migrated"
-fi
+compose up -d --wait --wait-timeout 120 postgres || fail "PostgreSQL did not become healthy; $TARGET keeps running what it ran"
+pg_owner python -m APP.ops.pg_setup || fail "The PostgreSQL schema step failed; $TARGET keeps running what it ran"
 
 echo "Starting $PROJECT (waits for the API's own health check)"
 start "$IMAGE" || rollback_and_fail "$PROJECT did not become healthy"

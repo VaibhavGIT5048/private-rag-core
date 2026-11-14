@@ -141,12 +141,6 @@ class OraclePostgresTests(unittest.TestCase):
         self.assertIn('pg-certs.sh" "$CONFIG_ROOT/pg" postgres', self.script)
         self.assertIn("openssl rand -hex 32", self.script)
 
-    def test_the_first_switch_copies_and_proves_before_the_api_moves(self):
-        copy = self.script.index("APP.ops.sqlite_to_pg")
-        self.assertLess(copy, self.script.index('start "$IMAGE"'))
-        self.assertIn("migrated", self.script)            # the marker that it is done
-        self.assertIn("pg_restore", self.script)          # a timed restore check
-
     def test_the_password_reaches_postgres_only_through_a_private_copy(self):
         start = (ORACLE / "postgres" / "start.sh").read_text()
         self.assertIn("install -o postgres -g postgres -m 600 /certs/password", start)
@@ -171,14 +165,10 @@ class OracleRlsDeployTests(unittest.TestCase):
         self.assertNotIn("DATABASE_ADMIN_URL", names)
         self.assertNotIn("DATABASE_ADMIN_URL", self.compose)
 
-    def test_the_setup_step_runs_before_the_copy_and_before_the_api_starts(self):
+    def test_the_setup_step_runs_on_every_deploy_before_the_api_starts(self):
         setup = self.script.index("APP.ops.pg_setup")
-        self.assertLess(setup, self.script.index("APP.ops.sqlite_to_pg"))
         self.assertLess(setup, self.script.index('start "$IMAGE"'))
-
-    def test_the_setup_step_runs_on_every_deploy_not_only_the_first(self):
-        self.assertNotIn("migrated", self.script.split("APP.ops.pg_setup", 1)[0].rsplit("\n", 3)[-1])
-        self.assertRegex(self.script, r'if \[ -n "\$PG_MEM" \]; then\n(?:.*\n)*?.*APP\.ops\.pg_setup')
+        self.assertRegex(self.script, r'(?m)^pg_owner python -m APP\.ops\.pg_setup')   # unconditional, every deploy
 
     def test_the_owner_credentials_go_in_a_private_env_file_that_is_removed(self):
         self.assertIn("admin.env", self.script)

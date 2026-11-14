@@ -1,4 +1,5 @@
-"""Disposable loopback integration server. Real routes, auth, jobs, SQLite,
+"""Disposable loopback integration server. Real routes, auth, jobs, PostgreSQL (a fresh schema per run, on the
+throwaway server DATABASE_URL names, e.g. the test container),
 parser, embeddings, vector store, retrieval and page persistence. Only chat
 generation is deterministic; this is not a live provider quality evaluation.
 Never loads the project's .env or connects to production stores.
@@ -48,8 +49,13 @@ class FixtureChat:
         return json.dumps({'answer':' '.join(c['quote']+' ['+c['id']+']' for c in citations),'citations':citations})
     def is_healthy(self): return True
 
+if not os.getenv('DATABASE_URL'):
+    sys.exit('Set DATABASE_URL to a throwaway PostgreSQL (for example the test container); never a real environment.')
+os.environ['CITELY_PG_SCHEMA_PER_DB_PATH']='1'   # this run's own schema, picked by the temporary path below
+
 with tempfile.TemporaryDirectory(prefix='citely-integrated-') as directory:
     os.chdir(directory)
+    db.DB_PATH=Path(directory)/'rag.db'
     db.init_db()
     owner=db.create_user('fixture@example.invalid',email_verified=True,password_hash=auth.hash_password('Fixture-password-123'))
     db.record_privacy_policy_acceptance(owner,'1.0')

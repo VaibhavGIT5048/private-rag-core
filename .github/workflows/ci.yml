@@ -179,17 +179,8 @@ jobs:
         run: pip install -r requirements-api.txt
 
       - name: Run unit tests
-        # No secrets needed: the suite stubs out RAGService and never calls
-        # OpenAI, Qdrant or Cloudflare.
-        if: env.RUN == 'true'
-        env:
-          CITELY_TEST_PG_URL: postgresql://postgres:test@localhost:5432/citely_test
-          CITELY_TEST_DOCKER: '1'                 # tests/test_pg_tls.py boots the TLS PostgreSQL the VM runs
-          CITELY_TEST_REDIS_URL: redis://localhost:6379/1
-        run: python -m unittest discover -s tests -v
-
-      - name: Run unit tests on PostgreSQL
-        # The same suite with PostgreSQL as the database, as the API's limited role with row-level security on.
+        # PostgreSQL is the only database: the suite runs on it as the API's limited role, with row-level
+        # security on. No secrets needed: it stubs out RAGService and never calls OpenAI, Qdrant or Cloudflare.
         if: env.RUN == 'true'
         env:
           DATABASE_URL: postgresql://postgres:test@localhost:5432/citely_test

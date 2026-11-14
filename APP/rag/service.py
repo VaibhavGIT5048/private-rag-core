@@ -1012,7 +1012,7 @@ class RAGService:
         doc_cache.invalidate(owner_id, document_id)
         deleted = db.delete_document(document_id, owner_id)
         if deleted:
-            # SQLite row and BM25/Qdrant artifacts are separate stores; the
+            # The database row and BM25/Qdrant artifacts are separate stores; the
             # ownership check already happened above (delete_document only
             # returns True for a row matching this owner), so no re-check
             # is needed before purging the rest of this document's data.
@@ -1076,7 +1076,7 @@ class RAGService:
                 ),
             )
         except Exception:
-            # Best-effort: the SQLite row is already gone, which is what
+            # Best-effort: the database row is already gone, which is what
             # /documents reflects. A transient Qdrant failure here shouldn't
             # fail the delete request itself; it surfaces in logs instead.
             logger.exception("qdrant_purge_failed", document_id=document_id, owner_id=owner_id)

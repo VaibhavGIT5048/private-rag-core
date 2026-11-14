@@ -118,16 +118,9 @@ def add_record(region, text, *, provenance='ocr', content_type='text', extractor
 
 
 def revision(owner, document):
-    try:
-        with db._connect() as conn:
-            row = conn.execute('SELECT revision FROM evidence_files WHERE document_id=? AND owner_id=?', (document, owner)).fetchone()
-        return row['revision'] if row else 0
-    except Exception as exc:
-        # Older fixtures have no enrichment tables. Other DB errors must fail.
-        import sqlite3
-        if isinstance(exc, sqlite3.OperationalError) and 'no such table' in str(exc):
-            return 0
-        raise
+    with db._connect() as conn:
+        row = conn.execute('SELECT revision FROM evidence_files WHERE document_id=? AND owner_id=?', (document, owner)).fetchone()
+    return row['revision'] if row else 0
 
 
 def publish(owner, document, expected):
