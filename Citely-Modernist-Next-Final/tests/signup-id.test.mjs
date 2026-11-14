@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { newSignupId, currentSignupId, clearSignupId, SIGNUP_ID_STORAGE } from '../lib/signup-id.mjs';
+import { newSignupId, currentSignupId, clearSignupId, hasSignupId, SIGNUP_ID_STORAGE } from '../lib/signup-id.mjs';
 
 const SHAPE = /^[A-Za-z0-9_-]{16,64}$/;                // the server's rule (APP/schemas.py SignupId)
 const store = (initial = {}) => { const m = { ...initial }; return { getItem: k => (k in m ? m[k] : null), setItem: (k, v) => { m[k] = v; }, removeItem: k => { delete m[k]; }, m }; };
@@ -42,4 +42,13 @@ test('clearing forgets the id', () => {
   const s = store(), id = newSignupId(s);
   clearSignupId(s);
   assert.notEqual(currentSignupId(s), id);
+});
+
+test('a tab knows whether it started a sign-up, without asking the server', () => {
+  const s = store();
+  assert.equal(hasSignupId(s), false);
+  newSignupId(s);
+  assert.equal(hasSignupId(s), true);
+  assert.equal(hasSignupId(store({ [SIGNUP_ID_STORAGE]: 'bad id' })), false);
+  assert.equal(hasSignupId({ getItem() { throw new Error('blocked'); } }), false);
 });

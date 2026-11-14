@@ -12,6 +12,7 @@ import { ThemeButton, useSession } from "./Shell";
 import { Turnstile, TURNSTILE_SITE_KEY } from "./Turnstile";
 import { passwordChecks, passwordStrength } from "@/lib/password-rules.mjs";
 import { forgetPendingEmail, pendingEmail, rememberPendingEmail } from "@/lib/pending-email.mjs";
+import { hasSignupId } from "@/lib/signup-id.mjs";
 
 const RETRY_AFTER_RESTART =
   "The server didn’t answer in time. It is answering now — please try again.";
@@ -473,6 +474,10 @@ export function AccountPage({
       window.history.replaceState(null, "", window.location.pathname);
     }
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // A code works only in the tab that started the sign-up. Known after the page loads (the tab's storage),
+  // so a verify page opened elsewhere says so instead of failing like a wrong code.
+  const [signupInThisTab, setSignupInThisTab] = useState<boolean | null>(null);
+  useEffect(() => { if (kind === "verify") setSignupInThisTab(hasSignupId()); }, [kind]);
   const [email, setEmail] = useState(known),
     [code, setCode] = useState(""),
     [password, setPassword] = useState(""),
@@ -585,6 +590,19 @@ export function AccountPage({
         <h1>This link is invalid.</h1>
         <Link className="btn primary" href="/forgot-password">
           Request a new link
+        </Link>
+      </section>
+    );
+  if (kind === "verify" && signupInThisTab === false)
+    return (
+      <section className="account-simple">
+        <h1>Open this in the tab you signed up from.</h1>
+        <p className="auth-subtitle">
+          A verification code works only in the browser tab where the sign-up started. Go back to that tab and enter
+          the code there, or sign up again here.
+        </p>
+        <Link className="btn primary" href="/signin?mode=signup">
+          Sign up again here
         </Link>
       </section>
     );

@@ -50,7 +50,7 @@ process (database, Redis, disk, registry, browser storage); stateless means a to
 | 1 | Account access status, approvals, demo status | Both | Stateful | High | **Done** |
 | 2 | Session validity and identity | Both | Mixed (token, database, `localStorage`) | High | **Done** |
 | 3 | Sign-in: password lock, emailed code, code lock, trusted browser | Both | Mixed (Redis, database, ticket JWT) | High | **Done** |
-| 4 | Held sign-up and verify | Both | Stateful | High | Open (not yet in Phase A) |
+| 4 | Held sign-up and verify | Both | Stateful | High | Fixed, local |
 | 5 | Password reset | Both | Stateful | Medium | Fixed, local |
 | 6 | Privacy policy acceptance | Both | Stateful | Medium | Fixed, local |
 | 7 | Document upload, ingest, ready or failed | Both | Stateful + in-memory jobs | High | **Done** |
@@ -201,6 +201,23 @@ means a likely problem not yet proven.
 - **Fix:** key the budget by inbox and never reset it (a handle change rebinds the row but keeps its counters); create
   the code only after the send is accepted; a per-inbox daily guess cap; a distinct "open this in the tab you signed up
   from" message.
+- **Done (fixed, local).** The machine, as built:
+
+  | | |
+  |---|---|
+  | Owner | `pending_signups`, one row per inbox; the browser holds only its handle |
+  | States | none, held with a live code, held with the code retired (`code_hash = ''`), verified (row gone, account made), expired (past `expires_at`) |
+  | Moves | `hold_pending_signup` (create, or rebind to another browser keeping every counter), `refresh_pending_code`, `claim_pending_guess` / `unclaim_pending_guess`, `retire_pending_code`, `withdraw_pending_code`, verify (delete and create the account) |
+  | Guard | an advisory-locked transaction or one conditional `UPDATE` each; withdraw is compare-and-set on the code's hash |
+  | Budget | per inbox and never reset: 5 codes, 10 wrong guesses, 5 per code, 30 minutes; plus 20 guesses per inbox per day in the shared store, across held sign-ups |
+  | Exit | the deadline; a code retires after 5 wrong guesses |
+  | Retry | verify is idempotent (a duplicate becomes the existing account); a code whose email is refused is withdrawn, uncounted, and the cooldown given back |
+
+  The email caps were check-then-act (all checked, then all taken): `throttle.take_all` now takes them all or none
+  under a process and Redis lock. `throttle.give_back` clears a key's uses (it cannot return one), so it is used only
+  where clearing is meant (a cooldown, failures a success clears). In a tab that did not start the sign-up, the verify
+  page says "Open this in the tab you signed up from", decided from the tab's own storage, so the server still says
+  nothing about whether a sign-up exists. `create_otp` is deleted.
 
 ### 5. Password reset (both, medium)
 

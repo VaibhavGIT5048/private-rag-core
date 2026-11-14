@@ -20,6 +20,8 @@ from __future__ import annotations
 import hashlib
 import hmac
 import os
+import threading
+from contextlib import nullcontext
 
 from limits import parse
 from limits.storage import storage_from_string
@@ -52,9 +54,32 @@ def allowed(rule: str, *key: str) -> bool:
     return _window.test(parse(rule), _NAMESPACE, *key)
 
 
+_local_lock = threading.Lock()
+
+
+def take_all(rules: list[tuple[str, tuple[str, ...]]]) -> int | None:
+    """Uses one of each rule's allowance, all or none, atomically: returns None
+    when all were taken, or the index of the first rule with none left (then
+    nothing was used). Serialised by a lock in this process and, when the store
+    is Redis, a lock in Redis, so checks and takes from any API process never
+    interleave. (give_back clears a key's uses, it cannot return one, so
+    all-or-none must not depend on it.)"""
+    client = getattr(_storage, "storage", None)          # the Redis client (the in-memory store has no lock)
+    shared = client.lock(f"{_NAMESPACE}:take-all", timeout=5, blocking_timeout=5) if hasattr(client, "lock") else nullcontext()
+    with _local_lock, shared:
+        for index, (rule, key) in enumerate(rules):
+            if not allowed(rule, *key):
+                return index
+        for rule, key in rules:
+            take(rule, *key)
+    return None
+
+
 def give_back(rule: str, *key: str) -> None:
-    """Forgets this key's uses under `rule`, for work that was claimed and
-    then never happened (an email that failed to send)."""
+    """Forgets ALL of this key's uses under `rule` (it cannot return just one):
+    for a key whose uses mean one claim (a cooldown) or that a success should
+    clear (wrong passwords or codes, once the right one is given). Never for
+    returning one use of a shared allowance."""
     _window.clear(parse(rule), _NAMESPACE, *key)
 
 

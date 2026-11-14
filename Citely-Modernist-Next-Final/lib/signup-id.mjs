@@ -31,3 +31,9 @@ export function currentSignupId(storage = globalThis.sessionStorage) {
 export function clearSignupId(storage = globalThis.sessionStorage) {
   try { storage.removeItem(SIGNUP_ID_STORAGE); } catch { /* nothing to clear */ }
 }
+
+/** Whether this tab started a sign-up (holds its id). Decided here, so a verify page opened in another tab
+ *  can say so before anything is sent, and the server never says whether a sign-up exists for an address. */
+export function hasSignupId(storage = globalThis.sessionStorage) {
+  try { const id = storage.getItem(SIGNUP_ID_STORAGE); return !!id && VALID.test(id); } catch { return false; }
+}

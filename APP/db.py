@@ -865,14 +865,6 @@ def get_or_create_user_for_oauth(email: str, provider: str, provider_user_id: st
 # OTP codes
 # --------------------------------------------------------------------------- #
 
-def create_otp(user_id: str, code_hash: str, *, purpose: str = "signup", ttl_minutes: int = 10) -> None:
-    expires_at = (datetime.now(timezone.utc) + timedelta(minutes=ttl_minutes)).isoformat()
-    with _connect() as conn:
-        conn.execute(
-            "INSERT INTO otp_codes (id, user_id, code_hash, purpose, expires_at, consumed_at) VALUES (?, ?, ?, ?, ?, NULL)",
-            (_new_id(), user_id, code_hash, purpose, expires_at),
-        )
-
 
 def consume_otp(otp_id: str) -> None:
     with _connect() as conn:
@@ -1654,23 +1646,21 @@ def hold_pending_signup(email: str, password_hash: str, code_hash: str, handle_h
     entered, with this password: the code unlocks exactly the password stored
     with it, and only for that browser.
 
-    The same browser asking again gets a new code within the held sign-up's
-    budget (max_sends codes, max_attempts wrong guesses, lifetime_minutes from
-    the first request), which nothing resets. Another browser asking (the
-    caller allows that only past the resend cooldown) starts a new sign-up in
-    its place: the earlier browser's code stops working, but the new one can
-    only be completed from the inbox, so no one can set a password for
-    someone else's address. Returns False, changing nothing, when the
-    budget is used."""
+    The held sign-up's budget belongs to the inbox (max_sends codes, max_attempts
+    wrong guesses, lifetime_minutes from the first request), and nothing resets
+    it. The same browser asking again gets a new code within it. Another browser
+    asking (the caller allows that only past the resend cooldown) takes the held
+    sign-up over, with this password and a new code, but keeps every counter:
+    the earlier browser's code stops working, the new one can only be completed
+    from the inbox (so no one can set a password for someone else's address),
+    and asking from a new browser never buys new guesses. Returns False,
+    changing nothing, when the budget is used."""
     from APP.accounts.access_control import canonical_email
     key, now = canonical_email(email), datetime.now(timezone.utc)
     with _immediate() as conn:
         conn.execute("DELETE FROM pending_signups WHERE email_canonical = ? AND expires_at < ?", (key, now.isoformat()))
         row = conn.execute("SELECT sends, attempts_total, created_at, handle_hash FROM pending_signups WHERE email_canonical = ?",
                            (key,)).fetchone()
-        if row is not None and row["handle_hash"] != handle_hash:
-            conn.execute("DELETE FROM pending_signups WHERE email_canonical = ?", (key,))
-            row = None
         if row is None:
             deadline, code_expires = _pending_times(now.isoformat(), now, code_minutes, lifetime_minutes)
             conn.execute(
@@ -1686,7 +1676,19 @@ def hold_pending_signup(email: str, password_hash: str, code_hash: str, handle_h
             """UPDATE pending_signups SET email = ?, password_hash = ?, code_hash = ?, attempts = 0, sends = sends + 1,
                  expires_at = ?, code_expires_at = ? WHERE email_canonical = ?""",
             (email, password_hash, code_hash, deadline, code_expires, key))
+        if row["handle_hash"] != handle_hash:       # another browser: bound to it from now on, counters kept
+            conn.execute("UPDATE pending_signups SET handle_hash = ? WHERE email_canonical = ?", (handle_hash, key))
         return True
+
+
+def withdraw_pending_code(email: str, code_hash: str) -> bool:
+    """The email carrying this code was not accepted (a cap, a full queue, the
+    service): the code stops working and its send is not counted. Only this
+    code (compare-and-set on its hash), so a newer one is never touched."""
+    from APP.accounts.access_control import canonical_email
+    with _connect() as conn:
+        return conn.execute("UPDATE pending_signups SET code_hash = '', sends = MAX(sends - 1, 0) "
+                            "WHERE email_canonical = ? AND code_hash = ?", (canonical_email(email), code_hash)).rowcount == 1
 
 
 def refresh_pending_code(email: str, code_hash: str, handle_hash: str, *, code_minutes: int, lifetime_minutes: int,
@@ -1721,6 +1723,16 @@ def claim_pending_guess(email: str, handle_hash: str, *, max_code_attempts: int,
                  AND COALESCE(code_expires_at, expires_at) >= ? AND attempts < ? AND attempts_total < ?""",
             (canonical_email(email), handle_hash, _now(), max_code_attempts, max_attempts))
         return cursor.rowcount == 1
+
+
+def unclaim_pending_guess(email: str, handle_hash: str) -> None:
+    """Takes back exactly one guess claimed by claim_pending_guess that was never
+    checked (the inbox's daily cap refused it)."""
+    from APP.accounts.access_control import canonical_email
+    with _connect() as conn:
+        conn.execute("UPDATE pending_signups SET attempts = attempts - 1, attempts_total = attempts_total - 1 "
+                     "WHERE email_canonical = ? AND handle_hash = ? AND attempts > 0 AND attempts_total > 0",
+                     (canonical_email(email), handle_hash))
 
 
 def retire_pending_code(email: str) -> None:

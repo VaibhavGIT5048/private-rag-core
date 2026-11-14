@@ -172,7 +172,9 @@ class HeldSignupTest(Base):
 
     def test_legacy_unverified_accounts_are_removed(self):
         legacy = db.create_user("old@example.org", email_verified=False)
-        db.create_otp(legacy, "x")
+        with db._connect() as conn:          # a code row left from before sign-ups were held
+            conn.execute("INSERT INTO otp_codes (id, user_id, code_hash, purpose, expires_at, consumed_at) "
+                         "VALUES ('legacy-code', ?, 'x', 'signup', '2030-01-01T00:00:00+00:00', NULL)", (legacy,))
         kept = db.create_user("kept@example.org", email_verified=True)
         db.init_db()
         self.assertIsNone(db.get_user_by_id(legacy))

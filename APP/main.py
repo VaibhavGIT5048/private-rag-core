@@ -111,6 +111,11 @@ MAX_CODE_ATTEMPTS = 5
 MAX_PENDING_ATTEMPTS = 10
 MAX_PENDING_SENDS = 5
 PENDING_SIGNUP_MINUTES = 30
+# Guesses at sign-up codes per inbox per day, across held sign-ups (a new one may start once the last expires):
+# in the shared store, counted before the check, a correct code given back.
+SIGNUP_GUESSES_PER_DAY = 20
+SIGNUP_GUESS_RULE = f"{SIGNUP_GUESSES_PER_DAY} per day"
+SIGNUP_GUESSES_DETAIL = "Too many wrong codes for this address today. Try again tomorrow."
 # Wrong sign-in codes an account may make before its codes lock, and for how long.
 CODE_LOCK_THRESHOLD = 10
 CODE_LOCK_MINUTES = 30
@@ -1121,24 +1126,36 @@ def create_app() -> FastAPI:
         sign-up's budget no code is sent (the answer is the same either way)."""
         if not _claim_signup_code(email_address):
             return
-        try:
-            code = auth.generate_otp_code()
-            if db.hold_pending_signup(email_address, password_hash, auth.hash_otp_code(code), handle, **_pending_budget()):
-                otp_email.send_otp_email(email_address, code)
-        except Exception:
-            _release_signup_code(email_address)
-            raise
+        _send_held_code(email_address, lambda code_hash: db.hold_pending_signup(
+            email_address, password_hash, code_hash, handle, **_pending_budget()))
 
     def _resend_signup_code(email_address: str, handle: str) -> None:
         if not _claim_signup_code(email_address):
             return
+        _send_held_code(email_address, lambda code_hash: db.refresh_pending_code(
+            email_address, code_hash, handle, **_pending_budget()))
+
+    def _send_held_code(email_address: str, issue) -> None:
+        """Issues a code (within the held sign-up's budget), then emails it. If
+        the email is not accepted, the code is withdrawn and its send not counted,
+        so no code exists that never went out, and the cooldown is given back. A
+        refusal by a cap is already recorded by the email layer; anything else is
+        raised as well."""
+        code = auth.generate_otp_code()
+        code_hash = auth.hash_otp_code(code)
         try:
-            code = auth.generate_otp_code()
-            if db.refresh_pending_code(email_address, auth.hash_otp_code(code), handle, **_pending_budget()):
-                otp_email.send_otp_email(email_address, code)
+            if not issue(code_hash):
+                return
         except Exception:
             _release_signup_code(email_address)
             raise
+        try:
+            otp_email.send_otp_email(email_address, code)
+        except Exception as exc:
+            db.withdraw_pending_code(email_address, code_hash)
+            _release_signup_code(email_address)
+            if not isinstance(exc, otp_email.EmailCapped):
+                raise
 
     def _find_user(email_address: str):
         """The account for an address however it is spelled: exactly, in
@@ -1191,9 +1208,15 @@ def create_app() -> FastAPI:
             # Another browser's sign-up (or none): the same answer as a wrong code.
             raise HTTPException(status_code=400, detail="Invalid or expired code")
         # The guess is counted before the code is checked (so parallel guesses
-        # cannot exceed the caps); none left means the code no longer works.
+        # cannot exceed the caps): first against the held sign-up's own budget
+        # (none left means the code no longer works), then against this inbox's
+        # day in the shared store, whatever held sign-ups come and go. A day
+        # already full takes back exactly that one claimed guess.
         if not db.claim_pending_guess(payload.email, handle, max_code_attempts=MAX_CODE_ATTEMPTS, max_attempts=MAX_PENDING_ATTEMPTS):
             raise HTTPException(status_code=400, detail="This code no longer works. Ask for a new one.")
+        if not throttle.take(SIGNUP_GUESS_RULE, "signup-guess", throttle.private(ac.canonical_email(payload.email))):
+            db.unclaim_pending_guess(payload.email, handle)
+            raise HTTPException(status_code=429, detail=SIGNUP_GUESSES_DETAIL)
         if not auth.verify_otp_code(payload.code, pending["code_hash"]):
             spent = db.get_pending_signup(payload.email)
             if spent is not None and (spent["attempts"] >= MAX_CODE_ATTEMPTS or spent["attempts_total"] >= MAX_PENDING_ATTEMPTS):

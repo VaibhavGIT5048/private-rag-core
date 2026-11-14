@@ -25,6 +25,16 @@ from APP.auth import email as mail
 from APP.ops import throttle
 
 
+def accepted(address: str) -> bool:
+    """Whether a sign-up code email was accepted: a refusal (a cap, a full queue) is raised to the caller,
+    which withdraws the code it prepared, and is recorded."""
+    try:
+        mail.send_otp_email(address, "123456")
+        return True
+    except mail.EmailCapped:
+        return False
+
+
 class Poller:
     def __init__(self, status="Succeeded"):
         self.status = status
@@ -103,8 +113,8 @@ class PerRecipientCapTest(QueueBase):
     env = {"EMAIL_PER_RECIPIENT_HOURLY": "3"}
 
     def test_one_inbox_gets_at_most_the_hourly_cap_however_it_is_spelled(self):
-        for address in ("a.b@gmail.com", "ab@gmail.com", "a.b+x@gmail.com", "A.B@gmail.com"):
-            mail.send_otp_email(address, "123456")
+        refused = sum(not accepted(address) for address in ("a.b@gmail.com", "ab@gmail.com", "a.b+x@gmail.com", "A.B@gmail.com"))
+        self.assertEqual(refused, 1)                                # said to the caller, so it withdraws the code
         mail.drain()
         self.assertEqual(len(self.sent_to()), 3)
         [event] = self.events("email.suppressed")
@@ -121,8 +131,7 @@ class AnonymousCapTest(QueueBase):
     env = {"EMAIL_ANONYMOUS_HOURLY": "2"}
 
     def test_anonymous_mail_stops_at_the_global_cap_but_sign_in_codes_still_go(self):
-        for i in range(4):
-            mail.send_otp_email(f"person{i}@example.org", "123456")
+        self.assertEqual([accepted(f"person{i}@example.org") for i in range(4)], [True, True, False, False])
         mail.send_login_code_email("member@example.org", "654321")
         mail.drain()
         sent = self.sent_to()
@@ -150,8 +159,8 @@ class QueueFullTest(QueueBase):
         gate = threading.Event()
         self.addCleanup(gate.set)
         self.service.begin_send.side_effect = lambda message: (gate.wait(5), Poller())[1]
-        for i in range(4):
-            mail.send_otp_email(f"person{i}@example.org", "123456")
+        results = [accepted(f"person{i}@example.org") for i in range(4)]
+        self.assertIn(False, results)                               # a message that does not fit is refused, not lost silently
         gate.set()
         mail.drain()
         self.assertGreaterEqual(len([e for e in self.events("email.suppressed") if "queue" in e["detail"]]), 1)
@@ -196,8 +205,8 @@ class SignInCodeBudgetTest(QueueBase):
 
     def test_a_refused_send_uses_no_cap_at_all(self):
         with patch.dict(os.environ, {"EMAIL_ANONYMOUS_HOURLY": "1", "EMAIL_PER_RECIPIENT_HOURLY": "10"}):
-            mail.send_otp_email("first@example.org", "123456")
-            mail.send_otp_email("second@example.org", "123456")    # over the anonymous cap: skipped
+            self.assertTrue(accepted("first@example.org"))
+            self.assertFalse(accepted("second@example.org"))        # over the anonymous cap: refused
             mail.drain()
             from limits import parse
             rule, key, _label = mail._cap_rules("second@example.org", user_facing=True, anonymous=True, admin_notice=False)[0]
