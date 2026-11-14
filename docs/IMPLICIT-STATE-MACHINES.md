@@ -2,7 +2,7 @@
 
 Written for the owner and for whoever fixes these, human or agent. Found on 2026-11-13 by reading the whole system
 (backend `APP/`, frontend `Citely-Modernist-Next-Final/`, `deploy/oracle/`, `.github/`), then re-checked against
-`main` (`153805e`) for the most serious ones. Status as of 2026-11-14.
+`main` (`153805e`) for the most serious ones. Status as of 2026-11-15: Phase A done (both halves of each machine), not yet deployed.
 
 ## What an implicit state machine is
 
@@ -47,19 +47,19 @@ process (database, Redis, disk, registry, browser storage); stateless means a to
 
 | # | Machine | Part | Kind | Risk | Status |
 |---|---|---|---|---|---|
-| 1 | Account access status, approvals, demo status | Both | Stateful | High | Backend done; frontend open |
-| 2 | Session validity and identity | Both | Mixed (token, database, `localStorage`) | High | Backend done; frontend open |
-| 3 | Sign-in: password lock, emailed code, code lock, trusted browser | Both | Mixed (Redis, database, ticket JWT) | High | Open |
+| 1 | Account access status, approvals, demo status | Both | Stateful | High | **Done** |
+| 2 | Session validity and identity | Both | Mixed (token, database, `localStorage`) | High | **Done** |
+| 3 | Sign-in: password lock, emailed code, code lock, trusted browser | Both | Mixed (Redis, database, ticket JWT) | High | **Done** |
 | 4 | Held sign-up and verify | Both | Stateful | High | Open (not yet in Phase A) |
 | 5 | Password reset | Both | Stateful | Medium | Open |
 | 6 | Privacy policy acceptance | Both | Stateful | Medium | Open |
-| 7 | Document upload, ingest, ready or failed | Both | Stateful + in-memory jobs | High | Open |
+| 7 | Document upload, ingest, ready or failed | Both | Stateful + in-memory jobs | High | **Done** |
 | 8 | Asking a question, chat save and charge | Both | Stateful | Medium | Open |
 | 9 | Usage quota and refunds | Both | Stateful | Medium | Open |
 | 10 | OCR evidence jobs and charges | Backend | Stateful | Medium | Open |
 | 11 | Categorization | Backend | Stateful | Low | Open |
 | 12 | Image promotion in CI (tag, `-devok`, prod) | Backend | Stateful (registry) | Medium | Open |
-| 13 | VM deploy (`deploy.sh`) | Backend | Stateful (disk) | High | Open |
+| 13 | VM deploy (`deploy.sh`) | Backend | Stateful (disk) | High | **Done** |
 | 14 | Startup config gates | Backend | Stateless (environment) | High | **Done** |
 | 15 | Admin console environment state | Frontend | Browser memory + `sessionStorage` | Medium | Open |
 | 16 | Document viewers | Frontend | Memory | Low | Open |
@@ -69,22 +69,22 @@ process (database, Redis, disk, registry, browser storage); stateless means a to
 | 20 | Optimistic revisions (state, notes) | Backend | Stateful | Low | Open |
 | 21 | Presence and warmup | Both | Memory | Low | Open (formalise only) |
 
-### Phase A (the high-risk set, fixed first)
+### Phase A (the high-risk set, fixed first): done
 
-#1, #2, #3, #7, #13 and #14, each with its frontend and backend halves together. Work happens on the local branch
-`fix/account-state-machine` (worktree `citely-worktrees/state-machines`), committed locally, not yet pushed.
+#1, #2, #3, #7, #13 and #14, each with its frontend and backend halves together, on the local branch
+`fix/account-state-machine` (worktree `citely-worktrees/state-machines`), committed locally, not yet pushed. On the
+way, SQLite was removed: PostgreSQL is the only database (`3c91f18`), which also removed the deploy's SQLite switch.
 
-| # | Done | Left |
+| # | Commits | What changed |
 |---|---|---|
-| 1 | Backend: `db.transition_account`, one account per inbox, OAuth by inbox (`897d674`); a demo request for a suspended account is a 409 (`8f85061`) | Frontend: status always from `/me`; a "check again" button on the declined page |
-| 2 | Backend: `db._end_sessions_in` used by suspend, decline, password reset and sign-out-everywhere; logout audited (`d0c36d9`) | Frontend: `/me` as the only identity; sign-out reaches every tab; the admin console gets its own session cookie (frontend, backend and Caddy) |
-| 3 | Nothing yet | Everything (see section 3 below) |
-| 7 | Nothing yet | Everything (see section 7 below) |
-| 13 | Nothing yet | Everything (see section 13 below) |
-| 14 | Always-on guard; `LOGIN_EMAIL_CODE`, `REDIS_STATE_URL`, `ACCESS_MODE` required in dev and prod (`ada4a57`) | Nothing |
+| 1 | `897d674`, `8f85061`, `7b877f7` | `db.transition_account` is the only writer of an account's status (declared moves, compare-and-set, effects and audit in one transaction); one account per inbox; OAuth by inbox; the frontend takes status from `/me`, and the declined page can check again |
+| 2 | `d0c36d9`, `7b877f7` | `db._end_sessions_in` ends sessions the same way on every path (codes included); logout audited; `/me` is the only identity; every tab follows a sign-out or another account; the admin console has its own session cookie |
+| 3 | `96fcd34` | both sign-in locks in the shared store, counted before the check, the code lock decaying; dead lock columns dropped; trust opt-in; the sign-in form freed after Back |
+| 7 | `c0dc3c7` | upload jobs in PostgreSQL with declared moves; startup recovery of what a stopped process left; ready-only documents; the workspace reconciles rows with the server's jobs, keeps Ready documents Ready, re-asks for a missing file, resumes after Back |
+| 13 | `3c91f18`, `797b320` | no SQLite switch or `pg/migrated` marker; one deploy at a time (`flock`); a rollback restores the whole release (image, runtime values, frozen settings, Caddy files); dev without its key stops in preflight |
+| 14 | `ada4a57` | the startup guard is always on; the user-protecting switches are required in dev and prod |
 
-Tests at the last phase-end run: backend 1242 OK on SQLite and on PostgreSQL; browser suite 337 passed; admin browser
-suite 4 passed. Before #1 deploys, dev and prod were checked for two accounts on one inbox: 0 on both.
+Getting onto the VM is `scripts/ssh-vm.sh` through OCI Bastion (docs/VM-ACCESS.md).
 
 ## Each machine in detail
 
