@@ -13,7 +13,7 @@ const ENVS = [{id: 'prod', name: 'Prod', site: 'https://citelyapp.tech', api: 'h
 const MEMBERS: Record<string, number> = {prod: 120, dev: 7};
 const day = (back: number) => new Date(Date.now() - back * 86400000).toISOString().slice(0, 10);
 
-type Call = {env: string; path: string; at: number};
+type Call = {env: string; path: string; at: number; client?: string; method?: string};
 
 async function twoEnvironments(page: Page, signedInto = ['prod', 'dev']) {
   await page.addInitScript(([envs, signed]) => {
@@ -26,14 +26,14 @@ async function twoEnvironments(page: Page, signedInto = ['prod', 'dev']) {
   const delay: Record<string, number> = {prod: 0, dev: 0};
   await page.route(/127\.0\.0\.1:800[01]/, async route => {
     const url = new URL(route.request().url()), env = url.port === '8001' ? 'dev' : 'prod', path = url.pathname;
-    log.push({env, path, at: Date.now()});
+    log.push({env, path, at: Date.now(), client: route.request().headers()['x-citely-client'], method: route.request().method()});
     if (delay[env]) await new Promise(r => setTimeout(r, delay[env]));
     const json = (data: any, status = 200) => route.fulfill({status, contentType: 'application/json', headers: {'access-control-allow-origin': route.request().headers()['origin'] || '*', 'access-control-allow-credentials': 'true'}, body: JSON.stringify(data)})
       .catch(() => { /* the page went away while this answer was held back */ });
     if (path === '/health') return json({status: 'ok'});
     if (path === '/auth/login') return json({access_token: null, email: ADMIN, status: 'approved', code_required: true, ticket: `ticket-${env}`, sent_to: 'c••••@gmail.com'});
     if (path === '/auth/login-code') { signed.add(env); return json({access_token: null, email: ADMIN, status: 'approved'}); }
-    if (path === '/auth/logout') { signed.delete(env); return json({signed_out: true}); }
+    if (path === '/admin/session/logout') { if (!signed.delete(env)) return json({detail: 'Not authenticated'}, 401); return json({signed_out: true}); }
     if (path.startsWith('/admin/') && !signed.has(env)) return json({detail: 'Not authenticated'}, 401);
     if (path === '/admin/overview') return json({users: {total: MEMBERS[env] + 2, members: MEMBERS[env], by_status: {approved: MEMBERS[env], pending: 1, declined: 0, suspended: 0},
       new_24h: 0, new_7d: 1, online_now: 1, active_24h: 2, documents: 3, questions: 12, demo_requests_pending: 0, demo_requests_total: 0},
@@ -44,7 +44,7 @@ async function twoEnvironments(page: Page, signedInto = ['prod', 'dev']) {
       vectors: {collection: `chunks_${env}`, status: 'green', points: 420}});
     return json({detail: 'Not Found'}, 404);
   });
-  return {log, delay};
+  return {log, delay, signed};
 }
 
 const membersTile = (page: Page) => page.locator('.adm-tile').filter({hasText: 'MEMBERS'}).locator('strong');
@@ -70,6 +70,30 @@ test('prod and dev admin sign-in stores no bearer token and cookie-authenticated
   const storage = await page.evaluate(() => [...Object.keys(localStorage), ...Object.keys(sessionStorage)]);
   expect(storage.filter(k => k.endsWith('.token'))).toEqual([]);
   expect(storage).toEqual(expect.arrayContaining(['citely.admin.prod.signedin', 'citely.admin.dev.signedin']));
+});
+
+test('the console has its own session: every call says it is the console, and signing out ends only that session', async ({page}) => {
+  const api = await twoEnvironments(page);
+  await page.goto('admin/#prod/overview');
+  await expect(membersTile(page)).toHaveText('120');
+  await page.getByRole('button', {name: 'Account for Prod'}).click();
+  await page.getByRole('menuitem', {name: 'Sign out of Prod'}).click();
+  await expect(page.getByRole('heading', {name: 'Sign in to Prod.'})).toBeVisible();
+  const prod = api.log.filter(c => c.env === 'prod');
+  expect(prod.filter(c => c.path === '/admin/session/logout' && c.method === 'POST')).toHaveLength(1);
+  expect(prod.filter(c => c.path === '/auth/logout')).toEqual([]);               // the workspace's session is never touched
+  expect(api.log.filter(c => c.client !== 'admin')).toEqual([]);
+});
+
+test('signing out after the console session already expired still ends at the sign-in screen', async ({page}) => {
+  const api = await twoEnvironments(page, ['prod']);
+  await page.goto('admin/#prod/overview');
+  await expect(membersTile(page)).toHaveText('120');
+  api.signed.delete('prod');                                 // the session expired on the server meanwhile
+  await page.getByRole('button', {name: 'Account for Prod'}).click();
+  await page.getByRole('menuitem', {name: 'Sign out of Prod'}).click();
+  await expect(page.getByRole('heading', {name: 'Sign in to Prod.'})).toBeVisible();
+  await expect(page.locator('.adm-problem[role=alert]')).toHaveCount(0);
 });
 
 test('switching to a prefetched environment shows its data at once, without waiting on its server', async ({page}) => {

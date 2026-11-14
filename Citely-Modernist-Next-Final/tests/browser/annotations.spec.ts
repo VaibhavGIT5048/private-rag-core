@@ -20,7 +20,7 @@ async function setup(page:Page,sources=[range('first',0,327),range('second',328,
   else if(path.endsWith('/notes/versions'))data=state.versions;
   else if(path.endsWith('/restore')){const n=Number(path.split('/').at(-2));state.note={...state.note,content:state.versions.find((v:any)=>v.revision===n).content,revision:state.note.revision+1};state.versions.unshift({...state.note,created_at:'2026-09-19'});data=state.note;}
   else if(path.endsWith('/notes')){if(state.failNotes){status=503;data={detail:'Notes loading failed'}}else if(req.method()==='PUT'){const body=req.postDataJSON();state.writes.push(body);if(body.expected_revision!==state.note.revision){status=409;data={detail:'These notes were changed elsewhere'}}else{state.note={...state.note,content:body.content,revision:state.note.revision+1};state.versions.unshift({...state.note,created_at:'2026-09-19',created_by:'test-owner'});data=state.note}}else data=state.note;}
-  else if(path==='/me')data={id:'test-owner',email:'test@example.com',status:'approved',is_admin:false};
+  else if(path==='/me')data={id:'test-owner',email:'test@example.com',status:'approved',is_admin:false,privacy_policy_accepted:true};
   else if(path==='/me/usage')data={limited:false};
   else if(path==='/me/presence')return route.fulfill({status:204});
   else throw Error('Unexpected API request '+path);

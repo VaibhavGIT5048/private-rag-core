@@ -17,8 +17,13 @@ test('a cookie environment sends the cookie and never a token, even if one is st
   for (const env of ['prod', 'dev']) {
     const a = requestAuth(env, 'stored-token');
     assert.equal(a.credentials, 'include', env);
-    assert.deepEqual(a.headers, {}, env);
+    assert.equal(a.headers.Authorization, undefined, env);
   }
+});
+
+test('a cookie environment says every call is the console, so the API keeps the console its own session', () => {
+  for (const env of ['prod', 'dev']) assert.deepEqual(requestAuth(env, null).headers, { 'X-Citely-Client': 'admin' }, env);
+  assert.equal(requestAuth('hack', null).headers['X-Citely-Client'], undefined);   // a Bearer environment has no cookie to keep apart
 });
 
 test('a Bearer environment sends its token and never the cookie', () => {

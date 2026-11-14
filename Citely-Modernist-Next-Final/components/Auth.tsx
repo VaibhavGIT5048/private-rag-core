@@ -710,7 +710,7 @@ export function ReviewStatus() {
             : <>We&rsquo;ll email you at <strong>{state.email}</strong> as soon as it&rsquo;s approved. Until then, try the interactive demo with sample files.</>}
         </p>
         <a className="btn primary submit-button" href={asset("/demo.html")}>Try the demo <span>↗</span></a>
-        {!declined && <button className="switch-mode" onClick={check} disabled={checking}>{checking ? "Checking…" : "Check again"}</button>}
+        <button className="switch-mode" onClick={check} disabled={checking}>{checking ? "Checking…" : "Check again"}</button>
         <button className="switch-mode" onClick={signOut}>Sign out</button>
       </>)}
       {loaderGone && <ErrorMessage error={error} />}

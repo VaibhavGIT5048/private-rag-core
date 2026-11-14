@@ -64,9 +64,11 @@ export const hasSession = (env: string) => {
   return sread(key(env, 'signedin')) === '1'
 }
 export const signOutOf = (env: string) => { setToken(env, null); swrite(key(env, 'signedin'), null); write(key(env, 'email'), null); forgetEnv(env) }
-/** Signs out here and, for a cookie environment, asks the API to clear the cookie. */
+/** Ends the console's session on the API (a cookie environment has its own logout, which never touches the
+ *  workspace's session), then here. A session the server already ended counts as signed out, not as an error. */
 export const logoutOf = async (env: AdminEnv) => {
-  await call(env, '/auth/logout', { method: 'POST' })
+  try { await call(env, usesCookie(env.id) ? '/admin/session/logout' : '/auth/logout', { method: 'POST' }) }
+  catch (e) { if (!(e instanceof AdminError && e.status === 401)) throw e }
   signOutOf(env.id)
 }
 export const emailFor = (env: string) => read(key(env, 'email'))
@@ -227,7 +229,6 @@ export function sharedNote(shared?: SharedToday, accountLimits?: { uploads?: num
 }
 
 export const api = {
-  me: (env: AdminEnv) => call<{ email: string; status: AccountStatus; is_admin: boolean }>(env, '/me'),
   // A sleeping server takes ~30 s to answer; pass a longer timeout to wait for it.
   health: (env: AdminEnv, timeout = 15_000) => call<any>(env, '/health', { auth: false, timeout }),
   overview: (env: AdminEnv) => call<any>(env, '/admin/overview'),

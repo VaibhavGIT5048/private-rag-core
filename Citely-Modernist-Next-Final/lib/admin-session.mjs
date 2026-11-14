@@ -7,9 +7,11 @@ export const COOKIE_ENVS = new Set(['prod', 'dev']);
 
 export const usesCookie = (envId) => COOKIE_ENVS.has(envId);
 
-/** The fetch options for one call. A cookie environment never gets a token, even one stored by an earlier version. */
+/** The fetch options for one call. A cookie environment never gets a token, even one stored by an earlier version,
+ *  and says the call is the console's: the API then gives the console its own cookie (sent only to /admin/*), so
+ *  the console and the workspace in one browser never share, replace or end each other's session. */
 export function requestAuth(envId, token) {
-  if (usesCookie(envId)) return { credentials: 'include', headers: {} };
+  if (usesCookie(envId)) return { credentials: 'include', headers: { 'X-Citely-Client': 'admin' } };
   return { credentials: 'omit', headers: {
     'X-Session-Transport': 'bearer',
     ...(token ? { Authorization: 'Bearer ' + token } : {}),

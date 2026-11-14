@@ -107,12 +107,6 @@ const bridge = {
   reachable = true;
   presence.beat();
   const profile = await bridge.read('profile');
-  const pending = JSON.parse(sessionStorage.getItem('citely.pending-profile') || 'null');
-  if(pending?.email === session.user.email) {
-   await bridge.write('profile',{name:pending.name},profile.revision);
-   sessionStorage.removeItem('citely.pending-profile');
-   return {...session.user,name:pending.name};
-  }
   return {...session.user,name:profile.value?.name || session.user.email.split('@')[0]};
  },
  async logout() { await adapter.signOut(); location.assign(asset('/signin/')); },
@@ -169,5 +163,7 @@ const bridge = {
 };
 (window as any).CitelyAPI = bridge;
 window.addEventListener('rag:signed-out',()=>location.replace(asset('/signin/')));
+// Another account signed in from another tab: everything open here belongs to the old one, so start again as the new one.
+window.addEventListener('rag:identity-changed',()=>location.reload());
 // Tells services/api that this page already redirects when the session ends.
 (window as any).__citelySignOutRedirects = true;

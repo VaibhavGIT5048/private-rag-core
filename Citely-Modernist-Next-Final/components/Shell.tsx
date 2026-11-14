@@ -115,6 +115,19 @@ export function Shell({ children }: { children: ReactNode }) {
       presence.stop();
     };
   }, [publicPage]);
+  // Every tab follows the session (services/api.ts): signed out anywhere means signed out here; another
+  // account signing in reloads this page as that account.
+  useEffect(() => {
+    if (publicPage) return;
+    const signedOut = () => { setSession(null); router.replace("/signin"); };
+    const otherAccount = () => window.location.reload();
+    window.addEventListener("rag:signed-out", signedOut);
+    window.addEventListener("rag:identity-changed", otherAccount);
+    return () => {
+      window.removeEventListener("rag:signed-out", signedOut);
+      window.removeEventListener("rag:identity-changed", otherAccount);
+    };
+  }, [publicPage, router]);
   const toggle = () => {
     const t = theme === "light" ? "dark" : "light";
     setTheme(t);

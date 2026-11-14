@@ -29,6 +29,8 @@ export type MockOptions = {
   categories?: Record<string, string>;
   /** Each upload job answers 'running' (no result yet) for this many status checks before it succeeds. */
   jobRunningPolls?: number;
+  /** Who GET /me says is signed in (the server's view; default u1, test@example.com, policy accepted). */
+  me?: {id?: string; email?: string; privacyAccepted?: boolean};
 };
 
 export async function mockApi(page: Page, opts: MockOptions = {}) {
@@ -142,7 +144,8 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
       status = opts.logoutStatus || 200;
       data = status < 300 ? {signed_out: true} : {detail: 'Could not end the server session.'};
     }
-    else if (path === '/me') data = {id: 'u1', email: 'test@example.com', status: account.status, is_admin: false};
+    else if (path === '/me') data = {id: opts.me?.id ?? 'u1', email: opts.me?.email ?? 'test@example.com', status: account.status, is_admin: false,
+      privacy_policy_accepted: opts.me?.privacyAccepted ?? true};
     else if (path === '/me/trusted-browsers' && method === 'GET') data = {items: account.trusted};
     else if (path.startsWith('/me/trusted-browsers/') && method === 'DELETE') { account.trusted = account.trusted.filter(b => b.id !== path.split('/').pop()); data = {removed: true}; }
     else if (path === '/me/sign-out-everywhere') { account.signedOutEverywhere++; account.trusted = []; account.trustedDevice = false; data = {signed_out: true}; }

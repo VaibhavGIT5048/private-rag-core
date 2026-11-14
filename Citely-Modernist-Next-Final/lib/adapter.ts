@@ -21,32 +21,41 @@ function browserLabel(): string {
  return os ? `${browser} on ${os}` : browser;
 }
 export type Connectivity = 'online' | 'degraded' | 'offline';
+type StoredUser = { id: string; email: string; status?: AccountStatus; privacyPolicyAccepted?: boolean };
+const asSession = (user: StoredUser): Session =>
+ ({ user: { id: user.id, email: user.email, status: user.status }, acceptedPrivacyVersion: user.privacyPolicyAccepted ? siteConfig.privacyVersion : undefined });
+/** Who is signed in is the server's answer: GET /me (identity, status, whether the current policy is accepted)
+ *  replaces this browser's stored record on every read. The record is only a cache for when the server can't
+ *  be asked right now (every request then checks the session again); a refusal ends the session. */
 export async function session(): Promise<Session | null> {
  try {
   // A token stored by an earlier version is traded once for the cookie. If the API cannot be reached it
   // stays stored for the next load, and the session below is not checked now.
   let reachable = true;
   try { await api.adoptStoredToken(); } catch { reachable = false; }
-  const user = JSON.parse(localStorage.getItem(STORAGE_KEYS.user) || 'null');
-  if (!user) return null;
-  // The cookie is invisible here, so the API says whether it still holds: a refusal ends the session
-  // (request() signs out on 401); an API that does not answer leaves the session as it was.
-  if (reachable) {
-   try { await api.getMe(); }
-   catch (e) { if (e instanceof api.ApiError && (e.status === 401 || e.status === 403)) return null; }
+  const cached: StoredUser | null = JSON.parse(localStorage.getItem(STORAGE_KEYS.user) || 'null');
+  if (!cached) return null;
+  if (!reachable) return asSession(cached);
+  let me;
+  try { me = await api.getMe(); }
+  catch (e) {
+   if (e instanceof api.ApiError && (e.status === 401 || e.status === 403)) return null;   // request() already ended a 401
+   return asSession(cached);
   }
-  return { user, acceptedPrivacyVersion: user.privacyPolicyAccepted ? siteConfig.privacyVersion : undefined };
+  const user: StoredUser = { id: me.id, email: me.email, status: me.status, privacyPolicyAccepted: me.privacy_policy_accepted === true };
+  localStorage.setItem(STORAGE_KEYS.user, JSON.stringify(user));
+  return asSession(user);
  } catch { return null; }
 }
 function store(payload: AuthTokenResponse): Session {
  if (BEARER_SESSION && !payload.access_token) throw Error('Sign-in did not complete. Please try again.');
- const user = { id: payload.user_id, email: payload.email, status: payload.status, privacyPolicyAccepted: payload.privacy_policy_accepted };
+ const user: StoredUser = { id: payload.user_id, email: payload.email, status: payload.status, privacyPolicyAccepted: payload.privacy_policy_accepted };
  localStorage.setItem(STORAGE_KEYS.user, JSON.stringify(user));
  if (BEARER_SESSION) localStorage.setItem(STORAGE_KEYS.jwt, payload.access_token!);
  else localStorage.removeItem(STORAGE_KEYS.jwt);
  // Delete the JavaScript-readable trusted-device credential left by older builds.
  localStorage.removeItem('citely.trusted-browsers.v1');
- return { user, acceptedPrivacyVersion: user.privacyPolicyAccepted ? siteConfig.privacyVersion : undefined };
+ return asSession(user);
 }
 function finish(payload: AuthTokenResponse): SignInResult {
  if (payload.code_required && payload.ticket)

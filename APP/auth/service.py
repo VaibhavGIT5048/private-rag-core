@@ -221,6 +221,11 @@ def decode_access_token(token: str) -> dict:
 
 
 SESSION_COOKIE = "citely_session"
+# The admin console's own session: set when a sign-in comes from the console (X-Citely-Client: admin), sent by
+# the browser only to /admin/*, and the only session /admin/* accepts. The workspace's cookie never opens the
+# console and the console's never opens the workspace, so the two never replace or end each other.
+ADMIN_SESSION_COOKIE = "citely_admin_session"
+ADMIN_PATH = "/admin"
 TRUSTED_BROWSER_COOKIE = "citely_trusted_browser"
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "[::1]"})
 
@@ -231,9 +236,21 @@ def bearer_token(headers) -> str | None:
     return value.strip() or None if scheme.lower() == "bearer" else None
 
 
+def _admin_route(request: Request) -> bool:
+    path = request.scope.get("path") or ""       # also read by the rate-limit key, which may see a bare request
+    return path == ADMIN_PATH or path.startswith(ADMIN_PATH + "/")
+
+
+def _console_session(request: Request) -> bool:
+    """Whether this request's session cookie is the console's: an /admin route, or a sign-in from the console."""
+    return _admin_route(request) or request.headers.get("x-citely-client", "").strip().lower() == "admin"
+
+
 def session_token(request: Request) -> str | None:
-    """The caller's session token: the Bearer header, else the session cookie. The header wins."""
-    return bearer_token(request.headers) or request.cookies.get(SESSION_COOKIE) or None
+    """The caller's session token: the Bearer header, else the cookie this route accepts (the console's on
+    /admin/*, the workspace's everywhere else). The header wins."""
+    cookie = ADMIN_SESSION_COOKIE if _admin_route(request) else SESSION_COOKIE
+    return bearer_token(request.headers) or request.cookies.get(cookie) or None
 
 
 def _cookie_secure(request: Request) -> bool:
@@ -246,14 +263,20 @@ def _cookie_secure(request: Request) -> bool:
     return not (request.url.scheme == "http" and request.url.hostname in _LOCAL_HOSTS)
 
 
+def _session_cookie_for(request: Request) -> tuple[str, str]:
+    return (ADMIN_SESSION_COOKIE, ADMIN_PATH) if _console_session(request) else (SESSION_COOKIE, "/")
+
+
 def set_session_cookie(response, request: Request, token: str) -> None:
-    """Host-only (no Domain), so dev and prod never share it."""
-    response.set_cookie(SESSION_COOKIE, token, max_age=JWT_EXPIRY_DAYS * 86400, path="/", httponly=True,
+    """Host-only (no Domain), so dev and prod never share it; the console's or the workspace's (see ADMIN_SESSION_COOKIE)."""
+    name, path = _session_cookie_for(request)
+    response.set_cookie(name, token, max_age=JWT_EXPIRY_DAYS * 86400, path=path, httponly=True,
                         secure=_cookie_secure(request), samesite="lax")
 
 
 def clear_session_cookie(response, request: Request) -> None:
-    response.delete_cookie(SESSION_COOKIE, path="/", httponly=True, secure=_cookie_secure(request), samesite="lax")
+    name, path = _session_cookie_for(request)
+    response.delete_cookie(name, path=path, httponly=True, secure=_cookie_secure(request), samesite="lax")
 
 
 def set_trusted_browser_cookie(response, request: Request, token: str, days: int) -> None:
@@ -289,11 +312,12 @@ _bearer_scheme = HTTPBearer(auto_error=False)
 # declined): enough to see its own status, nothing that touches documents.
 # Not /me/presence: only an approved account can be in the workspace, so a
 # pending, declined or suspended one never reports presence.
-ACCOUNT_OPEN_PATHS = frozenset({"/me", "/me/usage", "/me/sign-out-everywhere", "/auth/logout", "/auth/accept-privacy-policy", "/auth/session"})
+ACCOUNT_OPEN_PATHS = frozenset({"/me", "/me/usage", "/me/sign-out-everywhere", "/auth/logout", "/admin/session/logout",
+                                "/auth/accept-privacy-policy", "/auth/session"})
 
 # The one route a suspended account may reach: ending its own session. Without it the session is never
 # revoked on the server, and comes back to life if the account is reinstated.
-SUSPENDED_OPEN_PATHS = frozenset({"/auth/logout"})
+SUSPENDED_OPEN_PATHS = frozenset({"/auth/logout", "/admin/session/logout"})
 
 SUSPENDED_DETAIL = "This account is suspended. If you think this is a mistake, contact hello@citelyapp.tech."
 STATUS_DETAILS = {

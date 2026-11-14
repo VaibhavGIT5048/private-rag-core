@@ -464,7 +464,8 @@ def create_app() -> FastAPI:
         # PUT is what the workspace state store writes with; without it the
         # browser's preflight fails before the request is ever sent.
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
-        allow_headers=["Content-Type", "Authorization", "X-Request-ID", "X-OpenAI-Api-Key", "X-Check-Token", "X-Dev-Key", "X-Session-Transport"],
+        allow_headers=["Content-Type", "Authorization", "X-Request-ID", "X-OpenAI-Api-Key", "X-Check-Token", "X-Dev-Key", "X-Session-Transport",
+                       "X-Citely-Client"],     # the admin console's sign-ins get the console's own cookie (auth.ADMIN_SESSION_COOKIE)
         # Lets the workspace tell a demo limit apart from a rate limit (both 429).
         expose_headers=["X-Citely-Limit", "X-Citely-Account", "X-Request-ID"],
         # Every authenticated call needs a preflight, cached per address; the
@@ -629,8 +630,11 @@ def create_app() -> FastAPI:
 
     @app.get("/me")
     def me(current_user=Depends(get_current_user)) -> dict:
+        """Who this session is, as the server knows it now: the frontend's only source for identity, status and
+        whether the current privacy policy is accepted."""
         return {"id": current_user["id"], "email": current_user["email"], "status": current_user["status"],
-                "is_admin": ac.is_admin_email(current_user["email"])}
+                "is_admin": ac.is_admin_email(current_user["email"]),
+                "privacy_policy_accepted": db.has_accepted_privacy_policy(current_user, PRIVACY_POLICY_VERSION)}
 
     @app.get("/me/trusted-browsers")
     def my_trusted_browsers(current_user=Depends(get_current_user)) -> dict:
@@ -651,6 +655,9 @@ def create_app() -> FastAPI:
         request.state.trusted_browser_cookie = ""
         return {"signed_out": True}
 
+    # The workspace signs out with /auth/logout, the admin console with /admin/session/logout: each ends only its
+    # own session (the console's cookie is only sent to /admin/*, see auth.ADMIN_SESSION_COOKIE).
+    @app.post("/admin/session/logout")
     @app.post("/auth/logout")
     def logout(request: Request, current_user=Depends(get_current_user)) -> dict:
         token = auth.session_token(request)

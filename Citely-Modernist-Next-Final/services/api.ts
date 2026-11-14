@@ -131,6 +131,23 @@ function clearSession() {
   }
 }
 
+// Every tab of this browser follows the same session. The browser tells the other tabs when one of them
+// changes the stored record: removed means signed out ('rag:signed-out', as in this tab), a different
+// account means someone else signed in ('rag:identity-changed': the page reloads as that account).
+const userIdOf = (raw: string | null): string | null => {
+  try { return raw ? (JSON.parse(raw)?.id ?? null) : null } catch { return null }
+}
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', event => {
+    if (event.storageArea !== localStorage || (event.key !== null && event.key !== STORAGE_KEYS.user)) return
+    let now: string | null = null
+    try { now = userIdOf(localStorage.getItem(STORAGE_KEYS.user)) } catch { /* private browsing */ }
+    const before = event.key === null ? null : userIdOf(event.oldValue)
+    if (!now) { if (before || event.key === null) window.dispatchEvent(new Event('rag:signed-out')) }
+    else if (now !== before) window.dispatchEvent(new Event('rag:identity-changed'))
+  })
+}
+
 export async function request<T>(path: string, opts: RequestOptions): Promise<T> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), opts.timeout)
@@ -405,8 +422,9 @@ export function resendLoginCode(ticket: string) {
   })
 }
 
+/** Who this session is, as the server knows it now: the only source for identity, status and policy acceptance. */
 export function getMe() {
-  return request<{ id: string; email: string; status: AccountStatus; is_admin: boolean }>(ROUTES.me, {
+  return request<{ id: string; email: string; status: AccountStatus; is_admin: boolean; privacy_policy_accepted: boolean }>(ROUTES.me, {
     headers: authHeaders(),
     timeout: TIMEOUTS.auth,
   })

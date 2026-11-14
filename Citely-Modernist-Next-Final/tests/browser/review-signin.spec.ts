@@ -76,12 +76,9 @@ for (const [status, heading] of [['pending', 'Your account is under review.'], [
     await page.waitForURL(/\/review\/?/);
     await expect(page.getByRole('heading', {name: heading})).toBeVisible();
     await expect(page.getByRole('link', {name: /Try the demo/})).toHaveAttribute('href', /demo\.html$/);
-    if (status === 'pending') {
-      await expect(page.locator('.review-page')).toContainText('test@example.com');
-      await expect(page.getByRole('button', {name: 'Check again'})).toBeVisible();
-    } else {
-      await expect(page.getByRole('button', {name: 'Check again'})).toHaveCount(0);
-    }
+    if (status === 'pending') await expect(page.locator('.review-page')).toContainText('test@example.com');
+    // Both can ask again: a declined account may be approved later, and must not need a reload to see it.
+    await expect(page.getByRole('button', {name: 'Check again'})).toBeVisible();
     await page.getByRole('button', {name: 'Sign out'}).click();
     await page.waitForURL(/\/signin\/?/);
   });
