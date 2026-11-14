@@ -962,14 +962,19 @@ window.addEventListener('beforeunload',e=>{if(dirty&&!leavingConfirmed){e.preven
 window.addEventListener('keydown',e=>{if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='s'&&deskId&&!guest){e.preventDefault();saveChanges()}if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='a'&&!deskId&&['home','overview'].includes(view)&&!['INPUT','TEXTAREA'].includes(document.activeElement?.tagName)&&!$('#modal').open){e.preventDefault();selection=new Set(placeDocs().map(d=>d.id));render()}});
 function mapCitations(sources,fallback){return R.uniqueCitations(sources.map((c,i)=>({...c,evidence_role:c.evidence_role||'legacy-context',offset_unit:c.offset_unit||'codepoint',docId:c.document_id||c.docId||fallback,page:Number(c.page)||Number(c.page_number)||1,citation_id:c.citation_id||'legacy-'+(c.document_id||c.docId||fallback)+'-'+(c.page||1)+'-'+(c.chunk_id??i)})));}
 
-async function syncDocuments(pending){const documents=await (pending||window.CitelyAPI.documents()),owned=new Map(documents.map(d=>[d.id,d])),seen=new Set();for(const d of documents)originalInfo.set(d.id,{has:!!d.has_original,compatible:d.original_compatible!==false});for(const w of catalog.orgs.flatMap(o=>o.spaces)){w.docs=w.docs.filter(d=>owned.has(d.id)||d.jobId);for(const d of w.docs){const real=owned.get(d.id);if(!real)continue;Object.assign(d,{name:real.filename,pages:real.pages||1,status:'Ready',ingestedAt:real.ingested_at});autoCategory(d,real.category_label);seen.add(d.id)}}const target=space();for(const d of documents){if(!seen.has(d.id)){const entry={id:d.id,name:d.filename,ingestedAt:d.ingested_at,pages:d.pages||1,size:'—',kind:'document',status:'Ready',folder:null,added:new Date(d.ingested_at).toLocaleDateString()};autoCategory(entry,d.category_label);target.docs.push(entry)}}await saveCatalog();}
+// A row that still holds a job asks the server how that job ended (the server keeps jobs): finished means the row
+// becomes that document, so it is never listed twice; failed shows why. A job the server no longer knows is failed.
+async function resolvePendingUploads(){for(const w of catalog.orgs.flatMap(o=>o.spaces))for(const d of w.docs){if(!d.jobId)continue;let job;try{job=await window.CitelyAPI.job(d.jobId)}catch(e){if(e?.status===404){d.status='Failed';d.uploadError='The server no longer knows this upload. Upload it again.'}continue}if(job.status==='succeeded'&&job.result?.document_id){const key=d.id;Object.assign(d,{id:job.result.document_id,pages:job.result.pages||d.pages,status:'Ready',uploadError:''});delete d.jobId;delete d.uploadNote;for(const c of w.collections||[])c.documentIds=(c.documentIds||[]).map(id=>id===key?d.id:id)}else if(job.status==='failed'){d.status='Failed';d.uploadError=job.error||'The upload failed.'}}}
+async function syncDocuments(pending){await resolvePendingUploads();const documents=await (pending||window.CitelyAPI.documents()),owned=new Map(documents.map(d=>[d.id,d])),seen=new Set();for(const d of documents)originalInfo.set(d.id,{has:!!d.has_original,compatible:d.original_compatible!==false});for(const w of catalog.orgs.flatMap(o=>o.spaces)){w.docs=w.docs.filter(d=>owned.has(d.id)||d.jobId);for(const d of w.docs){const real=owned.get(d.id);if(!real)continue;Object.assign(d,{name:real.filename,pages:real.pages||1,status:'Ready',ingestedAt:real.ingested_at});autoCategory(d,real.category_label);seen.add(d.id)}}const target=space();for(const d of documents){if(!seen.has(d.id)){const entry={id:d.id,name:d.filename,ingestedAt:d.ingested_at,pages:d.pages||1,size:'—',kind:'document',status:'Ready',folder:null,added:new Date(d.ingested_at).toLocaleDateString()};autoCategory(entry,d.category_label);target.docs.push(entry)}}await saveCatalog();}
 const uploadControllers=new Map();let uploadSpace=null,uploadsStopped=false;
 function stopUploadChecks(){uploadsStopped=true;for(const c of uploadControllers.values())c.abort();uploadControllers.clear()}
 window.addEventListener('pagehide',stopUploadChecks);window.addEventListener('rag:signed-out',stopUploadChecks);
+// Restored by Back (the back-forward cache): the checks stopped by pagehide start again for every upload still under way.
+window.addEventListener('pageshow',e=>{if(!e.persisted)return;uploadsStopped=false;uploadSpace=null;syncUploadScope()});
 function syncUploadScope(){
  if(uploadSpace===currentSpace||uploadsStopped)return;
  for(const c of uploadControllers.values())c.abort();uploadControllers.clear();uploadSpace=currentSpace;
- queueMicrotask(()=>{if(uploadsStopped)return;for(const d of space().docs){if(d.jobId&&['Queued','Processing'].includes(d.status)&&!d.uploadError)void processUpload(d,null,currentSpace)}});
+ queueMicrotask(()=>{if(uploadsStopped)return;for(const d of space().docs){if(d.jobId&&['Queued','Processing'].includes(d.status))void processUpload(d,null,currentSpace)}});
 }
 function patchUploadRow(d,spaceId,previousId=d.id){
  if(previousId!==d.id&&selection.delete(previousId))selection.add(d.id);
@@ -983,24 +988,30 @@ async function processUpload(d,file,spaceId=currentSpace){
  if(uploadControllers.has(d.id)||uploadsStopped||spaceId!==currentSpace)return;
  const key=d.id,controller=new AbortController();uploadControllers.set(key,controller);d.uploadError='';
  const active=()=>!controller.signal.aborted&&!uploadsStopped&&currentSpace===spaceId;
+ let ready=false;   // once the server has the document, a later failure (saving this list) never makes it Failed
  try{
   // The row's own id doubles as the upload's id, so a resend after a timeout
   // finds the job the server already has instead of ingesting twice.
   let job=d.jobId?{job_id:d.jobId,status:d.status==='Processing'?'running':'queued'}:await (file?.sampleId?window.CitelyAPI.startSample(file.sampleId,controller.signal,d.id,note=>{if(active()){d.uploadNote=note;patchUploadRow(d,spaceId)}}):window.CitelyAPI.startUpload(file,controller.signal,d.id,note=>{if(active()){d.uploadNote=note;patchUploadRow(d,spaceId)}}));
   delete d.uploadNote;
   if(!active())return;
-  d.jobId=job.job_id;await saveCatalog();
+  // Saving the job id only lets a reload find the job again: if that save fails, the upload goes on (the next save
+  // carries the id) rather than stopping while the server keeps working on it.
+  d.jobId=job.job_id;try{await saveCatalog()}catch(saveError){d.uploadNote='Uploading. This list will be saved again shortly ('+saveError.message+').';patchUploadRow(d,spaceId)}
   const result=await window.CitelyAPI.pollUpload(job,{signal:controller.signal,
    onStatus:job=>{if(!active())return;d.status=job.status==='queued'?'Queued':job.status==='failed'?'Failed':job.status==='succeeded'?'Ready':'Processing';patchUploadRow(d,spaceId);},
    onError:message=>{if(active()){d.uploadError=message;patchUploadRow(d,spaceId);}}});
   if(!active())return;
-  window.CitelyAPI.pendingFiles.delete(key);Object.assign(d,{id:result.document_id,pages:result.pages,status:'Ready',uploadError:''});autoCategory(d,result.category_label);delete d.jobId;
+  window.CitelyAPI.pendingFiles.delete(key);Object.assign(d,{id:result.document_id,pages:result.pages,status:'Ready',uploadError:''});autoCategory(d,result.category_label);delete d.jobId;ready=true;
   for(const c of spaceIn(catalog,spaceId)?.collections||[])c.documentIds=(c.documentIds||[]).map(id=>id===key?d.id:id);
   patchUploadRow(d,spaceId,key);await saveCatalog();void refreshUsage();if(viewerFor(d))void refreshOriginalInfo();if(active())toast('Document ready to chat.');
- }catch(e){void refreshUsage();if(active()){delete d.uploadNote;if(!d.jobId)d.status='Failed';d.uploadError=e.message;patchUploadRow(d,spaceId);try{await saveCatalog()}catch(saveError){d.uploadError+=' '+saveError.message;patchUploadRow(d,spaceId)}}}
+ }catch(e){void refreshUsage();if(active()){delete d.uploadNote;if(!d.jobId&&!ready)d.status='Failed';d.uploadError=ready?'Ready, but this list could not be saved: '+e.message:e.message;patchUploadRow(d,spaceId);try{await saveCatalog()}catch(saveError){d.uploadError+=' '+saveError.message;patchUploadRow(d,spaceId)}}}
  finally{if(uploadControllers.get(key)===controller)uploadControllers.delete(key);}
 }
-async function retryUpload(id){const d=doc(id),file=window.CitelyAPI.pendingFiles.get(id);if(!d)return;if(!d.jobId&&!file){uploadModal();return}if(d.status==='Failed')delete d.jobId;await processUpload(d,file)}
+async function retryUpload(id){const d=doc(id),file=window.CitelyAPI.pendingFiles.get(id);if(!d)return;if(d.status==='Failed')delete d.jobId;
+ // The file is gone (the page was reloaded): this row can't be sent again, so it makes way for the file, picked again.
+ if(!d.jobId&&!file){const w=space();w.docs=w.docs.filter(x=>x!==d);render();void saveCatalog().catch(()=>{});uploadModal();return}
+ await processUpload(d,file)}
 function conversationId(){return currentSpace+':'+desk.id}
 function chatSnapshot(){const {notes,...chat}=work;return chat}
 function paintPageText(){const container=$('[data-page-text]'),d=activeDoc(),page=d&&pageFor(d.id,currentPage);if(container&&page)R.paintRanges(container,page,tempCitations.filter(c=>c.docId===d.id&&c.page===currentPage&&(c.evidence_role==='cited'||c.citation_id===activeCitationId)),savedAnnotations.filter(a=>a.document_id===d.id&&a.page_number===currentPage),activeCitationId)}

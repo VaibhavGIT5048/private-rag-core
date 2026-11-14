@@ -15,7 +15,6 @@ import httpx
 from fastapi.testclient import TestClient
 
 from APP import db
-from APP.ops import jobs
 from APP import main as main_module
 from APP.auth import get_current_user
 from APP.ops.health import DependencyMonitor
@@ -209,10 +208,6 @@ class BoundedIngestTests(unittest.TestCase):
             f.result(5)
         self.assertEqual(in_flight, main_module.INGEST_CONCURRENCY)
         self.assertEqual(peak, main_module.INGEST_CONCURRENCY)
-
-    def test_queued_jobs_stay_queued_until_a_worker_starts_them(self):
-        job = jobs.job_store.create("owner-q", "x.pdf")
-        self.assertEqual(job.status, jobs.QUEUED)
 
 
 if __name__ == "__main__":

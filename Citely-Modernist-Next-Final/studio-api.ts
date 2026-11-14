@@ -160,6 +160,8 @@ const bridge = {
   {signal,onWait,isTransient:(e:unknown) => { const t = e instanceof api.ApiError && e.isTransient; if (t) markServerUnknown(); return t; },
    reachable:({signal}:{signal?:AbortSignal}) => ensureReachable({signal})})),
  pollUpload: (job:any,options:any) => pollUpload(job,api.getIngestJob,{timeout:TIMEOUTS.ingest,...options}),
+ // How one upload job ended (the server keeps jobs, so this works after a reload too).
+ job: (jobId:string) => api.getIngestJob(jobId),
 };
 (window as any).CitelyAPI = bridge;
 window.addEventListener('rag:signed-out',()=>location.replace(asset('/signin/')));

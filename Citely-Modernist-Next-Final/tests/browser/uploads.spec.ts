@@ -89,3 +89,96 @@ test('no samples: the section is left out; samples that fail to load say so', as
   await page.locator('[data-upload]').first().click();
   await expect(page.locator('#sample-list')).toHaveText('Samples couldn’t load: Samples are unavailable right now.');
 });
+
+test('a document the server finished stays Ready even when saving the list fails', async ({page}) => {
+  await mockApi(page);
+  let saves = 0, refused = false;
+  // The save that records the finished document (the row says Ready) is refused, once.
+  await page.route(/127\.0\.0\.1:8000\/state\/catalog$/, r => {
+    const body = r.request().postData() || '';
+    if (r.request().method() === 'PUT') saves++;
+    if (r.request().method() === 'PUT' && !refused && body.includes('Deck 1.txt') && /"status":"Ready"/.test(body.split('Deck 1.txt')[1] || '')) {
+      refused = true;
+      return r.fulfill({status: 500, json: {detail: 'Could not save'}});
+    }
+    return r.fallback();
+  });
+  await page.goto('studio.html?space=org');
+  await expect(page.locator('#file-search')).toBeVisible();
+  await upload(page, 1);
+  await expect(row(page, 'Deck 1.txt').locator('.status')).toHaveText(/Ready/, {timeout: 20000});
+  await expect.poll(() => refused).toBe(true);
+  await expect(row(page, 'Deck 1.txt').locator('.status')).toHaveText(/Ready/);
+  await expect(page.locator('.status.failed')).toHaveCount(0);
+});
+
+test('an upload that finished while this tab was away shows up once after a reload', async ({page}) => {
+  const opts = {jobRunningPolls: 1000};
+  const api = await mockApi(page, opts);
+  await page.goto('studio.html?space=org');
+  await expect(page.locator('#file-search')).toBeVisible();
+  await upload(page, 1);
+  await expect(row(page, 'Deck 1.txt').locator('.status')).toHaveText(/Processing|Queued/, {timeout: 20000});
+  await expect.poll(() => JSON.stringify(api.records.get('catalog')?.value || {})).toContain('jobId');
+  opts.jobRunningPolls = 0;                                          // the server finishes it while the tab is away
+  const jobId = /"jobId":"([^"]+)"/.exec(JSON.stringify(api.records.get('catalog')!.value))![1];
+  await page.evaluate(id => fetch('http://127.0.0.1:8000/ingest/jobs/' + id).then(r => r.text()), jobId);
+  await page.reload();
+  await expect(row(page, 'Deck 1.txt').locator('.status')).toHaveText(/Ready/, {timeout: 20000});
+  await expect(row(page, 'Deck 1.txt')).toHaveCount(1);
+});
+
+test('retrying a failed upload after a reload asks for the file again, never sends nothing', async ({page}) => {
+  const api = await mockApi(page, {jobFailsFor: ['Deck 1.txt']});
+  await page.goto('studio.html?space=org');
+  await expect(page.locator('#file-search')).toBeVisible();
+  await upload(page, 1);
+  await expect(row(page, 'Deck 1.txt').locator('.status')).toHaveText(/Failed/, {timeout: 20000});
+  await page.reload();
+  await expect(row(page, 'Deck 1.txt').locator('.status')).toHaveText(/Failed/, {timeout: 20000});
+  const posts = api.log.filter(r => r.path === '/ingest/async').length;
+  await row(page, 'Deck 1.txt').getByRole('button', {name: /Retry/}).click();
+  await expect(page.locator('#upload-input')).toBeAttached();
+  await expect(page.locator('#modal')).toBeVisible();
+  expect(api.log.filter(r => r.path === '/ingest/async').length).toBe(posts);
+});
+
+test('uploads stopped when the page was put away resume when it comes back', async ({page}) => {
+  const opts = {jobRunningPolls: 1000};
+  await mockApi(page, opts);
+  await page.goto('studio.html?space=org');
+  await expect(page.locator('#file-search')).toBeVisible();
+  await upload(page, 1);
+  await expect(row(page, 'Deck 1.txt').locator('.status')).toHaveText(/Processing|Queued/, {timeout: 20000});
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', {persisted: true})));
+  opts.jobRunningPolls = 0;
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', {persisted: true})));
+  await expect(row(page, 'Deck 1.txt').locator('.status')).toHaveText(/Ready/, {timeout: 20000});
+});
+
+test('an upload refused by the demo limit says so', async ({page}) => {
+  await mockApi(page, {uploadLimit: {header: 'uploads', message: 'You have used all 3 uploads in this demo.'}});
+  await page.goto('studio.html?space=org');
+  await expect(page.locator('#file-search')).toBeVisible();
+  await upload(page, 1);
+  await expect(page.getByText('You have used all 3 uploads in this demo.').first()).toBeVisible({timeout: 20000});
+});
+
+test('an upload goes on to Ready even when saving its job id to the list fails', async ({page}) => {
+  await mockApi(page);
+  let refused = false;
+  await page.route(/127\.0\.0\.1:8000\/state\/catalog$/, r => {
+    if (r.request().method() === 'PUT' && !refused && (r.request().postData() || '').includes('"jobId"')) {
+      refused = true;
+      return r.fulfill({status: 500, json: {detail: 'Could not save'}});
+    }
+    return r.fallback();
+  });
+  await page.goto('studio.html?space=org');
+  await expect(page.locator('#file-search')).toBeVisible();
+  await upload(page, 1);
+  await expect.poll(() => refused).toBe(true);
+  await expect(row(page, 'Deck 1.txt').locator('.status')).toHaveText(/Ready/, {timeout: 20000});
+  await expect(page.locator('.status.failed')).toHaveCount(0);
+});
+

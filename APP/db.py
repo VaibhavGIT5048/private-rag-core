@@ -179,6 +179,24 @@ CREATE TABLE IF NOT EXISTS storage_ledger (
     reserved INTEGER NOT NULL DEFAULT 0
 );
 
+-- Upload jobs (APP/ops/jobs.py): the status is the whole state machine, moved only by compare-and-set there.
+-- created_at/updated_at are epoch seconds. One live job per (owner, client key): a retried request finds it.
+CREATE TABLE IF NOT EXISTS ingest_jobs (
+    id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    client_key TEXT,
+    status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'succeeded', 'failed')),
+    result TEXT,
+    error TEXT,
+    usage_day TEXT,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ingest_jobs_live_key ON ingest_jobs(owner_id, client_key)
+    WHERE client_key IS NOT NULL AND status <> 'failed';
+CREATE INDEX IF NOT EXISTS idx_ingest_jobs_status ON ingest_jobs(status, updated_at);
+
 CREATE TABLE IF NOT EXISTS storage_reservations (
     id TEXT PRIMARY KEY,
     owner_id TEXT NOT NULL,
@@ -893,9 +911,11 @@ def documents_to_categorize(limit: int = 50) -> list[Row]:
 
 
 def get_document(document_id: str, owner_id: str) -> Row | None:
+    """A ready document of this owner. One still ingesting is never served (nor queried, nor deleted by a request):
+    it either becomes ready or is removed by its ingest's own cleanup or, after a restart, interrupted_ingests."""
     with _connect() as conn:
         return conn.execute(
-            "SELECT * FROM documents WHERE id = ? AND owner_id = ?", (document_id, owner_id)
+            "SELECT * FROM documents WHERE id = ? AND owner_id = ? AND status = 'ready'", (document_id, owner_id)
         ).fetchone()
 
 
@@ -1381,6 +1401,17 @@ def _commit_reservation(conn: pg.Conn, reservation_id: str) -> None:
     conn.execute("DELETE FROM storage_reservations WHERE id = ?", (reservation_id,))
 
 
+def interrupted_ingests(started_at: float) -> list[Row]:
+    """Documents still ingesting from before this process started (`started_at`, epoch seconds): their ingest can never
+    finish, so the caller removes them with their storage reservation. Ingests of this process are left alone."""
+    since = datetime.fromtimestamp(started_at, timezone.utc).isoformat()
+    with _connect() as conn:
+        return conn.execute(
+            "SELECT d.id, d.owner_id, r.id AS reservation_id FROM documents d "
+            "LEFT JOIN storage_reservations r ON r.document_id = d.id "
+            "WHERE d.status = 'ingesting' AND d.ingested_at < ? ORDER BY d.id", (since,)).fetchall()
+
+
 def discard_ingesting_document(document_id: str, owner_id: str) -> None:
     """Removes the row of an ingest that failed before becoming ready. Nothing
     can reference it yet (it was never listed), so no children exist."""
@@ -1399,7 +1430,7 @@ ACCOUNT_STATUSES = ("pending", "approved", "declined", "suspended")
 
 # Tables holding one owner's data, child tables before their parents so a
 # delete never trips a foreign key.
-_OWNER_TABLES = ("annotations", "chat_turns", "answer_cache", "user_state", "usage_totals", "storage_reservations",
+_OWNER_TABLES = ("annotations", "chat_turns", "answer_cache", "user_state", "usage_totals", "storage_reservations", "ingest_jobs",
                  "storage_ledger", "extraction_cache", "documents")
 _USER_TABLES = ("otp_codes", "password_reset_tokens", "auth_identities", "trusted_browsers", "revoked_sessions")
 

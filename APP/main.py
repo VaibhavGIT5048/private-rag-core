@@ -294,6 +294,19 @@ _SPOOL_PREFIXES = ("citely-upload-", "citely-sample-")
 _LEFTOVER_AFTER_SECONDS = 3600
 
 
+def _recover_interrupted_uploads(service) -> None:
+    """Uploads the previous process left half done can never finish (their worker is gone): the documents are removed
+    with their vectors, files and storage reservation, the jobs failed and the uploads given back (APP/ops/jobs.py)."""
+    started = activity.STARTED_AT.timestamp()
+    with db.as_service():
+        documents = db.interrupted_ingests(started)
+        for row in documents:
+            service._discard_failed_ingest(row["id"], row["owner_id"], row["reservation_id"])
+        failed = jobs.recover_interrupted(started)
+    if documents or failed:
+        logger.warning("interrupted_uploads_recovered", documents=len(documents), jobs=failed)
+
+
 def sweep_leftover_uploads(folder: str | None = None) -> int:
     """Removes upload and sample spools left by a process that stopped mid-job.
     Only ones older than an hour: a job still running elsewhere keeps its file."""
@@ -320,6 +333,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         logger.warning("leftover_uploads_removed", count=leftovers)
     service = RAGService()
     app.state.rag_service = service
+    _recover_interrupted_uploads(service)
     from APP.extraction.worker import Worker, enabled
     app.state.evidence_worker = Worker(service) if enabled() else None
     if app.state.evidence_worker:
@@ -757,7 +771,7 @@ def create_app() -> FastAPI:
         except BaseException:
             os.unlink(spool_path)
             raise
-        job, created = job_store.create_once(owner_id, filename, client_upload_id)
+        job, created = job_store.create_once(owner_id, filename, client_upload_id, usage_day=day)
         if not created:
             # A retry of an upload that already arrived: report that job, ingest
             # nothing, and don't count it twice.
@@ -771,7 +785,10 @@ def create_app() -> FastAPI:
                 _ingest(job)
 
         def _ingest(job) -> None:
-            job_store.mark(job.id, jobs.RUNNING)
+            if not job_store.mark(job.id, jobs.RUNNING):
+                # Already failed before a worker got to it (and its upload given back): nothing to do.
+                os.unlink(spool_path)
+                return
             work = usage.track()
             try:
                 with open(spool_path, "rb") as fh:
@@ -785,7 +802,8 @@ def create_app() -> FastAPI:
                     quality_threshold=INGEST_QUALITY_THRESHOLD,
                     max_pages=usage.max_pages() if limited else None,
                 )
-                job_store.mark(job.id, jobs.SUCCEEDED, result=result.model_dump())
+                if not job_store.mark(job.id, jobs.SUCCEEDED, result=result.model_dump()):
+                    logger.warning("ingest_finished_after_its_job_failed", job_id=job.id)
             except Exception as exc:  # noqa: BLE001 — surfaced via job.error
                 logger.exception("ingest_job_failed", job_id=job.id)
                 usage.release(current_user, usage.UPLOAD, day, work)   # given back only if no paid work had started

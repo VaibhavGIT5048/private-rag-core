@@ -1,36 +1,41 @@
-"""In-process job store for long-running ingests.
+"""Upload jobs: an explicit state machine kept in PostgreSQL (table ingest_jobs).
 
-Why this exists: a 44-page PDF ingests in ~93s and a 180-page one takes
-several minutes, while Azure Container Apps' ingress cuts requests at ~240s by
-default. Phase 3's parser router adds per-file OCR round-trips on top, so the
-synchronous path only gets slower. Returning a job id immediately decouples
-ingest duration from any HTTP timeout.
+Why jobs exist: a long document takes minutes to ingest, longer than any HTTP request should wait, so an upload
+returns a job id at once and the client polls it.
 
-Deliberately in-memory, not in the database: jobs are ephemeral progress state, worth
-nothing after a restart, and the app already runs at maxReplicas 1 so there's
-no second process to share them with. If replicas ever go above 1, this must
-move into the database — a job created on one replica is invisible to another.
+    queued -> running -> succeeded
+    queued -> failed,  running -> failed
+
+TRANSITIONS is the whole machine and `mark` the only way to move a job: a compare-and-set on the current status, so
+a job never goes backwards and never leaves succeeded or failed. Every non-terminal state has an exit:
+recover_interrupted (at startup) fails the jobs the previous process left and gives their uploads back, and a job
+still unfinished after JOB_STALE_SECONDS is failed when it is next read. Jobs live in the database, so a restart
+never turns a job a client is polling into a 404.
 """
 
 from __future__ import annotations
 
-import threading
+import json
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 from uuid import uuid4
 
-# Terminal states are the ones a client can stop polling on.
+from APP import db
+
 QUEUED = "queued"
 RUNNING = "running"
 SUCCEEDED = "succeeded"
 FAILED = "failed"
 TERMINAL = {SUCCEEDED, FAILED}
+# target -> the statuses it may come from.
+TRANSITIONS = {RUNNING: (QUEUED,), SUCCEEDED: (RUNNING,), FAILED: (QUEUED, RUNNING)}
 
-# Keep finished jobs around long enough for a client to read the result, then
-# drop them so a long-lived process doesn't accumulate them forever.
-RETENTION_SECONDS = 3600
-MAX_JOBS = 500
+# Finished jobs are kept long enough for a client to read the result (and for a reload to find it), then dropped.
+RETENTION_SECONDS = 24 * 3600
+# No ingest runs this long; a job still unfinished after it was stopped by something no code path saw.
+JOB_STALE_SECONDS = 2 * 3600
+INTERRUPTED = "This upload stopped before it finished (the server restarted). Please upload it again."
 
 
 @dataclass
@@ -38,97 +43,110 @@ class Job:
     id: str
     owner_id: str
     filename: str
-    # The client's own id for this upload, so a retried request (the first one
-    # timed out, but may have arrived) finds this job instead of ingesting twice.
-    client_key: str | None = None
-    status: str = QUEUED
-    result: dict[str, Any] | None = None
-    error: str | None = None
-    created_at: float = field(default_factory=time.time)
-    updated_at: float = field(default_factory=time.time)
+    client_key: str | None
+    status: str
+    result: dict[str, Any] | None
+    error: str | None
+    created_at: float
+    updated_at: float
+
+    @classmethod
+    def from_row(cls, row) -> "Job":
+        return cls(id=row["id"], owner_id=row["owner_id"], filename=row["filename"], client_key=row["client_key"],
+                   status=row["status"], result=json.loads(row["result"]) if row["result"] else None, error=row["error"],
+                   created_at=row["created_at"], updated_at=row["updated_at"])
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "job_id": self.id,
-            "status": self.status,
-            "filename": self.filename,
-            "result": self.result,
-            "error": self.error,
-            "created_at": self.created_at,
-            "updated_at": self.updated_at,
-        }
+        return {"job_id": self.id, "status": self.status, "filename": self.filename, "result": self.result,
+                "error": self.error, "created_at": self.created_at, "updated_at": self.updated_at}
+
+
+def _row(conn, job_id: str):
+    return conn.execute("SELECT * FROM ingest_jobs WHERE id = ?", (job_id,)).fetchone()
 
 
 class JobStore:
-    def __init__(self) -> None:
-        self._jobs: dict[str, Job] = {}
-        self._by_key: dict[tuple[str, str], str] = {}
-        self._lock = threading.Lock()
-
     def create(self, owner_id: str, filename: str) -> Job:
         return self.create_once(owner_id, filename, None)[0]
 
-    def create_once(self, owner_id: str, filename: str, client_key: str | None) -> tuple[Job, bool]:
-        """Returns (job, created). With a client_key already seen for this owner,
-        returns that job instead — unless it failed, in which case a retry is a
-        genuine new attempt."""
-        with self._lock:
-            if client_key:
-                existing = self._jobs.get(self._by_key.get((owner_id, client_key), ""))
-                if existing is not None and existing.status != FAILED:
-                    return existing, False
-            job = Job(id=str(uuid4()), owner_id=owner_id, filename=filename, client_key=client_key)
-            self._jobs[job.id] = job
-            if client_key:
-                self._by_key[(owner_id, client_key)] = job.id
-            self._evict_locked()
-        return job, True
+    def create_once(self, owner_id: str, filename: str, client_key: str | None, *,
+                    usage_day: str | None = None) -> tuple[Job, bool]:
+        """Returns (job, created). With a client_key this owner already used, returns that job instead, unless it
+        failed (a retry of a failed upload is a genuine new attempt). A unique index keeps two requests with one key,
+        arriving together, to one job. `usage_day` is the day the upload was counted on, so it can be given back."""
+        now = time.time()
+        with db._connect() as conn:
+            conn.execute("DELETE FROM ingest_jobs WHERE status IN ('succeeded', 'failed') AND updated_at < ?",
+                         (now - RETENTION_SECONDS,))
+        if client_key:
+            existing = self._live_with_key(owner_id, client_key)
+            if existing is not None:
+                return existing, False
+        job_id = str(uuid4())
+        try:
+            with db._connect() as conn:
+                conn.execute("INSERT INTO ingest_jobs (id, owner_id, filename, client_key, status, usage_day, created_at, updated_at) "
+                             "VALUES (?, ?, ?, ?, 'queued', ?, ?, ?)", (job_id, owner_id, filename, client_key, usage_day, now, now))
+                return Job.from_row(_row(conn, job_id)), True
+        except db.IntegrityError:          # the same key, created a moment ago by a request arriving together
+            existing = self._live_with_key(owner_id, client_key) if client_key else None
+            if existing is None:
+                raise
+            return existing, False
+
+    @staticmethod
+    def _live_with_key(owner_id: str, client_key: str) -> Job | None:
+        with db._connect() as conn:
+            row = conn.execute("SELECT * FROM ingest_jobs WHERE owner_id = ? AND client_key = ? AND status <> 'failed'",
+                               (owner_id, client_key)).fetchone()
+        return Job.from_row(row) if row else None
 
     def get(self, job_id: str, owner_id: str) -> Job | None:
-        """Owner-scoped on purpose: a job id must not be a capability that
-        leaks another user's filenames or ingest results.
-        """
-        with self._lock:
-            job = self._jobs.get(job_id)
-            if job is None or job.owner_id != owner_id:
-                return None
-            return job
+        """Owner-scoped on purpose: a job id must not be a capability that leaks another user's filenames or results.
+        A job left unfinished for too long is failed here, so a client never polls it forever."""
+        with db._connect() as conn:
+            row = conn.execute("SELECT * FROM ingest_jobs WHERE id = ? AND owner_id = ?", (job_id, owner_id)).fetchone()
+        if row is None:
+            return None
+        if row["status"] not in TERMINAL and row["updated_at"] < time.time() - JOB_STALE_SECONDS:
+            _fail_and_refund(row)
+            with db._connect() as conn:
+                row = _row(conn, job_id)
+        return Job.from_row(row)
 
-    def mark(self, job_id: str, status: str, *, result: dict | None = None, error: str | None = None) -> None:
-        with self._lock:
-            job = self._jobs.get(job_id)
-            if job is None:
-                return
-            job.status = status
-            job.updated_at = time.time()
-            if result is not None:
-                job.result = result
-            if error is not None:
-                job.error = error
+    def mark(self, job_id: str, status: str, *, result: dict | None = None, error: str | None = None) -> bool:
+        """Moves a job along TRANSITIONS. False (and nothing changes) when the job is not in a status `status` may
+        come from: unknown, already finished, or moved by someone else first."""
+        sources = TRANSITIONS.get(status, ())
+        if not sources:                         # nothing ever moves back to queued
+            return False
+        marks = ", ".join("?" for _ in sources)
+        with db._connect() as conn:
+            moved = conn.execute(
+                f"UPDATE ingest_jobs SET status = ?, result = COALESCE(?, result), error = COALESCE(?, error), updated_at = ? "
+                f"WHERE id = ? AND status IN ({marks})",
+                (status, json.dumps(result) if result is not None else None, error, time.time(), job_id, *sources)).rowcount
+        return moved == 1
 
-    def _evict_locked(self) -> None:
-        now = time.time()
-        stale = [
-            jid for jid, j in self._jobs.items()
-            if j.status in TERMINAL and (now - j.updated_at) > RETENTION_SECONDS
-        ]
-        for jid in stale:
-            self._forget_locked(jid)
 
-        # Hard cap as a backstop if retention alone isn't keeping up: drop the
-        # oldest terminal jobs first, never anything still in flight.
-        if len(self._jobs) > MAX_JOBS:
-            finished = sorted(
-                (j for j in self._jobs.values() if j.status in TERMINAL),
-                key=lambda j: j.updated_at,
-            )
-            for job in finished[: len(self._jobs) - MAX_JOBS]:
-                self._forget_locked(job.id)
+def _fail_and_refund(row) -> bool:
+    """Fails one unfinished job and gives its upload back (the person got no document for it)."""
+    with db._connect() as conn:
+        moved = conn.execute("UPDATE ingest_jobs SET status = 'failed', error = ?, updated_at = ? "
+                             "WHERE id = ? AND status IN ('queued', 'running')", (INTERRUPTED, time.time(), row["id"])).rowcount
+    if moved == 1 and row["usage_day"]:
+        db.release_usage(row["owner_id"], "upload", day=row["usage_day"])
+    return moved == 1
 
-    def _forget_locked(self, job_id: str) -> None:
-        job = self._jobs.pop(job_id, None)
-        if job is not None and job.client_key and self._by_key.get((job.owner_id, job.client_key)) == job_id:
-            del self._by_key[(job.owner_id, job.client_key)]
+
+def recover_interrupted(started_at: float) -> int:
+    """At startup: every job the previous process left queued or running can never finish (its worker is gone), so it
+    fails and its upload is given back. Jobs of this process (touched since `started_at`) are left alone. Returns how
+    many were failed; a second run finds none."""
+    with db._connect() as conn:
+        rows = conn.execute("SELECT * FROM ingest_jobs WHERE status IN ('queued', 'running') AND updated_at < ?",
+                            (started_at,)).fetchall()
+    return sum(_fail_and_refund(row) for row in rows)
 
 
 job_store = JobStore()

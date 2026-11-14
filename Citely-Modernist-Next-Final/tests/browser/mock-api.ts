@@ -29,6 +29,10 @@ export type MockOptions = {
   categories?: Record<string, string>;
   /** Each upload job answers 'running' (no result yet) for this many status checks before it succeeds. */
   jobRunningPolls?: number;
+  /** Upload jobs for these file names end 'failed' instead of succeeding. */
+  jobFailsFor?: string[];
+  /** POST /ingest/async answers 429 with this demo limit (X-Citely-Limit). */
+  uploadLimit?: {header: string; message: string};
   /** Who GET /me says is signed in (the server's view; default u1, test@example.com, policy accepted). */
   me?: {id?: string; email?: string; privacyAccepted?: boolean};
 };
@@ -71,6 +75,7 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
     if (failPrefix && method === 'GET') { failed.add(failPrefix); return route.fulfill({status: 503, json: {detail: 'Temporarily unavailable'}}); }
 
     if (path === '/ingest/async' && method === 'POST') {
+      if (opts.uploadLimit) return route.fulfill({status: 429, contentType: 'application/json', headers: {'X-Citely-Limit': opts.uploadLimit.header, 'Access-Control-Expose-Headers': 'X-Citely-Limit'}, body: JSON.stringify({detail: opts.uploadLimit.message})});
       const form = req.postData() || '';
       const key = /name="client_upload_id"\r\n\r\n([^\r]*)/.exec(form)?.[1] || 'none-' + uploadCalls;
       const filename = /filename="([^"]*)"/.exec(form)?.[1] || 'upload';
@@ -99,6 +104,7 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
       const job = [...jobs.values()].find(j => j.id === path.slice('/ingest/jobs/'.length));
       if (!job) return route.fulfill({status: 404, json: {detail: 'Job not found'}});
       if ((job.polls = (job.polls || 0) + 1) <= (opts.jobRunningPolls || 0)) return route.fulfill({status: 200, json: {job_id: job.id, status: 'running', filename: job.filename, created_at: 0, updated_at: 0}});
+      if (opts.jobFailsFor?.includes(job.filename)) return route.fulfill({status: 200, json: {job_id: job.id, status: 'failed', filename: job.filename, error: 'No text could be extracted.', created_at: 0, updated_at: 0}});
       if (!docs.some(d => d.id === job.doc)) docs.push({id: job.doc, filename: job.filename, pages: 1, ingested_at: '2026-10-04', ...tagged(job.filename)});
       return route.fulfill({status: 200, json: {job_id: job.id, status: 'succeeded', filename: job.filename, result: {document_id: job.doc, pages: 1, ...tagged(job.filename)}, created_at: 0, updated_at: 0}});
     }

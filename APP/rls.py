@@ -14,7 +14,7 @@ _TENANT = "owner_id = current_setting('app.tenant_id', true)"
 # Rows with an owner_id column.
 OWNED = ("documents", "answer_cache", "chat_turns", "annotations", "notes", "user_state", "storage_ledger",
          "storage_reservations", "usage_totals", "usage_account_daily", "evidence_files", "extraction_cache",
-         "extraction_charges")
+         "extraction_charges", "ingest_jobs")
 # Rows reached through a parent: visible only when the parent row is (the parent's policy applies inside).
 CHILD = {
     "note_revisions": "EXISTS (SELECT 1 FROM notes p WHERE p.id = note_revisions.note_id)",
