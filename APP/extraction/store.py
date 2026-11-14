@@ -42,6 +42,9 @@ CREATE TABLE IF NOT EXISTS extraction_charges (
  created REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS extraction_charge_cache ON extraction_charges(owner_id,cache_key,state);
+-- 'pending' was a dead end for jobs; it is the visible, retryable 'failed' now (see JOB_MOVES).
+UPDATE evidence_regions SET state='failed' WHERE state='pending';
+UPDATE evidence_jobs SET state='failed' WHERE state='pending';
 CREATE TABLE IF NOT EXISTS extraction_cache (
  owner_id TEXT NOT NULL, cache_key TEXT NOT NULL, result TEXT NOT NULL, created REAL NOT NULL,
  PRIMARY KEY(owner_id,cache_key)
@@ -237,32 +240,86 @@ def cache(owner,document,key,result):
                      (owner,key,json.dumps(result),time.time(),document,owner))
 
 
+# The job machine. Each state, and the states it may be entered from; move_job is the only writer of a job's
+# state, and writes its region's state from it (indexed_pending reads as done) in the same transaction.
+# indexed_pending -> done for a whole document is publish()/settle_jobs(), the same move in bulk.
+JOB_MOVES = {
+    'running': ('queued',),                       # claimed by a worker
+    'indexed_pending': ('running',),              # text recorded, waiting to be published
+    'done': ('indexed_pending',),
+    'blocked': ('running',),                      # stopped before anything was sent (no credentials, a cap)
+    'failed': ('running',),                       # anything else, including an uncertain request; never resent by itself
+    'queued': ('blocked', 'done', 'failed'),      # the person asks again
+}
+
+
+def move_job(conn, job_id, to, *, error=None, mode=None) -> bool:
+    """Moves one job to `to` if its current state allows it; returns whether it moved."""
+    if to not in JOB_MOVES:
+        raise ValueError(f'Unknown evidence job state: {to}')
+    allowed = JOB_MOVES[to]
+    row = conn.execute(f"UPDATE evidence_jobs SET state=?,error=?,updated=? WHERE id=? AND state IN ({','.join('?' * len(allowed))}) "
+                       "RETURNING region_id", (to, error, time.time(), job_id, *allowed)).fetchone()
+    if row is None:
+        return False
+    region_state = 'done' if to == 'indexed_pending' else to
+    if mode is None:
+        conn.execute('UPDATE evidence_regions SET state=?,error=? WHERE id=?', (region_state, error, row['region_id']))
+    else:
+        conn.execute('UPDATE evidence_regions SET state=?,error=?,mode=? WHERE id=?', (region_state, error, mode, row['region_id']))
+    return True
+
+
 def claim():
     with db._immediate() as conn:
         row=conn.execute("""SELECT j.*,r.location,r.asset_path,r.asset_hash,r.mode,f.owner_id
           FROM evidence_jobs j JOIN evidence_regions r ON r.id=j.region_id JOIN evidence_files f ON f.document_id=j.document_id
           JOIN documents d ON d.id=j.document_id WHERE j.state='queued' AND d.status='ready' ORDER BY j.updated LIMIT 1""").fetchone()
-        if not row: return None
-        conn.execute("UPDATE evidence_jobs SET state='running',updated=? WHERE id=?",(time.time(),row['id']))
-        conn.execute("UPDATE evidence_regions SET state='running' WHERE id=?",(row['region_id'],))
+        if not row or not move_job(conn, row['id'], 'running'): return None
     return dict(row)
 
 
-def finish(job, state, error=None):
+def finish(job, state, error=None) -> bool:
+    """Ends the worker's run of a job. Refused (False) when the job is no longer running, e.g. it was found
+    interrupted meanwhile: a late worker never undoes that."""
     with db._immediate() as conn:
-        conn.execute('UPDATE evidence_jobs SET state=?,error=?,updated=? WHERE id=?',(state,error,time.time(),job['id']))
-        conn.execute('UPDATE evidence_regions SET state=?,error=? WHERE id=?',('done' if state=='indexed_pending' else state,error,job['region_id']))
+        moved = move_job(conn, job['id'], state, error=error)
+    if not moved:
+        import logging
+        logging.getLogger(__name__).warning('Evidence job %s was no longer running; its result was not applied', job['id'])
+    return moved
 
 
-def recover():
-    """After a restart. The worker marks a charge pending BEFORE it sends the
-    request, so a charge still 'reserved' was never sent: it is released. A
-    running job may have been sent: its charge is already pending (counted),
-    and the job is never resent automatically."""
+def requeue(document, mode, region_id=None) -> int:
+    """The person asks again: blocked, done and failed jobs of a document (or one region) go back to the queue.
+    An uncertain charge for the same picture still blocks a second paid request (reserve refuses it)."""
     with db._immediate() as conn:
-        conn.execute("UPDATE evidence_regions SET state='pending',error='Processing was interrupted; billing may be pending.' WHERE id IN (SELECT region_id FROM evidence_jobs WHERE state='running')")
-        conn.execute("UPDATE evidence_jobs SET state='pending' WHERE state='running'")
-        conn.execute("UPDATE extraction_charges SET state='released' WHERE state='reserved'")
+        query = "SELECT id FROM evidence_jobs WHERE document_id=? AND state IN ('blocked','done','failed')"
+        args = [document]
+        if region_id:
+            query += ' AND region_id=?'; args.append(region_id)
+        moved = sum(move_job(conn, row['id'], 'queued', mode=mode) for row in conn.execute(query, args).fetchall())
+        # Jobs still waiting take the new mode too (not a state move).
+        conn.execute("UPDATE evidence_regions SET mode=? WHERE id IN (SELECT region_id FROM evidence_jobs WHERE document_id=? AND state='queued')"
+                     + (' AND id=?' if region_id else ''), (mode, document, *([region_id] if region_id else [])))
+        return moved
+
+
+# A job running longer than this was interrupted (a crash or restart): well past the provider's timeout.
+JOB_STALE_SECONDS = 1800
+# A charge is marked pending right before its request is sent, so one still reserved after this was never sent.
+RESERVED_STALE_SECONDS = 600
+
+
+def reconcile(now: float | None = None) -> None:
+    """Gives interrupted work an end, by age, so it is safe with several replicas (a live job elsewhere is
+    younger than the limit). An interrupted job may have been sent: it fails and is never resent by itself;
+    its charge, already pending, stays counted. A charge never sent is released."""
+    now = now or time.time()
+    with db._immediate() as conn:
+        for row in conn.execute("SELECT id FROM evidence_jobs WHERE state='running' AND updated < ?", (now - JOB_STALE_SECONDS,)).fetchall():
+            move_job(conn, row['id'], 'failed', error='Processing was interrupted. Its charge, if it was sent, is kept. Retry to process it again.')
+        conn.execute("UPDATE extraction_charges SET state='released' WHERE state='reserved' AND created < ?", (now - RESERVED_STALE_SECONDS,))
 
 
 # How long a charge may stay uncertain before it is settled as billed.

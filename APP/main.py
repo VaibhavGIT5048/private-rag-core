@@ -1765,15 +1765,7 @@ def create_app() -> FastAPI:
             inventory=inspect(raw,row['filename'])
             _,_,chunks=service._load_document_artifacts(document_id,current_user['id'])
             persist(current_user['id'],document_id,raw,row['filename'],inventory,chunks)
-        with db._immediate() as conn:
-            # A request whose bill is uncertain must never be automatically retried.
-            query="SELECT j.id,r.id AS region FROM evidence_jobs j JOIN evidence_regions r ON r.id=j.region_id WHERE j.document_id=? AND j.state IN ('queued','blocked','done')"
-            args=[document_id]
-            if region_id: query+=' AND r.id=?'; args.append(region_id)
-            rows=conn.execute(query,args).fetchall()
-            for item in rows:
-                conn.execute("UPDATE evidence_jobs SET state='queued',error=NULL WHERE id=?",(item['id'],))
-                conn.execute("UPDATE evidence_regions SET state='queued',mode=?,error=NULL WHERE id=?",(mode,item['region']))
+        store.requeue(document_id, mode, region_id)
         return store.status(current_user['id'],document_id)
 
     @app.get("/documents/{document_id}/pages", response_model=list[DocumentPage])
