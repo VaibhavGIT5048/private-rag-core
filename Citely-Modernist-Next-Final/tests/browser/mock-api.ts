@@ -212,7 +212,8 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
 
 export async function signedIn(page: Page) {
   await page.addInitScript(() => {
-    localStorage.setItem('rag.user', JSON.stringify({id: 'test-owner', email: 'test@example.com', privacyPolicyAccepted: true}));
+    // The same account GET /me answers with (u1): a different id is another account, and every tab reloads as it.
+    localStorage.setItem('rag.user', JSON.stringify({id: 'u1', email: 'test@example.com', privacyPolicyAccepted: true}));
   });
 }
 
