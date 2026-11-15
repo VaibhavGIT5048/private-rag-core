@@ -3,7 +3,7 @@
 // it stays usable. Both answers are the same size and style. "Cookie settings" in the footer opens it again.
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { CONSENT_CHANGED, CONSENT_OPEN, readConsent, saveConsent } from "@/lib/consent.mjs";
+import { CONSENT_OPEN, onConsentChange, readConsent, saveConsent } from "@/lib/consent.mjs";
 
 export function CookieNotice() {
   const [open, setOpen] = useState(false);
@@ -11,16 +11,14 @@ export function CookieNotice() {
     setOpen(readConsent() === "unset");
     const show = () => setOpen(true);
     window.addEventListener(CONSENT_OPEN, show);
-    return () => window.removeEventListener(CONSENT_OPEN, show);
+    // Answered in another tab: this one stops asking.
+    const stop = onConsentChange((consent) => { if (consent !== "unset") setOpen(false); });
+    return () => { window.removeEventListener(CONSENT_OPEN, show); stop(); };
   }, []);
   if (!open) return null;
   const choose = (choice: "essential" | "analytics") => {
-    const counting = !!document.querySelector("script[data-cf-beacon]");
-    saveConsent(choice);
-    window.dispatchEvent(new Event(CONSENT_CHANGED));
+    saveConsent(choice);           // what the choice switches on or off follows from it (lib/beacon.mjs)
     setOpen(false);
-    // The visit counter, once loaded, cannot be unloaded: leave it by loading the page afresh.
-    if (choice === "essential" && counting) window.location.reload();
   };
   return (
     <section className="consent-notice" role="region" aria-label="Cookies and storage" data-testid="consent-notice">

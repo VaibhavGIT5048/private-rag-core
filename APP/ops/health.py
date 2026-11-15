@@ -31,11 +31,21 @@ from APP.ops import metrics, throttle
 
 logger = logging.getLogger("rag_api.health")
 
+# The readiness answer is derived on every read from the dependencies' states, never stored: starting (some not yet
+# known, none down), ready (all up), degraded (any down).
+READINESS = ("starting", "ready", "degraded")
+
 STALE_FACTOR = 2.0
 # A probe that has not answered within this long counts as "down". Without it
 # a hung chat completion (the client's own timeout is 10 minutes) kept every
 # dependency "starting", and /ready said not-ready for as long as it hung.
 PROBE_TIMEOUT_SECONDS = 10.0
+
+
+def readiness_of(states: list[str]) -> str:
+    if all(s == "up" for s in states):
+        return "ready"
+    return "degraded" if any(s == "down" for s in states) else "starting"
 
 
 def _probe_qdrant(service: Any) -> bool:
@@ -119,11 +129,4 @@ class DependencyMonitor:
                 state = "unknown"
             dependencies[name] = {"state": state, "checked_at": r["checked_at"], "age_s": age}
 
-        states = [d["state"] for d in dependencies.values()]
-        if all(s == "up" for s in states):
-            readiness = "ready"
-        elif any(s == "down" for s in states):
-            readiness = "degraded"
-        else:
-            readiness = "starting"
-        return {"readiness": readiness, "dependencies": dependencies}
+        return {"readiness": readiness_of([d["state"] for d in dependencies.values()]), "dependencies": dependencies}

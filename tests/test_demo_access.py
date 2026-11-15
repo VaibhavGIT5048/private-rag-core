@@ -3,11 +3,11 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from fastapi import HTTPException
 from unittest.mock import patch, Mock
 from fastapi.testclient import TestClient
 from APP import db, auth
 from APP.main import app, limiter
-from tests.signup_helpers import SIGNUP_ID
 
 class DemoAccessTests(unittest.TestCase):
     def setUp(self):
@@ -22,9 +22,9 @@ class DemoAccessTests(unittest.TestCase):
         db.init_db(); limiter.reset(); self.client = TestClient(app)
         self.payload = {'name':'Test Person','email':'visitor@example.com','phone':'+91 9876543210','comment':'Review research documents'}
 
-    def test_direct_signup_creates_no_account_until_the_code(self):
-        with patch('APP.main.otp_email.send_otp_email'):
-            response = self.client.post('/auth/signup', json={"signup_id": SIGNUP_ID, 'email':'visitor@example.com','password':'Velvet-Harbor-73x'})
+    def test_direct_signup_creates_no_account_until_the_link_is_used(self):
+        with patch('APP.main.otp_email.send_signup_link_email'):
+            response = self.client.post('/auth/signup', json={'email':'visitor@example.com'})
         self.assertEqual(response.status_code, 201)
         self.assertIsNone(db.get_user_by_email('visitor@example.com'))
 
@@ -59,6 +59,34 @@ class DemoAccessTests(unittest.TestCase):
         self.assertEqual(response.status_code, 202)
         return response.json()
 
+    def test_a_repeated_pending_request_does_not_tell_the_admin_again_or_look_different(self):
+        with patch('APP.main.deliver_demo_request') as told:
+            first = self.client.post('/demo-requests', json=self.payload)
+            second = self.client.post('/demo-requests', json={**self.payload, 'email': 'Visitor@Example.com'})   # the same inbox
+            other = self.client.post('/demo-requests', json={**self.payload, 'email': 'someone.else@example.com'})
+        self.assertEqual((first.status_code, second.status_code, other.status_code), (202, 202, 202))
+        self.assertEqual(set(first.json()), set(second.json()))                  # the answer does not reveal the repeat
+        self.assertEqual(told.call_count, 2)                                      # told once for each inbox, not each press
+        self.assertNotEqual(first.json()['check_token'], second.json()['check_token'])   # each requester still has a ticket of their own
+        pending = [r['email'] for r in db.list_demo_requests('pending')]
+        self.assertEqual(sorted(pending), ['someone.else@example.com', 'visitor@example.com'])   # the admin sees each inbox once
+
+    def test_a_notice_that_failed_is_sent_again_by_the_next_try(self):
+        with patch('APP.main.deliver_demo_request', side_effect=HTTPException(status_code=503, detail="down")):
+            self.assertEqual(self.client.post('/demo-requests', json=self.payload).status_code, 503)
+        with patch('APP.main.deliver_demo_request') as told:
+            self.assertEqual(self.client.post('/demo-requests', json=self.payload).status_code, 202)
+        self.assertEqual(told.call_count, 1)                                      # the admin was never told, so this one tells them
+
+    def test_a_declined_address_gets_the_same_answer_as_any_other_and_is_told_nothing_extra(self):
+        self._file_request()
+        db.mark_demo_requests('visitor@example.com', 'declined')
+        with patch('APP.main.deliver_demo_request') as told:
+            again = self.client.post('/demo-requests', json=self.payload)
+        self.assertEqual(again.status_code, 202)
+        self.assertEqual(set(again.json()), {'detail', 'request_id', 'check_token'})
+        self.assertEqual(told.call_count, 1)                                      # a new request after a decline is a new request
+
     def test_a_request_hands_back_a_private_token_and_stores_only_its_hash(self):
         body = self._file_request()
         self.assertTrue(body['request_id']); self.assertGreaterEqual(len(body['check_token']), 24)
@@ -69,21 +97,24 @@ class DemoAccessTests(unittest.TestCase):
     def test_the_requester_can_check_status_and_sees_it_change_on_approval(self):
         body = self._file_request()
         url, headers = f"/demo-requests/{body['request_id']}/status", {'X-Check-Token': body['check_token']}
-        self.assertEqual(self.client.get(url, headers=headers).json(), {'status': 'pending'})
+        self.assertEqual(self.client.get(url, headers=headers).json(), {'status': 'pending', 'decided_at': None})
         with patch('APP.accounts.demo_access.send_access_approved_email'):
             from APP.accounts.demo_access import approve_email
             approve_email('visitor@example.com')
-        self.assertEqual(self.client.get(url, headers=headers).json(), {'status': 'approved'})
+        self.assertEqual(self.client.get(url, headers=headers).json()['status'], 'approved')
 
     def test_a_declined_request_reports_declined(self):
         body = self._file_request()
         db.mark_demo_requests('visitor@example.com', 'declined')
-        self.assertEqual(self.client.get(f"/demo-requests/{body['request_id']}/status", headers={'X-Check-Token': body['check_token']}).json(), {'status': 'declined'})
+        got = self.client.get(f"/demo-requests/{body['request_id']}/status", headers={'X-Check-Token': body['check_token']}).json()
+        self.assertEqual(got['status'], 'declined')
+        self.assertEqual(got['decided_at'], db.get_demo_request(body['request_id'])['decided_at'])   # when it was decided: the page's "ask again after"
+        self.assertTrue(got['decided_at'])
 
     def test_an_already_approved_address_is_approved_at_once(self):
         db.approve_access('visitor@example.com')
         body = self._file_request()
-        self.assertEqual(self.client.get(f"/demo-requests/{body['request_id']}/status", headers={'X-Check-Token': body['check_token']}).json(), {'status': 'approved'})
+        self.assertEqual(self.client.get(f"/demo-requests/{body['request_id']}/status", headers={'X-Check-Token': body['check_token']}).json()['status'], 'approved')
 
     def test_the_browser_may_send_the_check_token_header(self):
         # The site calls this from another origin, so the server must allow the custom header
@@ -154,7 +185,7 @@ class DesignedEmailTest(unittest.TestCase):
 
     def test_every_email_has_a_plain_text_part_and_location(self):
         from APP.auth import email_templates as t
-        for text in (t.otp_plaintext('123456'), t.reset_password_plaintext('https://x/r'), t.oauth_only_reset_plaintext(),
+        for text in (t.signup_link_plaintext('https://x/l'), t.login_code_plaintext('123456'), t.reset_password_plaintext('https://x/r'), t.oauth_only_reset_plaintext(),
                      t.access_approved_plaintext(email='a@b.co'), t.access_request_plaintext(name='A', email='a@b.co', phone='1', reason='r', review_url=None)):
             self.assertIn('Dwarka, New Delhi', text)
             self.assertNotIn('MRIIRS', text)

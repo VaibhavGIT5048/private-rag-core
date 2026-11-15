@@ -4,12 +4,13 @@
 // console signs in to each separately and labels everything with where it
 // came from. Only the Citely admin account gets past the server's checks.
 
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
 import { ThemeButton } from "./Shell";
 import CitelyLoader from "./CitelyLoader";
 import { asset } from "@/lib/config";
 import { AdminError, FRESH_MS, adminEnvs, api, cached, emailFor, enterCode, googleCallback, googleEnabled, googleUrl, load, remember, resendCode,
-  signIn, logoutOf, hasSession, sharedNote, type AdminEnv } from "@/lib/admin";
+  signIn, logoutOf, hasSession, onSignedOut, sharedNote, type AdminEnv } from "@/lib/admin";
+import { envTransition, eventForFailure, initialEnvState, rebaseForm } from "@/lib/admin-console.mjs";
 import { whilePresent } from "@/lib/presence.mjs";
 import { capacityGuide, formatMb } from "@/lib/capacity.mjs";
 
@@ -59,7 +60,7 @@ const EVENT_LABELS: Record<string, string> = {
   "server.start": "Server started", "admin.approve": "Approved", "admin.decline": "Declined", "admin.suspend": "Suspended", "admin.unsuspend": "Unsuspended",
   "admin.delete": "Account deleted", "admin.approve_request": "Request approved", "admin.revoke_browsers": "Browsers revoked",
   "admin.sample_added": "Sample added", "admin.sample_deleted": "Sample deleted", "email.failed": "Email not delivered",
-  "auth.signup_refused": "Sign-up refused", "demo.request_refused": "Demo request refused", "admin.password_reset": "Reset link sent",
+  "auth.signup_refused": "Sign-up refused", "demo.request_refused": "Demo request refused", "admin.password_reset": "Reset link sent", "auth.password_reset_requested": "Reset link requested", "auth.password_reset": "Password reset", "account.privacy_accepted": "Privacy policy accepted",
   "admin.limits_changed": "Limits changed", "admin.usage_reset": "Account limits reset", "admin.daily_reset": "Today's shared count cleared", "question.unanswered": "Not enough information (not counted)", "question.unverified": "Answer not verified (not counted)", "admin.uptime_check": "Uptime checked",
   "admin.notified": "Admin notification", "admin.notification_test": "Test notification requested",
 };
@@ -165,7 +166,7 @@ type Challenge = { ticket: string; sentTo: string };
 function SignInPanel({ env, onDone, initial = null }: { env: AdminEnv; onDone: () => void; initial?: Challenge | null }) {
   const [email, setEmail] = useState(emailFor(env.id) || ""), [password, setPassword] = useState(""),
     [challenge, setChallenge] = useState<Challenge | null>(initial),
-    [code, setCode] = useState(""), [trust, setTrust] = useState(true), [busy, setBusy] = useState(false), [error, setError] = useState("");
+    [code, setCode] = useState(""), [trust, setTrust] = useState(false),   /* never trusted unless asked */ [busy, setBusy] = useState(false), [error, setError] = useState("");
   const run = async (fn: () => Promise<void>) => { setBusy(true); setError(""); try { await fn(); } catch (e) { setError((e as Error).message); } finally { setBusy(false); } };
   const after = (step: any) => { if (step.done) onDone(); else { setChallenge({ ticket: step.ticket, sentTo: step.sentTo }); setCode(""); } };
   const submit = (e: FormEvent) => { e.preventDefault(); return run(async () => after(await signIn(env, email.trim(), password))); };
@@ -223,6 +224,7 @@ const view = {
   requests: (env: AdminEnv): View<{ items: any[] }> => ({ key: `${env.id}:requests`, load: () => api.demoRequests(env) }),
   samples: (env: AdminEnv): View<{ items: any[] }> => ({ key: `${env.id}:samples`, load: () => api.samples(env) }),
   database: (env: AdminEnv): View => ({ key: `${env.id}:database`, load: () => api.database(env) }),
+  categorization: (env: AdminEnv): View => ({ key: `${env.id}:categorization`, load: () => api.categorization(env) }),
   server: (env: AdminEnv): View => ({ key: `${env.id}:server`, load: () => api.server(env) }),
   uptime: (env: AdminEnv): View => ({ key: `${env.id}:uptime`, load: () => api.uptime(env) }),
   // A server from before admin notifications has no such endpoint: "absent", shown as nothing.
@@ -258,6 +260,36 @@ function useLoad<T>(v: View<T>, deps: unknown[]) {
   const reload = useCallback(() => run(true), [run]);
   useEffect(() => { void run(false); }, [run]);
   return { data, error, busy, reload, setData };
+}
+
+/** Which rows have a request on its way, each on its own: one row finishing never re-enables another,
+ *  and a row already busy refuses a second click (it can't send the same change twice). */
+// Rows with a change on its way, kept outside any one section (scope: environment and section), so leaving the
+// section and coming back mid-request still shows the row busy and refuses a second click. When a row's change
+// ends, the section showing that scope now (not the one that started it, which may be gone) reloads its list.
+const rowsInFlight = new Set<string>();
+const rowListeners = new Set<(finished?: string) => void>();
+let rowsVersion = 0;
+const rowsChanged = (finished?: string) => { rowsVersion++; rowListeners.forEach((f) => f(finished)); };
+function useRowBusy(scope: string, onSettled: () => unknown) {
+  const settled = useRef(onSettled);
+  settled.current = onSettled;
+  const subscribe = useCallback((notify: () => void) => {
+    const listener = (finished?: string) => { notify(); if (finished === scope) void settled.current(); };
+    rowListeners.add(listener);
+    return () => { rowListeners.delete(listener); };
+  }, [scope]);
+  const version = useSyncExternalStore(subscribe, () => rowsVersion, () => rowsVersion);
+  const busy = useMemo<ReadonlySet<string>>(
+    () => new Set([...rowsInFlight].filter((k) => k.startsWith(scope + "|")).map((k) => k.slice(scope.length + 1))),
+    [scope, version]);
+  const run = useCallback(async (id: string, fn: () => Promise<void>) => {
+    const key = scope + "|" + id;
+    if (rowsInFlight.has(key)) return;
+    rowsInFlight.add(key); rowsChanged();
+    try { await fn(); } finally { rowsInFlight.delete(key); rowsChanged(scope); }
+  }, [scope]);
+  return { busy, run };
 }
 
 // ---- admin notifications ---------------------------------------------------------------
@@ -487,7 +519,14 @@ function Traffic({ env }: { env: AdminEnv }) {
 function Limits({ env }: { env: AdminEnv }) {
   const { data, error, reload, setData } = useLoad(view.limits(env), [env.id]);
   const [form, setForm] = useState<any>(null), [saving, setSaving] = useState(false), [note, setNote] = useState("");
-  useEffect(() => { if (data) setForm(data.limits); }, [data]);
+  // A refresh never replaces what the admin has edited and not saved: fields left alone follow the server.
+  const base = useRef<any>(null);
+  useEffect(() => {
+    if (!data) return;
+    const from = base.current;
+    base.current = data.limits;
+    setForm((f: any) => rebaseForm(f, from, data.limits));
+  }, [data]);
   if (error) return <Problem error={error} retry={reload} />;
   if (!data || !form) return <Loading />;
   const changed = JSON.stringify(form) !== JSON.stringify(data.limits);
@@ -501,7 +540,14 @@ function Limits({ env }: { env: AdminEnv }) {
   );
   const save = async (e: FormEvent) => {
     e.preventDefault(); setSaving(true); setNote("");
-    try { const r = await api.saveLimits(env, form); setData(r); setNote("Saved. The new limits apply straight away."); }
+    const sent = form;
+    try {
+      const r = await api.saveLimits(env, sent);
+      // What the server saved replaces what was sent; anything typed while saving stays.
+      setForm((f: any) => rebaseForm(f, sent, r.limits));
+      base.current = r.limits;
+      setData(r); setNote("Saved. The new limits apply straight away.");
+    }
     catch (err) { setNote((err as Error).message); } finally { setSaving(false); }
   };
   const daily = form.period === "daily";
@@ -734,11 +780,11 @@ function Users({ env, pendingOnly = false, onNotices }: { env: AdminEnv; pending
   useEffect(() => { const t = setTimeout(() => setDebounced(query), 300); return () => clearTimeout(t); }, [query]);
   const { data, error, busy, reload } = useLoad(view.users(env, debounced, status), [env.id, debounced, status]);
   useLiveRefresh(reload);
-  const [rowBusy, setRowBusy] = useState<string | null>(null), [note, setNote] = useState("");
-  const quick = async (id: string, action: string, done: string) => {
-    setRowBusy(id); setNote("");
-    try { await api.setStatus(env, id, action); setNote(done); await reload(); } catch (e) { setNote((e as Error).message); } finally { setRowBusy(null); }
-  };
+  const rows = useRowBusy(env.id + ":users", reload), [note, setNote] = useState("");
+  const quick = (id: string, action: string, done: string) => rows.run(id, async () => {
+    setNote("");
+    try { await api.setStatus(env, id, action); setNote(done); await reload(); } catch (e) { setNote((e as Error).message); }
+  });
   return (
     <div className="adm-stack">
       {pendingOnly && onNotices && <NotificationAlert key={env.id} env={env} onShow={onNotices} />}
@@ -767,8 +813,8 @@ function Users({ env, pendingOnly = false, onNotices }: { env: AdminEnv; pending
                 <td><Presence u={u} /></td>
                 <td className="num">{u.documents}</td><td className="num">{u.questions}</td>
                 <td>{pendingOnly
-                  ? <span className="adm-row"><button className="adm-btn primary small" disabled={rowBusy === u.id} onClick={() => quick(u.id, "approve", `${u.email} approved and emailed.`)}>Approve</button>
-                      <button className="adm-btn small" disabled={rowBusy === u.id} onClick={() => quick(u.id, "decline", `${u.email} declined; a polite note was sent.`)}>Decline</button></span>
+                  ? <span className="adm-row"><button className="adm-btn primary small" disabled={rows.busy.has(u.id)} onClick={() => quick(u.id, "approve", `${u.email} approved and emailed.`)}>Approve</button>
+                      <button className="adm-btn small" disabled={rows.busy.has(u.id)} onClick={() => quick(u.id, "decline", `${u.email} declined; a polite note was sent.`)}>Decline</button></span>
                   : [u.has_password ? "email" : null, ...(u.providers || [])].filter(Boolean).join(", ")}</td>
               </tr>))}
             </tbody>
@@ -787,12 +833,26 @@ const ACTIVITY_FILTERS: [string, string][] = [["", "All"], ["auth.login,auth.log
 /** The filter is kept by the console, so a banner can open Activity on Notifications. */
 function Activity({ env, type, setType }: { env: AdminEnv; type: string; setType: (t: string) => void }) {
   const { data, error, busy, reload, setData } = useLoad(view.events(env, type), [env.id, type]);
-  const [more, setMore] = useState(false);
+  // "Load more" belongs to one filter: changing it (or leaving) cancels the request, and an answer for
+  // another filter is dropped, never written over this view. A failure is shown, and the button stays to try again.
+  const filter = env.id + ":" + type;
+  const [more, setMore] = useState<{ filter: string; state: "idle" | "loading" | "failed"; error?: string }>({ filter, state: "idle" });
+  const moreNow = more.filter === filter ? more : { filter, state: "idle" as const };
+  const pending = useRef<AbortController | null>(null);
+  useEffect(() => () => { pending.current?.abort(); pending.current = null; setMore({ filter: "", state: "idle" }); }, [filter]);
   const loadMore = async () => {
-    if (!data?.items.length) return;
-    setMore(true);
-    try { const next = await api.events(env, { type, before_id: data.items[data.items.length - 1].id }); setData({ items: [...data.items, ...next.items] }); }
-    finally { setMore(false); }
+    if (!data?.items.length || pending.current) return;
+    const controller = new AbortController(), items = data.items;
+    pending.current = controller;
+    setMore({ filter, state: "loading" });
+    try {
+      const next = await api.events(env, { type, before_id: items[items.length - 1].id }, controller.signal);
+      if (controller.signal.aborted) return;
+      setData({ items: [...items, ...next.items] });
+      setMore({ filter, state: "idle" });
+    } catch (e) {
+      if (!controller.signal.aborted) setMore({ filter, state: "failed", error: (e as Error).message });
+    } finally { if (pending.current === controller) pending.current = null; }
   };
   return (
     <div className="adm-stack">
@@ -801,7 +861,8 @@ function Activity({ env, type, setType }: { env: AdminEnv; type: string; setType
       </div>
       {error ? <Problem error={error} retry={reload} /> : !data ? <Loading /> : data.items.length === 0 ? <p className="adm-empty">Nothing yet.</p> : (<>
         <ul className="adm-feed" aria-busy={busy}>{data.items.map((e: any) => <EventRow key={e.id} e={e} />)}</ul>
-        {data.items.length % 50 === 0 && <button className="adm-btn" disabled={more} onClick={loadMore}>{more ? "Loading…" : "Load more"}</button>}
+        {moreNow.state === "failed" && <p className="adm-error" role="alert">Couldn&rsquo;t load more: {moreNow.error}</p>}
+        {data.items.length % 50 === 0 && <button className="adm-btn" disabled={moreNow.state === "loading"} onClick={loadMore}>{moreNow.state === "loading" ? "Loading…" : "Load more"}</button>}
       </>)}
       <p className="adm-fine">Country from the visitor&rsquo;s address via DB-IP Lite (IP Geolocation by DB-IP); the address itself is never stored.</p>
     </div>
@@ -810,7 +871,7 @@ function Activity({ env, type, setType }: { env: AdminEnv; type: string; setType
 
 function Requests({ env }: { env: AdminEnv }) {
   const { data, error, reload } = useLoad(view.requests(env), [env.id]);
-  const [busy, setBusy] = useState<string | null>(null), [note, setNote] = useState("");
+  const rows = useRowBusy(env.id + ":requests", reload), [note, setNote] = useState("");
   if (error) return <Problem error={error} retry={reload} />;
   if (!data) return <Loading />;
   return (
@@ -822,10 +883,10 @@ function Requests({ env }: { env: AdminEnv }) {
             <div className="adm-row spread"><div><strong>{r.name}</strong> <span className="adm-muted">{r.email}</span></div><Status value={r.status} /></div>
             <p>{r.comment}</p>
             <div className="adm-row spread"><small className="adm-muted">{r.phone} · {when(r.at)}</small>
-              {r.status === "pending" && <button className="adm-btn primary small" disabled={busy === r.id} onClick={async () => {
-                setBusy(r.id); setNote("");
-                try { await api.approveRequest(env, r.id); setNote(`${r.email} approved and emailed.`); await reload(); } catch (e) { setNote((e as Error).message); } finally { setBusy(null); }
-              }}>Approve</button>}
+              {r.status === "pending" && <button className="adm-btn primary small" disabled={rows.busy.has(r.id)} onClick={() => rows.run(r.id, async () => {
+                setNote("");
+                try { await api.approveRequest(env, r.id); setNote(`${r.email} approved and emailed.`); await reload(); } catch (e) { setNote((e as Error).message); }
+              })}>Approve</button>}
             </div>
           </li>))}
         </ul>
@@ -908,6 +969,35 @@ function Database({ env }: { env: AdminEnv }) {
         </section>
       </div>
     </div>
+  );
+}
+
+/** Documents the classifiers could not tag. Retry is the admin's authorized, audited request: it queues the documents again
+ *  (the server ignores a second click) and one worker picks them up. Nothing here shows a file name: they are the owner's. */
+function CategorizationCard({ env }: { env: AdminEnv }) {
+  const { data, error, reload } = useLoad(view.categorization(env), [env.id]);
+  const rows = useRowBusy(env.id + ":categorization", reload), [note, setNote] = useState("");
+  const retry = (key: string, ids?: string[]) => rows.run(key, async () => {
+    setNote("");
+    try { const r = await api.retryCategorization(env, ids); setNote(r.queued ? `${r.queued} queued again.` : "Nothing to queue: already queued or no longer stuck."); await reload(); }
+    catch (e) { setNote((e as Error).message); }
+  });
+  if (error) return <section className="adm-card"><span className="adm-label">CATEGORIZATION</span><Problem error={error} retry={reload} /></section>;
+  if (!data) return <section className="adm-card"><span className="adm-label">CATEGORIZATION</span><Loading /></section>;
+  const c = data.counts, stuck = (c.failed || 0) + (c.uncategorized || 0);
+  return (
+    <section className="adm-card" aria-label="Categorization">
+      <span className="adm-label">CATEGORIZATION</span>
+      <p className="adm-muted">{c.tagged || 0} tagged · {c.todo || 0} waiting · {c.failed || 0} failed (the service was down) · {c.uncategorized || 0} uncategorized (nothing fit)</p>
+      {note && <p className="adm-note" role="status">{note}</p>}
+      {stuck === 0 ? <p className="adm-empty">Nothing is stuck.</p> : (<>
+        <button className="adm-btn primary small" disabled={rows.busy.has("all")} onClick={() => retry("all")}>Retry all {stuck}</button>
+        <div className="adm-table-wrap"><table className="adm-table compact"><tbody>{data.items.map((i: any) => (
+          <tr key={i.id}><td>{i.owner_email}</td><td>{i.category_state === "failed" ? "Categorization failed" : "Uncategorized"}</td><td className="num">{i.category_attempts} tries</td>
+            <td><button className="adm-btn small" disabled={rows.busy.has(i.id)} onClick={() => retry(i.id, [i.id])}>Retry</button></td></tr>))}
+        </tbody></table></div>
+      </>)}
+    </section>
   );
 }
 
@@ -1059,7 +1149,10 @@ function EnvCard({ env, onOpen }: { env: AdminEnv; onOpen: () => void }) {
 
 // ---- the console ---------------------------------------------------------------
 
+// What the console shows for one environment: lib/admin-console.mjs declares the states and the only moves.
 type EnvState = "checking" | "signin" | "ready" | "notadmin" | "unavailable" | "error";
+type EnvEntry = { state: EnvState; message?: string };
+type EnvEvent = "check" | "ok" | "unauthorized" | "forbidden" | "missing" | "failed" | "signedOut";
 
 export default function AdminApp() {
   // Sessions live in this browser's storage, which the prebuilt page can't
@@ -1091,8 +1184,8 @@ function Console({ onSettled }: { onSettled: () => void }) {
   // through Overview whose address write could land after a newer one).
   const [envId, setEnvId] = useState<string>(() => readPlace().env ?? envs[0].id),
     [section, setSection] = useState<Section>(() => readPlace().section ?? "overview");
-  // Each environment's state is kept separately, so switching back is instant.
-  const [states, setStates] = useState<Record<string, EnvState>>({});
+  // Each environment's state is kept separately, so switching back is instant. Only dispatch() changes it.
+  const [states, setStates] = useState<Record<string, EnvEntry>>({});
   const [problem, setProblem] = useState(""), [tick, setTick] = useState(0);
   const [googleCode, setGoogleCode] = useState<{ env: string; challenge: Challenge } | null>(null);
   // Back from Google with a code: finishing that sign-in starts at once.
@@ -1107,12 +1200,25 @@ function Console({ onSettled }: { onSettled: () => void }) {
   // Confirmed as this environment's admin earlier in this tab: show it at once
   // (the check still runs, and a refusal still signs out or explains).
   const confirmed = (id: string) => { try { return !!hasSession(id) && sessionStorage.getItem(`citely.admin.${id}.ok`) === "1"; } catch { return false; } };
-  const state: EnvState = states[env.id] ?? (confirmed(env.id) ? "ready" : "checking");
-  const setStateOf = useCallback((id: string, value: EnvState) => {
-    try { value === "ready" ? sessionStorage.setItem(`citely.admin.${id}.ok`, "1") : sessionStorage.removeItem(`citely.admin.${id}.ok`); } catch { /* private browsing */ }
-    setStates((all) => (all[id] === value ? all : { ...all, [id]: value }));
+  const entryOf = (all: Record<string, EnvEntry>, id: string): EnvEntry => all[id] ?? (initialEnvState({ hasSession: !!hasSession(id), confirmed: confirmed(id) }) as EnvEntry);
+  const entry = entryOf(states, env.id), state = entry.state;
+  // The event, or how to pick it from the state the move starts from (decided inside the update, so it can't act on a stale state).
+  const dispatch = useCallback((id: string, event: EnvEvent | ((from: EnvState) => EnvEvent | null), message?: string) => {
+    setStates((all) => {
+      const current = entryOf(all, id), type = typeof event === "function" ? event(current.state) : event;
+      const next = type ? (envTransition(current, { type, message }) as EnvEntry) : current;
+      return next === current && all[id] ? all : { ...all, [id]: next };
+    });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const setState = useCallback((value: EnvState) => setStateOf(env.id, value), [env.id, setStateOf]);
+  // "Confirmed as admin in this tab" follows the state, so a reload shows the console at once only while it is ready.
+  useEffect(() => {
+    for (const [id, e] of Object.entries(states)) {
+      try { e.state === "ready" ? sessionStorage.setItem(`citely.admin.${id}.ok`, "1") : sessionStorage.removeItem(`citely.admin.${id}.ok`); } catch { /* private browsing */ }
+    }
+  }, [states]);
+  // Every end of a session, from any request (a 401 anywhere) or from signing out, moves that environment to sign-in.
+  useEffect(() => onSignedOut((id) => dispatch(id, "signedOut")), [dispatch]);
   // A background request to another environment that failed, by environment:
   // shown on its tab, so a server that can't be reached is visible before switching.
   const [trouble, setTrouble] = useState<Record<string, string>>({});
@@ -1179,10 +1285,10 @@ function Console({ onSettled }: { onSettled: () => void }) {
   // proves this browser holds that environment's admin session.
   const prefetch = useCallback((e: AdminEnv, s: Section, maxAgeMs: number) => {
     for (const v of SECTION_VIEWS[s](e)) {
-      load(v.key, v.load, { maxAgeMs }).then(() => { noteTrouble(e.id, ""); if (hasSession(e.id)) setStateOf(e.id, "ready"); },
+      load(v.key, v.load, { maxAgeMs }).then(() => { noteTrouble(e.id, ""); if (hasSession(e.id)) dispatch(e.id, "ok"); },
         (err: AdminError) => noteTrouble(e.id, err.message));
     }
-  }, [noteTrouble, setStateOf]);
+  }, [noteTrouble, dispatch]);
 
   // Keep every signed-in environment's data ready and its reachability shown
   // while the console is in use. Every 3 minutes, only while this tab is
@@ -1225,25 +1331,24 @@ function Console({ onSettled }: { onSettled: () => void }) {
   useEffect(() => {
     if (all) return;
     let live = true;
-    if (!hasSession(env.id)) { setState("signin"); return; }
-    if (!confirmed(env.id)) setState("checking");
+    if (!hasSession(env.id)) { dispatch(env.id, "signedOut"); return; }
+    dispatch(env.id, "check");               // a confirmed console stays on screen while it is checked
     const overview = view.overview(env);   // shared with the Overview section's own request
-    load(overview.key, overview.load, { maxAgeMs: FRESH_MS }).then(() => { if (live) setState("ready"); }).catch((e: AdminError) => {
+    load(overview.key, overview.load, { maxAgeMs: FRESH_MS }).then(() => { if (live) dispatch(env.id, "ok"); }).catch((e: AdminError) => {
       if (!live) return;
-      if (e.status === 401) setState("signin");
-      else if (e.status === 403) setState("notadmin");
-      else if (e.status === 404) setState("unavailable");
-      else if (e.status === null && confirmed(env.id)) { /* unreachable for now: keep what's shown; sections report their own errors */ }
-      else { setState("error"); setProblem(e.message); }
+      // Unreachable while confirmed: no move (keep what's shown; sections report their own errors).
+      dispatch(env.id, (from) => eventForFailure(e.status ?? null, from) as EnvEvent | null, e.message);
     });
     return () => { live = false; };
-  }, [env, all, tick, setState]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [env, all, tick, dispatch]);
 
   useEffect(() => { if (all || (state !== "checking" && !finishing)) onSettled(); }, [all, state, finishing, onSettled]);
 
   const pick = (id: string) => { setEnvId(id); setProblem(""); };
   const signOut = async () => {
-    try { await logoutOf(env); setProblem(""); setState("signin"); }
+    // logoutOf ends the session here (a session the server already ended counts as signed out), and that moves this environment to sign-in.
+    try { await logoutOf(env); setProblem(""); }
     catch (e) { setProblem(e instanceof Error ? e.message : "Could not sign out. Please try again."); }
   };
 
@@ -1286,7 +1391,7 @@ function Console({ onSettled }: { onSettled: () => void }) {
               initial={googleCode?.env === env.id ? googleCode.challenge : null} onDone={() => { setGoogleCode(null); setTick((t) => t + 1); }} />}
             {state === "notadmin" && <Problem error={`${emailFor(env.id) ? maskEmail(emailFor(env.id)!) : "This account"} isn't ${env.name}'s admin. Sign in with the Citely admin account.`} retry={signOut} />}
             {state === "unavailable" && <div className="adm-problem"><p><strong>{env.name}</strong> doesn&rsquo;t have the admin features yet. They arrive with its next release.</p></div>}
-            {state === "error" && <Problem error={problem} retry={() => setTick((t) => t + 1)} />}
+            {state === "error" && <Problem error={entry.message || "Something went wrong."} retry={() => setTick((t) => t + 1)} />}
             {state === "ready" && (<>
               <div className="adm-head"><span className="adm-label">{env.name.toUpperCase()}{env.site ? " · " + env.site.replace(/^https?:\/\//, "") : ""}</span><h1>{SECTIONS.find(([id]) => id === section)?.[1]}</h1></div>
               {/* Keyed by environment: switching mounts the section afresh, so its
@@ -1300,12 +1405,12 @@ function Console({ onSettled }: { onSettled: () => void }) {
               {section === "activity" && <Activity env={env} type={activityType} setType={setActivityType} />}
               {section === "requests" && <Requests env={env} />}
               {section === "samples" && <Samples env={env} />}
-              {section === "database" && <Database env={env} />}
+              {section === "database" && <><Database env={env} /><CategorizationCard env={env} /></>}
               {section === "server" && <Server env={env} />}
               </Fragment>
             </>)}
             </>)}
-            {problem && state !== "error" && <p className="adm-error" role="alert">{problem}</p>}
+            {problem && <p className="adm-error" role="alert">{problem}</p>}
           </main>
         </div>
       )}

@@ -49,6 +49,16 @@ class AzureExtractor:
 
 
 def process(job, provider=None):
+    """Runs one claimed job to an end state, whatever fails on the way."""
+    try:
+        _process(job, provider)
+    except Exception as exc:
+        import logging
+        logging.getLogger(__name__).exception('Evidence job failed')
+        store.finish(job, 'failed', f'Processing failed ({type(exc).__name__}). Retry to process it again.')
+
+
+def _process(job, provider=None):
     provider=provider or AzureExtractor()
     owner,document=job['owner_id'],job['document_id']
     settings=provider.settings(job['mode'])
@@ -74,7 +84,7 @@ def process(job, provider=None):
             # Compute from configured regional rates, retaining usage in cache.
             store.charge_state(charge,'reconciled',amount*result.get('pages',1))
         except Exception:
-            store.finish(job,'pending','Azure request did not complete. Its charge is uncertain; automatic retry is disabled.'); return
+            store.finish(job,'failed','The OCR request did not complete. Its charge is uncertain, so it is not retried by itself.'); return
     text=result.get('text','').strip()
     if text:
         store.add_record(job['region_id'],text,provenance=result.get('provenance','ocr'),
@@ -87,7 +97,6 @@ class Worker:
     def __init__(self,service):
         self.service=service; self.stop_event=threading.Event(); self.thread=None; self.retry_after={}
     def start(self):
-        store.recover()
         # Documents uploaded before evidence records existed join them, once,
         # in the background (nothing about their search or citations changes).
         threading.Thread(target=self.service.backfill_all_evidence, name='evidence-backfill', daemon=True).start()
@@ -104,6 +113,7 @@ class Worker:
         while not self.stop_event.wait(2):
             try:
                 if not paid_enabled(): continue
+                store.reconcile()
                 store.settle_unresolved()
                 job=store.claim()
                 if job: process(job)

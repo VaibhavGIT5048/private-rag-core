@@ -50,6 +50,7 @@ async function setup(page: Page) {
                                          {id: 'doc9', filename: 'Notes.txt', pages: 1, ingested_at: '2026-10-01', has_original: true, original_compatible: true}]);
     if (docId && p.endsWith('/file')) return route.fulfill({status: 200, contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', body: readFileSync(path.join(FX, BOOKS[docId].file))});
     if (p.endsWith('/pages')) return json(docId ? BOOKS[docId].sheets.map((s, i) => ({page: i + 1, text: `Sheet: ${s}`, extraction_version: 'v1'})) : [{page: 1, text: 'Plain notes text.', extraction_version: 'v1'}]);
+    if (p.endsWith('/turns')) return json([]);   // a conversation's turns: none yet
     if (p.endsWith('/history')) return json(docId && CITATIONS[docId].length ? [{id: 't1', question: 'Where?', answer: 'Here.', sources: CITATIONS[docId], created_at: '2026-10-01T00:00:00Z'}] : []);
     if (p.startsWith('/state/catalog')) {
       if (m === 'PUT') return json({revision: 2, updated: 'now'});
@@ -326,7 +327,8 @@ test('workbook widths, fonts, fills, wrapping and variable-height merges survive
   expect(await auto.evaluate(el => el.querySelector('span')!.getBoundingClientRect().height <= el.clientHeight)).toBe(true);
   const merged = grid(page).locator('.xl-merge-box[data-range="B12:C14"]');
   await expect(merged).toHaveCSS('background-color', 'rgb(255, 242, 204)');
-  expect((await merged.boundingBox())!.height).toBeCloseTo(140, 0);
+  // The grid redraws the merged cell after a zoom or a reveal: wait for it instead of measuring in the gap (boundingBox is null there).
+  await expect.poll(async () => (await merged.boundingBox())?.height ?? 0).toBeCloseTo(140, 0);
   // Direct module calls exercise coordinate preservation at a second scale.
   await page.evaluate(async () => {
     const path = new URL('viewers/xlsx.js', location.href).href;
@@ -336,7 +338,8 @@ test('workbook widths, fonts, fills, wrapping and variable-height merges survive
     const target = {sheet_name: 'Report', sheet_index: 0, range: 'B12:C14', classes: ['current-citation']};
     viewer.setTargets(root, [target]); viewer.reveal(root, target);
   });
-  expect((await merged.boundingBox())!.height).toBeCloseTo(210, 0);
+  // The grid redraws the merged cell after a zoom or a reveal: wait for it instead of measuring in the gap (boundingBox is null there).
+  await expect.poll(async () => (await merged.boundingBox())?.height ?? 0).toBeCloseTo(210, 0);
   await expect(merged).toHaveClass(/current-citation/);
   await expect(merged).toBeInViewport();
 });

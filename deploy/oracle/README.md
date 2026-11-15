@@ -25,10 +25,20 @@ Files here:
    (gitleaks), lints the workflows, and runs the checks the change needs; the
    arm64 image is built and checked once on GitHub's arm64 runner.
 2. **Merge to `develop`**: dev updates itself (CI → `deploy-oracle.yml`, target `dev`).
-   The deploy runs on the self-hosted runner on the VM, and once dev is healthy the
-   image is tagged `<tag>-devok`. The dev website rebuilds when the frontend changed.
-3. **Merge `develop` → `main`**: prod updates itself, but only with an image that has
-   the `-devok` tag (it ran on dev); prod never builds. The prod website rebuilds too.
+   The deploy runs on the self-hosted runner on the VM. What it ships is a **release**:
+   the image (by digest) plus the deploy files (this folder and `deploy-oracle.yml`),
+   named `release-<image hash>-<deploy hash>` from git. The attempt marks the release
+   `built` (withdrawing any earlier approval of it), then `dev-approved` once dev is
+   healthy, or `dev-failed` if not. The dev website rebuilds when the frontend changed.
+3. **Merge `develop` → `main`**: prod updates itself, but only with a release that is
+   `dev-approved`, and only the digest that release's record names; once prod is healthy
+   it becomes `promoted`. Prod never builds. The prod website rebuilds too.
+   The states, the allowed moves and the registry tags live in `.github/scripts/release.py`.
+   Every record is signed with `RELEASE_SIGNING_KEY`, a secret of both the `oracle-dev` and `oracle-prod`
+   environments (the same value in each). GitHub gives it only to jobs on develop and main, so a record written by
+   hand, or by a workflow on another branch, is refused before prod deploys. Without it every deploy stops at its
+   first release step. One-time setup, never printed:
+   `KEY=$(openssl rand -hex 32); for e in oracle-dev oracle-prod; do printf %s "$KEY" | gh secret set RELEASE_SIGNING_KEY --env $e; done; unset KEY`
 4. **Every deploy** counts only once the public address reports its commit and `/ready`
    is 200. If not, `deploy.sh` puts the previous image back and the run fails.
    An older commit never overwrites a newer one.

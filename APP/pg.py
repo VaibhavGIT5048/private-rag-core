@@ -1,10 +1,11 @@
-"""PostgreSQL support for APP/db.py (T1.1.2). The app's SQL is written in SQLite's dialect; `translate`
-converts it on the way in, and `Row` keeps row["col"], row[0] and dict(row) working as they do on sqlite3.Row."""
+"""The PostgreSQL connection for APP/db.py. The app's SQL uses a small portable dialect (`?` placeholders,
+INSERT OR IGNORE, MAX(a, b), GROUP_CONCAT); `translate` turns it into PostgreSQL on the way in, and `Row` reads a
+result by column name or position (row["col"], row[0], dict(row))."""
 import re
 
 _QUOTED = re.compile(r"('(?:[^']|'')*')")
 _ARG = r"((?:[^(),]|\([^()]*\))+)"
-_MAX2 = re.compile(rf"\bMAX\({_ARG},{_ARG}\)")      # MAX(a, b) is scalar in SQLite, GREATEST in Postgres; MAX(col) stays an aggregate
+_MAX2 = re.compile(rf"\bMAX\({_ARG},{_ARG}\)")      # MAX(a, b) means GREATEST(a, b); MAX(col) stays an aggregate
 
 
 def _code(text: str, params: bool) -> str:
@@ -12,13 +13,14 @@ def _code(text: str, params: bool) -> str:
     text = re.sub(r"\bINTEGER\b", "BIGINT", text)
     text = re.sub(r"\bREAL\b", "DOUBLE PRECISION", text)
     text = re.sub(r"\bADD COLUMN\b", "ADD COLUMN IF NOT EXISTS", text)
+    text = re.sub(r"\bDROP COLUMN\b(?! IF EXISTS)", "DROP COLUMN IF EXISTS", text)
     text = _MAX2.sub(r"GREATEST(\1,\2)", text)
     text = re.sub(r"\bGROUP_CONCAT\(([^(),]+)\)", r"STRING_AGG(\1, ',')", text)
     return text.replace("%", "%%").replace("?", "%s") if params else text
 
 
 def translate(sql: str, params: bool = False) -> str:
-    """The Postgres form of one SQLite statement. `params` says whether values will be passed with it."""
+    """The PostgreSQL form of one statement in the app's dialect. `params` says whether values will be passed with it."""
     sql = sql.strip().rstrip(";").strip()
     if sql.upper().startswith("PRAGMA"):
         return ""
@@ -61,7 +63,7 @@ def statements(script: str) -> list[str]:
 
 
 class Row(tuple):
-    """A result row readable by column name or position, like sqlite3.Row."""
+    """A result row readable by column name or position."""
     def __new__(cls, names, values):
         row = super().__new__(cls, values)
         row._names = list(names)
@@ -85,7 +87,7 @@ def _row_factory(cursor):
 
 
 class Conn:
-    """A psycopg connection that accepts the app's SQLite-dialect SQL."""
+    """A psycopg connection that accepts the app's SQL dialect (see translate)."""
     def __init__(self, raw):
         self.raw = raw
 

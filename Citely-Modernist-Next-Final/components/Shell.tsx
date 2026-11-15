@@ -83,8 +83,11 @@ export function Shell({ children }: { children: ReactNode }) {
   // The admin console (admin.citelyapp.tech, or /admin locally) runs its own
   // sessions per environment: no site header, no session read, no server checks.
   const adminPage = ADMIN_SITE || normalizedPath === '/admin' || normalizedPath.startsWith('/admin/');
-  const publicPage = path === "/" || originalPage || adminPage;
-  const hasOwnHeader = path === "/" || ["/signin", "/verify-email", "/forgot-password", "/reset-password", "/auth/callback", "/home", "/workbench", "/review"].includes(path.replace(/\/$/, ""));
+  // The page the emailed sign-up link opens reads and reacts to no existing session: a stale one left in this
+  // browser must not send the person away after the link's token has already left the address bar.
+  const linkPage = normalizedPath === "/complete-signup";
+  const publicPage = path === "/" || originalPage || adminPage || linkPage;
+  const hasOwnHeader = path === "/" || ["/signin", "/forgot-password", "/reset-password", "/complete-signup", "/auth/callback", "/home", "/workbench", "/review"].includes(path.replace(/\/$/, ""));
   const router = useRouter();
   useEffect(() => {
     setTheme(document.documentElement.dataset.theme || "light");
@@ -115,6 +118,19 @@ export function Shell({ children }: { children: ReactNode }) {
       presence.stop();
     };
   }, [publicPage]);
+  // Every tab follows the session (services/api.ts): signed out anywhere means signed out here; another
+  // account signing in reloads this page as that account.
+  useEffect(() => {
+    if (publicPage) return;
+    const signedOut = () => { setSession(null); router.replace("/signin"); };
+    const otherAccount = () => window.location.reload();
+    window.addEventListener("rag:signed-out", signedOut);
+    window.addEventListener("rag:identity-changed", otherAccount);
+    return () => {
+      window.removeEventListener("rag:signed-out", signedOut);
+      window.removeEventListener("rag:identity-changed", otherAccount);
+    };
+  }, [publicPage, router]);
   const toggle = () => {
     const t = theme === "light" ? "dark" : "light";
     setTheme(t);

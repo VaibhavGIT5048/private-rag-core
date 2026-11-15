@@ -17,7 +17,6 @@ import APP.main as main_module
 from APP.ops import throttle
 from tests.test_password_reset import PasswordResetTestBase
 from tests.test_review_signin import Base
-from tests.signup_helpers import SIGNUP_ID
 
 ORACLE = Path(__file__).resolve().parent.parent / "deploy" / "oracle"
 
@@ -48,13 +47,14 @@ class TakeAndGiveBackTest(unittest.TestCase):
 class SignupCooldownIsPerInboxTest(Base):
     def test_a_plus_tag_alias_does_not_get_its_own_cooldown(self):
         for address in ("new.person+one@example.org", "new.person+two@example.org"):
-            self.client.post("/auth/signup", json={"signup_id": SIGNUP_ID, "email": address, "password": "Velvet-Harbor-73x"})
-        self.assertEqual(len([s for s in self.sent if s[0] == "signup-code"]), 1)
+            self.client.post("/auth/signup", json={"email": address})
+        self.assertEqual(len([s for s in self.sent if s[0] == "signup-link"]), 1)
 
-    def test_resend_is_refused_within_the_cooldown_whatever_the_spelling(self):
-        self.client.post("/auth/signup", json={"signup_id": SIGNUP_ID, "email": "new.person@example.org", "password": "Velvet-Harbor-73x"})
-        r = self.client.post("/auth/resend-otp", json={"signup_id": SIGNUP_ID, "email": "New.Person+x@example.org"})
-        self.assertEqual(r.status_code, 429)
+    def test_asking_again_within_the_cooldown_sends_nothing_whatever_the_spelling(self):
+        self.client.post("/auth/signup", json={"email": "new.person@example.org"})
+        r = self.client.post("/auth/signup", json={"email": "New.Person+x@example.org"})
+        self.assertEqual(r.status_code, 201)                                       # the same answer, so nothing is revealed
+        self.assertEqual(len([s for s in self.sent if s[0] == "signup-link"]), 1)
 
 
 class ResetCooldownIsPerInboxTest(PasswordResetTestBase):
@@ -129,7 +129,7 @@ class KeysHoldNoAddressesTest(Base):
 
     def test_no_email_or_ip_appears_in_any_key(self):
         visitor = TestClient(main_module.app, client=("198.51.100.23", 50000))
-        visitor.post("/auth/signup", json={"signup_id": SIGNUP_ID, "email": "new.person@example.org", "password": "Velvet-Harbor-73x"})
+        visitor.post("/auth/signup", json={"email": "new.person@example.org"})
         visitor.post("/auth/request-password-reset", json={"email": "someone@gmail.com"})
         keys = self._keys()
         self.assertTrue(keys.strip(), "nothing was counted")

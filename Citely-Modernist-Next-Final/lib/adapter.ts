@@ -1,7 +1,5 @@
 import * as api from '@/services/api';
 import { AUTH_CALLBACK_URL, BEARER_SESSION, GITHUB_CLIENT_ID, GOOGLE_CLIENT_ID, STORAGE_KEYS } from '@/config';
-import { clearSignupId } from '@/lib/signup-id.mjs';
-import { siteConfig } from './config';
 import type { AccountStatus, AuthTokenResponse } from '@/types/api';
 import { ensureReachable, markServerReady } from './reach';
 import { clearSnapshots } from './snapshot.mjs';
@@ -21,32 +19,42 @@ function browserLabel(): string {
  return os ? `${browser} on ${os}` : browser;
 }
 export type Connectivity = 'online' | 'degraded' | 'offline';
+// The version the server says this account accepted, never a yes/no read as "this page's version".
+type StoredUser = { id: string; email: string; status?: AccountStatus; acceptedPrivacyVersion?: string };
+const asSession = (user: StoredUser): Session =>
+ ({ user: { id: user.id, email: user.email, status: user.status }, acceptedPrivacyVersion: user.acceptedPrivacyVersion || undefined });
+/** Who is signed in is the server's answer: GET /me (identity, status, whether the current policy is accepted)
+ *  replaces this browser's stored record on every read. The record is only a cache for when the server can't
+ *  be asked right now (every request then checks the session again); a refusal ends the session. */
 export async function session(): Promise<Session | null> {
  try {
   // A token stored by an earlier version is traded once for the cookie. If the API cannot be reached it
   // stays stored for the next load, and the session below is not checked now.
   let reachable = true;
   try { await api.adoptStoredToken(); } catch { reachable = false; }
-  const user = JSON.parse(localStorage.getItem(STORAGE_KEYS.user) || 'null');
-  if (!user) return null;
-  // The cookie is invisible here, so the API says whether it still holds: a refusal ends the session
-  // (request() signs out on 401); an API that does not answer leaves the session as it was.
-  if (reachable) {
-   try { await api.getMe(); }
-   catch (e) { if (e instanceof api.ApiError && (e.status === 401 || e.status === 403)) return null; }
+  const cached: StoredUser | null = JSON.parse(localStorage.getItem(STORAGE_KEYS.user) || 'null');
+  if (!cached) return null;
+  if (!reachable) return asSession(cached);
+  let me;
+  try { me = await api.getMe(); }
+  catch (e) {
+   if (e instanceof api.ApiError && (e.status === 401 || e.status === 403)) return null;   // request() already ended a 401
+   return asSession(cached);
   }
-  return { user, acceptedPrivacyVersion: user.privacyPolicyAccepted ? siteConfig.privacyVersion : undefined };
+  const user: StoredUser = { id: me.id, email: me.email, status: me.status, acceptedPrivacyVersion: me.accepted_privacy_policy_version || undefined };
+  localStorage.setItem(STORAGE_KEYS.user, JSON.stringify(user));
+  return asSession(user);
  } catch { return null; }
 }
 function store(payload: AuthTokenResponse): Session {
  if (BEARER_SESSION && !payload.access_token) throw Error('Sign-in did not complete. Please try again.');
- const user = { id: payload.user_id, email: payload.email, status: payload.status, privacyPolicyAccepted: payload.privacy_policy_accepted };
+ const user: StoredUser = { id: payload.user_id, email: payload.email, status: payload.status, acceptedPrivacyVersion: payload.accepted_privacy_policy_version || undefined };
  localStorage.setItem(STORAGE_KEYS.user, JSON.stringify(user));
  if (BEARER_SESSION) localStorage.setItem(STORAGE_KEYS.jwt, payload.access_token!);
  else localStorage.removeItem(STORAGE_KEYS.jwt);
  // Delete the JavaScript-readable trusted-device credential left by older builds.
  localStorage.removeItem('citely.trusted-browsers.v1');
- return { user, acceptedPrivacyVersion: user.privacyPolicyAccepted ? siteConfig.privacyVersion : undefined };
+ return asSession(user);
 }
 function finish(payload: AuthTokenResponse): SignInResult {
  if (payload.code_required && payload.ticket)
@@ -80,7 +88,7 @@ export const adapter = {
   await api.signOutEverywhere();          // the server ends presence on every device itself
   endSession();
  },
- signUp: async (email: string, password: string, turnstileToken?: string) => { await api.signUpEmail(email.trim(),password,turnstileToken); },
+ signUp: async (email: string, turnstileToken?: string) => { await api.signUpEmail(email.trim(),turnstileToken); },
  /** Every sign-out on this device (workspace, site header, review page,
   *  privacy prompt) comes here: the admin console shows it offline at once. */
  // This browser always signs out. If the server refuses the revoke (already signed out, or suspended), a retry
@@ -103,19 +111,18 @@ export const adapter = {
   if (!stored || state !== stored || !code) throw Error('Sign-in state did not match. Please start again.');
   return finish(await (state.startsWith('google:') ? api.signInWithGoogle(code, AUTH_CALLBACK_URL) : api.signInWithGithub(code)));
  },
- verifyEmail: async (email: string, code: string) => {
-  const result = store(await api.verifyOtp(email,code));
-  clearSignupId();
-  return result;
- },
- resendCode: async (email: string) => { await api.resendOtp(email); },
+ /** The page an emailed link opens: what it is for, without using it. */
+ inspectLink: (token: string) => api.inspectEmailLink(token),
+ /** Sets the password with a sign-up link: the account is made (nobody is signed in by it). */
+ completeSignup: (token: string, password: string) => api.completeSignup(token, password),
  forgotPassword: (email: string) => api.requestPasswordReset(email),
  resetPassword: async (email: string, token: string, password: string) => { await api.resetPassword(email,token,password); },
- acceptPrivacy: async (_version: string) => {
-  await api.acceptPrivacyPolicy();
-  const user = JSON.parse(localStorage.getItem(STORAGE_KEYS.user) || 'null');
+ acceptPrivacy: async (version: string) => {
+  const accepted = await api.acceptPrivacyPolicy(version);
+  const user: StoredUser | null = JSON.parse(localStorage.getItem(STORAGE_KEYS.user) || 'null');
   if (!user) throw Error('Please sign in again.');
-  localStorage.setItem(STORAGE_KEYS.user,JSON.stringify({...user,privacyPolicyAccepted:true}));
-  return {user,acceptedPrivacyVersion:siteConfig.privacyVersion};
+  const updated = { ...user, acceptedPrivacyVersion: accepted.privacy_policy_version };
+  localStorage.setItem(STORAGE_KEYS.user, JSON.stringify(updated));
+  return asSession(updated);
  },
 };

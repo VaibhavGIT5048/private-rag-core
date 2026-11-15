@@ -62,7 +62,8 @@ class DevKeyGate:
         if not hmac.compare_digest(given, secret.encode()):
             if kind == "websocket":
                 return await send({"type": "websocket.close", "code": 1008})
-            return await _answer(send, 403, "Forbidden")
+            return await _answer(send, 403, "This browser is not unlocked for the dev environment.",
+                                 [(b"x-citely-lock", b"dev")])     # the same marker as Caddy's lock, readable by the page
         await self.app(scope, receive, send)
 
 

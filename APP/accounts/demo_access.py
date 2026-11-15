@@ -76,19 +76,25 @@ def send_access_approved_email(email_address: str) -> None:
         structlog.get_logger("rag_api").warning("approval_email_failed")
 
 
-def approve_email(email_address: str) -> dict:
-    """Approves an address. If it already has a pending or declined account,
-    that account is approved and told so; otherwise the person is invited to
-    sign up. Returns {"newly": bool, "account": bool}."""
+def approve_email(email_address: str, *, actor=None, country: str | None = None) -> dict:
+    """Approves an address. A pending or declined account for it is approved
+    through the account machine and told so; an approved one only has its
+    requests marked approved; a suspended one is left exactly as it is and
+    db.TransitionRefused is raised. Without an account the person is invited
+    to sign up. Returns {"newly": bool, "account": bool}."""
     from APP.accounts.access_control import canonical_email
-    newly = db.approve_access(email_address)
     user = db.get_user_by_canonical_email(canonical_email(email_address))
     if user is not None:
-        if user["status"] in ("pending", "declined"):
-            db.set_user_status(user["id"], "approved")
-            _send(mail.send_account_approved_email, user["email"])
-            return {"newly": True, "account": True}
-        return {"newly": newly, "account": True}
+        try:
+            db.transition_account(user["id"], "approve", actor=actor, country=country, detail={"via": "request"})
+        except db.TransitionRefused as refused:
+            if refused.current != "approved":
+                raise
+            db.approve_access(user["email"])
+            return {"newly": False, "account": True}
+        _send(mail.send_account_approved_email, user["email"])
+        return {"newly": True, "account": True}
+    newly = db.approve_access(email_address)
     if newly:
         send_access_approved_email(email_address)
     return {"newly": newly, "account": False}

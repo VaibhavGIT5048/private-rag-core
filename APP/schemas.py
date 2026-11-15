@@ -97,6 +97,9 @@ class PresenceSignal(BaseModel):
     path: str | None = Field(default=None, max_length=200)
 
 
+CONVERSATION_ID_PATTERN = r"^[A-Za-z0-9_-]{1,80}:[A-Za-z0-9_-]{1,80}$"   # "<space>:<desk>"
+
+
 class QueryRequest(BaseModel):
     document_id: str = Field(max_length=64)
     question: str = Field(min_length=1, max_length=4000)
@@ -105,11 +108,17 @@ class QueryRequest(BaseModel):
     # `document_id` stays the primary document — it anchors stored history and
     # the saved turn — while retrieval runs over this whole set.
     document_ids: list[Annotated[str, Field(max_length=64)]] = Field(default_factory=list, max_length=25)
+    # Made by the browser once per question and sent again on a retry: the server answers and charges it once.
+    client_question_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{8,64}$")
+    # The conversation this question belongs to (the workspace's "<space>:<desk>"): its turn is saved there, and
+    # the question is read in that conversation's context. The server is the only writer of chat history.
+    conversation_id: str | None = Field(default=None, pattern=CONVERSATION_ID_PATTERN)
 
 
 class QueryResponse(BaseModel):
     request_id: str
     answer: str
+    turn_id: str | None = None            # the chat turn the server saved this answer as
     sources: list[SourceChunk] = Field(default_factory=list)
     model: str
     collection_name: str
@@ -141,23 +150,28 @@ SignupId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{16,64}$")]
 
 class SignupRequest(BaseModel):
     email: EmailAddress
-    # Strength is checked in APP/access_control.password_problem, which gives
-    # a message the form can show; this only bounds the size.
-    password: Password
-    signup_id: SignupId
-    # Cloudflare Turnstile response, required when TURNSTILE_SECRET_KEY is set.
+    # Cloudflare Turnstile response, required when TURNSTILE_SECRET_KEY is set. No password yet: it is chosen
+    # on the page the emailed link opens, once the inbox is proven.
     turnstile_token: str | None = Field(default=None, max_length=4096)
 
 
-class VerifyOtpRequest(BaseModel):
-    email: EmailAddress
-    signup_id: SignupId
-    code: str = Field(min_length=6, max_length=6)
+LinkToken = Annotated[str, Field(min_length=20, max_length=200)]
 
 
-class ResendOtpRequest(BaseModel):
-    email: EmailAddress
-    signup_id: SignupId
+class EmailLinkRequest(BaseModel):
+    token: LinkToken
+
+
+class SignupCompleteRequest(BaseModel):
+    token: LinkToken
+    # Strength is checked in APP/access_control.password_problem, which gives a message the form can show;
+    # this only bounds the size.
+    password: Password
+
+
+class SignupCompleteResponse(BaseModel):
+    detail: str
+    email: str            # the address the account was made for: the sign-in page can offer it
 
 
 class LoginRequest(BaseModel):
@@ -205,6 +219,12 @@ class AuthTokenResponse(BaseModel):
     # the frontend uses this to gate the mandatory consent modal without a
     # separate round-trip right after signing in.
     privacy_policy_accepted: bool = False
+    # The version this account accepted (None: none yet); the browser compares it with the text it shows.
+    accepted_privacy_policy_version: str | None = None
+
+
+class PrivacyPolicyAcceptanceRequest(BaseModel):
+    version: str = Field(min_length=1, max_length=32)
 
 
 class PrivacyPolicyAcceptanceResponse(BaseModel):
@@ -234,10 +254,13 @@ class DocumentSummary(BaseModel):
     category: str | None = None
     subcategory: str | None = None
     category_label: str | None = None
+    # todo, tagged, uncategorized (a classifier answered, nothing fits) or failed (outages used up the retries).
+    category_state: str | None = None
 
 
 class ChatTurnSummary(BaseModel):
     id: str
+    client_question_id: str | None = None
     question: str
     answer: str
     sources: list[SourceChunk] = Field(default_factory=list)

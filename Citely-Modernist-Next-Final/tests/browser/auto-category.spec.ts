@@ -104,3 +104,13 @@ test('long categories never push the file list sideways on a phone',async({page}
  await upload(page,'Placement guide.pdf');await expect(page.locator('[data-file-id] .loading')).toHaveCount(1);expect(await overflow()).toBeLessThanOrEqual(0);
  for(const id of ['doc1','doc2']){const box=(await page.locator(`[data-file-id="${id}"] [data-category-doc]`).boundingBox())!;expect(box.x+box.width).toBeLessThanOrEqual(390)}
 });
+
+test('a document whose categorization failed says so and can still be categorized by hand; one with nothing that fits stays Uncategorized',async({page})=>{
+ const api=await mockApi(page,{categoryStates:{'Alpha report.txt':'failed','Beta report.txt':'uncategorized'}});
+ await page.goto('studio.html');await ready(page);
+ await expect(page.locator('[data-category-doc="doc1"]')).toHaveText(/Categorization failed\s*Retry available/);
+ await expect(page.locator('[data-category-doc="doc2"]')).toHaveText('Uncategorized');
+ await page.locator('[data-category-doc="doc1"]').click();await page.locator('#category-name').fill('Mine');await page.getByRole('button',{name:'Save category',exact:true}).click();await expect(page.locator('#modal')).not.toBeVisible();
+ await expect(page.locator('[data-category-doc="doc1"]')).toHaveText('Mine');            // a hand-set category replaces the notice
+ expect(JSON.stringify(api.records.get('catalog')!.value)).not.toContain('failed');        // the server's state is shown, never saved in the workspace record
+});

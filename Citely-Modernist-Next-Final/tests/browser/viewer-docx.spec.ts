@@ -16,7 +16,7 @@ const QB = 'CITATION_TARGET_B: enterprise revenue 62%';          // inside a tab
 const QC = 'CITATION_TARGET_C: principal planning risks are slower cycles.';
 const cite = (id: string, q: string) => ({citation_id: id, document_id: 'doc1', evidence_role: 'cited', page: 1, content: q, extraction_version: 'v1', ...span(q)});
 
-type Opts = {hasOriginal?: boolean; compatible?: boolean; fileStatus?: number; pagesText?: string; attachFlow?: boolean; uploadLater?: boolean; folder?: boolean; file?: Buffer};
+type Opts = {hasOriginal?: boolean; compatible?: boolean; fileStatus?: number; failFileTimes?: number; hangFile?: boolean; pagesText?: string; attachFlow?: boolean; uploadLater?: boolean; folder?: boolean; file?: Buffer};
 async function setup(page: Page, o: Opts = {}) {
   const state: any = {uploaded: !o.uploadLater, annotations: [] as any[], attachCalls: [] as string[], fileRequests: 0, viewerRequests: 0, hasOriginal: o.hasOriginal ?? true, compatible: o.compatible ?? true};
   page.on('request', r => { if (r.url().includes('/viewers/docx.js')) state.viewerRequests++; });
@@ -31,7 +31,7 @@ async function setup(page: Page, o: Opts = {}) {
     if (p === '/documents' && !state.uploaded) return json([{id: 'doc2', filename: 'Notes.txt', pages: 1, ingested_at: '2026-10-01', has_original: true, original_compatible: true}]);
     if (p === '/documents') return json([{id: 'doc1', filename: 'Alpha report.docx', pages: 1, ingested_at: '2026-10-01', has_original: state.hasOriginal, original_compatible: state.hasOriginal ? state.compatible : null},
                                          {id: 'doc2', filename: 'Notes.txt', pages: 1, ingested_at: '2026-10-01', has_original: true, original_compatible: true}]);
-    if (p === '/documents/doc1/file') { state.fileRequests++; return o.fileStatus ? json({detail: 'nope'}, o.fileStatus) : route.fulfill({status: 200, contentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', body: o.file ?? DOCX}); }
+    if (p === '/documents/doc1/file') { state.fileRequests++; if (o.hangFile && state.fileRequests === 1) return new Promise(() => {}); if (state.fileRequests <= (o.failFileTimes || 0)) return json({detail: 'nope'}, 500); return o.fileStatus ? json({detail: 'nope'}, o.fileStatus) : route.fulfill({status: 200, contentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', body: o.file ?? DOCX}); }
     if (p === '/documents/doc1/original') {
       const confirm = (req.postData() || '').includes('name="confirm"\r\n\r\ntrue');
       state.attachCalls.push(confirm ? 'confirm' : 'check');
@@ -40,6 +40,7 @@ async function setup(page: Page, o: Opts = {}) {
       return json({attached: true, compatible: false});
     }
     if (p.endsWith('/pages')) return json([{page: 1, text: p.includes('doc1') ? (o.pagesText ?? PAGE) : 'Plain notes text.', extraction_version: 'v1'}]);
+    if (p.endsWith('/turns')) return json([]);   // a conversation's turns: none yet
     if (p.endsWith('/history')) return json(p.includes('doc1') ? [{id: 't1', question: 'Where is the evidence?', answer: 'See [1] [2] [3].', sources: [cite('a', QA), cite('b', QB), cite('c', QC)], created_at: '2026-10-01T00:00:00Z'}] : []);
     if (p.startsWith('/state/catalog')) {
       if (m === 'PUT') return json({revision: 2, updated: 'now'});
@@ -140,6 +141,30 @@ test('if the original cannot be loaded, the extracted text is shown instead', as
   await expect(page.locator('[data-page-text]')).toContainText('CITATION_TARGET_A');
   await expect(page.locator('#highlight-hint')).toContainText('could not be displayed');
   expect(errors).toEqual([]);
+});
+
+test('a download that failed once offers the original again, and a retry shows it', async ({page}) => {
+  const state = await setup(page, {failFileTimes: 1});
+  await page.goto('studio.html?desk=doc1&space=org');
+  await expect(page.locator('[data-page-text]')).toContainText('CITATION_TARGET_A');             // the text, meanwhile
+  await expect(page.locator('.original-failed')).toContainText('could not be displayed');
+  await page.getByRole('button', {name: 'Try the original again'}).click();
+  await expect(page.locator('.original-docx section.docx').first()).toBeVisible();
+  await expect(page.locator('.original-failed')).toHaveCount(0);
+  expect(state.fileRequests).toBe(2);
+});
+
+test('an original that never finishes opening ends as a failure with a retry, not a spinner forever', async ({page}) => {
+  await page.clock.install();
+  const state = await setup(page, {hangFile: true});
+  await page.goto('studio.html?desk=doc1&space=org');
+  await expect(page.locator('.original-status')).toBeVisible();                                    // opening ...
+  await page.clock.fastForward(61_000);
+  await expect(page.locator('.original-failed')).toContainText('could not be displayed');
+  await expect(page.locator('[data-page-text]')).toContainText('CITATION_TARGET_A');
+  await page.getByRole('button', {name: 'Try the original again'}).click();
+  await expect(page.locator('.original-docx section.docx').first()).toBeVisible();
+  expect(state.fileRequests).toBe(2);
 });
 
 test('a document uploaded before originals were kept shows its text, with no prompt to upload again', async ({page}) => {
