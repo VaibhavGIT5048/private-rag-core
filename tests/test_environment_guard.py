@@ -37,19 +37,69 @@ class RealSettingsPass(unittest.TestCase):
         for name in ("dev", "prod"):
             self.assertEqual(guard.problems(good(name)), [], name)
 
-    def test_both_settings_files_turn_the_guard_on_and_name_their_environment(self):
+    def test_both_settings_files_name_their_environment_and_need_no_switch(self):
         for name in ("dev", "prod"):
             s = settings_of(name)
-            self.assertEqual(s.get("CITELY_REQUIRE_ENV"), "1", name)
             self.assertEqual(s.get("CITELY_ENV"), name)
+            self.assertNotIn("CITELY_REQUIRE_ENV", s)          # the guard is always on; nothing can switch it off
+
+    def test_local_runs_say_so_explicitly(self):
+        for path in (".env.example", ".env.docker"):
+            with self.subTest(path):
+                self.assertRegex((ROOT / path).read_text(), r"(?m)^CITELY_ENV=local$")
+        self.assertIn("-e CITELY_ENV=local", (ROOT / ".github/scripts/image-check.sh").read_text())
 
 
 class EnvironmentName(unittest.TestCase):
     def test_a_missing_or_unknown_name_is_refused(self):
         env = good("prod"); del env["CITELY_ENV"]
-        self.assertIn("CITELY_ENV is not set", guard.problems(env))
+        self.assertIn("CITELY_ENV is not set (dev, prod or local)", guard.problems(env))
         env["CITELY_ENV"] = "staging"
-        self.assertIn("CITELY_ENV must be dev or prod", guard.problems(env))
+        self.assertIn("CITELY_ENV must be dev, prod or local", guard.problems(env))
+
+    def test_local_skips_the_deployed_checks(self):
+        self.assertEqual(guard.problems({"CITELY_ENV": "local"}), [])
+        self.assertEqual(guard.problems({"CITELY_ENV": " Local "}), [])
+
+    def test_a_deployed_environment_cannot_call_itself_local(self):
+        for marker in ("dev", "prod"):
+            found = guard.problems({**good(marker), "CITELY_ENV": "local"})
+            self.assertEqual(found, [f"CITELY_ENV is local, but this app.env belongs to {marker} (SECRETS_FOR)"], marker)
+
+
+class SafetySwitches(unittest.TestCase):
+    """What protects the users in a deployed environment can't silently go missing."""
+
+    def test_the_emailed_sign_in_code_must_be_on(self):
+        for name in ("dev", "prod"):
+            for value in (None, "off", "", "maybe"):
+                with self.subTest(env=name, value=value):
+                    env = good(name)
+                    env.pop("LOGIN_EMAIL_CODE")
+                    if value is not None:
+                        env["LOGIN_EMAIL_CODE"] = value
+                    self.assertIn("LOGIN_EMAIL_CODE must be on", guard.problems(env))
+
+    def test_the_shared_rate_limit_store_must_be_set(self):
+        for name in ("dev", "prod"):
+            for value in (None, "", "memory://"):
+                with self.subTest(env=name, value=value):
+                    env = good(name)
+                    env.pop("REDIS_STATE_URL")
+                    if value is not None:
+                        env["REDIS_STATE_URL"] = value
+                    self.assertIn("REDIS_STATE_URL must point at the shared Redis (redis:// or rediss://)", guard.problems(env))
+
+    def test_the_access_mode_must_be_stated(self):
+        for name in ("dev", "prod"):
+            for value in (None, "", "anything"):
+                with self.subTest(env=name, value=value):
+                    env = good(name)
+                    env.pop("ACCESS_MODE")
+                    if value is not None:
+                        env["ACCESS_MODE"] = value
+                    self.assertIn("ACCESS_MODE must be review or open", guard.problems(env))
+            self.assertEqual(guard.problems({**good(name), "ACCESS_MODE": "open"}), [])
 
     def test_a_file_made_for_the_other_environment_is_refused(self):
         env = good("prod"); env["SECRETS_FOR"] = "dev"
@@ -127,27 +177,27 @@ class NeverPrintsAValue(unittest.TestCase):
             self.assertNotIn(value, text)
 
 
-class Switch(unittest.TestCase):
-    def test_off_unless_asked_for_so_local_runs_and_other_hosts_are_untouched(self):
-        self.assertEqual(guard.problems({}), [])
-        self.assertEqual(guard.problems({"CITELY_ENV": "prod"}), [])           # no CITELY_REQUIRE_ENV: unmanaged host
+class AlwaysOn(unittest.TestCase):
+    def test_nothing_set_means_no_start(self):
+        self.assertEqual(guard.problems({}), ["CITELY_ENV is not set (dev, prod or local)"])
+        self.assertTrue(guard.problems({"CITELY_REQUIRE_ENV": "0", "CITELY_ENV": "prod"}))   # the old switch is gone
 
     def test_startup_stops_with_every_problem_listed(self):
         with self.assertRaises(guard.ConfigError) as caught:
-            guard.check({"CITELY_REQUIRE_ENV": "1"})
-        self.assertIn("CITELY_ENV is not set", str(caught.exception))
+            guard.check({"CITELY_ENV": "prod"})
+        self.assertIn("SECRETS_FOR is not set", str(caught.exception))
         self.assertIn("JWT_SECRET_KEY is not set", str(caught.exception))
+        self.assertIn("LOGIN_EMAIL_CODE must be on", str(caught.exception))
 
     def test_the_app_refuses_to_start_through_its_lifespan(self):
+        import os
         import APP.main as main_module
         from fastapi.testclient import TestClient
-        with patch.dict("os.environ", {"CITELY_REQUIRE_ENV": "1"}, clear=False):
-            with patch.dict("os.environ", {}, clear=False):
-                import os
-                os.environ.pop("CITELY_ENV", None)
-                with self.assertRaises(guard.ConfigError):
-                    with TestClient(main_module.app):
-                        pass
+        with patch.dict("os.environ", {}, clear=False):
+            os.environ.pop("CITELY_ENV", None)
+            with self.assertRaises(guard.ConfigError):
+                with TestClient(main_module.app):
+                    pass
 
 
 class DeployChecksTheMarker(unittest.TestCase):

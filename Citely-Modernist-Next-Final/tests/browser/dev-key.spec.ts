@@ -74,3 +74,20 @@ test('the admin console sends the key to the dev server only, never to prod', as
   expect(seen.filter(s => s.port === '8001').every(s => s.key === KEY)).toBe(true);
   expect(seen.filter(s => s.port === '8000').map(s => s.key)).toEqual(seen.filter(s => s.port === '8000').map(() => undefined));
 });
+
+test('a locked answer says this browser is not unlocked, and does not sign anyone out', async ({page}) => {
+  await mockApi(page);
+  // Like the real lock: the preflight is let through (it cannot carry the key); the request itself is refused.
+  await page.route(/127\.0\.0\.1:800\d\/auth\/login$/, route => {
+    const origin = route.request().headers().origin || '*';
+    if (route.request().method() === 'OPTIONS') return route.fulfill({status: 204, headers: {'access-control-allow-origin': origin, 'access-control-allow-credentials': 'true', 'access-control-allow-headers': 'content-type,x-dev-key,x-citely-client,x-session-transport'}});
+    return route.fulfill({status: 403, contentType: 'text/plain', body: 'Forbidden',
+      headers: {'x-citely-lock': 'dev', 'access-control-allow-origin': origin, 'access-control-allow-credentials': 'true', 'access-control-expose-headers': 'X-Citely-Lock'}});
+  });
+  await page.goto('signin/?mode=signin');
+  await page.locator('#email').fill('person@example.com');
+  await page.locator('#password').fill('Correct-horse-1');
+  await page.locator('button.submit-button').click();
+  await expect(page.getByText('This browser is not unlocked for the dev environment')).toBeVisible();
+  await expect(page.locator('body')).not.toContainText('HTTP 403');
+});

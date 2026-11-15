@@ -28,6 +28,15 @@ class DevKeyGateTests(unittest.TestCase):
     def test_the_right_key_reaches_the_route(self):
         self.assertEqual(self.client.get("/me", headers={"X-Dev-Key": KEY}).status_code, 401)   # the route's own answer
 
+    def test_a_locked_answer_says_so_in_a_header_a_browser_page_can_read(self):
+        r = self.client.get("/me", headers={"Origin": "https://dev.citelyapp.tech"})
+        self.assertEqual(r.status_code, 403)
+        self.assertEqual(r.headers.get("x-citely-lock"), "dev")
+        self.assertIn("x-citely-lock", r.headers.get("access-control-expose-headers", "").lower())
+        self.assertIn("not unlocked", r.json()["detail"])
+        ok = self.client.get("/health", headers={"Origin": "https://dev.citelyapp.tech"})
+        self.assertIsNone(ok.headers.get("x-citely-lock"))                # an open path never claims to be locked
+
     def test_only_the_exact_health_and_ready_paths_stay_open(self):
         self.assertEqual(self.client.get("/health").status_code, 200)
         self.assertIn(self.client.get("/ready").status_code, (200, 503))

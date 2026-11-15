@@ -8,7 +8,7 @@
 
 Both backends run side by side on one **Oracle Cloud Infrastructure** Always
 Free VM in **eu-frankfurt-1 (Frankfurt, Germany)**, each with its own data
-volume (SQLite database, uploaded originals, extracted text and BM25 indexes),
+volume (PostgreSQL data, uploaded originals, extracted text and BM25 indexes),
 its own self-hosted Qdrant and its own in-memory Redis cache, behind one Caddy
 for HTTPS. How the VM is set up and deployed is in
 [`deploy/oracle/README.md`](../deploy/oracle/README.md).
@@ -45,8 +45,9 @@ changes. **Merging to `main` is the promotion step.** Nothing reaches prod
 merely because dev moved.
 
 The backend follows the same merges (`deploy-oracle.yml`): a merge to
-`develop` deploys dev, and a merge to `main` deploys prod, using only an image
-that already ran on dev.
+`develop` deploys dev, and a merge to `main` deploys prod, using only a release
+(the image together with the deploy files) whose dev deploy came up healthy
+(`deploy/oracle/README.md`, "How changes reach the VM").
 
 ---
 

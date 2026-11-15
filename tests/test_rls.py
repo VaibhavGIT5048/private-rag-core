@@ -135,7 +135,9 @@ class OverHttp(Rls):
         super().setUp()
         from fastapi.testclient import TestClient
         from APP import auth
-        from APP.main import app
+        from APP.main import PRIVACY_POLICY_VERSION, app
+        for uid in (self.a, self.b):                           # both use the workspace: policy accepted
+            db.record_privacy_policy_acceptance(uid, PRIVACY_POLICY_VERSION)
         app.state.rag_service = type("S", (), {"list_documents": lambda s, o: [], "get_document_pages": lambda s, d, o: []})()
         self.client = TestClient(app)
         self.headers = lambda uid: {"Authorization": "Bearer " + auth.create_access_token(uid, db.get_user_by_id(uid)["token_version"])}

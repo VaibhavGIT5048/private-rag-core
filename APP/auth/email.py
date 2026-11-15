@@ -15,13 +15,10 @@ from APP.ops import metrics
 from APP.auth.email_templates import (
     CONTACT_EMAIL,
     OAUTH_ONLY_RESET_SUBJECT,
-    OTP_SUBJECT,
     RESET_SUBJECT,
     build_reset_url,
     oauth_only_reset_html,
     oauth_only_reset_plaintext,
-    otp_html,
-    otp_plaintext,
     reset_password_html,
     reset_password_plaintext,
 )
@@ -103,15 +100,13 @@ def _cap_rules(to_address: str, *, user_facing: bool, anonymous: bool, admin_not
 
 def _take_caps(to_address: str, kind: str, **scope) -> str | None:
     """Uses one of each applicable cap, or none: returns which cap is full,
-    or None when the send may go."""
+    or None when the send may go. All or none in one atomic step
+    (throttle.take_all), so sends arriving together can never pass a cap and a
+    refused send uses nothing."""
     from APP.ops import throttle
     rules = _cap_rules(to_address, **scope)
-    for rule, key, label in rules:
-        if not throttle.allowed(rule, *key):
-            return label
-    for rule, key, _label in rules:
-        throttle.take(rule, *key)
-    return None
+    full = throttle.take_all([(rule, key) for rule, key, _label in rules])
+    return None if full is None else rules[full][2]
 
 
 def _record_suppressed(to_address: str, kind: str, why: str) -> None:
@@ -189,7 +184,7 @@ def _message(to_address: str, subject: str, plain: str, html: str | None, reply_
 def send_message(to_address: str, subject: str, plain: str, html: str | None = None, *, reply_to: str | None = CONTACT_EMAIL,
                  wait: bool = True, kind: str = "message", on_outcome: Outcome | None = None,
                  background: bool = False, user_facing: bool = False, anonymous: bool = False,
-                 admin_notice: bool = False) -> dict | None:
+                 admin_notice: bool = False, refusal_raises: bool = False) -> dict | None:
     """Sends one email with both an HTML and a plain-text part (HTML-only mail
     scores worse with spam filters). Replies go to a monitored inbox rather
     than the no-reply sender.
@@ -209,18 +204,24 @@ def send_message(to_address: str, subject: str, plain: str, html: str | None = N
     background and a failure is logged and shown in the admin activity feed.
     on_outcome(sent, reason, message_id) is then called with the result
     instead of the generic "email.failed" record (admin notifications record
-    their own outcome, sent or failed)."""
+    their own outcome, sent or failed).
+
+    refusal_raises: a background send that is not accepted (queue full, a cap)
+    raises EmailCapped too, for a caller that must undo what it prepared for
+    this message (a sign-up code is withdrawn rather than left live unsent)."""
     message = _message(to_address, subject, plain, html, reply_to)
     client = _get_client()          # a missing connection string raises here, on the request
     if background and _queue.qsize() >= _queue_max():
         _record_suppressed(to_address, kind, "background queue full")      # before any cap is used
+        if refusal_raises:
+            raise EmailCapped("background queue full")
         return None
     full = _take_caps(to_address, kind, user_facing=user_facing, anonymous=anonymous, admin_notice=admin_notice)
     if full is not None:
         _record_suppressed(to_address, kind, full)
         if on_outcome is not None:
             _report(on_outcome, False, CAPPED_REASON, None, kind)
-        if background or admin_notice:
+        if (background or admin_notice) and not refusal_raises:
             return None
         raise EmailCapped(full)
     if background:
@@ -274,10 +275,12 @@ def _report(on_outcome: Outcome, sent: bool, reason: str | None, message_id: str
         logger.exception("email_outcome_record_failed", kind=kind)
 
 
-def send_otp_email(to_address: str, code: str) -> None:
-    """Anonymous: in the background, so sign-up answers the same whether or not a code went out."""
-    send_message(to_address, OTP_SUBJECT, otp_plaintext(code, OTP_EXPIRY_MINUTES), otp_html(code, OTP_EXPIRY_MINUTES),
-                 kind="sign-up code", background=True, user_facing=True, anonymous=True)
+def send_signup_link_email(to_address: str, url: str) -> None:
+    """Anonymous: in the background, so sign-up answers the same whether or not a link went out. Raises
+    EmailCapped when the message is not accepted, so the caller withdraws the link."""
+    from APP.auth import email_templates as t
+    send_message(to_address, t.SIGNUP_LINK_SUBJECT, t.signup_link_plaintext(url), t.signup_link_html(url),
+                 kind="sign-up link", background=True, user_facing=True, anonymous=True, refusal_raises=True)
 
 
 def send_password_reset_email(to_address: str, token: str, *, from_admin: bool = False) -> None:

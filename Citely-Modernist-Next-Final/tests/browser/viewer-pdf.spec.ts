@@ -34,13 +34,14 @@ async function setup(page: Page) {
     const docId = p.includes('/doc1/') || p.endsWith('/doc1') ? 'doc1' : p.includes('/doc9/') ? 'doc9' : p.match(/org:(doc\d)/)?.[1];
     if (p === '/health' || p === '/ready') return json({status: 'ok', ready: true, readiness: 'ready'});
     if (p === '/warmup') return json({status: 'warm'});
-    if (p === '/me') return json({id: 'test-owner', email: 'test@example.com', status: 'approved', is_admin: false});   // the session is the cookie: the page asks who it is
+    if (p === '/me') return json({id: 'test-owner', email: 'test@example.com', status: 'approved', is_admin: false, privacy_policy_accepted: true, accepted_privacy_policy_version: '1.4'});   // the session is the cookie: the page asks who it is
     if (p === '/me/usage') return json({limited: false});
     if (p === '/me/presence') return route.fulfill({status: 204});
     if (p === '/documents') return json([{id: 'doc1', filename: 'Report.pdf', pages: 3, ingested_at: '2026-10-01', has_original: true, original_compatible: true},
                                          {id: 'doc9', filename: 'Notes.txt', pages: 1, ingested_at: '2026-10-01', has_original: true, original_compatible: true}]);
     if (docId === 'doc1' && p.endsWith('/file')) return route.fulfill({status: 200, contentType: 'application/pdf', body: PDF});
     if (p.endsWith('/pages')) return json(docId === 'doc1' ? PAGES.map((text, i) => ({page: i + 1, text, extraction_version: 'v1'})) : [{page: 1, text: 'Plain notes text.', extraction_version: 'v1'}]);
+    if (p.endsWith('/turns')) return json([]);   // a conversation's turns: none yet
     if (p.endsWith('/history')) return json(docId === 'doc1' ? [{id: 't1', question: 'Where?', answer: 'Here.', sources: CITATIONS, created_at: '2026-10-01T00:00:00Z'}] : []);
     if (p.startsWith('/state/catalog')) {
       if (m === 'PUT') return json({revision: 2, updated: 'now'});

@@ -3,8 +3,8 @@ name: CI
 # The gate for pull requests, and the deploy for merges. Nothing is run by hand:
 #   pull request  → secret scan + the checks the change needs
 #   merge to develop → dev on the Oracle VM updates itself      (optimistic: every merge ships to dev)
-#   merge to main    → prod on the Oracle VM updates itself     (pessimistic: only an image that
-#                      already ran on dev, with automatic rollback if prod does not come up)
+#   merge to main    → prod on the Oracle VM updates itself     (pessimistic: only a release, image plus
+#                      deploy files, approved on dev, with automatic rollback if prod does not come up)
 # The websites follow the same merges (deploy-frontend.yml).
 #
 # Each change runs only the checks it can affect (.github/scripts/classify-changes.sh):
@@ -18,8 +18,8 @@ name: CI
 # The API image is checked on the pull request (arm64, tagged by the hash of the files it is
 # built from: .github/scripts/image-tag.sh) but never published from there. The dev deploy
 # builds the image that ships and pushes it itself; the same digest then goes to prod, which
-# refuses a digest that did not run healthy on dev. So no pull request can put an image in the
-# registry for a deploy to trust.
+# takes only the digest of a release dev approved (.github/scripts/release.py). So no pull
+# request can put an image in the registry for a deploy to trust.
 
 on:
   push:
@@ -179,17 +179,8 @@ jobs:
         run: pip install -r requirements-api.txt
 
       - name: Run unit tests
-        # No secrets needed: the suite stubs out RAGService and never calls
-        # OpenAI, Qdrant or Cloudflare.
-        if: env.RUN == 'true'
-        env:
-          CITELY_TEST_PG_URL: postgresql://postgres:test@localhost:5432/citely_test
-          CITELY_TEST_DOCKER: '1'                 # tests/test_pg_tls.py boots the TLS PostgreSQL the VM runs
-          CITELY_TEST_REDIS_URL: redis://localhost:6379/1
-        run: python -m unittest discover -s tests -v
-
-      - name: Run unit tests on PostgreSQL
-        # The same suite with PostgreSQL as the database, as the API's limited role with row-level security on.
+        # PostgreSQL is the only database: the suite runs on it as the API's limited role, with row-level
+        # security on. No secrets needed: it stubs out RAGService and never calls OpenAI, Qdrant or Cloudflare.
         if: env.RUN == 'true'
         env:
           DATABASE_URL: postgresql://postgres:test@localhost:5432/citely_test
@@ -287,6 +278,9 @@ jobs:
           # The admin console's browser tests open it at /admin, which only test and local
           # builds have; the deployed admin console is its own site (admin.citelyapp.tech).
           CITELY_LOCAL_ADMIN: '1'
+          # A made-up Web Analytics site token, so the analytics loader runs as it does on the deployed sites;
+          # the browser tests answer for Cloudflare's script (tests/browser/analytics.spec.ts).
+          NEXT_PUBLIC_CF_BEACON_TOKEN: 0123456789abcdef0123456789abcdef
 
       # The browser's system packages come from Ubuntu's mirror, which now and then stalls on a
       # download (the step normally takes about 25 seconds). A stalled connection must end and be
@@ -465,9 +459,9 @@ jobs:
     secrets: inherit
 
   deploy-prod:
-    # A merge to main ships to prod on its own, but only an image that already ran on
-    # dev (deploy-oracle.yml refuses anything else), and it rolls back by itself if prod
-    # does not come up healthy.
+    # A merge to main ships to prod on its own, but only a release (image and deploy files)
+    # whose dev deploy came up healthy (deploy-oracle.yml refuses anything else), and it
+    # rolls back by itself if prod does not come up healthy.
     name: Deploy backend to prod
     needs: [changes, backend-tests]
     if: >-
