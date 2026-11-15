@@ -315,18 +315,38 @@ means a likely problem not yet proven.
 
 ### 11. Categorization (backend, low), fixed, local
 
-- **State:** `documents.category_state` (`todo`, `tagged`, `uncategorizable`, a CHECK column) with
-  `category_attempts`; `categorized_at` is only the time it was tagged.
+- **State:** `documents.category_state` (CHECK: `todo`, `tagged`, `uncategorized`, `failed`), `category_attempts`, and
+  `category_retry_at` (one timestamp: the next time it may be asked, which is also the lease while an attempt runs);
+  `categorized_at` is only the time it was tagged.
 - **Was (verified):** a document that could not be tagged stayed NULL and went to the paid classifiers again on every
-  start, although a comment said such documents were marked.
-- **Now:** `db.record_category_attempt` is the only move: a tag makes `tagged`; no tag (or an error) counts an attempt
-  and the fifth (`CATEGORY_MAX_ATTEMPTS`) makes `uncategorizable`, which the backlog skips. Only a `todo` row moves, in
-  the same guarded `UPDATE` (a late or repeated result changes nothing, and another owner's call changes nothing).
-  The upload and the backlog both go through `categorize_document`, so both count. The migration marks documents that
-  already had `categorized_at` as `tagged` and is repeatable.
-- **Tests:** `tests/test_categorize.py` (attempts, the end state, the skip, a late result, the wrong owner),
-  `tests/test_pg_schema.py` (`UpgradeCategoryState`: the backfill and the CHECK).
-- **Frontend:** none; the category label is read as before.
+  start. A first fix that gave up after five tries was wrong: five failed calls do not prove a document cannot be
+  classified, and it left documents stuck with no way out except a database edit.
+- **Outcomes** (`categorize()`): a tag; `UNASSIGNABLE` (a classifier answered but with nothing in the taxonomy, or the
+  document has no text); or `None` (no answer: outage, timeout, rate limit). An outage next to an unassignable answer
+  stays an outage (the other classifier may still answer), and an unsure Jev answer still beats none.
+- **Moves** (all one guarded `UPDATE` each, only on a `todo` row):
+  | From | To | When |
+  |---|---|---|
+  | todo (due) | todo, attempt counted, leased | `claim_category_attempt`: one caller wins; a crash leaves the lease to end, and the attempt stays counted |
+  | todo | tagged | a category came back |
+  | todo | uncategorized | a classifier answered and nothing fits, or no text (no classifier is asked) |
+  | todo | todo, `category_retry_at` later | an outage: bounded exponential backoff, 60 s ×4 each time up to 30 min, 20 % jitter |
+  | todo | failed | outages used up `CATEGORY_MAX_ATTEMPTS` (5) |
+  | failed, uncategorized | todo, attempts 0 | the admin's retry only (`requeue_categorization`), or the owner sets a category by hand |
+- **Restart:** attempts, the next time and the lease are in the database, so a restart resumes and never starts a
+  document over; `failed` and `uncategorized` are never asked again automatically. (Documents uploaded before tagging
+  existed are `todo` with no attempts and are still tagged once, at start, as before.) The backlog worker lives while any
+  `todo` document is left, sleeping until the next is due (at most 30 s at a time), and `ensure_running` makes sure only
+  one runs per process, so a retry never starts a second.
+- **Admin:** Database section, "Categorization" card: counts by state, the stuck documents (owner address, state,
+  tries; no file names), *Retry* per document and *Retry all*. `POST /admin/categorization/retry` is audited
+  (`admin.categorize_retry`), moves in one guarded update (a second click queues nothing) and starts the worker.
+- **Users:** the document list carries `category_state`; the workspace says "Categorization failed · Retry available"
+  for `failed`, "Uncategorized" for the rest, and the person can always set a category by hand. The state is shown, never
+  saved in the workspace record.
+- **Tests:** `tests/test_categorize.py` (outcomes, backoff, attempts, failed, restart, claim race, crash lease, late
+  result, retry), `tests/test_admin.py` (`CategorizationRetryTest`), `tests/test_pg_schema.py`,
+  `tests/browser/auto-category.spec.ts`, `tests/browser/admin.spec.ts`.
 
 ### 12. Release promotion in CI (backend, medium), fixed, local
 
@@ -481,10 +501,13 @@ means a likely problem not yet proven.
   reducer with every move; `sent` is a success that came without ids, so nothing is stored). The status route also
   returns `decided_at`. After a decline the page says when a new request can be sent (7 days after the decision) and
   then offers *Send a new request*. A ticket expires after 30 days (an older one without a time starts its clock when
-  first read), and leaves on a 404, on "Create your account", or on a new request. **Decision:** the 7 days are
-  advice shown to the person, not a server rule: a server rule keyed to the address would let anyone type another
-  person's address and learn whether it was declined. The abuse controls stay as they were (3 requests an hour per
-  address, review by an admin).
+  first read), and leaves on a 404, on "Create your account", or on a new request. **Decision (agreed):** the 7 days are
+  advice shown to the person ("Please wait seven days before requesting again"), not a server rule: a rule keyed to
+  the address would let anyone type another person's address and learn whether it was declined. If a strict wait is
+  wanted later it belongs to a verified requester. The server answers every request the same way and a repeat of a
+  pending request from the same inbox does not tell the admin again (`demo_requests.notified_at`: set when the notice
+  was accepted for sending, so a notice that failed is sent by the next try); the admin list shows a pending inbox once.
+  Abuse controls stay: 3 requests an hour per address, review by an admin.
 - **Tests:** `tests/demo-flow.test.mjs` (every move, every refused move, the ticket's age and storage failures),
   `tests/test_demo_access.py` (`decided_at`), `tests/browser/demo-access.spec.ts`.
 

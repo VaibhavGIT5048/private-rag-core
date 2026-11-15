@@ -29,6 +29,7 @@ async function adminApi(page: Page, opts: Opts = {}) {
   const log: {method: string; path: string; query: string; body?: any}[] = [];
   const LIMIT_DEFAULTS = {enabled: true, uploads: 3, questions: 5, period: 'total', daily_uploads: 3, daily_questions: 10, max_upload_mb: 10, max_pages: 200};
   let limits: any = LIMIT_DEFAULTS;
+  let stuck: any[] = [{id: 'd1', category_state: 'failed', category_attempts: 5, owner_email: 'asha@example.org', ingested_at: '2026-11-01'}, {id: 'd2', category_state: 'uncategorized', category_attempts: 1, owner_email: 'ravi@example.org', ingested_at: '2026-11-02'}];
   const usageOf: Record<string, Record<string, number>> = {'u-mem': {upload: 2, question: 4}, 'u-pend': {}, 'u-admin': {}};
   const ago = (min: number) => new Date(Date.now() - min * 60000).toISOString();
   const notified: any[] = opts.notices === 'failed' ? [
@@ -172,6 +173,8 @@ async function adminApi(page: Page, opts: Opts = {}) {
         devices: [{name: 'Desktop', views: 45, share: 0.75}, {name: 'Mobile', views: 15, share: 0.25}],
         browsers: [{name: 'Chrome', views: 60, share: 1}]});
     }
+    if (path === '/admin/categorization' && method === 'GET') return json(200, {counts: {tagged: 5, todo: 0, failed: stuck.filter(s => s.category_state === 'failed').length, uncategorized: stuck.filter(s => s.category_state === 'uncategorized').length}, items: stuck});
+    if (path === '/admin/categorization/retry') { const ids = body?.document_ids; const moved = stuck.filter(s => !ids || ids.includes(s.id)); stuck = stuck.filter(s => !moved.includes(s)); return json(200, {queued: moved.length}); }
     if (path === '/admin/samples') return json(200, {items: [{id: 's1', name: 'Annual report', filename: 'annual.pdf', kind: 'PDF', bytes: 300000}]});
     return json(404, {detail: 'Not Found'});
   });
@@ -397,6 +400,23 @@ test('activity filters, demo requests, and an unreachable vector store shown as 
   await expect(page.locator('.adm-note')).toHaveText('asha@example.org approved and emailed.');
   await sections(page).getByRole('button', {name: 'Database'}).click();
   await expect(page.locator('.adm-tile').filter({hasText: 'VECTORS'})).toContainText('connection refused');
+});
+
+test('the admin sees the documents that could not be categorized (no file names) and retries them, once', async ({page}) => {
+  const api = await adminApi(page);
+  await signedIn(page);
+  await page.goto('admin/#this/database');
+  const card = page.getByRole('region', {name: 'Categorization'});
+  await expect(card).toContainText('1 failed (the service was down) · 1 uncategorized (nothing fit)');
+  await expect(card).toContainText('asha@example.org');
+  await expect(card).not.toContainText('.pdf');
+  await card.getByRole('row').filter({hasText: 'asha@example.org'}).getByRole('button', {name: 'Retry'}).click();
+  await expect(card.getByRole('status')).toHaveText('1 queued again.');
+  await expect(card).not.toContainText('asha@example.org');
+  expect(api.log.filter(r => r.path === '/admin/categorization/retry').map(r => r.body)).toEqual([{document_ids: ['d1']}]);
+  await card.getByRole('button', {name: 'Retry all 1'}).click();
+  await expect(card).toContainText('Nothing is stuck.');
+  expect(api.log.filter(r => r.path === '/admin/categorization/retry').map(r => r.body)).toEqual([{document_ids: ['d1']}, {}]);
 });
 
 test('a new environment, before its first upload, shows an empty vector store rather than an error', async ({page}) => {

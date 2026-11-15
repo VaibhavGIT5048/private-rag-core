@@ -13,6 +13,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
+import json
 from unittest.mock import Mock, patch
 
 from fastapi.testclient import TestClient
@@ -81,7 +82,7 @@ class Base(unittest.TestCase):
 
 class AdminOnlyTest(Base):
     ROUTES = [("get", "/admin/overview"), ("get", "/admin/users"), ("get", "/admin/events"), ("get", "/admin/database"),
-              ("get", "/admin/server"), ("get", "/admin/demo-requests"), ("get", "/admin/samples")]
+              ("get", "/admin/server"), ("get", "/admin/demo-requests"), ("get", "/admin/samples"), ("get", "/admin/categorization")]
 
     def test_only_the_citely_address_gets_in(self):
         member = self.user("judge@example.org")
@@ -99,6 +100,53 @@ class AdminOnlyTest(Base):
         with db._connect() as conn:   # pretend a legacy row survived
             conn.execute("UPDATE users SET email_verified = 0 WHERE id = ?", (row["id"],))
         self.assertEqual(self.client.get("/admin/overview", headers=self.headers(row)).status_code, 403)
+
+
+class CategorizationRetryTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.admin_headers = self.headers(self.user(ADMIN))
+        self.owner = self.user("owner@example.org")
+        self.stuck = []
+        for state, attempts in (("failed", 5), ("uncategorized", 1), ("tagged", 1)):
+            doc = db.create_document(self.owner["id"], f"{state}.pdf", pages=1)
+            self.stuck.append((state, doc))
+        with db._connect() as conn:
+            for state, doc in self.stuck:
+                conn.execute("UPDATE documents SET category_state = ?, category_attempts = 1 WHERE id = ?", (state, doc))
+
+    def test_the_list_shows_counts_and_the_stuck_documents_without_file_names(self):
+        r = self.client.get("/admin/categorization", headers=self.admin_headers).json()
+        self.assertEqual({k: v for k, v in r["counts"].items() if v}, {"failed": 1, "uncategorized": 1, "tagged": 1})
+        self.assertEqual({i["category_state"] for i in r["items"]}, {"failed", "uncategorized"})
+        self.assertTrue(all(i["owner_email"] == "owner@example.org" for i in r["items"]))
+        self.assertNotIn("pdf", json.dumps(r))                                  # file names are the owner's, not the admin's
+
+    def test_a_retry_queues_once_is_audited_and_starts_one_worker(self):
+        with patch("APP.categorize.backlog.ensure_running", return_value=True) as start:
+            first = self.client.post("/admin/categorization/retry", headers=self.admin_headers, json={}).json()
+            second = self.client.post("/admin/categorization/retry", headers=self.admin_headers, json={}).json()
+        self.assertEqual((first["queued"], second["queued"]), (2, 0))          # a second click finds nothing to queue
+        self.assertEqual(start.call_count, 1)                                   # and starts nothing
+        event = self.events("admin.categorize_retry")
+        self.assertEqual(len(event), 1)
+        self.assertEqual(json.loads(event[0]["detail"])["documents"], 2)
+        states = {state: db.get_document(doc, self.owner["id"])["category_state"] for state, doc in self.stuck}
+        self.assertEqual(states, {"failed": "todo", "uncategorized": "todo", "tagged": "tagged"})
+
+    def test_a_retry_can_name_documents(self):
+        failed = next(doc for state, doc in self.stuck if state == "failed")
+        with patch("APP.categorize.backlog.ensure_running", return_value=True):
+            r = self.client.post("/admin/categorization/retry", headers=self.admin_headers, json={"document_ids": [failed]}).json()
+        self.assertEqual(r["queued"], 1)
+        other = next(doc for state, doc in self.stuck if state == "uncategorized")
+        self.assertEqual(db.get_document(other, self.owner["id"])["category_state"], "uncategorized")
+
+    def test_nobody_but_the_admin_can_retry(self):
+        r = self.client.post("/admin/categorization/retry", headers=self.headers(self.owner), json={})
+        self.assertEqual(r.status_code, 403)
+        self.assertEqual(self.client.post("/admin/categorization/retry", json={}).status_code, 401)
+        self.assertEqual(self.client.post("/admin/categorization/retry", headers=self.admin_headers, json={"document_ids": ["x"] * 101}).status_code, 422)
 
 
 class StorageLimitsTest(Base):

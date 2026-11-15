@@ -371,29 +371,35 @@ class RAGService:
 
     def categorize_document(self, owner_id: str, document_id: str, filename: str,
                             page_texts: dict[int, str] | None = None):
-        """Tags a saved document with a category (APP/categorize) and stores
-        it. Returns the Categorization, or None when it could not be tagged.
-        Never raises. page_texts defaults to the document's stored pages.json."""
+        """Tags a saved document with a category (APP/categorize) and stores it. Returns the Categorization, or None
+        when it could not be tagged. Never raises. One attempt, claimed first (db.claim_category_attempt): only one
+        caller asks, only when the document is due, and the attempt is counted. How it ended decides the document's
+        state (db.record_category_result): tagged, uncategorized (answered, nothing fits, or no text), todo again
+        after a backoff, or failed once the attempts are used up. page_texts defaults to the stored pages.json."""
         from APP import categorize
-        if not categorize.enabled():
+        if not categorize.enabled() or not db.claim_category_attempt(document_id, owner_id):
             return None
+        tag, outcome = None, "outage"
         try:
             if page_texts is None:
                 payload = self._load_page_texts(owner_id, document_id) or {}
                 page_texts = {int(k): v for k, v in (payload.get("pages") or {}).items()}
             text = "\n\n".join(page_texts[page] for page in sorted(page_texts))
-            tag = categorize.categorize(filename, text, getattr(self, "chat_provider", None))
-            # No tag counts an attempt: the document stays todo for a later pass until the attempts run out
-            # (both classifiers down is a reason to retry, not at once to give up).
-            db.record_category_attempt(document_id, owner_id, tag)
+            if not text.strip():
+                outcome = "unassignable"          # nothing to read: no classifier is asked, none could answer
+            else:
+                answer = categorize.categorize(filename, text, getattr(self, "chat_provider", None))
+                if answer is categorize.UNASSIGNABLE:
+                    outcome = "unassignable"
+                elif answer is not None:
+                    tag = answer
             logger.info("document_categorized", document_id=document_id,
                         label=tag.label if tag else None, source=tag.source if tag else None,
-                        confidence=tag.confidence if tag else None)
-            return tag
-        except Exception:  # noqa: BLE001 — logged; counted as an attempt so a later pass retries it, a limited number of times
+                        confidence=tag.confidence if tag else None, outcome="tagged" if tag else outcome)
+        except Exception:  # noqa: BLE001 — logged; counted as an outage so a later pass retries it, a limited number of times
             logger.exception("document_categorize_failed", document_id=document_id)
-            db.record_category_attempt(document_id, owner_id, None)
-            return None
+        db.record_category_result(document_id, owner_id, tag, unassignable=outcome == "unassignable")
+        return tag
 
     def backfill_evidence(self, owner_id: str, document_id: str) -> bool:
         """Records an existing document's pages as native evidence (see
@@ -915,7 +921,7 @@ class RAGService:
                 pages=row["pages"], chunks=row["chunks"], indexed_chunks=row["indexed_chunks"],
                 has_original=bool(row["original_path"]),
                 original_compatible=self._original_compatible(owner_id, row) if row["original_path"] else None,
-                category=row["category"], subcategory=row["subcategory"], category_label=row["category_label"],
+                category=row["category"], subcategory=row["subcategory"], category_label=row["category_label"], category_state=row["category_state"],
             )
             for row in db.list_documents(owner_id)
         ]

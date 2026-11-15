@@ -254,6 +254,8 @@ class DocumentSummary(BaseModel):
     category: str | None = None
     subcategory: str | None = None
     category_label: str | None = None
+    # todo, tagged, uncategorized (a classifier answered, nothing fits) or failed (outages used up the retries).
+    category_state: str | None = None
 
 
 class ChatTurnSummary(BaseModel):

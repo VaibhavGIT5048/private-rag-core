@@ -107,7 +107,7 @@ export function DemoRequest() {
           {ticket && status === 'pending' && !checkError && <p className="demo-request-checked" aria-live="polite">Still under review{checkedAt ? ` · checked ${checkedAt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : ''}.</p>}
           {status === 'declined' && <p className="demo-request-checked">{canAskAgain(decidedAt)
             ? <button className="text-link" type="button" onClick={() => { writeTicket(null); dispatch({ type: 'again', now: Date.now() }); setError(''); }}>Send a new request</button>
-            : askAgainAt(decidedAt) ? `You can send a new request after ${askAgainAt(decidedAt)!.toLocaleDateString([], { day: 'numeric', month: 'long' })}.` : ''}</p>}
+            : askAgainAt(decidedAt) ? `Please wait seven days before requesting again (from ${askAgainAt(decidedAt)!.toLocaleDateString([], { day: 'numeric', month: 'long' })}).` : ''}</p>}
           {checkError && <p className="auth-result" role="alert">{checkError}</p>}
           {preview && <button className="text-link demo-preview-reset" onClick={() => dispatch({ type: 'reset' })}>Preview the form again</button>}
         </div> : <>

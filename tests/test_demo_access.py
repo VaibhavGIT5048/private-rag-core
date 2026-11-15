@@ -3,6 +3,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from fastapi import HTTPException
 from unittest.mock import patch, Mock
 from fastapi.testclient import TestClient
 from APP import db, auth
@@ -57,6 +58,34 @@ class DemoAccessTests(unittest.TestCase):
             response = self.client.post('/demo-requests', json={**self.payload, **over})
         self.assertEqual(response.status_code, 202)
         return response.json()
+
+    def test_a_repeated_pending_request_does_not_tell_the_admin_again_or_look_different(self):
+        with patch('APP.main.deliver_demo_request') as told:
+            first = self.client.post('/demo-requests', json=self.payload)
+            second = self.client.post('/demo-requests', json={**self.payload, 'email': 'Visitor@Example.com'})   # the same inbox
+            other = self.client.post('/demo-requests', json={**self.payload, 'email': 'someone.else@example.com'})
+        self.assertEqual((first.status_code, second.status_code, other.status_code), (202, 202, 202))
+        self.assertEqual(set(first.json()), set(second.json()))                  # the answer does not reveal the repeat
+        self.assertEqual(told.call_count, 2)                                      # told once for each inbox, not each press
+        self.assertNotEqual(first.json()['check_token'], second.json()['check_token'])   # each requester still has a ticket of their own
+        pending = [r['email'] for r in db.list_demo_requests('pending')]
+        self.assertEqual(sorted(pending), ['someone.else@example.com', 'visitor@example.com'])   # the admin sees each inbox once
+
+    def test_a_notice_that_failed_is_sent_again_by_the_next_try(self):
+        with patch('APP.main.deliver_demo_request', side_effect=HTTPException(status_code=503, detail="down")):
+            self.assertEqual(self.client.post('/demo-requests', json=self.payload).status_code, 503)
+        with patch('APP.main.deliver_demo_request') as told:
+            self.assertEqual(self.client.post('/demo-requests', json=self.payload).status_code, 202)
+        self.assertEqual(told.call_count, 1)                                      # the admin was never told, so this one tells them
+
+    def test_a_declined_address_gets_the_same_answer_as_any_other_and_is_told_nothing_extra(self):
+        self._file_request()
+        db.mark_demo_requests('visitor@example.com', 'declined')
+        with patch('APP.main.deliver_demo_request') as told:
+            again = self.client.post('/demo-requests', json=self.payload)
+        self.assertEqual(again.status_code, 202)
+        self.assertEqual(set(again.json()), {'detail', 'request_id', 'check_token'})
+        self.assertEqual(told.call_count, 1)                                      # a new request after a decline is a new request
 
     def test_a_request_hands_back_a_private_token_and_stores_only_its_hash(self):
         body = self._file_request()

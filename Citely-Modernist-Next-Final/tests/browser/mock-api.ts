@@ -31,6 +31,7 @@ export type MockOptions = {
   acceptStatus?: number;
   /** The server's automatic category tag by file name, as /documents and a finished upload report it. */
   categories?: Record<string, string>;
+  categoryStates?: Record<string, string>;   // a document's server-side category state (failed, uncategorized, ...)
   /** Each upload job answers 'running' (no result yet) for this many status checks before it succeeds. */
   jobRunningPolls?: number;
   /** Upload jobs for these file names end 'failed' instead of succeeding. */
@@ -42,8 +43,8 @@ export type MockOptions = {
 };
 
 export async function mockApi(page: Page, opts: MockOptions = {}) {
-  const tagged = (filename: string) => opts.categories?.[filename] ? {category_label: opts.categories[filename]} : {};
-  const docs: {id: string; filename: string; pages: number; ingested_at: string; category_label?: string}[] = [
+  const tagged = (filename: string) => ({...(opts.categories?.[filename] ? {category_label: opts.categories[filename]} : {}), ...(opts.categoryStates?.[filename] ? {category_state: opts.categoryStates[filename]} : {})});
+  const docs: {id: string; filename: string; pages: number; ingested_at: string; category_label?: string; category_state?: string}[] = [
     {id: 'doc1', filename: 'Alpha report.txt', pages: 1, ingested_at: '2026-10-01', ...tagged('Alpha report.txt')},
     {id: 'doc2', filename: 'Beta report.txt', pages: 1, ingested_at: '2026-10-01', ...tagged('Beta report.txt')},
   ];
@@ -56,7 +57,7 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
     : signedInAs(email);
   const records = new Map<string, {value: any; revision: number}>([
     ['catalog', {value: {orgs: [{id: 'personal', name: 'Personal', spaces: [{id: 'org', name: 'My workspace', folders: [],
-      docs: docs.map(({category_label, ...d}) => ({...d, name: d.filename, status: 'Ready', folder: null}))}]}]}, revision: 1}],
+      docs: docs.map(({category_label, category_state, ...d}) => ({...d, name: d.filename, status: 'Ready', folder: null}))}]}]}, revision: 1}],
   ]);
   // Chat turns per conversation, as the server saves them (its only writer): each answer with a conversation_id.
   const turns = new Map<string, {id: string; client_question_id?: string; question: string; answer: string; sources: any[]; created_at: string}[]>();

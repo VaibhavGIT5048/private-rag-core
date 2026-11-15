@@ -537,7 +537,8 @@ _MIGRATIONS = (
     # The automatic category tag (APP/categorize). categorized_at is set once a
     # document has been tagged, or found impossible to tag; NULL means it is
     # still to do, which is how existing documents get tagged once. The state is category_state (todo, tagged,
-    # uncategorizable), moved only by record_category_attempt; categorized_at is only the time it was tagged.
+    # uncategorized, failed), moved only by claim_category_attempt, record_category_result and requeue_categorization;
+    # categorized_at is only the time it was tagged.
     "ALTER TABLE documents ADD COLUMN category TEXT",
     "ALTER TABLE documents ADD COLUMN subcategory TEXT",
     "ALTER TABLE documents ADD COLUMN category_label TEXT",
@@ -545,8 +546,12 @@ _MIGRATIONS = (
     "ALTER TABLE documents ADD COLUMN category_source TEXT",
     "ALTER TABLE documents ADD COLUMN categorized_at TEXT",
     "ALTER TABLE documents ADD COLUMN category_state TEXT NOT NULL DEFAULT 'todo'"
-    " CHECK (category_state IN ('todo', 'tagged', 'uncategorizable'))",
+    " CHECK (category_state IN ('todo', 'tagged', 'uncategorized', 'failed'))",
     "ALTER TABLE documents ADD COLUMN category_attempts INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE documents ADD COLUMN category_retry_at TEXT",
+    # When the admin was told about a demo request (the send was accepted). A repeat of a pending request from an
+    # inbox whose earlier one told the admin does not tell them again; one whose notice failed does.
+    "ALTER TABLE demo_requests ADD COLUMN notified_at TEXT",
     "UPDATE documents SET category_state = 'tagged' WHERE categorized_at IS NOT NULL AND category_state = 'todo'",
 )
 
@@ -974,39 +979,125 @@ def list_documents(owner_id: str) -> list[Row]:
         ).fetchall()
 
 
-CATEGORY_MAX_ATTEMPTS = 5          # classifier tries before a document is left alone: one per start, so five restarts
+# A document's category state. A document is todo until it is tagged, or until the classifiers answered but nothing fits
+# (uncategorized), or until outages used up the attempts (failed). Only an admin retry (requeue_categorization) or a
+# manual category moves a document out of uncategorized and failed; nothing retries them on its own, paid or not.
+#
+#   claim_category_attempt   todo, due        -> todo, attempt counted, leased (category_retry_at = now + lease)
+#   record_category_result   todo             -> tagged | uncategorized | failed (attempts used up) | todo (backing off)
+#   requeue_categorization   failed, uncategorized -> todo, attempts 0   (the admin's authorized retry)
+CATEGORY_MAX_ATTEMPTS = 5          # classifier tries that failed for outage reasons before a document is "failed"
+CATEGORY_BACKOFF_BASE = 60         # seconds after the first failed attempt; times 4 for each further one ...
+CATEGORY_BACKOFF_CAP = 1800        # ... up to half an hour, each with 20 % jitter so documents do not retry in step
+CATEGORY_LEASE_SECONDS = 600       # a claimed attempt that never reports back (a crash) is due again after this
 
 
-def record_category_attempt(document_id: str, owner_id: str, tag) -> bool:
-    """The one move of a document's category state (todo -> tagged | todo -> uncategorizable | todo stays).
-    A tag stores it and ends the work; no tag counts one attempt, and the last allowed attempt makes the document
-    uncategorizable. Only a todo document moves, so a late or repeated result changes nothing. True if it moved."""
+def category_backoff_seconds(attempts: int) -> float:
+    import random
+    base = min(CATEGORY_BACKOFF_CAP, CATEGORY_BACKOFF_BASE * 4 ** max(0, attempts - 1))
+    return base * random.uniform(0.8, 1.2)
+
+
+def _later(seconds: float) -> str:
+    return (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat()
+
+
+def claim_category_attempt(document_id: str, owner_id: str) -> bool:
+    """The right to ask the classifiers about this document now: only for a todo document that is due, and only one
+    caller wins. The attempt is counted here, so a worker that dies still used one; its lease ends after
+    CATEGORY_LEASE_SECONDS and the document is due again."""
+    with _connect() as conn:
+        return conn.execute(
+            "UPDATE documents SET category_attempts = category_attempts + 1, category_retry_at = ?"
+            " WHERE id = ? AND owner_id = ? AND status = 'ready' AND category_state = 'todo'"
+            " AND (category_retry_at IS NULL OR category_retry_at <= ?)",
+            (_later(CATEGORY_LEASE_SECONDS), document_id, owner_id, _now()),
+        ).rowcount == 1
+
+
+def record_category_result(document_id: str, owner_id: str, tag=None, *, unassignable: bool = False) -> bool:
+    """Ends a claimed attempt. `tag` stores a category (tagged). Without one, `unassignable` means a
+    classifier answered but nothing fits (uncategorized, not retried); otherwise it was an outage (todo again after
+    a backoff, and failed once the attempts are used up). Only a todo document takes a result, so a late or repeated one
+    changes nothing. True if it moved."""
     with _connect() as conn:
         if tag is not None:
             cur = conn.execute(
                 "UPDATE documents SET category = ?, subcategory = ?, category_label = ?, category_confidence = ?,"
-                " category_source = ?, categorized_at = ?, category_state = 'tagged',"
-                " category_attempts = category_attempts + 1"
+                " category_source = ?, categorized_at = ?, category_state = 'tagged', category_retry_at = NULL"
                 " WHERE id = ? AND owner_id = ? AND category_state = 'todo'",
                 (tag.category, tag.subcategory, tag.label, tag.confidence, tag.source, _now(), document_id, owner_id),
             )
-        else:
+        elif unassignable:
             cur = conn.execute(
-                "UPDATE documents SET category_attempts = category_attempts + 1,"
-                " category_state = CASE WHEN category_attempts + 1 >= ? THEN 'uncategorizable' ELSE 'todo' END"
-                " WHERE id = ? AND owner_id = ? AND category_state = 'todo'",
-                (CATEGORY_MAX_ATTEMPTS, document_id, owner_id),
-            )
+                "UPDATE documents SET category_state = 'uncategorized', category_retry_at = NULL"
+                " WHERE id = ? AND owner_id = ? AND category_state = 'todo'", (document_id, owner_id))
+        else:
+            row = conn.execute("SELECT category_attempts FROM documents WHERE id = ? AND owner_id = ? AND category_state = 'todo'",
+                               (document_id, owner_id)).fetchone()
+            if row is None:
+                return False
+            attempts = row["category_attempts"]
+            if attempts >= CATEGORY_MAX_ATTEMPTS:
+                cur = conn.execute("UPDATE documents SET category_state = 'failed', category_retry_at = NULL"
+                                   " WHERE id = ? AND owner_id = ? AND category_state = 'todo'", (document_id, owner_id))
+            else:
+                cur = conn.execute("UPDATE documents SET category_retry_at = ? WHERE id = ? AND owner_id = ? AND category_state = 'todo'",
+                                   (_later(category_backoff_seconds(attempts)), document_id, owner_id))
         return cur.rowcount == 1
 
 
+def requeue_categorization(document_ids: list[str] | None = None) -> list[Row]:
+    """The admin's retry: failed and uncategorized documents (only those named, or all) go back to todo with their
+    attempts cleared, in one guarded update, so a second click finds nothing to move. Returns the ones moved."""
+    with _connect() as conn:
+        where = "status = 'ready' AND category_state IN ('failed', 'uncategorized')"
+        params: list = []
+        if document_ids is not None:
+            if not document_ids:
+                return []
+            where += " AND id IN (" + ",".join("?" * len(document_ids)) + ")"
+            params = list(document_ids)
+        return conn.execute(
+            "UPDATE documents SET category_state = 'todo', category_attempts = 0, category_retry_at = NULL"
+            f" WHERE {where} RETURNING id, owner_id, category_state", params).fetchall()
+
+
 def documents_to_categorize(limit: int = 50) -> list[Row]:
-    """Finished documents still to tag, oldest first (every owner). Uncategorizable ones are not asked again."""
+    """Finished documents to tag that are due now, oldest first (every owner)."""
     with _connect() as conn:
         return conn.execute(
             "SELECT id, owner_id, filename FROM documents WHERE status = 'ready' AND category_state = 'todo'"
-            " ORDER BY ingested_at LIMIT ?", (limit,)
+            " AND (category_retry_at IS NULL OR category_retry_at <= ?) ORDER BY ingested_at LIMIT ?", (_now(), limit)
         ).fetchall()
+
+
+def seconds_until_next_category_attempt() -> float | None:
+    """None when no todo document is left; 0 when one is due; else the wait for the earliest."""
+    with _connect() as conn:
+        row = conn.execute("SELECT MIN(COALESCE(category_retry_at, '')) AS at, COUNT(*) AS n FROM documents"
+                           " WHERE status = 'ready' AND category_state = 'todo'").fetchone()
+    if not row["n"]:
+        return None
+    if not row["at"]:
+        return 0.0
+    return max(0.0, (datetime.fromisoformat(row["at"]) - datetime.now(timezone.utc)).total_seconds())
+
+
+def category_counts() -> dict[str, int]:
+    with _connect() as conn:
+        return {r["category_state"]: r["n"] for r in conn.execute(
+            "SELECT category_state, COUNT(*) AS n FROM documents WHERE status = 'ready' GROUP BY category_state").fetchall()}
+
+
+def list_stuck_categorizations(limit: int = 100) -> list[Row]:
+    """Failed and uncategorized documents for the admin: no file name, only what is needed to decide a retry."""
+    with _connect() as conn:
+        return conn.execute(
+            "SELECT d.id, d.category_state, d.category_attempts, d.ingested_at, u.email AS owner_email"
+            " FROM documents d JOIN users u ON u.id = d.owner_id"
+            " WHERE d.status = 'ready' AND d.category_state IN ('failed', 'uncategorized')"
+            " ORDER BY d.ingested_at DESC LIMIT ?", (limit,)).fetchall()
 
 
 def get_document(document_id: str, owner_id: str) -> Row | None:
@@ -1861,10 +1952,33 @@ def demo_request_status(request_id: str, check_token_hash: str) -> tuple[str, st
 
 
 def list_demo_requests(status: str | None = None, limit: int = 200) -> list[Row]:
+    """Newest first. A repeated pending request from the same inbox shows once (the newest): deciding one decides all."""
     with _connect() as conn:
         if status:
-            return conn.execute("SELECT * FROM demo_requests WHERE status = ? ORDER BY at DESC LIMIT ?", (status, limit)).fetchall()
-        return conn.execute("SELECT * FROM demo_requests ORDER BY at DESC LIMIT ?", (limit,)).fetchall()
+            rows = conn.execute("SELECT * FROM demo_requests WHERE status = ? ORDER BY at DESC LIMIT ?", (status, limit)).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM demo_requests ORDER BY at DESC LIMIT ?", (limit,)).fetchall()
+    seen: set[str] = set()
+    kept = []
+    for row in rows:
+        if row["status"] == "pending":
+            if row["email_canonical"] in seen:
+                continue
+            seen.add(row["email_canonical"])
+        kept.append(row)
+    return kept
+
+
+def admin_told_of_pending_demo_request(email: str) -> bool:
+    from APP.accounts.access_control import canonical_email
+    with _connect() as conn:
+        return conn.execute("SELECT 1 FROM demo_requests WHERE email_canonical = ? AND status = 'pending'"
+                            " AND notified_at IS NOT NULL LIMIT 1", (canonical_email(email),)).fetchone() is not None
+
+
+def mark_demo_request_notified(request_id: str) -> None:
+    with _connect() as conn:
+        conn.execute("UPDATE demo_requests SET notified_at = ? WHERE id = ? AND notified_at IS NULL", (_now(), request_id))
 
 
 def get_demo_request(request_id: str) -> Row | None:

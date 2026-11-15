@@ -192,7 +192,7 @@ test('a declined request cannot be sent again until the cool-off ends, and then 
   await requestApi(page, {status: () => 'declined', decidedAt: new Date(Date.now() - 86_400_000).toISOString()});     // decided yesterday
   await sendRequest(page);
   await expect(page.getByRole('heading', {name: 'Not this time.'})).toBeVisible();
-  await expect(page.getByText(/You can send a new request after/)).toBeVisible();
+  await expect(page.getByText(/Please wait seven days before requesting again/)).toBeVisible();
   await expect(page.getByRole('button', {name: 'Send a new request'})).toHaveCount(0);
 });
 

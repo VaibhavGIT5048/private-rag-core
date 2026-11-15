@@ -266,6 +266,9 @@ export const api = {
     call<{ items: any[] }>(env, '/admin/events?' + new URLSearchParams(
       Object.entries({ type: q.type || '', user_id: q.user_id || '', before_id: q.before_id ? String(q.before_id) : '', limit: '50' }).filter(([, v]) => v !== '') as [string, string][]), { signal }),
   database: (env: AdminEnv) => call<any>(env, '/admin/database'),
+  // Documents the classifiers could not tag (failed = outages used up the retries; uncategorized = nothing fit), and the admin's retry.
+  categorization: (env: AdminEnv) => call<{ counts: Record<string, number>; items: any[] }>(env, '/admin/categorization'),
+  retryCategorization: (env: AdminEnv, documentIds?: string[]) => call<{ queued: number }>(env, '/admin/categorization/retry', { method: 'POST', body: documentIds ? { document_ids: documentIds } : {} }),
   // Admin notifications: the address (masked), recent outcomes, failures; with testId, how that test went.
   notifications: (env: AdminEnv, testId?: string) => call<any>(env, '/admin/notifications' + (testId ? '?test_id=' + encodeURIComponent(testId) : '')),
   testNotification: (env: AdminEnv) => call<{ test_id: string; state: string; recipient: string | null }>(env, '/admin/notifications/test', { method: 'POST' }),

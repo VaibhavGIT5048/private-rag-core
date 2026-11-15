@@ -1040,10 +1040,15 @@ def create_app() -> FastAPI:
         # A private token lets the requester ask later whether it was approved, without
         # an account. Only its hash is stored; the token is shown to them once, here.
         check_token = secrets.token_urlsafe(24)
+        # The answer is the same whatever came before (nothing tells a stranger whether an address asked or was
+        # declined). A repeat of a pending request still gets its own ticket but does not tell the admin again.
+        repeat = db.admin_told_of_pending_demo_request(payload.email)
         request_id = db.create_demo_request(payload.name, payload.email, payload.phone, payload.comment,
                                             check_token_hash=_hash_check_token(check_token))
         activity.record("demo.request", request=request, email=ac.normalize_email(payload.email))
-        deliver_demo_request(payload)
+        if not repeat:
+            deliver_demo_request(payload)           # raises when the notice cannot be sent: then the next try tells them
+            db.mark_demo_request_notified(request_id)
         return {"detail": "Demo request sent for review", "request_id": request_id, "check_token": check_token}
 
     @app.get("/demo-requests/{request_id}/status")

@@ -224,6 +224,7 @@ const view = {
   requests: (env: AdminEnv): View<{ items: any[] }> => ({ key: `${env.id}:requests`, load: () => api.demoRequests(env) }),
   samples: (env: AdminEnv): View<{ items: any[] }> => ({ key: `${env.id}:samples`, load: () => api.samples(env) }),
   database: (env: AdminEnv): View => ({ key: `${env.id}:database`, load: () => api.database(env) }),
+  categorization: (env: AdminEnv): View => ({ key: `${env.id}:categorization`, load: () => api.categorization(env) }),
   server: (env: AdminEnv): View => ({ key: `${env.id}:server`, load: () => api.server(env) }),
   uptime: (env: AdminEnv): View => ({ key: `${env.id}:uptime`, load: () => api.uptime(env) }),
   // A server from before admin notifications has no such endpoint: "absent", shown as nothing.
@@ -971,6 +972,35 @@ function Database({ env }: { env: AdminEnv }) {
   );
 }
 
+/** Documents the classifiers could not tag. Retry is the admin's authorized, audited request: it queues the documents again
+ *  (the server ignores a second click) and one worker picks them up. Nothing here shows a file name: they are the owner's. */
+function CategorizationCard({ env }: { env: AdminEnv }) {
+  const { data, error, reload } = useLoad(view.categorization(env), [env.id]);
+  const rows = useRowBusy(env.id + ":categorization", reload), [note, setNote] = useState("");
+  const retry = (key: string, ids?: string[]) => rows.run(key, async () => {
+    setNote("");
+    try { const r = await api.retryCategorization(env, ids); setNote(r.queued ? `${r.queued} queued again.` : "Nothing to queue: already queued or no longer stuck."); await reload(); }
+    catch (e) { setNote((e as Error).message); }
+  });
+  if (error) return <section className="adm-card"><span className="adm-label">CATEGORIZATION</span><Problem error={error} retry={reload} /></section>;
+  if (!data) return <section className="adm-card"><span className="adm-label">CATEGORIZATION</span><Loading /></section>;
+  const c = data.counts, stuck = (c.failed || 0) + (c.uncategorized || 0);
+  return (
+    <section className="adm-card" aria-label="Categorization">
+      <span className="adm-label">CATEGORIZATION</span>
+      <p className="adm-muted">{c.tagged || 0} tagged · {c.todo || 0} waiting · {c.failed || 0} failed (the service was down) · {c.uncategorized || 0} uncategorized (nothing fit)</p>
+      {note && <p className="adm-note" role="status">{note}</p>}
+      {stuck === 0 ? <p className="adm-empty">Nothing is stuck.</p> : (<>
+        <button className="adm-btn primary small" disabled={rows.busy.has("all")} onClick={() => retry("all")}>Retry all {stuck}</button>
+        <table className="adm-table compact"><tbody>{data.items.map((i: any) => (
+          <tr key={i.id}><td>{i.owner_email}</td><td>{i.category_state === "failed" ? "Categorization failed" : "Uncategorized"}</td><td className="num">{i.category_attempts} tries</td>
+            <td><button className="adm-btn small" disabled={rows.busy.has(i.id)} onClick={() => retry(i.id, [i.id])}>Retry</button></td></tr>))}
+        </tbody></table>
+      </>)}
+    </section>
+  );
+}
+
 const every = (s: number) => (s === 3600 ? "checked hourly" : s === 86400 ? "checked daily" : s % 3600 === 0 ? `checked every ${s / 3600} h` : `checked every ${Math.round(s / 60)} min`);
 const STATUS_CLASS: Record<string, string> = { up: "up", down: "down", "seems down": "degraded", paused: "pending", "not checked yet": "pending" };
 const pct = (v?: number | null) => (v == null ? "—" : (v >= 99.995 ? "100" : v.toFixed(2)) + "%");
@@ -1375,7 +1405,7 @@ function Console({ onSettled }: { onSettled: () => void }) {
               {section === "activity" && <Activity env={env} type={activityType} setType={setActivityType} />}
               {section === "requests" && <Requests env={env} />}
               {section === "samples" && <Samples env={env} />}
-              {section === "database" && <Database env={env} />}
+              {section === "database" && <><Database env={env} /><CategorizationCard env={env} /></>}
               {section === "server" && <Server env={env} />}
               </Fragment>
             </>)}

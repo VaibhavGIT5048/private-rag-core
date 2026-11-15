@@ -296,6 +296,35 @@ def approve_demo_request(request_id: str, request: Request, admin=Depends(requir
 
 
 # --------------------------------------------------------------------------- #
+# Categorization: documents the classifiers could not tag
+# --------------------------------------------------------------------------- #
+class CategorizationRetry(BaseModel):
+    document_ids: list[str] | None = Field(default=None, max_length=100)
+
+
+@router.get("/categorization")
+def categorization() -> dict:
+    """How many documents are in each state, and the failed and uncategorized ones (no file names: they are the
+    owner's). failed = outages used up the attempts; uncategorized = a classifier answered and nothing fit."""
+    return {"counts": db.category_counts(), "items": [dict(r) for r in db.list_stuck_categorizations()]}
+
+
+@router.post("/categorization/retry")
+def categorization_retry(body: CategorizationRetry, request: Request, admin=Depends(require_admin)) -> dict:
+    """The authorized retry: moves failed and uncategorized documents (the named ones, or all) back to todo in one
+    guarded update (a second click queues nothing), audits it, and makes sure one worker is running."""
+    from APP.categorize import backlog
+    moved = db.requeue_categorization(body.document_ids)
+    if moved:
+        activity.record("admin.categorize_retry", request=request, user=admin,
+                        detail={"documents": len(moved), "named": body.document_ids is not None})
+        service = getattr(request.app.state, "rag_service", None)
+        if service is not None:
+            backlog.ensure_running(service)
+    return {"queued": len(moved)}
+
+
+# --------------------------------------------------------------------------- #
 # Activity
 # --------------------------------------------------------------------------- #
 
