@@ -1,7 +1,7 @@
 """HTML and plain-text bodies for every email Citely sends.
 
-One layout (_layout) wraps every message: the sign-up link, the sign-in link,
-the sign-in code (Google/GitHub), the password reset, the reset notice for
+One layout (_layout) wraps every message: the sign-up link, the sign-in code,
+the password reset, the reset notice for
 Google/GitHub accounts, the access request that reaches the admin, and the
 "you're approved" invite.
 
@@ -221,23 +221,17 @@ def _plain_footer(reason: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Sign-up link and sign-in link (email accounts)
+# Sign-up link (email accounts)
 # ---------------------------------------------------------------------------
 
 SIGNUP_LINK_SUBJECT = "Finish creating your Citely account"
-SIGNIN_LINK_SUBJECT = "Your Citely sign-in link"
 _SIGNUP_LINK_REASON = "You're receiving this because this address was used to start a sign-up on citelyapp.tech."
-_SIGNIN_LINK_REASON = "You're receiving this because someone signed in to your Citely account on citelyapp.tech."
 
 
 def build_signup_link_url(token: str) -> str:
     # The token is in the fragment, which browsers never send to a server, never keep in a referrer and the
     # page removes at once. Trailing slash: next.config.mjs sets trailingSlash: true.
     return f"{APP_PUBLIC_URL.rstrip('/')}/complete-signup/#token={quote(token)}"
-
-
-def build_signin_link_url(token: str) -> str:
-    return f"{APP_PUBLIC_URL.rstrip('/')}/confirm-signin/#token={quote(token)}"
 
 
 def signup_link_plaintext(url: str, expiry_minutes: int = 30) -> str:
@@ -264,31 +258,6 @@ def signup_link_html(url: str, expiry_minutes: int = 30) -> str:
 {_note("Didn't ask for this?", "Ignore this email. No account is created unless the link is opened and a password is chosen.")}"""
     return _layout(title=SIGNUP_LINK_SUBJECT, preheader=f"Choose your password. The link expires in {expiry_minutes} minutes.",
                    section="Account security", body=body, reason=_e(_SIGNUP_LINK_REASON))
-
-
-def signin_link_plaintext(url: str, expiry_minutes: int = 10) -> str:
-    return (
-        f"Confirm your Citely sign-in:\n{url}\n\n"
-        f"The link expires in {expiry_minutes} minutes and works once. Open it on the device you want to sign in on.\n\n"
-        f"Didn't sign in? Ignore this email and change your password. Nobody can sign in without this link."
-        + _plain_footer(_SIGNIN_LINK_REASON)
-    )
-
-
-def signin_link_html(url: str, expiry_minutes: int = 10) -> str:
-    body = f"""
-<tr><td>
-  {_eyebrow("Verify it's you")}
-  {_h1("Confirm your sign-in")}
-  {_p(f"Open the link below on the device you want to sign in on. It expires in <strong class='c-ink' style='color:{INK};'>{expiry_minutes} minutes</strong> and works once.", gap=28)}
-</td></tr>
-<tr><td style="padding:0 0 30px;">
-  {_button(url, "Sign in to Citely")}
-  {_link_fallback(url)}
-</td></tr>
-{_note("Didn't sign in?", "Ignore this email and change your password. Nobody can sign in to your account without this link.")}"""
-    return _layout(title=SIGNIN_LINK_SUBJECT, preheader=f"Confirm your sign-in. The link expires in {expiry_minutes} minutes.",
-                   section="Account security", body=body, reason=_e(_SIGNIN_LINK_REASON))
 
 
 # ---------------------------------------------------------------------------

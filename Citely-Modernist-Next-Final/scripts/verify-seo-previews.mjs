@@ -7,7 +7,7 @@ import { PUBLIC_ROUTES } from '../lib/seo-data.mjs';
 const [root, evidence, baseline] = process.argv.slice(2);
 if(!root||!evidence) throw Error('Usage: verify-seo-previews.mjs BUILD_ROOT EVIDENCE_DIR [BASELINE_OUT]');
 await mkdir(evidence,{recursive:true});
-const privateRoutes=['/privacy/','/signin/','/forgot-password/','/reset-password/','/complete-signup/','/confirm-signin/','/auth/callback/','/home/','/workbench/'];
+const privateRoutes=['/privacy/','/signin/','/forgot-password/','/reset-password/','/complete-signup/','/auth/callback/','/home/','/workbench/'];
 const types={'.html':'text/html','.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml','.png':'image/png','.mp4':'video/mp4','.xml':'application/xml','.txt':'text/plain'};
 const server=http.createServer(async(req,res)=>{try{
   let p=decodeURIComponent(new URL(req.url,'http://localhost').pathname),dir=path.join(root,'production','out');

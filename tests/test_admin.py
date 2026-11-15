@@ -43,7 +43,6 @@ class Base(unittest.TestCase):
                                           "APP_PUBLIC_URL": "https://citelyapp.tech/dev/"}),
                   patch("APP.accounts.access_control._domain_receives_mail", return_value=True),
                   patch("APP.main.otp_email.send_signup_link_email", side_effect=lambda to, url: self.sent_links.append(("signup", url))),
-                  patch("APP.main.otp_email.send_signin_link_email", side_effect=lambda to, url: self.sent_links.append(("signin", url))),
                   patch("APP.accounts.demo_access.mail.send_message"),
                   patch("APP.accounts.demo_access.mail._get_client")):
             p.start()

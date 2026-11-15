@@ -341,34 +341,12 @@ export function inspectEmailLink(token: string) {
   })
 }
 
-/** Uses a sign-up link and sets the password in one step; this device is signed in. */
+/** Uses a sign-up link and sets the password in one step. Nobody is signed in by it: the person signs in the normal way. */
 export function completeSignup(token: string, password: string) {
-  return request<AuthTokenResponse>(ROUTES.authSignupComplete, {
-    method: 'POST',
-    headers: signInHeaders(),
-    body: JSON.stringify({ token, password }),
-    timeout: TIMEOUTS.auth,
-    skipAuthRedirect: true,
-  })
-}
-
-/** Uses a sign-in link; this device is signed in (and trusted for 30 days only when asked). */
-export function completeSigninLink(token: string, trustBrowser: boolean, browserLabel?: string) {
-  return request<AuthTokenResponse>(ROUTES.authSigninLinkComplete, {
-    method: 'POST',
-    headers: signInHeaders(),
-    body: JSON.stringify({ token, trust_browser: trustBrowser, browser_label: browserLabel }),
-    timeout: TIMEOUTS.auth,
-    skipAuthRedirect: true,
-  })
-}
-
-/** Another sign-in link, for a sign-in waiting for one (the earlier links stay usable). */
-export function resendSigninLink(ticket: string) {
-  return request<{ ticket: string; sent_to: string }>(ROUTES.authSigninLinkResend, {
+  return request<{ detail: string; email: string }>(ROUTES.authSignupComplete, {
     method: 'POST',
     headers: jsonHeaders,
-    body: JSON.stringify({ ticket }),
+    body: JSON.stringify({ token, password }),
     timeout: TIMEOUTS.auth,
     skipAuthRedirect: true,
   })

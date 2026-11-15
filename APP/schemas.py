@@ -169,10 +169,9 @@ class SignupCompleteRequest(BaseModel):
     password: Password
 
 
-class SigninLinkCompleteRequest(BaseModel):
-    token: LinkToken
-    trust_browser: bool = False
-    browser_label: str | None = Field(default=None, max_length=120)
+class SignupCompleteResponse(BaseModel):
+    detail: str
+    email: str            # the address the account was made for: the sign-in page can offer it
 
 
 class LoginRequest(BaseModel):
@@ -211,8 +210,7 @@ class AuthTokenResponse(BaseModel):
     # in but only sees its own status.
     status: str = "approved"
     code_required: bool = False
-    link_sent: bool = False            # a password sign-in waits for its emailed link (no code)
-    ticket: str | None = None          # carries the sign-in to /auth/login-code, or asks for another link
+    ticket: str | None = None          # carries the sign-in to /auth/login-code
     sent_to: str | None = None         # the masked address the code went to
     # Deprecated response field retained for wire compatibility. New servers
     # keep the credential only in the HttpOnly citely_trusted_browser cookie.

@@ -1,9 +1,9 @@
 import { Suspense } from "react";
-import { LinkPage } from "@/components/Auth";
+import { SignupLinkPage } from "@/components/Auth";
 export default function Page() {
   return (
     <Suspense fallback={<div className="status-page">Loading…</div>}>
-      <LinkPage kind="signup" />
+      <SignupLinkPage />
     </Suspense>
   );
 }

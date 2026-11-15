@@ -244,7 +244,7 @@ def _admin_route(request: Request) -> bool:
     return _admin_path(request.scope.get("path"))   # also read by the rate-limit key, which may see a bare request
 
 
-def console_session(request: Request) -> bool:
+def _console_session(request: Request) -> bool:
     """Whether this request's session cookie is the console's: an /admin route, or a sign-in from the console."""
     return _admin_route(request) or request.headers.get("x-citely-client", "").strip().lower() == "admin"
 
@@ -267,7 +267,7 @@ def _cookie_secure(request: Request) -> bool:
 
 
 def _session_cookie_for(request: Request) -> tuple[str, str]:
-    return (ADMIN_SESSION_COOKIE, ADMIN_PATH) if console_session(request) else (SESSION_COOKIE, "/")
+    return (ADMIN_SESSION_COOKIE, ADMIN_PATH) if _console_session(request) else (SESSION_COOKIE, "/")
 
 
 def set_session_cookie(response, request: Request, token: str) -> None:

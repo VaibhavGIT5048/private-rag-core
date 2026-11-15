@@ -84,7 +84,7 @@ PostgreSQL, one database per environment on the VM. Every row below is keyed by 
 | `password_reset_tokens` | Hashed reset tokens |
 | `trusted_browsers` | Hashed tokens for remembered browsers |
 | `revoked_sessions` | SHA-256 digests of individually signed-out session tokens, retained only until their original expiry |
-| `email_links` | A link emailed to an inbox to finish a sign-up or confirm a password sign-in: only the hash of its random token, its purpose, the address, an expiry and when it was used; kept until it expires |
+| `email_links` | A link emailed to an inbox to finish an email-and-password sign-up: only the hash of its random token, its purpose, the address, an expiry and when it was used; kept until it expires. It signs nobody in. |
 | `access_approvals` | Approved email addresses |
 | `demo_requests` | Name, email, phone and comment from the demo form (not keyed by user) |
 | `documents` | File name and counts for each upload |

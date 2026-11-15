@@ -283,13 +283,6 @@ def send_signup_link_email(to_address: str, url: str) -> None:
                  kind="sign-up link", background=True, user_facing=True, anonymous=True, refusal_raises=True)
 
 
-def send_signin_link_email(to_address: str, url: str) -> None:
-    """To an account holder who just gave the right password: on the request, so a refused send is said to them."""
-    from APP.auth import email_templates as t
-    send_message(to_address, t.SIGNIN_LINK_SUBJECT, t.signin_link_plaintext(url), t.signin_link_html(url),
-                 wait=False, kind="sign-in link", user_facing=True)
-
-
 def send_password_reset_email(to_address: str, token: str, *, from_admin: bool = False) -> None:
     """Asked for anonymously: in the background, so the reset request answers
     the same for every address. Sent by the admin: on the request, so a

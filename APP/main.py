@@ -71,8 +71,8 @@ from APP.schemas import (
     RequestPasswordResetRequest,
     ResetPasswordRequest,
     EmailLinkRequest,
-    SigninLinkCompleteRequest,
     SignupCompleteRequest,
+    SignupCompleteResponse,
     SignupRequest,
     StateRecord,
     StateWriteRequest,
@@ -1102,22 +1102,20 @@ def create_app() -> FastAPI:
             activity.record("auth.login_blocked", request=request, user=user, detail={"method": method, "reason": "suspended"})
         refuse_suspended(user)
 
-    def _issue_link(purpose: str, email_address: str, *, user_id: str | None = None) -> str | None:
-        """Issues a link for this inbox and emails it. Returns the link's token hash, or None when none went out:
-        the inbox already has its live links (the earlier ones stay usable), or the email was not accepted (the
-        link is withdrawn, so none exists that never went out)."""
+    def _issue_signup_link(email_address: str) -> bool:
+        """Issues a sign-up link for this inbox and emails it. False when none went out because the inbox already has
+        its live links (the earlier ones stay usable). If the email is not accepted the link is withdrawn (none exists
+        that never went out) and the error is raised."""
         token = auth.generate_reset_token()                      # 32 random bytes
         token_hash = auth.hash_reset_token(token)
-        if not db.issue_email_link(purpose, email_address, token_hash, user_id=user_id):
-            return None
-        build, send = ((email_templates.build_signup_link_url, otp_email.send_signup_link_email) if purpose == "signup"
-                       else (email_templates.build_signin_link_url, otp_email.send_signin_link_email))
+        if not db.issue_email_link("signup", email_address, token_hash):
+            return False
         try:
-            send(email_address, build(token))
+            otp_email.send_signup_link_email(email_address, email_templates.build_signup_link_url(token))
         except Exception:
             db.withdraw_email_link(token_hash)
             raise
-        return token_hash
+        return True
 
     def _find_user(email_address: str):
         """The account for an address however it is spelled: exactly, in
@@ -1138,7 +1136,7 @@ def create_app() -> FastAPI:
         if not _claim_signup_code(email_address):
             return                                  # one link a minute per inbox; earlier links stay valid
         try:
-            if _issue_link("signup", email_address) is None:
+            if not _issue_signup_link(email_address):
                 _release_signup_code(email_address)
         except Exception as exc:
             _release_signup_code(email_address)
@@ -1169,15 +1167,18 @@ def create_app() -> FastAPI:
     @app.post("/auth/email-link/inspect")
     @limiter.limit(OTP_RATE_LIMIT)
     def inspect_email_link(request: Request, payload: EmailLinkRequest) -> dict:
-        """What a link is for, so its page can say so. Changes nothing: opening a link never uses it."""
+        """What a link is for and the address it was sent to, so its page can say so. Changes nothing and signs
+        nobody in: opening a link, by a person or a mail scanner, never uses it."""
         row = db.read_email_link(auth.hash_reset_token(payload.token))
         if row is None:
             raise HTTPException(status_code=400, detail=LINK_INVALID)
-        return {"purpose": row["purpose"], "email": row["email"] if row["purpose"] == "signup" else access.mask_email(row["email"])}
+        return {"purpose": row["purpose"], "email": row["email"]}
 
-    @app.post("/auth/signup/complete", response_model=AuthTokenResponse)
+    @app.post("/auth/signup/complete", response_model=SignupCompleteResponse)
     @limiter.limit(OTP_RATE_LIMIT)
-    def complete_signup(request: Request, payload: SignupCompleteRequest) -> AuthTokenResponse:
+    def complete_signup(request: Request, payload: SignupCompleteRequest) -> SignupCompleteResponse:
+        """Choosing a password: uses the link and creates the ordinary account in one step. Nobody is signed in by
+        it, on any device: the person returns to the normal sign-in (password, then the emailed code)."""
         token_hash = auth.hash_reset_token(payload.token)
         row = db.read_email_link(token_hash, "signup")
         if row is None:
@@ -1191,36 +1192,8 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=409, detail="An account already exists for this address. Sign in instead.")
         if user_id is None:
             raise HTTPException(status_code=400, detail=LINK_INVALID)     # used or expired between the look and the use
-        user = db.get_user_by_id(user_id)
-        _account_created(request, user, "email")
-        _refuse_if_suspended(request, user, "email-link")
-        # The link just proved the inbox, on this device: this device is signed in (the one that asked is not).
-        activity.record("auth.login", request=request, user=user, detail={"method": "signup-link"})
-        return _token_response(request, user)
-
-    @app.post("/auth/signin-link/complete", response_model=AuthTokenResponse)
-    @limiter.limit(OTP_RATE_LIMIT)
-    def complete_signin(request: Request, payload: SigninLinkCompleteRequest) -> AuthTokenResponse:
-        user_id = db.complete_signin_link(auth.hash_reset_token(payload.token))
-        user = db.get_user_by_id(user_id) if user_id else None
-        if user is None:
-            raise HTTPException(status_code=400, detail=LINK_INVALID)
-        _refuse_if_suspended(request, user, "email-link")
-        trusted = access.trust_browser(user["id"], payload.browser_label) if payload.trust_browser else None
-        if trusted:
-            request.state.trusted_browser_cookie = trusted
-        activity.record("auth.login", request=request, user=user, detail={"method": "link", "trusted_browser": bool(trusted)})
-        return _token_response(request, user)
-
-    @app.post("/auth/signin-link/resend")
-    @limiter.limit(OTP_RATE_LIMIT)
-    def signin_link_resend(request: Request, payload: LoginCodeResendRequest) -> dict:
-        user, _link_id = _ticket_user(payload.ticket)
-        _refuse_if_suspended(request, user, "email-link")
-        if not throttle.take(_CODE_COOLDOWN, "login-code", user["id"]):
-            raise HTTPException(status_code=429, detail="Please wait a minute before asking for another link.")
-        ticket = _send_signin_link(user)
-        return {"ticket": ticket, "sent_to": access.mask_email(user["email"])}
+        _account_created(request, db.get_user_by_id(user_id), "email")
+        return SignupCompleteResponse(detail="Account created. Sign in with your email and password.", email=row["email"])
 
     @app.post("/auth/login", response_model=AuthTokenResponse)
     @limiter.limit(LOGIN_RATE_LIMIT)
@@ -1275,16 +1248,6 @@ def create_app() -> FastAPI:
             activity.record("auth.legacy_trust_used", detail={"method": method})
         if matched_trust:
             request.state.trusted_browser_cookie = matched_trust
-        if (user["status"] == "approved" and access.login_code_required() and not matched_trust and method == "password"
-                and not auth.console_session(request)):
-            # An email account confirms a password sign-in with a link to its inbox, opened on the device to sign in.
-            # (The admin console keeps its own code step: it has its own session and sign-in screen.)
-            # Signing in again sends another link (the earlier ones stay usable); this starts the resend cooldown.
-            throttle.take(_CODE_COOLDOWN, "login-code", user["id"])
-            ticket = _send_signin_link(user)
-            activity.record("auth.login_link_sent", request=request, user=user, detail={"method": method})
-            return AuthTokenResponse(user_id=user["id"], email=user["email"], status=user["status"], link_sent=True,
-                                     ticket=ticket, sent_to=access.mask_email(user["email"]))
         if user["status"] == "approved" and access.login_code_required() and not matched_trust:
             if not throttle.allowed(CODE_FAILURE_RULE, "code-fail", user["id"]):
                 raise HTTPException(status_code=423, detail=CODE_LOCKED_DETAIL)
@@ -1300,22 +1263,6 @@ def create_app() -> FastAPI:
                                      ticket=ticket, sent_to=access.mask_email(user["email"]))
         activity.record("auth.login", request=request, user=user, detail={"method": method})
         return _token_response(request, user)
-
-    def _send_signin_link(user) -> str:
-        """Emails a sign-in link (earlier links stay usable) and returns the ticket that lets the page ask for
-        another. A refused email withdraws the link and gives the cooldown back."""
-        try:
-            token_hash = _issue_link("signin", user["email"], user_id=user["id"])
-        except otp_email.EmailCapped:
-            throttle.give_back(_CODE_COOLDOWN, "login-code", user["id"])
-            raise HTTPException(status_code=429, detail="Too many sign-in emails were sent to this address. Try again in an hour.")
-        except Exception:
-            throttle.give_back(_CODE_COOLDOWN, "login-code", user["id"])
-            raise
-        if token_hash is None:
-            throttle.give_back(_CODE_COOLDOWN, "login-code", user["id"])
-            raise HTTPException(status_code=429, detail="Sign-in links are already waiting in your inbox. Open the latest one, or try again in a few minutes.")
-        return access.make_ticket(user["id"], db.link_id_for(token_hash))
 
     def _send_login_code(user) -> str:
         """Sends a new sign-in code and returns its ticket. The email goes

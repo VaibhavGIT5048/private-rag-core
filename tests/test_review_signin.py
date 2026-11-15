@@ -40,7 +40,6 @@ class Base(unittest.TestCase):
                   patch("APP.accounts.access_control._domain_receives_mail", return_value=True),
                   patch("APP.main.otp_email.send_login_code_email", side_effect=lambda to, code: self.sent.append(("login-code", to, code))),
                   patch("APP.main.otp_email.send_signup_link_email", side_effect=lambda to, url: self.sent.append(("signup-link", to, url))),
-                  patch("APP.main.otp_email.send_signin_link_email", side_effect=lambda to, url: self.sent.append(("signin-link", to, url))),
                   patch("APP.accounts.demo_access.mail.send_new_account_review_email", side_effect=lambda admin, email, method, url, **kw: self.sent.append(("review", admin, (email, method, url)))),
                   patch("APP.accounts.demo_access.mail.send_account_approved_email", side_effect=lambda to: self.sent.append(("approved", to, None))),
                   patch("APP.accounts.demo_access.mail.send_account_declined_email", side_effect=lambda to: self.sent.append(("declined", to, None))),
@@ -73,24 +72,19 @@ class Base(unittest.TestCase):
         return {"Authorization": "Bearer " + auth.create_access_token(user["id"], user["token_version"])}
 
     def login(self, email="judge@example.org", **extra):
-        """A sign-in that confirms with the emailed code: Google and GitHub sign-ins do (a password sign-in confirms
-        with a link, see password_login and tests/test_email_links.py). `trusted_browser` is the legacy credential."""
-        if "trusted_browser" in extra:
-            extra["trusted_browsers"] = [extra.pop("trusted_browser")]
-        with patch("APP.main.auth.exchange_google_code", return_value={"email": email, "provider_user_id": "g-" + email}):
-            return self.client.post("/auth/google/callback", json={"code": "c", "redirect_uri": "http://localhost/cb", **extra})
-
-    def password_login(self, email="judge@example.org", **extra):
         return self.client.post("/auth/login", json={"email": email, "password": STRONG, **extra})
 
     def enter(self, ticket, code, **extra):
         return self.client.post("/auth/login-code", json={"ticket": ticket, "code": code, **extra})
 
     def signup_and_verify(self, email, password=STRONG):
-        """Signs up the way a person does: asks for a link, opens it, chooses a password (that device is signed in)."""
+        """Signs up the way a person does: asks for a link, opens it, chooses a password (nobody is signed in by
+        that), then signs in the normal way. Returns that sign-in's answer."""
         self.client.post("/auth/signup", json={"email": email})
         token = self.last("signup-link")[2].split("#token=", 1)[1]
-        return self.client.post("/auth/signup/complete", json={"token": token, "password": password})
+        done = self.client.post("/auth/signup/complete", json={"token": token, "password": password})
+        assert done.status_code == 200, done.text
+        return self.client.post("/auth/login", json={"email": email, "password": password})
 
 
 class ReviewTest(Base):

@@ -90,8 +90,10 @@ class Base(unittest.TestCase):
         return {"Authorization": "Bearer " + auth.create_access_token(user["id"], user["token_version"])}
 
     def sign_up(self, email):
+        """Signs up with a link, then signs in the normal way; returns that sign-in's answer (nobody is signed in by the link)."""
         self.client.post("/auth/signup", json={"email": email})
-        return self.client.post("/auth/signup/complete", json={"token": self.codes[email], "password": STRONG})
+        self.client.post("/auth/signup/complete", json={"token": self.codes[email], "password": STRONG})
+        return self.client.post("/auth/login", json={"email": email, "password": STRONG})
 
 
 class EveryPendingAccountNotifiesTest(Base):

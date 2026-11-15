@@ -153,7 +153,7 @@ class DesignedEmailTest(unittest.TestCase):
 
     def test_every_email_has_a_plain_text_part_and_location(self):
         from APP.auth import email_templates as t
-        for text in (t.signup_link_plaintext('https://x/l'), t.signin_link_plaintext('https://x/l'), t.reset_password_plaintext('https://x/r'), t.oauth_only_reset_plaintext(),
+        for text in (t.signup_link_plaintext('https://x/l'), t.login_code_plaintext('123456'), t.reset_password_plaintext('https://x/r'), t.oauth_only_reset_plaintext(),
                      t.access_approved_plaintext(email='a@b.co'), t.access_request_plaintext(name='A', email='a@b.co', phone='1', reason='r', review_url=None)):
             self.assertIn('Dwarka, New Delhi', text)
             self.assertNotIn('MRIIRS', text)

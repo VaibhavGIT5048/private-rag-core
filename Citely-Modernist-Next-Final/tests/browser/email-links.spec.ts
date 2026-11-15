@@ -1,10 +1,10 @@
-import {test, expect, Page} from '@playwright/test';
+import {test, expect} from '@playwright/test';
 import {mockApi} from './mock-api';
 
 const TOKEN = 'A'.repeat(43);
 const STRONG = 'Velvet-Harbor-73x';
 
-test.describe('sign-up by email link', () => {
+test.describe('sign-up by emailed link', () => {
   test('the form asks for an email only, then says to check the inbox', async ({page}) => {
     const api = await mockApi(page);
     await page.goto('signin/?mode=signup');
@@ -30,24 +30,39 @@ test.describe('sign-up by email link', () => {
     expect(api.log.filter((r: any) => r.path === '/auth/signup')).toHaveLength(1);
   });
 
-  test('the link opens a page that shows the address, removes the token from the URL and sets the password', async ({page}) => {
+  test('the link opens a page that shows the address, removes the token from the URL and signs nobody in', async ({page}) => {
     const api = await mockApi(page);
     await page.goto('complete-signup/#token=' + TOKEN);
     await expect(page.getByRole('heading', {name: 'Choose your password.'})).toBeVisible();
     await expect(page.getByText('new.person@acme-corp.example')).toBeVisible();
     expect(page.url()).not.toContain(TOKEN);
     expect(page.url()).not.toContain('#');
-    expect(api.log.filter((r: any) => r.path === '/auth/email-link/inspect')).toHaveLength(1);
     expect(api.log.find((r: any) => r.path === '/auth/email-link/inspect')!.body).toEqual({token: TOKEN});
     expect(api.log.filter((r: any) => r.path === '/auth/signup/complete')).toHaveLength(0);   // opening it used nothing
+    expect(await page.evaluate(() => localStorage.getItem('rag.user'))).toBeNull();            // and signed nobody in
+    expect(api.log.filter((r: any) => r.path === '/me')).toEqual([]);                          // the page read no session
+  });
+
+  test('choosing a password creates the account and returns to the normal sign-in, signed in nowhere', async ({page}) => {
+    const api = await mockApi(page);
+    await page.goto('complete-signup/#token=' + TOKEN);
     const create = page.getByRole('button', {name: 'Create account'});
     await page.locator('#password').fill('password');
     await expect(create).toBeDisabled();
     await page.locator('#password').fill(STRONG);
+    await page.locator('#confirm-password').fill(STRONG + 'x');
+    await create.click();
+    await expect(page.getByRole('alert').filter({hasText: 'do not match'}).or(page.locator('.auth-result'))).toContainText('Passwords do not match.');
     await page.locator('#confirm-password').fill(STRONG);
     await create.click();
-    await expect(page).not.toHaveURL(/complete-signup/);
+    await expect(page.getByRole('heading', {name: 'Account created.'})).toBeVisible();
+    await expect(page.getByText('new.person@acme-corp.example')).toBeVisible();
     expect(api.log.find((r: any) => r.path === '/auth/signup/complete')!.body).toEqual({token: TOKEN, password: STRONG});
+    expect(api.log.filter((r: any) => r.path === '/auth/signup/complete')).toHaveLength(1);
+    expect(await page.evaluate(() => localStorage.getItem('rag.user'))).toBeNull();            // no session was made
+    await page.getByRole('link', {name: 'Sign in'}).click();
+    await expect(page).toHaveURL(/\/signin\/?$/);
+    await expect(page.locator('#password')).toBeVisible();                                      // the normal sign-in
   });
 
   test('a link that is wrong, used, expired or missing says so and offers a new one', async ({page}) => {
@@ -71,62 +86,14 @@ test.describe('sign-up by email link', () => {
     await expect(page.locator('.auth-result')).toContainText('That password is too common.');
     await expect(page.locator('#password')).toBeVisible();
   });
-});
 
-test.describe('password sign-in confirmed by an email link', () => {
-  const signIn = async (page: Page) => {
-    await page.goto('signin/');
-    await page.locator('#email').fill('test@example.com');
-    await page.locator('#password').fill(STRONG);
-    await page.getByRole('button', {name: /Log in/}).click();
-  };
-
-  test('after the password the page says to open the link, with a resend that waits', async ({page}) => {
-    const api = await mockApi(page, {account: {linkRequired: true}});
-    await signIn(page);
-    await expect(page.getByRole('heading', {name: 'Check your inbox.'})).toBeVisible();
-    await expect(page.getByText('sign-in link')).toBeVisible();
-    await expect(page.getByText('t••••@example.com')).toBeVisible();
-    await expect(page.locator('#login-code')).toHaveCount(0);                    // no code to type
-    await expect(page.getByRole('button', {name: /Resend in/})).toBeDisabled();
-    expect(api.log.filter((r: any) => r.path === '/auth/login')).toHaveLength(1);
-    await page.getByRole('button', {name: 'Use a different account'}).click();
-    await expect(page.locator('#email')).toBeVisible();
-  });
-
-  test('opening the link in another tab of this browser signs this tab in too', async ({context}) => {
-    const first = await context.newPage();
-    await mockApi(first, {account: {linkRequired: true}});
-    await signIn(first);
-    await expect(first.getByRole('heading', {name: 'Check your inbox.'})).toBeVisible();
-    const second = await context.newPage();
-    await mockApi(second, {account: {linkRequired: true}});
-    await second.goto('confirm-signin/#token=signin' + 'x'.repeat(40));
-    await second.getByRole('button', {name: 'Sign in'}).click();
-    await expect(second).not.toHaveURL(/confirm-signin/);
-    await expect(first).not.toHaveURL(/\/signin\/?$/);
-  });
-
-  test('the link page shows who is signing in, never trusts the browser unless asked, and signs in', async ({page}) => {
-    const api = await mockApi(page);
-    await page.goto('confirm-signin/#token=signin' + 'x'.repeat(40));
-    await expect(page.getByRole('heading', {name: 'Confirm your sign-in.'})).toBeVisible();
-    await expect(page.getByText('t••••@acme-corp.example')).toBeVisible();
-    expect(page.url()).not.toContain('signin' + 'x'.repeat(10));
-    expect(api.log.filter((r: any) => r.path === '/auth/signin-link/complete')).toHaveLength(0);
-    const trust = page.getByLabel('Trust this browser for 30 days');
-    await expect(trust).not.toBeChecked();
-    await trust.check();
-    await page.getByRole('button', {name: 'Sign in'}).click();
-    await expect(page).not.toHaveURL(/confirm-signin/);
-    expect(api.log.find((r: any) => r.path === '/auth/signin-link/complete')!.body).toMatchObject({trust_browser: true});
-  });
-
-  test('a wrong or used sign-in link says so and sends the person back to sign in', async ({page}) => {
+  test('the page works on another device or browser: it needs nothing from the one that asked', async ({browser}) => {
+    const context = await browser.newContext();                   // a browser that never saw the sign-up form
+    const page = await context.newPage();
     await mockApi(page);
-    await page.goto('confirm-signin/#token=bad' + 'x'.repeat(40));
-    await expect(page.getByRole('heading', {name: 'This link is invalid or has expired.'})).toBeVisible();
-    await expect(page.getByRole('link', {name: 'Back to sign in'})).toBeVisible();
+    await page.goto('complete-signup/#token=' + TOKEN);
+    await expect(page.getByRole('heading', {name: 'Choose your password.'})).toBeVisible();
+    await context.close();
   });
 });
 
@@ -138,25 +105,15 @@ test.describe('a stale session left in this browser', () => {
     await page.addInitScript(() => localStorage.setItem('rag.user', JSON.stringify({id: 'old', email: 'old@example.org', acceptedPrivacyVersion: '1.4'})));
   });
 
-  test('does not send the sign-up link page away, and the link still finishes', async ({page}) => {
+  test('does not send the sign-up page away, and the link still finishes', async ({page}) => {
     await page.goto('complete-signup/#token=' + TOKEN);
     await expect(page.getByRole('heading', {name: 'Choose your password.'})).toBeVisible();
-    await page.waitForTimeout(1200);                                              // long enough for the session check to fail
+    await page.waitForTimeout(1200);                                              // long enough for any session check to fail
     await expect(page.getByRole('heading', {name: 'Choose your password.'})).toBeVisible();
     await page.locator('#password').fill(STRONG);
     await page.locator('#confirm-password').fill(STRONG);
     await page.getByRole('button', {name: 'Create account'}).click();
-    await expect(page).not.toHaveURL(/complete-signup/);
+    await expect(page.getByRole('heading', {name: 'Account created.'})).toBeVisible();
     expect(api.log.filter((r: any) => r.path === '/auth/signup/complete')).toHaveLength(1);
-  });
-
-  test('does not send the sign-in link page away, and the link still finishes', async ({page}) => {
-    await page.goto('confirm-signin/#token=signin' + 'x'.repeat(40));
-    await expect(page.getByRole('heading', {name: 'Confirm your sign-in.'})).toBeVisible();
-    await page.waitForTimeout(1200);
-    await expect(page.getByRole('heading', {name: 'Confirm your sign-in.'})).toBeVisible();
-    await page.getByRole('button', {name: 'Sign in'}).click();
-    await expect(page).not.toHaveURL(/confirm-signin/);
-    expect(api.log.filter((r: any) => r.path === '/auth/signin-link/complete')).toHaveLength(1);
   });
 });

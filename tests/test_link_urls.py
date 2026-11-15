@@ -20,9 +20,9 @@ class LinkUrlsTest(unittest.TestCase):
         self.assertIn(TOKEN, parts.fragment)
         return parse_qs(parts.fragment)
 
-    def test_sign_up_and_sign_in_links(self):
+    def test_the_sign_up_link(self):
         self.assertEqual(self.check(t.build_signup_link_url(TOKEN), "/complete-signup/")["token"], [TOKEN])
-        self.assertEqual(self.check(t.build_signin_link_url(TOKEN), "/confirm-signin/")["token"], [TOKEN])
+        self.assertFalse(hasattr(t, "build_signin_link_url"))                         # no sign-in link exists
 
     def test_the_reset_link_carries_the_address_and_the_token_in_the_fragment(self):
         found = self.check(t.build_reset_url("a+b@example.org", TOKEN), "/reset-password/")

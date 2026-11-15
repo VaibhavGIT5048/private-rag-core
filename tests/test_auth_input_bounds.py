@@ -17,7 +17,6 @@ class EmailLengthTest(Base):
     def test_every_auth_route_refuses_an_over_long_address(self):
         bodies = {
             "/auth/login": {"email": LONG_EMAIL, "password": "x"},
-            "/auth/signin-link/complete": {"token": "x" * 201},
             "/auth/email-link/inspect": {"token": "x" * 201},
             "/auth/request-password-reset": {"email": LONG_EMAIL},
             "/auth/reset-password": {"email": LONG_EMAIL, "token": "x" * 43, "new_password": "x"},

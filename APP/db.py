@@ -267,15 +267,14 @@ CREATE TABLE IF NOT EXISTS app_settings (
 
 -- A sign-up waiting for its email code. No account exists until the code is
 -- entered; a row older than its expiry is discarded and never becomes one.
--- A link emailed to an inbox: to finish a sign-up (set a password) or to confirm a password sign-in. Only the
--- SHA-256 hash of its random token is stored, bound to its purpose and inbox. issued -> used (once, atomically) or
--- expired (by time); a new request never cancels an earlier link, accepting one ends its siblings.
+-- A link emailed to an inbox to finish a sign-up (choose a password). Only the SHA-256 hash of its random token is
+-- stored, bound to its purpose and inbox. issued -> used (once, atomically) or expired (by time); a new request
+-- never cancels an earlier link, finishing one ends the others for that inbox. It signs nobody in.
 CREATE TABLE IF NOT EXISTS email_links (
     id TEXT PRIMARY KEY,
-    purpose TEXT NOT NULL CHECK (purpose IN ('signup', 'signin')),
+    purpose TEXT NOT NULL CHECK (purpose IN ('signup')),
     email_canonical TEXT NOT NULL,
     email TEXT NOT NULL,
-    user_id TEXT,                          -- the account a sign-in link is for
     token_hash TEXT NOT NULL UNIQUE,
     created_at TEXT NOT NULL,
     expires_at TEXT NOT NULL,
@@ -1631,15 +1630,15 @@ def touch_last_seen(user_id: str, at: str | None = None) -> None:
         conn.execute("UPDATE users SET last_seen_at = ? WHERE id = ?", (at or _now(), user_id))
 
 
-EMAIL_LINK_MINUTES = {"signup": 30, "signin": 10}
-MAX_LIVE_LINKS = 5            # per inbox and purpose: at the cap nothing more is issued (a usable link is never evicted)
+EMAIL_LINK_MINUTES = {"signup": 30}
+MAX_LIVE_LINKS = 5            # per inbox: at the cap nothing more is issued (a usable link is never evicted)
 
 
 class AccountExists(Exception):
     """A sign-up link was completed for an inbox that has an account by now."""
 
 
-def issue_email_link(purpose: str, email: str, token_hash: str, *, user_id: str | None = None) -> bool:
+def issue_email_link(purpose: str, email: str, token_hash: str) -> bool:
     """Issues a link (only the hash of its token is stored). False, changing nothing, when this inbox already has
     MAX_LIVE_LINKS live links of this purpose: the earlier ones stay usable."""
     from APP.accounts.access_control import canonical_email
@@ -1649,9 +1648,9 @@ def issue_email_link(purpose: str, email: str, token_hash: str, *, user_id: str 
                             (key, purpose, now.isoformat())).fetchone()[0]
         if live >= MAX_LIVE_LINKS:
             return False
-        conn.execute("INSERT INTO email_links (id, purpose, email_canonical, email, user_id, token_hash, created_at, expires_at, used_at) "
-                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)",
-                     (_new_id(), purpose, key, email, user_id, token_hash, now.isoformat(),
+        conn.execute("INSERT INTO email_links (id, purpose, email_canonical, email, token_hash, created_at, expires_at, used_at) "
+                     "VALUES (?, ?, ?, ?, ?, ?, ?, NULL)",
+                     (_new_id(), purpose, key, email, token_hash, now.isoformat(),
                       (now + timedelta(minutes=EMAIL_LINK_MINUTES[purpose])).isoformat()))
     return True
 
@@ -1673,23 +1672,16 @@ def read_email_link(token_hash: str, purpose: str | None = None) -> Row | None:
         return conn.execute(sql, args).fetchone()
 
 
-def link_id_for(token_hash: str) -> str | None:
-    """The id of a link by its token hash (the ticket that lets a page ask for another link names it)."""
-    with _connect() as conn:
-        row = conn.execute("SELECT id FROM email_links WHERE token_hash = ?", (token_hash,)).fetchone()
-    return row["id"] if row else None
-
-
 def _use_link(conn, token_hash: str, purpose: str) -> Row | None:
-    """The one move out of 'issued': used, if it is still live. Its sibling links (same inbox, purpose and account)
-    end with it, in the same transaction."""
+    """The one move out of 'issued': used, if it is still live. Its sibling links (same inbox and purpose) end with
+    it, in the same transaction."""
     now = _now()
     row = conn.execute("UPDATE email_links SET used_at = ? WHERE token_hash = ? AND purpose = ? AND used_at IS NULL AND expires_at > ? "
-                       "RETURNING email, email_canonical, user_id", (now, token_hash, purpose, now)).fetchone()
+                       "RETURNING email, email_canonical", (now, token_hash, purpose, now)).fetchone()
     if row is None:
         return None
-    conn.execute("UPDATE email_links SET used_at = ? WHERE purpose = ? AND email_canonical = ? AND used_at IS NULL "
-                 "AND user_id IS NOT DISTINCT FROM ?", (now, purpose, row["email_canonical"], row["user_id"]))
+    conn.execute("UPDATE email_links SET used_at = ? WHERE purpose = ? AND email_canonical = ? AND used_at IS NULL",
+                 (now, purpose, row["email_canonical"]))
     return row
 
 
@@ -1712,13 +1704,6 @@ def complete_signup_link(token_hash: str, password_hash: str, status: str) -> st
     except IntegrityError as exc:
         raise AccountExists() from exc
     return user_id
-
-
-def complete_signin_link(token_hash: str) -> str | None:
-    """Uses a sign-in link; returns the account it was for, or None when it is not live."""
-    with _immediate() as conn:
-        row = _use_link(conn, token_hash, "signin")
-    return row["user_id"] if row else None
 
 
 def delete_unverified_user(user_id: str) -> None:
@@ -2135,12 +2120,11 @@ def session_is_revoked(token_hash: str) -> bool:
 def _end_sessions_in(conn, user_id: str) -> None:
     """Ends every session of an account, inside the caller's transaction: every
     issued token stops working (token_version), every trusted browser is
-    forgotten, and every live sign-in code and link is retired, so a sign-in
+    forgotten, and every live sign-in code is retired, so a sign-in
     started before this can never be finished after it. The one way any path does it."""
     conn.execute("UPDATE users SET token_version = token_version + 1 WHERE id = ?", (user_id,))
     conn.execute("DELETE FROM trusted_browsers WHERE user_id = ?", (user_id,))
     conn.execute("UPDATE otp_codes SET consumed_at = ? WHERE user_id = ? AND consumed_at IS NULL", (_now(), user_id))
-    conn.execute("UPDATE email_links SET used_at = ? WHERE user_id = ? AND used_at IS NULL", (_now(), user_id))
 
 
 def end_all_sessions(user_id: str) -> None:

@@ -58,8 +58,6 @@ export const ROUTES = {
   authSignup: '/auth/signup',
   authEmailLinkInspect: '/auth/email-link/inspect',
   authSignupComplete: '/auth/signup/complete',
-  authSigninLinkComplete: '/auth/signin-link/complete',
-  authSigninLinkResend: '/auth/signin-link/resend',
   authLogin: '/auth/login',
   authLoginCode: '/auth/login-code',
   authLoginCodeResend: '/auth/login-code/resend',
