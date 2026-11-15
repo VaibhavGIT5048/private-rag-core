@@ -3,7 +3,7 @@
 # Stage 1: Builder
 # Docker's official Python image via Google's Docker Hub mirror. The AWS
 # mirror returned HTTP 429 on CI; this mirror serves the same manifest digest.
-FROM mirror.gcr.io/library/python:3.13-slim AS builder
+FROM mirror.gcr.io/library/python:3.15-slim AS builder
 
 WORKDIR /app
 
@@ -28,7 +28,7 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 # The FlashRank reranker and tiktoken's encoding files (tens of MB). Separate
 # from the builder so dependency bumps don't re-download them;
 # fetch_models.py is its only input.
-FROM mirror.gcr.io/library/python:3.13-slim AS models
+FROM mirror.gcr.io/library/python:3.15-slim AS models
 
 RUN --mount=type=cache,target=/root/.cache/pip \
     pip install flashrank tiktoken
@@ -38,7 +38,7 @@ COPY docker/fetch_models.py /fetch_models.py
 RUN python /fetch_models.py
 
 # Stage 3: Runtime
-FROM mirror.gcr.io/library/python:3.13-slim
+FROM mirror.gcr.io/library/python:3.15-slim
 
 WORKDIR /app
 
