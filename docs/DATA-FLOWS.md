@@ -78,7 +78,7 @@ PostgreSQL, one database per environment on the VM. Every row below is keyed by 
 
 | Table | Holds |
 |---|---|
-| `users` | Email, password hash, lockout state, privacy policy acceptance |
+| `users` | Email, password hash, lockout state, privacy policy acceptance, the highest workspace revision the owner ever deleted (so revisions never repeat) |
 | `auth_identities` | Google and GitHub account ids linked to a user |
 | `otp_codes` | Hashed one-time codes |
 | `password_reset_tokens` | Hashed reset tokens |
@@ -87,7 +87,7 @@ PostgreSQL, one database per environment on the VM. Every row below is keyed by 
 | `email_links` | A link emailed to an inbox to finish an email-and-password sign-up: only the hash of its random token, its purpose, the address, an expiry and when it was used; kept until it expires. It signs nobody in. |
 | `access_approvals` | Approved email addresses |
 | `demo_requests` | Name, email, phone and comment from the demo form (not keyed by user) |
-| `documents` | File name and counts for each upload |
+| `documents` | File name and counts for each upload, its automatic category and whether tagging is todo, tagged or given up |
 | `sample_documents` | The shared sample workspace files (not keyed by user) |
 | `chat_turns` | Questions, answers and sources, with the conversation each belongs to and the question's id: the only copy of chat history (the workspace reads it, never writes it) |
 | `answer_cache` | Cached answers and sources |

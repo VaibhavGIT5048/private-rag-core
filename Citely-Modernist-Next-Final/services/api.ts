@@ -65,6 +65,8 @@ export class ApiError extends Error {
 }
 
 const CANCELLED = 'Request cancelled'
+/** The dev API's lock (Caddy, and the API behind it) names itself in X-Citely-Lock: say so, not "HTTP 403". */
+const NOT_UNLOCKED = 'This browser is not unlocked for the dev environment. Open the unlock link you were given, then try again.'
 const UNREACHABLE = 'Could not reach the server. Check your connection and try again.'
 
 interface RequestOptions {
@@ -200,6 +202,9 @@ function failFrom(response: Response, payload: unknown, opts: { skipAuthRedirect
   const headerRequestId = response.headers.get('X-Request-ID')
   const bodyRecord = (payload ?? {}) as Record<string, unknown>
   const bodyRequestId = typeof bodyRecord.request_id === 'string' ? bodyRecord.request_id : null
+  if (response.status === 403 && response.headers.get('X-Citely-Lock') === 'dev') {
+    throw new ApiError(403, NOT_UNLOCKED, headerRequestId)       // before any account or sign-out handling: it says nothing about the account
+  }
   if (response.status === 401 && !opts.skipAuthRedirect) clearSession()
   // The account can't use the workspace (any more): show why, instead of
   // a broken page. Pending or declined -> the review screen; suspended ->

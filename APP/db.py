@@ -1846,8 +1846,8 @@ def create_demo_request(name: str, email: str, phone: str | None, comment: str |
     return request_id
 
 
-def demo_request_status(request_id: str, check_token_hash: str) -> str | None:
-    """pending / approved / declined for a request whose private token matches, else None.
+def demo_request_status(request_id: str, check_token_hash: str) -> tuple[str, str | None] | None:
+    """(pending / approved / declined, when it was decided) for a request whose private token matches, else None.
     A wrong token and an unknown request look identical to the caller."""
     import hmac
     row = get_demo_request(request_id)
@@ -1856,8 +1856,8 @@ def demo_request_status(request_id: str, check_token_hash: str) -> str | None:
     status = row["status"]
     # An address approved after the request was filed (by its email) counts as approved at once.
     if status == "pending" and is_access_approved(row["email"]):
-        return "approved"
-    return status
+        return "approved", None
+    return status, row["decided_at"]
 
 
 def list_demo_requests(status: str | None = None, limit: int = 200) -> list[Row]:

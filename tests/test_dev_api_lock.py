@@ -24,6 +24,16 @@ class DevLockTests(unittest.TestCase):
         self.assertIn("respond @locked", out)
         self.assertLess(out.index("respond @locked"), out.index("reverse_proxy"))     # refused before the API is reached
 
+    def test_a_refused_request_says_it_is_the_lock_and_a_page_can_read_that(self):
+        out = block("dev", KEY).stdout
+        lock = out[out.index("header @locked"):out.index("respond @locked")]
+        self.assertIn("X-Citely-Lock dev", lock)
+        self.assertIn("Access-Control-Expose-Headers X-Citely-Lock", lock)
+        self.assertIn("Access-Control-Allow-Origin {http.request.header.Origin}", lock)
+        self.assertIn("Access-Control-Allow-Credentials true", lock)       # the page's calls carry the cookie: without this it reads nothing
+        self.assertNotIn("Access-Control-Allow-Origin *", lock)            # never a wildcard next to credentials
+        self.assertIn("Vary Origin", lock)
+
     def test_health_ready_and_browser_preflight_stay_open(self):
         out = block("dev", KEY).stdout
         self.assertIn("not path_regexp ^/(health|ready)$", out)      # the deploy check and monitors

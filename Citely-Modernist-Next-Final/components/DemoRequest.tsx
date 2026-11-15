@@ -1,30 +1,31 @@
 "use client";
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useReducer, useRef, useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import {PublicNav, Footer} from './original-plus/Public';
 import { ApiError, request } from '@/services/api';
 import { ensureReachable } from '@/lib/reach';
 import { asset } from '@/config';
+import { flowReducer, FORM, readTicket, writeTicket as saveTicket, canAskAgain, askAgainAt } from '@/lib/demo-flow.mjs';
 
 /** What the browser remembers about a request that was sent, so coming back later still shows its status. */
 type Ticket = { id: string; token: string; email: string };
 type Status = 'pending' | 'approved' | 'declined';
-const TICKET_KEY = 'citely.demoRequest';
-const readTicket = (): Ticket | null => { try { const t = JSON.parse(localStorage.getItem(TICKET_KEY) || 'null'); return t?.id && t?.token ? t : null; } catch { return null; } };
-const writeTicket = (t: Ticket | null) => { try { t ? localStorage.setItem(TICKET_KEY, JSON.stringify(t)) : localStorage.removeItem(TICKET_KEY); } catch { /* private browsing: the request still went through */ } };
+const writeTicket = (t: Ticket | null) => saveTicket(localStorage, t);
 
 
 export function DemoRequest() {
   const preview = process.env.NEXT_PUBLIC_DEMO_PREVIEW === 'true';
-  const [sent, setSent] = useState(false);
+  const [flow, dispatch] = useReducer(flowReducer, FORM);       // form | sent | tracking (lib/demo-flow.mjs)
+  const sent = flow.kind !== 'form';
+  const ticket: Ticket | null = flow.kind === 'tracking' ? flow.ticket : null;
+  const status: Status | null = flow.kind === 'tracking' ? flow.status : null;
+  const decidedAt: string | null = flow.kind === 'tracking' ? flow.decidedAt : null;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const controller = useRef<AbortController | null>(null);
   useEffect(() => () => controller.current?.abort(), []);
   const inFlight = useRef(false);
   const result = useRef<HTMLHeadingElement>(null);
-  const [ticket, setTicket] = useState<Ticket | null>(null);
-  const [status, setStatus] = useState<Status | null>(null);
   const [checking, setChecking] = useState(false);
   const [checkedAt, setCheckedAt] = useState<Date | null>(null);
   const [checkError, setCheckError] = useState('');
@@ -35,18 +36,18 @@ export function DemoRequest() {
     setChecking(true); setCheckError('');
     try {
       await ensureReachable();
-      const r = await request<{ status: Status }>(`/demo-requests/${encodeURIComponent(t.id)}/status`, { headers: { 'X-Check-Token': t.token }, timeout: 60000, skipAuthRedirect: true });
-      setStatus(r.status); setCheckedAt(new Date());
+      const r = await request<{ status: Status; decided_at: string | null }>(`/demo-requests/${encodeURIComponent(t.id)}/status`, { headers: { 'X-Check-Token': t.token }, timeout: 60000, skipAuthRedirect: true });
+      dispatch({ type: 'status', status: r.status, decidedAt: r.decided_at }); setCheckedAt(new Date());
     } catch (e) {
-      if (e instanceof ApiError && e.status === 404) { writeTicket(null); setTicket(null); setStatus(null); setSent(false); setError('We couldn\u2019t find that request any more. You can send it again below.'); }
+      if (e instanceof ApiError && e.status === 404) { writeTicket(null); dispatch({ type: 'gone' }); setError('We couldn\u2019t find that request any more. You can send it again below.'); }
       else setCheckError('We couldn\u2019t reach Citely just now. Please try again in a moment.');
     } finally { setChecking(false); }
   }
   // Coming back later: show the request that was sent, and look at once whether it has been approved.
   useEffect(() => {
-    const t = readTicket();
+    const t = readTicket(localStorage);
     if (!t) return;
-    setTicket(t); setSent(true);
+    dispatch({ type: 'restore', ticket: t });
     void check(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -66,11 +67,10 @@ export function DemoRequest() {
         const sentRequest = await request<{ request_id?: string; check_token?: string }>('/demo-requests', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),timeout:60000,skipAuthRedirect:true,signal});
         if (sentRequest.request_id && sentRequest.check_token) {
           const t = { id: sentRequest.request_id, token: sentRequest.check_token, email: payload.email };
-          writeTicket(t); setTicket(t); setStatus(null); setCheckedAt(null); setCheckError('');
+          writeTicket(t); dispatch({ type: 'sent', ticket: t }); setCheckedAt(null); setCheckError('');
           void check(t);
-        }
-      }
-      setSent(true);
+        } else dispatch({ type: 'sent' });      // no id to track it with: say it was sent, keep nothing
+      } else dispatch({ type: 'sent' });
       requestAnimationFrame(() => result.current?.focus());
     } catch (e) {
       if (signal.aborted) return;
@@ -99,14 +99,17 @@ export function DemoRequest() {
             : <>Your demo request has been sent for review. Access is not automatic; we’ll email you{ticket ? <> at <strong>{ticket.email}</strong></> : ' at the email you provided'} as soon as it’s approved. While you wait, look around the sample workspace.</>}</p>
           <div className="demo-request-actions">
             {status === 'approved'
-              ? <Link className="button primary" href="/signin/?mode=signup" onClick={() => writeTicket(null)}>Create your account <span>↗</span></Link>
+              ? <Link className="button primary" href="/signin/?mode=signup" onClick={() => { writeTicket(null); dispatch({ type: 'used' }); }}>Create your account <span>↗</span></Link>
               : ticket && status !== 'declined' && <button className="button primary" type="button" onClick={() => void check()} disabled={checking}>{checking ? 'Checking…' : 'Check approval'} <span aria-hidden="true">↻</span></button>}
             <a className="button" href={asset('/demo.html')}>Try it out <span aria-hidden="true">↗</span></a>
             <Link className="button quiet" href="/">Back to Citely <span aria-hidden="true">↗</span></Link>
           </div>
           {ticket && status === 'pending' && !checkError && <p className="demo-request-checked" aria-live="polite">Still under review{checkedAt ? ` · checked ${checkedAt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : ''}.</p>}
+          {status === 'declined' && <p className="demo-request-checked">{canAskAgain(decidedAt)
+            ? <button className="text-link" type="button" onClick={() => { writeTicket(null); dispatch({ type: 'again', now: Date.now() }); setError(''); }}>Send a new request</button>
+            : askAgainAt(decidedAt) ? `You can send a new request after ${askAgainAt(decidedAt)!.toLocaleDateString([], { day: 'numeric', month: 'long' })}.` : ''}</p>}
           {checkError && <p className="auth-result" role="alert">{checkError}</p>}
-          {preview && <button className="text-link demo-preview-reset" onClick={() => setSent(false)}>Preview the form again</button>}
+          {preview && <button className="text-link demo-preview-reset" onClick={() => dispatch({ type: 'reset' })}>Preview the form again</button>}
         </div> : <>
           <h2>Try Citely.</h2><p className="auth-subtitle">Your files. Your questions. A little about you.</p>
           {preview && <p className="demo-preview-notice">Preview only · This form will not send or save your details.</p>}

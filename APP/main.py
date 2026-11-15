@@ -478,7 +478,7 @@ def create_app() -> FastAPI:
         allow_headers=["Content-Type", "Authorization", "X-Request-ID", "X-OpenAI-Api-Key", "X-Check-Token", "X-Dev-Key", "X-Session-Transport",
                        "X-Citely-Client"],     # the admin console's sign-ins get the console's own cookie (auth.ADMIN_SESSION_COOKIE)
         # Lets the workspace tell a demo limit apart from a rate limit (both 429).
-        expose_headers=["X-Citely-Limit", "X-Citely-Account", "X-Request-ID"],
+        expose_headers=["X-Citely-Limit", "X-Citely-Account", "X-Citely-Lock", "X-Request-ID"],
         # Every authenticated call needs a preflight, cached per address; the
         # default 10 minutes meant one extra round trip per view after a short
         # break. Two hours is the most Chrome keeps one.
@@ -1051,10 +1051,10 @@ def create_app() -> FastAPI:
     def demo_request_status(request: Request, request_id: str, x_check_token: str | None = Header(default=None)) -> dict:
         # Same 404 for an unknown request, a wrong token and a missing token: nothing here
         # tells a stranger whether a request, or an email, exists.
-        status = db.demo_request_status(request_id, _hash_check_token(x_check_token or "")) if x_check_token else None
-        if status is None:
+        found = db.demo_request_status(request_id, _hash_check_token(x_check_token or "")) if x_check_token else None
+        if found is None:
             raise HTTPException(status_code=404, detail="Not found")
-        return {"status": status}
+        return {"status": found[0], "decided_at": found[1]}
 
     @app.post("/auth/github/callback", response_model=AuthTokenResponse)
     def github_callback(request: Request, payload: OAuthCallbackRequest) -> AuthTokenResponse:

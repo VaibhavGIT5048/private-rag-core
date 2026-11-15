@@ -68,21 +68,24 @@ class DemoAccessTests(unittest.TestCase):
     def test_the_requester_can_check_status_and_sees_it_change_on_approval(self):
         body = self._file_request()
         url, headers = f"/demo-requests/{body['request_id']}/status", {'X-Check-Token': body['check_token']}
-        self.assertEqual(self.client.get(url, headers=headers).json(), {'status': 'pending'})
+        self.assertEqual(self.client.get(url, headers=headers).json(), {'status': 'pending', 'decided_at': None})
         with patch('APP.accounts.demo_access.send_access_approved_email'):
             from APP.accounts.demo_access import approve_email
             approve_email('visitor@example.com')
-        self.assertEqual(self.client.get(url, headers=headers).json(), {'status': 'approved'})
+        self.assertEqual(self.client.get(url, headers=headers).json()['status'], 'approved')
 
     def test_a_declined_request_reports_declined(self):
         body = self._file_request()
         db.mark_demo_requests('visitor@example.com', 'declined')
-        self.assertEqual(self.client.get(f"/demo-requests/{body['request_id']}/status", headers={'X-Check-Token': body['check_token']}).json(), {'status': 'declined'})
+        got = self.client.get(f"/demo-requests/{body['request_id']}/status", headers={'X-Check-Token': body['check_token']}).json()
+        self.assertEqual(got['status'], 'declined')
+        self.assertEqual(got['decided_at'], db.get_demo_request(body['request_id'])['decided_at'])   # when it was decided: the page's "ask again after"
+        self.assertTrue(got['decided_at'])
 
     def test_an_already_approved_address_is_approved_at_once(self):
         db.approve_access('visitor@example.com')
         body = self._file_request()
-        self.assertEqual(self.client.get(f"/demo-requests/{body['request_id']}/status", headers={'X-Check-Token': body['check_token']}).json(), {'status': 'approved'})
+        self.assertEqual(self.client.get(f"/demo-requests/{body['request_id']}/status", headers={'X-Check-Token': body['check_token']}).json()['status'], 'approved')
 
     def test_the_browser_may_send_the_check_token_header(self):
         # The site calls this from another origin, so the server must allow the custom header

@@ -57,17 +57,17 @@ process (database, Redis, disk, registry, browser storage); stateless means a to
 | 8 | Asking a question, chat save and charge | Both | Stateful | Medium | Fixed, local |
 | 9 | Usage quota and refunds | Both | Stateful | Medium | Fixed, local |
 | 10 | OCR evidence jobs and charges | Backend | Stateful | Medium | Fixed, local |
-| 11 | Categorization | Backend | Stateful | Low | Open |
+| 11 | Categorization | Backend | Stateful | Low | Fixed, local |
 | 12 | Release promotion in CI (dev → prod) | Backend | Stateful (registry) | Medium | Fixed, local |
 | 13 | VM deploy (`deploy.sh`) | Backend | Stateful (disk) | High | **Done** |
 | 14 | Startup config gates | Backend | Stateless (environment) | High | **Done** |
 | 15 | Admin console environment state | Frontend | Browser memory + `sessionStorage` | Medium | Fixed, local |
-| 16 | Document viewers | Frontend | Memory | Low | Open |
+| 16 | Document viewers | Frontend | Memory | Low | Fixed, local |
 | 17 | Cookie consent and the analytics beacon | Frontend | `localStorage` | Medium | Fixed, local |
-| 18 | Dev-key unlock | Both (frontend + Caddy) | `localStorage` | Low | Open |
-| 19 | Demo request | Both | Stateful | Low | Open |
-| 20 | Optimistic revisions (state, notes) | Backend | Stateful | Low | Open |
-| 21 | Presence and warmup | Both | Memory | Low | Open (formalise only) |
+| 18 | Dev-key unlock | Both (frontend + Caddy) | `localStorage` | Low | Fixed, local |
+| 19 | Demo request | Both | Stateful | Low | Fixed, local |
+| 20 | Optimistic revisions (state, notes) | Backend | Stateful | Low | Fixed, local |
+| 21 | Presence and warmup | Both | Memory | Low | Fixed, local (formalised) |
 
 ### Phase A (the high-risk set, fixed first): done
 
@@ -113,6 +113,11 @@ The findings from the Phase B pen test are fixed too, each permanently:
 | 17 | A loaded script sent one last report as the page reloaded after a withdrawal | every report is gated when sent (sendBeacon, fetch, XHR): consent, a counted address, not leaving for a private page (`4c19042`) |
 | 15 | Leaving and coming back mid-approval re-enabled the row | busy rows live in one store outside the section; the section showing that scope reloads when the change ends (`2a1139a`) |
 | 6 | A page without the version check could still accept | a request that does not name the version is refused with 409 and asked to reload (`5a51376`) |
+
+### Phase C (the low set): fixed locally
+
+#11, #16, #18, #19, #20 and #21, each with its frontend and backend halves together, on the same branch. With them all 21
+machines are declared, owned and guarded; the sections below say how.
 
 ## Each machine in detail
 
@@ -308,12 +313,20 @@ means a likely problem not yet proven.
   terminal failed state the user can retry; wrap the whole step so it always ends in a terminal state; a database
   advisory lock for recovery.
 
-### 11. Categorization (backend, low)
+### 11. Categorization (backend, low), fixed, local
 
-- **State:** `documents.categorized_at` (NULL means to do) and the category columns.
-- **What is wrong (verified):** a document that can't be tagged stays NULL and goes to the paid classifiers again on
-  every startup, although a comment says such documents are marked.
-- **Fix:** a terminal `uncategorizable` state with an attempt count; the backlog skips it.
+- **State:** `documents.category_state` (`todo`, `tagged`, `uncategorizable`, a CHECK column) with
+  `category_attempts`; `categorized_at` is only the time it was tagged.
+- **Was (verified):** a document that could not be tagged stayed NULL and went to the paid classifiers again on every
+  start, although a comment said such documents were marked.
+- **Now:** `db.record_category_attempt` is the only move: a tag makes `tagged`; no tag (or an error) counts an attempt
+  and the fifth (`CATEGORY_MAX_ATTEMPTS`) makes `uncategorizable`, which the backlog skips. Only a `todo` row moves, in
+  the same guarded `UPDATE` (a late or repeated result changes nothing, and another owner's call changes nothing).
+  The upload and the backlog both go through `categorize_document`, so both count. The migration marks documents that
+  already had `categorized_at` as `tagged` and is repeatable.
+- **Tests:** `tests/test_categorize.py` (attempts, the end state, the skip, a late result, the wrong owner),
+  `tests/test_pg_schema.py` (`UpgradeCategoryState`: the backfill and the CHECK).
+- **Frontend:** none; the category label is read as before.
 
 ### 12. Release promotion in CI (backend, medium), fixed, local
 
@@ -398,14 +411,18 @@ means a likely problem not yet proven.
 - **Tests:** `tests/admin-console.test.mjs` (every allowed and refused move, failure mapping, the form rebase, epochs);
   browser tests in `tests/browser/admin.spec.ts` and `tests/browser/admin-switch.spec.ts` for each of the five bugs.
 
-### 16. Document viewers (frontend, low)
+### 16. Document viewers (frontend, low), fixed, local
 
 - **State:** per document `originalInfo`, `viewerLoads`, `viewerRoots` (at most 3), `viewerFailed`, `viewerKinds`,
   `viewerPage`, `viewerRevealed`, guarded by `deskEpoch`.
-- **What is wrong:** a transient download failure pins the document to the text fallback until reload (verified); a
-  render that never settles leaves the viewer loading forever (unverified); eviction is by insertion order, not least
-  recently used (unverified flicker).
-- **Fix:** an explicit failed state with retry; a render timeout; LRU eviction.
+- **Was:** a transient download failure pinned the document to the text view until reload (verified); a render that
+  never settled left the viewer loading forever; eviction was by insertion order, not least recently used.
+- **Now:** a failure is a visible state: the text view shows "The original could not be displayed" with *Try the
+  original again* (clears the failure and renders again); opening is bounded by `VIEWER_TIMEOUT_MS` (60 s), after which
+  it ends as that same failure, and a result arriving after the time ran out is destroyed, never shown; opening an
+  already rendered original makes it the newest, so the least recently used is the one dropped past three.
+- **Tests:** `tests/browser/viewer-docx.spec.ts` (a failed download then a retry; a download that never finishes, with
+  a fake clock, then a retry).
 
 ### 17. Cookie consent and the analytics beacon (frontend, medium) — Fixed, local
 
@@ -442,37 +459,59 @@ means a likely problem not yet proven.
   Only `pushState`/`replaceState` are guarded, which is how Next.js moves; nothing in the app uses
   `navigation.navigate()`.
 
-### 18. Dev-key unlock (both: frontend and Caddy, low)
+### 18. Dev-key unlock (both: frontend and Caddy, low), fixed, local
 
 - **State:** `localStorage` `citely.devkey`, captured from `#unlock=<key>`; Caddy refuses a wrong or missing
-  `X-Dev-Key` with a plain-text 403 except `/health`, `/ready` and OPTIONS.
-- **What is wrong (verified):** locked and wrong-key look the same as an ordinary error (a generic `HTTP 403`), and the
-  reachability check says the server is up; the lock's 403 has no account header, so `rag.user` is left in place.
-- **Fix:** the lock answers JSON with a distinct code; the frontend says "this browser is not unlocked".
+  `X-Dev-Key` with a 403 except `/health`, `/ready` and OPTIONS (the API's `DevKeyGate` is a second layer).
+- **Was (verified):** a locked or wrong-key browser saw a generic `HTTP 403` (or a network error, since the lock's
+  answer carried no CORS headers), and the reachability check said the server was up.
+- **Now:** both locks add `X-Citely-Lock: dev`; Caddy's answer also names the caller's origin, allows credentials
+  (the page's calls carry the cookie, and without that the browser hands over nothing) and exposes the header, with
+  fixed words and no data; the API exposes the header through its CORS list. The frontend turns it into "This browser
+  is not unlocked for the dev environment. Open the unlock link you were given, then try again." before any account or
+  sign-out handling (it says nothing about the account). The config was validated with the real Caddy image.
+- **Tests:** `tests/test_dev_api_lock.py`, `tests/test_dev_key_gate.py`, `tests/browser/dev-key.spec.ts`.
 
-### 19. Demo request (both, low)
+### 19. Demo request (both, low), fixed, local
 
-- **State:** `localStorage` `citely.demoRequest` (`{id, token, email}`); server `demo_requests.status`.
-- **What is wrong (verified):** declined is a dead end in that browser forever; approved clears the ticket only if the
-  person clicks "Create your account"; a success without `request_id` shows "sent" but stores nothing. On the server,
-  `declined` could never be set until #1 wired it.
-- **Fix:** the server's decline move (now done as part of #1); "request again" after a cool-off; store the ticket only
-  when the server returns its ids.
+- **State:** `localStorage` `citely.demoRequest` (`{id, token, email, at}`); server `demo_requests.status`.
+- **Was (verified):** declined was a dead end in that browser forever; approved cleared the ticket only if the person
+  clicked "Create your account"; the page's views were several booleans.
+- **Now:** the page is one declared machine (`lib/demo-flow.mjs`: `form`, `sent`, `tracking` with the status, and a
+  reducer with every move; `sent` is a success that came without ids, so nothing is stored). The status route also
+  returns `decided_at`. After a decline the page says when a new request can be sent (7 days after the decision) and
+  then offers *Send a new request*. A ticket expires after 30 days (an older one without a time starts its clock when
+  first read), and leaves on a 404, on "Create your account", or on a new request. **Decision:** the 7 days are
+  advice shown to the person, not a server rule: a server rule keyed to the address would let anyone type another
+  person's address and learn whether it was declined. The abuse controls stay as they were (3 requests an hour per
+  address, review by an admin).
+- **Tests:** `tests/demo-flow.test.mjs` (every move, every refused move, the ticket's age and storage failures),
+  `tests/test_demo_access.py` (`decided_at`), `tests/browser/demo-access.spec.ts`.
 
-### 20. Optimistic revisions (backend, low)
+### 20. Optimistic revisions (backend, low), fixed, local
 
-- **State:** `user_state.revision` and `notes.current_revision`.
-- **What is wrong (verified):** the guards are correct, but delete and re-create restarts the revision at 1, so a stale
-  tab holding revision 1 can overwrite (an ABA case).
-- **Fix:** a revision that never goes back (a global sequence or a tombstone).
+- **State:** `user_state.revision`, `notes.current_revision`, and now `users.revision_floor`.
+- **Was (verified):** the guards were correct, but delete and re-create restarted the revision at 1, so a stale tab
+  holding revision 1 could overwrite the new row (an ABA case).
+- **Now:** deleting a workspace key or a note raises the owner's `revision_floor` to the revision it had, in the same
+  transaction as the delete; a new key or note starts at `floor + 1`. A revision number of one owner is never reused,
+  one column for all of that owner's keys and notes (bounded: no row per deleted item). The frontend only echoes the
+  number the server gives, so it needed no change; a stale save gets the existing 409 and the existing merge.
+- **Tests:** `tests/test_revisions_never_return.py`; the old test that pinned the restart at 1 now pins the opposite.
 
-### 21. Presence and warmup (both, low)
+### 21. Presence and warmup (both, low), fixed, local (formalised)
 
-- **State:** an in-memory per-tab presence machine (`active`, `idle`, `hidden`, `closed`, `signed_out`, guarded by
-  `seq`, `APP/accounts/presence.py`; `lib/presence.mjs` on the frontend); warmup `app.state.warming/warm` under a lock;
-  readiness `starting`, `ready`, `degraded`.
-- **What is wrong:** already explicit and guarded; presence is lost on restart, which is acknowledged.
-- **Fix:** formalise as named enums with one transition function; no behaviour change needed.
+- **State:** a per-tab presence machine (`active`, `idle`, `hidden`, `closed`, `signed_out`, guarded by `seq`); the
+  warm-up; the readiness answer.
+- **Now:** presence has a `MOVES` table (a live tab may report any state; `signed_out` is final) and one move function
+  `_move` that `signal`, `sign_out` and `end` all use (before, three places wrote the state). The warm-up was two
+  booleans (`warm`, `warming`) and is now `Warmup` (`APP/ops/warmup.py`: `cold`, `warming`, `warm`; `begin` and
+  `finish` under one lock; a failed load goes back to `cold`). Readiness is derived on every read by `readiness_of`
+  and never stored, and its three values are declared. On the frontend the states a tab may report are declared and
+  frozen (`PRESENCE_STATES`) and `signal` refuses any other. Memory only, on purpose: a restart loses the loaded
+  models and the open tabs report again within a minute.
+- **Tests:** `tests/test_small_machines.py` (every warm-up move and refusal, 16 callers at once, the route, the
+  presence table and move, readiness), `tests/presence.test.mjs`.
 
 ## Smaller notes found on the way
 
