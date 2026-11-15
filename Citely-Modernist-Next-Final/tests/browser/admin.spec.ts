@@ -468,6 +468,7 @@ test('fits a phone, in light and dark', async ({page}) => {
   for (const section of ['overview', 'users', 'activity', 'database']) {
     await page.goto('admin/#this/' + section);
     await expect(page.locator('.adm-head h1')).toBeVisible();
+    if (section === 'database') await expect(page.getByRole('region', {name: 'Categorization'})).toContainText('asha@example.org');   // measured with the card's table in, not before it loads
     await page.waitForLoadState('networkidle');
     expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), section).toBeLessThanOrEqual(0);
   }
