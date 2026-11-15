@@ -992,10 +992,10 @@ function CategorizationCard({ env }: { env: AdminEnv }) {
       {note && <p className="adm-note" role="status">{note}</p>}
       {stuck === 0 ? <p className="adm-empty">Nothing is stuck.</p> : (<>
         <button className="adm-btn primary small" disabled={rows.busy.has("all")} onClick={() => retry("all")}>Retry all {stuck}</button>
-        <table className="adm-table compact"><tbody>{data.items.map((i: any) => (
+        <div className="adm-table-wrap"><table className="adm-table compact"><tbody>{data.items.map((i: any) => (
           <tr key={i.id}><td>{i.owner_email}</td><td>{i.category_state === "failed" ? "Categorization failed" : "Uncategorized"}</td><td className="num">{i.category_attempts} tries</td>
             <td><button className="adm-btn small" disabled={rows.busy.has(i.id)} onClick={() => retry(i.id, [i.id])}>Retry</button></td></tr>))}
-        </tbody></table>
+        </tbody></table></div>
       </>)}
     </section>
   );
