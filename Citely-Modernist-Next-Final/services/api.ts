@@ -4,7 +4,6 @@
 
 import { clearSnapshots } from '@/lib/snapshot.mjs'
 import { withDevKey } from '@/lib/dev-key.mjs'
-import { currentSignupId, newSignupId } from '@/lib/signup-id.mjs'
 import { API_BASE_URL, BEARER_SESSION, BYO_OPENAI_KEY_HEADER, ROUTES, STORAGE_KEYS, TIMEOUTS, asset } from '@/config'
 import type {
   AccountStatus,
@@ -66,6 +65,8 @@ export class ApiError extends Error {
 }
 
 const CANCELLED = 'Request cancelled'
+/** The dev API's lock (Caddy, and the API behind it) names itself in X-Citely-Lock: say so, not "HTTP 403". */
+const NOT_UNLOCKED = 'This browser is not unlocked for the dev environment. Open the unlock link you were given, then try again.'
 const UNREACHABLE = 'Could not reach the server. Check your connection and try again.'
 
 interface RequestOptions {
@@ -131,6 +132,23 @@ function clearSession() {
   }
 }
 
+// Every tab of this browser follows the same session. The browser tells the other tabs when one of them
+// changes the stored record: removed means signed out ('rag:signed-out', as in this tab), a different
+// account means someone else signed in ('rag:identity-changed': the page reloads as that account).
+const userIdOf = (raw: string | null): string | null => {
+  try { return raw ? (JSON.parse(raw)?.id ?? null) : null } catch { return null }
+}
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', event => {
+    if (event.storageArea !== localStorage || (event.key !== null && event.key !== STORAGE_KEYS.user)) return
+    let now: string | null = null
+    try { now = userIdOf(localStorage.getItem(STORAGE_KEYS.user)) } catch { /* private browsing */ }
+    const before = event.key === null ? null : userIdOf(event.oldValue)
+    if (!now) { if (before || event.key === null) window.dispatchEvent(new Event('rag:signed-out')) }
+    else if (now !== before) window.dispatchEvent(new Event('rag:identity-changed'))
+  })
+}
+
 export async function request<T>(path: string, opts: RequestOptions): Promise<T> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), opts.timeout)
@@ -184,6 +202,9 @@ function failFrom(response: Response, payload: unknown, opts: { skipAuthRedirect
   const headerRequestId = response.headers.get('X-Request-ID')
   const bodyRecord = (payload ?? {}) as Record<string, unknown>
   const bodyRequestId = typeof bodyRecord.request_id === 'string' ? bodyRecord.request_id : null
+  if (response.status === 403 && response.headers.get('X-Citely-Lock') === 'dev') {
+    throw new ApiError(403, NOT_UNLOCKED, headerRequestId)       // before any account or sign-out handling: it says nothing about the account
+  }
   if (response.status === 401 && !opts.skipAuthRedirect) clearSession()
   // The account can't use the workspace (any more): show why, instead of
   // a broken page. Pending or declined -> the review screen; suspended ->
@@ -200,6 +221,8 @@ function failFrom(response: Response, payload: unknown, opts: { skipAuthRedirect
       // flag, not by URL: hosts may serve studio.html as /studio).
       if (!(window as any).__citelySignOutRedirects) window.location.assign(asset('/signin/') + '?reason=suspended')
     }
+    // The current privacy policy is not accepted yet: /home asks for it, then continues to the workspace.
+    else if (account === 'privacy') { if (!window.location.pathname.includes('/home')) window.location.assign(asset('/home/')) }
     else if (!window.location.pathname.includes('/review')) window.location.assign(asset('/review/'))
   }
   const detail =
@@ -301,32 +324,34 @@ export function warmup() {
 // Auth
 // ---------------------------------------------------------------------------
 
-export function signUpEmail(email: string, password: string, turnstileToken?: string) {
+export function signUpEmail(email: string, turnstileToken?: string) {
   return request<{ detail: string }>(ROUTES.authSignup, {
     method: 'POST',
     headers: jsonHeaders,
-    // A new id for this sign-up, kept for the verify page (lib/signup-id.mjs).
-    body: JSON.stringify({ email, password, signup_id: newSignupId(), turnstile_token: turnstileToken || undefined }),
+    // No password yet: it is chosen on the page the emailed link opens.
+    body: JSON.stringify({ email, turnstile_token: turnstileToken || undefined }),
     timeout: TIMEOUTS.auth,
     skipAuthRedirect: true,
   })
 }
 
-export function verifyOtp(email: string, code: string) {
-  return request<AuthTokenResponse>(ROUTES.authVerifyOtp, {
-    method: 'POST',
-    headers: signInHeaders(),
-    body: JSON.stringify({ email, code, signup_id: currentSignupId() }),
-    timeout: TIMEOUTS.auth,
-    skipAuthRedirect: true,
-  })
-}
-
-export function resendOtp(email: string) {
-  return request<{ detail: string }>(ROUTES.authResendOtp, {
+/** What an emailed link is for (and whose it is), so its page can say so. Opening a link uses nothing. */
+export function inspectEmailLink(token: string) {
+  return request<{ purpose: 'signup' | 'signin'; email: string }>(ROUTES.authEmailLinkInspect, {
     method: 'POST',
     headers: jsonHeaders,
-    body: JSON.stringify({ email, signup_id: currentSignupId() }),
+    body: JSON.stringify({ token }),
+    timeout: TIMEOUTS.auth,
+    skipAuthRedirect: true,
+  })
+}
+
+/** Uses a sign-up link and sets the password in one step. Nobody is signed in by it: the person signs in the normal way. */
+export function completeSignup(token: string, password: string) {
+  return request<{ detail: string; email: string }>(ROUTES.authSignupComplete, {
+    method: 'POST',
+    headers: jsonHeaders,
+    body: JSON.stringify({ token, password }),
     timeout: TIMEOUTS.auth,
     skipAuthRedirect: true,
   })
@@ -405,8 +430,10 @@ export function resendLoginCode(ticket: string) {
   })
 }
 
+/** Who this session is, as the server knows it now: the only source for identity, status and policy acceptance. */
 export function getMe() {
-  return request<{ id: string; email: string; status: AccountStatus; is_admin: boolean }>(ROUTES.me, {
+  return request<{ id: string; email: string; status: AccountStatus; is_admin: boolean; privacy_policy_accepted: boolean;
+    privacy_policy_version: string; accepted_privacy_policy_version: string | null }>(ROUTES.me, {
     headers: authHeaders(),
     timeout: TIMEOUTS.auth,
   })
@@ -428,10 +455,12 @@ export function signOutEverywhere() {
   return request<{ signed_out: boolean }>(ROUTES.signOutEverywhere, { method: 'POST', headers: authHeaders(), timeout: TIMEOUTS.auth })
 }
 
-export function acceptPrivacyPolicy() {
+/** `version` is the policy text this page showed; the server refuses it (409) unless it is the current one. */
+export function acceptPrivacyPolicy(version: string) {
   return request<{ detail: string; privacy_policy_version: string }>(ROUTES.authAcceptPrivacyPolicy, {
     method: 'POST',
-    headers: authHeaders(),
+    headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+    body: JSON.stringify({ version }),
     timeout: TIMEOUTS.auth,
   })
 }
@@ -581,13 +610,26 @@ export function query(documentId: string, question: string, topK: number, byoOpe
 /** What a streamed answer reports while it is written. `onDelta` gets the
  *  checked answer so far (whole sentences; replace, don't append); `onReset`
  *  means that text is set aside while the answer is written again. */
-export interface AnswerProgress { onDelta?: (text: string) => void; onReset?: () => void }
+export interface AnswerProgress {
+  onDelta?: (text: string) => void
+  onReset?: () => void
+  /** The question's own id, the same on every retry of it: the server answers and charges it once. */
+  questionId?: string
+  /** Aborting it stops waiting for the answer (Stop); the request ends with a cancelled ApiError. */
+  signal?: AbortSignal
+  /** The conversation ("<space>:<desk>") the server saves the answer to. */
+  conversationId?: string
+}
 
 /** The same answer as query(), shown while it is written. Falls back to
  *  query() against a server without the streaming route. */
 export async function queryStream(documentId: string, question: string, topK: number, documentIds: string[] = [], progress: AnswerProgress = {}): Promise<QueryResponse> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), TIMEOUTS.query)
+  const stop = () => controller.abort()
+  if (progress.signal?.aborted) controller.abort()
+  progress.signal?.addEventListener('abort', stop)
+  const stopped = () => progress.signal?.aborted ? new ApiError(null, CANCELLED, null) : null
   try {
     let response: Response
     try {
@@ -595,10 +637,13 @@ export async function queryStream(documentId: string, question: string, topK: nu
         method: 'POST',
         headers: withDevKey(authHeaders({ ...jsonHeaders })),
         credentials: BEARER_SESSION ? 'omit' : 'include',
-        body: JSON.stringify({ document_id: documentId, question, top_k: topK, document_ids: documentIds }),
+        body: JSON.stringify({ document_id: documentId, question, top_k: topK, document_ids: documentIds,
+          ...(progress.questionId ? { client_question_id: progress.questionId } : {}),
+          ...(progress.conversationId ? { conversation_id: progress.conversationId } : {}) }),
         signal: controller.signal,
       })
     } catch (err) {
+      const cancelled = stopped(); if (cancelled) throw cancelled
       const aborted = err instanceof DOMException && err.name === 'AbortError'
       throw new ApiError(null, aborted ? `Request timed out after ${Math.round(TIMEOUTS.query / 1000)}s`
         : UNREACHABLE, null)
@@ -620,7 +665,7 @@ export async function queryStream(documentId: string, question: string, topK: nu
     for (;;) {
       let chunk: ReadableStreamReadResult<Uint8Array>
       try { chunk = await reader.read() }
-      catch { throw new ApiError(null, controller.signal.aborted ? `Request timed out after ${Math.round(TIMEOUTS.query / 1000)}s` : 'The answer was interrupted. Please ask again.', null) }
+      catch { throw stopped() ?? new ApiError(null, controller.signal.aborted ? `Request timed out after ${Math.round(TIMEOUTS.query / 1000)}s` : 'The answer was interrupted. Please ask again.', null) }
       if (chunk.done) break
       buffer += decoder.decode(chunk.value, { stream: true })
       let newline: number
@@ -628,7 +673,9 @@ export async function queryStream(documentId: string, question: string, topK: nu
         const line = buffer.slice(0, newline).trim()
         buffer = buffer.slice(newline + 1)
         if (!line) continue
-        const event = JSON.parse(line)
+        let event: any
+        try { event = JSON.parse(line) }
+        catch { throw new ApiError(null, 'The answer could not be read. Please ask again.', response.headers.get('X-Request-ID')) }
         if (event.type === 'delta') progress.onDelta?.(event.text)
         else if (event.type === 'reset') progress.onReset?.()
         else if (event.type === 'done') return event.response as QueryResponse
@@ -638,5 +685,6 @@ export async function queryStream(documentId: string, question: string, topK: nu
     throw new ApiError(null, 'The answer was interrupted. Please ask again.', response.headers.get('X-Request-ID'))
   } finally {
     clearTimeout(timer)
+    progress.signal?.removeEventListener('abort', stop)
   }
 }

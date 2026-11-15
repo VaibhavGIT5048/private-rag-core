@@ -161,7 +161,7 @@ class PresenceApiTest(Base):
         self.assertEqual(r.status_code, 200)
         self.assertEqual(self.state(), "offline")
         blocked = self.signal("active", tab="tab-00002")
-        self.assertEqual((blocked.status_code, blocked.headers.get("X-Citely-Account")), (403, "suspended"))
+        self.assertEqual(blocked.status_code, 401)           # suspension ended the session itself
         self.assertEqual(self.state(), "offline")
 
     def test_pending_and_declined_accounts_have_no_presence(self):

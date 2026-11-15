@@ -8,7 +8,17 @@ export const PUBLIC_PAGES = [
   '/signin', '/try-demo', '/verify-ai-answers',
 ];
 
-export const countsPage = (path) => {
-  const p = path.replace(/\/+$/, '') || '/';
+// The only query parameters a counted address may carry, each with the values it may have. Anything else
+// (an email address, a code, a token, a tracking tag) makes the whole address uncounted. The fragment is never sent.
+const QUERY = { mode: /^(signin|signup)$/, category: /^[A-Za-z ]{1,40}$/ };
+
+/** Whether an address (path, optionally with ?query and #fragment, without the base path) may be counted. */
+export const countsPage = (address) => {
+  if (!/^\/(?![/\\])/.test(address)) return false;                 // a path, never '//host' or '/\host'
+  const url = new URL(address, 'http://page.invalid');          // the path and query as the browser reads them
+  const p = url.pathname.replace(/\/+$/, '') || '/';
+  const params = [...url.searchParams];
+  const keys = params.map(([k]) => k);
+  if (new Set(keys).size !== keys.length || !params.every(([k, v]) => Object.hasOwn(QUERY, k) && QUERY[k].test(v))) return false;
   return PUBLIC_PAGES.some((page) => p === page || (page !== '/' && p.startsWith(page + '/')));
 };

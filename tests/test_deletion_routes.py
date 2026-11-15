@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 
 import APP.auth as auth
 import APP.db as db
-from APP.main import app
+from APP.main import PRIVACY_POLICY_VERSION, app
 
 
 class _FakeRagService:
@@ -39,6 +39,8 @@ class DeletionRouteTests(unittest.TestCase):
 
         self.owner_id = db.create_user("owner@example.com", email_verified=True)
         self.other_id = db.create_user("other@example.com", email_verified=True)
+        for user_id in (self.owner_id, self.other_id):                 # both use the workspace: policy accepted
+            db.record_privacy_policy_acceptance(user_id, PRIVACY_POLICY_VERSION)
         self.document_id = db.create_document(self.owner_id, "report.pdf", pages=3)
         self.conversation_id = "org:" + self.document_id
 

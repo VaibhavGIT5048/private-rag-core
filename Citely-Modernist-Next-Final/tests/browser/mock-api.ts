@@ -8,6 +8,9 @@ export type MockOptions = {
   failOnce?: string[];               // path prefixes answering 503 the first time
   delayMs?: Record<string, number>;  // path prefix -> artificial latency
   queryDelayMs?: number;
+  queryFailures?: number;            // leading /query(/stream) calls answering 503
+  chatSaveFailures?: number;         // leading saves of a conversation record (chat:*) answering 500
+  chatConflictOnce?: boolean | 'deleted';   // the first conversation save meets a newer record (another tab added a message), or none ('deleted')
   answer?: string;                  // the text every /query answers with (default 'ANSWER FOR <document>')
   loginFailures?: number;            // leading /auth/login calls answering 503
   logoutStatus?: number;             // /auth/logout response (default 200)
@@ -16,45 +19,56 @@ export type MockOptions = {
    *  'abort' — never reached the server; '503' — answered unavailable;
    *  'lost'  — reached the server (a job exists) but the response was lost. */
   uploadAttempts?: ('abort' | '503' | 'lost')[];
+  ingestDelayMs?: number;            // the first POST /ingest/async is slow to answer (the page can be put away meanwhile)
   catalogPutDelayMs?: number;        // slow catalog saves
   catalogPutLostOnce?: boolean;      // the first catalog save is stored, but its response is lost
-  usage?: any;                       // /me/usage body (absent = 404, read as unlimited)
+  usage?: any;                       // /me/usage body (absent = not limited; 'error' = the request fails)
   /** GET /samples: the groups offered under "Try a sample" (default none), or 'error'. */
   samples?: {kind: string; items: {id: string; name: string; filename: string; kind: string; bytes: number}[]}[] | 'error';
   queryLimit?: {header: string; message: string};   // every /query answers 429 with this demo limit
   /** Account behaviour: its status, whether sign-in asks for the emailed code,
    *  and a workspace refusing it (403). */
-  account?: {status?: 'approved' | 'pending' | 'declined'; codeRequired?: boolean; blocked?: 'pending' | 'declined' | 'suspended'};
+  account?: {status?: 'approved' | 'pending' | 'declined'; codeRequired?: boolean; blocked?: 'pending' | 'declined' | 'suspended' | 'privacy'};
+  acceptStatus?: number;
   /** The server's automatic category tag by file name, as /documents and a finished upload report it. */
   categories?: Record<string, string>;
+  categoryStates?: Record<string, string>;   // a document's server-side category state (failed, uncategorized, ...)
   /** Each upload job answers 'running' (no result yet) for this many status checks before it succeeds. */
   jobRunningPolls?: number;
+  /** Upload jobs for these file names end 'failed' instead of succeeding. */
+  jobFailsFor?: string[];
+  /** POST /ingest/async answers 429 with this demo limit (X-Citely-Limit). */
+  uploadLimit?: {header: string; message: string};
+  /** Who GET /me says is signed in (the server's view; default u1, test@example.com, policy accepted). */
+  me?: {id?: string; email?: string; acceptedVersion?: string | null};
 };
 
 export async function mockApi(page: Page, opts: MockOptions = {}) {
-  const tagged = (filename: string) => opts.categories?.[filename] ? {category_label: opts.categories[filename]} : {};
-  const docs: {id: string; filename: string; pages: number; ingested_at: string; category_label?: string}[] = [
+  const tagged = (filename: string) => ({...(opts.categories?.[filename] ? {category_label: opts.categories[filename]} : {}), ...(opts.categoryStates?.[filename] ? {category_state: opts.categoryStates[filename]} : {})});
+  const docs: {id: string; filename: string; pages: number; ingested_at: string; category_label?: string; category_state?: string}[] = [
     {id: 'doc1', filename: 'Alpha report.txt', pages: 1, ingested_at: '2026-10-01', ...tagged('Alpha report.txt')},
     {id: 'doc2', filename: 'Beta report.txt', pages: 1, ingested_at: '2026-10-01', ...tagged('Beta report.txt')},
   ];
   // POST /me/presence, in arrival order: {state, browser, tab, seq, first?, timezone?, path?}.
   const presence: any[] = [];
   const account = {status: opts.account?.status || 'approved', trusted: [] as any[], trustedDevice: false, signedOutEverywhere: 0};
-  const signedInAs = (email: string, extra: any = {}) => ({access_token: null, user_id: 'u1', email, privacy_policy_accepted: true, status: account.status, ...extra});
+  const signedInAs = (email: string, extra: any = {}) => ({access_token: null, user_id: 'u1', email, privacy_policy_accepted: true, accepted_privacy_policy_version: '1.4', status: account.status, ...extra});
   const challengeOr = (email: string) => opts.account?.codeRequired && account.status === 'approved' && !account.trustedDevice
-    ? {access_token: null, user_id: 'u1', email, privacy_policy_accepted: true, status: 'approved', code_required: true, ticket: 'ticket-1', sent_to: email[0] + '••••@' + email.split('@')[1]}
+    ? {access_token: null, user_id: 'u1', email, privacy_policy_accepted: true, accepted_privacy_policy_version: '1.4', status: 'approved', code_required: true, ticket: 'ticket-1', sent_to: email[0] + '••••@' + email.split('@')[1]}
     : signedInAs(email);
   const records = new Map<string, {value: any; revision: number}>([
     ['catalog', {value: {orgs: [{id: 'personal', name: 'Personal', spaces: [{id: 'org', name: 'My workspace', folders: [],
-      docs: docs.map(({category_label, ...d}) => ({...d, name: d.filename, status: 'Ready', folder: null}))}]}]}, revision: 1}],
+      docs: docs.map(({category_label, category_state, ...d}) => ({...d, name: d.filename, status: 'Ready', folder: null}))}]}]}, revision: 1}],
   ]);
+  // Chat turns per conversation, as the server saves them (its only writer): each answer with a conversation_id.
+  const turns = new Map<string, {id: string; client_question_id?: string; question: string; answer: string; sources: any[]; created_at: string}[]>();
   const notes = new Map<string, {content: string; revision: number}>([
     ['org:doc1', {content: 'Notes for ALPHA', revision: 1}],
     ['org:doc2', {content: 'Notes for BETA', revision: 1}],
   ]);
   const log: {method: string; path: string; body?: any; t: number; status?: number; auth?: string}[] = [];
   const failed = new Set<string>();
-  let readyCalls = 0, loginCalls = 0, uploadCalls = 0;
+  let readyCalls = 0, loginCalls = 0, uploadCalls = 0, queryCalls = 0, chatSaves = 0;
   const jobs = new Map<string, {id: string; filename: string; doc: string; polls?: number}>();   // by client_upload_id
   const ingested: string[] = [];
   const t0 = Date.now();
@@ -69,6 +83,7 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
     if (failPrefix && method === 'GET') { failed.add(failPrefix); return route.fulfill({status: 503, json: {detail: 'Temporarily unavailable'}}); }
 
     if (path === '/ingest/async' && method === 'POST') {
+      if (opts.uploadLimit) return route.fulfill({status: 429, contentType: 'application/json', headers: {'X-Citely-Limit': opts.uploadLimit.header, 'Access-Control-Expose-Headers': 'X-Citely-Limit'}, body: JSON.stringify({detail: opts.uploadLimit.message})});
       const form = req.postData() || '';
       const key = /name="client_upload_id"\r\n\r\n([^\r]*)/.exec(form)?.[1] || 'none-' + uploadCalls;
       const filename = /filename="([^"]*)"/.exec(form)?.[1] || 'upload';
@@ -78,6 +93,7 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
       let job = jobs.get(key);
       if (!job) { job = {id: 'job-' + key, filename, doc: 'up-' + key}; jobs.set(key, job); ingested.push(filename); }
       if (outcome === 'lost') return route.abort('timedout');
+      if (opts.ingestDelayMs && uploadCalls === 1) { await new Promise(r => setTimeout(r, opts.ingestDelayMs)); try { return await route.fulfill({status: 202, json: {job_id: job.id, status: 'queued', filename, created_at: 0, updated_at: 0}}); } catch { return; } }   // the page may have left meanwhile
       return route.fulfill({status: 202, json: {job_id: job.id, status: 'queued', filename, created_at: 0, updated_at: 0}});
     }
     if (path === '/samples' && method === 'GET') {
@@ -97,6 +113,7 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
       const job = [...jobs.values()].find(j => j.id === path.slice('/ingest/jobs/'.length));
       if (!job) return route.fulfill({status: 404, json: {detail: 'Job not found'}});
       if ((job.polls = (job.polls || 0) + 1) <= (opts.jobRunningPolls || 0)) return route.fulfill({status: 200, json: {job_id: job.id, status: 'running', filename: job.filename, created_at: 0, updated_at: 0}});
+      if (opts.jobFailsFor?.includes(job.filename)) return route.fulfill({status: 200, json: {job_id: job.id, status: 'failed', filename: job.filename, error: 'No text could be extracted.', created_at: 0, updated_at: 0}});
       if (!docs.some(d => d.id === job.doc)) docs.push({id: job.doc, filename: job.filename, pages: 1, ingested_at: '2026-10-04', ...tagged(job.filename)});
       return route.fulfill({status: 200, json: {job_id: job.id, status: 'succeeded', filename: job.filename, result: {document_id: job.doc, pages: 1, ...tagged(job.filename)}, created_at: 0, updated_at: 0}});
     }
@@ -124,12 +141,18 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
       if (loginCalls <= (opts.loginFailures || 0)) { status = 503; data = {detail: 'Service unavailable'}; }
       else data = challengeOr(body?.email);
     }
-    else if (path === '/auth/signup') { status = opts.signupStatus || 201; data = status < 300 ? {detail: 'Verification code sent'} : {detail: 'Service unavailable'}; }
-    else if (path === '/auth/verify-otp') {
-      if (body?.code !== '123456') { status = 400; data = {detail: 'Invalid or expired code'}; }
-      else data = signedInAs(body?.email || 'test@example.com');
+    else if (path === '/auth/signup') { status = opts.signupStatus || 201; data = status < 300 ? {detail: 'If this address can sign up, a link to finish was sent'} : {detail: 'Service unavailable'}; }
+    else if (path === '/auth/reset-password') data = {detail: 'Password reset. Please sign in with your new password.'};
+    else if (path === '/auth/email-link/inspect') {
+      const t = String(body?.token || '');
+      if (t.startsWith('bad')) { status = 400; data = {detail: 'This link is invalid or has expired. Ask for a new one.'}; }
+      else data = {purpose: 'signup', email: 'new.person@acme-corp.example'};
     }
-    else if (path === '/auth/resend-otp') { status = 202; data = {detail: 'If that account needs verification, a new code has been sent'}; }
+    else if (path === '/auth/signup/complete') {
+      if (String(body?.token || '').startsWith('bad')) { status = 400; data = {detail: 'This link is invalid or has expired. Ask for a new one.'}; }
+      else if (body?.password === 'weak') { status = 400; data = {detail: 'Use at least 12 characters.'}; }
+      else data = {detail: 'Account created. Sign in with your email and password.', email: 'new.person@acme-corp.example'};   // no session: nobody is signed in
+    }
     else if (path === '/auth/google/callback' || path === '/auth/github/callback')
       data = challengeOr('oauth@example.com');
     else if (path === '/auth/login-code') {
@@ -142,7 +165,14 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
       status = opts.logoutStatus || 200;
       data = status < 300 ? {signed_out: true} : {detail: 'Could not end the server session.'};
     }
-    else if (path === '/me') data = {id: 'u1', email: 'test@example.com', status: account.status, is_admin: false};
+    else if (path === '/me') data = {id: opts.me?.id ?? 'u1', email: opts.me?.email ?? 'test@example.com', status: account.status, is_admin: false,
+      privacy_policy_accepted: (opts.me?.acceptedVersion === undefined ? '1.4' : opts.me.acceptedVersion) === '1.4', privacy_policy_version: '1.4',
+      accepted_privacy_policy_version: opts.me?.acceptedVersion === undefined ? '1.4' : opts.me.acceptedVersion};
+    else if (path === '/auth/accept-privacy-policy' && method === 'POST') {
+      status = opts.acceptStatus || (body?.version === '1.4' ? 200 : 409);
+      data = status === 200 ? {detail: 'Privacy policy acceptance recorded', privacy_policy_version: '1.4'}
+        : status === 409 ? {detail: 'The privacy policy has changed. Reload the page to read the current version.'} : {detail: 'Session no longer valid'};
+    }
     else if (path === '/me/trusted-browsers' && method === 'GET') data = {items: account.trusted};
     else if (path.startsWith('/me/trusted-browsers/') && method === 'DELETE') { account.trusted = account.trusted.filter(b => b.id !== path.split('/').pop()); data = {removed: true}; }
     else if (path === '/me/sign-out-everywhere') { account.signedOutEverywhere++; account.trusted = []; account.trustedDevice = false; data = {signed_out: true}; }
@@ -154,11 +184,23 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
     else if (path.endsWith('/history')) data = [];
     else if (path.startsWith('/state/')) {
       const key = path.slice(7), rec = records.get(key) || {value: null, revision: 0};
-      if (method === 'PUT') {
+      const chatSave = method === 'PUT' && key.startsWith('chat:') && ++chatSaves;
+      if (chatSave && chatSave <= (opts.chatSaveFailures || 0)) { status = 500; data = {detail: 'Internal server error'}; }
+      else if (chatSave === 1 && opts.chatConflictOnce === 'deleted') { records.delete(key); status = 409; data = {detail: 'conflict'}; }
+      else if (chatSave === 1 && opts.chatConflictOnce) {
+        const other = {...(body.value || {}), messages: [{id: 'other-tab', role: 'user', name: 'You', text: 'Asked in another tab', time: '', citations: []}]};
+        records.set(key, {value: other, revision: rec.revision + 1}); status = 409; data = {detail: 'conflict'};
+      }
+      else if (method === 'PUT') {
         if (body.revision !== rec.revision) { status = 409; data = {detail: 'conflict'}; }
         else { records.set(key, {value: body.value, revision: rec.revision + 1}); data = {revision: rec.revision + 1, updated: 'now'}; }
       } else if (method === 'DELETE') { records.delete(key); data = {deleted: true}; }
       else data = rec;
+    }
+    else if (path.endsWith('/turns')) {
+      const conv = path.split('/')[2];
+      if (method === 'DELETE') { data = {deleted: (turns.get(conv) || []).length}; turns.delete(conv); }
+      else data = turns.get(conv) || [];
     }
     else if (path.endsWith('/annotations')) data = [];
     else if (path.endsWith('/notes/versions')) data = [];
@@ -169,14 +211,24 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
     }
     else if (path === '/me/presence') { presence.push(req.postDataJSON()); return route.fulfill({status: 204, headers}); }
     else if (path === '/me/usage') {
-      if (opts.usage) data = opts.usage; else { status = 404; data = {detail: 'Not found'}; }
+      if (opts.usage === 'error') { status = 500; data = {detail: 'Internal server error'}; }
+      else data = opts.usage || {limited: false};
     }
     else if ((path === '/query' || path === '/query/stream') && opts.queryLimit) {
       return route.fulfill({status: 429, contentType: 'application/json', headers: {'X-Citely-Limit': opts.queryLimit.header, 'Access-Control-Expose-Headers': 'X-Citely-Limit'}, body: JSON.stringify({detail: opts.queryLimit.message})});
     }
+    else if ((path === '/query' || path === '/query/stream') && ++queryCalls <= (opts.queryFailures || 0)) {
+      status = 503; data = {detail: 'Service unavailable'};
+    }
     else if (path === '/query' || path === '/query/stream') {
       if (opts.queryDelayMs) await new Promise(r => setTimeout(r, opts.queryDelayMs));
       data = {request_id: 'q', answer: opts.answer ?? 'ANSWER FOR ' + body.document_id, sources: [], model: 'm', collection_name: 'c'};
+      if (body.conversation_id) {
+        const list = turns.get(body.conversation_id) || [], id = 'turn-' + (list.length + 1);
+        list.push({id, client_question_id: body.client_question_id, question: body.question, answer: data.answer, sources: [], created_at: '2026-11-15T10:00:00Z'});
+        turns.set(body.conversation_id, list);
+        data.turn_id = id;
+      }
       if (path === '/query/stream') {
         // The whole stream at once (a route can't send it in pieces): the
         // answer so far, then the final answer, one JSON object per line.
@@ -198,12 +250,13 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
     return out;
   };
   const online = () => [...tabs().values()].some(t => t.state === 'active');
-  return {log, records, notes, ingested, presence, tabs, online, account};
+  return {log, records, notes, turns, ingested, presence, tabs, online, account};
 }
 
 export async function signedIn(page: Page) {
   await page.addInitScript(() => {
-    localStorage.setItem('rag.user', JSON.stringify({id: 'test-owner', email: 'test@example.com', privacyPolicyAccepted: true}));
+    // The same account GET /me answers with (u1): a different id is another account, and every tab reloads as it.
+    localStorage.setItem('rag.user', JSON.stringify({id: 'u1', email: 'test@example.com', acceptedPrivacyVersion: '1.4'}));
   });
 }
 

@@ -6,13 +6,14 @@ async function setup(page:Page,sources=[range('first',0,327),range('second',328,
  const state:any={annotations:[],note:{content:'',revision:0,conversation_id:'org:doc1',workspace_id:'org'},versions:[],writes:[],creates:0,failAnnotation:false,failDelete:false,failPages:false,failNotes:false};
  const docs=[{id:'doc1',filename:'Citation acceptance.txt',pages:2,ingested_at:'2026-09-19'},{id:'doc2',filename:'Second source.txt',pages:2,ingested_at:'2026-09-19'}];
  const records=new Map<string,any>([['catalog',{value:{orgs:[{id:'personal',name:'Personal',spaces:[{id:'org',name:'My workspace',folders:[],docs:docs.map(d=>({...d,name:d.filename,status:'Ready'}))}]}]},revision:1}]]);
- await page.addInitScript(()=>{localStorage.setItem('rag.user',JSON.stringify({id:'test-owner',email:'test@example.com',privacyPolicyAccepted:true}));});
+ await page.addInitScript(()=>{localStorage.setItem('rag.user',JSON.stringify({id:'test-owner',email:'test@example.com',acceptedPrivacyVersion: '1.4'}));});
  await page.route(/(127\.0\.0\.1:8000|rag-api-staging\.)/,async route=>{
   const req=route.request(),path=decodeURIComponent(new URL(req.url()).pathname);let data:any={},status=200;
   if(path==='/health'||path==='/ready')data={status:'ok',ready:true,readiness:'ready'};
   else if(path==='/warmup')data={status:'ok'};
   else if(path==='/documents')data=docs;
   else if(path.endsWith('/pages')){if(state.failPages){status=503;data={detail:'Page loading failed'}}else data=[1,2].map(page=>({page,text:pageText,extraction_version:sources[0]?.extraction_version==='1'?'1':'v1'}));}
+  else if(path.endsWith('/turns'))data=[];   // a conversation's turns (none yet: the fixture is in the document's older history)
   else if(path.endsWith('/history'))data=[{id:'answer-turn',question:'Summarize the evidence',answer,sources,created_at:'2026-09-19T00:00:00Z'}];
   else if(path.startsWith('/state/')){const key=path.slice(7),record=records.get(key)||{value:null,revision:0};if(req.method()==='PUT'){const body=req.postDataJSON();if(body.revision!==record.revision){status=409;data={detail:'State conflict'}}else{data={revision:record.revision+1};records.set(key,{...data,value:body.value})}}else data=record;}
   else if(path.endsWith('/annotations')){if(req.method()==='POST'){if(state.failAnnotation){status=503;data={detail:'Annotation service unavailable'}}else{state.creates++;data={...req.postDataJSON(),id:'a'+state.creates,conversation_id:'org:doc1',created_at:'2026-09-19',updated_at:'2026-09-19'};state.annotations.push(data)}}else data=state.annotations;}
@@ -20,7 +21,7 @@ async function setup(page:Page,sources=[range('first',0,327),range('second',328,
   else if(path.endsWith('/notes/versions'))data=state.versions;
   else if(path.endsWith('/restore')){const n=Number(path.split('/').at(-2));state.note={...state.note,content:state.versions.find((v:any)=>v.revision===n).content,revision:state.note.revision+1};state.versions.unshift({...state.note,created_at:'2026-09-19'});data=state.note;}
   else if(path.endsWith('/notes')){if(state.failNotes){status=503;data={detail:'Notes loading failed'}}else if(req.method()==='PUT'){const body=req.postDataJSON();state.writes.push(body);if(body.expected_revision!==state.note.revision){status=409;data={detail:'These notes were changed elsewhere'}}else{state.note={...state.note,content:body.content,revision:state.note.revision+1};state.versions.unshift({...state.note,created_at:'2026-09-19',created_by:'test-owner'});data=state.note}}else data=state.note;}
-  else if(path==='/me')data={id:'test-owner',email:'test@example.com',status:'approved',is_admin:false};
+  else if(path==='/me')data={id:'test-owner',email:'test@example.com',status:'approved',is_admin:false,privacy_policy_accepted: true, accepted_privacy_policy_version: '1.4'};
   else if(path==='/me/usage')data={limited:false};
   else if(path==='/me/presence')return route.fulfill({status:204});
   else throw Error('Unexpected API request '+path);

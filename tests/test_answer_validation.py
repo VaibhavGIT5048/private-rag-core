@@ -1,7 +1,7 @@
 """Final API/history contract: source-supported answers must survive validation.
 
 Only retrieval and provider transport are fixtures. Real service orchestration,
-validation, canonical ranges, API serialization and SQLite history are exercised.
+validation, canonical ranges, API serialization and stored history are exercised.
 """
 import json
 import tempfile

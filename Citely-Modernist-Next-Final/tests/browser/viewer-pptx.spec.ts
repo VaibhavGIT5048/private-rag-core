@@ -47,6 +47,7 @@ async function setup(page: Page) {
                                          {id: 'doc9', filename: 'Notes.txt', pages: 1, ingested_at: '2026-10-01', has_original: true, original_compatible: true}]);
     if (docId && p.endsWith('/file')) return route.fulfill({status: 200, contentType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', body: readFileSync(path.join(FX, DECKS[docId].file))});
     if (p.endsWith('/pages')) return json(docId ? Array.from({length: DECKS[docId].slides}, (_, i) => ({page: i + 1, text: `Slide ${i + 1}`, extraction_version: 'v1'})) : [{page: 1, text: 'Plain notes text.', extraction_version: 'v1'}]);
+    if (p.endsWith('/turns')) return json([]);   // a conversation's turns: none yet
     if (p.endsWith('/history')) return json(docId && CITATIONS[docId]?.length ? [{id: 't1', question: 'Where?', answer: 'Here.', sources: CITATIONS[docId], created_at: '2026-10-01T00:00:00Z'}] : []);
     if (p.startsWith('/state/catalog')) {
       if (m === 'PUT') return json({revision: 2, updated: 'now'});

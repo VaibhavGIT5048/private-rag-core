@@ -37,7 +37,7 @@ async function prodAndDev(page: Page, setup: Setup) {
     }
     if (path === '/admin/database') {
       if (setup.volume === 'error') return json({detail: 'Disk unavailable'}, 500);
-      return json({database: {engine: 'SQLite', bytes: 1_200_000, modified_at: new Date().toISOString(), tables: {users: setup.members}},
+      return json({database: {engine: 'PostgreSQL', bytes: 1_200_000, modified_at: new Date().toISOString(), tables: {users: setup.members}},
         storage: {areas: {originals: {bytes: 9_000_000, files: 3}}, disk: {total_bytes: setup.volume ?? 102 * GB, used_bytes: 4 * GB, free_bytes: 98 * GB}, measured_at: new Date().toISOString(), refresh_error: null},
         vectors: {collection: `chunks_${env}`, status: 'green', points: 420}});
     }

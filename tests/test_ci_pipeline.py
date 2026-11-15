@@ -120,8 +120,8 @@ class BackendTestsRunAgainstPostgres(unittest.TestCase):
         step = next(s for s in self.job["steps"] if s.get("name") == "Run unit tests")
         self.assertIn("CITELY_TEST_PG_URL", step["env"])
 
-    def test_the_whole_suite_also_runs_with_postgres_as_the_database(self):
-        step = next(s for s in self.job["steps"] if s.get("name") == "Run unit tests on PostgreSQL")
+    def test_the_whole_suite_runs_with_postgres_as_the_database(self):
+        step = next(s for s in self.job["steps"] if s.get("name") == "Run unit tests")
         self.assertTrue(step["env"]["DATABASE_URL"].startswith("postgresql://"))
         self.assertEqual(str(step["env"]["CITELY_PG_SCHEMA_PER_DB_PATH"]), "1")
         # As the API's limited role, with every request strict: row-level security is exercised by the whole suite.
@@ -130,9 +130,12 @@ class BackendTestsRunAgainstPostgres(unittest.TestCase):
         self.assertIn("unittest discover -s tests", step["run"])
 
     def test_the_tls_tests_run_in_ci(self):
-        for name in ("Run unit tests", "Run unit tests on PostgreSQL"):     # tests/test_pg_tls.py fails either step otherwise
-            step = next(s for s in self.job["steps"] if s.get("name") == name)
-            self.assertEqual(str(step["env"].get("CITELY_TEST_DOCKER")), "1", name)
+        step = next(s for s in self.job["steps"] if s.get("name") == "Run unit tests")   # tests/test_pg_tls.py fails otherwise
+        self.assertEqual(str(step["env"].get("CITELY_TEST_DOCKER")), "1")
+
+    def test_there_is_one_run_on_postgres_and_none_on_any_other_database(self):
+        runs = [s for s in self.job["steps"] if "unittest discover" in str(s.get("run", ""))]
+        self.assertEqual([s["name"] for s in runs], ["Run unit tests"])
 
     def test_the_service_is_healthy_before_the_tests_start(self):
         self.assertIn("pg_isready", flat(self.job["services"]["postgres"]["options"]))
@@ -150,11 +153,9 @@ class BackendTestsRunAgainstRedis(unittest.TestCase):
         self.assertTrue(str(redis["image"]).startswith("redis:7"))
         self.assertIn("redis-cli ping", flat(redis["options"]))
 
-    def test_both_runs_check_the_shared_store_and_one_runs_the_suite_on_redis(self):
-        for name in ("Run unit tests", "Run unit tests on PostgreSQL"):
-            step = next(s for s in self.job["steps"] if s.get("name") == name)
-            self.assertTrue(step["env"]["CITELY_TEST_REDIS_URL"].startswith("redis://"), name)
-        step = next(s for s in self.job["steps"] if s.get("name") == "Run unit tests on PostgreSQL")
+    def test_the_run_checks_the_shared_store_and_runs_the_suite_on_redis(self):
+        step = next(s for s in self.job["steps"] if s.get("name") == "Run unit tests")
+        self.assertTrue(step["env"]["CITELY_TEST_REDIS_URL"].startswith("redis://"))
         self.assertTrue(step["env"]["REDIS_STATE_URL"].startswith("redis://"))
 
 
@@ -205,22 +206,20 @@ class ProdTakesOnlyWhatRanOnDev(unittest.TestCase):
         self.oracle = workflow("deploy-oracle.yml")
         self.image_steps = self.oracle["jobs"]["image"]["steps"]
 
-    def test_prod_requires_the_devok_marker(self):
-        guard = next(s for s in self.image_steps if s.get("name", "").startswith("Prod takes only"))
+    def test_prod_requires_a_release_approved_on_dev(self):
+        # The release states and moves: tests/test_release_promotion.py.
+        guard = next(s for s in self.image_steps if s.get("name", "").startswith("Prod: the digest dev approved"))
         self.assertEqual(guard["if"], "inputs.target == 'prod'")
-        self.assertIn("-devok", guard["run"])
-        self.assertIn("exit 1", guard["run"])
+        self.assertIn("release.py approved", guard["run"])
 
     def test_prod_never_builds(self):
         for step in self.image_steps:
             if "build-push-action" in step.get("uses", "") or step.get("name", "").startswith(("Prove", "Push")):
                 self.assertIn("inputs.target == 'dev'", flat(step.get("if", "")), step.get("name") or step.get("uses"))
 
-    def test_only_a_healthy_dev_deploy_marks_an_image_devok(self):
-        label = next(s for s in self.oracle["jobs"]["deploy"]["steps"] if s.get("name") == "Label the image with its environment")
-        self.assertRegex(label["run"], r'if \[ "\$\{\{ inputs.target \}\}" = dev \]; then docker buildx imagetools create -t "\$IMAGE:\$TAG-devok"')
+    def test_only_a_healthy_deploy_approves_or_promotes_the_release(self):
         steps = [s.get("name") for s in self.oracle["jobs"]["deploy"]["steps"]]
-        self.assertLess(steps.index("Deploy (rolls back by itself if the new version is not healthy)"), steps.index("Label the image with its environment"))
+        self.assertLess(steps.index("Deploy (rolls back by itself if the new version is not healthy)"), steps.index("Approve or promote the release"))
 
     def test_deploys_are_never_cancelled_halfway(self):
         self.assertIs(self.oracle["concurrency"]["cancel-in-progress"], False)

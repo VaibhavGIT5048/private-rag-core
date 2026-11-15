@@ -11,20 +11,22 @@ from unittest.mock import patch
 import APP.main as main_module
 from APP import auth
 from tests.test_review_signin import STRONG, Base
-from tests.signup_helpers import SIGNUP_ID
 
 
 class SignupTimingTest(Base):
-    def _hashes_for(self, email):
+    def _answer(self, email):
         with patch.object(main_module.auth, "hash_password", wraps=auth.hash_password) as hashed:
-            self.client.post("/auth/signup", json={"signup_id": SIGNUP_ID, "email": email, "password": STRONG})
-        return hashed.call_count
+            r = self.client.post("/auth/signup", json={"email": email})
+        return r.status_code, r.json(), hashed.call_count
 
-    def test_the_password_is_hashed_once_whether_or_not_the_account_exists(self):
+    def test_the_answer_and_the_work_are_the_same_whether_or_not_the_account_exists(self):
         self.member("existing@example.org")
-        self.assertEqual(self._hashes_for("existing@example.org"), 1)
+        known = self._answer("existing@example.org")
         main_module.throttle.reset()
-        self.assertEqual(self._hashes_for("brand.new@example.org"), 1)
+        main_module.limiter.reset()
+        unknown = self._answer("brand.new@example.org")
+        self.assertEqual(known[:2], unknown[:2])
+        self.assertEqual((known[2], unknown[2]), (0, 0))              # no password is taken or hashed at sign-up now
 
 
 class LoginTimingTest(Base):

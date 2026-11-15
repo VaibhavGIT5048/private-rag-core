@@ -35,6 +35,7 @@ test('choosing essential only is saved and not asked again', async ({page}) => {
 
 test('accepting analytics is saved, and Cookie settings in the footer opens the choice again', async ({page}) => {
   await page.route(/127\.0\.0\.1:8000/, r => r.fulfill({status: 503, body: '{}'}));
+  await page.route('https://static.cloudflareinsights.com/**', r => r.fulfill({contentType: 'text/javascript', body: ''}));   // the counter, answered here
   await page.goto('');
   await notice(page).getByRole('button', {name: 'Accept analytics'}).click();
   expect(JSON.parse((await saved(page))!)).toMatchObject({v: 1, analytics: true});

@@ -243,7 +243,7 @@ class LedgerTest(Base):
         unsent = self.reserve("unsent", 300)
         sent = self.reserve("sent", 300)
         store.charge_state(sent, "pending")
-        store.recover()
+        store.reconcile(now=time.time() + store.RESERVED_STALE_SECONDS + 5)
         self.assertEqual(self.state(unsent)["state"], "released")
         self.assertEqual(self.state(sent)["state"], "pending")
         with self.assertRaises(store.BudgetExceeded):

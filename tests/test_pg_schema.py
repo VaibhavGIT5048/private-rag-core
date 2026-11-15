@@ -1,9 +1,7 @@
-"""The schema and migrations, translated by APP/pg.py, build the same tables on a real PostgreSQL as
-SQLite builds today, and the translated SQL behaves. Needs a server: set CITELY_TEST_PG_URL (CI does;
+"""The schema and migrations, translated by APP/pg.py, build on a real PostgreSQL (repeatably), and the
+translated SQL behaves. Needs a server: set CITELY_TEST_PG_URL (CI does;
 locally: docker run -e POSTGRES_PASSWORD=test -e POSTGRES_DB=citely_test -p 127.0.0.1:55432:5432 postgres:17)."""
 import os
-import re
-import sqlite3
 import tempfile
 import unittest
 import uuid
@@ -28,6 +26,7 @@ def build(conn):
     conn.executescript(store.SCHEMA)
     for migration in db._MIGRATIONS:
         conn.execute(migration)
+    db._require_one_account_per_inbox(conn)      # init_db's index, created once canonical emails are filled in
 
 
 class PgCase(unittest.TestCase):
@@ -47,63 +46,48 @@ class PgCase(unittest.TestCase):
 
 
 @needs_server
-class SchemaMatchesSqlite(PgCase):
-    def setUp(self):
-        super().setUp()
-        build(self.conn)
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        with patch.object(db, "DB_PATH", Path(temp.name) / "s.db"), patch.dict(os.environ, {"DATABASE_URL": ""}):
-            db.init_db()
-            self.lite = sqlite3.connect(db.DB_PATH)
-
-    def q(self, sql, *params):
-        return self.conn.execute(sql, params).fetchall()
-
-    def lite_tables(self):
-        return {r[0] for r in self.lite.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
-
-    def test_the_same_tables(self):
-        pg_tables = {r[0] for r in self.q("SELECT table_name FROM information_schema.tables WHERE table_schema = ?", self.schema)}
-        self.assertEqual(pg_tables, self.lite_tables())
-        self.assertGreaterEqual(len(pg_tables), 29)
-
-    def test_the_same_columns_and_not_null_flags(self):
-        pg_cols = {(r[0], r[1]) for r in self.q("SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = ?", self.schema)}
-        lite_cols = {(t, c[1]) for t in self.lite_tables() for c in self.lite.execute(f"PRAGMA table_info({t})")}
-        self.assertEqual(pg_cols, lite_cols)
-        pk = {(r[0], r[1]) for r in self.q("""SELECT tc.table_name, k.column_name FROM information_schema.table_constraints tc
-            JOIN information_schema.key_column_usage k USING (constraint_name, table_schema, table_name)
-            WHERE tc.constraint_type = 'PRIMARY KEY' AND tc.table_schema = ?""", self.schema)}
-        pg_notnull = {(r[0], r[1]) for r in self.q("SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = ? AND is_nullable = 'NO'", self.schema)} - pk
-        lite_notnull = {(t, c[1]) for t in self.lite_tables() for c in self.lite.execute(f"PRAGMA table_info({t})") if c[3] and not c[5]}
-        self.assertEqual(pg_notnull, lite_notnull)
-
-    def test_the_same_primary_keys(self):
-        pg_pk = {(r[0], r[1]) for r in self.q("""SELECT tc.table_name, k.column_name FROM information_schema.table_constraints tc
-            JOIN information_schema.key_column_usage k USING (constraint_name, table_schema, table_name)
-            WHERE tc.constraint_type = 'PRIMARY KEY' AND tc.table_schema = ?""", self.schema)}
-        lite_pk = {(t, c[1]) for t in self.lite_tables() for c in self.lite.execute(f"PRAGMA table_info({t})") if c[5]}
-        self.assertEqual(pg_pk, lite_pk)
-
-    def test_the_same_foreign_keys_and_cascades(self):
-        found = set()
-        for table, definition in self.q("""SELECT conrelid::regclass::text, pg_get_constraintdef(oid) FROM pg_constraint
-                WHERE contype = 'f' AND connamespace = ?::regnamespace""", self.schema):
-            m = re.match(r"FOREIGN KEY \((\w+)\) REFERENCES (?:\w+\.)?(\w+)\((\w+)\)(.*)", definition)
-            found.add((table.split(".")[-1], m[1], m[2], m[3], "CASCADE" in m[4]))
-        lite = {(t, f[3], f[2], f[4], f[6] == "CASCADE") for t in self.lite_tables() for f in self.lite.execute(f"PRAGMA foreign_key_list({t})")}
-        self.assertEqual(found, lite)
-        self.assertGreater(len(found), 10)
-
-    def test_the_same_named_indexes(self):
-        pg_idx = {r[0] for r in self.q("SELECT indexname FROM pg_indexes WHERE schemaname = ? AND indexname LIKE 'idx\\_%'", self.schema)}
-        lite_idx = {r[0] for r in self.lite.execute("SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'idx\\_%' ESCAPE '\\'")}
-        self.assertEqual(pg_idx, lite_idx)
-        self.assertGreater(len(pg_idx), 5)
-
+class SchemaApplies(PgCase):
     def test_the_schema_can_be_applied_twice(self):
+        build(self.conn)
         build(self.conn)                                  # every deploy runs it again
+        tables = {r[0] for r in self.conn.execute(
+            "SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema()").fetchall()}
+        self.assertTrue({"users", "documents", "events", "evidence_jobs"} <= tables)
+
+
+@needs_server
+class UpgradeFromHeldSignups(PgCase):
+    OLD_TABLE = ("""CREATE TABLE pending_signups (email_canonical TEXT PRIMARY KEY, email TEXT NOT NULL, password_hash TEXT NOT NULL,
+        code_hash TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, expires_at TEXT NOT NULL,
+        sends INTEGER NOT NULL DEFAULT 1, attempts_total INTEGER NOT NULL DEFAULT 0, code_expires_at TEXT, handle_hash TEXT)""")
+
+    def test_a_database_with_held_sign_ups_upgrades_and_none_is_carried_forward(self):
+        # What dev and prod hold today: the code flow's table, with a password chosen before the inbox was proven.
+        self.conn.execute(self.OLD_TABLE)
+        self.conn.execute("INSERT INTO pending_signups (email_canonical, email, password_hash, code_hash, created_at, expires_at) "
+                          "VALUES ('a@x.example', 'a@x.example', 'attacker-chosen-hash', 'c', '2026-01-01', '2999-01-01')")
+        build(self.conn)                                  # the deploy's schema and migrations run on it
+        build(self.conn)                                  # and again on the next deploy
+        tables = {r[0] for r in self.conn.execute(
+            "SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema()").fetchall()}
+        self.assertNotIn("pending_signups", tables)       # gone, with its rows
+        self.assertIn("email_links", tables)
+
+
+@needs_server
+class UpgradeCategoryState(PgCase):
+    def test_documents_tagged_before_the_state_column_become_tagged_and_the_rest_stay_todo(self):
+        build(self.conn)
+        self.conn.execute("INSERT INTO users (id, email, created_at) VALUES ('u1', 'a@example.invalid', '2026-01-01')")
+        for doc, tagged_at in (("old-tagged", "2026-01-02"), ("old-untagged", None)):
+            self.conn.execute("INSERT INTO documents (id, owner_id, filename, ingested_at, categorized_at) VALUES (?, 'u1', 'f', '2026-01-01', ?)",
+                              (doc, tagged_at))
+        build(self.conn)                                  # the deploy's migrations again: the backfill is repeatable
+        build(self.conn)
+        states = {r["id"]: r["category_state"] for r in self.conn.execute("SELECT id, category_state FROM documents").fetchall()}
+        self.assertEqual(states, {"old-tagged": "tagged", "old-untagged": "todo"})
+        with self.assertRaises(Exception):
+            self.conn.execute("UPDATE documents SET category_state = 'maybe' WHERE id = 'old-tagged'")
 
 
 @needs_server

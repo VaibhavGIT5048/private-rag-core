@@ -68,6 +68,24 @@ class JevError(RuntimeError):
     pass
 
 
+class JevUnassignable(JevError):
+    """Jev answered, but with nothing in the taxonomy: an answer, not an outage."""
+
+
+class Unassignable(ValueError):
+    """The chat model answered, but with nothing in the taxonomy: an answer, not an outage."""
+
+
+class _Unassignable:
+    def __repr__(self) -> str:
+        return "UNASSIGNABLE"
+
+
+# What categorize returns when a classifier answered and none could name a category. None means no answer (an
+# outage, a timeout, a rate limit): the document is tried again later, bounded, and ends "failed" if it never works.
+UNASSIGNABLE = _Unassignable()
+
+
 def ask_jev(filename: str, text: str, api_key: str) -> tuple[str, float]:
     """(subcategory, confidence) from Jev. Raises JevError on any failure."""
     body = json.dumps({"model": JEV_MODEL, "state": _state(filename, text), "questions": {"doc_type": {
@@ -84,7 +102,7 @@ def ask_jev(filename: str, text: str, api_key: str) -> tuple[str, float]:
                 answer = json.loads(response.read().decode("utf-8"))["answers"]["doc_type"]
             choice = answer.get("choice")
             if choice not in PARENT:
-                raise JevError(f"Jev answered with an unknown option: {choice!r}")
+                raise JevUnassignable(f"Jev answered with an unknown option: {choice!r}")
             return choice, float(answer.get("confidence") or 0.0)
         except urllib.error.HTTPError as exc:
             # 429 (rate limit) and 529 (overloaded) are worth a short retry.
@@ -116,31 +134,42 @@ def ask_chat_model(filename: str, text: str, chat_provider) -> str:
     response = chat_provider.client.chat.completions.create(**kwargs)
     subcategory = json.loads(response.choices[0].message.content or "{}").get("subcategory")
     if subcategory not in PARENT:
-        raise ValueError(f"The chat model answered with an unknown option: {subcategory!r}")
+        raise Unassignable(f"The chat model answered with an unknown option: {subcategory!r}")
     return subcategory
 
 
-def categorize(filename: str, text: str, chat_provider=None) -> Categorization | None:
-    """Jev first, the chat model as fallback; None when neither could tag it.
+def categorize(filename: str, text: str, chat_provider=None):
+    """A Categorization from Jev first, the chat model as fallback. None when no classifier could answer (outage,
+    timeout, rate limit: retry later); UNASSIGNABLE when a classifier answered and none could name a category.
     Never raises: every failure is logged with its reason."""
     api_key = os.getenv("TYPESAFE_API_KEY", "").strip()
     jev_guess: tuple[str, float] | None = None
+    unassignable = outage = False
     if api_key:
         try:
             jev_guess = ask_jev(filename, text, api_key)
             if jev_guess[1] >= JEV_MIN_CONFIDENCE:
                 return Categorization(PARENT[jev_guess[0]], jev_guess[0], label_for(jev_guess[0]), jev_guess[1], "jev")
             logger.info("categorize_jev_unsure", extension=Path(filename).suffix.lower(), choice=jev_guess[0], confidence=jev_guess[1])
+        except JevUnassignable as exc:
+            unassignable = True
+            logger.warning("categorize_jev_unassignable", extension=Path(filename).suffix.lower(), error=str(exc))
         except JevError as exc:
+            outage = True
             logger.warning("categorize_jev_failed", extension=Path(filename).suffix.lower(), error=str(exc))
     if chat_provider is not None:
         try:
             subcategory = ask_chat_model(filename, text, chat_provider)
             return Categorization(PARENT[subcategory], subcategory, label_for(subcategory), None,
                                   str(getattr(chat_provider, "chat_model", "chat")))
+        except Unassignable as exc:
+            unassignable = True
+            logger.warning("categorize_fallback_unassignable", extension=Path(filename).suffix.lower(), error=str(exc))
         except Exception as exc:  # noqa: BLE001 — logged; the upload must still succeed
+            outage = True
             logger.warning("categorize_fallback_failed", extension=Path(filename).suffix.lower(), error=str(exc))
     if jev_guess is not None:
         # Both asked and the fallback failed: an unsure Jev answer still beats none.
         return Categorization(PARENT[jev_guess[0]], jev_guess[0], label_for(jev_guess[0]), jev_guess[1], "jev")
-    return None
+    # An outage anywhere means a classifier might still name it later: only when nobody failed is it unassignable.
+    return UNASSIGNABLE if unassignable and not outage else None

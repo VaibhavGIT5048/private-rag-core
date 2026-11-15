@@ -1,11 +1,11 @@
 import { Suspense } from "react";
-import { SignIn, AccountPage } from "@/components/Auth";
+import { SignupLinkPage } from "@/components/Auth";
 export default function Page() {
   return (
     <Suspense fallback={<div className="status-page">Loading…</div>}>
-      <AccountPage kind="verify" />
+      <SignupLinkPage />
     </Suspense>
   );
 }
 import { pageMetadata } from '@/lib/seo';
-export const metadata = pageMetadata({route:'/verify-email/',title:'Verify email | Citely',privatePage:true});
+export const metadata = pageMetadata({route:'/complete-signup/',title:'Finish sign-up | Citely',privatePage:true});

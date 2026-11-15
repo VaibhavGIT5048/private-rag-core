@@ -1,6 +1,7 @@
-"""SQLite metadata store: users, linked auth identities, OTP codes, documents,
-and chat history. Lives on the same Azure Files volume as the rest of data/,
-so no new Azure resource. Single-writer is fine given maxReplicas: 1.
+"""The metadata store, on PostgreSQL (the only database): users, linked auth identities, sign-in codes,
+documents, chat history and the rest. DATABASE_URL must be set; without it nothing starts.
+
+The SQL below is written in the dialect APP/pg.py translates on the way in (`?` placeholders and the like).
 """
 
 from __future__ import annotations
@@ -9,8 +10,8 @@ import contextvars
 import hashlib
 import json
 import os
-import sqlite3
 import threading
+import time
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -19,12 +20,14 @@ from typing import Iterator
 
 from APP import pg, rls
 
-try:
-    import psycopg
-    IntegrityError = (sqlite3.IntegrityError, psycopg.IntegrityError)
-except ImportError:  # SQLite-only installs
-    IntegrityError = sqlite3.IntegrityError
+import psycopg
 
+from APP.pg import Row
+
+IntegrityError = psycopg.IntegrityError
+
+# Tests only (CITELY_PG_SCHEMA_PER_DB_PATH): each test patches this to its own path, and that path picks its own
+# PostgreSQL schema, so the suite runs isolated on one server. Nothing is ever written to this path.
 DB_PATH = Path("data/rag.db")
 
 SCHEMA = """
@@ -34,8 +37,6 @@ CREATE TABLE IF NOT EXISTS users (
     email_verified INTEGER NOT NULL DEFAULT 0,
     password_hash TEXT,
     created_at TEXT NOT NULL,
-    failed_login_attempts INTEGER NOT NULL DEFAULT 0,
-    locked_until TEXT,
     privacy_policy_version TEXT,
     privacy_policy_accepted_at TEXT
 );
@@ -96,7 +97,9 @@ CREATE TABLE IF NOT EXISTS chat_turns (
     question TEXT NOT NULL,
     answer TEXT NOT NULL,
     sources_json TEXT,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    conversation_id TEXT,        -- NULL: saved before conversations were named (then found by its document)
+    client_question_id TEXT
 );
 
 -- Saved evidence: a kept citation or a hand-made highlight. Both are the same
@@ -179,6 +182,36 @@ CREATE TABLE IF NOT EXISTS storage_ledger (
     reserved INTEGER NOT NULL DEFAULT 0
 );
 
+-- Upload jobs (APP/ops/jobs.py): the status is the whole state machine, moved only by compare-and-set there.
+-- created_at/updated_at are epoch seconds. One live job per (owner, client key): a retried request finds it.
+CREATE TABLE IF NOT EXISTS ingest_jobs (
+    id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    client_key TEXT,
+    status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'succeeded', 'failed')),
+    result TEXT,
+    error TEXT,
+    usage_day TEXT,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ingest_jobs_live_key ON ingest_jobs(owner_id, client_key)
+    WHERE client_key IS NOT NULL AND status <> 'failed';
+CREATE INDEX IF NOT EXISTS idx_ingest_jobs_status ON ingest_jobs(status, updated_at);
+
+-- One row per question the browser named (client_question_id): asked while it is being answered, then
+-- answered with the response kept, so a retry gets it back instead of a second answer and charge.
+CREATE TABLE IF NOT EXISTS question_requests (
+    owner_id TEXT NOT NULL,
+    client_key TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,              -- what was asked (documents and question): the id names this question only
+    state TEXT NOT NULL CHECK (state IN ('asked', 'answered')),
+    response TEXT,
+    updated_at REAL NOT NULL,
+    PRIMARY KEY (owner_id, client_key)
+);
+
 CREATE TABLE IF NOT EXISTS storage_reservations (
     id TEXT PRIMARY KEY,
     owner_id TEXT NOT NULL,
@@ -220,6 +253,7 @@ CREATE TABLE IF NOT EXISTS usage_account_daily (
     day TEXT NOT NULL,
     kind TEXT NOT NULL,
     used INTEGER NOT NULL DEFAULT 0,
+    refunded INTEGER NOT NULL DEFAULT 0,   -- uses given back that day (refund_usage), capped
     PRIMARY KEY (owner_id, day, kind)
 );
 
@@ -233,15 +267,20 @@ CREATE TABLE IF NOT EXISTS app_settings (
 
 -- A sign-up waiting for its email code. No account exists until the code is
 -- entered; a row older than its expiry is discarded and never becomes one.
-CREATE TABLE IF NOT EXISTS pending_signups (
-    email_canonical TEXT PRIMARY KEY,
+-- A link emailed to an inbox to finish a sign-up (choose a password). Only the SHA-256 hash of its random token is
+-- stored, bound to its purpose and inbox. issued -> used (once, atomically) or expired (by time); a new request
+-- never cancels an earlier link, finishing one ends the others for that inbox. It signs nobody in.
+CREATE TABLE IF NOT EXISTS email_links (
+    id TEXT PRIMARY KEY,
+    purpose TEXT NOT NULL CHECK (purpose IN ('signup')),
+    email_canonical TEXT NOT NULL,
     email TEXT NOT NULL,
-    password_hash TEXT NOT NULL,
-    code_hash TEXT NOT NULL,
-    attempts INTEGER NOT NULL DEFAULT 0,
+    token_hash TEXT NOT NULL UNIQUE,
     created_at TEXT NOT NULL,
-    expires_at TEXT NOT NULL
+    expires_at TEXT NOT NULL,
+    used_at TEXT
 );
+CREATE INDEX IF NOT EXISTS idx_email_links_inbox ON email_links(email_canonical, purpose) WHERE used_at IS NULL;
 
 -- What happened, for the admin console: sign-ups, sign-ins, uploads,
 -- questions, sessions, admin actions, server starts. Never an IP address,
@@ -332,8 +371,11 @@ def _new_id() -> str:
 
 
 def _database_url() -> str:
-    """Set (DATABASE_URL) means PostgreSQL; empty means the SQLite file at DB_PATH."""
-    return os.getenv("DATABASE_URL", "").strip()
+    """The PostgreSQL address. There is no other database: without it nothing can start."""
+    url = os.getenv("DATABASE_URL", "").strip()
+    if not url:
+        raise RuntimeError("DATABASE_URL is not set: Citely runs on PostgreSQL only (see .env.example).")
+    return url
 
 
 # Who the database work in this thread or request is for (PostgreSQL row-level security, APP/rls.py).
@@ -413,7 +455,7 @@ def _pg_transaction(conn, lock: bool, owner: bool = False):
             # Tests only: the suite connects as a superuser, so it takes the API's limited role per transaction.
             conn.execute(f"SET LOCAL ROLE {role}")
         if lock:
-            conn.execute("SELECT pg_advisory_xact_lock(1)")   # one writer at a time, as BEGIN IMMEDIATE gives SQLite
+            conn.execute("SELECT pg_advisory_xact_lock(1)")   # one writer at a time: a check and its write are serialised
         yield conn
         conn.commit()
     except BaseException:
@@ -422,25 +464,10 @@ def _pg_transaction(conn, lock: bool, owner: bool = False):
 
 
 @contextmanager
-def _connect(owner: bool = False) -> Iterator[sqlite3.Connection]:
+def _connect(owner: bool = False) -> Iterator[pg.Conn]:
     """`owner`: the table owner (migrations and RLS setup), which the tests would otherwise restrict."""
-    if _database_url():
-        with _pg_connection(owner=owner) as conn:
-            yield conn
-        return
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH, timeout=30)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
-    # Not WAL: data/ is an Azure Files (SMB) mount, and WAL needs shared-memory
-    # mmap plus byte-range locks that SMB doesn't provide — every connection
-    # dies with "database is locked". Single-writer holds given maxReplicas: 1.
-    conn.execute("PRAGMA journal_mode = DELETE")
-    try:
+    with _pg_connection(owner=owner) as conn:
         yield conn
-        conn.commit()
-    finally:
-        conn.close()
 
 
 # Columns added after the table already existed in deployed databases —
@@ -450,14 +477,19 @@ def _connect(owner: bool = False) -> Iterator[sqlite3.Connection]:
 _MIGRATIONS = (
     # The pair a composite foreign key can point at (see _PG_CONSTRAINTS).
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_documents_id_owner ON documents(id, owner_id)",
-    "ALTER TABLE users ADD COLUMN failed_login_attempts INTEGER NOT NULL DEFAULT 0",
-    "ALTER TABLE users ADD COLUMN locked_until TEXT",
     "ALTER TABLE users ADD COLUMN privacy_policy_version TEXT",
     "ALTER TABLE users ADD COLUMN privacy_policy_accepted_at TEXT",
+    "ALTER TABLE usage_account_daily ADD COLUMN refunded INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE chat_turns ADD COLUMN conversation_id TEXT",
+    "ALTER TABLE chat_turns ADD COLUMN client_question_id TEXT",
+    "CREATE INDEX IF NOT EXISTS idx_chat_turns_conversation ON chat_turns(owner_id, conversation_id, created_at)",
     # Bumped on every password reset and "sign out everywhere"; embedded in
     # session tokens as the `tv` claim so get_current_user can reject tokens
     # issued before it. A token without `tv` is refused (APP/auth/service.py).
     "ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0",
+    # The highest revision this owner has ever deleted (a note or a workspace key). A re-created one starts above it,
+    # so a revision number is never reused and a stale tab can never match a new row by accident.
+    "ALTER TABLE users ADD COLUMN revision_floor INTEGER NOT NULL DEFAULT 0",
     # Hash of the private token a demo requester is handed, so they can ask later
     # whether their request was approved without an account. Only the hash is kept.
     "ALTER TABLE demo_requests ADD COLUMN check_token_hash TEXT",
@@ -492,35 +524,39 @@ _MIGRATIONS = (
     "ALTER TABLE users ADD COLUMN last_seen_at TEXT",
     # Wrong guesses at a code (sign-in codes allow five).
     "ALTER TABLE otp_codes ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0",
-    # A held sign-up's lifetime totals (codes emailed, wrong guesses) and its
-    # current code's expiry. Unlike the per-code `attempts`, a resend or a
-    # repeat sign-up never resets the totals, and expires_at is now the row's
-    # deadline (a fixed time after it was created), so one held sign-up has a
-    # fixed budget of codes and guesses (APP/main.py).
     # Wrong sign-in codes per account, and until when its codes are locked
     # (APP/main.py login_code). A correct password does not clear these.
-    "ALTER TABLE users ADD COLUMN failed_code_attempts INTEGER NOT NULL DEFAULT 0",
-    "ALTER TABLE users ADD COLUMN code_locked_until TEXT",
-    "ALTER TABLE pending_signups ADD COLUMN sends INTEGER NOT NULL DEFAULT 1",
-    "ALTER TABLE pending_signups ADD COLUMN attempts_total INTEGER NOT NULL DEFAULT 0",
-    "ALTER TABLE pending_signups ADD COLUMN code_expires_at TEXT",
-    # Hash of the signup_id of the browser that asked for the held sign-up's
-    # current code: only that browser can enter it, resend it or spend its guesses.
-    "ALTER TABLE pending_signups ADD COLUMN handle_hash TEXT",
+    # The sign-in locks live in the shared store (APP/ops/throttle.py, APP/main.py); these columns never held one.
+    "ALTER TABLE users DROP COLUMN failed_login_attempts",
+    "ALTER TABLE users DROP COLUMN locked_until",
+    "ALTER TABLE users DROP COLUMN failed_code_attempts",
+    "ALTER TABLE users DROP COLUMN code_locked_until",
+    # Sign-ups are finished by an emailed link now (email_links). Held sign-ups of the code flow carried a password
+    # chosen before the inbox was proven: none is carried forward; those people ask for a link.
+    "DROP TABLE IF EXISTS pending_signups",
     # The automatic category tag (APP/categorize). categorized_at is set once a
     # document has been tagged, or found impossible to tag; NULL means it is
-    # still to do, which is how existing documents get tagged once.
+    # still to do, which is how existing documents get tagged once. The state is category_state (todo, tagged,
+    # uncategorized, failed), moved only by claim_category_attempt, record_category_result and requeue_categorization;
+    # categorized_at is only the time it was tagged.
     "ALTER TABLE documents ADD COLUMN category TEXT",
     "ALTER TABLE documents ADD COLUMN subcategory TEXT",
     "ALTER TABLE documents ADD COLUMN category_label TEXT",
     "ALTER TABLE documents ADD COLUMN category_confidence REAL",
     "ALTER TABLE documents ADD COLUMN category_source TEXT",
     "ALTER TABLE documents ADD COLUMN categorized_at TEXT",
+    "ALTER TABLE documents ADD COLUMN category_state TEXT NOT NULL DEFAULT 'todo'"
+    " CHECK (category_state IN ('todo', 'tagged', 'uncategorized', 'failed'))",
+    "ALTER TABLE documents ADD COLUMN category_attempts INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE documents ADD COLUMN category_retry_at TEXT",
+    # When the admin was told about a demo request (the send was accepted). A repeat of a pending request from an
+    # inbox whose earlier one told the admin does not tell them again; one whose notice failed does.
+    "ALTER TABLE demo_requests ADD COLUMN notified_at TEXT",
+    "UPDATE documents SET category_state = 'tagged' WHERE categorized_at IS NOT NULL AND category_state = 'todo'",
 )
 
 
-# Constraints only PostgreSQL can add to an existing table (SQLite would need the table rebuilt, and runs
-# only locally and in tests). Idempotent. NOT VALID: rows saved before this are not re-checked, every new
+# Constraints added to tables that already exist. Idempotent. NOT VALID: rows saved before this are not re-checked, every new
 # or changed row is.
 _PG_CONSTRAINTS = (
     # A chat turn's owner must be the owner of its document, so a turn can never be saved against
@@ -541,38 +577,35 @@ def init_db() -> None:
         from APP.extraction.store import SCHEMA as EVIDENCE_SCHEMA
         conn.executescript(EVIDENCE_SCHEMA)
         for migration in _MIGRATIONS:
-            try:
-                conn.execute(migration)
-            except sqlite3.OperationalError:
-                pass  # column already exists
-        if _database_url():
-            for statement in _PG_CONSTRAINTS:
-                conn.execute(statement)
-            rls.apply(conn)
+            conn.execute(migration)      # repeatable: APP/pg.py turns ADD COLUMN into ADD COLUMN IF NOT EXISTS
+        for statement in _PG_CONSTRAINTS:
+            conn.execute(statement)
+        rls.apply(conn)
         from APP.accounts.access_control import canonical_email
         for row in conn.execute("SELECT id, email FROM users WHERE email_canonical IS NULL").fetchall():
             conn.execute("UPDATE users SET email_canonical = ? WHERE id = ?", (canonical_email(row["email"]), row["id"]))
         # An address that never entered its code never had an account in any
         # useful sense (it could not sign in), and no longer may hold a row.
         _delete_unverified_users(conn)
-        conn.execute("DELETE FROM pending_signups WHERE expires_at < ?", (_now(),))
+        _require_one_account_per_inbox(conn)
+        conn.execute("DELETE FROM email_links WHERE expires_at < ?", (_now(),))
 
 
 # --------------------------------------------------------------------------- #
 # Users / auth identities
 # --------------------------------------------------------------------------- #
 
-def get_user_by_email(email: str) -> sqlite3.Row | None:
+def get_user_by_email(email: str) -> Row | None:
     with _connect() as conn:
         return conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
 
 
-def get_user_by_id(user_id: str) -> sqlite3.Row | None:
+def get_user_by_id(user_id: str) -> Row | None:
     with _connect() as conn:
         return conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
 
 
-def get_user_by_identity(provider: str, provider_user_id: str) -> sqlite3.Row | None:
+def get_user_by_identity(provider: str, provider_user_id: str) -> Row | None:
     with _connect() as conn:
         return conn.execute(
             """
@@ -595,7 +628,7 @@ def create_user(email: str, *, password_hash: str | None = None, email_verified:
     return user_id
 
 
-def get_user_by_canonical_email(canonical: str) -> sqlite3.Row | None:
+def get_user_by_canonical_email(canonical: str) -> Row | None:
     with _connect() as conn:
         return conn.execute(
             "SELECT * FROM users WHERE email_canonical = ? ORDER BY email_verified DESC, created_at LIMIT 1", (canonical,)
@@ -700,6 +733,69 @@ def release_usage(owner_id: str, kind: str, *, day: str) -> None:
         conn.execute("UPDATE usage_daily SET used = MAX(used - 1, 0) WHERE day = ? AND kind = ?", (day, kind))
 
 
+# A claim older than this is a request that died (crash, restart) and may be taken over; well past the
+# longest answer. Answered rows are kept a day, long enough for any retry.
+QUESTION_STALE_SECONDS = 600
+QUESTION_RETENTION_SECONDS = 86400
+
+
+def claim_question(owner_id: str, client_key: str, fingerprint: str) -> tuple[str, str | None]:
+    """The one move into `asked`. Returns ("new", None) when this request owns the
+    question now (no row, or a stale abandoned claim taken over), ("answered",
+    response_json) when it was answered before, or ("busy", None) while another
+    request is answering it, or ("other", None) when the id was used for a different question.
+    One statement decides, so two requests can never both get "new"."""
+    now = time.time()
+    with _connect() as conn:
+        conn.execute("DELETE FROM question_requests WHERE owner_id = ? AND updated_at < ?",
+                     (owner_id, now - QUESTION_RETENTION_SECONDS))
+        won = conn.execute(
+            "INSERT INTO question_requests (owner_id, client_key, fingerprint, state, updated_at) VALUES (?, ?, ?, 'asked', ?) "
+            "ON CONFLICT (owner_id, client_key) DO UPDATE SET updated_at = excluded.updated_at "
+            "WHERE question_requests.state = 'asked' AND question_requests.updated_at < ? "
+            "AND question_requests.fingerprint = excluded.fingerprint RETURNING state",
+            (owner_id, client_key, fingerprint, now, now - QUESTION_STALE_SECONDS)).fetchone()
+        if won is not None:
+            return "new", None
+        row = conn.execute("SELECT state, response, fingerprint FROM question_requests WHERE owner_id = ? AND client_key = ?",
+                           (owner_id, client_key)).fetchone()
+    if row is not None and row["fingerprint"] != fingerprint:
+        return "other", None
+    return ("answered", row["response"]) if row is not None and row["state"] == "answered" else ("busy", None)
+
+
+def finish_question(owner_id: str, client_key: str, response_json: str) -> bool:
+    """asked -> answered, keeping the response for retries."""
+    with _connect() as conn:
+        cur = conn.execute("UPDATE question_requests SET state = 'answered', response = ?, updated_at = ? "
+                           "WHERE owner_id = ? AND client_key = ? AND state = 'asked'",
+                           (response_json, time.time(), owner_id, client_key))
+    return cur.rowcount == 1
+
+
+def drop_question(owner_id: str, client_key: str) -> None:
+    """asked -> gone: the answer failed, so the same id may be asked again."""
+    with _connect() as conn:
+        conn.execute("DELETE FROM question_requests WHERE owner_id = ? AND client_key = ? AND state = 'asked'",
+                     (owner_id, client_key))
+
+
+def refund_usage(owner_id: str, kind: str, *, day: str, cap: int) -> bool:
+    """Gives back one use charged on `day`, if fewer than `cap` were given back
+    that day; returns whether it was. The cap check and the give-back are one
+    guarded UPDATE of the row the use was charged to, so simultaneous refunds
+    can never pass the cap."""
+    with _immediate() as conn:
+        cur = conn.execute("UPDATE usage_account_daily SET used = used - 1, refunded = refunded + 1 "
+                           "WHERE owner_id = ? AND day = ? AND kind = ? AND used > 0 AND refunded < ?",
+                           (owner_id, day, kind, cap))
+        if cur.rowcount == 0:
+            return False
+        conn.execute("UPDATE usage_totals SET used = MAX(used - 1, 0) WHERE owner_id = ? AND kind = ?", (owner_id, kind))
+        conn.execute("UPDATE usage_daily SET used = MAX(used - 1, 0) WHERE day = ? AND kind = ?", (day, kind))
+    return True
+
+
 def usage_counts(owner_id: str, day: str) -> dict:
     with _connect() as conn:
         mine = {r["kind"]: r["used"] for r in conn.execute("SELECT kind, used FROM usage_totals WHERE owner_id = ?", (owner_id,))}
@@ -726,7 +822,7 @@ def set_setting(key: str, value: dict) -> None:
 # Privacy policy consent
 # --------------------------------------------------------------------------- #
 
-def has_accepted_privacy_policy(user: sqlite3.Row, current_version: str) -> bool:
+def has_accepted_privacy_policy(user: Row, current_version: str) -> bool:
     """Versioned, not a one-time flag: bumping `current_version` re-prompts
     everyone who agreed to an older version rather than grandfathering them in.
     """
@@ -739,6 +835,7 @@ def record_privacy_policy_acceptance(user_id: str, version: str) -> None:
             "UPDATE users SET privacy_policy_version = ?, privacy_policy_accepted_at = ? WHERE id = ?",
             (version, _now(), user_id),
         )
+        _record_event_in(conn, "account.privacy_accepted", user_id=user_id, detail={"version": version})
 
 
 def link_identity(user_id: str, provider: str, provider_user_id: str) -> None:
@@ -755,34 +852,28 @@ def link_identity(user_id: str, provider: str, provider_user_id: str) -> None:
 
 
 def get_or_create_user_for_oauth(email: str, provider: str, provider_user_id: str, *, status: str = "approved") -> str:
-    """Verified-email linking policy: an OAuth login matching an existing
-    account's email links to that account instead of creating a duplicate.
+    """Verified-email linking policy: an OAuth login whose verified email
+    reaches the same inbox as an existing account ("+tag", Gmail dots, case)
+    links to that account, with its status, instead of creating a second one.
     """
+    from APP.accounts.access_control import canonical_email
     existing_by_identity = get_user_by_identity(provider, provider_user_id)
     if existing_by_identity is not None:
         return existing_by_identity["id"]
 
-    existing_by_email = get_user_by_email(email)
-    if existing_by_email is not None:
-        link_identity(existing_by_email["id"], provider, provider_user_id)
-        return existing_by_email["id"]
-
-    user_id = create_user(email, email_verified=True, status=status)
-    link_identity(user_id, provider, provider_user_id)
-    return user_id
+    existing = get_user_by_canonical_email(canonical_email(email))
+    if existing is None:
+        try:
+            existing = get_user_by_id(create_user(email, email_verified=True, status=status))
+        except IntegrityError:      # another sign-in for this inbox created it first
+            existing = get_user_by_canonical_email(canonical_email(email))
+    link_identity(existing["id"], provider, provider_user_id)
+    return existing["id"]
 
 
 # --------------------------------------------------------------------------- #
 # OTP codes
 # --------------------------------------------------------------------------- #
-
-def create_otp(user_id: str, code_hash: str, *, purpose: str = "signup", ttl_minutes: int = 10) -> None:
-    expires_at = (datetime.now(timezone.utc) + timedelta(minutes=ttl_minutes)).isoformat()
-    with _connect() as conn:
-        conn.execute(
-            "INSERT INTO otp_codes (id, user_id, code_hash, purpose, expires_at, consumed_at) VALUES (?, ?, ?, ?, ?, NULL)",
-            (_new_id(), user_id, code_hash, purpose, expires_at),
-        )
 
 
 def consume_otp(otp_id: str) -> None:
@@ -814,7 +905,8 @@ def reset_token_is_live(user_id: str, token_hash: str) -> bool:
     return row is not None
 
 
-def reset_password_with_token(user_id: str, token_hash: str, new_password_hash: str) -> bool:
+def reset_password_with_token(user_id: str, token_hash: str, new_password_hash: str, *,
+                              email: str | None = None, country: str | None = None) -> bool:
     """Verifies + consumes a password-reset token and updates the account's
     password and token_version, all in one transaction.
 
@@ -849,13 +941,11 @@ def reset_password_with_token(user_id: str, token_hash: str, new_password_hash: 
             "UPDATE password_reset_tokens SET consumed_at = ? WHERE user_id = ? AND consumed_at IS NULL",
             (now, user_id),
         )
-        # A new password also forgets every browser trusted to skip the
-        # sign-in code: whoever had the old password may have trusted one.
-        conn.execute("DELETE FROM trusted_browsers WHERE user_id = ?", (user_id,))
-        conn.execute(
-            "UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE id = ?",
-            (new_password_hash, user_id),
-        )
+        # A new password ends every session, trusted browser and sign-in code:
+        # whoever had the old password may hold any of them.
+        conn.execute("UPDATE users SET password_hash = ? WHERE id = ?", (new_password_hash, user_id))
+        _end_sessions_in(conn, user_id)
+        _record_event_in(conn, "auth.password_reset", user_id=user_id, email=email, country=country)
     return True
 
 
@@ -881,7 +971,7 @@ def update_document_counts(document_id: str, *, chunks: int, indexed_chunks: int
         )
 
 
-def list_documents(owner_id: str) -> list[sqlite3.Row]:
+def list_documents(owner_id: str) -> list[Row]:
     # Only finished documents: a row mid-ingest has no index yet.
     with _connect() as conn:
         return conn.execute(
@@ -889,29 +979,133 @@ def list_documents(owner_id: str) -> list[sqlite3.Row]:
         ).fetchall()
 
 
-def set_document_category(document_id: str, owner_id: str, tag) -> None:
-    """Stores a Categorization (APP/categorize) and marks the document done."""
-    with _connect() as conn:
-        conn.execute(
-            "UPDATE documents SET category = ?, subcategory = ?, category_label = ?, category_confidence = ?,"
-            " category_source = ?, categorized_at = ? WHERE id = ? AND owner_id = ?",
-            (tag.category, tag.subcategory, tag.label, tag.confidence, tag.source, _now(), document_id, owner_id),
-        )
+# A document's category state. A document is todo until it is tagged, or until the classifiers answered but nothing fits
+# (uncategorized), or until outages used up the attempts (failed). Only an admin retry (requeue_categorization) or a
+# manual category moves a document out of uncategorized and failed; nothing retries them on its own, paid or not.
+#
+#   claim_category_attempt   todo, due        -> todo, attempt counted, leased (category_retry_at = now + lease)
+#   record_category_result   todo             -> tagged | uncategorized | failed (attempts used up) | todo (backing off)
+#   requeue_categorization   failed, uncategorized -> todo, attempts 0   (the admin's authorized retry)
+CATEGORY_MAX_ATTEMPTS = 5          # classifier tries that failed for outage reasons before a document is "failed"
+CATEGORY_BACKOFF_BASE = 60         # seconds after the first failed attempt; times 4 for each further one ...
+CATEGORY_BACKOFF_CAP = 1800        # ... up to half an hour, each with 20 % jitter so documents do not retry in step
+CATEGORY_LEASE_SECONDS = 600       # a claimed attempt that never reports back (a crash) is due again after this
 
 
-def documents_to_categorize(limit: int = 50) -> list[sqlite3.Row]:
-    """Finished documents never tagged, oldest first (every owner)."""
+def category_backoff_seconds(attempts: int) -> float:
+    import random
+    base = min(CATEGORY_BACKOFF_CAP, CATEGORY_BACKOFF_BASE * 4 ** max(0, attempts - 1))
+    return base * random.uniform(0.8, 1.2)
+
+
+def _later(seconds: float) -> str:
+    return (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat()
+
+
+def claim_category_attempt(document_id: str, owner_id: str) -> bool:
+    """The right to ask the classifiers about this document now: only for a todo document that is due, and only one
+    caller wins. The attempt is counted here, so a worker that dies still used one; its lease ends after
+    CATEGORY_LEASE_SECONDS and the document is due again."""
     with _connect() as conn:
         return conn.execute(
-            "SELECT id, owner_id, filename FROM documents WHERE status = 'ready' AND categorized_at IS NULL"
-            " ORDER BY ingested_at LIMIT ?", (limit,)
+            "UPDATE documents SET category_attempts = category_attempts + 1, category_retry_at = ?"
+            " WHERE id = ? AND owner_id = ? AND status = 'ready' AND category_state = 'todo'"
+            " AND (category_retry_at IS NULL OR category_retry_at <= ?)",
+            (_later(CATEGORY_LEASE_SECONDS), document_id, owner_id, _now()),
+        ).rowcount == 1
+
+
+def record_category_result(document_id: str, owner_id: str, tag=None, *, unassignable: bool = False) -> bool:
+    """Ends a claimed attempt. `tag` stores a category (tagged). Without one, `unassignable` means a
+    classifier answered but nothing fits (uncategorized, not retried); otherwise it was an outage (todo again after
+    a backoff, and failed once the attempts are used up). Only a todo document takes a result, so a late or repeated one
+    changes nothing. True if it moved."""
+    with _connect() as conn:
+        if tag is not None:
+            cur = conn.execute(
+                "UPDATE documents SET category = ?, subcategory = ?, category_label = ?, category_confidence = ?,"
+                " category_source = ?, categorized_at = ?, category_state = 'tagged', category_retry_at = NULL"
+                " WHERE id = ? AND owner_id = ? AND category_state = 'todo'",
+                (tag.category, tag.subcategory, tag.label, tag.confidence, tag.source, _now(), document_id, owner_id),
+            )
+        elif unassignable:
+            cur = conn.execute(
+                "UPDATE documents SET category_state = 'uncategorized', category_retry_at = NULL"
+                " WHERE id = ? AND owner_id = ? AND category_state = 'todo'", (document_id, owner_id))
+        else:
+            row = conn.execute("SELECT category_attempts FROM documents WHERE id = ? AND owner_id = ? AND category_state = 'todo'",
+                               (document_id, owner_id)).fetchone()
+            if row is None:
+                return False
+            attempts = row["category_attempts"]
+            if attempts >= CATEGORY_MAX_ATTEMPTS:
+                cur = conn.execute("UPDATE documents SET category_state = 'failed', category_retry_at = NULL"
+                                   " WHERE id = ? AND owner_id = ? AND category_state = 'todo'", (document_id, owner_id))
+            else:
+                cur = conn.execute("UPDATE documents SET category_retry_at = ? WHERE id = ? AND owner_id = ? AND category_state = 'todo'",
+                                   (_later(category_backoff_seconds(attempts)), document_id, owner_id))
+        return cur.rowcount == 1
+
+
+def requeue_categorization(document_ids: list[str] | None = None) -> list[Row]:
+    """The admin's retry: failed and uncategorized documents (only those named, or all) go back to todo with their
+    attempts cleared, in one guarded update, so a second click finds nothing to move. Returns the ones moved."""
+    with _connect() as conn:
+        where = "status = 'ready' AND category_state IN ('failed', 'uncategorized')"
+        params: list = []
+        if document_ids is not None:
+            if not document_ids:
+                return []
+            where += " AND id IN (" + ",".join("?" * len(document_ids)) + ")"
+            params = list(document_ids)
+        return conn.execute(
+            "UPDATE documents SET category_state = 'todo', category_attempts = 0, category_retry_at = NULL"
+            f" WHERE {where} RETURNING id, owner_id, category_state", params).fetchall()
+
+
+def documents_to_categorize(limit: int = 50) -> list[Row]:
+    """Finished documents to tag that are due now, oldest first (every owner)."""
+    with _connect() as conn:
+        return conn.execute(
+            "SELECT id, owner_id, filename FROM documents WHERE status = 'ready' AND category_state = 'todo'"
+            " AND (category_retry_at IS NULL OR category_retry_at <= ?) ORDER BY ingested_at LIMIT ?", (_now(), limit)
         ).fetchall()
 
 
-def get_document(document_id: str, owner_id: str) -> sqlite3.Row | None:
+def seconds_until_next_category_attempt() -> float | None:
+    """None when no todo document is left; 0 when one is due; else the wait for the earliest."""
+    with _connect() as conn:
+        row = conn.execute("SELECT MIN(COALESCE(category_retry_at, '')) AS at, COUNT(*) AS n FROM documents"
+                           " WHERE status = 'ready' AND category_state = 'todo'").fetchone()
+    if not row["n"]:
+        return None
+    if not row["at"]:
+        return 0.0
+    return max(0.0, (datetime.fromisoformat(row["at"]) - datetime.now(timezone.utc)).total_seconds())
+
+
+def category_counts() -> dict[str, int]:
+    with _connect() as conn:
+        return {r["category_state"]: r["n"] for r in conn.execute(
+            "SELECT category_state, COUNT(*) AS n FROM documents WHERE status = 'ready' GROUP BY category_state").fetchall()}
+
+
+def list_stuck_categorizations(limit: int = 100) -> list[Row]:
+    """Failed and uncategorized documents for the admin: no file name, only what is needed to decide a retry."""
     with _connect() as conn:
         return conn.execute(
-            "SELECT * FROM documents WHERE id = ? AND owner_id = ?", (document_id, owner_id)
+            "SELECT d.id, d.category_state, d.category_attempts, d.ingested_at, u.email AS owner_email"
+            " FROM documents d JOIN users u ON u.id = d.owner_id"
+            " WHERE d.status = 'ready' AND d.category_state IN ('failed', 'uncategorized')"
+            " ORDER BY d.ingested_at DESC LIMIT ?", (limit,)).fetchall()
+
+
+def get_document(document_id: str, owner_id: str) -> Row | None:
+    """A ready document of this owner. One still ingesting is never served (nor queried, nor deleted by a request):
+    it either becomes ready or is removed by its ingest's own cleanup or, after a restart, interrupted_ingests."""
+    with _connect() as conn:
+        return conn.execute(
+            "SELECT * FROM documents WHERE id = ? AND owner_id = ? AND status = 'ready'", (document_id, owner_id)
         ).fetchone()
 
 
@@ -972,19 +1166,49 @@ def remember_answer(cache_key: str, owner_id: str, document_ids: list[str], answ
 # Chat turns
 # --------------------------------------------------------------------------- #
 
-def create_chat_turn(document_id: str, owner_id: str, question: str, answer: str, sources_json: str) -> str:
+def create_chat_turn(document_id: str, owner_id: str, question: str, answer: str, sources_json: str, *,
+                     conversation_id: str | None = None, client_question_id: str | None = None) -> str:
+    """The only writer of chat history: one answered question of one conversation."""
     turn_id = _new_id()
     with _connect() as conn:
         conn.execute(
-            "INSERT INTO chat_turns (id, document_id, owner_id, question, answer, sources_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (turn_id, document_id, owner_id, question, answer, sources_json, _now()),
+            "INSERT INTO chat_turns (id, document_id, owner_id, question, answer, sources_json, created_at, conversation_id, "
+            "client_question_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (turn_id, document_id, owner_id, question, answer, sources_json, _now(), conversation_id, client_question_id),
         )
     return turn_id
 
 
-def list_chat_turns(document_id: str, owner_id: str, limit: int | None = None, offset: int = 0) -> list[sqlite3.Row]:
-    """Oldest first. Without a limit, all of them (the answer prompt takes the last few itself)."""
-    sql = "SELECT * FROM chat_turns WHERE document_id = ? AND owner_id = ? ORDER BY created_at ASC, id ASC"
+def list_conversation_turns(owner_id: str, conversation_id: str) -> list[Row]:
+    """A conversation's turns, oldest first."""
+    with _connect() as conn:
+        return conn.execute("SELECT * FROM chat_turns WHERE owner_id = ? AND conversation_id = ? ORDER BY created_at ASC, id ASC",
+                            (owner_id, conversation_id)).fetchall()
+
+
+def context_turns(document_id: str, owner_id: str, conversation_id: str | None) -> list[Row]:
+    """The turns a new question is read with: its conversation's, plus its document's turns from before
+    conversations were named. Without a conversation, the document's (as before)."""
+    if conversation_id is None:
+        return list_chat_turns(document_id, owner_id)
+    with _connect() as conn:
+        return conn.execute("SELECT * FROM chat_turns WHERE owner_id = ? AND (conversation_id = ? OR "
+                            "(conversation_id IS NULL AND document_id = ?)) ORDER BY created_at ASC, id ASC",
+                            (owner_id, conversation_id, document_id)).fetchall()
+
+
+def delete_conversation_turns(owner_id: str, conversation_id: str) -> int:
+    with _connect() as conn:
+        return conn.execute("DELETE FROM chat_turns WHERE owner_id = ? AND conversation_id = ?",
+                            (owner_id, conversation_id)).rowcount
+
+
+def list_chat_turns(document_id: str, owner_id: str, limit: int | None = None, offset: int = 0, *,
+                    unnamed_only: bool = False) -> list[Row]:
+    """Oldest first. Without a limit, all of them (the answer prompt takes the last few itself).
+    unnamed_only: only turns saved before conversations were named (a named one is read by its conversation)."""
+    sql = ("SELECT * FROM chat_turns WHERE document_id = ? AND owner_id = ?"
+           + (" AND conversation_id IS NULL" if unnamed_only else "") + " ORDER BY created_at ASC, id ASC")
     args: tuple = (document_id, owner_id)
     if limit is not None:
         sql, args = sql + " LIMIT ? OFFSET ?", (*args, limit, offset)
@@ -1027,7 +1251,7 @@ def create_annotation(
     note: str | None = None,
     extraction_version: str = "",
     anchor: str | None = None,
-) -> sqlite3.Row:
+) -> Row:
     annotation_id = _new_id()
     now = _now()
     with _immediate() as conn:         # the count and the insert in one locked transaction, so parallel requests cannot overshoot
@@ -1050,7 +1274,7 @@ def create_annotation(
         return conn.execute("SELECT * FROM annotations WHERE id = ?", (annotation_id,)).fetchone()
 
 
-def list_annotations(owner_id: str, conversation_id: str, limit: int = 1000, offset: int = 0) -> list[sqlite3.Row]:
+def list_annotations(owner_id: str, conversation_id: str, limit: int = 1000, offset: int = 0) -> list[Row]:
     with _connect() as conn:
         return conn.execute(
             "SELECT * FROM annotations WHERE owner_id = ? AND conversation_id = ?"
@@ -1059,7 +1283,7 @@ def list_annotations(owner_id: str, conversation_id: str, limit: int = 1000, off
         ).fetchall()
 
 
-def update_annotation(annotation_id: str, owner_id: str, *, note: str | None, quote: str | None) -> sqlite3.Row | None:
+def update_annotation(annotation_id: str, owner_id: str, *, note: str | None, quote: str | None) -> Row | None:
     with _connect() as conn:
         current = conn.execute(
             "SELECT * FROM annotations WHERE id = ? AND owner_id = ?", (annotation_id, owner_id)
@@ -1085,6 +1309,15 @@ def delete_annotation(annotation_id: str, owner_id: str) -> bool:
 # --------------------------------------------------------------------------- #
 # Notes — revision-tracked, one per conversation
 # --------------------------------------------------------------------------- #
+
+def _revision_floor(conn, owner_id: str) -> int:
+    row = conn.execute("SELECT revision_floor FROM users WHERE id = ?", (owner_id,)).fetchone()
+    return row["revision_floor"] if row else 0
+
+
+def _raise_revision_floor(conn, owner_id: str, revision: int) -> None:
+    conn.execute("UPDATE users SET revision_floor = MAX(revision_floor, ?) WHERE id = ?", (revision, owner_id))
+
 
 def get_note(owner_id: str, conversation_id: str) -> dict | None:
     with _connect() as conn:
@@ -1131,12 +1364,12 @@ def save_note(
             if conn.execute("SELECT COUNT(*) AS n FROM notes WHERE owner_id = ?", (owner_id,)).fetchone()["n"] >= MAX_NOTES_PER_ACCOUNT:
                 raise WorkspaceQuotaExceeded("This account has reached its limit of notes.")
             note_id = _new_id()
+            current_revision = _revision_floor(conn, owner_id)       # 0 for an owner who never deleted one
             conn.execute(
                 "INSERT INTO notes (id, owner_id, workspace_id, conversation_id, current_revision,"
-                " updated_by, updated_at) VALUES (?, ?, ?, ?, 0, ?, ?)",
-                (note_id, owner_id, workspace_id, conversation_id, owner_id, now),
+                " updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (note_id, owner_id, workspace_id, conversation_id, current_revision, owner_id, now),
             )
-            current_revision = 0
         else:
             note_id = note["id"]
             current_revision = note["current_revision"]
@@ -1157,7 +1390,7 @@ def save_note(
             (new_revision, owner_id, now, note_id, current_revision),
         )
         if not updated.rowcount:
-            raise sqlite3.IntegrityError("note revision advanced concurrently")
+            raise RuntimeError("note revision advanced concurrently")   # cannot happen under the write lock; rolls back
         # Only the newest NOTE_REVISIONS_KEPT stay. The oldest go in the same transaction.
         conn.execute("DELETE FROM note_revisions WHERE note_id = ? AND revision <= ?",
                      (note_id, new_revision - NOTE_REVISIONS_KEPT))
@@ -1172,7 +1405,7 @@ def save_note(
     }
 
 
-def list_note_revisions(owner_id: str, conversation_id: str, limit: int = 1000, offset: int = 0) -> list[sqlite3.Row]:
+def list_note_revisions(owner_id: str, conversation_id: str, limit: int = 1000, offset: int = 0) -> list[Row]:
     with _connect() as conn:
         return conn.execute(
             "SELECT r.revision, r.content, r.created_by, r.created_at FROM note_revisions r"
@@ -1182,7 +1415,7 @@ def list_note_revisions(owner_id: str, conversation_id: str, limit: int = 1000, 
         ).fetchall()
 
 
-def get_note_revision(owner_id: str, conversation_id: str, revision: int) -> sqlite3.Row | None:
+def get_note_revision(owner_id: str, conversation_id: str, revision: int) -> Row | None:
     with _connect() as conn:
         return conn.execute(
             "SELECT r.revision, r.content FROM note_revisions r JOIN notes n ON n.id = r.note_id"
@@ -1207,26 +1440,27 @@ def delete_note(owner_id: str, conversation_id: str) -> bool:
     """Deletes a conversation's note and its full revision history together,
     in one transaction — a note row without its revisions (or vice versa)
     would be a half-deleted state no code path expects to read back."""
-    with _connect() as conn:
+    with _immediate() as conn:
         note = conn.execute(
-            "SELECT id FROM notes WHERE owner_id = ? AND conversation_id = ?",
+            "SELECT id, current_revision FROM notes WHERE owner_id = ? AND conversation_id = ?",
             (owner_id, conversation_id),
         ).fetchone()
         if note is None:
             return False
+        _raise_revision_floor(conn, owner_id, note["current_revision"])
         conn.execute("DELETE FROM note_revisions WHERE note_id = ?", (note["id"],))
         conn.execute("DELETE FROM notes WHERE id = ?", (note["id"],))
         return True
 
 
 def delete_chat_turns_for_document(document_id: str, owner_id: str) -> int:
-    """Clears a document's stored Q&A history without touching the document,
-    its index, or its files — used when a conversation is deleted, so a
-    single-document desk doesn't reseed the just-deleted messages from this
-    table the next time it's opened."""
+    """Clears a document's Q&A history from before conversations were named, without touching the document,
+    its index, or its files — used when a conversation is deleted or cleared, so a single-document desk doesn't
+    reseed the just-deleted messages from this table the next time it's opened. Named turns belong to their
+    conversation and are deleted with it (delete_conversation_turns), never by another one."""
     with _connect() as conn:
         return conn.execute(
-            "DELETE FROM chat_turns WHERE document_id = ? AND owner_id = ?",
+            "DELETE FROM chat_turns WHERE document_id = ? AND owner_id = ? AND conversation_id IS NULL",
             (document_id, owner_id),
         ).rowcount
 
@@ -1268,12 +1502,13 @@ def write_state(owner_id: str, key: str, value: str, expected_revision: int) -> 
         if expected_revision == 0:
             # A brand new key. INSERT fails if another writer got there first,
             # which is itself the conflict signal — no separate existence check.
+            first = _revision_floor(conn, owner_id) + 1
             try:
                 conn.execute(
-                    "INSERT INTO user_state (owner_id, key, value, revision, updated_at) VALUES (?, ?, ?, 1, ?)",
-                    (owner_id, key, value, now),
+                    "INSERT INTO user_state (owner_id, key, value, revision, updated_at) VALUES (?, ?, ?, ?, ?)",
+                    (owner_id, key, value, first, now),
                 )
-                return 1
+                return first
             except IntegrityError:
                 return None
         cursor = conn.execute(
@@ -1285,10 +1520,14 @@ def write_state(owner_id: str, key: str, value: str, expected_revision: int) -> 
 
 
 def delete_state(owner_id: str, key: str) -> bool:
-    with _connect() as conn:
-        return conn.execute(
-            "DELETE FROM user_state WHERE owner_id = ? AND key = ?", (owner_id, key)
-        ).rowcount > 0
+    with _immediate() as conn:
+        gone = conn.execute(
+            "DELETE FROM user_state WHERE owner_id = ? AND key = ? RETURNING revision", (owner_id, key)
+        ).fetchone()
+        if gone is None:
+            return False
+        _raise_revision_floor(conn, owner_id, gone["revision"])      # the same transaction as the delete
+        return True
 
 
 # --------------------------------------------------------------------------- #
@@ -1306,34 +1545,12 @@ _reserve_window_hook = None
 
 
 @contextmanager
-def _immediate() -> Iterator[sqlite3.Connection]:
-    """A write transaction that takes the database write lock up front.
-
-    Python's default (deferred) transaction reads before locking, so two
-    threads could both see room under a cap and both reserve. BEGIN IMMEDIATE
-    serialises the check with the write. Verified on the staging Azure Files
-    mount: 20 concurrent reservations against a cap of 10 granted exactly 10,
-    across threads and across processes.
-    """
-    if _database_url():
-        with _pg_connection(lock=True) as conn:
-            yield conn
-        return
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH, timeout=30, isolation_level=None)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
-    conn.execute("PRAGMA journal_mode = DELETE")
-    try:
-        conn.execute("BEGIN IMMEDIATE")
-        try:
-            yield conn
-            conn.execute("COMMIT")
-        except BaseException:
-            conn.execute("ROLLBACK")
-            raise
-    finally:
-        conn.close()
+def _immediate() -> Iterator[pg.Conn]:
+    """A write transaction that takes the database write lock (a transaction-scoped advisory lock) up front, so
+    a check and the write it allows are serialised: two requests can never both see room under a cap and both
+    reserve."""
+    with _pg_connection(lock=True) as conn:
+        yield conn
 
 
 def storage_usage(owner_id: str) -> tuple[int, int]:
@@ -1406,7 +1623,7 @@ def finish_ingest(
     return True
 
 
-def _commit_reservation(conn: sqlite3.Connection, reservation_id: str) -> None:
+def _commit_reservation(conn: pg.Conn, reservation_id: str) -> None:
     row = conn.execute(
         "SELECT owner_id, bytes FROM storage_reservations WHERE id = ?", (reservation_id,)
     ).fetchone()
@@ -1417,6 +1634,17 @@ def _commit_reservation(conn: sqlite3.Connection, reservation_id: str) -> None:
         (row["bytes"], row["bytes"], row["owner_id"]),
     )
     conn.execute("DELETE FROM storage_reservations WHERE id = ?", (reservation_id,))
+
+
+def interrupted_ingests(started_at: float) -> list[Row]:
+    """Documents still ingesting from before this process started (`started_at`, epoch seconds): their ingest can never
+    finish, so the caller removes them with their storage reservation. Ingests of this process are left alone."""
+    since = datetime.fromtimestamp(started_at, timezone.utc).isoformat()
+    with _connect() as conn:
+        return conn.execute(
+            "SELECT d.id, d.owner_id, r.id AS reservation_id FROM documents d "
+            "LEFT JOIN storage_reservations r ON r.document_id = d.id "
+            "WHERE d.status = 'ingesting' AND d.ingested_at < ? ORDER BY d.id", (since,)).fetchall()
 
 
 def discard_ingesting_document(document_id: str, owner_id: str) -> None:
@@ -1430,19 +1658,20 @@ def discard_ingesting_document(document_id: str, owner_id: str) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# Account status, last seen, held sign-ups
+# Account status, last seen
 # --------------------------------------------------------------------------- #
 
 ACCOUNT_STATUSES = ("pending", "approved", "declined", "suspended")
 
 # Tables holding one owner's data, child tables before their parents so a
 # delete never trips a foreign key.
-_OWNER_TABLES = ("annotations", "chat_turns", "answer_cache", "user_state", "usage_totals", "storage_reservations",
+_OWNER_TABLES = ("annotations", "chat_turns", "answer_cache", "user_state", "usage_totals", "storage_reservations", "ingest_jobs",
+                 "question_requests",
                  "storage_ledger", "extraction_cache", "documents")
 _USER_TABLES = ("otp_codes", "password_reset_tokens", "auth_identities", "trusted_browsers", "revoked_sessions")
 
 
-def _delete_unverified_users(conn: sqlite3.Connection) -> int:
+def _delete_unverified_users(conn: pg.Conn) -> int:
     ids = [r["id"] for r in conn.execute(
         "SELECT id FROM users WHERE email_verified = 0 AND id NOT IN (SELECT owner_id FROM documents)").fetchall()]
     for user_id in ids:
@@ -1452,14 +1681,78 @@ def _delete_unverified_users(conn: sqlite3.Connection) -> int:
     return len(ids)
 
 
-def set_user_status(user_id: str, status: str, reason: str | None = None) -> bool:
-    if status not in ACCOUNT_STATUSES:
-        raise ValueError(f"Unknown account status: {status}")
+def _require_one_account_per_inbox(conn) -> None:
+    """One inbox, one account: enforced by a unique index. A database that
+    already holds two accounts for one inbox can't get the index, and this
+    version refuses to start on it rather than run without the rule. It names
+    a count, never the addresses (startup errors end up in logs)."""
+    shared = conn.execute("SELECT COUNT(*) FROM (SELECT email_canonical FROM users WHERE email_canonical IS NOT NULL "
+                          "GROUP BY email_canonical HAVING COUNT(*) > 1) shared").fetchone()[0]
+    if shared:
+        raise RuntimeError(f"{shared} inbox(es) hold more than one account (users.email_canonical). "
+                           "Delete the extra accounts with the version still running (the deploy rolls back to it), "
+                           "then deploy again.")
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_canonical_unique ON users(email_canonical)")
+
+
+# The account lifecycle: action -> (the statuses it may start from, the status it ends in).
+# transition_account is the only code that changes users.status.
+ACCOUNT_TRANSITIONS = {
+    "approve": (("pending", "declined"), "approved"),
+    "decline": (("pending",), "declined"),
+    "suspend": (("approved",), "suspended"),
+    "unsuspend": (("suspended",), "approved"),
+}
+
+
+class TransitionRefused(Exception):
+    """The account is not in a status this action may start from."""
+    def __init__(self, action: str, current: str):
+        super().__init__(f"An account that is {current} can't be given '{action}'.")
+        self.action, self.current = action, current
+
+
+def transition_account(user_id: str, action: str, *, actor, reason: str | None = None,
+                       country: str | None = None, detail: dict | None = None) -> Row:
+    """Moves an account along ACCOUNT_TRANSITIONS, atomically, and returns the
+    account as it was before. In the same transaction: a move that takes access
+    away ends every session (token version), forgets trusted browsers, retires
+    live sign-in codes and withdraws the inbox's approval and pending demo
+    requests; a move that grants access records the approval. The audit event
+    is part of the transaction too, so the record and the change never disagree.
+    Raises ValueError (unknown action), LookupError (no account) or
+    TransitionRefused (wrong status, including losing a race to another move)."""
+    from APP.accounts.access_control import canonical_email, normalize_email
+    if action not in ACCOUNT_TRANSITIONS:
+        raise ValueError(f"Unknown account action: {action}")
+    sources, target = ACCOUNT_TRANSITIONS[action]
+    grants = target == "approved"
     with _connect() as conn:
-        cursor = conn.execute(
-            "UPDATE users SET status = ?, status_reason = ?, status_changed_at = ? WHERE id = ?",
-            (status, reason, _now(), user_id))
-        return cursor.rowcount == 1
+        before = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+        if before is None:
+            raise LookupError(user_id)
+        marks = ", ".join("?" for _ in sources)
+        moved = conn.execute(
+            f"UPDATE users SET status = ?, status_reason = ?, status_changed_at = ? WHERE id = ? AND status IN ({marks})",
+            (target, None if grants else reason, _now(), user_id, *sources)).rowcount
+        if moved != 1:
+            current = conn.execute("SELECT status FROM users WHERE id = ?", (user_id,)).fetchone()
+            raise TransitionRefused(action, current["status"] if current else "gone")
+        inbox, now = canonical_email(before["email"]), _now()
+        if grants:
+            conn.execute("INSERT OR IGNORE INTO access_approvals (email_canonical, email, approved_at) VALUES (?, ?, ?)",
+                         (inbox, normalize_email(before["email"]), now))
+            conn.execute("UPDATE demo_requests SET status = 'approved', decided_at = ? WHERE email_canonical = ? AND status = 'pending'",
+                         (now, inbox))
+        else:
+            conn.execute("DELETE FROM access_approvals WHERE email_canonical = ?", (inbox,))
+            _end_sessions_in(conn, user_id)
+            conn.execute("UPDATE demo_requests SET status = 'declined', decided_at = ? WHERE email_canonical = ? AND status = 'pending'",
+                         (now, inbox))
+        _record_event_in(conn, f"admin.{action}", user_id=actor["id"] if actor is not None else None,
+                         email=actor["email"] if actor is not None else None, country=country,
+                         detail={"target": before["email"], **({"reason": reason} if reason and not grants else {}), **(detail or {})})
+        return before
 
 
 def touch_last_seen(user_id: str, at: str | None = None) -> None:
@@ -1467,108 +1760,80 @@ def touch_last_seen(user_id: str, at: str | None = None) -> None:
         conn.execute("UPDATE users SET last_seen_at = ? WHERE id = ?", (at or _now(), user_id))
 
 
-def _pending_times(created_at: str, now: datetime, code_minutes: int, lifetime_minutes: int) -> tuple[str, str]:
-    """(row deadline, code expiry): the row lives until its lifetime from creation
-    ends, and no code outlives that deadline."""
-    deadline = datetime.fromisoformat(created_at) + timedelta(minutes=lifetime_minutes)
-    return deadline.isoformat(), min(now + timedelta(minutes=code_minutes), deadline).isoformat()
+EMAIL_LINK_MINUTES = {"signup": 30}
+MAX_LIVE_LINKS = 5            # per inbox: at the cap nothing more is issued (a usable link is never evicted)
 
 
-def hold_pending_signup(email: str, password_hash: str, code_hash: str, handle_hash: str, *, code_minutes: int,
-                        lifetime_minutes: int, max_sends: int, max_attempts: int) -> bool:
-    """Holds a sign-up for the browser behind handle_hash until its code is
-    entered, with this password: the code unlocks exactly the password stored
-    with it, and only for that browser.
+class AccountExists(Exception):
+    """A sign-up link was completed for an inbox that has an account by now."""
 
-    The same browser asking again gets a new code within the held sign-up's
-    budget (max_sends codes, max_attempts wrong guesses, lifetime_minutes from
-    the first request), which nothing resets. Another browser asking (the
-    caller allows that only past the resend cooldown) starts a new sign-up in
-    its place: the earlier browser's code stops working, but the new one can
-    only be completed from the inbox, so no one can set a password for
-    someone else's address. Returns False, changing nothing, when the
-    budget is used."""
+
+def issue_email_link(purpose: str, email: str, token_hash: str) -> bool:
+    """Issues a link (only the hash of its token is stored). False, changing nothing, when this inbox already has
+    MAX_LIVE_LINKS live links of this purpose: the earlier ones stay usable."""
     from APP.accounts.access_control import canonical_email
     key, now = canonical_email(email), datetime.now(timezone.utc)
     with _immediate() as conn:
-        conn.execute("DELETE FROM pending_signups WHERE email_canonical = ? AND expires_at < ?", (key, now.isoformat()))
-        row = conn.execute("SELECT sends, attempts_total, created_at, handle_hash FROM pending_signups WHERE email_canonical = ?",
-                           (key,)).fetchone()
-        if row is not None and row["handle_hash"] != handle_hash:
-            conn.execute("DELETE FROM pending_signups WHERE email_canonical = ?", (key,))
-            row = None
-        if row is None:
-            deadline, code_expires = _pending_times(now.isoformat(), now, code_minutes, lifetime_minutes)
-            conn.execute(
-                """INSERT INTO pending_signups (email_canonical, email, password_hash, code_hash, attempts, created_at, expires_at,
-                                                code_expires_at, sends, attempts_total, handle_hash)
-                   VALUES (?, ?, ?, ?, 0, ?, ?, ?, 1, 0, ?)""",
-                (key, email, password_hash, code_hash, now.isoformat(), deadline, code_expires, handle_hash))
-            return True
-        if row["sends"] >= max_sends or row["attempts_total"] >= max_attempts:
+        live = conn.execute("SELECT COUNT(*) FROM email_links WHERE email_canonical = ? AND purpose = ? AND used_at IS NULL AND expires_at > ?",
+                            (key, purpose, now.isoformat())).fetchone()[0]
+        if live >= MAX_LIVE_LINKS:
             return False
-        deadline, code_expires = _pending_times(row["created_at"], now, code_minutes, lifetime_minutes)
-        conn.execute(
-            """UPDATE pending_signups SET email = ?, password_hash = ?, code_hash = ?, attempts = 0, sends = sends + 1,
-                 expires_at = ?, code_expires_at = ? WHERE email_canonical = ?""",
-            (email, password_hash, code_hash, deadline, code_expires, key))
-        return True
+        conn.execute("INSERT INTO email_links (id, purpose, email_canonical, email, token_hash, created_at, expires_at, used_at) "
+                     "VALUES (?, ?, ?, ?, ?, ?, ?, NULL)",
+                     (_new_id(), purpose, key, email, token_hash, now.isoformat(),
+                      (now + timedelta(minutes=EMAIL_LINK_MINUTES[purpose])).isoformat()))
+    return True
 
 
-def refresh_pending_code(email: str, code_hash: str, handle_hash: str, *, code_minutes: int, lifetime_minutes: int,
-                         max_sends: int, max_attempts: int) -> bool:
-    """A new code for the live held sign-up of the browser behind handle_hash
-    (its password unchanged), within its budget (see hold_pending_signup).
-    False when there is none for that browser or the budget is used."""
-    from APP.accounts.access_control import canonical_email
-    key, now = canonical_email(email), datetime.now(timezone.utc)
-    with _immediate() as conn:
-        row = conn.execute("SELECT sends, attempts_total, created_at FROM pending_signups "
-                           "WHERE email_canonical = ? AND expires_at >= ? AND handle_hash = ?",
-                           (key, now.isoformat(), handle_hash)).fetchone()
-        if row is None or row["sends"] >= max_sends or row["attempts_total"] >= max_attempts:
-            return False
-        deadline, code_expires = _pending_times(row["created_at"], now, code_minutes, lifetime_minutes)
-        conn.execute("UPDATE pending_signups SET code_hash = ?, attempts = 0, sends = sends + 1, expires_at = ?, code_expires_at = ? "
-                     "WHERE email_canonical = ?", (code_hash, deadline, code_expires, key))
-        return True
-
-
-def claim_pending_guess(email: str, handle_hash: str, *, max_code_attempts: int, max_attempts: int) -> bool:
-    """Uses one guess at the held sign-up's current code, for the browser that
-    asked for it, before the code is checked, in one conditional write: so
-    parallel guesses can never exceed the caps and no other browser can spend
-    them. False when there is no live code for that browser or no guess left."""
-    from APP.accounts.access_control import canonical_email
+def withdraw_email_link(token_hash: str) -> None:
+    """The email carrying this link was not accepted: the link is gone (never usable, never counted)."""
     with _connect() as conn:
-        cursor = conn.execute(
-            """UPDATE pending_signups SET attempts = attempts + 1, attempts_total = attempts_total + 1
-               WHERE email_canonical = ? AND handle_hash = ? AND code_hash <> ''
-                 AND COALESCE(code_expires_at, expires_at) >= ? AND attempts < ? AND attempts_total < ?""",
-            (canonical_email(email), handle_hash, _now(), max_code_attempts, max_attempts))
-        return cursor.rowcount == 1
+        conn.execute("DELETE FROM email_links WHERE token_hash = ? AND used_at IS NULL", (token_hash,))
 
 
-def retire_pending_code(email: str) -> None:
-    """The current code stops working; the held sign-up and its totals stay
-    until its deadline, so signing up again cannot start the counts over."""
-    from APP.accounts.access_control import canonical_email
+def read_email_link(token_hash: str, purpose: str | None = None) -> Row | None:
+    """The live link for this token hash, or None. Changes nothing: opening a link is only looking."""
+    sql = "SELECT * FROM email_links WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?"
+    args: list = [token_hash, _now()]
+    if purpose is not None:
+        sql += " AND purpose = ?"
+        args.append(purpose)
     with _connect() as conn:
-        conn.execute("UPDATE pending_signups SET code_hash = '' WHERE email_canonical = ?", (canonical_email(email),))
+        return conn.execute(sql, args).fetchone()
 
 
-def get_pending_signup(email: str) -> sqlite3.Row | None:
-    """The live sign-up for an inbox, or None. An expired one is removed."""
+def _use_link(conn, token_hash: str, purpose: str) -> Row | None:
+    """The one move out of 'issued': used, if it is still live. Its sibling links (same inbox and purpose) end with
+    it, in the same transaction."""
+    now = _now()
+    row = conn.execute("UPDATE email_links SET used_at = ? WHERE token_hash = ? AND purpose = ? AND used_at IS NULL AND expires_at > ? "
+                       "RETURNING email, email_canonical", (now, token_hash, purpose, now)).fetchone()
+    if row is None:
+        return None
+    conn.execute("UPDATE email_links SET used_at = ? WHERE purpose = ? AND email_canonical = ? AND used_at IS NULL",
+                 (now, purpose, row["email_canonical"]))
+    return row
+
+
+def complete_signup_link(token_hash: str, password_hash: str, status: str) -> str | None:
+    """Uses a sign-up link and creates the account in ONE transaction: the link is used only if the account is
+    made. Returns the new user's id; None when the link is not live (wrong, used, expired); raises AccountExists
+    (and uses nothing) when the inbox has an account by now."""
     from APP.accounts.access_control import canonical_email
-    with _connect() as conn:
-        conn.execute("DELETE FROM pending_signups WHERE expires_at < ?", (_now(),))
-        return conn.execute("SELECT * FROM pending_signups WHERE email_canonical = ?", (canonical_email(email),)).fetchone()
-
-
-def delete_pending_signup(email: str) -> None:
-    from APP.accounts.access_control import canonical_email
-    with _connect() as conn:
-        conn.execute("DELETE FROM pending_signups WHERE email_canonical = ?", (canonical_email(email),))
+    user_id = _new_id()
+    try:
+        with _immediate() as conn:
+            row = _use_link(conn, token_hash, "signup")
+            if row is None:
+                return None
+            if conn.execute("SELECT 1 FROM users WHERE email_canonical = ?", (canonical_email(row["email"]),)).fetchone():
+                raise AccountExists()
+            conn.execute("INSERT INTO users (id, email, email_verified, password_hash, created_at, email_canonical, status, status_changed_at) "
+                         "VALUES (?, ?, 1, ?, ?, ?, ?, ?)",
+                         (user_id, row["email"], password_hash, _now(), canonical_email(row["email"]), status, _now()))
+    except IntegrityError as exc:
+        raise AccountExists() from exc
+    return user_id
 
 
 def delete_unverified_user(user_id: str) -> None:
@@ -1588,15 +1853,21 @@ def delete_unverified_user(user_id: str) -> None:
 
 def record_event(type: str, *, user_id: str | None = None, email: str | None = None, country: str | None = None,
                  timezone_name: str | None = None, detail: dict | None = None) -> None:
-    import json
     with _connect() as conn:
-        conn.execute(
-            "INSERT INTO events (at, type, user_id, email, country, timezone, detail) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (_now(), type, user_id, email, country, timezone_name, json.dumps(detail) if detail else None))
+        _record_event_in(conn, type, user_id=user_id, email=email, country=country, timezone_name=timezone_name, detail=detail)
+
+
+def _record_event_in(conn, type: str, *, user_id: str | None = None, email: str | None = None, country: str | None = None,
+                     timezone_name: str | None = None, detail: dict | None = None) -> None:
+    """Writes an event inside the caller's transaction."""
+    import json
+    conn.execute(
+        "INSERT INTO events (at, type, user_id, email, country, timezone, detail) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (_now(), type, user_id, email, country, timezone_name, json.dumps(detail) if detail else None))
 
 
 def list_events(*, types: list[str] | None = None, user_id: str | None = None, since: str | None = None,
-                before_id: int | None = None, limit: int = 100) -> list[sqlite3.Row]:
+                before_id: int | None = None, limit: int = 100) -> list[Row]:
     where, args = [], []
     if types:
         where.append("(" + " OR ".join("type = ? OR type LIKE ?" for _ in types) + ")")
@@ -1613,7 +1884,7 @@ def list_events(*, types: list[str] | None = None, user_id: str | None = None, s
         return conn.execute(sql, (*args, max(1, min(limit, 500)))).fetchall()
 
 
-def admin_notice_summary(since: str) -> tuple[int, sqlite3.Row | None, sqlite3.Row | None]:
+def admin_notice_summary(since: str) -> tuple[int, Row | None, Row | None]:
     """Admin notifications since `since`: how many failed (all of them, not a
     page), the latest failed one and the latest sent one."""
     outcome = "json_extract(detail, '$.outcome')"
@@ -1622,13 +1893,6 @@ def admin_notice_summary(since: str) -> tuple[int, sqlite3.Row | None, sqlite3.R
         last = lambda o: conn.execute(f"SELECT * FROM events WHERE type = 'admin.notified' AND at >= ? AND {outcome} = ? ORDER BY id DESC LIMIT 1",
                                       (since, o)).fetchone()
         return failed, last("failed"), last("sent")
-
-
-def count_user_events(user_id: str, types: list[str], since: str) -> int:
-    marks = ",".join("?" for _ in types)
-    with _connect() as conn:
-        return conn.execute(f"SELECT COUNT(*) FROM events WHERE user_id = ? AND at >= ? AND type IN ({marks})",
-                            (user_id, since, *types)).fetchone()[0]
 
 
 def reset_user_usage(owner_id: str, day: str) -> dict:
@@ -1673,8 +1937,8 @@ def create_demo_request(name: str, email: str, phone: str | None, comment: str |
     return request_id
 
 
-def demo_request_status(request_id: str, check_token_hash: str) -> str | None:
-    """pending / approved / declined for a request whose private token matches, else None.
+def demo_request_status(request_id: str, check_token_hash: str) -> tuple[str, str | None] | None:
+    """(pending / approved / declined, when it was decided) for a request whose private token matches, else None.
     A wrong token and an unknown request look identical to the caller."""
     import hmac
     row = get_demo_request(request_id)
@@ -1683,18 +1947,41 @@ def demo_request_status(request_id: str, check_token_hash: str) -> str | None:
     status = row["status"]
     # An address approved after the request was filed (by its email) counts as approved at once.
     if status == "pending" and is_access_approved(row["email"]):
-        return "approved"
-    return status
+        return "approved", None
+    return status, row["decided_at"]
 
 
-def list_demo_requests(status: str | None = None, limit: int = 200) -> list[sqlite3.Row]:
+def list_demo_requests(status: str | None = None, limit: int = 200) -> list[Row]:
+    """Newest first. A repeated pending request from the same inbox shows once (the newest): deciding one decides all."""
     with _connect() as conn:
         if status:
-            return conn.execute("SELECT * FROM demo_requests WHERE status = ? ORDER BY at DESC LIMIT ?", (status, limit)).fetchall()
-        return conn.execute("SELECT * FROM demo_requests ORDER BY at DESC LIMIT ?", (limit,)).fetchall()
+            rows = conn.execute("SELECT * FROM demo_requests WHERE status = ? ORDER BY at DESC LIMIT ?", (status, limit)).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM demo_requests ORDER BY at DESC LIMIT ?", (limit,)).fetchall()
+    seen: set[str] = set()
+    kept = []
+    for row in rows:
+        if row["status"] == "pending":
+            if row["email_canonical"] in seen:
+                continue
+            seen.add(row["email_canonical"])
+        kept.append(row)
+    return kept
 
 
-def get_demo_request(request_id: str) -> sqlite3.Row | None:
+def admin_told_of_pending_demo_request(email: str) -> bool:
+    from APP.accounts.access_control import canonical_email
+    with _connect() as conn:
+        return conn.execute("SELECT 1 FROM demo_requests WHERE email_canonical = ? AND status = 'pending'"
+                            " AND notified_at IS NOT NULL LIMIT 1", (canonical_email(email),)).fetchone() is not None
+
+
+def mark_demo_request_notified(request_id: str) -> None:
+    with _connect() as conn:
+        conn.execute("UPDATE demo_requests SET notified_at = ? WHERE id = ? AND notified_at IS NULL", (_now(), request_id))
+
+
+def get_demo_request(request_id: str) -> Row | None:
     with _connect() as conn:
         return conn.execute("SELECT * FROM demo_requests WHERE id = ?", (request_id,)).fetchone()
 
@@ -1720,7 +2007,7 @@ def add_api_requests(rows: dict[tuple[str, str], tuple[int, int]]) -> None:
             [(day, bucket, n, e) for (day, bucket), (n, e) in rows.items()])
 
 
-def api_requests_since(day: str) -> list[sqlite3.Row]:
+def api_requests_since(day: str) -> list[Row]:
     with _connect() as conn:
         return conn.execute("SELECT * FROM api_requests_daily WHERE day >= ? ORDER BY day", (day,)).fetchall()
 
@@ -1729,7 +2016,7 @@ def api_requests_since(day: str) -> list[sqlite3.Row]:
 # Admin views
 # --------------------------------------------------------------------------- #
 
-def admin_user_list(query: str = "", status: str | None = None, limit: int = 50, offset: int = 0) -> tuple[list[sqlite3.Row], int]:
+def admin_user_list(query: str = "", status: str | None = None, limit: int = 50, offset: int = 0) -> tuple[list[Row], int]:
     where, args = [], []
     if query:
         where.append("u.email LIKE ?"); args.append(f"%{query.strip().lower()}%")
@@ -1827,24 +2114,19 @@ def delete_user_rows(user_id: str) -> None:
             conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
         canonical = canonical_email(user["email"])
         conn.execute("DELETE FROM access_approvals WHERE email_canonical = ?", (canonical,))
-        conn.execute("DELETE FROM pending_signups WHERE email_canonical = ?", (canonical,))
+        conn.execute("DELETE FROM email_links WHERE email_canonical = ?", (canonical,))
         conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
 
 
 def database_info() -> dict:
     """Engine, location and size for the admin page. Never the PostgreSQL URL: it holds the password."""
-    if _database_url():
-        with _connect() as conn:
-            size = conn.execute("SELECT pg_database_size(current_database())").fetchone()[0]
-        return {"engine": "PostgreSQL", "path": None, "bytes": size, "modified_at": None}
-    stat = DB_PATH.stat() if DB_PATH.exists() else None
-    return {"engine": "SQLite", "path": str(DB_PATH), "bytes": stat.st_size if stat else 0,
-            "modified_at": datetime.fromtimestamp(stat.st_mtime, timezone.utc).isoformat() if stat else None}
+    with _connect() as conn:
+        size = conn.execute("SELECT pg_database_size(current_database())").fetchone()[0]
+    return {"engine": "PostgreSQL", "path": None, "bytes": size, "modified_at": None}
 
 
 def table_counts() -> dict[str, int]:
-    listing = ("SELECT table_name AS name FROM information_schema.tables WHERE table_schema = current_schema() ORDER BY table_name"
-               if _database_url() else "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+    listing = "SELECT table_name AS name FROM information_schema.tables WHERE table_schema = current_schema() ORDER BY table_name"
     with _connect() as conn:
         names = [r["name"] for r in conn.execute(listing)]
         return {name: conn.execute(f'SELECT COUNT(*) FROM "{name}"').fetchone()[0] for name in names}
@@ -1862,12 +2144,12 @@ def create_sample(name: str, filename: str, kind: str, nbytes: int, sha256: str,
     return sample_id
 
 
-def list_samples() -> list[sqlite3.Row]:
+def list_samples() -> list[Row]:
     with _connect() as conn:
         return conn.execute("SELECT * FROM sample_documents ORDER BY kind, name").fetchall()
 
 
-def get_sample(sample_id: str) -> sqlite3.Row | None:
+def get_sample(sample_id: str) -> Row | None:
     with _connect() as conn:
         return conn.execute("SELECT * FROM sample_documents WHERE id = ?", (sample_id,)).fetchone()
 
@@ -1877,7 +2159,7 @@ def rename_sample(sample_id: str, name: str) -> bool:
         return conn.execute("UPDATE sample_documents SET name = ? WHERE id = ?", (name, sample_id)).rowcount == 1
 
 
-def delete_sample(sample_id: str) -> sqlite3.Row | None:
+def delete_sample(sample_id: str) -> Row | None:
     with _connect() as conn:
         row = conn.execute("SELECT * FROM sample_documents WHERE id = ?", (sample_id,)).fetchone()
         if row is not None:
@@ -1901,7 +2183,7 @@ def create_login_code(user_id: str, code_hash: str, *, ttl_minutes: int = 10) ->
     return otp_id
 
 
-def get_live_login_code(otp_id: str, user_id: str) -> sqlite3.Row | None:
+def get_live_login_code(otp_id: str, user_id: str) -> Row | None:
     with _connect() as conn:
         return conn.execute(
             "SELECT * FROM otp_codes WHERE id = ? AND user_id = ? AND purpose = 'login' AND consumed_at IS NULL AND expires_at > ?",
@@ -1924,36 +2206,6 @@ def code_attempts(otp_id: str) -> int:
     with _connect() as conn:
         row = conn.execute("SELECT attempts FROM otp_codes WHERE id = ?", (otp_id,)).fetchone()
         return row["attempts"] if row else 0
-
-
-# Wrong sign-in codes per account (APP/main.py login_code). Kept apart from the
-# password lockout, which a correct password clears: the code is the second
-# factor, so only a correct code clears this one.
-
-def code_locked(user: sqlite3.Row) -> bool:
-    until = user["code_locked_until"]
-    return bool(until) and datetime.now(timezone.utc) < datetime.fromisoformat(until)
-
-
-def record_failed_code(user_id: str, *, threshold: int, minutes: int) -> bool:
-    """Counts one wrong sign-in code. At `threshold` the account's codes lock
-    for `minutes` and the count starts again, so a lock that has run out does
-    not come back on the next single mistake. True when this locked it."""
-    lock_until = (datetime.now(timezone.utc) + timedelta(minutes=minutes)).isoformat()
-    with _connect() as conn:
-        conn.execute(
-            """UPDATE users SET
-                 code_locked_until = CASE WHEN failed_code_attempts + 1 >= ? THEN ? ELSE code_locked_until END,
-                 failed_code_attempts = CASE WHEN failed_code_attempts + 1 >= ? THEN 0 ELSE failed_code_attempts + 1 END
-               WHERE id = ?""",
-            (threshold, lock_until, threshold, user_id))
-        row = conn.execute("SELECT code_locked_until FROM users WHERE id = ?", (user_id,)).fetchone()
-        return row is not None and row["code_locked_until"] == lock_until
-
-
-def reset_failed_codes(user_id: str) -> None:
-    with _connect() as conn:
-        conn.execute("UPDATE users SET failed_code_attempts = 0, code_locked_until = NULL WHERE id = ?", (user_id,))
 
 
 def add_trusted_browser(user_id: str, token_hash: str, label: str | None, days: int) -> str:
@@ -1981,7 +2233,7 @@ def use_trusted_browser(user_id: str, token_hashes: list[str]) -> bool:
         return True
 
 
-def list_trusted_browsers(user_id: str) -> list[sqlite3.Row]:
+def list_trusted_browsers(user_id: str) -> list[Row]:
     with _connect() as conn:
         return conn.execute(
             "SELECT id, label, created_at, expires_at, last_used_at FROM trusted_browsers WHERE user_id = ? AND expires_at > ? ORDER BY created_at DESC",
@@ -2018,9 +2270,17 @@ def session_is_revoked(token_hash: str) -> bool:
         ).fetchone() is not None
 
 
+def _end_sessions_in(conn, user_id: str) -> None:
+    """Ends every session of an account, inside the caller's transaction: every
+    issued token stops working (token_version), every trusted browser is
+    forgotten, and every live sign-in code is retired, so a sign-in
+    started before this can never be finished after it. The one way any path does it."""
+    conn.execute("UPDATE users SET token_version = token_version + 1 WHERE id = ?", (user_id,))
+    conn.execute("DELETE FROM trusted_browsers WHERE user_id = ?", (user_id,))
+    conn.execute("UPDATE otp_codes SET consumed_at = ? WHERE user_id = ? AND consumed_at IS NULL", (_now(), user_id))
+
+
 def end_all_sessions(user_id: str) -> None:
-    """Signs the account out everywhere: every issued token stops working
-    (token_version) and every trusted browser is forgotten."""
+    """Signs the account out everywhere (see _end_sessions_in)."""
     with _connect() as conn:
-        conn.execute("UPDATE users SET token_version = token_version + 1 WHERE id = ?", (user_id,))
-        conn.execute("DELETE FROM trusted_browsers WHERE user_id = ?", (user_id,))
+        _end_sessions_in(conn, user_id)

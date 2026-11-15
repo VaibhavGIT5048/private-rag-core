@@ -14,7 +14,7 @@ _TENANT = "owner_id = current_setting('app.tenant_id', true)"
 # Rows with an owner_id column.
 OWNED = ("documents", "answer_cache", "chat_turns", "annotations", "notes", "user_state", "storage_ledger",
          "storage_reservations", "usage_totals", "usage_account_daily", "evidence_files", "extraction_cache",
-         "extraction_charges")
+         "extraction_charges", "ingest_jobs", "question_requests")
 # Rows reached through a parent: visible only when the parent row is (the parent's policy applies inside).
 CHILD = {
     "note_revisions": "EXISTS (SELECT 1 FROM notes p WHERE p.id = note_revisions.note_id)",
@@ -26,7 +26,7 @@ CHILD = {
 TABLES = (*OWNED, *CHILD)
 # Named by user but read before anyone is logged in (sign-in, codes, resets) or by the admin pages, so they
 # cannot carry a tenant. Application checks guard them; a test fails if a new table is left out of both lists.
-IDENTITY = {"auth_identities", "otp_codes", "password_reset_tokens", "trusted_browsers", "revoked_sessions", "events"}
+IDENTITY = {"auth_identities", "otp_codes", "password_reset_tokens", "email_links", "trusted_browsers", "revoked_sessions", "events"}
 
 
 def statements() -> list[str]:

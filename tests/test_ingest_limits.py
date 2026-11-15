@@ -92,7 +92,7 @@ class LeftoverUploadSweepTest(unittest.TestCase):
         self.addCleanup(lambda: (state.clear(), state.update(before)))
         with mock.patch.object(main_module, "sweep_leftover_uploads") as swept, \
                 mock.patch.object(main_module, "RAGService"), mock.patch.object(main_module, "DependencyMonitor"):
-            with TestClient(main_module.app):
+            with mock.patch.dict("os.environ", {"CITELY_ENV": "local"}), TestClient(main_module.app):
                 pass
         swept.assert_called_once()
 

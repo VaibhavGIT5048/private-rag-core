@@ -26,7 +26,7 @@ openpyxl==3.1.5
 # and text must match the slide renderer — see tests/test_pptx_native.py.
 python-pptx==1.0.2
 # Sign-up email check: does the domain receive mail (MX lookup).
-dnspython==2.9.1
+dnspython==2.9.2
 # Country of a visitor for the admin activity log, read from an offline
 # database baked into the image (docker/fetch_models.py). No IP is stored.
 maxminddb==3.2.0

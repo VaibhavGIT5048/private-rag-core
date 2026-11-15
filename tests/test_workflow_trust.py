@@ -95,10 +95,10 @@ class DeployByDigestTests(unittest.TestCase):
         self.assertIn("DIGEST", deploy["run"])
         self.assertNotRegex(deploy["run"], r'IMAGE:\$TAG"')
 
-    def test_prod_refuses_an_image_whose_tag_no_longer_points_at_what_ran_on_dev(self):
-        text = (WORKFLOWS / "deploy-oracle.yml").read_text()
-        self.assertIn("-devok", text)
-        self.assertRegex(text, r"differs from the one that ran on dev")
+    def test_prod_takes_the_digest_its_release_record_names_not_a_movable_tag(self):
+        prod = next(s for s in steps_of(self.workflow["jobs"]["image"]) if s.get("id") == "prod_digest")
+        self.assertIn('release.py approved "$RELEASE"', prod["run"])
+        self.assertNotIn("$IMAGE:$TAG", prod["run"])
 
 
 class FrontendTrustTests(unittest.TestCase):
@@ -147,8 +147,8 @@ class ImagePublishingTests(unittest.TestCase):
 
     GitHub build attestations would add a signed "our workflow built this" proof, but GitHub does not offer them for a
     private repository on a personal account ("Feature not available for user-owned private repositories", seen on the
-    first real run). So no job here asks for id-token or attestations; the controls are the ones below plus the -devok
-    digest check (DeployByDigestTests)."""
+    first real run). So no job here asks for id-token or attestations; the controls are the ones below plus prod taking
+    only the digest a dev-approved release names (DeployByDigestTests, tests/test_release_promotion.py)."""
 
     def image_job(self):
         return load(WORKFLOWS / "deploy-oracle.yml")["jobs"]["image"]
