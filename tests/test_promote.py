@@ -28,19 +28,21 @@ GREEN = runs(("CI", "push", "main", "completed", "success", "2026-11-15T10:00:00
 
 
 class VerifyTests(unittest.TestCase):
-    def verify(self, commit=SHA, *, on_main=True, ci=GREEN, dev=lambda: SHA):
-        return promote.verify(commit, is_on_main=lambda c: on_main, ci_runs=ci, dev_commit=dev)
+    def verify(self, commit=SHA, *, on_main=True, ci=GREEN, tip=SHA):
+        return promote.verify(commit, main_tip=tip, is_on_main=lambda c: on_main, ci_runs=ci)
 
     def test_a_commit_on_main_whose_ci_run_is_green_is_accepted(self):
         self.assertEqual(self.verify(), SHA)
 
-    def test_without_a_commit_it_takes_what_dev_runs_now(self):
-        self.assertEqual(self.verify("", dev=lambda: OTHER), OTHER)
+    def test_without_a_commit_it_takes_mains_newest_commit(self):
+        # Not dev's /health: that only moves when the dev backend redeploys, so after a frontend-only merge it names an
+        # older commit, and promoting it would leave out frontend changes already on the dev site.
+        self.assertEqual(self.verify("", tip=OTHER), OTHER)
 
-    def test_when_dev_cannot_say_what_it_runs_nothing_is_guessed(self):
-        for answer in ("", "unknown", "abc", None):
-            with self.subTest(answer=answer), self.assertRaises(promote.Refused):
-                self.verify("", dev=lambda a=answer: a)
+    def test_mains_newest_commit_still_needs_its_ci_run_green(self):
+        running = runs(("CI", "push", "main", "in_progress", None, "2026-11-15T10:00:00Z"))
+        with self.assertRaises(promote.Refused):
+            self.verify("", tip=OTHER, ci=running)
 
     def test_anything_but_a_full_commit_id_is_refused(self):
         for bad in ("main", "HEAD", "a" * 39, "a" * 41, "g" * 40, SHA + "\n", "-" + "a" * 39, "a" * 40 + " --x"):
@@ -50,7 +52,7 @@ class VerifyTests(unittest.TestCase):
     def test_a_commit_that_is_not_on_main_is_refused_before_anything_else(self):
         asked = []
         with self.assertRaises(promote.Refused) as refused:
-            promote.verify(SHA, is_on_main=lambda c: False, ci_runs=lambda c: asked.append(c) or [], dev_commit=lambda: SHA)
+            promote.verify(SHA, main_tip=SHA, is_on_main=lambda c: False, ci_runs=lambda c: asked.append(c) or [])
         self.assertIn("not on main", str(refused.exception))
         self.assertEqual(asked, [])                      # its CI is not even looked at: nothing of it runs
 
@@ -65,6 +67,19 @@ class VerifyTests(unittest.TestCase):
         ):
             with self.subTest(label), self.assertRaises(promote.Refused):
                 self.verify(ci=ci)
+
+    def test_a_failed_dev_website_publish_for_that_commit_also_refuses_it(self):
+        site_failed = runs(("CI", "push", "main", "completed", "success", "2026-11-15T10:00:00Z"),
+                           ("Deploy dev websites", "push", "main", "completed", "failure", "2026-11-15T10:01:00Z"))
+        with self.assertRaises(promote.Refused):
+            self.verify(ci=site_failed)
+        site_running = runs(("CI", "push", "main", "completed", "success", "2026-11-15T10:00:00Z"),
+                            ("Deploy dev websites", "push", "main", "in_progress", None, "2026-11-15T10:01:00Z"))
+        with self.assertRaises(promote.Refused):
+            self.verify(ci=site_running)
+        site_green = runs(("CI", "push", "main", "completed", "success", "2026-11-15T10:00:00Z"),
+                          ("Deploy dev websites", "push", "main", "completed", "success", "2026-11-15T10:01:00Z"))
+        self.assertEqual(self.verify(ci=site_green), SHA)      # (and none at all is fine: it runs only for frontend changes)
 
     def test_the_newest_ci_run_decides(self):
         rerun_green = runs(("CI", "push", "main", "completed", "failure", "2026-11-15T10:00:00Z"),

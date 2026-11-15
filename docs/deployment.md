@@ -38,8 +38,9 @@ the apex).
 2. **Merge.** Dev updates itself: the backend (`deploy-oracle.yml`, target `dev`) when the image or deploy files
    changed, and the dev, admin and hack websites (`deploy-frontend.yml`, Cloudflare Pages). A healthy dev marks the
    release (image by digest plus deploy files) `dev-approved`. Prod does not change.
-3. **Promote.** Actions → **Promote to prod** → Run workflow (on `main`). Leave *commit* empty to promote what dev runs
-   now, or give a full commit id from `main`. *Dry run* is ticked by default: it checks everything up to the signed
+3. **Promote.** Actions → **Promote to prod** → Run workflow (on `main`). Leave *commit* empty to promote `main`'s newest
+   commit (once its CI run, which includes the dev deploy, is green: that is what dev runs), or give a full commit id
+   from `main`. *Dry run* is ticked by default: it checks everything up to the signed
    release on the prod runner and deploys nothing. Untick it to deploy. The run:
    - refuses a commit that is not on `main`, whose CI run on `main` is not green, whose release is not `dev-approved`
      and signed, or that is older than what prod runs (unless *rollback* is ticked);
@@ -193,6 +194,11 @@ the same pull request (a test keeps the file consistent with the job names in `c
   reviewer and set `required_reviewers` to 1 in the policy.
 - The workflow file that runs a promotion is `main`'s current one (that is how GitHub runs workflows); the deploy files
   and scripts it deploys with are the promoted commit's, which its release key covers.
+- The promotion gate reads the `CI` run and, when the frontend changed, the `Deploy dev websites` run of the commit;
+  both must be green.
+- Promoting an older commit (a rollback) rewrites that release's record, which makes it the newest promotion; a newer
+  release still waiting then counts as passed over for the registry cleanup (after 14 days and beyond the newest five).
+  That fails safe: promoting it later is refused because its record is gone, and a newer merge makes a new one.
 - The registry keeps a `dev-approved` release only while it is newer than the newest promotion; one passed over is
   cleaned up after 14 days like any other (`release.py cleanup-plan`). Promoting a release that old fails safely: its
   record is gone, so prod refuses it.

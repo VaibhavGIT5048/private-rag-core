@@ -4,7 +4,8 @@ name: Promote to prod
 # write access; nothing starts it on its own.
 #
 #   1. verify   the commit is on main and its CI run on main finished green (.github/scripts/promote.py), using main's own
-#               checkout: nothing of the commit runs before this. Without a commit, it takes the one dev runs now.
+#               checkout: nothing of the commit runs before this. Without a commit, it takes main's newest commit
+#               (what dev runs once its CI run, which includes the dev deploy, is green).
 #   2. backend  deploy-oracle.yml for prod: only that commit's release if it is dev-approved and signed, by the digest its
 #               record names, never older than what is live unless `rollback` is ticked; deploy.sh rolls back by itself.
 #   3. site     prod-site.yml: the prod website built from the same commit, published only after the backend succeeded.
@@ -17,7 +18,7 @@ on:
   workflow_dispatch:
     inputs:
       commit:
-        description: 'Commit to promote (full id). Empty: the commit dev runs now.'
+        description: 'Commit to promote (full id). Empty: main''s newest commit (its CI run must be green).'
         type: string
         required: false
         default: ''
