@@ -14,4 +14,6 @@ paths = [
 regexes = [
   '''api:[0-9a-f]{40}''',                     # commit ids written as api:<sha> in docs
   '''authorship_tag": "[A-Za-z0-9]+"''',      # Colab notebook metadata
+  '''NEXT_PUBLIC_CF_BEACON_TOKEN: 0123456789abcdef0123456789abcdef''',   # CI's made-up analytics site token (ci.yml), not a real one
+  '''token, max_age=JWT_EXPIRY_DAYS ''',      # set_cookie(name, token, ...) in APP/auth/service.py: a variable, not a secret
 ]
