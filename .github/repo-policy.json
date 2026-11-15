@@ -1,22 +1,8 @@
 {
-  "_about": "The repository settings no workflow can enforce. check_repo_policy.py compares this file with the live repository; run it after changing a setting and from time to time (see docs/deployment.md, Pipeline gates). A setting changed on purpose is changed here in the same pull request.",
+  "_about": "The repository settings no workflow can enforce. check_repo_policy.py compares this file with the live repository; run it after changing a setting and from time to time (see docs/deployment.md, Pipeline gates). A setting changed on purpose is changed here in the same pull request. One branch: main. Prod changes only by a 'Promote to prod' run (promote.yml).",
   "repository": "VaibhavGIT5048/private-rag-core",
   "auto_merge": false,
   "branches": {
-    "develop": {
-      "required_checks": [
-        "Backend tests",
-        "Frontend typecheck + build",
-        "Docker image builds",
-        "Dependency audit"
-      ],
-      "strict": true,
-      "enforce_admins": true,
-      "conversation_resolution": true,
-      "force_push": false,
-      "deletions": false,
-      "pull_request_required": true
-    },
     "main": {
       "required_checks": [
         "Backend tests",
@@ -35,7 +21,7 @@
   "environments": {
     "oracle-dev": {
       "branches": [
-        "develop"
+        "main"
       ],
       "required_reviewers": 0
     },
@@ -45,6 +31,12 @@
       ],
       "required_reviewers": 0,
       "required_reviewers_note": "GitHub refused a required reviewer on this plan (HTTP 422, 2026-11-15: the billing plan does not support it). So the only human gate on prod is the merge click on the pull request into main; the checks, the dev-approved signed release and the automatic rollback stand behind it. Set this to 1 and add the reviewer if the plan changes."
+    },
+    "github-pages": {
+      "branches": [
+        "main"
+      ],
+      "required_reviewers": 0
     }
   }
 }

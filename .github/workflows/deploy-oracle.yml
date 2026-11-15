@@ -2,11 +2,12 @@ name: Deploy backend to Oracle
 
 # The Oracle Cloud VM (Frankfurt, arm64) runs dev and prod side by side, each
 # with its own Qdrant and data volume, behind one Caddy (deploy/oracle/).
-# CI calls this on every merge that changes what the VM runs; nobody has to:
-#   merge to develop → dev  (https://dev-api.citelyapp.tech)
-#   merge to main    → prod (https://api.citelyapp.tech)
-# A manual run (Actions → Run workflow) is only for emergencies, such as
-# redeploying the same version.
+# It is only ever called, never started by hand:
+#   ci.yml, on a merge to main that changes what the VM runs  → dev  (https://dev-api.citelyapp.tech)
+#   promote.yml, a "Promote to prod" run started by hand       → prod (https://api.citelyapp.tech)
+# Both name the commit to deploy (`commit`): a merge deploys itself; a promotion deploys the commit it checked, which is
+# usually older than main's tip (in a promotion run github.sha is main's tip, so nothing here uses it). Redeploying the
+# same version, or going back to an older one (`rollback`), is a promotion too.
 #
 # What is promoted is a RELEASE: the image (by digest) together with the deploy files it runs with
 # (deploy/oracle/ and this workflow). Its key, release-<image hash>-<deploy hash>, comes from git, and
@@ -30,14 +31,18 @@ on:
       target:
         type: string
         required: true
-  workflow_dispatch:
-    inputs:
-      target:
-        description: 'Which environment to deploy'
+      commit:
+        description: 'The full commit id to deploy (must be on main)'
+        type: string
         required: true
-        default: dev
-        type: choice
-        options: [dev, prod]
+      dry_run:
+        description: 'Prod only: check everything up to the signed release, then stop without deploying'
+        type: boolean
+        default: false
+      rollback:
+        description: 'Prod only: allow a commit older than the one live'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -64,6 +69,25 @@ jobs:
       digest: ${{ steps.dev_digest.outputs.digest || steps.prod_digest.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0       # main's whole history, to check the commit is on it
+
+      - name: The commit is on main
+        # Checked with main's own checkout, before anything of the commit runs: a commit from any other branch never
+        # reaches the VM, its deploy files or its release script.
+        env:
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          [ "$GITHUB_REF" = "refs/heads/main" ] || { echo "::error::Deploys run from main only (this run: $GITHUB_REF)"; exit 1; }
+          [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::'$COMMIT' is not a full commit id"; exit 1; }
+          git merge-base --is-ancestor "$COMMIT" "$GITHUB_SHA" || { echo "::error::$COMMIT is not on main"; exit 1; }
+          echo "$COMMIT is on main"
+
+      - name: Switch to the commit
+        # The image tag, the release key, the image dev builds and the deploy files are all this commit's.
+        env:
+          COMMIT: ${{ inputs.commit }}
+        run: git checkout --quiet --detach "$COMMIT"
 
       - name: Image tag
         id: tag
@@ -149,14 +173,14 @@ jobs:
       packages: write
     name: Deploy to ${{ inputs.target }} on Oracle
     needs: image
-    # The runner on the VM (deploy/oracle/README.md). It only ever runs code that is
-    # already on develop or main: never a pull request's code.
-    # And only for the branch this environment is built from, so no other branch's workflow run can
-    # reach the VM's deploy rights (the runner holds the Docker socket and both environments' secrets).
+    # The runner on the VM (deploy/oracle/README.md). It only ever runs code that is already on main (the image
+    # job checked the commit), never a pull request's code, and only from main's own runs: dev for a merge, prod
+    # for a promotion started by hand. No other branch's workflow run can reach the VM's deploy rights (the runner
+    # holds the Docker socket and both environments' secrets).
     if: >-
-      github.event_name != 'pull_request' &&
-      ((inputs.target == 'dev' && github.ref == 'refs/heads/develop') ||
-       (inputs.target == 'prod' && github.ref == 'refs/heads/main'))
+      github.event_name != 'pull_request' && github.ref == 'refs/heads/main' &&
+      ((inputs.target == 'dev' && github.event_name == 'push') ||
+       (inputs.target == 'prod' && github.event_name == 'workflow_dispatch'))
     # One runner per environment, each its own Linux user (docs/VM-RUNNER-SPLIT.md): the dev deploy
     # cannot read prod's config folder, and the prod deploy never runs on the dev runner.
     runs-on: ${{ inputs.target == 'prod' && fromJSON('["self-hosted","linux","ARM64","citely-oracle-prod"]') || fromJSON('["self-hosted","linux","ARM64","citely-oracle"]') }}
@@ -169,28 +193,36 @@ jobs:
       RELEASE: ${{ needs.image.outputs.release }}
       DIGEST: ${{ needs.image.outputs.digest }}
       # Signs every release record this job writes, and verifies prod's approval. An environment secret, so only
-      # jobs on develop (oracle-dev) and main (oracle-prod) have it (see the release script and the top of this file).
+      # jobs running on main (oracle-dev, oracle-prod) have it (see the release script and the top of this file).
       RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
       HOST: ${{ inputs.target == 'prod' && 'api.citelyapp.tech' || 'dev-api.citelyapp.tech' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.commit }}      # checked to be on main by the image job; its deploy files go with its release
 
       - name: Never put an older commit over a newer one
-        # Two merges can finish their deploys in either order. If the commit already live
-        # is NEWER than this one, this deploy is stale: skip it. If the live commit cannot
-        # be read (first deploy, or the app is down), deploy.
+        # Dev: two merges can finish their deploys in either order; an older one is stale and skipped.
+        # Prod: promoting an older commit than the live one is a mistake unless it is a rollback, so it fails.
+        # If the live commit cannot be read (first deploy, or the app is down), deploy.
         id: guard
+        if: ${{ !inputs.rollback }}
         env:
           GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ inputs.commit }}
         run: |
           LIVE=$(curl -fsS --max-time 15 "https://$HOST/health" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("commit",""))' 2>/dev/null || true)
           if ! [[ "$LIVE" =~ ^[0-9a-f]{40}$ ]]; then echo "The live commit is not known ('$LIVE'): deploying"; exit 0; fi
           # The VM has curl and python3, not the gh CLI.
           STATUS=$(curl -fsS --max-time 15 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/${{ github.repository }}/compare/$LIVE...${{ github.sha }}" 2>/dev/null \
+            "https://api.github.com/repos/${{ github.repository }}/compare/$LIVE...$COMMIT" 2>/dev/null \
             | python3 -c 'import json,sys; print(json.load(sys.stdin).get("status","unknown"))' 2>/dev/null || echo unknown)
           echo "This commit compared with the live one ($LIVE): $STATUS"
           if [ "$STATUS" = "behind" ]; then
+            if [ "${{ inputs.target }}" = "prod" ]; then
+              echo "::error::prod already runs a newer commit ($LIVE). To go back to $COMMIT, run the promotion again with rollback ticked."
+              exit 1
+            fi
             echo "::notice::${{ inputs.target }} already runs a newer commit ($LIVE), so this older deploy is skipped."
             echo "stale=true" >> "$GITHUB_OUTPUT"
           fi
@@ -203,7 +235,8 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Prod deploys only a release still approved on dev
-        # Checked again here: prod may have waited for approval while a new dev attempt withdrew this release.
+        # Checked again here, with the signing key: a new dev attempt may have withdrawn this release meanwhile. A dry
+        # run stops right after this check.
         if: steps.guard.outputs.stale != 'true' && inputs.target == 'prod'
         run: python3 .github/scripts/release.py approved --signed "$RELEASE" "$DIGEST" >/dev/null
 
@@ -214,9 +247,9 @@ jobs:
         run: python3 .github/scripts/release.py move "$RELEASE" built "$DIGEST"
 
       - name: Deploy (rolls back by itself if the new version is not healthy)
-        if: steps.guard.outputs.stale != 'true'
+        if: steps.guard.outputs.stale != 'true' && !inputs.dry_run
         env:
-          DEPLOYED_COMMIT: ${{ github.sha }}
+          DEPLOYED_COMMIT: ${{ inputs.commit }}
           CITELY_ADMIN_EMAILS: ${{ vars.CITELY_ADMIN_EMAILS }}
           CITELY_DEMO_RECIPIENT: ${{ vars.CITELY_DEMO_RECIPIENT }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
@@ -228,12 +261,12 @@ jobs:
       - name: Point the environment at what it now runs
         # :oracle-dev / :oracle-prod; the cleanup never deletes the image either points at. Set before the release
         # moves, so the running image stays protected even if that move fails.
-        if: steps.guard.outputs.stale != 'true'
+        if: steps.guard.outputs.stale != 'true' && !inputs.dry_run
         run: python3 .github/scripts/release.py point "${{ inputs.target }}" "$DIGEST"
 
       - name: Approve or promote the release
         # Dev: built -> dev-approved, the one thing prod accepts. Prod: dev-approved -> promoted.
-        if: steps.guard.outputs.stale != 'true'
+        if: steps.guard.outputs.stale != 'true' && !inputs.dry_run
         run: python3 .github/scripts/release.py move "$RELEASE" "${{ inputs.target == 'prod' && 'promoted' || 'dev-approved' }}" "$DIGEST"
 
       - name: A failed dev deploy marks the release dev-failed

@@ -7,7 +7,7 @@
 #   image=true|false     what goes into the API image: APP/, prompts/, docker/,
 #                        requirements-api.txt, .dockerignore
 #   deploy=true|false    what the Oracle VM runs: the image's files, deploy/oracle/ and its
-#                        workflow. A merge with deploy=true ships to dev (develop) or prod (main).
+#                        workflow. A merge to main with deploy=true ships to dev (prod: a promotion, promote.yml).
 # Documentation and tooling nothing builds from need none of them. Anything
 # not recognised needs all of them, so a new kind of file can never skip a check.
 set -euo pipefail

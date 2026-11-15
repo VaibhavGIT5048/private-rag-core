@@ -442,15 +442,27 @@ class CleanupTests(unittest.TestCase):
         doomed = self.plan(images + pointers)
         self.assertEqual(sorted(doomed), [105])                     # 100-104 are the newest five
 
+    def record(self, i, state, age):
+        tag = f"release-{i:020x}-{'b' * 20}"
+        self.reg.put(tag, {"kind": "record", "labels": {"org.citely.release": tag, "org.citely.release.state": state,
+                                                        "org.citely.release.image": D3}})
+        return version(200 + i, [tag], age)
+
     def test_old_records_that_are_not_waiting_for_prod_go_but_the_newest_five_stay(self):
-        records = []
-        for i, state in enumerate(["promoted"] * 5 + ["dev-failed", "built", "promoted", "dev-approved"]):
-            tag = f"release-{i:020x}-{'b' * 20}"
-            self.reg.put(tag, {"kind": "record", "labels": {"org.citely.release": tag, "org.citely.release.state": state,
-                                                            "org.citely.release.image": D3}})
-            records.append(version(200 + i, [tag], 20 + i))
-        doomed = self.plan(records)
-        self.assertEqual(sorted(doomed), [205, 206, 207])           # 208 is dev-approved
+        # The newest first (i = 0). 208 was approved on dev but prod has since taken a newer release (200): it was
+        # passed over and will never be promoted, so it is not waiting any more (one branch: most dev releases never
+        # go to prod, and keeping all of them would grow the registry without end).
+        states = ["promoted"] * 5 + ["dev-failed", "built", "promoted", "dev-approved"]
+        doomed = self.plan([self.record(i, state, 20 + i) for i, state in enumerate(states)])
+        self.assertEqual(sorted(doomed), [205, 206, 207, 208])
+
+    def test_a_release_approved_on_dev_after_the_newest_promotion_is_waiting_and_stays(self):
+        # Newer than anything prod took: prod may still take it, however old and however many came after on dev.
+        states = ["dev-approved"] * 6 + ["promoted", "dev-approved"]
+        doomed = self.plan([self.record(i, state, 20 + i) for i, state in enumerate(states)])
+        self.assertNotIn(205, doomed)                               # beyond the newest five, newer than the promotion
+        self.assertIn(206, doomed)                                  # the old promoted record beyond the newest five
+        self.assertIn(207, doomed)                                  # approved before the newest promotion: passed over
 
     def test_an_unreadable_pointer_or_record_stops_the_cleanup_before_anything_is_planned(self):
         images = self.old_images(8)
@@ -513,7 +525,7 @@ class DeployWorkflowUsesTheReleaseTests(unittest.TestCase):
 
     def test_only_the_deploy_job_holds_the_signing_key(self):
         self.assertEqual(self.deploy["env"]["RELEASE_SIGNING_KEY"], "${{ secrets.RELEASE_SIGNING_KEY }}")
-        self.assertIn("environment", self.deploy)                          # an environment secret: develop / main only
+        self.assertIn("environment", self.deploy)                          # an environment secret: main's runs only
         self.assertNotIn("RELEASE_SIGNING_KEY", json.dumps(self.image))
 
     def test_a_dev_attempt_withdraws_any_approval_before_deploying(self):
@@ -529,7 +541,7 @@ class DeployWorkflowUsesTheReleaseTests(unittest.TestCase):
         move = self.step(self.dsteps, "Approve or promote the release")
         self.assertIn("release.py move \"$RELEASE\" \"${{ inputs.target == 'prod' && 'promoted' || 'dev-approved' }}\" \"$DIGEST\"", move["run"])
         for s in (point, move):
-            self.assertEqual(s["if"], "steps.guard.outputs.stale != 'true'")      # default success(): after a healthy deploy only
+            self.assertEqual(flat(s["if"]), "steps.guard.outputs.stale != 'true' && !inputs.dry_run")      # default success(): after a healthy deploy only
         # the pointer first: if the release move then fails, the running image is still protected from the cleanup
         self.assertLess(self.index("Deploy (rolls back"), self.index("Point the environment"))
         self.assertLess(self.index("Point the environment"), self.index("Approve or promote the release"))

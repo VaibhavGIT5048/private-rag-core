@@ -32,7 +32,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: develop
+          ref: main
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
@@ -58,4 +58,4 @@ jobs:
           git commit -m "Refresh temporary-email domain list ($(date -u +%Y-%m-%d))"
           git push origin "$branch"
           { echo "Weekly refresh of the temporary-email domain list (scripts/refresh_disposable_lists.py)."; echo; echo '```'; tail -n 60 refresh.log; echo '```'; } > body.md
-          gh pr create --base develop --head "$branch" --title "Refresh temporary-email domain list" --body-file body.md
+          gh pr create --base main --head "$branch" --title "Refresh temporary-email domain list" --body-file body.md

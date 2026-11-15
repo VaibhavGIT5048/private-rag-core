@@ -1,0 +1,121 @@
+name: Prod website
+
+# The production website (https://citelyapp.tech/, GitHub Pages), built from the commit a promotion took and published
+# only by promote.yml, after the backend of that same commit is live. A merge to main never touches it.
+#
+# GitHub Pages publishes exactly ONE artifact per repository, so this is also where the old citelyapp.tech/dev/ links
+# are kept (small pages that forward to dev.citelyapp.tech).
+#
+# Each environment points at its own backend on the Oracle VM (repository variable PROD_API_BASE_URL):
+#   prod -> https://api.citelyapp.tech        (dev: deploy-frontend.yml)
+# The custom domain (repo Settings -> Pages -> citelyapp.tech) puts prod at the site ROOT, hence BASE_PATH is empty.
+
+on:
+  workflow_call:
+    inputs:
+      commit:
+        description: 'The promoted commit (checked to be on main by promote.yml)'
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  # Builds the artifact production serves from the promoted commit. Holds no publish right and no Cloudflare token.
+  build:
+    name: Build the prod website
+    runs-on: ubuntu-latest
+    timeout-minutes: 20      # backstop: a normal run builds in 4-5 minutes
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout the promoted commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.commit }}
+          path: prod-src
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: prod-src/Citely-Modernist-Next-Final/package-lock.json
+
+      - name: Build prod bundle
+        working-directory: prod-src/Citely-Modernist-Next-Final
+        env:
+          NEXT_PUBLIC_API_BASE_URL: ${{ vars.PROD_API_BASE_URL || vars.NEXT_PUBLIC_API_BASE_URL }}
+          # Original Office readers are part of the production release.
+          NEXT_PUBLIC_VIEWER_DOCX: 'true'
+          NEXT_PUBLIC_VIEWER_XLSX: 'true'
+          NEXT_PUBLIC_VIEWER_PPTX: 'true'
+          NEXT_PUBLIC_VIEWER_PDF: 'true'
+          NEXT_PUBLIC_SITE_URL: https://citelyapp.tech
+          # Cloudflare Turnstile on sign-up (public key; empty = widget hidden).
+          NEXT_PUBLIC_TURNSTILE_SITE_KEY: ${{ vars.PROD_TURNSTILE_SITE_KEY || vars.TURNSTILE_SITE_KEY }}
+          BASE_PATH: ''
+          # GitHub OAuth Apps allow exactly one callback URL each, which is why
+          # there are separate PROD/DEV apps — so unlike the API URL, this is
+          # NOT the same value in both builds.
+          NEXT_PUBLIC_GITHUB_CLIENT_ID: ${{ vars.PROD_GITHUB_CLIENT_ID }}
+          # Prod's own Google client once PROD_GOOGLE_CLIENT_ID is set; until then the shared one
+          # (docs/SECRET-INVENTORY.md: prod and dev must not share it).
+          NEXT_PUBLIC_GOOGLE_CLIENT_ID: ${{ vars.PROD_GOOGLE_CLIENT_ID || vars.GOOGLE_CLIENT_ID }}
+          # Cloudflare Web Analytics site token (public; one site per address).
+          NEXT_PUBLIC_CF_BEACON_TOKEN: ${{ vars.CF_BEACON_PROD }}
+        run: |
+          npm ci
+          npm run build
+
+      - name: Assemble the Pages site
+        run: |
+          mkdir -p site
+          cp -r prod-src/Citely-Modernist-Next-Final/out/. site/
+          # Old citelyapp.tech/dev/... links (the page list comes from this build): a small page at each former path
+          # that forwards to the same page (query and #hash kept) on the new
+          # address. Search engines see a canonical link and noindex.
+          node prod-src/Citely-Modernist-Next-Final/scripts/dev-redirects.mjs prod-src/Citely-Modernist-Next-Final/out site/dev https://dev.citelyapp.tech
+          # .nojekyll stops Pages' Jekyll pass from dropping _next/ — the
+          # directory holding every JS and CSS asset Next.js emits.
+          touch site/.nojekyll
+          echo "--- top level ---"; ls site | head
+          echo "--- dev ---"; ls site/dev | head
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
+        with:
+          path: site
+
+  publish:
+    name: Publish the prod website
+    needs: build
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15      # backstop: publishing and the smoke test normally take about a minute
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    # The only job that may publish GitHub Pages. It checks out and runs no code at all.
+    permissions:
+      pages: write
+      id-token: write
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5
+
+      - name: Smoke test the prod website
+        # A green deploy step doesn't prove the address actually serves.
+        run: |
+          for url in https://citelyapp.tech/ https://citelyapp.tech/dev/; do
+            ok=""
+            for i in $(seq 1 20); do
+              CODE=$(curl -sL -o /dev/null -w "%{http_code}" --max-time 20 "$url" || echo "000")
+              if [ "$CODE" = "200" ]; then echo "OK  $url -> $CODE (attempt $i)"; ok=1; break; fi
+              sleep 10
+            done
+            [ -n "$ok" ] || { echo "::error::$url never returned 200 (last: $CODE)"; exit 1; }
+          done

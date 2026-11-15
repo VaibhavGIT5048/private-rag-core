@@ -1,45 +1,22 @@
-name: Deploy frontend to GitHub Pages
+name: Deploy dev websites
 
-# Two environments, each on its own address:
-#   prod (live)   https://citelyapp.tech/      <- built from main, GitHub Pages
-#   dev  (review) https://dev.citelyapp.tech/  <- built from develop, Cloudflare Pages
-#                                                 (project citely-dev, free plan)
-#   hack  (judges) https://hack.citelyapp.tech/ <- built from develop, Cloudflare Pages
-#                                                 (project citely-hack). Published only while
-#                                                 that project exists: scripts/hack_env.sh
-#                                                 creates it, the Delete hack environment
-#                                                 workflow removes it.
-#   admin         https://admin.citelyapp.tech/ <- the admin console, built from
-#                                                 develop (project citely-admin). It
-#                                                 calls each environment's own API.
-# Separate addresses keep dev and prod apart in the browser too: each has its
-# own storage, so signing in to one never touches the other. Old
-# citelyapp.tech/dev/ links forward to the same page on dev.citelyapp.tech.
+# A merge to main publishes the websites that follow main, all on Cloudflare Pages:
+#   dev  (review) https://dev.citelyapp.tech/   (project citely-dev, free plan; private, behind a password)
+#   hack (judges) https://hack.citelyapp.tech/  (project citely-hack). Published only while that project exists:
+#                                               scripts/hack_env.sh creates it, the Delete hack environment workflow
+#                                               removes it.
+#   admin         https://admin.citelyapp.tech/ (project citely-admin). It calls each environment's own API.
+# The prod website (https://citelyapp.tech/, GitHub Pages) is NOT published here: only a promotion publishes it, built
+# from the promoted commit (promote.yml), so it always matches the prod API.
+# Separate addresses keep dev and prod apart in the browser too: each has its own storage, so signing in to one never
+# touches the other.
 #
-# GitHub Pages publishes exactly ONE artifact per repository, so both
-# environments have to be produced in the same run — you cannot update one
-# without republishing the other. That is why this workflow checks out both
-# branches and builds each from its own source: prod always reflects `main`
-# and dev always reflects `develop`, whichever branch triggered the run.
-#
-# Consequence worth understanding: a push to develop does republish prod, but
-# it rebuilds prod *from main*, so the live content only changes when main
-# changes. Merging to main is the promotion step — nothing ships to prod
-# merely because dev moved — and a merge to main runs this workflow too, so
-# prod's site updates by itself, with no manual run.
-#
-# Each environment points at its own backend on the Oracle VM (repository
-# variables DEV_API_BASE_URL / PROD_API_BASE_URL):
-#   dev  -> https://dev-api.citelyapp.tech     prod -> https://api.citelyapp.tech
-# See docs/deployment.md.
-#
-# The custom domain (repo Settings -> Pages -> citelyapp.tech) puts prod at
-# the site ROOT, not under /private-rag-core/ anymore — hence BASE_PATH is
-# empty for prod below and just /dev for dev, not /private-rag-core/dev.
+# Each environment points at its own backend on the Oracle VM (repository variables DEV_API_BASE_URL /
+# PROD_API_BASE_URL): dev -> https://dev-api.citelyapp.tech. See docs/deployment.md.
 
 on:
   push:
-    branches: [develop, main]
+    branches: [main]
     paths:
       - 'Citely-Modernist-Next-Final/**'
       - '.github/workflows/deploy-frontend.yml'
@@ -49,80 +26,15 @@ permissions:
   contents: read
 
 concurrency:
-  group: pages
+  group: dev-sites
   cancel-in-progress: true
 
 jobs:
-  # Production: only main's code runs here, and nothing here holds the Cloudflare token.
-  prod-site:
-    name: Build production (from main)
-    runs-on: ubuntu-latest
-    timeout-minutes: 20      # backstop: a normal run builds in 4-5 minutes
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout main (prod source)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: main
-          path: prod-src
-
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: prod-src/Citely-Modernist-Next-Final/package-lock.json
-
-      - name: Build prod bundle (from main)
-        working-directory: prod-src/Citely-Modernist-Next-Final
-        env:
-          NEXT_PUBLIC_API_BASE_URL: ${{ vars.PROD_API_BASE_URL || vars.NEXT_PUBLIC_API_BASE_URL }}
-          # Original Office readers are part of the production release.
-          NEXT_PUBLIC_VIEWER_DOCX: 'true'
-          NEXT_PUBLIC_VIEWER_XLSX: 'true'
-          NEXT_PUBLIC_VIEWER_PPTX: 'true'
-          NEXT_PUBLIC_VIEWER_PDF: 'true'
-          NEXT_PUBLIC_SITE_URL: https://citelyapp.tech
-          # Cloudflare Turnstile on sign-up (public key; empty = widget hidden).
-          NEXT_PUBLIC_TURNSTILE_SITE_KEY: ${{ vars.PROD_TURNSTILE_SITE_KEY || vars.TURNSTILE_SITE_KEY }}
-          BASE_PATH: ''
-          # GitHub OAuth Apps allow exactly one callback URL each, which is why
-          # there are separate PROD/DEV apps — so unlike the API URL, this is
-          # NOT the same value in both builds.
-          NEXT_PUBLIC_GITHUB_CLIENT_ID: ${{ vars.PROD_GITHUB_CLIENT_ID }}
-          # Prod's own Google client once PROD_GOOGLE_CLIENT_ID is set; until then the shared one
-          # (docs/SECRET-INVENTORY.md: prod and dev must not share it).
-          NEXT_PUBLIC_GOOGLE_CLIENT_ID: ${{ vars.PROD_GOOGLE_CLIENT_ID || vars.GOOGLE_CLIENT_ID }}
-          # Cloudflare Web Analytics site token (public; one site per address).
-          NEXT_PUBLIC_CF_BEACON_TOKEN: ${{ vars.CF_BEACON_PROD }}
-        run: |
-          npm ci
-          npm run build
-
-      - name: Assemble the Pages site
-        run: |
-          mkdir -p site
-          cp -r prod-src/Citely-Modernist-Next-Final/out/. site/
-          # Old citelyapp.tech/dev/... links (the page list comes from this main build, never from develop's code): a small page at each former path
-          # that forwards to the same page (query and #hash kept) on the new
-          # address. Search engines see a canonical link and noindex.
-          node prod-src/Citely-Modernist-Next-Final/scripts/dev-redirects.mjs prod-src/Citely-Modernist-Next-Final/out site/dev https://dev.citelyapp.tech
-          # .nojekyll stops Pages' Jekyll pass from dropping _next/ — the
-          # directory holding every JS and CSS asset Next.js emits.
-          touch site/.nojekyll
-          echo "--- top level ---"; ls site | head
-          echo "--- dev ---"; ls site/dev | head
-
-      - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
-        with:
-          path: site
-
-  # Dev, hack and the admin console: develop's code runs here, so this job can publish to those
+  # Dev, hack and the admin console: main's code as merged runs here, so this job can publish to those
   # Cloudflare projects and nothing else. It cannot publish GitHub Pages (production) and has no part in
   # the artifact production serves.
-  develop-sites:
-    name: Build and publish dev, hack and admin (from develop)
+  dev-sites:
+    name: Build and publish dev, hack and admin (from main)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -130,10 +42,9 @@ jobs:
     outputs:
       hack: ${{ steps.hack.outputs.present }}
     steps:
-      - name: Checkout develop (dev source)
+      - name: Checkout the merged commit (dev source)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: develop
           path: dev-src
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
@@ -151,7 +62,7 @@ jobs:
         working-directory: dev-src/.github/tools/wrangler
         run: npm ci --no-audit --no-fund
 
-      - name: Build dev bundle (from develop)
+      - name: Build dev bundle (from main)
         working-directory: dev-src/Citely-Modernist-Next-Final
         env:
           NEXT_PUBLIC_API_BASE_URL: ${{ vars.DEV_API_BASE_URL }}
@@ -212,7 +123,7 @@ jobs:
             *)   echo "::error::Could not tell whether the hack environment exists (Cloudflare answered HTTP $code)"; exit 1 ;;
           esac
 
-      - name: Build hack bundle (from develop)
+      - name: Build hack bundle (from main)
         if: steps.hack.outputs.present == 'true'
         working-directory: dev-src/Citely-Modernist-Next-Final
         env:
@@ -252,7 +163,7 @@ jobs:
           done
           echo "::error::Publishing to citely-hack failed three times"; exit 1
 
-      - name: Build the admin console (from develop)
+      - name: Build the admin console (from main)
         # Same source as dev, built a second time as the admin site: its home
         # page is the console, which signs in to each environment's API
         # separately. Built after the dev site is published and assembled,
@@ -290,35 +201,11 @@ jobs:
           done
           echo "::error::Publishing to citely-admin failed three times"; exit 1
 
-  deploy:
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15      # backstop: publishing and the smoke test normally take about a minute
-    needs: [prod-site, develop-sites]
-    # The only job that may publish GitHub Pages. It checks out and runs no code at all.
-    permissions:
-      pages: write
-      id-token: write
-    steps:
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5
-
-      - name: Smoke test both environments
-        # A green deploy step doesn't prove either URL actually serves.
-        #
-        # Plain HTTP, not HTTPS: right after the custom domain is first
-        # configured, GitHub hasn't issued its Let's Encrypt cert yet, and
-        # https_enforced is off until it has — an HTTPS probe here would fail
-        # on the handshake, not on anything this deploy actually broke. Once
-        # the cert is confirmed (see docs/deployment.md), flip this to https
-        # and enable "Enforce HTTPS" in Settings -> Pages.
+      - name: Smoke test the dev websites
+        # A green publish doesn't prove the address actually serves.
         run: |
-          BASE="http://citelyapp.tech"
-          urls="$BASE/ $BASE/dev/ https://dev.citelyapp.tech/ https://citely-dev.pages.dev/ https://admin.citelyapp.tech/"
-          [ "${{ needs.develop-sites.outputs.hack }}" = "true" ] && urls="$urls https://hack.citelyapp.tech/"
+          urls="https://dev.citelyapp.tech/ https://citely-dev.pages.dev/ https://admin.citelyapp.tech/"
+          [ "${{ steps.hack.outputs.present }}" = "true" ] && urls="$urls https://hack.citelyapp.tech/"
           for url in $urls; do
             # Dev is private (Citely-Modernist-Next-Final/functions/_middleware.js): both of its
             # addresses must ask for a password. A 200 means the secret is missing and dev is open.

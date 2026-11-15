@@ -4,7 +4,7 @@
 |---|---|---|
 | **Frontend** | `https://dev.citelyapp.tech/` (Cloudflare Pages) | `https://citelyapp.tech/` (GitHub Pages) |
 | **Backend** | `https://dev-api.citelyapp.tech` | `https://api.citelyapp.tech` |
-| **Built from** | `develop` | `main` |
+| **Built from** | every merge to `main` | a commit on `main`, by a **Promote to prod** run |
 
 Both backends run side by side on one **Oracle Cloud Infrastructure** Always
 Free VM in **eu-frankfurt-1 (Frankfurt, Germany)**, each with its own data
@@ -31,23 +31,27 @@ Name.com — 4 apex A-records to GitHub's Pages IPs, plus a `www` CNAME to
 `<owner>.github.io.` (kept for anyone who types `www.`; GitHub redirects it to
 the apex).
 
-## How the frontends are published
+## How a change reaches dev and prod (one branch: `main`)
 
-GitHub Pages publishes exactly **one artifact per repository**, so a single
-workflow run (`deploy-frontend.yml`) checks out `main` and `develop`
-separately and builds each from its own source: prod from `main` for GitHub
-Pages, dev (and the admin console) from `develop` for Cloudflare Pages. Old
-`citelyapp.tech/dev/` links forward to the same page on `dev.citelyapp.tech`.
+1. **Pull request into `main`.** The required checks run (backend, frontend, image, dependency audit), plus the secret
+   scan and workflow lint. Nothing deploys.
+2. **Merge.** Dev updates itself: the backend (`deploy-oracle.yml`, target `dev`) when the image or deploy files
+   changed, and the dev, admin and hack websites (`deploy-frontend.yml`, Cloudflare Pages). A healthy dev marks the
+   release (image by digest plus deploy files) `dev-approved`. Prod does not change.
+3. **Promote.** Actions → **Promote to prod** → Run workflow (on `main`). Leave *commit* empty to promote what dev runs
+   now, or give a full commit id from `main`. *Dry run* is ticked by default: it checks everything up to the signed
+   release on the prod runner and deploys nothing. Untick it to deploy. The run:
+   - refuses a commit that is not on `main`, whose CI run on `main` is not green, whose release is not `dev-approved`
+     and signed, or that is older than what prod runs (unless *rollback* is ticked);
+   - deploys the backend from that release (`deploy.sh` puts the previous version back by itself if prod does not
+     come up healthy);
+   - then builds the prod website from the same commit and publishes it (`prod-site.yml`, GitHub Pages), so the site
+     and the API always come from one commit.
+4. **Roll back.** Run **Promote to prod** with the older commit and *rollback* ticked. Running a promotion again for the
+   same commit is safe.
 
-The consequence to understand: a push to `develop` *does* republish prod — but
-it rebuilds prod **from `main`**, so live content only changes when `main`
-changes. **Merging to `main` is the promotion step.** Nothing reaches prod
-merely because dev moved.
-
-The backend follows the same merges (`deploy-oracle.yml`): a merge to
-`develop` deploys dev, and a merge to `main` deploys prod, using only a release
-(the image together with the deploy files) whose dev deploy came up healthy
-(`deploy/oracle/README.md`, "How changes reach the VM").
+GitHub Pages publishes one artifact per repository, so the prod website build also carries the old
+`citelyapp.tech/dev/` links, which forward to the same page on `dev.citelyapp.tech`.
 
 ---
 
@@ -164,14 +168,15 @@ callback registrations, and the backend secrets to all agree.
 
 ## Pipeline gates (what stops a bad change, and what to run to check)
 
-Local branch to dev to prod, with the gate at each step. Nothing is run by hand after the merge click.
-
 | Step | What must hold | Enforced by |
 |---|---|---|
 | Local, before a pull request | the full backend and browser suites; the secret scan with CI's gitleaks (`scripts/local-secret-scan.sh`) | you (nothing can force this) |
-| Pull request into `develop` or `main` | `Backend tests`, `Frontend typecheck + build`, `Docker image builds` **and `Dependency audit`** pass; the branch is up to date; conversations resolved; no force push; admins included | branch protection (`.github/repo-policy.json`) |
-| Merge to `develop` | the same checks, unless the push is exactly a merged pull request that already passed them; then the dev deploy builds and pushes the image and writes the signed release record | `ci.yml` (`deploy-dev` waits for the tests, the frontend checks and the audit; a failed one stops it, one left out because the pull request passed it does not) |
-| Merge to `main` | prod takes only a release that dev approved (same image hash and deploy-file hash, signature verified), by the digest its record names; it rolls back by itself if prod does not come up | `ci.yml` (`deploy-prod`, same waiting), `deploy-oracle.yml`, `.github/scripts/release.py` |
+| Pull request into `main` | `Backend tests`, `Frontend typecheck + build`, `Docker image builds` **and `Dependency audit`** pass; the branch is up to date; conversations resolved; no force push; admins included | branch protection (`.github/repo-policy.json`) |
+| Merge to `main` | the same checks, unless the push is exactly a merged pull request that already passed them; then the dev deploy builds and pushes the image and writes the signed release record | `ci.yml` (`deploy-dev` waits for the tests, the frontend checks and the audit; a failed one stops it, one left out because the pull request passed it does not) |
+| Promote to prod | the commit is on `main` and its CI run there is green (`.github/scripts/promote.py`); its release is `dev-approved` and signed (checked again on the prod runner right before deploying); not older than live unless *rollback*; prod rolls back by itself if unhealthy; the website follows only a successful backend deploy of the same commit | `promote.yml`, `deploy-oracle.yml`, `.github/scripts/release.py`, `prod-site.yml` |
+
+There is no second long-lived branch, so there is no promotion pull request, no sync pull request, and `main` is never
+"ahead" of anything. Prod changes only when someone with write access runs **Promote to prod**.
 
 Two things no workflow can enforce are written in `.github/repo-policy.json` and compared with the live repository by
 one read-only command:
@@ -182,13 +187,14 @@ Run it after changing any repository setting, and now and then. A setting change
 the same pull request (a test keeps the file consistent with the job names in `ci.yml`).
 
 **Known limits, on purpose and written down:**
-- The only human gate on prod is the merge click into `main`. GitHub refuses a required reviewer for the `oracle-prod`
-  environment on this plan (HTTP 422), and a second reviewer would be the same person anyway. The checks, the
-  dev-approved signed release and the automatic rollback stand behind that click. If the plan changes, add the reviewer
-  and set `required_reviewers` to 1 in the policy.
-- The prod website (GitHub Pages) is built from `main` by its own workflow and is not held back by a failing check on that
-  push; what keeps it safe is that a change reaches `main` only through a pull request whose required checks passed.
-- An emergency fix that cannot wait for a failing audit (a new advisory) is deployed with a manual run of "Deploy
-  backend to Oracle" (Actions, Run workflow), which still takes only a dev-approved release in prod.
+- The human gate on prod is starting the **Promote to prod** run. GitHub refuses a required reviewer for the
+  `oracle-prod` environment on this plan (HTTP 422), and a second reviewer would be the same person anyway. The checks,
+  the dev-approved signed release and the automatic rollback stand behind that click. If the plan changes, add the
+  reviewer and set `required_reviewers` to 1 in the policy.
+- The workflow file that runs a promotion is `main`'s current one (that is how GitHub runs workflows); the deploy files
+  and scripts it deploys with are the promoted commit's, which its release key covers.
+- The registry keeps a `dev-approved` release only while it is newer than the newest promotion; one passed over is
+  cleaned up after 14 days like any other (`release.py cleanup-plan`). Promoting a release that old fails safely: its
+  record is gone, so prod refuses it.
 - The policy check needs someone who administers the repository (`gh` signed in); a scheduled run would need a token with
   the Administration (read) permission, which is an owner step (`docs/OWNER-STEPS.md`).
