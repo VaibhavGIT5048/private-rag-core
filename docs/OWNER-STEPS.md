@@ -109,8 +109,8 @@ Repository on github.com, **Settings**.
    - **Required reviewers:** tick it, add yourself, Save. (A prod deploy now waits for your Approve click.)
    - **Deployment branches and tags:** *Selected branches and tags*, add `main`.
    - **Environment secrets:** add `CLOUDFLARE_ANALYTICS_TOKEN` (the prod token) and `UPTIMEROBOT_READONLY_KEY`.
-2. **Environments, `oracle-dev`:** *Deployment branches*: `develop` only. **Environment secrets:** `CLOUDFLARE_ANALYTICS_TOKEN` (the dev token).
-3. **Branches, Add branch ruleset** for `main` and again for `develop`: require a pull request before merging, require status checks
+2. **Environments, `oracle-dev`:** *Deployment branches*: `main` only (one branch since 2026-11-15; prod changes only by *Promote to prod*). **Environment secrets:** `CLOUDFLARE_ANALYTICS_TOKEN` (the dev token).
+3. **Branches, Add branch ruleset** for `main`: require a pull request before merging, require status checks
    (Backend tests, Frontend typecheck + build, Docker image builds, Dependency audit, Detect changes), block force pushes, restrict deletions.
 4. **Actions, General, Fork pull request workflows from outside collaborators:** *Require approval for all outside collaborators*.
 5. **Secrets and variables, Actions:** delete the repository-level `CLOUDFLARE_ANALYTICS_TOKEN` and `UPTIMEROBOT_READONLY_KEY` once the

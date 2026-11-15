@@ -1,0 +1,102 @@
+name: Promote to prod
+
+# The only way production changes. Started by hand (Actions → Promote to prod → Run workflow, on main) by someone with
+# write access; nothing starts it on its own.
+#
+#   1. verify   the commit is on main and its CI run on main finished green (.github/scripts/promote.py), using main's own
+#               checkout: nothing of the commit runs before this. Without a commit, it takes main's newest commit
+#               (what dev runs once its CI run, which includes the dev deploy, is green).
+#   2. backend  deploy-oracle.yml for prod: only that commit's release if it is dev-approved and signed, by the digest its
+#               record names, never older than what is live unless `rollback` is ticked; deploy.sh rolls back by itself.
+#   3. site     prod-site.yml: the prod website built from the same commit, published only after the backend succeeded.
+#
+# `dry_run` (ticked by default) runs 1 and 2 up to and including the signed release check on the prod runner, then
+# stops: nothing is deployed, nothing is published. Untick it to deploy.
+# Running it again for the same commit is safe (the release moves promoted -> promoted, the site is rebuilt the same).
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: 'Commit to promote (full id). Empty: main''s newest commit (its CI run must be green).'
+        type: string
+        required: false
+        default: ''
+      dry_run:
+        description: 'Only check (up to the signed release); deploy nothing'
+        type: boolean
+        default: true
+      rollback:
+        description: 'Allow a commit older than the one prod runs (going back)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  # One promotion at a time; a second one waits, and none is cancelled halfway.
+  group: promote-prod
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Check the commit (on main, CI green)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read        # the commit's CI runs
+    outputs:
+      commit: ${{ steps.verify.outputs.commit }}
+    steps:
+      - name: Started from main only
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Run Promote to prod from main (this run: $GITHUB_REF)"
+          exit 1
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0       # main's whole history: is the commit on it?
+
+      - name: Which commit, and may prod take it
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_COMMIT: ${{ inputs.commit }}
+        run: |
+          COMMIT=$(python3 .github/scripts/promote.py verify "$INPUT_COMMIT")
+          echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Promote to prod"
+            echo "Commit: \`$COMMIT\` (on main, CI green)"
+            echo "Dry run: ${{ inputs.dry_run }} · Rollback allowed: ${{ inputs.rollback }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  backend:
+    name: Backend
+    needs: verify
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/deploy-oracle.yml
+    with:
+      target: prod
+      commit: ${{ needs.verify.outputs.commit }}
+      dry_run: ${{ inputs.dry_run }}
+      rollback: ${{ inputs.rollback }}
+    secrets: inherit
+
+  site:
+    name: Website
+    needs: [verify, backend]
+    if: ${{ !inputs.dry_run }}
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/prod-site.yml
+    with:
+      commit: ${{ needs.verify.outputs.commit }}
+    secrets: inherit

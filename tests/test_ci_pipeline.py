@@ -1,6 +1,6 @@
 """The rules the CI/CD pipeline must keep (.github/workflows/, deploy/oracle/deploy.sh):
-merges deploy by themselves (develop → dev, main → prod), prod only takes an image that
-already ran on dev, nothing a pull request contains runs on the VM, a secret anywhere
+one branch: a merge to main deploys dev by itself, prod changes only by an explicit "Promote to prod" run that takes a
+commit already on main whose release ran on dev, nothing a pull request contains runs on the VM, a secret anywhere
 fails the change, and a deploy that is not healthy is rolled back."""
 import re
 import unittest
@@ -26,27 +26,35 @@ class MergesDeployByThemselves(unittest.TestCase):
     def setUp(self):
         self.ci = workflow("ci.yml")
 
-    def test_ci_runs_for_pull_requests_and_for_merges_to_develop_and_main(self):
+    def test_ci_runs_for_pull_requests_and_for_merges_to_main_only(self):
         self.assertIn("pull_request", self.ci["on"])
-        self.assertEqual(sorted(self.ci["on"]["push"]["branches"]), ["develop", "main"])
+        self.assertEqual(self.ci["on"]["push"]["branches"], ["main"])
 
-    def test_develop_deploys_dev_and_main_deploys_prod_on_oracle(self):
+    def test_a_merge_to_main_deploys_dev_and_nothing_in_ci_deploys_prod(self):
         jobs = self.ci["jobs"]
-        for job, branch, target in (("deploy-dev", "develop", "dev"), ("deploy-prod", "main", "prod")):
-            self.assertEqual(jobs[job]["uses"], "./.github/workflows/deploy-oracle.yml", job)
-            self.assertEqual(jobs[job]["with"]["target"], target, job)
-            condition = flat(jobs[job]["if"])
-            self.assertIn(f"github.ref == 'refs/heads/{branch}'", condition, job)
-            self.assertIn("github.event_name == 'push'", condition, job)
-            self.assertIn("needs.changes.outputs.deploy == 'true'", condition, job)
-            self.assertIn("needs.backend-tests.result == 'success'", condition, job)
+        dev = jobs["deploy-dev"]
+        self.assertEqual(dev["uses"], "./.github/workflows/deploy-oracle.yml")
+        self.assertEqual(dev["with"]["target"], "dev")
+        self.assertEqual(dev["with"]["commit"], "${{ github.sha }}")
+        condition = flat(dev["if"])
+        self.assertIn("github.ref == 'refs/heads/main'", condition)
+        self.assertIn("github.event_name == 'push'", condition)
+        self.assertIn("needs.changes.outputs.deploy == 'true'", condition)
+        self.assertIn("needs.backend-tests.result == 'success'", condition)
+        self.assertNotIn("deploy-prod", jobs)                         # prod: only promote.yml
+        for name, job in jobs.items():
+            self.assertNotEqual((job.get("with") or {}).get("target"), "prod", name)
 
     def test_nothing_deploys_to_azure_any_more(self):
         for name, job in self.ci["jobs"].items():
             self.assertNotEqual(job.get("uses"), "./.github/workflows/deploy-backend.yml", name)
 
-    def test_the_websites_follow_merges_to_develop_and_main(self):
-        self.assertEqual(sorted(workflow("deploy-frontend.yml")["on"]["push"]["branches"]), ["develop", "main"])
+    def test_the_dev_websites_follow_merges_to_main_and_the_prod_website_never_does(self):
+        frontend = workflow("deploy-frontend.yml")
+        self.assertEqual(frontend["on"]["push"]["branches"], ["main"])
+        text = (WORKFLOWS / "deploy-frontend.yml").read_text()
+        self.assertNotIn("upload-pages-artifact", text)               # the prod site is published only by a promotion
+        self.assertNotIn("deploy-pages", text)
 
     def test_the_required_checks_keep_their_names(self):
         # Branch protection on main requires these three by name.
@@ -85,7 +93,7 @@ class ActionsMinutesAreNotWasted(unittest.TestCase):
         self.assertIn("needs.changes.outputs.frontend == 'true' && needs.changes.outputs.verified != 'true'", frontend)
 
     def test_a_deploy_accepts_tests_that_were_left_out_but_never_failed_ones(self):
-        for job in ("deploy-dev", "deploy-prod"):
+        for job in ("deploy-dev",):
             condition = flat(self.ci["jobs"][job]["if"])
             self.assertIn("(needs.backend-tests.result == 'success' || needs.backend-tests.result == 'skipped')", condition, job)
             self.assertNotIn("'failure'", condition, job)
@@ -173,11 +181,11 @@ class DeployToolsRunOnTheirNode(unittest.TestCase):
         lock = json.loads((ROOT / ".github" / "tools" / "wrangler" / "package-lock.json").read_text())
         engines = lock["packages"]["node_modules/wrangler"]["engines"]["node"]          # e.g. ">=22.0.0"
         minimum = int(re.match(r">=\s*(\d+)", engines).group(1))
-        self.assertGreaterEqual(self.node_major("deploy-frontend.yml", "develop-sites"), minimum, engines)
+        self.assertGreaterEqual(self.node_major("deploy-frontend.yml", "dev-sites"), minimum, engines)
 
     def test_ci_checks_the_site_on_the_node_that_deploys_it(self):
-        self.assertEqual(self.node_major("ci.yml", "frontend-checks"), self.node_major("deploy-frontend.yml", "develop-sites"))
-        self.assertEqual(self.node_major("deploy-frontend.yml", "prod-site"), self.node_major("deploy-frontend.yml", "develop-sites"))
+        self.assertEqual(self.node_major("ci.yml", "frontend-checks"), self.node_major("deploy-frontend.yml", "dev-sites"))
+        self.assertEqual(self.node_major("prod-site.yml", "build"), self.node_major("deploy-frontend.yml", "dev-sites"))
 
 
 class TheDevSiteIsPrivate(unittest.TestCase):
@@ -186,7 +194,7 @@ class TheDevSiteIsPrivate(unittest.TestCase):
     is deployed from and the deploy's own check that dev answers 401 must not drift."""
 
     def setUp(self):
-        self.steps = workflow("deploy-frontend.yml")["jobs"]["develop-sites"]["steps"]
+        self.steps = workflow("deploy-frontend.yml")["jobs"]["dev-sites"]["steps"]
 
     def test_dev_is_published_from_the_folder_that_holds_the_gate(self):
         publish = next(s for s in self.steps if s.get("name", "").startswith("Publish dev to Cloudflare Pages"))
@@ -194,7 +202,7 @@ class TheDevSiteIsPrivate(unittest.TestCase):
         self.assertTrue((ROOT / folder / "functions" / "_middleware.js").is_file(), folder)
 
     def test_the_smoke_test_fails_the_deploy_if_dev_is_open(self):
-        smoke = next(s for s in workflow("deploy-frontend.yml")["jobs"]["deploy"]["steps"] if s.get("name", "").startswith("Smoke test"))["run"]
+        smoke = next(s for s in self.steps if s.get("name", "").startswith("Smoke test"))["run"]
         self.assertIn("https://dev.citelyapp.tech/", smoke)
         self.assertIn("https://citely-dev.pages.dev/", smoke)             # the second public address
         self.assertRegex(smoke, r"want=401")
@@ -265,13 +273,13 @@ class NoDeployWithoutEveryCheck(unittest.TestCase):
         self.ci = workflow("ci.yml")
 
     def test_a_deploy_needs_the_tests_the_frontend_checks_and_the_audit(self):
-        for job in ("deploy-dev", "deploy-prod"):
+        for job in ("deploy-dev",):
             needs = self.ci["jobs"][job]["needs"]
             for dependency in ("changes", "backend-tests", "frontend-checks", "dependency-audit"):
                 self.assertIn(dependency, needs, f"{job} must wait for {dependency}")
 
     def test_a_failed_or_cancelled_check_stops_the_deploy_and_a_left_out_one_does_not(self):
-        for job in ("deploy-dev", "deploy-prod"):
+        for job in ("deploy-dev",):
             condition = flat(self.ci["jobs"][job]["if"])
             for check in ("backend-tests", "frontend-checks"):
                 self.assertIn(f"(needs.{check}.result == 'success' || needs.{check}.result == 'skipped')", condition, f"{job} {check}")
@@ -300,8 +308,9 @@ class RepositoryPolicyIsWrittenDown(unittest.TestCase):
             for check in rules["required_checks"]:
                 self.assertIn(check, self.names, f"{branch}: {check} is not a CI job name")
 
-    def test_both_branches_require_the_dependency_audit_and_the_three_original_checks(self):
-        for branch in ("develop", "main"):
+    def test_main_is_the_one_branch_and_requires_the_dependency_audit_and_the_three_original_checks(self):
+        self.assertEqual(set(self.policy["branches"]), {"main"})
+        for branch in ("main",):
             required = set(self.policy["branches"][branch]["required_checks"])
             self.assertEqual(required, {"Backend tests", "Frontend typecheck + build", "Docker image builds", "Dependency audit"}, branch)
 
@@ -317,13 +326,14 @@ class RepositoryPolicyIsWrittenDown(unittest.TestCase):
         prod = envs["oracle-prod"]
         self.assertTrue(prod["required_reviewers"] >= 1 or "refused" in prod.get("required_reviewers_note", ""))
         self.assertEqual(envs["oracle-prod"]["branches"], ["main"])
-        self.assertEqual(envs["oracle-dev"]["branches"], ["develop"])
+        self.assertEqual(envs["oracle-dev"]["branches"], ["main"])
+        self.assertEqual(envs["github-pages"]["branches"], ["main"])     # the prod website: published from main's runs only
 
     def test_the_environments_are_the_ones_the_deploy_workflow_uses(self):
         deploy = workflow("deploy-oracle.yml")
         used = flat(deploy["jobs"]["deploy"]["environment"])
         self.assertIn("oracle-${{ inputs.target }}", used)
-        self.assertEqual(set(self.policy["environments"]), {"oracle-dev", "oracle-prod"})
+        self.assertEqual(set(self.policy["environments"]), {"oracle-dev", "oracle-prod", "github-pages"})
 
     def test_nothing_merges_by_itself(self):
         self.assertFalse(self.policy["auto_merge"])
@@ -345,6 +355,108 @@ class TheLocalSecretScanIsTheOneCiRuns(unittest.TestCase):
         self.assertIn("-c .gitleaks.toml", local)
         self.assertNotIn(version, local)                    # never a second copy of the version to forget
         self.assertIn("set -euo pipefail", local)
+
+
+class ProdChangesOnlyByAPromotion(unittest.TestCase):
+    """promote.yml is the only way prod changes: an explicit run, by someone with write access, that takes a commit
+    already on main (its CI green; promote.py), deploys its dev-approved signed release (deploy-oracle.yml) and then
+    publishes the prod website built from that same commit (prod-site.yml)."""
+    def setUp(self):
+        self.promote = workflow("promote.yml")
+        self.jobs = self.promote["jobs"]
+
+    def test_it_is_started_by_hand_only_and_checks_by_default(self):
+        self.assertEqual(set(self.promote["on"]), {"workflow_dispatch"})
+        inputs = self.promote["on"]["workflow_dispatch"]["inputs"]
+        self.assertIs(inputs["dry_run"]["default"], True)             # a deploy is a deliberate untick
+        self.assertIs(inputs["rollback"]["default"], False)
+        self.assertEqual(inputs["commit"].get("default", ""), "")    # empty: what dev runs now
+
+    def test_the_commit_is_checked_before_anything_of_it_runs(self):
+        verify = self.jobs["verify"]
+        runs = flat(verify["steps"])
+        self.assertIn(".github/scripts/promote.py verify", runs)
+        self.assertIn("github.ref != 'refs/heads/main'", runs)       # started from main only
+        self.assertNotIn("ref:", flat([s.get("with", {}) for s in verify["steps"]]))   # main's own scripts, never the commit's
+
+    def test_the_backend_is_the_release_deploy_for_prod_of_exactly_the_checked_commit(self):
+        backend = self.jobs["backend"]
+        self.assertEqual(backend["uses"], "./.github/workflows/deploy-oracle.yml")
+        self.assertEqual(backend["needs"], "verify")
+        self.assertEqual(backend["with"]["target"], "prod")
+        self.assertEqual(backend["with"]["commit"], "${{ needs.verify.outputs.commit }}")
+        self.assertEqual(backend["with"]["dry_run"], "${{ inputs.dry_run }}")
+        self.assertEqual(backend["with"]["rollback"], "${{ inputs.rollback }}")
+
+    def test_the_website_follows_only_a_successful_real_backend_deploy_of_the_same_commit(self):
+        site = self.jobs["site"]
+        self.assertEqual(site["uses"], "./.github/workflows/prod-site.yml")
+        self.assertIn("backend", site["needs"])
+        self.assertIn("!inputs.dry_run", flat(site["if"]))
+        self.assertEqual(site["with"]["commit"], "${{ needs.verify.outputs.commit }}")
+
+    def test_two_promotions_never_run_at_once_and_none_is_cancelled_halfway(self):
+        self.assertIs(self.promote["concurrency"]["cancel-in-progress"], False)
+
+    def test_only_promote_yml_calls_the_prod_website_or_targets_prod(self):
+        for path in WORKFLOWS.glob("*.yml"):
+            text = path.read_text()
+            if path.name != "promote.yml":
+                self.assertNotIn("prod-site.yml", text, path.name)
+                self.assertNotRegex(text, r"target:\s*prod\b", path.name)
+
+    def test_the_deploy_workflow_cannot_be_started_by_hand_any_more(self):
+        self.assertEqual(set(workflow("deploy-oracle.yml")["on"]), {"workflow_call"})
+
+
+class TheDeployTakesTheReleaseCommitNotMainsTip(unittest.TestCase):
+    """In a promotion run github.sha is main's tip; what is deployed is the commit being promoted."""
+    def setUp(self):
+        self.oracle = workflow("deploy-oracle.yml")
+        self.inputs = self.oracle["on"]["workflow_call"]["inputs"]
+        self.image = self.oracle["jobs"]["image"]["steps"]
+        self.deploy = self.oracle["jobs"]["deploy"]
+
+    def test_it_takes_a_commit_and_may_dry_run_or_roll_back(self):
+        self.assertTrue(self.inputs["commit"]["required"])
+        self.assertIs(self.inputs["dry_run"]["default"], False)
+        self.assertIs(self.inputs["rollback"]["default"], False)
+
+    def test_the_image_job_checks_the_commit_is_on_main_before_switching_to_it(self):
+        names = [s.get("name", "") for s in self.image]
+        on_main = next(i for i, n in enumerate(names) if n.startswith("The commit is on main"))
+        switch = next(i for i, n in enumerate(names) if n.startswith("Switch to the commit"))
+        tag = next(i for i, s in enumerate(self.image) if s.get("id") == "tag")
+        self.assertLess(on_main, switch)
+        self.assertLess(switch, tag)                                  # the tag and the release key are the commit's
+        step = self.image[on_main]
+        self.assertIn("merge-base --is-ancestor", step["run"])
+        self.assertIn("refs/heads/main", step["run"])
+        checkout = next(s for s in self.image if str(s.get("uses", "")).startswith("actions/checkout"))
+        self.assertEqual(checkout["with"]["fetch-depth"], 0)
+        for s in self.image + self.deploy["steps"]:
+            self.assertNotIn("${{ inputs.commit }}", str(s.get("run", "")), s.get("name"))   # passed in as env, never pasted into a script
+
+    def test_the_deploy_job_runs_the_commits_deploy_files_and_labels_the_commit(self):
+        checkout = next(s for s in self.deploy["steps"] if str(s.get("uses", "")).startswith("actions/checkout"))
+        self.assertEqual(checkout["with"]["ref"], "${{ inputs.commit }}")
+        run = next(s for s in self.deploy["steps"] if "deploy.sh" in str(s.get("run", "")))
+        self.assertEqual(run["env"]["DEPLOYED_COMMIT"], "${{ inputs.commit }}")
+        self.assertNotIn("github.sha", flat(self.deploy))
+
+    def test_an_older_commit_fails_a_prod_deploy_unless_it_is_a_rollback(self):
+        guard = next(s for s in self.deploy["steps"] if s.get("id") == "guard")
+        self.assertIn("!inputs.rollback", flat(guard["if"]))
+        self.assertEqual(guard["env"]["COMMIT"], "${{ inputs.commit }}")   # passed in, never pasted into the script
+        self.assertIn("$LIVE...$COMMIT", guard["run"])
+        self.assertIn("exit 1", guard["run"])                         # prod: a stale promotion is a mistake, not a skip
+
+    def test_a_dry_run_stops_after_the_signed_check(self):
+        steps = self.deploy["steps"]
+        signed = next(i for i, s in enumerate(steps) if "approved --signed" in str(s.get("run", "")))
+        for s in steps[signed + 1:]:
+            if s.get("name", "").startswith(("Deploy (rolls back", "Point the environment", "Approve or promote")):
+                self.assertIn("!inputs.dry_run", flat(s.get("if", "")), s["name"])
 
 
 class EveryJobHasATimeout(unittest.TestCase):
@@ -399,10 +511,10 @@ class DependencyAudit(unittest.TestCase):
         self.assertEqual(self.job["permissions"], {"contents": "read"})
         self.assertNotIn("secrets.", flat(self.job))
 
-    def test_runs_on_pull_requests_and_on_develop_and_main_pushes(self):
+    def test_runs_on_pull_requests_and_on_main_pushes(self):
         self.assertNotIn("if", self.job)   # always: the gate is cheap and a new advisory needs no code change
         self.assertIn("pull_request", self.ci["on"])
-        self.assertEqual(sorted(self.ci["on"]["push"]["branches"]), ["develop", "main"])
+        self.assertEqual(self.ci["on"]["push"]["branches"], ["main"])
 
 
 class AdminConsolePolicy(unittest.TestCase):
@@ -414,6 +526,6 @@ class AdminConsolePolicy(unittest.TestCase):
 
     def test_the_deployed_admin_site_is_built_with_npm_run_build_so_it_gets_the_policy(self):
         jobs = workflow("deploy-frontend.yml")["jobs"]
-        step = next(s for j in jobs.values() for s in j.get("steps", []) if s.get("name") == "Build the admin console (from develop)")
+        step = next(s for j in jobs.values() for s in j.get("steps", []) if s.get("name") == "Build the admin console (from main)")
         self.assertEqual(step["env"]["NEXT_PUBLIC_ADMIN_SITE"], "true")
         self.assertIn("npm run build", step["run"])

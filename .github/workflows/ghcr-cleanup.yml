@@ -4,7 +4,7 @@ name: Clean up old API images
 # with every pull request. What may go is decided by .github/scripts/release.py
 # (cleanup-plan), which owns the release states. Never deletes:
 #   - the image oracle-dev or oracle-prod points at (what the Oracle VM runs), nor those tags;
-#   - the image of a release that is dev-approved and waiting for prod, nor its record;
+#   - the image of a release that is dev-approved and waiting for prod (newer than the newest promotion), nor its record;
 #   - an image tagged latest, staging or hack, or buildcache / buildcache-arm64
 #     (the layers CI reuses to build quickly);
 #   - the 5 newest content-* images, the 5 newest release records and the 3 newest

@@ -354,6 +354,14 @@ means a likely problem not yet proven.
 
 ### 12. Release promotion in CI (backend, medium), fixed, local
 
+- **Now (2026-11-15): one branch, promotion by a run.** `develop` is retired. A merge to `main` deploys dev and approves
+  the release; prod changes only by **Promote to prod** (`promote.yml`), started by hand: the commit must be on `main`
+  with a green CI run (`.github/scripts/promote.py`), its release `dev-approved` and signed, never older than live
+  unless *rollback*; the prod website is built from the same commit afterwards (`prod-site.yml`). Dry run is the
+  default. This removed the merge-commit drift between `develop` and `main` (the sync pull requests) and the triple
+  test runs. Tests: `tests/test_promote.py`, `tests/test_ci_pipeline.py` (`ProdChangesOnlyByAPromotion`,
+  `TheDeployTakesTheReleaseCommitNotMainsTip`), `tests/test_workflow_trust.py`, `tests/test_release_promotion.py`
+  (cleanup of passed-over releases).
 - **Was:** GHCR tags `content-<hash>-arm64`, `<tag>-devok`, `oracle-dev`, `oracle-prod`; the tag hash covered only
   `APP prompts docker requirements-api.txt .dockerignore`. Verified faults: `-devok` certified the image, not the
   release, so changes to `deploy/oracle/*` reached prod on an older `-devok` even if their dev deploy failed; the tag and

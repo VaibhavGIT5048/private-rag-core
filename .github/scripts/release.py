@@ -3,7 +3,9 @@
 
 A release is the API image (by digest) together with the files the deploy runs it with. Its key comes from git:
     release-<hash of the image's files (image-tag.sh)>-<hash of DEPLOY_INPUTS>
-so a develop commit and its merge into main name the same release, and a change to a deploy file is a new release.
+so every commit with the same image and deploy files names the same release, and a change to a deploy file is a new
+release. One branch (main): a merge deploys dev and approves the release; a "Promote to prod" run (promote.yml) deploys
+it to prod.
 
 Its state is ONE registry tag, the key itself: a tiny record image whose labels hold the release, its state and the
 image digest (a label-only image, because GHCR drops annotations on the Docker manifest lists our images use). A move
@@ -16,7 +18,7 @@ A new dev attempt withdraws any earlier approval of the same release at once, so
 `built`, which prod refuses; the next dev run of that release moves it on. Every other move must name the digest the
 record holds. Prod deploys only a dev-approved (or promoted) release, and only the digest its record names.
 Every record is signed (HMAC-SHA256 over release, state and digest) with RELEASE_SIGNING_KEY, a secret of the
-oracle-dev and oracle-prod environments, which GitHub gives only to jobs on develop and main. So only a real deploy
+oracle-dev and oracle-prod environments, which GitHub gives only to jobs running on main. So only a real deploy
 job can write a state, and prod's last check before deploy.sh (`approved --signed`) refuses any record that a
 workflow on another branch, or anyone with package write access, wrote by hand.
 The registry has no compare-and-set: moves of one environment are serialised by the workflow's concurrency group, and
@@ -170,7 +172,7 @@ def approved(release: str, digest: str | None = None, *, signed: bool = False) -
     try:
         state, held = read(release, verify=signed)
     except Refused as e:
-        raise Refused(f"{release} has not been approved on dev ({e}). Merge it to develop and let the dev deploy finish first.")
+        raise Refused(f"{release} has not been approved on dev ({e}). Merge it to main and let the dev deploy finish first.")
     if state not in DEPLOYABLE:
         raise Refused(f"{release} is {state}, not approved on dev: prod takes only a release whose dev deploy came up healthy.")
     if digest is not None and held != digest:
@@ -205,13 +207,17 @@ def cleanup_plan(versions: list[dict], now: datetime) -> list[dict]:
         for tag in tags(v):
             if tag in POINTERS:            # the pointer itself and the image it wraps
                 protected |= {v["name"]} | wrapped(tag)
-    records, waiting = [], set()
+    # A dev-approved release is waiting for prod only while it is newer than the newest release prod took: one approved
+    # before that was passed over and will never be promoted (one branch: most dev releases never go to prod).
+    records, waiting, promoted_seen = [], set(), False
     for v in newest:
         if tags(v) and all(RELEASE_RE.fullmatch(t) for t in tags(v)):
             records.append(v)
             for tag in tags(v):
                 state, digest = read(tag)
-                if state == "dev-approved":        # waiting for prod: its record and its image stay
+                if state == "promoted":
+                    promoted_seen = True
+                elif state == "dev-approved" and not promoted_seen:     # waiting for prod: its record and its image stay
                     waiting.add(v["id"])
                     protected.add(digest)
     content = [v for v in newest if tags(v) and all(t.startswith("content-") for t in tags(v))]

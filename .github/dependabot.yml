@@ -1,15 +1,15 @@
 version: 2
 # One grouped pull request per ecosystem per week instead of one per package:
 # each pull request runs CI, so fewer of them means fewer runs.
-# Every update targets develop; changes reach main only through the normal
-# develop -> main promotion. (Security updates ignore target-branch and the
-# settings below; GitHub raises them against main.)
+# Every update targets main (the one branch); it reaches dev on merge and prod
+# only through a "Promote to prod" run. (Security updates ignore target-branch
+# and the settings below; GitHub raises them against main too.)
 # Only what is live is watched.
 updates:
   # requirements-api.txt is what the API image installs.
   - package-ecosystem: pip
     directory: "/"
-    target-branch: develop
+    target-branch: main
     schedule:
       interval: weekly
     open-pull-requests-limit: 3
@@ -20,7 +20,7 @@ updates:
   # The live frontend.
   - package-ecosystem: npm
     directory: "/Citely-Modernist-Next-Final"
-    target-branch: develop
+    target-branch: main
     schedule:
       interval: weekly
     open-pull-requests-limit: 3
@@ -30,7 +30,7 @@ updates:
 
   - package-ecosystem: docker
     directory: "/docker"
-    target-branch: develop
+    target-branch: main
     schedule:
       interval: weekly
     open-pull-requests-limit: 3
@@ -41,7 +41,7 @@ updates:
 
   - package-ecosystem: github-actions
     directory: "/"
-    target-branch: develop
+    target-branch: main
     schedule:
       interval: weekly
     open-pull-requests-limit: 3

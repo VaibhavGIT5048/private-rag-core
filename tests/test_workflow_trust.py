@@ -2,10 +2,10 @@
 
 - Every third-party action is pinned to a commit, not a tag someone can move.
 - Every workflow starts read-only; a job that needs more asks for it itself.
-- The runner on the VM (it can deploy dev and prod) is named by the deploy workflow only, and only runs for
-  the branch that environment is built from.
-- A job that runs develop's code never holds the right to publish production (Pages, OIDC) and never builds
-  the artifact production serves.
+- The runner on the VM (it can deploy dev and prod) is named by the deploy workflow only, and only runs for main:
+  dev for a merge (push), prod for a promotion (a run started by hand).
+- No workflow runs develop's code any more. The prod website is built from the promoted commit by prod-site.yml (called
+  only by promote.yml), whose build job holds no publish right and no Cloudflare token.
 """
 import re
 import unittest
@@ -76,10 +76,11 @@ class RunnerTests(unittest.TestCase):
         self.assertIn(RUNNER_LABEL, str(job["runs-on"]))
         self.assertIn(PROD_RUNNER_LABEL, str(job["runs-on"]))
         condition = " ".join(str(job["if"]).split())
-        self.assertIn("(inputs.target == 'dev' && github.ref == 'refs/heads/develop')", condition)     # dev only from develop
-        self.assertIn("(inputs.target == 'prod' && github.ref == 'refs/heads/main')", condition)       # prod only from main
+        self.assertIn("github.ref == 'refs/heads/main'", condition)                                          # main only
+        self.assertIn("(inputs.target == 'dev' && github.event_name == 'push')", condition)                  # dev: a merge
+        self.assertIn("(inputs.target == 'prod' && github.event_name == 'workflow_dispatch')", condition)    # prod: a promotion
         self.assertTrue(condition.startswith("github.event_name != 'pull_request' &&"), condition)
-        self.assertEqual(condition.count("github.ref"), 2)                                              # no other way in
+        self.assertEqual(condition.count("github.ref"), 1)                                                   # no other way in
 
 
 class DeployByDigestTests(unittest.TestCase):
@@ -104,40 +105,46 @@ class DeployByDigestTests(unittest.TestCase):
 class FrontendTrustTests(unittest.TestCase):
     def setUp(self):
         self.jobs = load(WORKFLOWS / "deploy-frontend.yml")["jobs"]
+        self.prod = load(WORKFLOWS / "prod-site.yml")["jobs"]
 
     def publish_rights(self, job: dict) -> set[str]:
         return {k for k, v in (job.get("permissions") or {}).items() if k in ("pages", "id-token") and v == "write"}
 
-    def test_a_job_that_runs_develops_code_cannot_publish_production(self):
-        for name, job in self.jobs.items():
-            if checks_out(job, "develop"):
-                self.assertEqual(self.publish_rights(job), set(), name)
+    def test_no_workflow_checks_out_develop_any_more(self):
+        for path, workflow in every():
+            for name, job in workflow["jobs"].items():
+                self.assertFalse(checks_out(job, "develop"), f"{path.name}/{name}")
 
-    def test_the_job_that_builds_what_production_serves_never_runs_develops_code(self):
+    def test_the_dev_sites_workflow_cannot_publish_production(self):
         for name, job in self.jobs.items():
-            if any(str(s.get("uses", "")).startswith("actions/upload-pages-artifact") for s in steps_of(job)):
-                self.assertFalse(checks_out(job, "develop"), name)
-                self.assertTrue(checks_out(job, "main"), name)
+            self.assertEqual(self.publish_rights(job), set(), name)
 
-    def test_the_cloudflare_publish_token_is_not_in_the_job_that_builds_production(self):
-        for name, job in self.jobs.items():
-            if checks_out(job, "main"):
-                self.assertFalse("CLOUDFLARE_PAGES_TOKEN" in yaml.safe_dump(job), f"{name} holds the Cloudflare token")
+    def test_the_prod_build_takes_the_promoted_commit_and_holds_no_publish_right_or_cloudflare_token(self):
+        build = self.prod["build"]
+        self.assertTrue(checks_out(build, "${{ inputs.commit }}"))
+        self.assertEqual(self.publish_rights(build), set())
+        self.assertNotIn("CLOUDFLARE_PAGES_TOKEN", (WORKFLOWS / "prod-site.yml").read_text())
+        self.assertTrue(any(str(s.get("uses", "")).startswith("actions/upload-pages-artifact") for s in steps_of(build)))
 
-    def test_only_the_job_that_publishes_pages_may_write_pages(self):
-        writers = [n for n, j in self.jobs.items() if self.publish_rights(j)]
+    def test_only_the_job_that_publishes_pages_may_write_pages_and_it_runs_no_code(self):
+        writers = [n for n, j in self.prod.items() if self.publish_rights(j)]
         self.assertEqual(len(writers), 1)
-        self.assertTrue(any("deploy-pages" in str(s.get("uses", "")) for s in steps_of(self.jobs[writers[0]])))
-        self.assertFalse(any(str(s.get("uses", "")).startswith("actions/checkout") for s in steps_of(self.jobs[writers[0]])))
+        self.assertTrue(any("deploy-pages" in str(s.get("uses", "")) for s in steps_of(self.prod[writers[0]])))
+        self.assertFalse(any(str(s.get("uses", "")).startswith("actions/checkout") for s in steps_of(self.prod[writers[0]])))
+
+    def test_the_cloudflare_publish_token_stays_in_the_dev_sites_job(self):
+        for name, job in self.jobs.items():
+            if "CLOUDFLARE_PAGES_TOKEN" in yaml.safe_dump(job):
+                self.assertEqual(name, "dev-sites")
 
     def test_admin_build_fails_when_the_production_api_is_missing(self):
-        step = next(s for job in self.jobs.values() for s in steps_of(job) if s.get("name") == "Build the admin console (from develop)")
+        step = next(s for job in self.jobs.values() for s in steps_of(job) if s.get("name") == "Build the admin console (from main)")
         self.assertIn('x.id==="prod"', step["run"])
         self.assertIn('^https:', step["run"])
         self.assertIn("process.exit(1)", step["run"])
 
     def test_hack_is_the_only_frontend_build_asking_for_bearer_sessions(self):
-        text = (WORKFLOWS / "deploy-frontend.yml").read_text()
+        text = (WORKFLOWS / "deploy-frontend.yml").read_text() + (WORKFLOWS / "prod-site.yml").read_text()
         self.assertEqual(text.count("NEXT_PUBLIC_SESSION_TRANSPORT: bearer"), 1)
 
 
@@ -158,7 +165,7 @@ class ImagePublishingTests(unittest.TestCase):
         self.assertIn("pull_request", ci.get("on", ci.get(True)))
         for name, job in ci["jobs"].items():
             if name.startswith("deploy-"):
-                continue       # reusable-workflow calls: gated to pushes on develop and main
+                continue       # the reusable-workflow call: gated to pushes on main
             self.assertNotEqual((job.get("permissions") or {}).get("packages"), "write", name)
 
     def test_the_ci_image_job_never_pushes_and_never_writes_the_registry_cache(self):
@@ -170,7 +177,7 @@ class ImagePublishingTests(unittest.TestCase):
             self.assertNotEqual((step.get("with") or {}).get("push"), True)
 
     def test_the_deploy_jobs_that_call_the_workflow_only_run_for_pushes(self):
-        for name in ("deploy-dev", "deploy-prod"):
+        for name in ("deploy-dev",):
             self.assertIn("github.event_name == 'push'", " ".join(str(load(WORKFLOWS / "ci.yml")["jobs"][name]["if"]).split()))
 
     def test_the_image_job_asks_for_nothing_beyond_reading_and_publishing_packages(self):
@@ -180,19 +187,22 @@ class ImagePublishingTests(unittest.TestCase):
 
     def test_the_deploy_callers_grant_what_the_image_job_asks_for_and_only_run_on_pushes(self):
         """A called workflow cannot ask for more than its caller allows, or the whole run fails to start."""
-        jobs = load(WORKFLOWS / "ci.yml")["jobs"]
         asked = self.image_job()["permissions"]
-        for name in ("deploy-dev", "deploy-prod"):
-            granted = jobs[name]["permissions"]
+        callers = [("ci.yml", "deploy-dev"), ("promote.yml", "backend")]
+        for file, name in callers:
+            granted = load(WORKFLOWS / file)["jobs"][name]["permissions"]
             for permission, level in asked.items():
-                self.assertEqual(granted.get(permission), level, f"{name} must grant {permission}: {level}")
-            self.assertIn("github.event_name == 'push'", " ".join(str(jobs[name]["if"]).split()))
+                self.assertEqual(granted.get(permission), level, f"{file}/{name} must grant {permission}: {level}")
+        self.assertIn("github.event_name == 'push'", " ".join(str(load(WORKFLOWS / "ci.yml")["jobs"]["deploy-dev"]["if"]).split()))
+        self.assertEqual(set(load(WORKFLOWS / "promote.yml").get("on", load(WORKFLOWS / "promote.yml").get(True))), {"workflow_dispatch"})
 
     def test_no_ci_or_deploy_job_holds_the_right_to_sign_or_attest(self):
         for path, workflow in every():
-            if path.name not in ("ci.yml", "deploy-oracle.yml"):
+            if path.name not in ("ci.yml", "deploy-oracle.yml", "promote.yml"):
                 continue
             for name, job in workflow["jobs"].items():
+                if (path.name, name) == ("promote.yml", "site"):
+                    continue    # publishing GitHub Pages needs id-token; its only writer runs no code (FrontendTrustTests)
                 perms = job.get("permissions") or {}
                 self.assertNotIn(perms.get("attestations"), ("write",), f"{path.name}/{name}")
                 self.assertNotEqual(perms.get("id-token"), "write", f"{path.name}/{name}")
@@ -234,7 +244,7 @@ class EachSiteHasItsOwnSignInKeys(unittest.TestCase):
     the dev build reads the shared ones (or its own DEV_ ones)."""
 
     def build_env(self, client_var):
-        for job in load(WORKFLOWS / "deploy-frontend.yml")["jobs"].values():
+        for job in list(load(WORKFLOWS / "deploy-frontend.yml")["jobs"].values()) + list(load(WORKFLOWS / "prod-site.yml")["jobs"].values()):
             for step in steps_of(job):
                 env = step.get("env") or {}
                 if env.get("NEXT_PUBLIC_GITHUB_CLIENT_ID") == "${{ vars.%s }}" % client_var:
