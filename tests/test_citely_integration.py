@@ -27,8 +27,8 @@ class FolderQueryTests(unittest.TestCase):
         with patch('APP.rag.service.hybrid_retrieve', side_effect=retrieve), \
              patch('APP.rag.service.expand_with_neighbors_scored', side_effect=lambda **kw: kw['results']), \
              patch('APP.rag.service.db.get_document', side_effect=lambda ident, owner: {'id': ident, 'owner_id': owner}), \
-             patch('APP.rag.service.db.list_chat_turns', return_value=[]), \
-             patch('APP.rag.service.db.create_chat_turn'):
+             patch('APP.rag.service.db.context_turns', return_value=[]), \
+             patch('APP.rag.service.db.create_chat_turn', return_value='turn-1'):
             result = service.answer('owner-a', QueryRequest(document_id='one', document_ids=['two', 'one'], question='Compare the sources'))
         self.assertEqual(service._load_document_artifacts.call_count, 2)
         self.assertEqual(service._load_document_artifacts.call_args_list[1].args, ('two', 'owner-a'))

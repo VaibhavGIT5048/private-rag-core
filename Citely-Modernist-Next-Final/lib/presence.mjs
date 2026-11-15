@@ -83,6 +83,8 @@ export function whilePresent({ run, intervalMs = 180_000, idleMs = 600_000, acti
 // (this tab reached it in the last 4 minutes: it sleeps ~5 minutes after its
 // last request). Closing a tab that was left alone longer must never wake a
 // server up; the server has already stopped counting that tab as online.
+// The states a tab may report (the server adds signed_out itself). `signal` is the one place one is sent.
+export const PRESENCE_STATES = Object.freeze(['active', 'idle', 'hidden', 'closed']);
 export const PRESENCE = { beatMs: 60_000, activeMs: 300_000, idleMs: 600_000, awakeMs: 240_000 };
 
 /** @param {{ send: (signal: { state: string, seq: number, first?: boolean }, leaving: boolean) => (Promise<unknown> | void),
@@ -97,6 +99,7 @@ export function workspacePresence({ send, ready, warm = () => {}, doc = document
   let seq = 0, first = true, lastContact = -Infinity, stopped = false;
   const signal = (state, leaving) => {
     if (stopped) return;
+    if (!PRESENCE_STATES.includes(state)) throw new Error(`Unknown presence state: ${state}`);
     const body = { state, seq: ++seq, ...(state === 'active' && first ? { first: true } : {}) };
     const at = now();
     let sent;

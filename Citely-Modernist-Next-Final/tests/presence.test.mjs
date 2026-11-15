@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { whilePresent, workspacePresence, PRESENCE } from '../lib/presence.mjs';
+import { whilePresent, workspacePresence, PRESENCE, PRESENCE_STATES } from '../lib/presence.mjs';
 
 /** A fake page: a clock, timers, a document with visibility, and input events. */
 function fakePage() {
@@ -170,4 +170,9 @@ test('presence: stop() (signed out) silences the tab for good', async () => {
   t.h.stop();
   t.p.advance(10 * MIN); t.p.input(); t.p.hide(); t.p.pagehide(); t.p.show();
   assert.equal(t.sent.length, 1);
+});
+
+test('presence: the states a tab can report are declared, frozen, and match the server (signed_out is the server\'s own)', () => {
+  assert.deepEqual([...PRESENCE_STATES], ['active', 'idle', 'hidden', 'closed']);
+  assert.throws(() => PRESENCE_STATES.push('signed_out'), TypeError);
 });

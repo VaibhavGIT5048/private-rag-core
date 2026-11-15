@@ -64,6 +64,15 @@ site_block() {
 		not method OPTIONS
 		not path_regexp ^/(health|ready)$
 	}
+	# The refusal names itself, and a page on another origin may read that, so the workspace can say \"this browser
+	# is not unlocked\" instead of a network error. Fixed words, no credentials header: nothing else can follow.
+	header @locked {
+		X-Citely-Lock dev
+		Access-Control-Allow-Origin {http.request.header.Origin}
+		Access-Control-Allow-Credentials true
+		Access-Control-Expose-Headers X-Citely-Lock
+		Vary Origin
+	}
 	respond @locked \"Forbidden\" 403
 
 "

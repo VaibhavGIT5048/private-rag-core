@@ -12,12 +12,12 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+from tests.account_helpers import force_status
 import APP.rag  # noqa: F401 — import order the app uses
 from APP.accounts import account_access as access
 from APP import auth, db
 from APP.accounts import presence
 from APP.main import app, limiter
-from tests.signup_helpers import SIGNUP_ID
 
 STRONG = "Velvet-Harbor-73x"
 SECRET = "test-only-secret-key-not-for-production"
@@ -38,8 +38,8 @@ class Base(unittest.TestCase):
                                           "ACS_SENDER_ADDRESS": "noreply@citely.test", "APP_PUBLIC_URL": "https://citelyapp.tech/dev/",
                                           "ACCESS_MODE": "review", "LOGIN_EMAIL_CODE": "on", "ALLOW_BEARER_LOGIN": "false", **self.env}),
                   patch("APP.accounts.access_control._domain_receives_mail", return_value=True),
-                  patch("APP.main.otp_email.send_otp_email", side_effect=lambda to, code: self.sent.append(("signup-code", to, code))),
                   patch("APP.main.otp_email.send_login_code_email", side_effect=lambda to, code: self.sent.append(("login-code", to, code))),
+                  patch("APP.main.otp_email.send_signup_link_email", side_effect=lambda to, url: self.sent.append(("signup-link", to, url))),
                   patch("APP.accounts.demo_access.mail.send_new_account_review_email", side_effect=lambda admin, email, method, url, **kw: self.sent.append(("review", admin, (email, method, url)))),
                   patch("APP.accounts.demo_access.mail.send_account_approved_email", side_effect=lambda to: self.sent.append(("approved", to, None))),
                   patch("APP.accounts.demo_access.mail.send_account_declined_email", side_effect=lambda to: self.sent.append(("declined", to, None))),
@@ -59,8 +59,13 @@ class Base(unittest.TestCase):
         found = [s for s in self.sent if s[0] == kind]
         return found[-1] if found else None
 
-    def member(self, email="judge@example.org", status="approved"):
-        return db.get_user_by_id(db.create_user(email, password_hash=auth.hash_password(STRONG), email_verified=True, status=status))
+    def member(self, email="judge@example.org", status="approved", privacy="current"):
+        """An account; by default one that has accepted the current privacy policy, as anyone using the workspace has."""
+        user_id = db.create_user(email, password_hash=auth.hash_password(STRONG), email_verified=True, status=status)
+        if privacy is not None:
+            from APP.main import PRIVACY_POLICY_VERSION
+            db.record_privacy_policy_acceptance(user_id, PRIVACY_POLICY_VERSION if privacy == "current" else privacy)
+        return db.get_user_by_id(user_id)
 
     def headers(self, user):
         user = db.get_user_by_id(user["id"])
@@ -72,9 +77,14 @@ class Base(unittest.TestCase):
     def enter(self, ticket, code, **extra):
         return self.client.post("/auth/login-code", json={"ticket": ticket, "code": code, **extra})
 
-    def signup_and_verify(self, email):
-        self.client.post("/auth/signup", json={"signup_id": SIGNUP_ID, "email": email, "password": STRONG})
-        return self.client.post("/auth/verify-otp", json={"signup_id": SIGNUP_ID, "email": email, "code": self.last("signup-code")[2]})
+    def signup_and_verify(self, email, password=STRONG):
+        """Signs up the way a person does: asks for a link, opens it, chooses a password (nobody is signed in by
+        that), then signs in the normal way. Returns that sign-in's answer."""
+        self.client.post("/auth/signup", json={"email": email})
+        token = self.last("signup-link")[2].split("#token=", 1)[1]
+        done = self.client.post("/auth/signup/complete", json={"token": token, "password": password})
+        assert done.status_code == 200, done.text
+        return self.client.post("/auth/login", json={"email": email, "password": password})
 
 
 class ReviewTest(Base):
@@ -257,10 +267,10 @@ class LoginCodeTest(Base):
         self.assertTrue(self.login().json()["code_required"])
         # suspension
         trust()
-        db.set_user_status(self.user["id"], "suspended")
+        force_status(self.user["id"], "suspended")
         admin = self.member(ADMIN)
         self.client.post(f"/admin/users/{self.user['id']}/status", headers=self.headers(admin), json={"action": "unsuspend"})
-        db.set_user_status(self.user["id"], "approved")
+        force_status(self.user["id"], "approved")
         trust()
         self.client.post(f"/admin/users/{self.user['id']}/status", headers=self.headers(admin), json={"action": "suspend"})
         self.assertEqual(db.list_trusted_browsers(self.user["id"]), [])
@@ -292,7 +302,7 @@ class LoginCodeTest(Base):
         self.assertEqual(self.client.get("/me").status_code, 200)
 
     def test_suspended_accounts_get_no_code_and_no_token(self):
-        db.set_user_status(self.user["id"], "suspended")
+        force_status(self.user["id"], "suspended")
         r = self.login()
         self.assertEqual(r.status_code, 403)
         self.assertIsNone(self.last("login-code"))

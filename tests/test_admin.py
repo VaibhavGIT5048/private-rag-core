@@ -13,6 +13,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
+import json
 from unittest.mock import Mock, patch
 
 from fastapi.testclient import TestClient
@@ -22,7 +23,7 @@ from APP import admin, auth, db
 from APP.ops import activity
 from APP.accounts import presence
 from APP.main import app, limiter
-from tests.signup_helpers import SIGNUP_ID
+from tests.account_helpers import force_status
 
 STRONG = "Velvet-Harbor-73x"
 SECRET = "test-only-secret-key-not-for-production"
@@ -34,6 +35,7 @@ class Base(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
+        self.sent_links = []        # (kind, url) of every sign-up and sign-in link "emailed"
         for p in (patch.object(db, "DB_PATH", self.tmp / "data" / "rag.db"),
                   patch.object(admin, "SAMPLES_DIR", self.tmp / "data" / "samples"),
                   patch.dict(os.environ, {"JWT_SECRET_KEY": SECRET, "CITELY_APPROVED_EMAILS": "", "CITELY_ADMIN_EMAILS": ADMIN,
@@ -41,7 +43,7 @@ class Base(unittest.TestCase):
                                           "CITELY_DEMO_RECIPIENT": ADMIN, "ACS_SENDER_ADDRESS": "noreply@citely.test",
                                           "APP_PUBLIC_URL": "https://citelyapp.tech/dev/"}),
                   patch("APP.accounts.access_control._domain_receives_mail", return_value=True),
-                  patch("APP.main.otp_email.send_otp_email"),
+                  patch("APP.main.otp_email.send_signup_link_email", side_effect=lambda to, url: self.sent_links.append(("signup", url))),
                   patch("APP.accounts.demo_access.mail.send_message"),
                   patch("APP.accounts.demo_access.mail._get_client")):
             p.start()
@@ -63,8 +65,13 @@ class Base(unittest.TestCase):
         self.addCleanup(p.stop)
         self.client = TestClient(app)
 
-    def user(self, email, **kw):
-        return db.get_user_by_id(db.create_user(email, email_verified=True, **kw))
+    def user(self, email, privacy="current", **kw):
+        """An account; by default one that has accepted the current privacy policy, as anyone using the workspace has."""
+        user_id = db.create_user(email, email_verified=True, **kw)
+        if privacy is not None:
+            from APP.main import PRIVACY_POLICY_VERSION
+            db.record_privacy_policy_acceptance(user_id, PRIVACY_POLICY_VERSION if privacy == "current" else privacy)
+        return db.get_user_by_id(user_id)
 
     def headers(self, user):
         return {"Authorization": "Bearer " + auth.create_access_token(user["id"], user["token_version"])}
@@ -75,7 +82,7 @@ class Base(unittest.TestCase):
 
 class AdminOnlyTest(Base):
     ROUTES = [("get", "/admin/overview"), ("get", "/admin/users"), ("get", "/admin/events"), ("get", "/admin/database"),
-              ("get", "/admin/server"), ("get", "/admin/demo-requests"), ("get", "/admin/samples")]
+              ("get", "/admin/server"), ("get", "/admin/demo-requests"), ("get", "/admin/samples"), ("get", "/admin/categorization")]
 
     def test_only_the_citely_address_gets_in(self):
         member = self.user("judge@example.org")
@@ -93,6 +100,53 @@ class AdminOnlyTest(Base):
         with db._connect() as conn:   # pretend a legacy row survived
             conn.execute("UPDATE users SET email_verified = 0 WHERE id = ?", (row["id"],))
         self.assertEqual(self.client.get("/admin/overview", headers=self.headers(row)).status_code, 403)
+
+
+class CategorizationRetryTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.admin_headers = self.headers(self.user(ADMIN))
+        self.owner = self.user("owner@example.org")
+        self.stuck = []
+        for state, attempts in (("failed", 5), ("uncategorized", 1), ("tagged", 1)):
+            doc = db.create_document(self.owner["id"], f"{state}.pdf", pages=1)
+            self.stuck.append((state, doc))
+        with db._connect() as conn:
+            for state, doc in self.stuck:
+                conn.execute("UPDATE documents SET category_state = ?, category_attempts = 1 WHERE id = ?", (state, doc))
+
+    def test_the_list_shows_counts_and_the_stuck_documents_without_file_names(self):
+        r = self.client.get("/admin/categorization", headers=self.admin_headers).json()
+        self.assertEqual({k: v for k, v in r["counts"].items() if v}, {"failed": 1, "uncategorized": 1, "tagged": 1})
+        self.assertEqual({i["category_state"] for i in r["items"]}, {"failed", "uncategorized"})
+        self.assertTrue(all(i["owner_email"] == "owner@example.org" for i in r["items"]))
+        self.assertNotIn("pdf", json.dumps(r))                                  # file names are the owner's, not the admin's
+
+    def test_a_retry_queues_once_is_audited_and_starts_one_worker(self):
+        with patch("APP.categorize.backlog.ensure_running", return_value=True) as start:
+            first = self.client.post("/admin/categorization/retry", headers=self.admin_headers, json={}).json()
+            second = self.client.post("/admin/categorization/retry", headers=self.admin_headers, json={}).json()
+        self.assertEqual((first["queued"], second["queued"]), (2, 0))          # a second click finds nothing to queue
+        self.assertEqual(start.call_count, 1)                                   # and starts nothing
+        event = self.events("admin.categorize_retry")
+        self.assertEqual(len(event), 1)
+        self.assertEqual(json.loads(event[0]["detail"])["documents"], 2)
+        states = {state: db.get_document(doc, self.owner["id"])["category_state"] for state, doc in self.stuck}
+        self.assertEqual(states, {"failed": "todo", "uncategorized": "todo", "tagged": "tagged"})
+
+    def test_a_retry_can_name_documents(self):
+        failed = next(doc for state, doc in self.stuck if state == "failed")
+        with patch("APP.categorize.backlog.ensure_running", return_value=True):
+            r = self.client.post("/admin/categorization/retry", headers=self.admin_headers, json={"document_ids": [failed]}).json()
+        self.assertEqual(r["queued"], 1)
+        other = next(doc for state, doc in self.stuck if state == "uncategorized")
+        self.assertEqual(db.get_document(other, self.owner["id"])["category_state"], "uncategorized")
+
+    def test_nobody_but_the_admin_can_retry(self):
+        r = self.client.post("/admin/categorization/retry", headers=self.headers(self.owner), json={})
+        self.assertEqual(r.status_code, 403)
+        self.assertEqual(self.client.post("/admin/categorization/retry", json={}).status_code, 401)
+        self.assertEqual(self.client.post("/admin/categorization/retry", headers=self.admin_headers, json={"document_ids": ["x"] * 101}).status_code, 422)
 
 
 class StorageLimitsTest(Base):
@@ -114,23 +168,23 @@ class StorageLimitsTest(Base):
         self.assertEqual(self.client.put("/admin/limits", headers=self.headers(member), json={**values, "storage_mb": 0}).status_code, 403)
 
 
-class HeldSignupTest(Base):
+class SignupLinkTest(Base):
     def setUp(self):
         super().setUp()
         db.approve_access("judge@example.org")
 
-    def signup(self, code="123456"):
-        with patch("APP.main.auth.generate_otp_code", return_value=code):
-            return self.client.post("/auth/signup", json={"signup_id": SIGNUP_ID, "email": "judge@example.org", "password": STRONG})
+    def signup(self):
+        return self.client.post("/auth/signup", json={"email": "judge@example.org"})
 
-    def verify(self, code):
-        return self.client.post("/auth/verify-otp", json={"signup_id": SIGNUP_ID, "email": "judge@example.org", "code": code})
+    def complete(self, password=STRONG):
+        token = self.sent_links[-1][1].split("#token=", 1)[1]
+        return self.client.post("/auth/signup/complete", json={"token": token, "password": password})
 
-    def test_no_account_exists_until_the_code_is_entered(self):
+    def test_no_account_exists_until_the_link_is_used_with_a_password(self):
         self.assertEqual(self.signup().status_code, 201)
         self.assertIsNone(db.get_user_by_email("judge@example.org"))
         self.assertEqual(self.client.post("/auth/login", json={"email": "judge@example.org", "password": STRONG}).status_code, 401)
-        r = self.verify("123456")
+        r = self.complete()
         self.assertEqual(r.status_code, 200)
         user = db.get_user_by_email("judge@example.org")
         self.assertTrue(user["email_verified"])
@@ -138,35 +192,18 @@ class HeldSignupTest(Base):
         self.assertEqual(self.client.post("/auth/login", json={"email": "judge@example.org", "password": STRONG}).status_code, 200)
         self.assertEqual([e["type"] for e in self.events("auth.signup")], ["auth.signup"])
 
-    def test_an_expired_sign_up_is_discarded(self):
+    def test_an_expired_link_is_refused_and_creates_nothing(self):
         self.signup()
         with db._connect() as conn:
-            conn.execute("UPDATE pending_signups SET expires_at = ?", ((datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat(),))
-        self.assertEqual(self.verify("123456").status_code, 400)
-        with db._connect() as conn:
-            self.assertEqual(conn.execute("SELECT COUNT(*) FROM pending_signups").fetchone()[0], 0)
+            conn.execute("UPDATE email_links SET expires_at = ?", ((datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat(),))
+        self.assertEqual(self.complete().status_code, 400)
         self.assertIsNone(db.get_user_by_email("judge@example.org"))
-
-    def test_five_wrong_codes_discard_the_sign_up(self):
-        self.signup()
-        for _ in range(4):
-            self.assertEqual(self.verify("000000").json()["detail"], "Invalid or expired code")
-        self.assertIn("Too many wrong codes", self.verify("000000").json()["detail"])
-        self.assertEqual(self.verify("123456").status_code, 400)          # the right code no longer works
-        self.assertIsNone(db.get_user_by_email("judge@example.org"))
-
-    def test_resend_issues_a_new_code_for_a_held_sign_up_only(self):
-        self.signup("111111")
-        import APP.main as main_module
-        main_module.throttle.reset()
-        with patch("APP.main.auth.generate_otp_code", return_value="222222"):
-            self.assertEqual(self.client.post("/auth/resend-otp", json={"signup_id": SIGNUP_ID, "email": "judge@example.org"}).status_code, 202)
-        self.assertEqual(self.verify("111111").status_code, 400)
-        self.assertEqual(self.verify("222222").status_code, 200)
 
     def test_legacy_unverified_accounts_are_removed(self):
         legacy = db.create_user("old@example.org", email_verified=False)
-        db.create_otp(legacy, "x")
+        with db._connect() as conn:          # a code row left from before sign-ups were held
+            conn.execute("INSERT INTO otp_codes (id, user_id, code_hash, purpose, expires_at, consumed_at) "
+                         "VALUES ('legacy-code', ?, 'x', 'signup', '2030-01-01T00:00:00+00:00', NULL)", (legacy,))
         kept = db.create_user("kept@example.org", email_verified=True)
         db.init_db()
         self.assertIsNone(db.get_user_by_id(legacy))
@@ -186,26 +223,27 @@ class AccountStatusTest(Base):
     def test_existing_and_new_accounts_start_approved(self):
         self.assertEqual(self.member["status"], "approved")
 
-    def test_suspending_blocks_every_request_and_sign_in_until_undone(self):
+    def test_suspending_ends_every_session_and_blocks_sign_in_until_undone(self):
         h = self.headers(self.member)
         self.assertEqual(self.client.get("/me/usage", headers=h).status_code, 200)
         self.assertEqual(self.act("suspend", reason="abuse").json()["status"], "suspended")
         for path in ("/me/usage", "/documents"):
-            r = self.client.get(path, headers=h)
-            self.assertEqual((r.status_code, r.headers.get("X-Citely-Account")), (403, "suspended"))
+            self.assertEqual(self.client.get(path, headers=h).status_code, 401)
         r = self.client.post("/auth/login", json={"email": "judge@example.org", "password": STRONG})
-        self.assertEqual(r.status_code, 403)
+        self.assertEqual((r.status_code, r.headers.get("X-Citely-Account")), (403, "suspended"))
         self.assertEqual(db.get_user_by_id(self.member["id"])["status_reason"], "abuse")
         blocked = self.events("auth.login_blocked")
         self.assertEqual((len(blocked), blocked[0]["email"]), (1, "judge@example.org"))
         self.assertEqual(self.act("unsuspend").json()["status"], "approved")
-        self.assertEqual(self.client.get("/me/usage", headers=h).status_code, 200)
+        self.assertEqual(self.client.get("/me/usage", headers=h).status_code, 401)   # the old session stays ended
+        r = self.client.post("/auth/login", json={"email": "judge@example.org", "password": STRONG})
+        self.assertEqual(r.status_code, 200)
         self.assertEqual([e["type"] for e in self.events("admin.")], ["admin.unsuspend", "admin.suspend"])
 
     def test_pending_and_declined_accounts_reach_only_their_own_account(self):
         h = self.headers(self.member)
         for state in ("pending", "declined"):
-            db.set_user_status(self.member["id"], state)
+            force_status(self.member["id"], state)
             self.assertEqual(self.client.get("/me/usage", headers=h).status_code, 200)
             r = self.client.get("/documents", headers=h)
             self.assertEqual((r.status_code, r.headers.get("X-Citely-Account")), (403, state))
@@ -216,7 +254,7 @@ class AccountStatusTest(Base):
         self.assertEqual(r.status_code, 400)
 
     def test_unsuspend_needs_a_suspended_account(self):
-        self.assertEqual(self.act("unsuspend").status_code, 400)
+        self.assertEqual(self.act("unsuspend").status_code, 409)
 
 
 class DeleteAccountTest(Base):
@@ -331,7 +369,7 @@ class DatabaseAndServerTest(Base):
         response = self.client.get("/admin/database", headers=self.headers(admin_user))
         body = response.json()
         url = os.getenv("DATABASE_URL", "")
-        self.assertEqual(body["database"]["engine"], "PostgreSQL" if url else "SQLite")
+        self.assertEqual(body["database"]["engine"], "PostgreSQL")
         if url:
             self.assertNotIn(url, response.text)          # the URL holds the database password
         self.assertEqual(body["database"]["tables"]["users"], 1)

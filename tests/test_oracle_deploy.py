@@ -141,12 +141,6 @@ class OraclePostgresTests(unittest.TestCase):
         self.assertIn('pg-certs.sh" "$CONFIG_ROOT/pg" postgres', self.script)
         self.assertIn("openssl rand -hex 32", self.script)
 
-    def test_the_first_switch_copies_and_proves_before_the_api_moves(self):
-        copy = self.script.index("APP.ops.sqlite_to_pg")
-        self.assertLess(copy, self.script.index('start "$IMAGE"'))
-        self.assertIn("migrated", self.script)            # the marker that it is done
-        self.assertIn("pg_restore", self.script)          # a timed restore check
-
     def test_the_password_reaches_postgres_only_through_a_private_copy(self):
         start = (ORACLE / "postgres" / "start.sh").read_text()
         self.assertIn("install -o postgres -g postgres -m 600 /certs/password", start)
@@ -171,14 +165,10 @@ class OracleRlsDeployTests(unittest.TestCase):
         self.assertNotIn("DATABASE_ADMIN_URL", names)
         self.assertNotIn("DATABASE_ADMIN_URL", self.compose)
 
-    def test_the_setup_step_runs_before_the_copy_and_before_the_api_starts(self):
+    def test_the_setup_step_runs_on_every_deploy_before_the_api_starts(self):
         setup = self.script.index("APP.ops.pg_setup")
-        self.assertLess(setup, self.script.index("APP.ops.sqlite_to_pg"))
         self.assertLess(setup, self.script.index('start "$IMAGE"'))
-
-    def test_the_setup_step_runs_on_every_deploy_not_only_the_first(self):
-        self.assertNotIn("migrated", self.script.split("APP.ops.pg_setup", 1)[0].rsplit("\n", 3)[-1])
-        self.assertRegex(self.script, r'if \[ -n "\$PG_MEM" \]; then\n(?:.*\n)*?.*APP\.ops\.pg_setup')
+        self.assertRegex(self.script, r'(?m)^pg_owner python -m APP\.ops\.pg_setup')   # unconditional, every deploy
 
     def test_the_owner_credentials_go_in_a_private_env_file_that_is_removed(self):
         self.assertIn("admin.env", self.script)
@@ -207,3 +197,36 @@ class RunnerOwnershipTests(unittest.TestCase):
 
     def test_the_message_names_the_runner_to_use(self):
         self.assertIn("deploys on its own runner", self.text)
+
+
+class ReleaseIsRestoredWhole(unittest.TestCase):
+    """A rollback brings back everything the previous release ran with, together: image, runtime values, the
+    settings file, this environment's Caddy site block and the Caddyfile. Dev and prod never deploy at once."""
+
+    def setUp(self):
+        self.script = (ORACLE / "deploy.sh").read_text()
+        self.compose = (ORACLE / "compose.app.yml").read_text()
+        self.rollback = self.script.split("rollback_and_fail() {", 1)[1].split("\n}\n", 1)[0]
+
+    def test_one_deploy_at_a_time_on_the_vm(self):
+        self.assertIn('DEPLOY_LOCK="$CADDY_CONF/.deploy.lock"', self.script)       # the folder both runner users write
+        self.assertRegex(self.script, r"flock -w \d+ 9")
+        self.assertLess(self.script.index("flock -w"), self.script.index('PREVIOUS_IMAGE="$(docker inspect'))
+
+    def test_dev_without_its_key_stops_before_anything_changes(self):
+        missing = self.script.index("DEV_API_KEY is not set in")
+        self.assertLess(missing, self.script.index('echo "Pulling $IMAGE"'))
+        self.assertNotIn("deployed but OPEN", self.script)
+
+    def test_the_settings_a_release_ran_with_come_back_with_it(self):
+        self.assertIn("${CONFIG_ROOT:?}/settings.env", self.compose)
+        self.assertNotIn("settings/${CITELY_ENV:?}.env", self.compose)
+        self.assertIn('"$CONFIG_ROOT/settings.env.previous"', self.script)
+        self.assertIn("settings.env.previous", self.rollback)
+        self.assertIn("runtime.env.previous", self.rollback)
+
+    def test_a_failed_public_check_puts_the_old_site_back(self):
+        self.assertIn("restore_edge", self.rollback)
+        cleanup = self.script.index('rm -f "$SITE.prev" "$CADDY_CONF/Caddyfile.prev"')
+        self.assertGreater(cleanup, self.script.index('public_check "${DEPLOYED_COMMIT:-}"'))
+

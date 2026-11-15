@@ -15,6 +15,7 @@ import jwt
 from fastapi.testclient import TestClient
 from starlette.requests import Request
 
+from tests.account_helpers import force_status
 import APP.main as main_module
 from APP import auth, db
 from APP.main import app
@@ -154,7 +155,7 @@ class CookieSessionTest(CookieBase):
 
     def test_suspending_the_account_stops_its_cookie(self):
         token = self.token()
-        db.set_user_status(self.user["id"], "suspended")
+        force_status(self.user["id"], "suspended")
         self.assertIn(self.client.get("/me", headers=with_cookie(token)).status_code, (401, 403))
 
     def test_the_rate_limit_key_is_the_same_for_cookie_and_bearer(self):
@@ -178,7 +179,7 @@ class CookieSessionTest(CookieBase):
     def test_a_suspended_account_can_still_sign_out_and_its_session_ends(self):
         token = self.token()
         other = self.token()
-        db.set_user_status(self.user["id"], "suspended")
+        force_status(self.user["id"], "suspended")
         r = self.client.post("/auth/logout", headers={**with_cookie(token), **GOOD})
         self.assertEqual(r.status_code, 200)
         self.assertEqual(cookie_of(r)["max-age"], "0")
@@ -189,7 +190,7 @@ class CookieSessionTest(CookieBase):
 
     def test_a_suspended_account_can_do_nothing_else(self):
         token = self.token()
-        db.set_user_status(self.user["id"], "suspended")
+        force_status(self.user["id"], "suspended")
         for method, path in (("get", "/documents"), ("get", "/me"), ("get", "/me/usage"),
                              ("post", "/me/sign-out-everywhere"), ("post", "/auth/session")):
             with self.subTest(path):
@@ -198,7 +199,7 @@ class CookieSessionTest(CookieBase):
                 self.assertEqual(r.headers.get("X-Citely-Account"), "suspended")
 
     def test_logout_without_a_valid_token_is_still_refused_for_everyone(self):
-        db.set_user_status(self.user["id"], "suspended")
+        force_status(self.user["id"], "suspended")
         self.assertEqual(self.client.post("/auth/logout", headers={**with_cookie("garbage"), **GOOD}).status_code, 401)
 
     def test_logout_ends_only_the_presented_session(self):

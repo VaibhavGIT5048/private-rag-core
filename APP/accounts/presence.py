@@ -47,6 +47,9 @@ logger = structlog.get_logger("rag_api.presence")
 ONLINE_SECONDS = 150          # the workspace says "active" every 60 s
 AWAY_MINUTES = 30
 STATES = ("active", "idle", "hidden", "closed", "signed_out")
+# A live tab may report any state (a closed tab can come back from the browser's back-forward cache); signed_out is
+# final. _move is the one place a tab's state changes.
+MOVES = {state: frozenset(STATES) for state in STATES if state != "signed_out"} | {"signed_out": frozenset()}
 LAST_SEEN_WRITE_SECONDS = 30  # one users.last_seen_at write per account per half minute
 MAX_TABS_PER_USER = 20        # oldest forgotten first
 FORGET_AFTER_SECONDS = 24 * 3600
@@ -70,6 +73,17 @@ def _iso(t: float) -> str:
     return datetime.fromtimestamp(t, timezone.utc).isoformat()
 
 
+def _move(tab: _Tab, state: str, now: float, seq: int | None = None) -> bool:
+    """Moves a tab to `state`. Refused from a final state, or when `seq` is not newer than the last one accepted
+    (an "active" in flight when the tab was hidden must not bring it back). A sign-out carries no `seq`."""
+    if state not in MOVES[tab.state] or (seq is not None and seq <= tab.seq):
+        return False
+    tab.state, tab.at = state, now
+    if seq is not None:
+        tab.seq = seq
+    return True
+
+
 def _prune(user_tabs: dict[str, _Tab], now: float) -> None:
     for tab_id in [k for k, t in user_tabs.items() if now - t.at > FORGET_AFTER_SECONDS]:
         del user_tabs[tab_id]
@@ -87,10 +101,13 @@ def signal(user_id: str, tab_id: str, browser: str, seq: int, state: str, *, now
     with _lock:
         user_tabs = _tabs.setdefault(user_id, {})
         tab = user_tabs.get(tab_id)
-        if tab is not None and (tab.state == "signed_out" or seq <= tab.seq):
-            return False
         was_working = tab is not None and tab.state == "active" and now - tab.at <= ONLINE_SECONDS
-        user_tabs[tab_id] = _Tab(browser=browser, state=state, seq=seq, at=now)
+        if tab is None:
+            user_tabs[tab_id] = _Tab(browser=browser, state=state, seq=seq, at=now)
+        elif not _move(tab, state, now, seq):
+            return False
+        else:
+            tab.browser = browser
         # Working until now: an active signal, or leaving a tab that was
         # working a moment ago (the last seen time is when they left).
         if state == "active" or was_working:
@@ -119,7 +136,7 @@ def sign_out(user_id: str, browser: str, tab_id: str | None = None, *, now: floa
             if tab.state == "active" and now - tab.at <= ONLINE_SECONDS:
                 _last_active[user_id] = now
                 write = True
-            tab.state, tab.at = "signed_out", now
+            _move(tab, "signed_out", now)
         _prune(user_tabs, now)
     if write:
         db.touch_last_seen(user_id, _iso(now))
@@ -131,7 +148,7 @@ def end(user_id: str) -> None:
     now = time.time()
     with _lock:
         for tab in _tabs.get(user_id, {}).values():
-            tab.state, tab.at = "signed_out", now
+            _move(tab, "signed_out", now)
 
 
 def forget(user_id: str) -> None:

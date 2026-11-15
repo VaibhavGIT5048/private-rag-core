@@ -136,11 +136,11 @@ class NoteRevisionTests(unittest.TestCase):
     def test_deleting_a_note_that_never_existed_reports_false(self):
         self.assertFalse(db.delete_note(self.owner, "never-written"))
 
-    def test_recreating_a_deleted_note_starts_at_revision_one_again(self):
+    def test_recreating_a_deleted_note_never_reuses_a_revision(self):      # see tests/test_revisions_never_return.py
         db.save_note(self.owner, "conv-1", "ws-1", "one", 0)
         db.delete_note(self.owner, "conv-1")
         saved = db.save_note(self.owner, "conv-1", "ws-1", "fresh start", 0)
-        self.assertEqual(saved["revision"], 1)
+        self.assertEqual(saved["revision"], 2)
 
 
 class ChatHistoryDeletionTests(unittest.TestCase):

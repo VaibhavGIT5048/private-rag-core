@@ -8,7 +8,7 @@
 
 Both backends run side by side on one **Oracle Cloud Infrastructure** Always
 Free VM in **eu-frankfurt-1 (Frankfurt, Germany)**, each with its own data
-volume (SQLite database, uploaded originals, extracted text and BM25 indexes),
+volume (PostgreSQL data, uploaded originals, extracted text and BM25 indexes),
 its own self-hosted Qdrant and its own in-memory Redis cache, behind one Caddy
 for HTTPS. How the VM is set up and deployed is in
 [`deploy/oracle/README.md`](../deploy/oracle/README.md).
@@ -45,8 +45,9 @@ changes. **Merging to `main` is the promotion step.** Nothing reaches prod
 merely because dev moved.
 
 The backend follows the same merges (`deploy-oracle.yml`): a merge to
-`develop` deploys dev, and a merge to `main` deploys prod, using only an image
-that already ran on dev.
+`develop` deploys dev, and a merge to `main` deploys prod, using only a release
+(the image together with the deploy files) whose dev deploy came up healthy
+(`deploy/oracle/README.md`, "How changes reach the VM").
 
 ---
 
@@ -160,3 +161,34 @@ callback registrations, and the backend secrets to all agree.
   `GET /ingest/jobs/{id}` for larger documents.
 - **Email** is sent by Azure Communication Services from
   `hello@citelyapp.tech`.
+
+## Pipeline gates (what stops a bad change, and what to run to check)
+
+Local branch to dev to prod, with the gate at each step. Nothing is run by hand after the merge click.
+
+| Step | What must hold | Enforced by |
+|---|---|---|
+| Local, before a pull request | the full backend and browser suites; the secret scan with CI's gitleaks (`scripts/local-secret-scan.sh`) | you (nothing can force this) |
+| Pull request into `develop` or `main` | `Backend tests`, `Frontend typecheck + build`, `Docker image builds` **and `Dependency audit`** pass; the branch is up to date; conversations resolved; no force push; admins included | branch protection (`.github/repo-policy.json`) |
+| Merge to `develop` | the same checks, unless the push is exactly a merged pull request that already passed them; then the dev deploy builds and pushes the image and writes the signed release record | `ci.yml` (`deploy-dev` waits for the tests, the frontend checks and the audit; a failed one stops it, one left out because the pull request passed it does not) |
+| Merge to `main` | prod takes only a release that dev approved (same image hash and deploy-file hash, signature verified), by the digest its record names; it rolls back by itself if prod does not come up | `ci.yml` (`deploy-prod`, same waiting), `deploy-oracle.yml`, `.github/scripts/release.py` |
+
+Two things no workflow can enforce are written in `.github/repo-policy.json` and compared with the live repository by
+one read-only command:
+
+    python3 .github/scripts/check_repo_policy.py     # exit 0: matches; 1: lists each difference
+
+Run it after changing any repository setting, and now and then. A setting changed on purpose is changed in that file in
+the same pull request (a test keeps the file consistent with the job names in `ci.yml`).
+
+**Known limits, on purpose and written down:**
+- The only human gate on prod is the merge click into `main`. GitHub refuses a required reviewer for the `oracle-prod`
+  environment on this plan (HTTP 422), and a second reviewer would be the same person anyway. The checks, the
+  dev-approved signed release and the automatic rollback stand behind that click. If the plan changes, add the reviewer
+  and set `required_reviewers` to 1 in the policy.
+- The prod website (GitHub Pages) is built from `main` by its own workflow and is not held back by a failing check on that
+  push; what keeps it safe is that a change reaches `main` only through a pull request whose required checks passed.
+- An emergency fix that cannot wait for a failing audit (a new advisory) is deployed with a manual run of "Deploy
+  backend to Oracle" (Actions, Run workflow), which still takes only a dev-approved release in prod.
+- The policy check needs someone who administers the repository (`gh` signed in); a scheduled run would need a token with
+  the Administration (read) permission, which is an owner step (`docs/OWNER-STEPS.md`).

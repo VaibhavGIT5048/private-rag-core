@@ -244,8 +244,11 @@ class ReviewFixDeployTests(unittest.TestCase):
 
     def test_a_refused_reload_puts_the_old_caddyfile_back_too_not_only_the_site_block(self):
         self.assertIn('"$CADDY_CONF/Caddyfile.prev"', self.script)
-        rollback = self.script[self.script.index("Caddy refused the site block") - 400:self.script.index("Caddy refused the site block")]
-        self.assertIn("Caddyfile.prev", rollback)
+        restore = self.script.split("restore_edge() {", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("Caddyfile.prev", restore)                    # the old Caddyfile and the old site block, together
+        self.assertIn("$SITE.prev", restore)
+        refused = self.script[self.script.index("Caddy refused the site block") - 60:self.script.index("Caddy refused the site block")]
+        self.assertIn("rollback_and_fail", refused)                 # which restores them (restore_edge) first
 
 
 class SwitchValuesTests(unittest.TestCase):

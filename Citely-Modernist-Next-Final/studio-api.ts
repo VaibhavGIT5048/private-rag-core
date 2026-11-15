@@ -2,7 +2,7 @@ import * as api from './services/api';
 import { adapter } from './lib/adapter';
 import { asset, INGEST_DEFAULTS, TIMEOUTS } from './config';
 const pendingFiles = new Map<string, File>();
-import type { DocumentPage, Annotation, AnnotationCreate, Note, NoteRevision } from './types/api';
+import type { DocumentPage, Annotation, AnnotationCreate, Note, NoteRevision, ChatTurnSummary } from './types/api';
 import * as ranges from './lib/ranges.mjs';
 import {pollUpload} from './lib/upload-poll.mjs';
 import {startUpload as startUploadSafely} from './lib/upload-start.mjs';
@@ -69,7 +69,7 @@ const bridge = {
  originalFile: (id: string, signal?: AbortSignal) => api.fetchOriginal(id, signal),
  inflightWrites: () => inflightWrites,
  /** Demo allowance for the signed-in account (404 from an older backend reads as unlimited). */
- usage: () => retryRead(() => api.getUsage()).catch(e => { if (e instanceof api.ApiError && e.status === 404) return { limited: false }; throw e; }),
+ usage: () => retryRead(() => api.getUsage()),
  /** The signed-in user from this device's session, without asking the
   *  server — null when signed out or the privacy policy is not accepted. */
  async sessionUser() { const s = await adapter.session(); return s?.acceptedPrivacyVersion ? s.user : null; },
@@ -107,12 +107,6 @@ const bridge = {
   reachable = true;
   presence.beat();
   const profile = await bridge.read('profile');
-  const pending = JSON.parse(sessionStorage.getItem('citely.pending-profile') || 'null');
-  if(pending?.email === session.user.email) {
-   await bridge.write('profile',{name:pending.name},profile.revision);
-   sessionStorage.removeItem('citely.pending-profile');
-   return {...session.user,name:pending.name};
-  }
   return {...session.user,name:profile.value?.name || session.user.email.split('@')[0]};
  },
  async logout() { await adapter.signOut(); location.assign(asset('/signin/')); },
@@ -136,6 +130,9 @@ const bridge = {
  noteHistory: (conversation:string) => request<NoteRevision[]>('/conversations/'+encodeURIComponent(conversation)+'/notes/versions'),
  restoreNote: (conversation:string, revision:number) => request<Note>('/conversations/'+encodeURIComponent(conversation)+'/notes/versions/'+revision+'/restore','POST'),
  history: (id:string) => retryRead(() => api.getChatHistory(id)),
+ // A conversation's messages: the server saves each answer as a turn and is their only writer.
+ turns: (conversation:string) => retryRead(() => request<ChatTurnSummary[]>('/conversations/'+encodeURIComponent(conversation)+'/turns')),
+ deleteTurns: (conversation:string) => request('/conversations/'+encodeURIComponent(conversation)+'/turns','DELETE'),
  deleteHistory: (id:string) => request('/documents/'+encodeURIComponent(id)+'/history','DELETE'),
  async deleteConversation(spaceId:string, deskId:string, deskType:'file'|'folder') {
   // Order matters only in that each step is independently safe to retry: if
@@ -145,6 +142,7 @@ const bridge = {
    bridge.deleteState('chat:'+spaceId+':'+deskId),
    bridge.deleteNote(spaceId+':'+deskId),
    bridge.deleteConversationAnnotations(spaceId+':'+deskId),
+   bridge.deleteTurns(spaceId+':'+deskId),
    deskType==='file' ? bridge.deleteHistory(deskId) : Promise.resolve(),
   ]);
  },
@@ -166,8 +164,12 @@ const bridge = {
   {signal,onWait,isTransient:(e:unknown) => { const t = e instanceof api.ApiError && e.isTransient; if (t) markServerUnknown(); return t; },
    reachable:({signal}:{signal?:AbortSignal}) => ensureReachable({signal})})),
  pollUpload: (job:any,options:any) => pollUpload(job,api.getIngestJob,{timeout:TIMEOUTS.ingest,...options}),
+ // How one upload job ended (the server keeps jobs, so this works after a reload too).
+ job: (jobId:string) => api.getIngestJob(jobId),
 };
 (window as any).CitelyAPI = bridge;
 window.addEventListener('rag:signed-out',()=>location.replace(asset('/signin/')));
+// Another account signed in from another tab: everything open here belongs to the old one, so start again as the new one.
+window.addEventListener('rag:identity-changed',()=>location.reload());
 // Tells services/api that this page already redirects when the session ends.
 (window as any).__citelySignOutRedirects = true;

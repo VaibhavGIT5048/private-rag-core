@@ -371,29 +371,35 @@ class RAGService:
 
     def categorize_document(self, owner_id: str, document_id: str, filename: str,
                             page_texts: dict[int, str] | None = None):
-        """Tags a saved document with a category (APP/categorize) and stores
-        it. Returns the Categorization, or None when it could not be tagged.
-        Never raises. page_texts defaults to the document's stored pages.json."""
+        """Tags a saved document with a category (APP/categorize) and stores it. Returns the Categorization, or None
+        when it could not be tagged. Never raises. One attempt, claimed first (db.claim_category_attempt): only one
+        caller asks, only when the document is due, and the attempt is counted. How it ended decides the document's
+        state (db.record_category_result): tagged, uncategorized (answered, nothing fits, or no text), todo again
+        after a backoff, or failed once the attempts are used up. page_texts defaults to the stored pages.json."""
         from APP import categorize
-        if not categorize.enabled():
+        if not categorize.enabled() or not db.claim_category_attempt(document_id, owner_id):
             return None
+        tag, outcome = None, "outage"
         try:
             if page_texts is None:
                 payload = self._load_page_texts(owner_id, document_id) or {}
                 page_texts = {int(k): v for k, v in (payload.get("pages") or {}).items()}
             text = "\n\n".join(page_texts[page] for page in sorted(page_texts))
-            tag = categorize.categorize(filename, text, getattr(self, "chat_provider", None))
-            if tag is not None:
-                # Untagged documents stay to do, so a later pass retries them
-                # (both classifiers down is a reason to retry, not to give up).
-                db.set_document_category(document_id, owner_id, tag)
+            if not text.strip():
+                outcome = "unassignable"          # nothing to read: no classifier is asked, none could answer
+            else:
+                answer = categorize.categorize(filename, text, getattr(self, "chat_provider", None))
+                if answer is categorize.UNASSIGNABLE:
+                    outcome = "unassignable"
+                elif answer is not None:
+                    tag = answer
             logger.info("document_categorized", document_id=document_id,
                         label=tag.label if tag else None, source=tag.source if tag else None,
-                        confidence=tag.confidence if tag else None)
-            return tag
-        except Exception:  # noqa: BLE001 — logged; left untagged so a later pass retries it
+                        confidence=tag.confidence if tag else None, outcome="tagged" if tag else outcome)
+        except Exception:  # noqa: BLE001 — logged; counted as an outage so a later pass retries it, a limited number of times
             logger.exception("document_categorize_failed", document_id=document_id)
-            return None
+        db.record_category_result(document_id, owner_id, tag, unassignable=outcome == "unassignable")
+        return tag
 
     def backfill_evidence(self, owner_id: str, document_id: str) -> bool:
         """Records an existing document's pages as native evidence (see
@@ -738,18 +744,16 @@ class RAGService:
             # No retrieval, no generation: a document-grounded answer is the
             # wrong response to someone in crisis, however well-cited.
             logger.warning("crisis_language_detected", document_id=request.document_id)
-            db.create_chat_turn(
-                request.document_id, owner_id, request.question, CRISIS_SUPPORT_MESSAGE, json.dumps([]),
-            )
+            turn_id = self._save_turn(owner_id, request, CRISIS_SUPPORT_MESSAGE, json.dumps([]))
             return QueryResponse(
-                request_id=str(uuid4()),
+                request_id=str(uuid4()), turn_id=turn_id,
                 answer=CRISIS_SUPPORT_MESSAGE,
                 sources=[],
                 model="safety-response",
                 collection_name=self.settings.qdrant_collection,
             )
 
-        history = [dict(t) for t in db.list_chat_turns(request.document_id, owner_id)]
+        history = [dict(t) for t in db.context_turns(request.document_id, owner_id, request.conversation_id)]
         question = self._rewrite_query_if_needed(clean_question, history, chat_provider)
         _mark("rewrite_ms")
 
@@ -762,9 +766,9 @@ class RAGService:
         if cache_key:
             hit = db.cached_answer(cache_key, owner_id)
             if hit is not None:
-                db.create_chat_turn(request.document_id, owner_id, request.question, hit["answer"], hit["sources_json"])
+                turn_id = self._save_turn(owner_id, request, hit["answer"], hit["sources_json"])
                 logger.info("query_timings", document_id=request.document_id, cached=True, **timings)
-                return QueryResponse(request_id=str(uuid4()), answer=hit["answer"],
+                return QueryResponse(request_id=str(uuid4()), turn_id=turn_id, answer=hit["answer"],
                                      sources=[SourceChunk(**s) for s in json.loads(hit["sources_json"])],
                                      model=chat_provider.chat_model, collection_name=self.settings.qdrant_collection)
 
@@ -887,7 +891,7 @@ class RAGService:
         answer = re.sub(r'\[C(p?\d+)\]', lambda m: ''.join(f'[{number}]' for number in replacements.get(m[1], [])), answer)
         answer = re.sub(r'\[E(\d+)\]', lambda m: ''.join(f'[{n}]' for n in replacements.get('e' + m[1], [])), answer)
         sources_json = json.dumps([s.model_dump() for s in sources])
-        db.create_chat_turn(request.document_id, owner_id, request.question, answer, sources_json)
+        turn_id = self._save_turn(owner_id, request, answer, sources_json)
         if cache_key and validation_reason == 'accepted' and sources:
             db.remember_answer(cache_key, owner_id, [a[0] for a in artifacts], answer, sources_json)
         logger.info(
@@ -903,6 +907,7 @@ class RAGService:
         )
         return QueryResponse(
             request_id=str(uuid4()),
+            turn_id=turn_id,
             answer=answer,
             sources=sources,
             model=chat_provider.chat_model,
@@ -916,7 +921,7 @@ class RAGService:
                 pages=row["pages"], chunks=row["chunks"], indexed_chunks=row["indexed_chunks"],
                 has_original=bool(row["original_path"]),
                 original_compatible=self._original_compatible(owner_id, row) if row["original_path"] else None,
-                category=row["category"], subcategory=row["subcategory"], category_label=row["category_label"],
+                category=row["category"], subcategory=row["subcategory"], category_label=row["category_label"], category_state=row["category_state"],
             )
             for row in db.list_documents(owner_id)
         ]
@@ -995,15 +1000,20 @@ class RAGService:
         version = 'legacy-preview-' + hashlib.sha256(json.dumps(preview, ensure_ascii=False).encode()).hexdigest()[:20]
         return [{"page": p, "text": text, "extraction_version": version} for p, text in preview.items()]
 
+    @staticmethod
+    def _save_turn(owner_id: str, request: QueryRequest, answer: str, sources_json: str) -> str:
+        return db.create_chat_turn(request.document_id, owner_id, request.question, answer, sources_json,
+                                   conversation_id=request.conversation_id, client_question_id=request.client_question_id)
+
+    @staticmethod
+    def turn_summary(row) -> ChatTurnSummary:
+        return ChatTurnSummary(id=row["id"], client_question_id=row["client_question_id"], question=row["question"],
+                               answer=row["answer"], sources=[SourceChunk(**s) for s in json.loads(row["sources_json"] or "[]")],
+                               created_at=row["created_at"])
+
     def get_chat_history(self, document_id: str, owner_id: str, limit: int | None = None, offset: int = 0) -> list[ChatTurnSummary]:
-        return [
-            ChatTurnSummary(
-                id=row["id"], question=row["question"], answer=row["answer"],
-                sources=[SourceChunk(**s) for s in json.loads(row["sources_json"] or "[]")],
-                created_at=row["created_at"],
-            )
-            for row in db.list_chat_turns(document_id, owner_id, limit, offset)
-        ]
+        """A document's turns from before conversations were named (newer ones belong to their conversation)."""
+        return [self.turn_summary(row) for row in db.list_chat_turns(document_id, owner_id, limit, offset, unnamed_only=True)]
 
     def remove_document(self, document_id: str, owner_id: str) -> bool:
         # Drop the cached artifacts first: leaving them behind would keep a
@@ -1012,7 +1022,7 @@ class RAGService:
         doc_cache.invalidate(owner_id, document_id)
         deleted = db.delete_document(document_id, owner_id)
         if deleted:
-            # SQLite row and BM25/Qdrant artifacts are separate stores; the
+            # The database row and BM25/Qdrant artifacts are separate stores; the
             # ownership check already happened above (delete_document only
             # returns True for a row matching this owner), so no re-check
             # is needed before purging the rest of this document's data.
@@ -1076,7 +1086,7 @@ class RAGService:
                 ),
             )
         except Exception:
-            # Best-effort: the SQLite row is already gone, which is what
+            # Best-effort: the database row is already gone, which is what
             # /documents reflects. A transient Qdrant failure here shouldn't
             # fail the delete request itself; it surfaces in logs instead.
             logger.exception("qdrant_purge_failed", document_id=document_id, owner_id=owner_id)

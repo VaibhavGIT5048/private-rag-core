@@ -102,7 +102,7 @@ def is_disposable(domain: str) -> bool:
 def _domain_receives_mail(domain: str) -> bool:
     """Whether the domain publishes a mail server (MX, or an address record as
     the RFC 5321 fallback). Resolver trouble counts as yes: a flaky resolver
-    must not lock out real people; the verification code still has to arrive.
+    must not lock out real people; the sign-up link still has to arrive.
     The answer is cached and shared with the mail-server check below."""
     return disposable.receives_mail(domain)
 

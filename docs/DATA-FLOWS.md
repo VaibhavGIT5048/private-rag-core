@@ -12,7 +12,7 @@ drift quietly. What the code cannot show (a provider's own retention) is marked 
    details and the visitor's IP address, and caches no API response. Cloudflare Turnstile and the sign-in providers only see sign-in, never files.
 2. **API** (Oracle VM) checks type, size and the owner's storage allowance (`storage_ledger`,
    `storage_reservations`), writes the original under `data/documents/<owner>/<document>/` and a row in
-   `documents` (file name, page and chunk counts). The file name is the only document detail kept in SQLite.
+   `documents` (file name, page and chunk counts). The file name is the only document detail kept in the database.
 3. **Parsing** picks a parser by extension (`APP/parsers/router.py`):
    - `.txt .md .json .log .csv` never leave the server.
    - `.pdf`, `.pptx`, `.xlsx` are read locally first; the whole file goes to Azure Document Intelligence, then
@@ -66,7 +66,7 @@ retention terms before promising full erasure.
 | Cloudflare Web Analytics | Cloudflare | Page views from the visitor's browser (no account data), only if the visitor accepted analytics in the cookie notice (`lib/consent.mjs`); we read the counts back | `static.cloudflareinsights.com`, `CLOUDFLARE_ANALYTICS_TOKEN` |
 | UptimeRobot | UptimeRobot | Nothing about users; we read uptime numbers | `api.uptimerobot.com`, `UPTIMEROBOT_READONLY_KEY` |
 | Google Fonts | Google | The reader's IP, when they open one of our emails | `fonts.googleapis.com` |
-| Oracle Cloud VM | Oracle, Frankfurt | Everything stored: API, SQLite, Qdrant, Redis, originals, backups, container logs | `DATABASE_URL`, `DATABASE_ADMIN_URL`, `APP_ROLE_PASSWORD`, `QDRANT_URL`, `QDRANT_API_KEY`, `REDIS_URL`, `REDIS_STATE_URL`, `JWT_SECRET_KEY`, `DEV_API_KEY` (dev only: the API refuses requests without it) |
+| Oracle Cloud VM | Oracle, Frankfurt | Everything stored: API, PostgreSQL, Qdrant, Redis, originals, backups, container logs | `DATABASE_URL`, `DATABASE_ADMIN_URL`, `APP_ROLE_PASSWORD`, `QDRANT_URL`, `QDRANT_API_KEY`, `REDIS_URL`, `REDIS_STATE_URL`, `JWT_SECRET_KEY`, `DEV_API_KEY` (dev only: the API refuses requests without it) |
 | Cloudflare Pages | Cloudflare | Dev, hack and admin sites: static files only | `ADMIN_CONSOLE_URL`, `APP_PUBLIC_URL` |
 | Cloudflare proxy (API) | Cloudflare | Every request to `api.` / `dev-api.citelyapp.tech`, in the clear inside Cloudflare while in transit: files, questions, answers, sign-in details, IP address. Not cached. Applies once the API records are proxied and `CF=on` (docs/CLOUDFLARE-FRONT.md) | `deploy/oracle/cloudflare-ips.txt` |
 | GitHub Pages | GitHub | Prod website: static files only | `vaibhavgit5048.github.io` |
@@ -74,22 +74,22 @@ retention terms before promising full erasure.
 
 ## Stores
 
-SQLite, one file per environment on the VM. Every row below is keyed by `owner_id` or `user_id` unless noted.
+PostgreSQL, one database per environment on the VM. Every row below is keyed by `owner_id` or `user_id` unless noted.
 
 | Table | Holds |
 |---|---|
-| `users` | Email, password hash, lockout state, privacy policy acceptance |
+| `users` | Email, password hash, lockout state, privacy policy acceptance, the highest workspace revision the owner ever deleted (so revisions never repeat) |
 | `auth_identities` | Google and GitHub account ids linked to a user |
 | `otp_codes` | Hashed one-time codes |
 | `password_reset_tokens` | Hashed reset tokens |
 | `trusted_browsers` | Hashed tokens for remembered browsers |
 | `revoked_sessions` | SHA-256 digests of individually signed-out session tokens, retained only until their original expiry |
-| `pending_signups` | Sign-ups waiting for email verification |
+| `email_links` | A link emailed to an inbox to finish an email-and-password sign-up: only the hash of its random token, its purpose, the address, an expiry and when it was used; kept until it expires. It signs nobody in. |
 | `access_approvals` | Approved email addresses |
 | `demo_requests` | Name, email, phone and comment from the demo form (not keyed by user) |
-| `documents` | File name and counts for each upload |
+| `documents` | File name and counts for each upload, its automatic category and where tagging stands (todo, tagged, uncategorized or failed), with its attempt count and next retry time |
 | `sample_documents` | The shared sample workspace files (not keyed by user) |
-| `chat_turns` | Questions, answers and sources |
+| `chat_turns` | Questions, answers and sources, with the conversation each belongs to and the question's id: the only copy of chat history (the workspace reads it, never writes it) |
 | `answer_cache` | Cached answers and sources |
 | `annotations` | Highlights anchored in a document |
 | `notes` | Each conversation's notes |
@@ -97,6 +97,8 @@ SQLite, one file per environment on the VM. Every row below is keyed by `owner_i
 | `user_state` | Workspace state: folders, conversations, settings |
 | `storage_ledger` | Bytes each owner has stored |
 | `storage_reservations` | Bytes held for uploads in progress |
+| `ingest_jobs` | Each upload's progress (queued, running, succeeded, failed), its file name, the result or error; kept a day after it ends |
+| `question_requests` | Each question the workspace named by id: asked or answered, a fingerprint of what was asked, and the answer kept for a retry; kept a day |
 | `usage_totals` | Running usage counts per owner |
 | `usage_daily` | Daily usage counts |
 | `usage_account_daily` | Daily usage counts per account |
@@ -130,8 +132,8 @@ Open:
 4. **No tenant column.** Closed on PostgreSQL (T1.1.3), which dev runs now and prod runs from its switch
    (Nov 2026): the API logs in as a role that row-level security confines to the tenant the server sets from the
    verified login (each user is their own tenant; the policies read `owner_id`; see `APP/rls.py`). Admin pages and
-   background workers are marked as the system. Still open: SQLite (local runs and most tests) has no
-   row-level security; and the identity tables (`users`, sign-in codes, `events`) are read before anyone is
+   background workers are marked as the system. PostgreSQL is the only database (local runs and the tests too),
+   so row-level security applies everywhere. Still open: the identity tables (`users`, sign-in codes, `events`) are read before anyone is
    logged in, so they are guarded by application checks, not by policies.
 
 ## Admin console policy

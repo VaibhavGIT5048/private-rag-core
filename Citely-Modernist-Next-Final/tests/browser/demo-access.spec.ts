@@ -105,7 +105,7 @@ test('leaving a demo request while the server restarts cancels before sending em
 // Every API call is credentialed (the session cookie), so the browser refuses a wildcard origin or header list:
 // answer like the real API, naming the caller's origin and the headers.
 const corsFor = (req: any) => ({'access-control-allow-origin': req.headers().origin, 'access-control-allow-credentials': 'true', 'access-control-allow-headers': 'content-type,x-check-token,x-dev-key'});
-async function requestApi(page: any, opts: {status?: () => string; statusFails?: boolean; unknown?: boolean} = {}) {
+async function requestApi(page: any, opts: {status?: () => string; decidedAt?: string; statusFails?: boolean; unknown?: boolean} = {}) {
   const log: {path: string; token: string | null}[] = [];
   await page.route('**/demo-requests', (route: any) => route.fulfill({status: 202, contentType: 'application/json', headers: corsFor(route.request()), body: JSON.stringify({detail: 'sent', request_id: 'r1', check_token: 'tok-1'})}));
   await page.route('**/demo-requests/*/status', (route: any) => {
@@ -114,7 +114,7 @@ async function requestApi(page: any, opts: {status?: () => string; statusFails?:
     log.push({path: new URL(req.url()).pathname, token: req.headers()['x-check-token'] ?? null});
     if (opts.unknown || req.headers()['x-check-token'] !== 'tok-1') return route.fulfill({status: 404, contentType: 'application/json', headers: cors, body: '{"detail":"Not found"}'});
     if (opts.statusFails) return route.abort();
-    return route.fulfill({status: 200, contentType: 'application/json', headers: cors, body: JSON.stringify({status: opts.status ? opts.status() : 'pending'})});
+    return route.fulfill({status: 200, contentType: 'application/json', headers: cors, body: JSON.stringify({status: opts.status ? opts.status() : 'pending', decided_at: opts.decidedAt ?? null})});
   });
   return log;
 }
@@ -185,4 +185,40 @@ test('if the check cannot reach the server the button stays and says why', async
   await sendRequest(page);
   await expect(page.locator('.demo-request-success [role=alert]')).toContainText('couldn’t reach Citely');
   await expect(page.getByRole('button', {name: /Check approval/})).toBeEnabled();
+});
+
+test('a declined request cannot be sent again until the cool-off ends, and then offers a new request', async ({page}) => {
+  await mockApi(page);
+  await requestApi(page, {status: () => 'declined', decidedAt: new Date(Date.now() - 86_400_000).toISOString()});     // decided yesterday
+  await sendRequest(page);
+  await expect(page.getByRole('heading', {name: 'Not this time.'})).toBeVisible();
+  await expect(page.getByText(/Please wait seven days before requesting again/)).toBeVisible();
+  await expect(page.getByRole('button', {name: 'Send a new request'})).toHaveCount(0);
+});
+
+test('after the cool-off a declined request can be replaced by a new one, and the old ticket is dropped', async ({page}) => {
+  await mockApi(page);
+  await requestApi(page, {status: () => 'declined', decidedAt: new Date(Date.now() - 30 * 86_400_000).toISOString()});
+  await sendRequest(page);
+  await page.getByRole('button', {name: 'Send a new request'}).click();
+  await expect(page.getByRole('button', {name: 'Request demo access'})).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem('citely.demoRequest'))).toBeNull();
+});
+
+test('an old ticket from before tickets expired is kept, and one older than 30 days is dropped', async ({page}) => {
+  await mockApi(page);
+  await requestApi(page);
+  await page.addInitScript(() => localStorage.setItem('citely.demoRequest', JSON.stringify({id: 'r1', token: 'tok-1', email: 'visitor@example.com', at: Date.now() - 31 * 86_400_000})));
+  await page.goto('try-demo/');
+  await expect(page.getByRole('button', {name: 'Request demo access'})).toBeVisible();     // expired: back to the form
+  expect(await page.evaluate(() => localStorage.getItem('citely.demoRequest'))).toBeNull();
+});
+
+test('a success without ids shows "sent" and stores nothing to track', async ({page}) => {
+  await mockApi(page);
+  await page.route('**/demo-requests', (route: any) => route.fulfill({status: 202, contentType: 'application/json', headers: corsFor(route.request()), body: '{"detail":"sent"}'}));
+  await sendRequest(page);
+  await expect(page.getByRole('heading', {name: 'Thanks for the context.'})).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem('citely.demoRequest'))).toBeNull();
+  await expect(page.getByRole('button', {name: 'Check approval'})).toHaveCount(0);
 });

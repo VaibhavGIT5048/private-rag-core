@@ -24,7 +24,6 @@ from APP.ops import activity
 from APP.accounts import presence
 from APP.auth import email_templates as t
 from APP.main import app, limiter
-from tests.signup_helpers import SIGNUP_ID
 
 STRONG = "Velvet-Harbor-73x"
 SECRET = "test-only-secret-key-not-for-production"
@@ -59,7 +58,7 @@ class Base(unittest.TestCase):
                                           "ACS_SENDER_ADDRESS": "hello@citely.test", "APP_PUBLIC_URL": "https://citelyapp.tech/",
                                           "ACCESS_MODE": "review", "LOGIN_EMAIL_CODE": "off", **self.env}),
                   patch("APP.accounts.access_control._domain_receives_mail", return_value=True),
-                  patch("APP.main.otp_email.send_otp_email", side_effect=lambda to, code: self.codes.__setitem__(to, code)),
+                  patch("APP.main.otp_email.send_signup_link_email", side_effect=lambda to, url: self.codes.__setitem__(to, url.split("#token=", 1)[1])),
                   patch("APP.auth.email._get_client", return_value=self.service)):
             p.start()
             self.addCleanup(p.stop)
@@ -91,8 +90,10 @@ class Base(unittest.TestCase):
         return {"Authorization": "Bearer " + auth.create_access_token(user["id"], user["token_version"])}
 
     def sign_up(self, email):
-        self.client.post("/auth/signup", json={"signup_id": SIGNUP_ID, "email": email, "password": STRONG})
-        return self.client.post("/auth/verify-otp", json={"signup_id": SIGNUP_ID, "email": email, "code": self.codes[email]})
+        """Signs up with a link, then signs in the normal way; returns that sign-in's answer (nobody is signed in by the link)."""
+        self.client.post("/auth/signup", json={"email": email})
+        self.client.post("/auth/signup/complete", json={"token": self.codes[email], "password": STRONG})
+        return self.client.post("/auth/login", json={"email": email, "password": STRONG})
 
 
 class EveryPendingAccountNotifiesTest(Base):

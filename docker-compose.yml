@@ -15,6 +15,23 @@ services:
     networks:
       - rag-net
 
+  # The only database (the version prod runs). Local data only; never a deployed environment's.
+  postgres:
+    image: postgres:17.11
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${LOCAL_POSTGRES_PASSWORD:-citely-local}
+      POSTGRES_DB: citely
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d citely"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - rag-net
+
   api:
     build:
       context: .
@@ -33,6 +50,7 @@ services:
       # /ingest and /query calls that would actually need it (pre-Phase-2).
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:?Set JWT_SECRET_KEY in your .env file}
+      DATABASE_URL: postgresql://postgres:${LOCAL_POSTGRES_PASSWORD:-citely-local}@postgres:5432/citely
       ACS_PRIMARY_CONNECTION_STRING: ${ACS_PRIMARY_CONNECTION_STRING:-}
       ACS_SENDER_ADDRESS: ${ACS_SENDER_ADDRESS:-}
       GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
@@ -60,11 +78,11 @@ services:
     depends_on:
       qdrant:
         condition: service_healthy
+      postgres:
+        condition: service_healthy
     volumes:
-      # Single mount covering data/rag.db (SQLite metadata/auth store) and
-      # data/documents/{owner_id}/{document_id}/ (per-document BM25 pickles) —
-      # both new in Phase 1 — alongside the pre-existing chunks/indexes/evals
-      # subpaths, instead of enumerating each subpath by hand.
+      # Single mount covering data/documents/{owner_id}/{document_id}/ (per-document BM25 pickles) alongside the
+      # chunks/indexes/evals subpaths, instead of enumerating each subpath by hand. The database is PostgreSQL.
       - ./data:/home/appuser/app/data
       # No model-cache mount: the flashrank ranker is baked into the image at
       # /opt/models, and bge-m3 embeddings come from Cloudflare (set
@@ -78,3 +96,4 @@ networks:
 
 volumes:
   qdrant_storage:
+  postgres_data:

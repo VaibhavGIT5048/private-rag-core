@@ -69,6 +69,8 @@ export interface SlideAnchor {
 export interface QueryResponse {
   request_id: string
   answer: string
+  /** The chat turn the server saved this answer as (its conversation's history is the server's alone). */
+  turn_id?: string | null
   sources: SourceChunk[]
   model: string
 }
@@ -101,6 +103,8 @@ export interface AuthTokenResponse {
   user_id: string
   email: string
   privacy_policy_accepted: boolean
+  /** The version this account accepted, or null: compared with the policy text this page shows. */
+  accepted_privacy_policy_version?: string | null
   status: AccountStatus
   code_required?: boolean
   ticket?: string | null
@@ -137,6 +141,7 @@ export interface DocumentSummary {
 
 export interface ChatTurnSummary {
   id: string
+  client_question_id?: string | null
   question: string
   answer: string
   sources: SourceChunk[]
