@@ -383,16 +383,16 @@ class RAGService:
                 page_texts = {int(k): v for k, v in (payload.get("pages") or {}).items()}
             text = "\n\n".join(page_texts[page] for page in sorted(page_texts))
             tag = categorize.categorize(filename, text, getattr(self, "chat_provider", None))
-            if tag is not None:
-                # Untagged documents stay to do, so a later pass retries them
-                # (both classifiers down is a reason to retry, not to give up).
-                db.set_document_category(document_id, owner_id, tag)
+            # No tag counts an attempt: the document stays todo for a later pass until the attempts run out
+            # (both classifiers down is a reason to retry, not at once to give up).
+            db.record_category_attempt(document_id, owner_id, tag)
             logger.info("document_categorized", document_id=document_id,
                         label=tag.label if tag else None, source=tag.source if tag else None,
                         confidence=tag.confidence if tag else None)
             return tag
-        except Exception:  # noqa: BLE001 — logged; left untagged so a later pass retries it
+        except Exception:  # noqa: BLE001 — logged; counted as an attempt so a later pass retries it, a limited number of times
             logger.exception("document_categorize_failed", document_id=document_id)
+            db.record_category_attempt(document_id, owner_id, None)
             return None
 
     def backfill_evidence(self, owner_id: str, document_id: str) -> bool:

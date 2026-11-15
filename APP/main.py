@@ -50,6 +50,7 @@ from APP.auth import get_current_user
 from APP.auth.service import PRIVACY_POLICY_VERSION, refuse_suspended
 from APP import admin as admin_api
 from APP.ops.jobs import job_store
+from APP.ops.warmup import Warmup
 from APP.schemas import (
     CONVERSATION_ID_PATTERN,
     AuthTokenResponse,
@@ -576,28 +577,30 @@ def create_app() -> FastAPI:
         # on the sign-in page is exactly when starting the wake is most useful.
         # That makes the guard necessary rather than tidy: without it every
         # request would spawn a thread, and a page refreshed a few times would
-        # have several model loads racing each other.
+        # have several model loads racing each other. The Warmup machine
+        # (APP/ops/warmup.py) lets exactly one caller begin.
         with _warmup_lock:
-            if getattr(state, "warm", False):
-                return {"status": "warm"}
-            if getattr(state, "warming", False):
-                return {"status": "warming"}
-            state.warming = True
+            warmup = getattr(state, "warmup", None)
+            if warmup is None:
+                warmup = state.warmup = Warmup()
+        if not warmup.begin():
+            return {"status": "warm" if warmup.state == "warm" else "warming"}
 
         def _warm() -> None:
+            ok = False
             try:
                 service.embedding_provider.embed_query("warmup")
                 warm_reranker()
-                state.warm = True
+                ok = True
                 logger.info("warmup_complete")
             except Exception:
                 # Best-effort: a failed warmup must not affect real requests,
                 # which load the same models lazily anyway.
                 logger.exception("warmup_failed")
             finally:
-                # Cleared either way, so a failed attempt can be retried rather
-                # than latching the app into "warming" forever.
-                state.warming = False
+                # A failure goes back to cold, so it can be retried rather than
+                # latching the app into "warming" forever.
+                warmup.finish(ok)
 
         threading.Thread(target=_warm, name="warmup", daemon=True).start()
         return {"status": "warming"}

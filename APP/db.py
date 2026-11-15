@@ -487,6 +487,9 @@ _MIGRATIONS = (
     # session tokens as the `tv` claim so get_current_user can reject tokens
     # issued before it. A token without `tv` is refused (APP/auth/service.py).
     "ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0",
+    # The highest revision this owner has ever deleted (a note or a workspace key). A re-created one starts above it,
+    # so a revision number is never reused and a stale tab can never match a new row by accident.
+    "ALTER TABLE users ADD COLUMN revision_floor INTEGER NOT NULL DEFAULT 0",
     # Hash of the private token a demo requester is handed, so they can ask later
     # whether their request was approved without an account. Only the hash is kept.
     "ALTER TABLE demo_requests ADD COLUMN check_token_hash TEXT",
@@ -533,13 +536,18 @@ _MIGRATIONS = (
     "DROP TABLE IF EXISTS pending_signups",
     # The automatic category tag (APP/categorize). categorized_at is set once a
     # document has been tagged, or found impossible to tag; NULL means it is
-    # still to do, which is how existing documents get tagged once.
+    # still to do, which is how existing documents get tagged once. The state is category_state (todo, tagged,
+    # uncategorizable), moved only by record_category_attempt; categorized_at is only the time it was tagged.
     "ALTER TABLE documents ADD COLUMN category TEXT",
     "ALTER TABLE documents ADD COLUMN subcategory TEXT",
     "ALTER TABLE documents ADD COLUMN category_label TEXT",
     "ALTER TABLE documents ADD COLUMN category_confidence REAL",
     "ALTER TABLE documents ADD COLUMN category_source TEXT",
     "ALTER TABLE documents ADD COLUMN categorized_at TEXT",
+    "ALTER TABLE documents ADD COLUMN category_state TEXT NOT NULL DEFAULT 'todo'"
+    " CHECK (category_state IN ('todo', 'tagged', 'uncategorizable'))",
+    "ALTER TABLE documents ADD COLUMN category_attempts INTEGER NOT NULL DEFAULT 0",
+    "UPDATE documents SET category_state = 'tagged' WHERE categorized_at IS NOT NULL AND category_state = 'todo'",
 )
 
 
@@ -966,21 +974,37 @@ def list_documents(owner_id: str) -> list[Row]:
         ).fetchall()
 
 
-def set_document_category(document_id: str, owner_id: str, tag) -> None:
-    """Stores a Categorization (APP/categorize) and marks the document done."""
+CATEGORY_MAX_ATTEMPTS = 5          # classifier tries before a document is left alone: one per start, so five restarts
+
+
+def record_category_attempt(document_id: str, owner_id: str, tag) -> bool:
+    """The one move of a document's category state (todo -> tagged | todo -> uncategorizable | todo stays).
+    A tag stores it and ends the work; no tag counts one attempt, and the last allowed attempt makes the document
+    uncategorizable. Only a todo document moves, so a late or repeated result changes nothing. True if it moved."""
     with _connect() as conn:
-        conn.execute(
-            "UPDATE documents SET category = ?, subcategory = ?, category_label = ?, category_confidence = ?,"
-            " category_source = ?, categorized_at = ? WHERE id = ? AND owner_id = ?",
-            (tag.category, tag.subcategory, tag.label, tag.confidence, tag.source, _now(), document_id, owner_id),
-        )
+        if tag is not None:
+            cur = conn.execute(
+                "UPDATE documents SET category = ?, subcategory = ?, category_label = ?, category_confidence = ?,"
+                " category_source = ?, categorized_at = ?, category_state = 'tagged',"
+                " category_attempts = category_attempts + 1"
+                " WHERE id = ? AND owner_id = ? AND category_state = 'todo'",
+                (tag.category, tag.subcategory, tag.label, tag.confidence, tag.source, _now(), document_id, owner_id),
+            )
+        else:
+            cur = conn.execute(
+                "UPDATE documents SET category_attempts = category_attempts + 1,"
+                " category_state = CASE WHEN category_attempts + 1 >= ? THEN 'uncategorizable' ELSE 'todo' END"
+                " WHERE id = ? AND owner_id = ? AND category_state = 'todo'",
+                (CATEGORY_MAX_ATTEMPTS, document_id, owner_id),
+            )
+        return cur.rowcount == 1
 
 
 def documents_to_categorize(limit: int = 50) -> list[Row]:
-    """Finished documents never tagged, oldest first (every owner)."""
+    """Finished documents still to tag, oldest first (every owner). Uncategorizable ones are not asked again."""
     with _connect() as conn:
         return conn.execute(
-            "SELECT id, owner_id, filename FROM documents WHERE status = 'ready' AND categorized_at IS NULL"
+            "SELECT id, owner_id, filename FROM documents WHERE status = 'ready' AND category_state = 'todo'"
             " ORDER BY ingested_at LIMIT ?", (limit,)
         ).fetchall()
 
@@ -1195,6 +1219,15 @@ def delete_annotation(annotation_id: str, owner_id: str) -> bool:
 # Notes — revision-tracked, one per conversation
 # --------------------------------------------------------------------------- #
 
+def _revision_floor(conn, owner_id: str) -> int:
+    row = conn.execute("SELECT revision_floor FROM users WHERE id = ?", (owner_id,)).fetchone()
+    return row["revision_floor"] if row else 0
+
+
+def _raise_revision_floor(conn, owner_id: str, revision: int) -> None:
+    conn.execute("UPDATE users SET revision_floor = MAX(revision_floor, ?) WHERE id = ?", (revision, owner_id))
+
+
 def get_note(owner_id: str, conversation_id: str) -> dict | None:
     with _connect() as conn:
         note = conn.execute(
@@ -1240,12 +1273,12 @@ def save_note(
             if conn.execute("SELECT COUNT(*) AS n FROM notes WHERE owner_id = ?", (owner_id,)).fetchone()["n"] >= MAX_NOTES_PER_ACCOUNT:
                 raise WorkspaceQuotaExceeded("This account has reached its limit of notes.")
             note_id = _new_id()
+            current_revision = _revision_floor(conn, owner_id)       # 0 for an owner who never deleted one
             conn.execute(
                 "INSERT INTO notes (id, owner_id, workspace_id, conversation_id, current_revision,"
-                " updated_by, updated_at) VALUES (?, ?, ?, ?, 0, ?, ?)",
-                (note_id, owner_id, workspace_id, conversation_id, owner_id, now),
+                " updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (note_id, owner_id, workspace_id, conversation_id, current_revision, owner_id, now),
             )
-            current_revision = 0
         else:
             note_id = note["id"]
             current_revision = note["current_revision"]
@@ -1316,13 +1349,14 @@ def delete_note(owner_id: str, conversation_id: str) -> bool:
     """Deletes a conversation's note and its full revision history together,
     in one transaction — a note row without its revisions (or vice versa)
     would be a half-deleted state no code path expects to read back."""
-    with _connect() as conn:
+    with _immediate() as conn:
         note = conn.execute(
-            "SELECT id FROM notes WHERE owner_id = ? AND conversation_id = ?",
+            "SELECT id, current_revision FROM notes WHERE owner_id = ? AND conversation_id = ?",
             (owner_id, conversation_id),
         ).fetchone()
         if note is None:
             return False
+        _raise_revision_floor(conn, owner_id, note["current_revision"])
         conn.execute("DELETE FROM note_revisions WHERE note_id = ?", (note["id"],))
         conn.execute("DELETE FROM notes WHERE id = ?", (note["id"],))
         return True
@@ -1377,12 +1411,13 @@ def write_state(owner_id: str, key: str, value: str, expected_revision: int) -> 
         if expected_revision == 0:
             # A brand new key. INSERT fails if another writer got there first,
             # which is itself the conflict signal — no separate existence check.
+            first = _revision_floor(conn, owner_id) + 1
             try:
                 conn.execute(
-                    "INSERT INTO user_state (owner_id, key, value, revision, updated_at) VALUES (?, ?, ?, 1, ?)",
-                    (owner_id, key, value, now),
+                    "INSERT INTO user_state (owner_id, key, value, revision, updated_at) VALUES (?, ?, ?, ?, ?)",
+                    (owner_id, key, value, first, now),
                 )
-                return 1
+                return first
             except IntegrityError:
                 return None
         cursor = conn.execute(
@@ -1394,10 +1429,14 @@ def write_state(owner_id: str, key: str, value: str, expected_revision: int) -> 
 
 
 def delete_state(owner_id: str, key: str) -> bool:
-    with _connect() as conn:
-        return conn.execute(
-            "DELETE FROM user_state WHERE owner_id = ? AND key = ?", (owner_id, key)
-        ).rowcount > 0
+    with _immediate() as conn:
+        gone = conn.execute(
+            "DELETE FROM user_state WHERE owner_id = ? AND key = ? RETURNING revision", (owner_id, key)
+        ).fetchone()
+        if gone is None:
+            return False
+        _raise_revision_floor(conn, owner_id, gone["revision"])      # the same transaction as the delete
+        return True
 
 
 # --------------------------------------------------------------------------- #

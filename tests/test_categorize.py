@@ -138,6 +138,7 @@ class UploadTaggingTests(OriginalsTestCase):
         row = db.get_document(result.document_id, self.owner)
         self.assertEqual((row["category_source"], row["category_confidence"]), ("jev", 0.98))
         self.assertIsNotNone(row["categorized_at"])
+        self.assertEqual((row["category_state"], row["category_attempts"]), ("tagged", 1))
 
     def test_a_tagging_failure_never_fails_the_upload(self):
         with mock.patch.object(categorize, "categorize", side_effect=RuntimeError("boom")):
@@ -146,6 +147,7 @@ class UploadTaggingTests(OriginalsTestCase):
         row = db.get_document(result.document_id, self.owner)
         self.assertEqual(row["status"], "ready")
         self.assertIsNone(row["categorized_at"])             # still to do: the backlog retries it
+        self.assertEqual((row["category_state"], row["category_attempts"]), ("todo", 1))
 
     def test_turned_off_it_asks_nobody(self):
         with mock.patch.dict(os.environ, {"AUTO_CATEGORIZE": "false"}), \
@@ -177,7 +179,41 @@ class BacklogTests(OriginalsTestCase):
         with mock.patch.object(categorize, "categorize", return_value=None) as classify:
             backlog.Backlog(self.service).run()
         self.assertEqual(classify.call_count, 1)
-        self.assertIsNone(db.get_document(doc.document_id, self.owner)["categorized_at"])
+        row = db.get_document(doc.document_id, self.owner)
+        self.assertIsNone(row["categorized_at"])
+        self.assertEqual((row["category_state"], row["category_attempts"]), ("todo", 1))
+
+    def test_a_document_that_never_tags_ends_uncategorizable_and_stops_costing_money(self):
+        with mock.patch.dict(os.environ, {"AUTO_CATEGORIZE": "false"}):
+            doc = self.ingest(b"text " * 40)
+        with mock.patch.object(categorize, "categorize", return_value=None) as classify:
+            for _ in range(db.CATEGORY_MAX_ATTEMPTS):
+                backlog.Backlog(self.service).run()                 # one attempt per start
+            self.assertEqual(classify.call_count, db.CATEGORY_MAX_ATTEMPTS)
+            row = db.get_document(doc.document_id, self.owner)
+            self.assertEqual((row["category_state"], row["category_attempts"]),
+                             ("uncategorizable", db.CATEGORY_MAX_ATTEMPTS))
+            backlog.Backlog(self.service).run()                     # the next start skips it
+            self.assertEqual(classify.call_count, db.CATEGORY_MAX_ATTEMPTS)
+        self.assertEqual(db.documents_to_categorize(), [])
+
+    def test_a_late_result_never_moves_a_finished_document(self):
+        with mock.patch.dict(os.environ, {"AUTO_CATEGORIZE": "false"}):
+            doc = self.ingest(b"text " * 40)
+        first = categorize.Categorization("career", "resume_cv", "Career & placements › Resume / CV", None, "x")
+        late = categorize.Categorization("education", "maths", "Education › Maths", 0.9, "jev")
+        self.assertTrue(db.record_category_attempt(doc.document_id, self.owner, first))
+        self.assertFalse(db.record_category_attempt(doc.document_id, self.owner, late))     # only todo moves
+        self.assertFalse(db.record_category_attempt(doc.document_id, self.owner, None))
+        row = db.get_document(doc.document_id, self.owner)
+        self.assertEqual((row["category_state"], row["category_label"], row["category_attempts"]),
+                         ("tagged", "Career & placements › Resume / CV", 1))
+
+    def test_only_the_owner_moves_a_document(self):
+        with mock.patch.dict(os.environ, {"AUTO_CATEGORIZE": "false"}):
+            doc = self.ingest(b"text " * 40)
+        self.assertFalse(db.record_category_attempt(doc.document_id, "someone-else", None))
+        self.assertEqual(db.get_document(doc.document_id, self.owner)["category_attempts"], 0)
 
     def test_it_does_not_start_without_a_classifier(self):
         with mock.patch.dict(os.environ, {"TYPESAFE_API_KEY": "", "AZURE_OPENAI_API_KEY": "", "OPENAI_API_KEY": ""}):

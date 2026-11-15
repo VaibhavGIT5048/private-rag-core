@@ -75,6 +75,22 @@ class UpgradeFromHeldSignups(PgCase):
 
 
 @needs_server
+class UpgradeCategoryState(PgCase):
+    def test_documents_tagged_before_the_state_column_become_tagged_and_the_rest_stay_todo(self):
+        build(self.conn)
+        self.conn.execute("INSERT INTO users (id, email, created_at) VALUES ('u1', 'a@example.invalid', '2026-01-01')")
+        for doc, tagged_at in (("old-tagged", "2026-01-02"), ("old-untagged", None)):
+            self.conn.execute("INSERT INTO documents (id, owner_id, filename, ingested_at, categorized_at) VALUES (?, 'u1', 'f', '2026-01-01', ?)",
+                              (doc, tagged_at))
+        build(self.conn)                                  # the deploy's migrations again: the backfill is repeatable
+        build(self.conn)
+        states = {r["id"]: r["category_state"] for r in self.conn.execute("SELECT id, category_state FROM documents").fetchall()}
+        self.assertEqual(states, {"old-tagged": "tagged", "old-untagged": "todo"})
+        with self.assertRaises(Exception):
+            self.conn.execute("UPDATE documents SET category_state = 'maybe' WHERE id = 'old-tagged'")
+
+
+@needs_server
 class TranslatedSqlBehaves(PgCase):
     def setUp(self):
         super().setUp()
