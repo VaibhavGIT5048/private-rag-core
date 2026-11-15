@@ -19,6 +19,7 @@ export type MockOptions = {
    *  'abort' — never reached the server; '503' — answered unavailable;
    *  'lost'  — reached the server (a job exists) but the response was lost. */
   uploadAttempts?: ('abort' | '503' | 'lost')[];
+  ingestDelayMs?: number;            // the first POST /ingest/async is slow to answer (the page can be put away meanwhile)
   catalogPutDelayMs?: number;        // slow catalog saves
   catalogPutLostOnce?: boolean;      // the first catalog save is stored, but its response is lost
   usage?: any;                       // /me/usage body (absent = not limited; 'error' = the request fails)
@@ -92,6 +93,7 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
       let job = jobs.get(key);
       if (!job) { job = {id: 'job-' + key, filename, doc: 'up-' + key}; jobs.set(key, job); ingested.push(filename); }
       if (outcome === 'lost') return route.abort('timedout');
+      if (opts.ingestDelayMs && uploadCalls === 1) { await new Promise(r => setTimeout(r, opts.ingestDelayMs)); try { return await route.fulfill({status: 202, json: {job_id: job.id, status: 'queued', filename, created_at: 0, updated_at: 0}}); } catch { return; } }   // the page may have left meanwhile
       return route.fulfill({status: 202, json: {job_id: job.id, status: 'queued', filename, created_at: 0, updated_at: 0}});
     }
     if (path === '/samples' && method === 'GET') {

@@ -1029,7 +1029,9 @@ window.addEventListener('pageshow',e=>{if(!e.persisted)return;uploadsStopped=fal
 function syncUploadScope(){
  if(uploadSpace===currentSpace||uploadsStopped)return;
  for(const c of uploadControllers.values())c.abort();uploadControllers.clear();uploadSpace=currentSpace;
- queueMicrotask(()=>{if(uploadsStopped)return;for(const d of space().docs){if(d.jobId&&['Queued','Processing'].includes(d.status))void processUpload(d,null,currentSpace)}});
+ // A row under way either has its job (check on it) or still holds its file because the first request was cut off before
+ // the server answered (send it again: the row's own id makes the resend find a job that was made meanwhile).
+ queueMicrotask(()=>{if(uploadsStopped)return;for(const d of space().docs){if(!['Queued','Processing'].includes(d.status))continue;const file=window.CitelyAPI.pendingFiles.get(d.id);if(d.jobId||file)void processUpload(d,d.jobId?null:file,currentSpace)}});
 }
 function patchUploadRow(d,spaceId,previousId=d.id){
  if(previousId!==d.id&&selection.delete(previousId))selection.add(d.id);

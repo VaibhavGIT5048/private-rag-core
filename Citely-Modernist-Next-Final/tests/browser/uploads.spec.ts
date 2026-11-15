@@ -156,6 +156,18 @@ test('uploads stopped when the page was put away resume when it comes back', asy
   await expect(row(page, 'Deck 1.txt').locator('.status')).toHaveText(/Ready/, {timeout: 20000});
 });
 
+test('an upload whose first request was cut off when the page was put away is sent again when it comes back, once', async ({page}) => {
+  const api = await mockApi(page, {ingestDelayMs: 1500});
+  await page.goto('studio.html?space=org');
+  await expect(page.locator('#file-search')).toBeVisible();
+  await upload(page, 1);
+  await expect(row(page, 'Deck 1.txt').locator('.status')).toHaveText('Queued');             // the job does not exist yet: the first answer is slow
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', {persisted: true})));   // the request is cut off here
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', {persisted: true})));
+  await expect(row(page, 'Deck 1.txt').locator('.status')).toHaveText(/Ready/, {timeout: 20000});
+  expect(api.ingested).toEqual(['Deck 1.txt']);                                                // one job on the server: the resend found the first
+});
+
 test('an upload refused by the demo limit says so', async ({page}) => {
   await mockApi(page, {uploadLimit: {header: 'uploads', message: 'You have used all 3 uploads in this demo.'}});
   await page.goto('studio.html?space=org');
