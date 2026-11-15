@@ -279,6 +279,10 @@ means a likely problem not yet proven.
   stale `ingesting` rows to failed, releases the reservation and refunds the quota; query and delete only accept
   `ready`. Frontend: reconcile from the server's job-to-document mapping; clear `jobId` only after the save succeeds;
   retry reopens the file picker when the file is gone; reset upload state on `pageshow`; show the limit message.
+- **Found by CI on the sync PR and fixed:** a page put away (`pagehide`) while an upload's first request was still going
+  cut that request off, and the row stayed "Queued" with no job and nothing to resume it. Coming back (`pageshow`) now
+  resends such a row from the file the page still holds; the row's own id makes the server return the job it already
+  made, so there is one job (`tests/browser/uploads.spec.ts`, "cut off when the page was put away").
 
 ### 8. Asking a question, chat save and charge (both, medium)
 
