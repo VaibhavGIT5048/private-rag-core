@@ -257,6 +257,96 @@ class SecretsFailTheChange(unittest.TestCase):
         self.assertIn("set -euo pipefail", script)
 
 
+class NoDeployWithoutEveryCheck(unittest.TestCase):
+    """A deploy waits for every check its commit runs, and a failed one stops it. A check left out because the pull
+    request already passed it ('skipped') is fine; a failed or missing one is not. Found on 2026-11-15: a failing
+    frontend job and a failing audit did not stop a deploy."""
+    def setUp(self):
+        self.ci = workflow("ci.yml")
+
+    def test_a_deploy_needs_the_tests_the_frontend_checks_and_the_audit(self):
+        for job in ("deploy-dev", "deploy-prod"):
+            needs = self.ci["jobs"][job]["needs"]
+            for dependency in ("changes", "backend-tests", "frontend-checks", "dependency-audit"):
+                self.assertIn(dependency, needs, f"{job} must wait for {dependency}")
+
+    def test_a_failed_or_cancelled_check_stops_the_deploy_and_a_left_out_one_does_not(self):
+        for job in ("deploy-dev", "deploy-prod"):
+            condition = flat(self.ci["jobs"][job]["if"])
+            for check in ("backend-tests", "frontend-checks"):
+                self.assertIn(f"(needs.{check}.result == 'success' || needs.{check}.result == 'skipped')", condition, f"{job} {check}")
+            self.assertIn("needs.dependency-audit.result == 'success'", condition, job)    # the audit always runs: never skipped
+            self.assertNotIn("'failure'", condition, job)
+
+    def test_the_audit_always_runs_on_every_pull_request_and_merge(self):
+        audit = self.ci["jobs"]["dependency-audit"]
+        self.assertNotIn("if", audit)                       # a new advisory needs no code change to start failing
+        self.assertNotIn("needs", audit)
+        self.assertEqual(audit["name"], "Dependency audit")
+
+
+class RepositoryPolicyIsWrittenDown(unittest.TestCase):
+    """The settings no workflow can enforce (branch protection, environment approval) are written in
+    .github/repo-policy.json and compared with the live repository by .github/scripts/check_repo_policy.py,
+    so a setting that drifts is found by running one command."""
+    def setUp(self):
+        import json
+        self.policy = json.loads((ROOT / ".github" / "repo-policy.json").read_text())
+        self.ci = workflow("ci.yml")
+        self.names = {job.get("name") for job in self.ci["jobs"].values()}
+
+    def test_every_required_check_is_a_job_that_exists_and_always_reports(self):
+        for branch, rules in self.policy["branches"].items():
+            for check in rules["required_checks"]:
+                self.assertIn(check, self.names, f"{branch}: {check} is not a CI job name")
+
+    def test_both_branches_require_the_dependency_audit_and_the_three_original_checks(self):
+        for branch in ("develop", "main"):
+            required = set(self.policy["branches"][branch]["required_checks"])
+            self.assertEqual(required, {"Backend tests", "Frontend typecheck + build", "Docker image builds", "Dependency audit"}, branch)
+
+    def test_both_branches_keep_the_strict_rules(self):
+        for branch, rules in self.policy["branches"].items():
+            self.assertTrue(rules["strict"] and rules["enforce_admins"] and rules["conversation_resolution"], branch)
+            self.assertFalse(rules["force_push"] or rules["deletions"], branch)
+
+    def test_production_waits_for_a_person_and_each_environment_takes_only_its_own_branch(self):
+        envs = self.policy["environments"]
+        # A reviewer is wanted; where the plan refuses it (private repository, free plan) the policy must say so in
+        # words, so that "no second person" is a recorded decision and not a forgotten setting.
+        prod = envs["oracle-prod"]
+        self.assertTrue(prod["required_reviewers"] >= 1 or "refused" in prod.get("required_reviewers_note", ""))
+        self.assertEqual(envs["oracle-prod"]["branches"], ["main"])
+        self.assertEqual(envs["oracle-dev"]["branches"], ["develop"])
+
+    def test_the_environments_are_the_ones_the_deploy_workflow_uses(self):
+        deploy = workflow("deploy-oracle.yml")
+        used = flat(deploy["jobs"]["deploy"]["environment"])
+        self.assertIn("oracle-${{ inputs.target }}", used)
+        self.assertEqual(set(self.policy["environments"]), {"oracle-dev", "oracle-prod"})
+
+    def test_nothing_merges_by_itself(self):
+        self.assertFalse(self.policy["auto_merge"])
+
+    def test_the_policy_checker_is_read_only_and_exits_non_zero_on_drift(self):
+        script = (ROOT / ".github" / "scripts" / "check_repo_policy.py").read_text()
+        self.assertNotIn("-X", script)                      # it only reads settings; changing one is a deliberate command
+        self.assertNotRegex(script, r"\b(PUT|PATCH|DELETE|POST)\b")
+        self.assertIn("sys.exit(1)", script)
+
+
+class TheLocalSecretScanIsTheOneCiRuns(unittest.TestCase):
+    def test_it_uses_the_pinned_version_and_verifies_the_download(self):
+        local = (ROOT / "scripts" / "local-secret-scan.sh").read_text()
+        ci = (ROOT / ".github" / "scripts" / "install-gitleaks.sh").read_text()
+        version = re.search(r"^VERSION=(\S+)", ci, re.M).group(1)
+        self.assertIn("install-gitleaks.sh", local)         # reads the version from the one place it is pinned
+        self.assertIn("sha256", local.lower())              # and checks the download
+        self.assertIn("-c .gitleaks.toml", local)
+        self.assertNotIn(version, local)                    # never a second copy of the version to forget
+        self.assertIn("set -euo pipefail", local)
+
+
 class EveryJobHasATimeout(unittest.TestCase):
     def test_no_job_can_hold_a_runner_for_hours(self):
         for path in WORKFLOWS.glob("*.yml"):
