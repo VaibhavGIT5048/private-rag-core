@@ -1,14 +1,16 @@
 import * as api from '@/services/api';
 import { AUTH_CALLBACK_URL, BEARER_SESSION, GITHUB_CLIENT_ID, GOOGLE_CLIENT_ID, STORAGE_KEYS } from '@/config';
-import { clearSignupId } from '@/lib/signup-id.mjs';
 import type { AccountStatus, AuthTokenResponse } from '@/types/api';
 import { ensureReachable, markServerReady } from './reach';
 import { clearSnapshots } from './snapshot.mjs';
 export type Session = { user: { id: string; email: string; status?: AccountStatus }; acceptedPrivacyVersion?: string };
 /** A sign-in that still needs the code emailed to the account's address. */
 export type CodeChallenge = { codeRequired: true; ticket: string; sentTo: string; email: string };
-export type SignInResult = Session | CodeChallenge;
+/** A password sign-in that waits for the link emailed to the account's address (opened on the device to sign in). */
+export type LinkChallenge = { linkSent: true; ticket: string; sentTo: string; email: string };
+export type SignInResult = Session | CodeChallenge | LinkChallenge;
 export const needsCode = (r: SignInResult): r is CodeChallenge => 'codeRequired' in r;
+export const needsLink = (r: SignInResult): r is LinkChallenge => 'linkSent' in r;
 /** Where a signed-in account belongs: the workspace, or the review screen. */
 export const landingFor = (s: Session) => (s.user.status && s.user.status !== 'approved' ? '/review' : '/home');
 
@@ -58,6 +60,8 @@ function store(payload: AuthTokenResponse): Session {
  return asSession(user);
 }
 function finish(payload: AuthTokenResponse): SignInResult {
+ if (payload.link_sent && payload.ticket)
+  return { linkSent: true, ticket: payload.ticket, sentTo: payload.sent_to || payload.email, email: payload.email };
  if (payload.code_required && payload.ticket)
   return { codeRequired: true, ticket: payload.ticket, sentTo: payload.sent_to || payload.email, email: payload.email };
  return store(payload);
@@ -66,8 +70,15 @@ function endSession() {
  localStorage.removeItem(STORAGE_KEYS.jwt); localStorage.removeItem(STORAGE_KEYS.user); localStorage.removeItem('citely.trusted-browsers.v1'); clearSnapshots();
  window.dispatchEvent(new Event('rag:signed-out'));
 }
+/** The account another tab of this browser just stored (the record a finished sign-in writes), without asking the
+ *  server: the page it leads to (/home) checks it with /me before showing anything. */
+function storedSession(): Session | null {
+ try { const user: StoredUser | null = JSON.parse(localStorage.getItem(STORAGE_KEYS.user) || 'null'); return user ? asSession(user) : null; }
+ catch { return null; }
+}
 export const adapter = {
  session,
+ storedSession,
  /** Reports `online | degraded | offline` through `report`. A server that
   *  doesn't answer at once is given the short quiet retry (a restart during
   *  a deploy) before it is called offline. */
@@ -89,7 +100,7 @@ export const adapter = {
   await api.signOutEverywhere();          // the server ends presence on every device itself
   endSession();
  },
- signUp: async (email: string, password: string, turnstileToken?: string) => { await api.signUpEmail(email.trim(),password,turnstileToken); },
+ signUp: async (email: string, turnstileToken?: string) => { await api.signUpEmail(email.trim(),turnstileToken); },
  /** Every sign-out on this device (workspace, site header, review page,
   *  privacy prompt) comes here: the admin console shows it offline at once. */
  // This browser always signs out. If the server refuses the revoke (already signed out, or suspended), a retry
@@ -112,12 +123,13 @@ export const adapter = {
   if (!stored || state !== stored || !code) throw Error('Sign-in state did not match. Please start again.');
   return finish(await (state.startsWith('google:') ? api.signInWithGoogle(code, AUTH_CALLBACK_URL) : api.signInWithGithub(code)));
  },
- verifyEmail: async (email: string, code: string) => {
-  const result = store(await api.verifyOtp(email,code));
-  clearSignupId();
-  return result;
- },
- resendCode: async (email: string) => { await api.resendOtp(email); },
+ /** The page an emailed link opens: what it is for, without using it. */
+ inspectLink: (token: string) => api.inspectEmailLink(token),
+ /** Sets the password with a sign-up link: the account is made and this device signed in. */
+ completeSignup: async (token: string, password: string) => store(await api.completeSignup(token, password)),
+ /** Signs this device in with a sign-in link. */
+ confirmSignin: async (token: string, trust: boolean) => store(await api.completeSigninLink(token, trust, trust ? browserLabel() : undefined)),
+ resendLink: (ticket: string) => api.resendSigninLink(ticket),
  forgotPassword: (email: string) => api.requestPasswordReset(email),
  resetPassword: async (email: string, token: string, password: string) => { await api.resetPassword(email,token,password); },
  acceptPrivacy: async (version: string) => {

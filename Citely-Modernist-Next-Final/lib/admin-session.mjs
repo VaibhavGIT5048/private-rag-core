@@ -12,7 +12,10 @@ export const usesCookie = (envId) => COOKIE_ENVS.has(envId);
  *  the console and the workspace in one browser never share, replace or end each other's session. */
 export function requestAuth(envId, token) {
   if (usesCookie(envId)) return { credentials: 'include', headers: { 'X-Citely-Client': 'admin' } };
+  // The console in every environment says so: a sign-in from it keeps the emailed code step (the workspace's password
+  // sign-in confirms with a link instead, a page the console does not have), and its session cookie is its own.
   return { credentials: 'omit', headers: {
+    'X-Citely-Client': 'admin',
     'X-Session-Transport': 'bearer',
     ...(token ? { Authorization: 'Bearer ' + token } : {}),
   } };

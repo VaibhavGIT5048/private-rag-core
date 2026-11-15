@@ -21,7 +21,6 @@ from APP.accounts import access_control as ac
 from APP import db
 from APP.accounts import disposable, email_policy
 from APP.main import app, limiter
-from tests.signup_helpers import SIGNUP_ID
 
 
 def mx(*hosts):
@@ -255,13 +254,12 @@ class RoutesTest(Layered):
         import json
         return [json.loads(e["detail"])["reason"] for e in db.list_events(types=[kind], limit=50)]
 
-    def test_signup_sends_no_code_to_a_new_temp_domain(self):
-        with patch("APP.main.otp_email.send_otp_email") as sent:
-            r = self.client.post("/auth/signup", json={"signup_id": SIGNUP_ID, "email": "x@newtemp.shop", "password": "Velvet-Harbor-73x"})
+    def test_signup_sends_no_link_to_a_new_temp_domain(self):
+        with patch("APP.main.otp_email.send_signup_link_email") as sent:
+            r = self.client.post("/auth/signup", json={"email": "x@newtemp.shop"})
         self.assertEqual(r.status_code, 400)
         self.assertIn("Temporary or disposable", r.json()["detail"])
         sent.assert_not_called()
-        self.assertIsNone(db.get_pending_signup("x@newtemp.shop"))
         self.assertEqual(self.refusal_reasons("auth.signup_refused"), ["disposable"])
 
     def test_demo_request_from_a_new_temp_domain_is_refused(self):
@@ -282,8 +280,8 @@ class RoutesTest(Layered):
             self.assertEqual(self.client.post("/auth/github/callback", json={"code": "c"}).status_code, 200)
 
     def test_a_real_work_domain_still_signs_up(self):
-        with patch("APP.main.otp_email.send_otp_email") as sent:
-            r = self.client.post("/auth/signup", json={"signup_id": SIGNUP_ID, "email": "x@realco.com", "password": "Velvet-Harbor-73x"})
+        with patch("APP.main.otp_email.send_signup_link_email") as sent:
+            r = self.client.post("/auth/signup", json={"email": "x@realco.com"})
         self.assertEqual(r.status_code, 201)
         sent.assert_called_once()
 

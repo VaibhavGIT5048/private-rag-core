@@ -50,7 +50,7 @@ process (database, Redis, disk, registry, browser storage); stateless means a to
 | 1 | Account access status, approvals, demo status | Both | Stateful | High | **Done** |
 | 2 | Session validity and identity | Both | Mixed (token, database, `localStorage`) | High | **Done** |
 | 3 | Sign-in: password lock, emailed code, code lock, trusted browser | Both | Mixed (Redis, database, ticket JWT) | High | **Done** |
-| 4 | Held sign-up and verify | Both | Stateful | High | Fixed, local |
+| 4 | Held sign-up and verify (now: emailed sign-up and sign-in links) | Both | Stateful | High | Fixed, local |
 | 5 | Password reset | Both | Stateful | Medium | Fixed, local |
 | 6 | Privacy policy acceptance | Both | Stateful | Medium | Fixed, local |
 | 7 | Document upload, ingest, ready or failed | Both | Stateful + in-memory jobs | High | **Done** |
@@ -201,23 +201,29 @@ means a likely problem not yet proven.
 - **Fix:** key the budget by inbox and never reset it (a handle change rebinds the row but keeps its counters); create
   the code only after the send is accepted; a per-inbox daily guess cap; a distinct "open this in the tab you signed up
   from" message.
-- **Done (fixed, local).** The machine, as built:
+- **Done (fixed, local), by replacing the design.** Email accounts no longer use a code to sign up or to confirm a
+  password sign-in; each uses an emailed link. Google and GitHub keep their emailed code, and the admin console keeps
+  its own code step. The machine, as built:
 
   | | |
   |---|---|
-  | Owner | `pending_signups`, one row per inbox; the browser holds only its handle |
-  | States | none, held with a live code, held with the code retired (`code_hash = ''`), verified (row gone, account made), expired (past `expires_at`) |
-  | Moves | `hold_pending_signup` (create, or rebind to another browser keeping every counter), `refresh_pending_code`, `claim_pending_guess` / `unclaim_pending_guess`, `retire_pending_code`, `withdraw_pending_code`, verify (delete and create the account) |
-  | Guard | an advisory-locked transaction or one conditional `UPDATE` each; withdraw is compare-and-set on the code's hash |
-  | Budget | per inbox and never reset: 5 codes, 10 wrong guesses, 5 per code, 30 minutes; plus 20 guesses per inbox per day in the shared store, across held sign-ups |
-  | Exit | the deadline; a code retires after 5 wrong guesses |
-  | Retry | verify is idempotent (a duplicate becomes the existing account); a code whose email is refused is withdrawn, uncounted, and the cooldown given back |
+  | Owner | table `email_links`: one row per emailed link (purpose `signup` or `signin`, inbox, the account for a sign-in, the SHA-256 hash of its 32-byte token, expiry, used time). No password, code or token is stored before the inbox is proven. |
+  | States | issued, used (once, atomically), expired (by time); withdrawn (deleted) when its email is not accepted |
+  | Moves | `issue_email_link` (at most 5 live per inbox and purpose: at the cap nothing more is issued and no usable link is evicted), `_use_link` (one conditional `UPDATE ... RETURNING`; its sibling links end with it), `withdraw_email_link`. Sign-up completion uses the link and creates the account in one transaction (`complete_signup_link`); an account that appeared meanwhile refuses it and uses nothing. |
+  | Effects | suspend, password reset and sign-out-everywhere end a user's waiting sign-in links in the same step as their sessions (`_end_sessions_in`) |
+  | Exit | sign-up links last 30 minutes, sign-in links 10; expired rows are removed at startup; nothing lives only in memory |
+  | Retry | a replayed or raced link finds it used and is refused (400); a refused email withdraws its link and releases the cooldown; asking again never cancels an earlier link |
 
-  The email caps were check-then-act (all checked, then all taken): `throttle.take_all` now takes them all or none
-  under a process and Redis lock. `throttle.give_back` clears a key's uses (it cannot return one), so it is used only
-  where clearing is meant (a cooldown, failures a success clears). In a tab that did not start the sign-up, the verify
-  page says "Open this in the tab you signed up from", decided from the tab's own storage, so the server still says
-  nothing about whether a sign-up exists. `create_otp` is deleted.
+  Opening a link changes nothing (`POST /auth/email-link/inspect`); only submitting does (`/auth/signup/complete`,
+  `/auth/signin-link/complete`). The token travels in the URL fragment, which no server or referrer sees, and the page
+  removes it from the address bar at once. Reset links moved to the fragment too. A wrong or expired link never limits
+  an address (only per-visitor route limits apply), so nobody can lock someone else out. The link works on any
+  device and only the device that completes it is signed in; a sign-in finished in another tab leads this tab to the
+  workspace. Removed: `pending_signups` (dropped at upgrade, none carried forward), the sign-up code routes and emails,
+  the tab handle, the 20-per-day guess cap, `create_otp`. Kept from the earlier #4 work: the email caps are now all
+  or none (`throttle.take_all`); `throttle.give_back` is documented as clearing a key.
+  Open risks: a link is a bearer credential for whoever opens it; a forwarded link signs the opener into the sender's
+  account (the confirm page shows the masked address); mail scanners that rewrite links are untested.
 
 ### 5. Password reset (both, medium)
 

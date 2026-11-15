@@ -1,8 +1,9 @@
 """HTML and plain-text bodies for every email Citely sends.
 
-One layout (_layout) wraps five messages: the verification code, the password
-reset, the reset notice for Google/GitHub accounts, the access request that
-reaches the admin, and the "you're approved" invite.
+One layout (_layout) wraps every message: the sign-up link, the sign-in link,
+the sign-in code (Google/GitHub), the password reset, the reset notice for
+Google/GitHub accounts, the access request that reaches the admin, and the
+"you're approved" invite.
 
 Email-client rules this file follows on purpose:
 - Tables and inline styles only. Outlook ignores flex/grid and most of <style>;
@@ -220,42 +221,74 @@ def _plain_footer(reason: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Verification code
+# Sign-up link and sign-in link (email accounts)
 # ---------------------------------------------------------------------------
 
-OTP_SUBJECT = "Your Citely verification code"
-_OTP_REASON = "You're receiving this because this address was used to sign up or sign in on citelyapp.tech."
+SIGNUP_LINK_SUBJECT = "Finish creating your Citely account"
+SIGNIN_LINK_SUBJECT = "Your Citely sign-in link"
+_SIGNUP_LINK_REASON = "You're receiving this because this address was used to start a sign-up on citelyapp.tech."
+_SIGNIN_LINK_REASON = "You're receiving this because someone signed in to your Citely account on citelyapp.tech."
 
 
-def otp_plaintext(code: str, expiry_minutes: int = 10) -> str:
+def build_signup_link_url(token: str) -> str:
+    # The token is in the fragment, which browsers never send to a server, never keep in a referrer and the
+    # page removes at once. Trailing slash: next.config.mjs sets trailingSlash: true.
+    return f"{APP_PUBLIC_URL.rstrip('/')}/complete-signup/#token={quote(token)}"
+
+
+def build_signin_link_url(token: str) -> str:
+    return f"{APP_PUBLIC_URL.rstrip('/')}/confirm-signin/#token={quote(token)}"
+
+
+def signup_link_plaintext(url: str, expiry_minutes: int = 30) -> str:
     return (
-        f"Your Citely verification code is {code}\n\n"
-        f"Enter it on the sign-in page to finish. It expires in {expiry_minutes} minutes.\n\n"
-        f"Didn't request this? You can ignore this email. Nothing changes without the code."
-        + _plain_footer(_OTP_REASON)
+        f"Finish creating your Citely account:\n{url}\n\n"
+        f"Open it, choose a password, and you are in. The link expires in {expiry_minutes} minutes and works once. "
+        f"You can open it on any device.\n\n"
+        f"Didn't request this? Ignore this email. No account is created unless the link is opened and a password is chosen."
+        + _plain_footer(_SIGNUP_LINK_REASON)
     )
 
 
-def otp_html(code: str, expiry_minutes: int = 10) -> str:
+def signup_link_html(url: str, expiry_minutes: int = 30) -> str:
+    body = f"""
+<tr><td>
+  {_eyebrow("Welcome")}
+  {_h1("Finish creating your account")}
+  {_p(f"Open the link below and choose a password. It expires in <strong class='c-ink' style='color:{INK};'>{expiry_minutes} minutes</strong> and works once. You can open it on any device.", gap=28)}
+</td></tr>
+<tr><td style="padding:0 0 30px;">
+  {_button(url, "Choose your password")}
+  {_link_fallback(url)}
+</td></tr>
+{_note("Didn't ask for this?", "Ignore this email. No account is created unless the link is opened and a password is chosen.")}"""
+    return _layout(title=SIGNUP_LINK_SUBJECT, preheader=f"Choose your password. The link expires in {expiry_minutes} minutes.",
+                   section="Account security", body=body, reason=_e(_SIGNUP_LINK_REASON))
+
+
+def signin_link_plaintext(url: str, expiry_minutes: int = 10) -> str:
+    return (
+        f"Confirm your Citely sign-in:\n{url}\n\n"
+        f"The link expires in {expiry_minutes} minutes and works once. Open it on the device you want to sign in on.\n\n"
+        f"Didn't sign in? Ignore this email and change your password. Nobody can sign in without this link."
+        + _plain_footer(_SIGNIN_LINK_REASON)
+    )
+
+
+def signin_link_html(url: str, expiry_minutes: int = 10) -> str:
     body = f"""
 <tr><td>
   {_eyebrow("Verify it's you")}
-  {_h1("Your verification code")}
-  {_p("Enter this code on the Citely sign-in page to finish.", gap=26)}
-</td></tr>
-<tr><td style="padding:0 0 12px;">
-  <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
-    <td class="c-tint" bgcolor="{TINT}" style="background-color:{TINT}; border-left:6px solid {RED}; padding:20px 28px 20px 24px;">
-      <span class="code c-ink" style="font-family:'SF Mono', Menlo, Consolas, 'Courier New', monospace; font-size:42px; line-height:1; font-weight:700; letter-spacing:12px; color:{INK};">{_e(code)}</span>
-    </td>
-  </tr></table>
+  {_h1("Confirm your sign-in")}
+  {_p(f"Open the link below on the device you want to sign in on. It expires in <strong class='c-ink' style='color:{INK};'>{expiry_minutes} minutes</strong> and works once.", gap=28)}
 </td></tr>
 <tr><td style="padding:0 0 30px;">
-  {_p(f"Expires in <strong class='c-ink' style='color:{INK};'>{expiry_minutes} minutes</strong>. Use it once.", size=14)}
+  {_button(url, "Sign in to Citely")}
+  {_link_fallback(url)}
 </td></tr>
-{_note("Didn't ask for this?", "You can ignore this email. Nobody can sign in to your account without this code.")}"""
-    return _layout(title=OTP_SUBJECT, preheader=f"{code} is your Citely code. It expires in {expiry_minutes} minutes.",
-                   section="Account security", body=body, reason=_e(_OTP_REASON))
+{_note("Didn't sign in?", "Ignore this email and change your password. Nobody can sign in to your account without this link.")}"""
+    return _layout(title=SIGNIN_LINK_SUBJECT, preheader=f"Confirm your sign-in. The link expires in {expiry_minutes} minutes.",
+                   section="Account security", body=body, reason=_e(_SIGNIN_LINK_REASON))
 
 
 # ---------------------------------------------------------------------------
@@ -268,8 +301,9 @@ _RESET_REASON = "You're receiving this because a password reset was requested fo
 
 def build_reset_url(email: str, token: str) -> str:
     # Trailing slash matters: next.config.mjs sets trailingSlash: true, so the
-    # static-exported route is reset-password/index.html.
-    return f"{APP_PUBLIC_URL.rstrip('/')}/reset-password/?email={quote(email)}&token={quote(token)}"
+    # static-exported route is reset-password/index.html. Address and token are in the fragment (never sent to
+    # a server, never in a referrer or a log); the page removes them from the address bar at once.
+    return f"{APP_PUBLIC_URL.rstrip('/')}/reset-password/#email={quote(email)}&token={quote(token)}"
 
 
 def reset_password_plaintext(reset_url: str, expiry_minutes: int = 10) -> str:

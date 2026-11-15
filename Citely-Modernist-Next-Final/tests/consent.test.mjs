@@ -43,7 +43,7 @@ test('blocked storage never throws: the page just asks again and counts nothing'
 test('the visit counter loads only with a token, on a public page, after the visitor accepted it', () => {
   const ok = { token: TOKEN, path: '/faq', consent: 'analytics' };
   assert.equal(beaconWanted(ok), true);
-  for (const change of [{ consent: 'unset' }, { consent: 'essential' }, { token: '' }, { token: 'short' }, { path: '/verify-email' }, { path: '/home' }, { consent: 'ANALYTICS' }])
+  for (const change of [{ consent: 'unset' }, { consent: 'essential' }, { token: '' }, { token: 'short' }, { path: '/complete-signup' }, { path: '/home' }, { consent: 'ANALYTICS' }])
     assert.equal(beaconWanted({ ...ok, ...change }), false, JSON.stringify(change));
 });
 

@@ -23,14 +23,14 @@ test('a cookie environment sends the cookie and never a token, even if one is st
 
 test('a cookie environment says every call is the console, so the API keeps the console its own session', () => {
   for (const env of ['prod', 'dev']) assert.deepEqual(requestAuth(env, null).headers, { 'X-Citely-Client': 'admin' }, env);
-  assert.equal(requestAuth('hack', null).headers['X-Citely-Client'], undefined);   // a Bearer environment has no cookie to keep apart
+  assert.equal(requestAuth('hack', null).headers['X-Citely-Client'], 'admin');      // every environment says so: its sign-in keeps the code step
 });
 
 test('a Bearer environment sends its token and never the cookie', () => {
   const a = requestAuth('hack', 'tab-token');
   assert.equal(a.credentials, 'omit');
-  assert.deepEqual(a.headers, { 'X-Session-Transport': 'bearer', Authorization: 'Bearer tab-token' });
-  assert.deepEqual(requestAuth('hack', null).headers, { 'X-Session-Transport': 'bearer' });
+  assert.deepEqual(a.headers, { 'X-Citely-Client': 'admin', 'X-Session-Transport': 'bearer', Authorization: 'Bearer tab-token' });
+  assert.deepEqual(requestAuth('hack', null).headers, { 'X-Citely-Client': 'admin', 'X-Session-Transport': 'bearer' });
 });
 
 test('an admin build fails closed without its production API', () => {

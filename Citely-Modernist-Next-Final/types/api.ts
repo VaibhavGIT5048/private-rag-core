@@ -107,6 +107,8 @@ export interface AuthTokenResponse {
   accepted_privacy_policy_version?: string | null
   status: AccountStatus
   code_required?: boolean
+  /** A password sign-in waits for the link emailed to the account (no code to type). */
+  link_sent?: boolean
   ticket?: string | null
   sent_to?: string | null
   /** Kept by this browser to skip the code for 30 days. */

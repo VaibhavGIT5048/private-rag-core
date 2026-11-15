@@ -150,23 +150,29 @@ SignupId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{16,64}$")]
 
 class SignupRequest(BaseModel):
     email: EmailAddress
-    # Strength is checked in APP/access_control.password_problem, which gives
-    # a message the form can show; this only bounds the size.
-    password: Password
-    signup_id: SignupId
-    # Cloudflare Turnstile response, required when TURNSTILE_SECRET_KEY is set.
+    # Cloudflare Turnstile response, required when TURNSTILE_SECRET_KEY is set. No password yet: it is chosen
+    # on the page the emailed link opens, once the inbox is proven.
     turnstile_token: str | None = Field(default=None, max_length=4096)
 
 
-class VerifyOtpRequest(BaseModel):
-    email: EmailAddress
-    signup_id: SignupId
-    code: str = Field(min_length=6, max_length=6)
+LinkToken = Annotated[str, Field(min_length=20, max_length=200)]
 
 
-class ResendOtpRequest(BaseModel):
-    email: EmailAddress
-    signup_id: SignupId
+class EmailLinkRequest(BaseModel):
+    token: LinkToken
+
+
+class SignupCompleteRequest(BaseModel):
+    token: LinkToken
+    # Strength is checked in APP/access_control.password_problem, which gives a message the form can show;
+    # this only bounds the size.
+    password: Password
+
+
+class SigninLinkCompleteRequest(BaseModel):
+    token: LinkToken
+    trust_browser: bool = False
+    browser_label: str | None = Field(default=None, max_length=120)
 
 
 class LoginRequest(BaseModel):
@@ -205,7 +211,8 @@ class AuthTokenResponse(BaseModel):
     # in but only sees its own status.
     status: str = "approved"
     code_required: bool = False
-    ticket: str | None = None          # carries the sign-in to /auth/login-code
+    link_sent: bool = False            # a password sign-in waits for its emailed link (no code)
+    ticket: str | None = None          # carries the sign-in to /auth/login-code, or asks for another link
     sent_to: str | None = None         # the masked address the code went to
     # Deprecated response field retained for wire compatibility. New servers
     # keep the credential only in the HttpOnly citely_trusted_browser cookie.

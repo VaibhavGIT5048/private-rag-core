@@ -8,10 +8,12 @@ ACCESS_MODE
   open   (the hackathon environment): every new account is approved at once.
 
 LOGIN_EMAIL_CODE
-  on (dev and prod): an approved account confirms each sign-in with a 6-digit
-     code emailed to its verified address, unless the browser was trusted in
-     the last TRUSTED_BROWSER_DAYS (30). Pending and declined accounts sign in
-     without one: they can only see their own status.
+  on (dev and prod): an approved account confirms each sign-in by email, unless
+     the browser was trusted in the last TRUSTED_BROWSER_DAYS (30): a password
+     sign-in with a link to its verified address (opened on the device to sign
+     in), a Google or GitHub sign-in with a 6-digit code (the admin console
+     keeps the code for both). Pending and declined accounts sign in without
+     one: they can only see their own status.
   off (default; the hackathon environment and tests).
 """
 

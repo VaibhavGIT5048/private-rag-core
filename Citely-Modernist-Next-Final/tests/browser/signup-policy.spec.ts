@@ -2,7 +2,7 @@ import {test, expect} from '@playwright/test';
 import {mockApi, signedIn} from './mock-api';
 
 /** Who signs up how (personal mailboxes with Google/GitHub, work addresses
- *  with a password), who resets a work password (the admin), and the
+ *  with an emailed link and a password chosen on its page), who resets a work password (the admin), and the
  *  workspace telling the server when its tab is hidden or closed. */
 
 test('sign-up says who uses what, and stops a personal address before anything is sent', async ({page}) => {
@@ -12,9 +12,10 @@ test('sign-up says who uses what, and stops a personal address before anything i
   await expect(page.locator('.auth-divider')).toHaveText('or sign up with a work email');
   await page.getByLabel('Email').fill('someone@gmail.com');
   await expect(page.locator('.auth-hint')).toContainText("That’s a personal address");
-  await expect(page.getByRole('button', {name: /Create account/})).toBeDisabled();
+  await expect(page.getByRole('button', {name: /Send me a link/})).toBeDisabled();
   await page.getByLabel('Email').fill('someone@acme-corp.example');
   await expect(page.locator('.auth-hint')).toHaveCount(0);
+  await expect(page.getByRole('button', {name: /Send me a link/})).toBeEnabled();
   expect(api.log.filter(r => r.path === '/auth/signup')).toEqual([]);
   // Signing in is unchanged: no policy note, any address.
   await page.goto('signin/');

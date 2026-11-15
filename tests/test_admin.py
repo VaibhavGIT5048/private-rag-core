@@ -23,7 +23,6 @@ from APP.ops import activity
 from APP.accounts import presence
 from APP.main import app, limiter
 from tests.account_helpers import force_status
-from tests.signup_helpers import SIGNUP_ID
 
 STRONG = "Velvet-Harbor-73x"
 SECRET = "test-only-secret-key-not-for-production"
@@ -35,6 +34,7 @@ class Base(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
+        self.sent_links = []        # (kind, url) of every sign-up and sign-in link "emailed"
         for p in (patch.object(db, "DB_PATH", self.tmp / "data" / "rag.db"),
                   patch.object(admin, "SAMPLES_DIR", self.tmp / "data" / "samples"),
                   patch.dict(os.environ, {"JWT_SECRET_KEY": SECRET, "CITELY_APPROVED_EMAILS": "", "CITELY_ADMIN_EMAILS": ADMIN,
@@ -42,7 +42,8 @@ class Base(unittest.TestCase):
                                           "CITELY_DEMO_RECIPIENT": ADMIN, "ACS_SENDER_ADDRESS": "noreply@citely.test",
                                           "APP_PUBLIC_URL": "https://citelyapp.tech/dev/"}),
                   patch("APP.accounts.access_control._domain_receives_mail", return_value=True),
-                  patch("APP.main.otp_email.send_otp_email"),
+                  patch("APP.main.otp_email.send_signup_link_email", side_effect=lambda to, url: self.sent_links.append(("signup", url))),
+                  patch("APP.main.otp_email.send_signin_link_email", side_effect=lambda to, url: self.sent_links.append(("signin", url))),
                   patch("APP.accounts.demo_access.mail.send_message"),
                   patch("APP.accounts.demo_access.mail._get_client")):
             p.start()
@@ -120,23 +121,23 @@ class StorageLimitsTest(Base):
         self.assertEqual(self.client.put("/admin/limits", headers=self.headers(member), json={**values, "storage_mb": 0}).status_code, 403)
 
 
-class HeldSignupTest(Base):
+class SignupLinkTest(Base):
     def setUp(self):
         super().setUp()
         db.approve_access("judge@example.org")
 
-    def signup(self, code="123456"):
-        with patch("APP.main.auth.generate_otp_code", return_value=code):
-            return self.client.post("/auth/signup", json={"signup_id": SIGNUP_ID, "email": "judge@example.org", "password": STRONG})
+    def signup(self):
+        return self.client.post("/auth/signup", json={"email": "judge@example.org"})
 
-    def verify(self, code):
-        return self.client.post("/auth/verify-otp", json={"signup_id": SIGNUP_ID, "email": "judge@example.org", "code": code})
+    def complete(self, password=STRONG):
+        token = self.sent_links[-1][1].split("#token=", 1)[1]
+        return self.client.post("/auth/signup/complete", json={"token": token, "password": password})
 
-    def test_no_account_exists_until_the_code_is_entered(self):
+    def test_no_account_exists_until_the_link_is_used_with_a_password(self):
         self.assertEqual(self.signup().status_code, 201)
         self.assertIsNone(db.get_user_by_email("judge@example.org"))
         self.assertEqual(self.client.post("/auth/login", json={"email": "judge@example.org", "password": STRONG}).status_code, 401)
-        r = self.verify("123456")
+        r = self.complete()
         self.assertEqual(r.status_code, 200)
         user = db.get_user_by_email("judge@example.org")
         self.assertTrue(user["email_verified"])
@@ -144,31 +145,12 @@ class HeldSignupTest(Base):
         self.assertEqual(self.client.post("/auth/login", json={"email": "judge@example.org", "password": STRONG}).status_code, 200)
         self.assertEqual([e["type"] for e in self.events("auth.signup")], ["auth.signup"])
 
-    def test_an_expired_sign_up_is_discarded(self):
+    def test_an_expired_link_is_refused_and_creates_nothing(self):
         self.signup()
         with db._connect() as conn:
-            conn.execute("UPDATE pending_signups SET expires_at = ?", ((datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat(),))
-        self.assertEqual(self.verify("123456").status_code, 400)
-        with db._connect() as conn:
-            self.assertEqual(conn.execute("SELECT COUNT(*) FROM pending_signups").fetchone()[0], 0)
+            conn.execute("UPDATE email_links SET expires_at = ?", ((datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat(),))
+        self.assertEqual(self.complete().status_code, 400)
         self.assertIsNone(db.get_user_by_email("judge@example.org"))
-
-    def test_five_wrong_codes_discard_the_sign_up(self):
-        self.signup()
-        for _ in range(4):
-            self.assertEqual(self.verify("000000").json()["detail"], "Invalid or expired code")
-        self.assertIn("Too many wrong codes", self.verify("000000").json()["detail"])
-        self.assertEqual(self.verify("123456").status_code, 400)          # the right code no longer works
-        self.assertIsNone(db.get_user_by_email("judge@example.org"))
-
-    def test_resend_issues_a_new_code_for_a_held_sign_up_only(self):
-        self.signup("111111")
-        import APP.main as main_module
-        main_module.throttle.reset()
-        with patch("APP.main.auth.generate_otp_code", return_value="222222"):
-            self.assertEqual(self.client.post("/auth/resend-otp", json={"signup_id": SIGNUP_ID, "email": "judge@example.org"}).status_code, 202)
-        self.assertEqual(self.verify("111111").status_code, 400)
-        self.assertEqual(self.verify("222222").status_code, 200)
 
     def test_legacy_unverified_accounts_are_removed(self):
         legacy = db.create_user("old@example.org", email_verified=False)

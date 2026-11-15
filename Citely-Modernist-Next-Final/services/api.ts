@@ -4,7 +4,6 @@
 
 import { clearSnapshots } from '@/lib/snapshot.mjs'
 import { withDevKey } from '@/lib/dev-key.mjs'
-import { currentSignupId, newSignupId } from '@/lib/signup-id.mjs'
 import { API_BASE_URL, BEARER_SESSION, BYO_OPENAI_KEY_HEADER, ROUTES, STORAGE_KEYS, TIMEOUTS, asset } from '@/config'
 import type {
   AccountStatus,
@@ -320,32 +319,56 @@ export function warmup() {
 // Auth
 // ---------------------------------------------------------------------------
 
-export function signUpEmail(email: string, password: string, turnstileToken?: string) {
+export function signUpEmail(email: string, turnstileToken?: string) {
   return request<{ detail: string }>(ROUTES.authSignup, {
     method: 'POST',
     headers: jsonHeaders,
-    // A new id for this sign-up, kept for the verify page (lib/signup-id.mjs).
-    body: JSON.stringify({ email, password, signup_id: newSignupId(), turnstile_token: turnstileToken || undefined }),
+    // No password yet: it is chosen on the page the emailed link opens.
+    body: JSON.stringify({ email, turnstile_token: turnstileToken || undefined }),
     timeout: TIMEOUTS.auth,
     skipAuthRedirect: true,
   })
 }
 
-export function verifyOtp(email: string, code: string) {
-  return request<AuthTokenResponse>(ROUTES.authVerifyOtp, {
-    method: 'POST',
-    headers: signInHeaders(),
-    body: JSON.stringify({ email, code, signup_id: currentSignupId() }),
-    timeout: TIMEOUTS.auth,
-    skipAuthRedirect: true,
-  })
-}
-
-export function resendOtp(email: string) {
-  return request<{ detail: string }>(ROUTES.authResendOtp, {
+/** What an emailed link is for (and whose it is), so its page can say so. Opening a link uses nothing. */
+export function inspectEmailLink(token: string) {
+  return request<{ purpose: 'signup' | 'signin'; email: string }>(ROUTES.authEmailLinkInspect, {
     method: 'POST',
     headers: jsonHeaders,
-    body: JSON.stringify({ email, signup_id: currentSignupId() }),
+    body: JSON.stringify({ token }),
+    timeout: TIMEOUTS.auth,
+    skipAuthRedirect: true,
+  })
+}
+
+/** Uses a sign-up link and sets the password in one step; this device is signed in. */
+export function completeSignup(token: string, password: string) {
+  return request<AuthTokenResponse>(ROUTES.authSignupComplete, {
+    method: 'POST',
+    headers: signInHeaders(),
+    body: JSON.stringify({ token, password }),
+    timeout: TIMEOUTS.auth,
+    skipAuthRedirect: true,
+  })
+}
+
+/** Uses a sign-in link; this device is signed in (and trusted for 30 days only when asked). */
+export function completeSigninLink(token: string, trustBrowser: boolean, browserLabel?: string) {
+  return request<AuthTokenResponse>(ROUTES.authSigninLinkComplete, {
+    method: 'POST',
+    headers: signInHeaders(),
+    body: JSON.stringify({ token, trust_browser: trustBrowser, browser_label: browserLabel }),
+    timeout: TIMEOUTS.auth,
+    skipAuthRedirect: true,
+  })
+}
+
+/** Another sign-in link, for a sign-in waiting for one (the earlier links stay usable). */
+export function resendSigninLink(ticket: string) {
+  return request<{ ticket: string; sent_to: string }>(ROUTES.authSigninLinkResend, {
+    method: 'POST',
+    headers: jsonHeaders,
+    body: JSON.stringify({ ticket }),
     timeout: TIMEOUTS.auth,
     skipAuthRedirect: true,
   })

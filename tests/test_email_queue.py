@@ -26,10 +26,10 @@ from APP.ops import throttle
 
 
 def accepted(address: str) -> bool:
-    """Whether a sign-up code email was accepted: a refusal (a cap, a full queue) is raised to the caller,
-    which withdraws the code it prepared, and is recorded."""
+    """Whether a sign-up link email was accepted: a refusal (a cap, a full queue) is raised to the caller,
+    which withdraws the link it prepared, and is recorded."""
     try:
-        mail.send_otp_email(address, "123456")
+        mail.send_signup_link_email(address, "https://citelyapp.tech/complete-signup/#token=abc")
         return True
     except mail.EmailCapped:
         return False
@@ -77,7 +77,7 @@ class BackgroundSendTest(QueueBase):
         gate = threading.Event()
         self.service.begin_send.side_effect = lambda message: (gate.wait(5), Poller())[1]
         done = threading.Event()
-        threading.Thread(target=lambda: (mail.send_otp_email("a@example.org", "123456"), done.set()), daemon=True).start()
+        threading.Thread(target=lambda: (mail.send_signup_link_email("a@example.org", "https://x.test/#token=abc"), done.set()), daemon=True).start()
         self.assertTrue(done.wait(2), "the request waited for the email service")
         gate.set()
         mail.drain()
@@ -101,7 +101,7 @@ class BackgroundSendTest(QueueBase):
     def test_missing_configuration_still_fails_the_request(self):
         with patch.dict(os.environ, {"ACS_SENDER_ADDRESS": ""}):
             with self.assertRaises(RuntimeError):
-                mail.send_otp_email("a@example.org", "123456")
+                mail.send_signup_link_email("a@example.org", "https://x.test/#token=abc")
 
     def test_a_sign_in_code_is_still_handed_over_on_the_request(self):
         self.service.begin_send.side_effect = RuntimeError("sender not verified")

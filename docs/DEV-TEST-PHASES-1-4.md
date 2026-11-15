@@ -10,7 +10,7 @@ accounts. Never record secrets. Each line: PASS, FAIL (with evidence), or NOT RU
 - Do not touch hack.citelyapp.tech or production.
 
 ## Phase 1: sign-in and email
-- [ ] Sign up with a test address: the verification code arrives by email and verifies. The account is pending until approved.
+- [ ] Sign up with a test work address: a link arrives by email; opening it asks for a password and signs you in on that device. The account is pending until approved.
 - [ ] Ten wrong sign-in codes lock the account for 30 minutes (use a second test account).
 - [ ] A second sign-in code request within 60 seconds is refused with a cooldown message.
 - [ ] Password reset for an unknown address and for a test address gives the same text and status.

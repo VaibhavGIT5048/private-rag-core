@@ -7,7 +7,6 @@ from unittest.mock import patch, Mock
 from fastapi.testclient import TestClient
 from APP import db, auth
 from APP.main import app, limiter
-from tests.signup_helpers import SIGNUP_ID
 
 class DemoAccessTests(unittest.TestCase):
     def setUp(self):
@@ -22,9 +21,9 @@ class DemoAccessTests(unittest.TestCase):
         db.init_db(); limiter.reset(); self.client = TestClient(app)
         self.payload = {'name':'Test Person','email':'visitor@example.com','phone':'+91 9876543210','comment':'Review research documents'}
 
-    def test_direct_signup_creates_no_account_until_the_code(self):
-        with patch('APP.main.otp_email.send_otp_email'):
-            response = self.client.post('/auth/signup', json={"signup_id": SIGNUP_ID, 'email':'visitor@example.com','password':'Velvet-Harbor-73x'})
+    def test_direct_signup_creates_no_account_until_the_link_is_used(self):
+        with patch('APP.main.otp_email.send_signup_link_email'):
+            response = self.client.post('/auth/signup', json={'email':'visitor@example.com'})
         self.assertEqual(response.status_code, 201)
         self.assertIsNone(db.get_user_by_email('visitor@example.com'))
 
@@ -154,7 +153,7 @@ class DesignedEmailTest(unittest.TestCase):
 
     def test_every_email_has_a_plain_text_part_and_location(self):
         from APP.auth import email_templates as t
-        for text in (t.otp_plaintext('123456'), t.reset_password_plaintext('https://x/r'), t.oauth_only_reset_plaintext(),
+        for text in (t.signup_link_plaintext('https://x/l'), t.signin_link_plaintext('https://x/l'), t.reset_password_plaintext('https://x/r'), t.oauth_only_reset_plaintext(),
                      t.access_approved_plaintext(email='a@b.co'), t.access_request_plaintext(name='A', email='a@b.co', phone='1', reason='r', review_url=None)):
             self.assertIn('Dwarka, New Delhi', text)
             self.assertNotIn('MRIIRS', text)

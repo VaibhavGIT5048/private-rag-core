@@ -9,7 +9,7 @@ test('the public marketing and documentation pages are counted', () => {
 });
 
 test('signed-in, account-flow and admin pages are never counted', () => {
-  for (const path of ['/home', '/workbench', '/review', '/verify-email', '/reset-password', '/forgot-password', '/auth/callback', '/admin', '/admin/users'])
+  for (const path of ['/home', '/workbench', '/review', '/complete-signup', '/confirm-signin', '/reset-password', '/forgot-password', '/auth/callback', '/admin', '/admin/users'])
     assert.equal(countsPage(path), false, path);
 });
 
@@ -19,7 +19,7 @@ test('a page nobody listed is not counted: new pages start private', () => {
 
 test('every app route is either listed as public or deliberately not', () => {
   const routes = readdirSync(new URL('../app', import.meta.url), { withFileTypes: true }).filter(d => d.isDirectory()).map(d => '/' + d.name);
-  const notCounted = new Set(['/admin', '/auth', '/llms.txt', '/forgot-password', '/home', '/reset-password', '/review', '/verify-email', '/workbench']);
+  const notCounted = new Set(['/admin', '/auth', '/llms.txt', '/forgot-password', '/home', '/reset-password', '/review', '/complete-signup', '/confirm-signin', '/workbench']);
   for (const route of routes) assert.ok(PUBLIC_PAGES.includes(route) || notCounted.has(route), `${route} is in neither list: decide whether analytics may count it`);
 });
 

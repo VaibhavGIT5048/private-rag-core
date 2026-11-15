@@ -15,13 +15,10 @@ from APP.ops import metrics
 from APP.auth.email_templates import (
     CONTACT_EMAIL,
     OAUTH_ONLY_RESET_SUBJECT,
-    OTP_SUBJECT,
     RESET_SUBJECT,
     build_reset_url,
     oauth_only_reset_html,
     oauth_only_reset_plaintext,
-    otp_html,
-    otp_plaintext,
     reset_password_html,
     reset_password_plaintext,
 )
@@ -278,11 +275,19 @@ def _report(on_outcome: Outcome, sent: bool, reason: str | None, message_id: str
         logger.exception("email_outcome_record_failed", kind=kind)
 
 
-def send_otp_email(to_address: str, code: str) -> None:
-    """Anonymous: in the background, so sign-up answers the same whether or not a code went out.
-    Raises EmailCapped when the message is not accepted, so the caller withdraws the code."""
-    send_message(to_address, OTP_SUBJECT, otp_plaintext(code, OTP_EXPIRY_MINUTES), otp_html(code, OTP_EXPIRY_MINUTES),
-                 kind="sign-up code", background=True, user_facing=True, anonymous=True, refusal_raises=True)
+def send_signup_link_email(to_address: str, url: str) -> None:
+    """Anonymous: in the background, so sign-up answers the same whether or not a link went out. Raises
+    EmailCapped when the message is not accepted, so the caller withdraws the link."""
+    from APP.auth import email_templates as t
+    send_message(to_address, t.SIGNUP_LINK_SUBJECT, t.signup_link_plaintext(url), t.signup_link_html(url),
+                 kind="sign-up link", background=True, user_facing=True, anonymous=True, refusal_raises=True)
+
+
+def send_signin_link_email(to_address: str, url: str) -> None:
+    """To an account holder who just gave the right password: on the request, so a refused send is said to them."""
+    from APP.auth import email_templates as t
+    send_message(to_address, t.SIGNIN_LINK_SUBJECT, t.signin_link_plaintext(url), t.signin_link_html(url),
+                 wait=False, kind="sign-in link", user_facing=True)
 
 
 def send_password_reset_email(to_address: str, token: str, *, from_admin: bool = False) -> None:

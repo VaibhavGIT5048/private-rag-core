@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState, useRef, type FormEvent } from "react"
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import Editorial from "./Editorial";
-import { adapter, landingFor, needsCode, type CodeChallenge, type Session } from "@/lib/adapter";
+import { adapter, landingFor, needsCode, needsLink, type CodeChallenge, type LinkChallenge, type Session } from "@/lib/adapter";
 import { ApiError, getMe, SIGNIN_NOTICE_KEY } from "@/services/api";
 import { OPEN_SIGNUP, asset } from "@/config";
 import { ensureReachable, markServerUnknown, ReachCancelledError } from "@/lib/reach";
@@ -11,8 +11,7 @@ import CitelyLoader from "./CitelyLoader";
 import { ThemeButton, useSession } from "./Shell";
 import { Turnstile, TURNSTILE_SITE_KEY } from "./Turnstile";
 import { passwordChecks, passwordStrength } from "@/lib/password-rules.mjs";
-import { forgetPendingEmail, pendingEmail, rememberPendingEmail } from "@/lib/pending-email.mjs";
-import { hasSignupId } from "@/lib/signup-id.mjs";
+import { takeLinkToken, takeResetLink } from "@/lib/link-token.mjs";
 
 const RETRY_AFTER_RESTART =
   "The server didn’t answer in time. It is answering now — please try again.";
@@ -209,6 +208,169 @@ export function CodeStep({ challenge, onDone, onCancel }: {
   );
 }
 
+/** "Check your inbox": a password sign-in waits for the link emailed to the account. The link is opened on the
+ *  device to sign in on (any device); when it is opened in another tab of this browser, this tab follows
+ *  (components/Shell.tsx, which sees the stored account arrive). */
+export function LinkStep({ challenge, onCancel }: {
+  challenge: LinkChallenge; onCancel: () => void;
+}) {
+  const [ticket, setTicket] = useState(challenge.ticket),
+    [sentTo, setSentTo] = useState(challenge.sentTo),
+    [busy, setBusy] = useState(false),
+    [error, setError] = useState(""),
+    [cooldown, setCooldown] = useState(60);
+  const inFlight = useRef(false);
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const t = setTimeout(() => setCooldown((c) => Math.max(0, c - 1)), 1000);
+    return () => clearTimeout(t);
+  }, [cooldown]);
+  const resend = async () => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      const next = await adapter.resendLink(ticket);
+      setTicket(next.ticket);
+      setSentTo(next.sent_to);
+      setCooldown(60);
+    } catch (err) { setError((err as Error).message); }
+    finally { inFlight.current = false; setBusy(false); }
+  };
+  return (
+    <div className="code-step">
+      <span className="tiny-label form-eyebrow">CONFIRM IT&rsquo;S YOU.</span>
+      <h2>Check your inbox.</h2>
+      <p className="auth-subtitle">
+        We sent a sign-in link to <strong>{sentTo}</strong>. Open it on the device you want to sign in on. It expires in 10 minutes.
+      </p>
+      <p className="notice">No email yet? Check your spam folder. Earlier links keep working until they expire.</p>
+      <ErrorMessage error={error} />
+      <button className="switch-mode" disabled={busy || cooldown > 0} onClick={resend} aria-live="polite">
+        {cooldown ? "Resend in " + cooldown + "s" : "Resend link"}
+      </button>
+      <button className="switch-mode" disabled={busy} onClick={onCancel}>Use a different account</button>
+    </div>
+  );
+}
+
+/** What an emailed link opens: sign-up (choose a password) or confirming a sign-in. The token is read from the
+ *  address fragment and removed from the address at once; looking at the link uses nothing, finishing it does. */
+export function LinkPage({ kind }: { kind: "signup" | "signin" }) {
+  const router = useRouter(),
+    { setSession } = useSession();
+  const [view, setView] = useState<"loading" | "invalid" | "ready">("loading"),
+    [email, setEmail] = useState(""),
+    [password, setPassword] = useState(""),
+    [confirm, setConfirm] = useState(""),
+    [trust, setTrust] = useState(false),       // never trusted unless asked: it may be a shared computer
+    [busy, setBusy] = useState(false),
+    [error, setError] = useState("");
+  const token = useRef<string | null>(null);
+  const inFlight = useRef(false);
+  const waitForServer = useServer();
+  useEffect(() => {
+    if (token.current !== null) return;            // the fragment can be taken once
+    token.current = takeLinkToken(window);
+    if (!token.current) { setView("invalid"); return; }
+    const look = () => adapter.inspectLink(token.current as string);
+    look()
+      .catch(async (err) => {
+        if (!isTransient(err)) throw err;          // looking changes nothing, so one retry once the server answers is safe
+        markServerUnknown();
+        await ensureReachable();
+        return look();
+      })
+      .then((info) => {
+        if (info.purpose !== kind) { setView("invalid"); return; }
+        setEmail(info.email);
+        setView("ready");
+      })
+      .catch((err) => {
+        if (err instanceof ApiError && err.status === 400) setView("invalid");
+        else if (!isCancelled(err)) { setError((err as Error).message); setView("invalid"); }
+      });
+  }, [kind]);
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (inFlight.current) return;
+    if (kind === "signup" && password !== confirm) { setError("Passwords do not match."); return; }
+    inFlight.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      await waitForServer();
+      try {
+        const session = kind === "signup"
+          ? await adapter.completeSignup(token.current as string, password)
+          : await adapter.confirmSignin(token.current as string, trust);
+        setSession(session);
+        router.replace(landingFor(session));
+        return;
+      } catch (err) {
+        // Never repeated automatically: the link is used once. Wait for the server, then let the person decide.
+        if (!isTransient(err)) throw err;
+        markServerUnknown();
+        await waitForServer();
+        throw Error(RETRY_AFTER_RESTART);
+      }
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 400 && /link/i.test(err.message)) setView("invalid");
+      else if (!isCancelled(err)) setError((err as Error).message);
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+  };
+  if (view === "loading") return <div className="status-page">Loading…</div>;
+  if (view === "invalid")
+    return (
+      <section className="account-simple">
+        <h1>This link is invalid or has expired.</h1>
+        <p className="auth-subtitle">{error || "Links work once, for a short time. Ask for a new one."}</p>
+        <Link className="btn primary" href={kind === "signup" ? "/signin?mode=signup" : "/signin"}>
+          {kind === "signup" ? "Ask for a new link" : "Back to sign in"}
+        </Link>
+      </section>
+    );
+  return (
+    <section className="account-simple">
+      <span className="tiny-label form-eyebrow">{kind === "signup" ? "ALMOST THERE." : "CONFIRM IT’S YOU."}</span>
+      <h1>{kind === "signup" ? "Choose your password." : "Confirm your sign-in."}</h1>
+      <p className="auth-subtitle">
+        {kind === "signup" ? <>For <strong>{email}</strong>. You will be signed in on this device.</>
+          : <>Signing in as <strong>{email}</strong> on this device.</>}
+      </p>
+      <form onSubmit={submit}>
+        <fieldset disabled={busy}>
+          {kind === "signup" ? (
+            <>
+              <PasswordField label="New password" value={password} onChange={setPassword} confirm />
+              <PasswordChecklist password={password} email={email} />
+              <PasswordField id="confirm-password" label="Confirm password" value={confirm} onChange={setConfirm} confirm />
+            </>
+          ) : (
+            <>
+              <label className="trust-check">
+                <input type="checkbox" checked={trust} onChange={(e) => setTrust(e.target.checked)} />
+                <span>Trust this browser for 30 days</span>
+              </label>
+              <p className="notice">Don&rsquo;t tick this on a shared or public computer.</p>
+            </>
+          )}
+          <button type="submit" className="btn primary submit-button"
+            disabled={kind === "signup" && passwordStrength(password, email) === "weak"}>
+            {busy ? "Please wait…" : kind === "signup" ? "Create account" : "Sign in"} <span>↗</span>
+          </button>
+        </fieldset>
+      </form>
+      <ErrorMessage error={error} />
+      <Link className="switch-mode" href="/signin">Back to sign in</Link>
+    </section>
+  );
+}
+
 // A quick, on-the-page hint for the most common personal mailboxes; the
 // server decides with the full list (APP/auth/lists/personal_domains.txt).
 const PERSONAL_DOMAINS = new Set(["gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "msn.com", "yahoo.com",
@@ -229,7 +391,9 @@ export function SignIn() {
     [error, setError] = useState(""),
     [captcha, setCaptcha] = useState(""),
     [captchaReset, setCaptchaReset] = useState(0),
-    [challenge, setChallenge] = useState<CodeChallenge | null>(null);
+    [challenge, setChallenge] = useState<CodeChallenge | null>(null),
+    [linkChallenge, setLinkChallenge] = useState<LinkChallenge | null>(null),
+    [linkAskedFor, setLinkAskedFor] = useState("");       // the address a sign-up link was asked for
   const signup = mode === "signup";
   const [suspended, setSuspended] = useState(query.get("reason") === "suspended");
   // Signed out by a suspension while in the workspace: the note says why.
@@ -256,7 +420,7 @@ export function SignIn() {
       if (signup) {
         if (TURNSTILE_SITE_KEY && !captcha) throw Error("Please complete the human check.");
         try {
-          await adapter.signUp(email, password, captcha);
+          await adapter.signUp(email, captcha);
         } catch (err) {
           // Never repeated automatically: a second attempt could send another
           // verification email. Wait for the server, then let the user decide.
@@ -269,8 +433,7 @@ export function SignIn() {
           setCaptcha("");
           setCaptchaReset((n) => n + 1);
         }
-        rememberPendingEmail(email);
-        router.push("/verify-email");
+        setLinkAskedFor(email.trim());
         return;
       }
       let result;
@@ -284,7 +447,8 @@ export function SignIn() {
         await waitForServer();
         result = await adapter.signIn(email, password);
       }
-      if (needsCode(result)) setChallenge(result);
+      if (needsLink(result)) setLinkChallenge(result);
+      else if (needsCode(result)) setChallenge(result);
       else arrive(result);
     } catch (err) {
       if (!isCancelled(err)) setError((err as Error).message);
@@ -330,6 +494,19 @@ export function SignIn() {
           <div className="auth-form-wrap">
             {challenge ? (
               <CodeStep challenge={challenge} onDone={arrive} onCancel={() => { setChallenge(null); setPassword(""); }} />
+            ) : linkChallenge ? (
+              <LinkStep challenge={linkChallenge} onCancel={() => { setLinkChallenge(null); setPassword(""); }} />
+            ) : linkAskedFor ? (
+              <div className="code-step">
+                <span className="tiny-label form-eyebrow">ONE MORE STEP.</span>
+                <h2>Check your inbox.</h2>
+                <p className="auth-subtitle">
+                  If <strong>{linkAskedFor}</strong> can sign up, we sent a link to finish creating your account. Open it on any
+                  device and choose your password. It expires in 30 minutes.
+                </p>
+                <p className="notice">No email yet? Check your spam folder. Earlier links keep working until they expire.</p>
+                <button className="switch-mode" onClick={() => setLinkAskedFor("")}>Use a different address</button>
+              </div>
             ) : (<>
             <span className="tiny-label form-eyebrow">
               {signup ? "NEW TO CITELY." : "EXISTING MEMBERS."}
@@ -347,7 +524,7 @@ export function SignIn() {
             {signup && (
               <p className="auth-policy">
                 <strong>Personal email</strong> (Gmail, Outlook, iCloud…)? Continue with Google or GitHub.{" "}
-                <strong>Work email?</strong> Create an account with your email and a password below.
+                <strong>Work email?</strong> Enter it below and we will email you a link to finish creating your account.
               </p>
             )}
             {suspended && !signup && (
@@ -404,30 +581,25 @@ export function SignIn() {
                     Email and password sign-up is for work addresses.
                   </p>
                 )}
-                <PasswordField
-                  value={password}
-                  onChange={setPassword}
-                  confirm={signup}
-                />
                 {signup ? (
-                  <>
-                    <PasswordChecklist password={password} email={email} />
-                    <Turnstile onToken={setCaptcha} resetKey={captchaReset} onError={setError} />
-                  </>
+                  <Turnstile onToken={setCaptcha} resetKey={captchaReset} onError={setError} />
                 ) : (
-                  <Link className="forgot" href="/forgot-password">
-                    Forgot password?
-                  </Link>
+                  <>
+                    <PasswordField value={password} onChange={setPassword} />
+                    <Link className="forgot" href="/forgot-password">
+                      Forgot password?
+                    </Link>
+                  </>
                 )}
                 <button
                   className="btn primary submit-button"
                   type="submit"
-                  disabled={signup && (looksPersonal(email) || passwordStrength(password, email) === "weak" || (!!TURNSTILE_SITE_KEY && !captcha))}
+                  disabled={signup && (looksPersonal(email) || (!!TURNSTILE_SITE_KEY && !captcha))}
                 >
                   {busy
                     ? "Please wait…"
                     : signup
-                      ? "Create account"
+                      ? "Send me a link"
                       : "Log in"}
                   <span>↗</span>
                 </button>
@@ -460,42 +632,31 @@ export function SignIn() {
 export function AccountPage({
   kind,
 }: {
-  kind: "verify" | "forgot" | "reset" | "callback";
+  kind: "forgot" | "reset" | "callback";
 }) {
   const query = useSearchParams(),
     router = useRouter(),
     { setSession } = useSession();
-  // From an older link (/verify-email?email=...) or from the sign-up in this tab; the address is not kept in the page address.
-  const [known] = useState(() => query.get("email") || (kind === "verify" ? pendingEmail() : ""));
-  useEffect(() => {
-    // An address that arrived in the page address is moved to this tab's storage and taken out of the address.
-    if (kind === "verify" && query.get("email")) {
-      rememberPendingEmail(query.get("email") as string);
-      window.history.replaceState(null, "", window.location.pathname);
-    }
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  // A code works only in the tab that started the sign-up. Known after the page loads (the tab's storage),
-  // so a verify page opened elsewhere says so instead of failing like a wrong code.
-  const [signupInThisTab, setSignupInThisTab] = useState<boolean | null>(null);
-  useEffect(() => { if (kind === "verify") setSignupInThisTab(hasSignupId()); }, [kind]);
-  const [email, setEmail] = useState(known),
-    [code, setCode] = useState(""),
+  const [email, setEmail] = useState(""),
     [password, setPassword] = useState(""),
     [confirm, setConfirm] = useState(""),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [sent, setSent] = useState(false),
-    [sentNote, setSentNote] = useState(""),
-    [cooldown, setCooldown] = useState(kind === "verify" ? 60 : 0);
-  const token = query.get("token");
+    [sentNote, setSentNote] = useState("");
+  // A reset link's address and token come from the address fragment, once, and leave the address bar at once.
+  // undefined: not read yet; null: no usable link.
+  const [resetLink, setResetLink] = useState<{ email: string; token: string } | null | undefined>(undefined);
+  useEffect(() => {
+    if (kind !== "reset") return;
+    const found = takeResetLink(window);
+    setResetLink(found);
+    if (found) setEmail(found.email);
+  }, [kind]);
+  const token = resetLink?.token ?? null;
   const started = useRef(false);
   const waitForServer = useServer();
   const inFlight = useRef(false);
-  useEffect(() => {
-    if (cooldown <= 0) return;
-    const t = setTimeout(() => setCooldown((c) => Math.max(0, c - 1)), 1000);
-    return () => clearTimeout(t);
-  }, [cooldown]);
   const [challenge, setChallenge] = useState<CodeChallenge | null>(null);
   const arrive = (s: Session) => { setSession(s); router.replace(landingFor(s)); };
   useEffect(() => {
@@ -509,6 +670,8 @@ export function AccountPage({
       .then(() => adapter.oauthCallback(params))
       .then((result) => {
         if (needsCode(result)) { setChallenge(result); return; }
+        // Google and GitHub sign-ins confirm with a code; only a password sign-in is confirmed by a link.
+        if (needsLink(result)) throw Error("Unexpected sign-in step. Please sign in again.");
         setSession(result);
         router.replace(landingFor(result));
       })
@@ -546,12 +709,6 @@ export function AccountPage({
       return;
     }
     return once(async () => {
-      if (kind === "verify") {
-        const session = await adapter.verifyEmail(email, code);
-        forgetPendingEmail();
-        setSession(session);
-        router.push(landingFor(session));
-      }
       if (kind === "forgot") {
         const answer = await adapter.forgotPassword(email);
         // Work accounts are reset by the admin; the server says so.
@@ -566,11 +723,6 @@ export function AccountPage({
       }
     });
   };
-  const resend = () =>
-    once(async () => {
-      await adapter.resendCode(email);
-      setCooldown(60);
-    });
   if (kind === "callback" && challenge)
     return (
       <section className="account-simple">
@@ -584,7 +736,8 @@ export function AccountPage({
       <CitelyLoader kind="signin" error={error ? `Could not sign you in. ${error}` : undefined}
         onRetry={() => router.replace("/signin")} retryLabel="Back to sign in" />
     );
-  if (kind === "reset" && (!query.get("email") || !token))
+  if (kind === "reset" && resetLink === undefined) return <div className="status-page">Loading…</div>;
+  if (kind === "reset" && !resetLink)
     return (
       <section className="account-simple">
         <h1>This link is invalid.</h1>
@@ -593,35 +746,12 @@ export function AccountPage({
         </Link>
       </section>
     );
-  if (kind === "verify" && signupInThisTab === false)
-    return (
-      <section className="account-simple">
-        <h1>Open this in the tab you signed up from.</h1>
-        <p className="auth-subtitle">
-          A verification code works only in the browser tab where the sign-up started. Go back to that tab and enter
-          the code there, or sign up again here.
-        </p>
-        <Link className="btn primary" href="/signin?mode=signup">
-          Sign up again here
-        </Link>
-      </section>
-    );
   return (
     <section className="account-simple">
       <span className="tiny-label form-eyebrow">YOUR SPACE TO THINK.</span>
-      <h1>
-        {kind === "verify"
-          ? "Check your inbox."
-          : kind === "forgot"
-            ? "Let’s get you back in."
-            : "A fresh start."}
-      </h1>
+      <h1>{kind === "forgot" ? "Let’s get you back in." : "A fresh start."}</h1>
       <p className="auth-subtitle">
-        {kind === "verify"
-          ? `Enter the 6-digit code sent to ${email || "your email address"}.`
-          : kind === "forgot"
-            ? "Enter your email to request a password reset."
-            : "Choose a new password for your account."}
+        {kind === "forgot" ? "Enter your email to request a password reset." : "Choose a new password for your account."}
       </p>
       {sent ? (
         <div role="status" className="auth-result">
@@ -630,30 +760,7 @@ export function AccountPage({
       ) : (
         <form onSubmit={submit}>
           <fieldset disabled={busy}>
-            {(kind === "forgot" ||
-              (kind === "verify" && !known)) && (
-              <EmailField value={email} onChange={setEmail} />
-            )}{" "}
-            {kind === "verify" && (
-              <>
-                <div className="field">
-                  <label htmlFor="code">Verification code</label>
-                  <input
-                    id="code"
-                    inputMode="numeric"
-                    autoComplete="one-time-code"
-                    pattern="[0-9]{6}"
-                    maxLength={6}
-                    required
-                    value={code}
-                    onChange={(e) =>
-                      setCode(e.target.value.replace(/\D/g, "").slice(0, 6))
-                    }
-                  />
-                </div>
-                <p className="notice">No email yet? Check your spam folder.</p>
-              </>
-            )}
+            {kind === "forgot" && <EmailField value={email} onChange={setEmail} />}{" "}
             {kind === "reset" && (
               <>
                 <PasswordField
@@ -675,24 +782,12 @@ export function AccountPage({
             <button type="submit" className="btn primary submit-button">
               {busy
                 ? "Please wait…"
-                : kind === "verify"
-                  ? "Verify and continue"
-                  : kind === "forgot"
-                    ? "Send reset link"
-                    : "Reset password"}
+                : kind === "forgot"
+                  ? "Send reset link"
+                  : "Reset password"}
             </button>
           </fieldset>
         </form>
-      )}
-      {kind === "verify" && (
-        <button
-          className="switch-mode"
-          disabled={busy || cooldown > 0}
-          onClick={resend}
-          aria-live="polite"
-        >
-          {cooldown ? "Resend in " + cooldown + "s" : "Resend code"}
-        </button>
       )}
       <ErrorMessage error={error} />
       <Link className="switch-mode" href="/signin">

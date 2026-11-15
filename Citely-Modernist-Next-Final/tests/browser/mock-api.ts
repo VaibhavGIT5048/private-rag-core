@@ -27,7 +27,7 @@ export type MockOptions = {
   queryLimit?: {header: string; message: string};   // every /query answers 429 with this demo limit
   /** Account behaviour: its status, whether sign-in asks for the emailed code,
    *  and a workspace refusing it (403). */
-  account?: {status?: 'approved' | 'pending' | 'declined'; codeRequired?: boolean; blocked?: 'pending' | 'declined' | 'suspended' | 'privacy'};
+  account?: {status?: 'approved' | 'pending' | 'declined'; codeRequired?: boolean; linkRequired?: boolean; blocked?: 'pending' | 'declined' | 'suspended' | 'privacy'};
   acceptStatus?: number;
   /** The server's automatic category tag by file name, as /documents and a finished upload report it. */
   categories?: Record<string, string>;
@@ -136,15 +136,28 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
     else if (path === '/auth/login') {
       loginCalls++;
       if (loginCalls <= (opts.loginFailures || 0)) { status = 503; data = {detail: 'Service unavailable'}; }
+      // As the server does: a password sign-in is confirmed by an emailed link; the code step is Google's and GitHub's.
+      else if ((opts.account?.linkRequired || opts.account?.codeRequired) && account.status === 'approved' && !account.trustedDevice)
+        data = {...signedInAs(body?.email), link_sent: true, ticket: 'ticket-link', sent_to: body?.email[0] + '••••@' + body?.email.split('@')[1]};
       else data = challengeOr(body?.email);
     }
-    else if (path === '/auth/signup') { status = opts.signupStatus || 201; data = status < 300 ? {detail: 'Verification code sent'} : {detail: 'Service unavailable'}; }
-    else if (path === '/auth/verify-otp') {
-      if (body?.code !== '123456') { status = 400; data = {detail: 'Invalid or expired code'}; }
-      else data = signedInAs(body?.email || 'test@example.com');
-    }
+    else if (path === '/auth/signup') { status = opts.signupStatus || 201; data = status < 300 ? {detail: 'If this address can sign up, a link to finish was sent'} : {detail: 'Service unavailable'}; }
     else if (path === '/auth/reset-password') data = {detail: 'Password reset. Please sign in with your new password.'};
-    else if (path === '/auth/resend-otp') { status = 202; data = {detail: 'If that account needs verification, a new code has been sent'}; }
+    else if (path === '/auth/email-link/inspect') {
+      const t = String(body?.token || '');
+      if (t.startsWith('bad')) { status = 400; data = {detail: 'This link is invalid or has expired. Ask for a new one.'}; }
+      else data = t.startsWith('signin') ? {purpose: 'signin', email: 't••••@acme-corp.example'} : {purpose: 'signup', email: 'new.person@acme-corp.example'};
+    }
+    else if (path === '/auth/signup/complete') {
+      if (String(body?.token || '').startsWith('bad')) { status = 400; data = {detail: 'This link is invalid or has expired. Ask for a new one.'}; }
+      else if (body?.password === 'weak') { status = 400; data = {detail: 'Use at least 12 characters.'}; }
+      else data = signedInAs('new.person@acme-corp.example');
+    }
+    else if (path === '/auth/signin-link/complete') {
+      if (String(body?.token || '').startsWith('bad')) { status = 400; data = {detail: 'This link is invalid or has expired. Ask for a new one.'}; }
+      else { account.trustedDevice = !!body?.trust_browser; data = signedInAs('test@example.com'); }
+    }
+    else if (path === '/auth/signin-link/resend') data = {ticket: 'ticket-link-2', sent_to: 't••••@example.com'};
     else if (path === '/auth/google/callback' || path === '/auth/github/callback')
       data = challengeOr('oauth@example.com');
     else if (path === '/auth/login-code') {

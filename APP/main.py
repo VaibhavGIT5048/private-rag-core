@@ -41,6 +41,7 @@ from APP.rag.evidence import LIMITED_CONTEXT, UNVERIFIED_ANSWER
 import shutil
 import tempfile
 from APP.auth import email as otp_email
+from APP.auth import email_templates
 from APP.rag.service import RAGService
 from APP.rag.evidence import codepoint_offset
 from APP.rag.vector_store import warm_reranker
@@ -68,8 +69,10 @@ from APP.schemas import (
     QueryRequest,
     QueryResponse,
     RequestPasswordResetRequest,
-    ResendOtpRequest,
     ResetPasswordRequest,
+    EmailLinkRequest,
+    SigninLinkCompleteRequest,
+    SignupCompleteRequest,
     SignupRequest,
     StateRecord,
     StateWriteRequest,
@@ -81,7 +84,6 @@ from APP.schemas import (
     Note,
     NoteRevisionSummary,
     NoteSaveRequest,
-    VerifyOtpRequest,
 )
 
 # A single workspace record (the catalog, or one conversation) is small JSON.
@@ -104,18 +106,8 @@ OTP_RESEND_COOLDOWN_SECONDS = 60
 RESET_RESEND_COOLDOWN_SECONDS = 60
 _CODE_COOLDOWN = f"1 per {OTP_RESEND_COOLDOWN_SECONDS} seconds"
 _RESET_COOLDOWN = f"1 per {RESET_RESEND_COOLDOWN_SECONDS} seconds"
-# A held sign-up's budget (APP/db.py hold_pending_signup). Wrong guesses at one
-# code; wrong guesses in all; codes emailed in all; and its lifetime from the
-# first request, after which it is gone and the inbox may start again.
-MAX_CODE_ATTEMPTS = 5
-MAX_PENDING_ATTEMPTS = 10
-MAX_PENDING_SENDS = 5
-PENDING_SIGNUP_MINUTES = 30
-# Guesses at sign-up codes per inbox per day, across held sign-ups (a new one may start once the last expires):
-# in the shared store, counted before the check, a correct code given back.
-SIGNUP_GUESSES_PER_DAY = 20
-SIGNUP_GUESS_RULE = f"{SIGNUP_GUESSES_PER_DAY} per day"
-SIGNUP_GUESSES_DETAIL = "Too many wrong codes for this address today. Try again tomorrow."
+# Email links (APP/db.py email_links): how many may be waiting per inbox and purpose is db.MAX_LIVE_LINKS; a wrong or
+# expired link counts against nothing (no address is ever locked by someone else's guesses).
 # Wrong sign-in codes an account may make before its codes lock, and for how long.
 CODE_LOCK_THRESHOLD = 10
 CODE_LOCK_MINUTES = 30
@@ -138,15 +130,6 @@ def _stand_in_password_hash() -> str:
     """A hash of a random password, made once: login checks against it when
     the address has no password, so that path costs the same bcrypt work."""
     return auth.hash_password(secrets.token_urlsafe(32))
-
-
-def _signup_handle(signup_id: str) -> str:
-    return hashlib.sha256(signup_id.encode("utf-8")).hexdigest()
-
-
-def _pending_budget() -> dict:
-    return {"code_minutes": otp_email.OTP_EXPIRY_MINUTES, "lifetime_minutes": PENDING_SIGNUP_MINUTES,
-            "max_sends": MAX_PENDING_SENDS, "max_attempts": MAX_PENDING_ATTEMPTS}
 
 
 def _claim_signup_code(email_address: str) -> bool:
@@ -1119,43 +1102,22 @@ def create_app() -> FastAPI:
             activity.record("auth.login_blocked", request=request, user=user, detail={"method": method, "reason": "suspended"})
         refuse_suspended(user)
 
-    def _hold_signup(email_address: str, password_hash: str, handle: str) -> None:
-        """Holds a sign-up and emails its code with this password. Within the
-        cooldown nothing changes at all: the code already sent keeps unlocking
-        the password it was sent with, whoever asks again. Past the held
-        sign-up's budget no code is sent (the answer is the same either way)."""
-        if not _claim_signup_code(email_address):
-            return
-        _send_held_code(email_address, lambda code_hash: db.hold_pending_signup(
-            email_address, password_hash, code_hash, handle, **_pending_budget()))
-
-    def _resend_signup_code(email_address: str, handle: str) -> None:
-        if not _claim_signup_code(email_address):
-            return
-        _send_held_code(email_address, lambda code_hash: db.refresh_pending_code(
-            email_address, code_hash, handle, **_pending_budget()))
-
-    def _send_held_code(email_address: str, issue) -> None:
-        """Issues a code (within the held sign-up's budget), then emails it. If
-        the email is not accepted, the code is withdrawn and its send not counted,
-        so no code exists that never went out, and the cooldown is given back. A
-        refusal by a cap is already recorded by the email layer; anything else is
-        raised as well."""
-        code = auth.generate_otp_code()
-        code_hash = auth.hash_otp_code(code)
+    def _issue_link(purpose: str, email_address: str, *, user_id: str | None = None) -> str | None:
+        """Issues a link for this inbox and emails it. Returns the link's token hash, or None when none went out:
+        the inbox already has its live links (the earlier ones stay usable), or the email was not accepted (the
+        link is withdrawn, so none exists that never went out)."""
+        token = auth.generate_reset_token()                      # 32 random bytes
+        token_hash = auth.hash_reset_token(token)
+        if not db.issue_email_link(purpose, email_address, token_hash, user_id=user_id):
+            return None
+        build, send = ((email_templates.build_signup_link_url, otp_email.send_signup_link_email) if purpose == "signup"
+                       else (email_templates.build_signin_link_url, otp_email.send_signin_link_email))
         try:
-            if not issue(code_hash):
-                return
+            send(email_address, build(token))
         except Exception:
-            _release_signup_code(email_address)
+            db.withdraw_email_link(token_hash)
             raise
-        try:
-            otp_email.send_otp_email(email_address, code)
-        except Exception as exc:
-            db.withdraw_pending_code(email_address, code_hash)
-            _release_signup_code(email_address)
-            if not isinstance(exc, otp_email.EmailCapped):
-                raise
+        return token_hash
 
     def _find_user(email_address: str):
         """The account for an address however it is spelled: exactly, in
@@ -1164,18 +1126,25 @@ def create_app() -> FastAPI:
                 or db.get_user_by_email(ac.normalize_email(email_address))
                 or db.get_user_by_canonical_email(ac.canonical_email(email_address)))
 
-    def _signup_work(request: Request, email_address: str, password: str, handle: str) -> None:
-        """Everything in a sign-up that depends on whether the address has an
-        account. Runs after the response is sent, so every sign-up takes the
-        same time and answers the same words."""
-        password_hash = auth.hash_password(password)
+    def _signup_work(request: Request, email_address: str) -> None:
+        """Everything in a sign-up that depends on whether the address has an account. Runs after the response is
+        sent, so every sign-up takes the same time and answers the same words."""
         existing = _find_user(email_address)
         if existing is not None and existing["email_verified"]:
             return                                  # nothing is sent for an account that exists
         if existing is not None:
             # A row left from before sign-ups were held: it never became an account.
             db.delete_unverified_user(existing["id"])
-        _hold_signup(email_address, password_hash, handle)
+        if not _claim_signup_code(email_address):
+            return                                  # one link a minute per inbox; earlier links stay valid
+        try:
+            if _issue_link("signup", email_address) is None:
+                _release_signup_code(email_address)
+        except Exception as exc:
+            _release_signup_code(email_address)
+            if not isinstance(exc, otp_email.EmailCapped):
+                raise
+            return
         activity.record("auth.signup_started", request=request, email=email_address)
 
     @app.post("/auth/signup", status_code=201)
@@ -1192,72 +1161,66 @@ def create_app() -> FastAPI:
         if email_policy.is_personal(email_address):
             # Personal mailboxes sign up with Google or GitHub; passwords are for work addresses.
             raise HTTPException(status_code=400, detail=email_policy.PERSONAL_PASSWORD_MESSAGE)
-        problem = ac.password_problem(payload.password, email_address)
-        if problem:
-            raise HTTPException(status_code=400, detail=problem)
+        background_tasks.add_task(_signup_work, request, email_address)
+        return {"detail": "If this address can sign up, a link to finish was sent"}
 
-        background_tasks.add_task(_signup_work, request, email_address, payload.password, _signup_handle(payload.signup_id))
-        return {"detail": "Verification code sent"}
+    LINK_INVALID = "This link is invalid or has expired. Ask for a new one."
 
-    @app.post("/auth/verify-otp", response_model=AuthTokenResponse)
+    @app.post("/auth/email-link/inspect")
     @limiter.limit(OTP_RATE_LIMIT)
-    def verify_otp(request: Request, payload: VerifyOtpRequest) -> AuthTokenResponse:
-        handle = _signup_handle(payload.signup_id)
-        pending = db.get_pending_signup(payload.email)
-        if pending is None or pending["handle_hash"] != handle:
-            # Another browser's sign-up (or none): the same answer as a wrong code.
-            raise HTTPException(status_code=400, detail="Invalid or expired code")
-        # The guess is counted before the code is checked (so parallel guesses
-        # cannot exceed the caps): first against the held sign-up's own budget
-        # (none left means the code no longer works), then against this inbox's
-        # day in the shared store, whatever held sign-ups come and go. A day
-        # already full takes back exactly that one claimed guess.
-        if not db.claim_pending_guess(payload.email, handle, max_code_attempts=MAX_CODE_ATTEMPTS, max_attempts=MAX_PENDING_ATTEMPTS):
-            raise HTTPException(status_code=400, detail="This code no longer works. Ask for a new one.")
-        if not throttle.take(SIGNUP_GUESS_RULE, "signup-guess", throttle.private(ac.canonical_email(payload.email))):
-            db.unclaim_pending_guess(payload.email, handle)
-            raise HTTPException(status_code=429, detail=SIGNUP_GUESSES_DETAIL)
-        if not auth.verify_otp_code(payload.code, pending["code_hash"]):
-            spent = db.get_pending_signup(payload.email)
-            if spent is not None and (spent["attempts"] >= MAX_CODE_ATTEMPTS or spent["attempts_total"] >= MAX_PENDING_ATTEMPTS):
-                db.retire_pending_code(payload.email)
-                raise HTTPException(status_code=400, detail="Too many wrong codes. Ask for a new code.")
-            raise HTTPException(status_code=400, detail="Invalid or expired code")
+    def inspect_email_link(request: Request, payload: EmailLinkRequest) -> dict:
+        """What a link is for, so its page can say so. Changes nothing: opening a link never uses it."""
+        row = db.read_email_link(auth.hash_reset_token(payload.token))
+        if row is None:
+            raise HTTPException(status_code=400, detail=LINK_INVALID)
+        return {"purpose": row["purpose"], "email": row["email"] if row["purpose"] == "signup" else access.mask_email(row["email"])}
 
-        db.delete_pending_signup(payload.email)
-        user = _find_user(pending["email"])
-        if user is None:
-            try:
-                user_id = db.create_user(pending["email"], password_hash=pending["password_hash"], email_verified=True,
-                                         status=access.initial_status(pending["email"]))
-                user = db.get_user_by_id(user_id)
-                _account_created(request, user, "email")
-            except db.IntegrityError:
-                # The same code entered twice at once: the other request created it.
-                user = _find_user(pending["email"])
-        _refuse_if_suspended(request, user, "email-code")
-        # The code just proved the inbox: no second code for this sign-in.
-        activity.record("auth.login", request=request, user=user, detail={"method": "signup-code"})
+    @app.post("/auth/signup/complete", response_model=AuthTokenResponse)
+    @limiter.limit(OTP_RATE_LIMIT)
+    def complete_signup(request: Request, payload: SignupCompleteRequest) -> AuthTokenResponse:
+        token_hash = auth.hash_reset_token(payload.token)
+        row = db.read_email_link(token_hash, "signup")
+        if row is None:
+            raise HTTPException(status_code=400, detail=LINK_INVALID)
+        problem = ac.password_problem(payload.password, row["email"])
+        if problem:
+            raise HTTPException(status_code=400, detail=problem)         # the link is not used by a refused password
+        try:
+            user_id = db.complete_signup_link(token_hash, auth.hash_password(payload.password), access.initial_status(row["email"]))
+        except db.AccountExists:
+            raise HTTPException(status_code=409, detail="An account already exists for this address. Sign in instead.")
+        if user_id is None:
+            raise HTTPException(status_code=400, detail=LINK_INVALID)     # used or expired between the look and the use
+        user = db.get_user_by_id(user_id)
+        _account_created(request, user, "email")
+        _refuse_if_suspended(request, user, "email-link")
+        # The link just proved the inbox, on this device: this device is signed in (the one that asked is not).
+        activity.record("auth.login", request=request, user=user, detail={"method": "signup-link"})
         return _token_response(request, user)
 
-    def _resend_work(email_address: str, handle: str) -> None:
-        """Runs after the response: whether a sign-up is held never changes how long resend takes."""
-        pending = db.get_pending_signup(email_address)
-        if pending is not None and pending["handle_hash"] == handle:
-            _resend_signup_code(pending["email"], handle)
-
-    @app.post("/auth/resend-otp", status_code=202)
+    @app.post("/auth/signin-link/complete", response_model=AuthTokenResponse)
     @limiter.limit(OTP_RATE_LIMIT)
-    def resend_otp(request: Request, payload: ResendOtpRequest, background_tasks: BackgroundTasks) -> dict:
-        # Only looks: asking here must never use the inbox's cooldown, or
-        # anyone could keep a real sign-up from ever getting its code.
-        if not throttle.allowed(_CODE_COOLDOWN, "signup-code", throttle.private(ac.canonical_email(payload.email))):
-            raise HTTPException(status_code=429, detail="Please wait before requesting another code")
+    def complete_signin(request: Request, payload: SigninLinkCompleteRequest) -> AuthTokenResponse:
+        user_id = db.complete_signin_link(auth.hash_reset_token(payload.token))
+        user = db.get_user_by_id(user_id) if user_id else None
+        if user is None:
+            raise HTTPException(status_code=400, detail=LINK_INVALID)
+        _refuse_if_suspended(request, user, "email-link")
+        trusted = access.trust_browser(user["id"], payload.browser_label) if payload.trust_browser else None
+        if trusted:
+            request.state.trusted_browser_cookie = trusted
+        activity.record("auth.login", request=request, user=user, detail={"method": "link", "trusted_browser": bool(trusted)})
+        return _token_response(request, user)
 
-        background_tasks.add_task(_resend_work, payload.email, _signup_handle(payload.signup_id))
-        # Same response whether or not the account exists/is already
-        # verified — do not let this endpoint be used to enumerate emails.
-        return {"detail": "If that account needs verification, a new code has been sent"}
+    @app.post("/auth/signin-link/resend")
+    @limiter.limit(OTP_RATE_LIMIT)
+    def signin_link_resend(request: Request, payload: LoginCodeResendRequest) -> dict:
+        user, _link_id = _ticket_user(payload.ticket)
+        _refuse_if_suspended(request, user, "email-link")
+        if not throttle.take(_CODE_COOLDOWN, "login-code", user["id"]):
+            raise HTTPException(status_code=429, detail="Please wait a minute before asking for another link.")
+        ticket = _send_signin_link(user)
+        return {"ticket": ticket, "sent_to": access.mask_email(user["email"])}
 
     @app.post("/auth/login", response_model=AuthTokenResponse)
     @limiter.limit(LOGIN_RATE_LIMIT)
@@ -1312,6 +1275,16 @@ def create_app() -> FastAPI:
             activity.record("auth.legacy_trust_used", detail={"method": method})
         if matched_trust:
             request.state.trusted_browser_cookie = matched_trust
+        if (user["status"] == "approved" and access.login_code_required() and not matched_trust and method == "password"
+                and not auth.console_session(request)):
+            # An email account confirms a password sign-in with a link to its inbox, opened on the device to sign in.
+            # (The admin console keeps its own code step: it has its own session and sign-in screen.)
+            # Signing in again sends another link (the earlier ones stay usable); this starts the resend cooldown.
+            throttle.take(_CODE_COOLDOWN, "login-code", user["id"])
+            ticket = _send_signin_link(user)
+            activity.record("auth.login_link_sent", request=request, user=user, detail={"method": method})
+            return AuthTokenResponse(user_id=user["id"], email=user["email"], status=user["status"], link_sent=True,
+                                     ticket=ticket, sent_to=access.mask_email(user["email"]))
         if user["status"] == "approved" and access.login_code_required() and not matched_trust:
             if not throttle.allowed(CODE_FAILURE_RULE, "code-fail", user["id"]):
                 raise HTTPException(status_code=423, detail=CODE_LOCKED_DETAIL)
@@ -1327,6 +1300,22 @@ def create_app() -> FastAPI:
                                      ticket=ticket, sent_to=access.mask_email(user["email"]))
         activity.record("auth.login", request=request, user=user, detail={"method": method})
         return _token_response(request, user)
+
+    def _send_signin_link(user) -> str:
+        """Emails a sign-in link (earlier links stay usable) and returns the ticket that lets the page ask for
+        another. A refused email withdraws the link and gives the cooldown back."""
+        try:
+            token_hash = _issue_link("signin", user["email"], user_id=user["id"])
+        except otp_email.EmailCapped:
+            throttle.give_back(_CODE_COOLDOWN, "login-code", user["id"])
+            raise HTTPException(status_code=429, detail="Too many sign-in emails were sent to this address. Try again in an hour.")
+        except Exception:
+            throttle.give_back(_CODE_COOLDOWN, "login-code", user["id"])
+            raise
+        if token_hash is None:
+            throttle.give_back(_CODE_COOLDOWN, "login-code", user["id"])
+            raise HTTPException(status_code=429, detail="Sign-in links are already waiting in your inbox. Open the latest one, or try again in a few minutes.")
+        return access.make_ticket(user["id"], db.link_id_for(token_hash))
 
     def _send_login_code(user) -> str:
         """Sends a new sign-in code and returns its ticket. The email goes

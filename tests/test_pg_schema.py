@@ -56,6 +56,25 @@ class SchemaApplies(PgCase):
 
 
 @needs_server
+class UpgradeFromHeldSignups(PgCase):
+    OLD_TABLE = ("""CREATE TABLE pending_signups (email_canonical TEXT PRIMARY KEY, email TEXT NOT NULL, password_hash TEXT NOT NULL,
+        code_hash TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, expires_at TEXT NOT NULL,
+        sends INTEGER NOT NULL DEFAULT 1, attempts_total INTEGER NOT NULL DEFAULT 0, code_expires_at TEXT, handle_hash TEXT)""")
+
+    def test_a_database_with_held_sign_ups_upgrades_and_none_is_carried_forward(self):
+        # What dev and prod hold today: the code flow's table, with a password chosen before the inbox was proven.
+        self.conn.execute(self.OLD_TABLE)
+        self.conn.execute("INSERT INTO pending_signups (email_canonical, email, password_hash, code_hash, created_at, expires_at) "
+                          "VALUES ('a@x.example', 'a@x.example', 'attacker-chosen-hash', 'c', '2026-01-01', '2999-01-01')")
+        build(self.conn)                                  # the deploy's schema and migrations run on it
+        build(self.conn)                                  # and again on the next deploy
+        tables = {r[0] for r in self.conn.execute(
+            "SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema()").fetchall()}
+        self.assertNotIn("pending_signups", tables)       # gone, with its rows
+        self.assertIn("email_links", tables)
+
+
+@needs_server
 class TranslatedSqlBehaves(PgCase):
     def setUp(self):
         super().setUp()

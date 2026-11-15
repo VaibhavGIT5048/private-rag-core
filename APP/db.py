@@ -267,15 +267,21 @@ CREATE TABLE IF NOT EXISTS app_settings (
 
 -- A sign-up waiting for its email code. No account exists until the code is
 -- entered; a row older than its expiry is discarded and never becomes one.
-CREATE TABLE IF NOT EXISTS pending_signups (
-    email_canonical TEXT PRIMARY KEY,
+-- A link emailed to an inbox: to finish a sign-up (set a password) or to confirm a password sign-in. Only the
+-- SHA-256 hash of its random token is stored, bound to its purpose and inbox. issued -> used (once, atomically) or
+-- expired (by time); a new request never cancels an earlier link, accepting one ends its siblings.
+CREATE TABLE IF NOT EXISTS email_links (
+    id TEXT PRIMARY KEY,
+    purpose TEXT NOT NULL CHECK (purpose IN ('signup', 'signin')),
+    email_canonical TEXT NOT NULL,
     email TEXT NOT NULL,
-    password_hash TEXT NOT NULL,
-    code_hash TEXT NOT NULL,
-    attempts INTEGER NOT NULL DEFAULT 0,
+    user_id TEXT,                          -- the account a sign-in link is for
+    token_hash TEXT NOT NULL UNIQUE,
     created_at TEXT NOT NULL,
-    expires_at TEXT NOT NULL
+    expires_at TEXT NOT NULL,
+    used_at TEXT
 );
+CREATE INDEX IF NOT EXISTS idx_email_links_inbox ON email_links(email_canonical, purpose) WHERE used_at IS NULL;
 
 -- What happened, for the admin console: sign-ups, sign-ins, uploads,
 -- questions, sessions, admin actions, server starts. Never an IP address,
@@ -516,11 +522,6 @@ _MIGRATIONS = (
     "ALTER TABLE users ADD COLUMN last_seen_at TEXT",
     # Wrong guesses at a code (sign-in codes allow five).
     "ALTER TABLE otp_codes ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0",
-    # A held sign-up's lifetime totals (codes emailed, wrong guesses) and its
-    # current code's expiry. Unlike the per-code `attempts`, a resend or a
-    # repeat sign-up never resets the totals, and expires_at is now the row's
-    # deadline (a fixed time after it was created), so one held sign-up has a
-    # fixed budget of codes and guesses (APP/main.py).
     # Wrong sign-in codes per account, and until when its codes are locked
     # (APP/main.py login_code). A correct password does not clear these.
     # The sign-in locks live in the shared store (APP/ops/throttle.py, APP/main.py); these columns never held one.
@@ -528,12 +529,9 @@ _MIGRATIONS = (
     "ALTER TABLE users DROP COLUMN locked_until",
     "ALTER TABLE users DROP COLUMN failed_code_attempts",
     "ALTER TABLE users DROP COLUMN code_locked_until",
-    "ALTER TABLE pending_signups ADD COLUMN sends INTEGER NOT NULL DEFAULT 1",
-    "ALTER TABLE pending_signups ADD COLUMN attempts_total INTEGER NOT NULL DEFAULT 0",
-    "ALTER TABLE pending_signups ADD COLUMN code_expires_at TEXT",
-    # Hash of the signup_id of the browser that asked for the held sign-up's
-    # current code: only that browser can enter it, resend it or spend its guesses.
-    "ALTER TABLE pending_signups ADD COLUMN handle_hash TEXT",
+    # Sign-ups are finished by an emailed link now (email_links). Held sign-ups of the code flow carried a password
+    # chosen before the inbox was proven: none is carried forward; those people ask for a link.
+    "DROP TABLE IF EXISTS pending_signups",
     # The automatic category tag (APP/categorize). categorized_at is set once a
     # document has been tagged, or found impossible to tag; NULL means it is
     # still to do, which is how existing documents get tagged once.
@@ -578,7 +576,7 @@ def init_db() -> None:
         # useful sense (it could not sign in), and no longer may hold a row.
         _delete_unverified_users(conn)
         _require_one_account_per_inbox(conn)
-        conn.execute("DELETE FROM pending_signups WHERE expires_at < ?", (_now(),))
+        conn.execute("DELETE FROM email_links WHERE expires_at < ?", (_now(),))
 
 
 # --------------------------------------------------------------------------- #
@@ -1531,7 +1529,7 @@ def discard_ingesting_document(document_id: str, owner_id: str) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# Account status, last seen, held sign-ups
+# Account status, last seen
 # --------------------------------------------------------------------------- #
 
 ACCOUNT_STATUSES = ("pending", "approved", "declined", "suspended")
@@ -1633,128 +1631,94 @@ def touch_last_seen(user_id: str, at: str | None = None) -> None:
         conn.execute("UPDATE users SET last_seen_at = ? WHERE id = ?", (at or _now(), user_id))
 
 
-def _pending_times(created_at: str, now: datetime, code_minutes: int, lifetime_minutes: int) -> tuple[str, str]:
-    """(row deadline, code expiry): the row lives until its lifetime from creation
-    ends, and no code outlives that deadline."""
-    deadline = datetime.fromisoformat(created_at) + timedelta(minutes=lifetime_minutes)
-    return deadline.isoformat(), min(now + timedelta(minutes=code_minutes), deadline).isoformat()
+EMAIL_LINK_MINUTES = {"signup": 30, "signin": 10}
+MAX_LIVE_LINKS = 5            # per inbox and purpose: at the cap nothing more is issued (a usable link is never evicted)
 
 
-def hold_pending_signup(email: str, password_hash: str, code_hash: str, handle_hash: str, *, code_minutes: int,
-                        lifetime_minutes: int, max_sends: int, max_attempts: int) -> bool:
-    """Holds a sign-up for the browser behind handle_hash until its code is
-    entered, with this password: the code unlocks exactly the password stored
-    with it, and only for that browser.
+class AccountExists(Exception):
+    """A sign-up link was completed for an inbox that has an account by now."""
 
-    The held sign-up's budget belongs to the inbox (max_sends codes, max_attempts
-    wrong guesses, lifetime_minutes from the first request), and nothing resets
-    it. The same browser asking again gets a new code within it. Another browser
-    asking (the caller allows that only past the resend cooldown) takes the held
-    sign-up over, with this password and a new code, but keeps every counter:
-    the earlier browser's code stops working, the new one can only be completed
-    from the inbox (so no one can set a password for someone else's address),
-    and asking from a new browser never buys new guesses. Returns False,
-    changing nothing, when the budget is used."""
+
+def issue_email_link(purpose: str, email: str, token_hash: str, *, user_id: str | None = None) -> bool:
+    """Issues a link (only the hash of its token is stored). False, changing nothing, when this inbox already has
+    MAX_LIVE_LINKS live links of this purpose: the earlier ones stay usable."""
     from APP.accounts.access_control import canonical_email
     key, now = canonical_email(email), datetime.now(timezone.utc)
     with _immediate() as conn:
-        conn.execute("DELETE FROM pending_signups WHERE email_canonical = ? AND expires_at < ?", (key, now.isoformat()))
-        row = conn.execute("SELECT sends, attempts_total, created_at, handle_hash FROM pending_signups WHERE email_canonical = ?",
-                           (key,)).fetchone()
-        if row is None:
-            deadline, code_expires = _pending_times(now.isoformat(), now, code_minutes, lifetime_minutes)
-            conn.execute(
-                """INSERT INTO pending_signups (email_canonical, email, password_hash, code_hash, attempts, created_at, expires_at,
-                                                code_expires_at, sends, attempts_total, handle_hash)
-                   VALUES (?, ?, ?, ?, 0, ?, ?, ?, 1, 0, ?)""",
-                (key, email, password_hash, code_hash, now.isoformat(), deadline, code_expires, handle_hash))
-            return True
-        if row["sends"] >= max_sends or row["attempts_total"] >= max_attempts:
+        live = conn.execute("SELECT COUNT(*) FROM email_links WHERE email_canonical = ? AND purpose = ? AND used_at IS NULL AND expires_at > ?",
+                            (key, purpose, now.isoformat())).fetchone()[0]
+        if live >= MAX_LIVE_LINKS:
             return False
-        deadline, code_expires = _pending_times(row["created_at"], now, code_minutes, lifetime_minutes)
-        conn.execute(
-            """UPDATE pending_signups SET email = ?, password_hash = ?, code_hash = ?, attempts = 0, sends = sends + 1,
-                 expires_at = ?, code_expires_at = ? WHERE email_canonical = ?""",
-            (email, password_hash, code_hash, deadline, code_expires, key))
-        if row["handle_hash"] != handle_hash:       # another browser: bound to it from now on, counters kept
-            conn.execute("UPDATE pending_signups SET handle_hash = ? WHERE email_canonical = ?", (handle_hash, key))
-        return True
+        conn.execute("INSERT INTO email_links (id, purpose, email_canonical, email, user_id, token_hash, created_at, expires_at, used_at) "
+                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)",
+                     (_new_id(), purpose, key, email, user_id, token_hash, now.isoformat(),
+                      (now + timedelta(minutes=EMAIL_LINK_MINUTES[purpose])).isoformat()))
+    return True
 
 
-def withdraw_pending_code(email: str, code_hash: str) -> bool:
-    """The email carrying this code was not accepted (a cap, a full queue, the
-    service): the code stops working and its send is not counted. Only this
-    code (compare-and-set on its hash), so a newer one is never touched."""
-    from APP.accounts.access_control import canonical_email
+def withdraw_email_link(token_hash: str) -> None:
+    """The email carrying this link was not accepted: the link is gone (never usable, never counted)."""
     with _connect() as conn:
-        return conn.execute("UPDATE pending_signups SET code_hash = '', sends = MAX(sends - 1, 0) "
-                            "WHERE email_canonical = ? AND code_hash = ?", (canonical_email(email), code_hash)).rowcount == 1
+        conn.execute("DELETE FROM email_links WHERE token_hash = ? AND used_at IS NULL", (token_hash,))
 
 
-def refresh_pending_code(email: str, code_hash: str, handle_hash: str, *, code_minutes: int, lifetime_minutes: int,
-                         max_sends: int, max_attempts: int) -> bool:
-    """A new code for the live held sign-up of the browser behind handle_hash
-    (its password unchanged), within its budget (see hold_pending_signup).
-    False when there is none for that browser or the budget is used."""
+def read_email_link(token_hash: str, purpose: str | None = None) -> Row | None:
+    """The live link for this token hash, or None. Changes nothing: opening a link is only looking."""
+    sql = "SELECT * FROM email_links WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?"
+    args: list = [token_hash, _now()]
+    if purpose is not None:
+        sql += " AND purpose = ?"
+        args.append(purpose)
+    with _connect() as conn:
+        return conn.execute(sql, args).fetchone()
+
+
+def link_id_for(token_hash: str) -> str | None:
+    """The id of a link by its token hash (the ticket that lets a page ask for another link names it)."""
+    with _connect() as conn:
+        row = conn.execute("SELECT id FROM email_links WHERE token_hash = ?", (token_hash,)).fetchone()
+    return row["id"] if row else None
+
+
+def _use_link(conn, token_hash: str, purpose: str) -> Row | None:
+    """The one move out of 'issued': used, if it is still live. Its sibling links (same inbox, purpose and account)
+    end with it, in the same transaction."""
+    now = _now()
+    row = conn.execute("UPDATE email_links SET used_at = ? WHERE token_hash = ? AND purpose = ? AND used_at IS NULL AND expires_at > ? "
+                       "RETURNING email, email_canonical, user_id", (now, token_hash, purpose, now)).fetchone()
+    if row is None:
+        return None
+    conn.execute("UPDATE email_links SET used_at = ? WHERE purpose = ? AND email_canonical = ? AND used_at IS NULL "
+                 "AND user_id IS NOT DISTINCT FROM ?", (now, purpose, row["email_canonical"], row["user_id"]))
+    return row
+
+
+def complete_signup_link(token_hash: str, password_hash: str, status: str) -> str | None:
+    """Uses a sign-up link and creates the account in ONE transaction: the link is used only if the account is
+    made. Returns the new user's id; None when the link is not live (wrong, used, expired); raises AccountExists
+    (and uses nothing) when the inbox has an account by now."""
     from APP.accounts.access_control import canonical_email
-    key, now = canonical_email(email), datetime.now(timezone.utc)
+    user_id = _new_id()
+    try:
+        with _immediate() as conn:
+            row = _use_link(conn, token_hash, "signup")
+            if row is None:
+                return None
+            if conn.execute("SELECT 1 FROM users WHERE email_canonical = ?", (canonical_email(row["email"]),)).fetchone():
+                raise AccountExists()
+            conn.execute("INSERT INTO users (id, email, email_verified, password_hash, created_at, email_canonical, status, status_changed_at) "
+                         "VALUES (?, ?, 1, ?, ?, ?, ?, ?)",
+                         (user_id, row["email"], password_hash, _now(), canonical_email(row["email"]), status, _now()))
+    except IntegrityError as exc:
+        raise AccountExists() from exc
+    return user_id
+
+
+def complete_signin_link(token_hash: str) -> str | None:
+    """Uses a sign-in link; returns the account it was for, or None when it is not live."""
     with _immediate() as conn:
-        row = conn.execute("SELECT sends, attempts_total, created_at FROM pending_signups "
-                           "WHERE email_canonical = ? AND expires_at >= ? AND handle_hash = ?",
-                           (key, now.isoformat(), handle_hash)).fetchone()
-        if row is None or row["sends"] >= max_sends or row["attempts_total"] >= max_attempts:
-            return False
-        deadline, code_expires = _pending_times(row["created_at"], now, code_minutes, lifetime_minutes)
-        conn.execute("UPDATE pending_signups SET code_hash = ?, attempts = 0, sends = sends + 1, expires_at = ?, code_expires_at = ? "
-                     "WHERE email_canonical = ?", (code_hash, deadline, code_expires, key))
-        return True
-
-
-def claim_pending_guess(email: str, handle_hash: str, *, max_code_attempts: int, max_attempts: int) -> bool:
-    """Uses one guess at the held sign-up's current code, for the browser that
-    asked for it, before the code is checked, in one conditional write: so
-    parallel guesses can never exceed the caps and no other browser can spend
-    them. False when there is no live code for that browser or no guess left."""
-    from APP.accounts.access_control import canonical_email
-    with _connect() as conn:
-        cursor = conn.execute(
-            """UPDATE pending_signups SET attempts = attempts + 1, attempts_total = attempts_total + 1
-               WHERE email_canonical = ? AND handle_hash = ? AND code_hash <> ''
-                 AND COALESCE(code_expires_at, expires_at) >= ? AND attempts < ? AND attempts_total < ?""",
-            (canonical_email(email), handle_hash, _now(), max_code_attempts, max_attempts))
-        return cursor.rowcount == 1
-
-
-def unclaim_pending_guess(email: str, handle_hash: str) -> None:
-    """Takes back exactly one guess claimed by claim_pending_guess that was never
-    checked (the inbox's daily cap refused it)."""
-    from APP.accounts.access_control import canonical_email
-    with _connect() as conn:
-        conn.execute("UPDATE pending_signups SET attempts = attempts - 1, attempts_total = attempts_total - 1 "
-                     "WHERE email_canonical = ? AND handle_hash = ? AND attempts > 0 AND attempts_total > 0",
-                     (canonical_email(email), handle_hash))
-
-
-def retire_pending_code(email: str) -> None:
-    """The current code stops working; the held sign-up and its totals stay
-    until its deadline, so signing up again cannot start the counts over."""
-    from APP.accounts.access_control import canonical_email
-    with _connect() as conn:
-        conn.execute("UPDATE pending_signups SET code_hash = '' WHERE email_canonical = ?", (canonical_email(email),))
-
-
-def get_pending_signup(email: str) -> Row | None:
-    """The live sign-up for an inbox, or None. An expired one is removed."""
-    from APP.accounts.access_control import canonical_email
-    with _connect() as conn:
-        conn.execute("DELETE FROM pending_signups WHERE expires_at < ?", (_now(),))
-        return conn.execute("SELECT * FROM pending_signups WHERE email_canonical = ?", (canonical_email(email),)).fetchone()
-
-
-def delete_pending_signup(email: str) -> None:
-    from APP.accounts.access_control import canonical_email
-    with _connect() as conn:
-        conn.execute("DELETE FROM pending_signups WHERE email_canonical = ?", (canonical_email(email),))
+        row = _use_link(conn, token_hash, "signin")
+    return row["user_id"] if row else None
 
 
 def delete_unverified_user(user_id: str) -> None:
@@ -2012,7 +1976,7 @@ def delete_user_rows(user_id: str) -> None:
             conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
         canonical = canonical_email(user["email"])
         conn.execute("DELETE FROM access_approvals WHERE email_canonical = ?", (canonical,))
-        conn.execute("DELETE FROM pending_signups WHERE email_canonical = ?", (canonical,))
+        conn.execute("DELETE FROM email_links WHERE email_canonical = ?", (canonical,))
         conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
 
 
@@ -2171,11 +2135,12 @@ def session_is_revoked(token_hash: str) -> bool:
 def _end_sessions_in(conn, user_id: str) -> None:
     """Ends every session of an account, inside the caller's transaction: every
     issued token stops working (token_version), every trusted browser is
-    forgotten, and every live sign-in code is retired, so a sign-in started
-    before this can never be finished after it. The one way any path does it."""
+    forgotten, and every live sign-in code and link is retired, so a sign-in
+    started before this can never be finished after it. The one way any path does it."""
     conn.execute("UPDATE users SET token_version = token_version + 1 WHERE id = ?", (user_id,))
     conn.execute("DELETE FROM trusted_browsers WHERE user_id = ?", (user_id,))
     conn.execute("UPDATE otp_codes SET consumed_at = ? WHERE user_id = ? AND consumed_at IS NULL", (_now(), user_id))
+    conn.execute("UPDATE email_links SET used_at = ? WHERE user_id = ? AND used_at IS NULL", (_now(), user_id))
 
 
 def end_all_sessions(user_id: str) -> None:

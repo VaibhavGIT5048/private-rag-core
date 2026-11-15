@@ -21,7 +21,6 @@ from APP.accounts import usage
 from APP.auth import get_current_user
 from APP.main import app, limiter
 from tests.auth_helpers import signed_in_headers
-from tests.signup_helpers import SIGNUP_ID
 
 STRONG = "Velvet-Harbor-73x"
 SECRET = "test-only-secret-key-not-for-production"
@@ -160,27 +159,34 @@ class SignupApiTest(Isolated):
     def setUp(self):
         super().setUp()
         self.client = TestClient(app)
-        p = patch("APP.main.otp_email.send_otp_email")
+        p = patch("APP.main.otp_email.send_signup_link_email")
         self.sent = p.start()
         self.addCleanup(p.stop)
 
-    def signup(self, email, password=STRONG, **extra):
-        return self.client.post("/auth/signup", json={"signup_id": SIGNUP_ID, "email": email, "password": password, **extra})
+    def signup(self, email, **extra):
+        return self.client.post("/auth/signup", json={"email": email, **extra})
 
-    def test_unapproved_people_can_sign_up_and_no_account_exists_before_the_code(self):
+    def last_token(self):
+        return self.sent.call_args.args[1].split("#token=", 1)[1]
+
+    def complete(self, password=STRONG):
+        return self.client.post("/auth/signup/complete", json={"token": self.last_token(), "password": password})
+
+    def test_unapproved_people_can_sign_up_and_no_account_exists_before_the_link(self):
         # Review mode: anyone may sign up; the account will start pending.
         self.assertEqual(self.signup("judge@example.org").status_code, 201)
         self.assertIsNone(db.get_user_by_email("judge@example.org"))
 
-    def test_bad_email_or_weak_password_is_refused_before_anything_else(self):
+    def test_a_bad_email_is_refused_before_anything_else_and_a_weak_password_when_the_link_is_used(self):
         db.approve_access("judge@example.org")
         r = self.signup("judge@mailinator.com")
         self.assertEqual((r.status_code, "disposable" in r.json()["detail"]), (400, True))
-        r = self.signup("judge@example.org", "password123")
+        self.sent.assert_not_called()
+        self.assertEqual(self.signup("judge@example.org").status_code, 201)
+        r = self.complete("password123")
         self.assertEqual(r.status_code, 400)
         self.assertIn("characters", r.json()["detail"])
         self.assertIsNone(db.get_user_by_email("judge@example.org"))
-        self.sent.assert_not_called()
 
     def test_the_admin_needs_no_approval(self):
         with patch.dict(os.environ, {"CITELY_ADMIN_EMAILS": "admin@citely-test.org"}):
@@ -193,9 +199,9 @@ class SignupApiTest(Isolated):
         self.assertIn("Google or GitHub", r.json()["detail"])
         self.sent.assert_not_called()
         with db._connect() as conn:
-            self.assertEqual(conn.execute("SELECT COUNT(*) FROM pending_signups").fetchone()[0], 0)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM email_links").fetchone()[0], 0)
 
-    def test_temporary_addresses_are_refused_before_any_code(self):
+    def test_temporary_addresses_are_refused_before_any_link(self):
         r = self.signup("sociro8819@calirona.com")
         self.assertEqual(r.status_code, 400)
         self.assertIn("Temporary or disposable", r.json()["detail"])
@@ -203,17 +209,16 @@ class SignupApiTest(Isolated):
 
     def test_one_inbox_cannot_hold_two_accounts(self):
         db.approve_access("john.doe@example.org")
-        with patch("APP.main.auth.generate_otp_code", return_value="123456"):
-            self.assertEqual(self.signup("john.doe@example.org").status_code, 201)
-        self.assertEqual(self.client.post("/auth/verify-otp", json={"signup_id": SIGNUP_ID, "email": "john.doe@example.org", "code": "123456"}).status_code, 200)
+        self.assertEqual(self.signup("john.doe@example.org").status_code, 201)
+        self.assertEqual(self.complete().status_code, 200)
         self.sent.reset_mock()
         r = self.signup("john.doe+again@example.org")
         self.assertEqual(r.status_code, 201)               # same answer, so it can't probe which inboxes exist
-        self.sent.assert_not_called()                      # but no code, and no second account
+        self.sent.assert_not_called()                      # but no link, and no second account
         with db._connect() as conn:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM users").fetchone()[0], 1)
 
-    def test_pressing_sign_up_twice_at_once_holds_one_sign_up_and_sends_one_code(self):
+    def test_pressing_sign_up_twice_at_once_sends_one_link(self):
         db.approve_access("judge@example.org")
         results = []
         threads = [threading.Thread(target=lambda: results.append(self.signup("judge@example.org").status_code)) for _ in range(4)]
@@ -223,8 +228,8 @@ class SignupApiTest(Isolated):
             t.join()
         self.assertEqual(results, [201] * 4)
         with db._connect() as conn:
-            self.assertEqual(conn.execute("SELECT COUNT(*) FROM users").fetchone()[0], 0)            # none until the code is entered
-            self.assertEqual(conn.execute("SELECT COUNT(*) FROM pending_signups").fetchone()[0], 1)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM users").fetchone()[0], 0)            # none until the link is used
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM email_links").fetchone()[0], 1)
         self.assertEqual(self.sent.call_count, 1)
 
     def test_the_bot_check_is_required_when_configured(self):
@@ -234,11 +239,10 @@ class SignupApiTest(Isolated):
             with patch("APP.accounts.access_control.httpx.post", return_value=Mock(json=lambda: {"success": True})):
                 self.assertEqual(self.signup("judge@example.org", turnstile_token="ok").status_code, 201)
 
-    def test_verification_and_sign_in_work_however_the_address_is_spelled(self):
+    def test_the_link_and_sign_in_work_however_the_address_is_spelled(self):
         db.approve_access("john.doe@example.org")
-        with patch("APP.main.auth.generate_otp_code", return_value="123456"):
-            self.signup("john.doe@example.org")
-        r = self.client.post("/auth/verify-otp", json={"signup_id": SIGNUP_ID, "email": "John.Doe@Example.org", "code": "123456"})
+        self.signup("John.Doe@Example.org")
+        r = self.complete()
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.json()["email"], "john.doe@example.org")
         r = self.client.post("/auth/login", json={"email": "john.doe+work@example.org", "password": STRONG})
@@ -265,7 +269,7 @@ class DemoRequestEmailTest(Isolated):
             p = patch(target, return_value=self.mail)
             p.start()
             self.addCleanup(p.stop)
-        p = patch("APP.main.otp_email.send_otp_email")
+        p = patch("APP.main.otp_email.send_signup_link_email")
         p.start()
         self.addCleanup(p.stop)
 
