@@ -445,11 +445,15 @@ jobs:
   deploy-dev:
     # Every merge to develop that changes what the VM runs ships to dev on its own.
     name: Deploy backend to dev
-    needs: [changes, backend-tests]
+    # Waits for every check this commit runs; a failed one stops the deploy, a left-out one (already passed on the
+    # pull request) does not. The audit always runs, so it must have passed.
+    needs: [changes, backend-tests, frontend-checks, dependency-audit]
     if: >-
       always() && github.event_name == 'push' && github.ref == 'refs/heads/develop'
       && needs.changes.result == 'success' && needs.changes.outputs.deploy == 'true'
       && (needs.backend-tests.result == 'success' || needs.backend-tests.result == 'skipped')
+      && (needs.frontend-checks.result == 'success' || needs.frontend-checks.result == 'skipped')
+      && needs.dependency-audit.result == 'success'
     permissions:
       contents: read
       packages: write
@@ -463,11 +467,13 @@ jobs:
     # whose dev deploy came up healthy (deploy-oracle.yml refuses anything else), and it
     # rolls back by itself if prod does not come up healthy.
     name: Deploy backend to prod
-    needs: [changes, backend-tests]
+    needs: [changes, backend-tests, frontend-checks, dependency-audit]
     if: >-
       always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
       && needs.changes.result == 'success' && needs.changes.outputs.deploy == 'true'
       && (needs.backend-tests.result == 'success' || needs.backend-tests.result == 'skipped')
+      && (needs.frontend-checks.result == 'success' || needs.frontend-checks.result == 'skipped')
+      && needs.dependency-audit.result == 'success'
     permissions:
       contents: read
       packages: write

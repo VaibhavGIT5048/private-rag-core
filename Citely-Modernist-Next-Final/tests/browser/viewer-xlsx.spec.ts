@@ -327,7 +327,8 @@ test('workbook widths, fonts, fills, wrapping and variable-height merges survive
   expect(await auto.evaluate(el => el.querySelector('span')!.getBoundingClientRect().height <= el.clientHeight)).toBe(true);
   const merged = grid(page).locator('.xl-merge-box[data-range="B12:C14"]');
   await expect(merged).toHaveCSS('background-color', 'rgb(255, 242, 204)');
-  expect((await merged.boundingBox())!.height).toBeCloseTo(140, 0);
+  // The grid redraws the merged cell after a zoom or a reveal: wait for it instead of measuring in the gap (boundingBox is null there).
+  await expect.poll(async () => (await merged.boundingBox())?.height ?? 0).toBeCloseTo(140, 0);
   // Direct module calls exercise coordinate preservation at a second scale.
   await page.evaluate(async () => {
     const path = new URL('viewers/xlsx.js', location.href).href;
@@ -337,7 +338,8 @@ test('workbook widths, fonts, fills, wrapping and variable-height merges survive
     const target = {sheet_name: 'Report', sheet_index: 0, range: 'B12:C14', classes: ['current-citation']};
     viewer.setTargets(root, [target]); viewer.reveal(root, target);
   });
-  expect((await merged.boundingBox())!.height).toBeCloseTo(210, 0);
+  // The grid redraws the merged cell after a zoom or a reveal: wait for it instead of measuring in the gap (boundingBox is null there).
+  await expect.poll(async () => (await merged.boundingBox())?.height ?? 0).toBeCloseTo(210, 0);
   await expect(merged).toHaveClass(/current-citation/);
   await expect(merged).toBeInViewport();
 });

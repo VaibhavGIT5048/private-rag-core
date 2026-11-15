@@ -136,6 +136,11 @@ to `v=DMARC1; p=quarantine; adkim=r; aspf=r`. Move to `p=reject` after two weeks
 account's privacy or data-processing terms and note where document processing happens. If it is the EU, tell me and I add that sentence
 (it needs the policy version bumped to 1.5 and users asked again). If it is not, tell me and I state where.
 
+**Repository settings check (optional, weekly).** `python3 .github/scripts/check_repo_policy.py` compares branch protection and the deploy
+environments with `.github/repo-policy.json` (see `docs/deployment.md`, Pipeline gates). Run it after any settings change. To have it run by
+itself every week, create a fine-grained token for this repository with *Administration: read* only, store it as the secret `REPO_POLICY_TOKEN`,
+and ask for the scheduled workflow; the built-in workflow token cannot read these settings.
+
 ---
 
 ## 6. Cloudflare DNS and the VM firewall (last)
