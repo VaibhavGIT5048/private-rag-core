@@ -69,15 +69,19 @@ def _insert_once(conn, sql: str, params: tuple, same_sql: str, same_params: tupl
         raise CatalogError(409, "That id is already used.")
 
 
+def _space_in(conn, tenant: str, user_id: str, space_id: str, name: str) -> None:
+    _insert_once(conn,
+                 "INSERT INTO catalog_spaces (tenant_id, space_id, owner_id, name, sort_order) "
+                 "SELECT ?, ?, ?, ?, COALESCE(MAX(sort_order), -1) + 1 FROM catalog_spaces WHERE tenant_id = ? ON CONFLICT (tenant_id, space_id) DO NOTHING",
+                 (tenant, space_id, user_id, name, tenant),
+                 "SELECT 1 FROM catalog_spaces WHERE tenant_id = ? AND space_id = ? AND name = ?", (tenant, space_id, name),
+                 "A workspace with that name already exists.")
+
+
 def create_space(user_id: str, space_id: str, name: str) -> None:
     space_id, name, tenant = _id(space_id), _name(name), _tenant(user_id)
     with db._connect() as conn:
-        _insert_once(conn,
-                     "INSERT INTO catalog_spaces (tenant_id, space_id, owner_id, name, sort_order) "
-                     "SELECT ?, ?, ?, ?, COALESCE(MAX(sort_order), -1) + 1 FROM catalog_spaces WHERE tenant_id = ? ON CONFLICT (tenant_id, space_id) DO NOTHING",
-                     (tenant, space_id, user_id, name, tenant),
-                     "SELECT 1 FROM catalog_spaces WHERE tenant_id = ? AND space_id = ? AND name = ?", (tenant, space_id, name),
-                     "A workspace with that name already exists.")
+        _space_in(conn, tenant, user_id, space_id, name)
 
 
 def rename_space(user_id: str, space_id: str, name: str) -> None:
@@ -91,6 +95,16 @@ def rename_space(user_id: str, space_id: str, name: str) -> None:
         raise CatalogError(404, "That workspace no longer exists.")
 
 
+def _folder_in(conn, tenant: str, user_id: str, folder_id: str, space_id: str, name: str) -> None:
+    _insert_once(conn,
+                 "INSERT INTO catalog_folders (tenant_id, folder_id, space_id, owner_id, name, sort_order) "
+                 "SELECT ?, ?, ?, ?, ?, COALESCE(MAX(sort_order), -1) + 1 FROM catalog_folders WHERE tenant_id = ? AND space_id = ? "
+                 "ON CONFLICT (tenant_id, folder_id) DO NOTHING",
+                 (tenant, folder_id, space_id, user_id, name, tenant, space_id),
+                 "SELECT 1 FROM catalog_folders WHERE tenant_id = ? AND folder_id = ? AND space_id = ? AND name = ?", (tenant, folder_id, space_id, name),
+                 "A folder with that name already exists.")
+
+
 def create_folder(user_id: str, folder_id: str, space_id: str, name: str, document_ids: list[str] | None = None) -> None:
     """Creates a folder and, in the same transaction, moves the given documents into it (a new folder made from a selection)."""
     folder_id, name, tenant = _id(folder_id), _name(name), _tenant(user_id)
@@ -98,13 +112,7 @@ def create_folder(user_id: str, folder_id: str, space_id: str, name: str, docume
     with db._connect() as conn:
         _require_space(conn, tenant, _id(space_id))
         _require_documents(conn, tenant, ids)
-        _insert_once(conn,
-                     "INSERT INTO catalog_folders (tenant_id, folder_id, space_id, owner_id, name, sort_order) "
-                     "SELECT ?, ?, ?, ?, ?, COALESCE(MAX(sort_order), -1) + 1 FROM catalog_folders WHERE tenant_id = ? AND space_id = ? "
-                     "ON CONFLICT (tenant_id, folder_id) DO NOTHING",
-                     (tenant, folder_id, space_id, user_id, name, tenant, space_id),
-                     "SELECT 1 FROM catalog_folders WHERE tenant_id = ? AND folder_id = ? AND space_id = ? AND name = ?", (tenant, folder_id, space_id, name),
-                     "A folder with that name already exists.")
+        _folder_in(conn, tenant, user_id, folder_id, space_id, name)
         for doc_id in ids:
             _place(conn, tenant, user_id, doc_id, space_id, folder_id)
 
@@ -121,6 +129,12 @@ def delete_folder(user_id: str, folder_id: str) -> bool:
 
 
 def _place(conn, tenant: str, user_id: str, doc_id: str, space_id: str, folder_id: str | None) -> None:
+    """Places a document in one space. A document with no row at all is at the root of the default space; giving it its first row in
+    another space (a copy or an import) writes that implicit place down first, so it does not silently leave the source."""
+    default = _default_space(conn, tenant)
+    if space_id != default and default and not conn.execute("SELECT 1 FROM catalog_placements WHERE tenant_id = ? AND document_id = ?", (tenant, doc_id)).fetchone():
+        conn.execute("INSERT INTO catalog_placements (tenant_id, document_id, space_id, folder_id, owner_id) VALUES (?, ?, ?, NULL, ?) "
+                     "ON CONFLICT (tenant_id, document_id, space_id) DO NOTHING", (tenant, doc_id, default, user_id))
     conn.execute("INSERT INTO catalog_placements (tenant_id, document_id, space_id, folder_id, owner_id) VALUES (?, ?, ?, ?, ?) "
                  "ON CONFLICT (tenant_id, document_id, space_id) DO UPDATE SET folder_id = excluded.folder_id",
                  (tenant, doc_id, space_id, folder_id, user_id))
@@ -146,25 +160,61 @@ def _add_members(conn, tenant: str, user_id: str, collection_id: str, ids: list[
                      "ON CONFLICT (tenant_id, collection_id, document_id) DO NOTHING", (tenant, collection_id, doc_id, user_id, tenant, collection_id))
 
 
+def _collection_in(conn, tenant: str, user_id: str, collection_id: str, space_id: str, name: str, ids: list[str]) -> None:
+    try:
+        created = conn.execute("INSERT INTO catalog_collections (tenant_id, collection_id, space_id, owner_id, name, sort_order) "
+                               "SELECT ?, ?, ?, ?, ?, COALESCE(MAX(sort_order), -1) + 1 FROM catalog_collections WHERE tenant_id = ? AND space_id = ? "
+                               "ON CONFLICT (tenant_id, collection_id) DO NOTHING",
+                               (tenant, collection_id, space_id, user_id, name, tenant, space_id)).rowcount == 1
+    except db.IntegrityError as exc:
+        raise _taken(exc, "A collection with that name already exists.") from exc
+    if not created:                                                                     # a retry of the same request, or a clash of ids
+        if not conn.execute("SELECT 1 FROM catalog_collections WHERE tenant_id = ? AND collection_id = ? AND space_id = ? AND name = ?",
+                            (tenant, collection_id, space_id, name)).fetchone():
+            raise CatalogError(409, "That id is already used.")
+        return
+    _add_members(conn, tenant, user_id, collection_id, ids)
+
+
 def create_collection(user_id: str, collection_id: str, space_id: str, name: str, document_ids: list[str]) -> None:
     collection_id, name, tenant = _id(collection_id), _name(name), _tenant(user_id)
     ids = list(dict.fromkeys(document_ids))
     with db._connect() as conn:
         _require_space(conn, tenant, _id(space_id))
         _require_documents(conn, tenant, ids)
-        try:
-            created = conn.execute("INSERT INTO catalog_collections (tenant_id, collection_id, space_id, owner_id, name, sort_order) "
-                                   "SELECT ?, ?, ?, ?, ?, COALESCE(MAX(sort_order), -1) + 1 FROM catalog_collections WHERE tenant_id = ? AND space_id = ? "
-                                   "ON CONFLICT (tenant_id, collection_id) DO NOTHING",
-                                   (tenant, collection_id, space_id, user_id, name, tenant, space_id)).rowcount == 1
-        except db.IntegrityError as exc:
-            raise _taken(exc, "A collection with that name already exists.") from exc
-        if not created:                                                                     # a retry of the same request, or a clash of ids
-            if not conn.execute("SELECT 1 FROM catalog_collections WHERE tenant_id = ? AND collection_id = ? AND space_id = ? AND name = ?",
-                                (tenant, collection_id, space_id, name)).fetchone():
-                raise CatalogError(409, "That id is already used.")
-            return
-        _add_members(conn, tenant, user_id, collection_id, ids)
+        _collection_in(conn, tenant, user_id, collection_id, space_id, name, ids)
+
+
+def import_bundle(user_id: str, new_space: dict | None, target_space_id: str | None, folders: list[dict], collections: list[dict],
+                  placements: list[dict]) -> None:
+    """A workspace bundle (a copy or an import): its space (new or existing), folders, collections and placements, all or none. The
+    ids the caller supplies are the retry key, so sending the same bundle again changes nothing."""
+    tenant = _tenant(user_id)
+    with db._connect() as conn:
+        if new_space is not None:
+            space_id = _id(new_space.get("id"))
+            _space_in(conn, tenant, user_id, space_id, _name(new_space.get("name")))
+        elif target_space_id is not None:
+            space_id = _id(target_space_id)
+            _require_space(conn, tenant, space_id)
+        else:
+            raise CatalogError(422, "Choose a workspace to import into.")
+        folder_ids = set()
+        for folder in folders:
+            folder_id = _id(folder.get("id"))
+            _folder_in(conn, tenant, user_id, folder_id, space_id, _name(folder.get("name")))
+            folder_ids.add(folder_id)
+        _require_documents(conn, tenant, list(dict.fromkeys(p["document_id"] for p in placements)))
+        for placement in placements:
+            folder_id = placement.get("folder_id")
+            if folder_id is not None and folder_id not in folder_ids and not conn.execute(
+                    "SELECT 1 FROM catalog_folders WHERE tenant_id = ? AND folder_id = ? AND space_id = ?", (tenant, folder_id, space_id)).fetchone():
+                raise CatalogError(404, "That folder no longer exists.")
+            _place(conn, tenant, user_id, placement["document_id"], space_id, folder_id)
+        for collection in collections:
+            ids = list(dict.fromkeys(collection.get("document_ids") or []))
+            _require_documents(conn, tenant, ids)
+            _collection_in(conn, tenant, user_id, _id(collection.get("id")), space_id, _name(collection.get("name")), ids)
 
 
 def update_collection(user_id: str, collection_id: str, name: str | None, document_ids: list[str] | None) -> None:

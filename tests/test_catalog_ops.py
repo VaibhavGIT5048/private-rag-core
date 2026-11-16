@@ -100,7 +100,7 @@ class Ops(World):
         self.send(self.alice, "put", "/catalog/placements", {"space_id": "sp-2", "folder_id": "f-2", "document_ids": [self.doc]})
         self.send(self.alice, "delete", "/catalog/folders/f-2")
         self.assertEqual({d["id"]: d["folder"] for d in self.space(self.alice, space_id="sp-2")["docs"]}, {self.doc: None})
-        self.assertEqual(self.space(self.alice)["docs"], [], "the document did not move to another space")
+        self.assertEqual({d["id"]: d["folder"] for d in self.space(self.alice)["docs"]}, {self.doc: None}, "placing it in a second space copies, it does not move it out of the first")
 
     def test_a_folder_that_is_already_gone_is_deleted_again_without_error(self):
         self.folder(self.alice, "Reports", id="f-1")
@@ -202,6 +202,50 @@ class Ops(World):
     def test_a_profile_that_is_not_an_object_or_is_too_large_is_refused(self):
         for profile in ("text", [1], {"big": "x" * 9000}):
             self.assertEqual(self.send(self.alice, "put", "/me/profile", {"profile": profile, "revision": 0}).status_code, 422)
+
+    # ---- importing or copying a workspace bundle: everything or nothing ---------------------------------------------------------
+    def import_body(self, **over):
+        body = {"new_space": {"id": "sp-9", "name": "Imported"}, "target_space_id": None,
+                "folders": [{"id": "if-1", "name": "Reports"}], "collections": [{"id": "ic-1", "name": "Q3", "document_ids": [self.doc]}],
+                "placements": [{"document_id": self.doc, "folder_id": "if-1"}]}
+        return {**body, **over}
+
+    def test_a_bundle_creates_its_space_folders_collections_and_placements_in_one_step(self):
+        self.assertEqual(self.send(self.alice, "post", "/catalog/import", self.import_body()).status_code, 200)
+        space = self.space(self.alice, space_id="sp-9")
+        self.assertEqual(([f["name"] for f in space["folders"]], {d["id"]: d["folder"] for d in space["docs"]},
+                          [(c["name"], c["documentIds"]) for c in space["collections"]]), (["Reports"], {self.doc: "if-1"}, [("Q3", [self.doc])]))
+        self.assertEqual({d["id"]: d["folder"] for d in self.space(self.alice)["docs"]}, {self.doc: None}, "the source space is untouched")
+
+    def test_a_bundle_can_go_into_an_existing_space(self):
+        body = self.import_body(new_space=None, target_space_id="org")
+        self.assertEqual(self.send(self.alice, "post", "/catalog/import", body).status_code, 200)
+        self.assertEqual([f["id"] for f in self.space(self.alice)["folders"]], ["if-1"])
+
+    def test_a_bundle_that_has_one_bad_part_creates_nothing_at_all(self):
+        for label, body, status in (("a document that does not exist", self.import_body(placements=[{"document_id": "ghost", "folder_id": "if-1"}]), 404),
+                                    ("a folder name used twice", self.import_body(folders=[{"id": "a", "name": "X"}, {"id": "b", "name": "x"}], placements=[]), 409),
+                                    ("a space name already used", self.import_body(new_space={"id": "sp-9", "name": "my workspace"}), 409),
+                                    ("a placement in a folder not in the bundle", self.import_body(placements=[{"document_id": self.doc, "folder_id": "nope"}]), 404),
+                                    ("no space at all", self.import_body(new_space=None, target_space_id=None), 422),
+                                    ("a space that does not exist", self.import_body(new_space=None, target_space_id="nope"), 404)):
+            with self.subTest(label):
+                self.assertEqual(self.send(self.alice, "post", "/catalog/import", body).status_code, status)
+                self.assertEqual([s["id"] for s in self.catalog(self.alice)], ["org"])
+                self.assertEqual(self.space(self.alice)["folders"], [])
+
+    def test_sending_the_same_bundle_again_is_a_retry_and_adds_nothing(self):
+        self.send(self.alice, "post", "/catalog/import", self.import_body())
+        self.assertEqual(self.send(self.alice, "post", "/catalog/import", self.import_body()).status_code, 200)
+        space = self.space(self.alice, space_id="sp-9")
+        self.assertEqual((len(space["folders"]), len(space["collections"]), len(self.catalog(self.alice))), (1, 1, 2))
+
+    def test_importing_into_a_team_needs_organize_and_never_reaches_another_workspace(self):
+        body = self.import_body(new_space=None, target_space_id="org", placements=[{"document_id": self.t1, "folder_id": "if-1"}], collections=[])
+        self.assertEqual(self.send(self.frank, "post", "/catalog/import", body, TEAM).status_code, 404)
+        self.assertEqual(self.send(self.hana, "post", "/catalog/import", body, TEAM).status_code, 200)
+        self.assertEqual(self.send(self.alice, "post", "/catalog/import", {**body, "placements": [{"document_id": self.t1, "folder_id": "if-1"}]}).status_code, 404,
+                         "a team's document cannot be placed from my own workspace")
 
     # ---- who may change a team's catalog ------------------------------------------------------------------------------------------
     def test_content_managers_and_above_organize_a_team_and_chat_only_members_and_outsiders_cannot(self):

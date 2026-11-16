@@ -96,6 +96,30 @@ class DocumentsIn(BaseModel):
     document_ids: list[StrictStr] = Field(max_length=500)
 
 
+class BundleFolder(BaseModel):
+    id: StrictStr
+    name: StrictStr
+
+
+class BundleCollection(BaseModel):
+    id: StrictStr
+    name: StrictStr
+    document_ids: list[StrictStr] = Field(default_factory=list, max_length=500)
+
+
+class BundlePlacement(BaseModel):
+    document_id: StrictStr
+    folder_id: StrictStr | None = None
+
+
+class BundleIn(BaseModel):
+    new_space: SpaceIn | None = None
+    target_space_id: StrictStr | None = None
+    folders: list[BundleFolder] = Field(default_factory=list, max_length=100)
+    collections: list[BundleCollection] = Field(default_factory=list, max_length=200)
+    placements: list[BundlePlacement] = Field(default_factory=list, max_length=500)
+
+
 class CategoryIn(BaseModel):
     label: StrictStr
 
@@ -155,6 +179,14 @@ def add_to_collection(collection_id: str, body: DocumentsIn, current_user=Depend
 @router.delete("/catalog/collections/{collection_id}", dependencies=_organize())
 def delete_collection(collection_id: str, current_user=Depends(get_current_user)) -> dict:
     return {"deleted": _run(ops.delete_collection, current_user["id"], collection_id)}
+
+
+@router.post("/catalog/import", dependencies=_organize())
+def import_bundle(body: BundleIn, current_user=Depends(get_current_user)) -> dict:
+    """A copied or imported workspace bundle, applied all or none."""
+    _run(ops.import_bundle, current_user["id"], body.new_space.model_dump() if body.new_space else None, body.target_space_id,
+         [f.model_dump() for f in body.folders], [c.model_dump() for c in body.collections], [p.model_dump() for p in body.placements])
+    return {"ok": True}
 
 
 @router.patch("/documents/{document_id}/category",
