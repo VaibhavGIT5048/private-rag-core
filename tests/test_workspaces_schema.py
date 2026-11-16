@@ -81,6 +81,29 @@ class PersonalWorkspace(Rls):
             db._service.reset(token)
         self.assertEqual(rows("SELECT kind FROM workspaces WHERE id = ?", (user,)), [("personal",)])
 
+    def test_every_way_of_creating_a_user_creates_the_personal_workspace(self):
+        # Sign-up completion by emailed link, Google or GitHub sign-in, and plain creation: all insert a user, all must leave a workspace.
+        import hashlib
+        token_hash = hashlib.sha256(b"workspace-test-token").hexdigest()
+        self.assertTrue(db.issue_email_link("signup", "linked@example.invalid", token_hash))
+        linked = db.complete_signup_link(token_hash, "hash", "approved")
+        social = db.get_or_create_user_for_oauth("social@example.invalid", "google", "google-subject-1")
+        for label, user in (("sign-up link", linked), ("google", social)):
+            with self.subTest(path=label):
+                self.assertEqual(rows("SELECT kind, state, created_by FROM workspaces WHERE id = ?", (user,)), [("personal", "active", user)])
+
+    def test_the_only_places_that_insert_a_user_are_the_ones_that_also_create_the_workspace(self):
+        source = (ROOT / "APP" / "db.py").read_text()
+        sites = [m.start() for m in re.finditer(r"INSERT INTO users \(", source)]
+        self.assertEqual(len(sites), 1, "one place inserts a user (a shared helper); a second one must create the workspace too")
+
+    def test_the_legacy_unverified_user_delete_removes_the_workspace_too(self):
+        with db.as_service():
+            ghost = db.create_user("legacy-ghost@example.invalid")
+            db.delete_unverified_user(ghost)
+        self.assertEqual(rows("SELECT COUNT(*) FROM users WHERE id = ?", (ghost,)), [(0,)])
+        self.assertEqual(rows("SELECT COUNT(*) FROM workspaces WHERE id = ?", (ghost,)), [(0,)])
+
     def test_deleting_a_user_removes_the_workspace_and_any_memberships(self):
         with db.as_service():
             with db._connect() as conn:
@@ -245,7 +268,7 @@ class GatedWrites(Rls):
 
 class ServiceModeIsEnteredOnlyWhereAllowed(unittest.TestCase):
     """Service mode inside a request is the bypass. Writes to the gated tables happen only in these functions."""
-    ALLOWED = {"create_user", "delete_user_rows"}     # init_db runs as the table owner, which the rules do not apply to
+    ALLOWED = {"_insert_user", "delete_user_rows", "delete_unverified_user"}     # init_db runs as the table owner, which the rules do not apply to
 
     def test_only_the_allow_listed_functions_enter_service_mode_inside_a_transaction(self):
         source = (ROOT / "APP" / "db.py").read_text()

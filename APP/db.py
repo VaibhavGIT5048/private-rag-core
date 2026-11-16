@@ -758,20 +758,24 @@ def record_denial(actor_id: str, resource_type: str, action: str, reason: str) -
         ).rowcount == 1
 
 
-def create_user(email: str, *, password_hash: str | None = None, email_verified: bool = False, status: str = "approved") -> str:
+def _insert_user(conn, email: str, *, password_hash: str | None, email_verified: bool, status: str) -> str:
+    """The ONE place a user row is inserted, with its personal workspace, in the caller's transaction (sign-up, sign-up link,
+    Google, GitHub: all come here). Personal membership is derived (the workspace id is the user's id), so no membership row."""
     from APP.accounts.access_control import canonical_email
     user_id = _new_id()
-    with _connect() as conn:
-        conn.execute(
-            "INSERT INTO users (id, email, email_verified, password_hash, created_at, email_canonical, status, status_changed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (user_id, email, int(email_verified), password_hash, _now(), canonical_email(email), status, _now()),
-        )
-        # The user and its personal workspace are one transaction, whichever path creates the user (sign-up, Google, GitHub).
-        # Personal membership is derived (the workspace id is the user's id), so no membership row is written.
-        _service_in(conn)
-        conn.execute("INSERT INTO workspaces (id, kind, name, state, created_by, created_at) VALUES (?, 'personal', 'Personal', 'active', ?, ?)",
-                     (user_id, user_id, _now()))
+    conn.execute(
+        "INSERT INTO users (id, email, email_verified, password_hash, created_at, email_canonical, status, status_changed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (user_id, email, int(email_verified), password_hash, _now(), canonical_email(email), status, _now()),
+    )
+    _service_in(conn)
+    conn.execute("INSERT INTO workspaces (id, kind, name, state, created_by, created_at) VALUES (?, 'personal', 'Personal', 'active', ?, ?)",
+                 (user_id, user_id, _now()))
     return user_id
+
+
+def create_user(email: str, *, password_hash: str | None = None, email_verified: bool = False, status: str = "approved") -> str:
+    with _connect() as conn:
+        return _insert_user(conn, email, password_hash=password_hash, email_verified=email_verified, status=status)
 
 
 def get_user_by_canonical_email(canonical: str) -> Row | None:
@@ -1968,7 +1972,6 @@ def complete_signup_link(token_hash: str, password_hash: str, status: str) -> st
     made. Returns the new user's id; None when the link is not live (wrong, used, expired); raises AccountExists
     (and uses nothing) when the inbox has an account by now."""
     from APP.accounts.access_control import canonical_email
-    user_id = _new_id()
     try:
         with _immediate() as conn:
             row = _use_link(conn, token_hash, "signup")
@@ -1976,9 +1979,7 @@ def complete_signup_link(token_hash: str, password_hash: str, status: str) -> st
                 return None
             if conn.execute("SELECT 1 FROM users WHERE email_canonical = ?", (canonical_email(row["email"]),)).fetchone():
                 raise AccountExists()
-            conn.execute("INSERT INTO users (id, email, email_verified, password_hash, created_at, email_canonical, status, status_changed_at) "
-                         "VALUES (?, ?, 1, ?, ?, ?, ?, ?)",
-                         (user_id, row["email"], password_hash, _now(), canonical_email(row["email"]), status, _now()))
+            user_id = _insert_user(conn, row["email"], password_hash=password_hash, email_verified=True, status=status)
     except IntegrityError as exc:
         raise AccountExists() from exc
     return user_id
@@ -1992,7 +1993,12 @@ def delete_unverified_user(user_id: str) -> None:
             return
         for table in _USER_TABLES:
             conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
-        conn.execute("DELETE FROM users WHERE id = ? AND id NOT IN (SELECT owner_id FROM documents)", (user_id,))
+        if conn.execute("SELECT 1 FROM documents WHERE owner_id = ?", (user_id,)).fetchone():
+            return                                          # it holds a document: it is not a ghost
+        _service_in(conn)
+        conn.execute("DELETE FROM memberships WHERE user_id = ?", (user_id,))
+        conn.execute("DELETE FROM workspaces WHERE id = ?", (user_id,))
+        conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
 
 
 # --------------------------------------------------------------------------- #
