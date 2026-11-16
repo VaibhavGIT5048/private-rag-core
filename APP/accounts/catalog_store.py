@@ -114,30 +114,7 @@ def expire_stale(user_id: str) -> bool:
                             "WHERE owner_id = ? AND state = 'migrating' AND started_at < ?", (_now(), user_id, cutoff)).rowcount == 1
 
 
-# ---- the switch and the lock on the old record ---------------------------------------------------------------------------
-SWITCH_KEY = "server_catalog"
-
-
-def switch_on() -> bool:
-    """Whether moves may START. It never changes what a person who has moved sees. Ships off."""
-    return bool((db.get_setting(SWITCH_KEY) or {}).get("on"))
-
-
-def moved_count() -> int:
-    with db._connect() as conn:
-        return conn.execute("SELECT COUNT(*) FROM catalog_migration WHERE state IN ('verified', 'migrating')").fetchone()[0]
-
-
-def set_switch(on: bool) -> bool:
-    """The one setter. Turning it off is refused, in the same statement, while anyone has moved or is moving: returns False then."""
-    with db._connect() as conn:
-        guard = "" if on else "WHERE NOT EXISTS (SELECT 1 FROM catalog_migration WHERE state IN ('verified', 'migrating'))"
-        return conn.execute(
-            f"INSERT INTO app_settings (key, value, updated_at) SELECT ?, ?, ? {guard} "
-            "ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-            (SWITCH_KEY, json.dumps({"on": on}), _now())).rowcount == 1
-
-
+# ---- the lock on the old record -------------------------------------------------------------------------------------------
 def legacy_locked(user_id: str, tenant_id: str) -> bool:
     """True when the browser-written `catalog` record must not be written any more: the person's move has started or finished, or the
     workspace is a team's (a team has no such record, only the server catalog)."""

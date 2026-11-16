@@ -26,7 +26,7 @@ def get_catalog(request: Request, current_user=Depends(get_current_user)) -> dic
         return {"mode": "server", "catalog": store.catalog_for(user, tenant), "profile_revision": store.read_profile(user)[1]}
     row = store.current(user)
     state = row["state"] if row else "pending"
-    if state in ("pending", "failed") and store.switch_on() and request.headers.get("X-Citely-Client") == CLIENT:
+    if state in ("pending", "failed") and request.headers.get("X-Citely-Client") == CLIENT:
         store.migrate(user)
         row = store.current(user)
         state = row["state"]

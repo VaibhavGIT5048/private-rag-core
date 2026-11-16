@@ -1,6 +1,6 @@
-"""Epic 03, T3.1.2 (stage 3): reading the catalog from the server, the switch, the move, and what an old tab is told.
+"""Epic 03, T3.1.2 (stage 3): reading the catalog from the server, the move, and what an old tab is told.
 
-GET /catalog answers in one of three modes. `legacy`: use the old browser-written record (the switch is off, the caller is an old
+GET /catalog answers in one of three modes. `legacy`: use the old browser-written record (the caller is an old
 frontend, or the move failed). `migrating`: a move is running, reload. `server`: the rows are the truth. A team workspace is always
 `server`. Once a person's move has started or finished, the old record can no longer be written (423). Runs with service mode off."""
 import json
@@ -35,26 +35,15 @@ class CatalogApi(World):
         extra = {**(headers or {}), **({"X-Citely-Workspace": workspace} if workspace else {})}
         return self.client.get("/catalog", headers={**self.headers(user), **extra})
 
-    def turn_on(self):
-        with db.as_service():
-            self.assertTrue(store.set_switch(True))
-
     def migration(self, user=None):
         with db.as_tenant(user or self.alice):
             return (store.current(user or self.alice) or {}).get("state")
 
-    def test_with_the_switch_off_the_old_record_stays_the_truth_and_nothing_is_started_even_for_the_new_frontend(self):
-        body = self.get(self.alice, NEW).json()
-        self.assertEqual(body["mode"], "legacy")
-        self.assertIsNone(self.migration())
-
-    def test_an_old_frontend_never_triggers_a_move_even_with_the_switch_on(self):
-        self.turn_on()
+    def test_an_old_frontend_never_triggers_a_move(self):
         self.assertEqual(self.get(self.alice).json()["mode"], "legacy")
         self.assertIsNone(self.migration())
 
     def test_the_first_request_from_the_new_frontend_moves_the_person_and_answers_from_the_server(self):
-        self.turn_on()
         body = self.get(self.alice, NEW).json()
         self.assertEqual(body["mode"], "server")
         space = body["catalog"]["orgs"][0]["spaces"][0]
@@ -67,13 +56,11 @@ class CatalogApi(World):
         self.assertEqual(self.get(self.alice).json()["mode"], "server")                # an old frontend is told the truth too
 
     def test_someone_else_is_not_moved_by_a_neighbours_move(self):
-        self.turn_on()
         self.get(self.alice, NEW)
         self.assertIsNone(self.migration(self.bob))
         self.assertEqual(self.get(self.bob).json()["mode"], "legacy")
 
     def test_once_moved_or_moving_the_old_record_cannot_be_written_or_deleted_and_is_still_readable(self):
-        self.turn_on()
         for state in ("migrating", "verified"):
             with db.as_tenant(self.alice):
                 store.ensure(self.alice)
@@ -93,7 +80,6 @@ class CatalogApi(World):
                 self.assertEqual(other.status_code, 200, "only the catalog record is locked")
 
     def test_a_failed_move_leaves_the_old_record_in_charge_and_says_why(self):
-        self.turn_on()
         bad = legacy_record(self.doc)
         bad["surprise"] = 1
         with db.as_tenant(self.alice):
@@ -128,44 +114,6 @@ class CatalogApi(World):
                                                                 "Access-Control-Request-Method": "GET",
                                                                 "Access-Control-Request-Headers": "x-citely-client"})
         self.assertIn("x-citely-client", response.headers.get("access-control-allow-headers", "").lower())
-
-
-class Switch(World):
-    def setUp(self):
-        super().setUp()
-        env = mock.patch.dict(os.environ, {"CITELY_ADMIN_EMAILS": ADMIN}); env.start()
-        self.addCleanup(env.stop)
-        with db.as_service():
-            self.admin = self.person(ADMIN)
-
-    def put(self, user, on):
-        return self.client.put("/admin/catalog-switch", headers=self.headers(user), json={"on": on})
-
-    def test_it_ships_off_and_only_the_admin_can_read_or_change_it(self):
-        self.assertEqual(self.client.get("/admin/catalog-switch", headers=self.headers(self.admin)).json()["on"], False)
-        self.assertEqual(self.put(self.alice, True).status_code, 403)
-        self.assertEqual(self.client.get("/admin/catalog-switch", headers=self.headers(self.alice)).status_code, 403)
-        self.assertEqual(self.put(self.admin, True).json()["on"], True)
-        self.assertEqual(self.client.get("/admin/catalog-switch", headers=self.headers(self.admin)).json()["on"], True)
-
-    def test_it_cannot_be_turned_off_while_anyone_has_moved_or_is_moving(self):
-        self.assertEqual(self.put(self.admin, True).status_code, 200)
-        with db.as_tenant(self.alice):
-            self.assertEqual(store.migrate(self.alice), "verified")
-        refused = self.put(self.admin, False)
-        self.assertEqual(refused.status_code, 409)
-        self.assertEqual(self.client.get("/admin/catalog-switch", headers=self.headers(self.admin)).json()["on"], True)
-        self.assertEqual(self.client.get("/admin/catalog-switch", headers=self.headers(self.admin)).json()["moved"], 1)
-
-    def test_it_can_be_turned_off_when_nobody_has_moved(self):
-        self.put(self.admin, True)
-        self.assertEqual(self.put(self.admin, False).json()["on"], False)
-
-    def test_each_change_is_recorded_for_the_admin_activity_feed(self):
-        self.put(self.admin, True)
-        with db.as_service():
-            [event] = db.list_events(types=["admin.catalog_switch"])
-        self.assertEqual(json.loads(event["detail"]), {"on": True})
 
 
 if __name__ == "__main__":
