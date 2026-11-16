@@ -82,6 +82,7 @@ PostgreSQL, one database per environment on the VM. Every row below is keyed by 
 | `auth_identities` | Google and GitHub account ids linked to a user |
 | `workspaces` | Each workspace (personal, team or organization): its kind, name and state. A personal workspace has the user's own id. Written only by the server |
 | `memberships` | Who belongs to a team or organization workspace, with their role and state (a personal workspace has no row: its user is its owner). A person reads only their own rows; written only by the server |
+| `denials` | Each request the permission service refused: when, who, the kind of thing, the action, the reason. Never the thing's id or any document text; at most 30 per person per minute; deleted after 90 days |
 | `otp_codes` | Hashed one-time codes |
 | `password_reset_tokens` | Hashed reset tokens |
 | `trusted_browsers` | Hashed tokens for remembered browsers |

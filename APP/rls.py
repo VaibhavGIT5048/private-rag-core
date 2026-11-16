@@ -29,8 +29,10 @@ CHILD = {
 # it keeps working against these rules during a deploy and after a rollback.
 _ACTING = "COALESCE(NULLIF(current_setting('app.user_id', true), ''), current_setting('app.tenant_id', true))"
 GATED = {
-    "workspaces": f"id = {_ACTING}",
+    # A person reads their personal workspace and the teams they are an ACTIVE member of (to see the team's state), never another's.
+    "workspaces": f"id = {_ACTING} OR EXISTS (SELECT 1 FROM memberships m WHERE m.workspace_id = workspaces.id AND m.user_id = {_ACTING} AND m.state = 'active')",
     "memberships": f"user_id = {_ACTING}",
+    "denials": "false",          # the security log: no request reads it; the server writes it in service mode
 }
 TABLES = (*OWNED, *CHILD, *GATED)
 # Named by user but read before anyone is logged in (sign-in, codes, resets) or by the admin pages, so they

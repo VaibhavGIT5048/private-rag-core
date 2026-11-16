@@ -90,6 +90,18 @@ CREATE TABLE IF NOT EXISTS memberships (
     PRIMARY KEY (workspace_id, user_id)
 );
 
+-- Every request the permission service refused (APP/accounts/authz.py): who, what kind of thing, which action, why. Never the
+-- resource's id or any document text. Append-only; written on its own connection; deleted after DENIALS_KEEP_DAYS.
+CREATE TABLE IF NOT EXISTS denials (
+    id TEXT PRIMARY KEY,
+    at TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    resource_type TEXT NOT NULL,
+    action TEXT NOT NULL,
+    reason TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_denials_actor_at ON denials(actor_id, at);
+
 CREATE TABLE IF NOT EXISTS documents (
     id TEXT PRIMARY KEY,
     owner_id TEXT NOT NULL REFERENCES users(id),
@@ -611,7 +623,22 @@ _TENANT_KEYS = (
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_storage_ledger_tenant ON storage_ledger(tenant_id)",
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_answer_cache_tenant_owner_key ON answer_cache(tenant_id, owner_id, cache_key)",
 )
-_MIGRATIONS = _MIGRATIONS + _TENANT_MIGRATIONS + _TENANT_KEYS
+# A row inserted with no tenant, none given and none bound (the service ingesting for a user, a background job, an admin
+# script), belongs to its creator's personal workspace: the creator's id. The column default covers a bound tenant, this covers
+# the rest, so an empty tenant_id can never exist and lock out the row's own owner. A tenant that is given or bound is kept.
+_TENANT_TRIGGERS = (
+    """CREATE OR REPLACE FUNCTION citely_fill_tenant() RETURNS trigger AS $$
+       BEGIN
+         IF NEW.tenant_id IS NULL OR NEW.tenant_id = '' THEN NEW.tenant_id := NEW.owner_id; END IF;
+         RETURN NEW;
+       END $$ LANGUAGE plpgsql""",
+) + tuple(
+    statement
+    for table in TENANT_TABLES
+    for statement in (f"DROP TRIGGER IF EXISTS tenant_fill ON {table}",
+                      f"CREATE TRIGGER tenant_fill BEFORE INSERT ON {table} FOR EACH ROW EXECUTE FUNCTION citely_fill_tenant()")
+)
+_MIGRATIONS = _MIGRATIONS + _TENANT_MIGRATIONS + _TENANT_KEYS + _TENANT_TRIGGERS
 
 
 # Constraints added to tables that already exist. Idempotent. NOT VALID: rows saved before this are not re-checked, every new
@@ -650,6 +677,7 @@ def init_db() -> None:
                      "SELECT id, 'personal', 'Personal', 'active', id, ? FROM users ON CONFLICT (id) DO NOTHING", (_now(),))
         _require_one_account_per_inbox(conn)
         conn.execute("DELETE FROM email_links WHERE expires_at < ?", (_now(),))
+        conn.execute("DELETE FROM denials WHERE at < ?", ((datetime.now(timezone.utc) - timedelta(days=DENIALS_KEEP_DAYS)).isoformat(),))
 
 
 # --------------------------------------------------------------------------- #
@@ -684,6 +712,50 @@ def _service_in(conn) -> None:
     only in service mode, so a request can never enrol itself (APP/rls.py). The setting is transaction-local and set by
     server code only, never from a request's input."""
     conn.execute("SELECT set_config('app.service', 'on', true)")
+
+
+DENIALS_PER_ACTOR_MINUTE = 30       # a guessing flood fills the log no faster than this per person
+DENIALS_KEEP_DAYS = 90
+_RESOURCE_TABLES = {"document": "documents", "annotation": "annotations", "job": "ingest_jobs"}
+
+
+def resource_tenant(kind: str, resource_id: str) -> str | None:
+    """The workspace that owns this document, annotation or job, or None. A named service-mode lookup: the rows of other
+    workspaces are hidden from a request by design, and the permission service has to ask whose a guessed id is. It returns
+    the workspace id and nothing else, and the caller only ever learns allowed or not found."""
+    table = _RESOURCE_TABLES.get(kind)
+    if table is None:
+        return None
+    with as_service(), _connect() as conn:
+        row = conn.execute(f"SELECT tenant_id FROM {table} WHERE id = ?", (resource_id,)).fetchone()
+    return row["tenant_id"] if row else None
+
+
+def membership_of(user_id: str, tenant_id: str) -> tuple[str, str] | None:
+    """(role, workspace state) of this user in this workspace, or None if they are not an active member. A personal
+    workspace (its id is the user's id) is owned by that user without any membership row."""
+    with as_service(), _connect() as conn:
+        workspace = conn.execute("SELECT state FROM workspaces WHERE id = ?", (tenant_id,)).fetchone()
+        if tenant_id == user_id:
+            return ("owner", workspace["state"] if workspace else "active")
+        if workspace is None:
+            return None
+        member = conn.execute("SELECT role, state FROM memberships WHERE workspace_id = ? AND user_id = ?", (tenant_id, user_id)).fetchone()
+        if member is None or member["state"] != "active":
+            return None
+        return (member["role"], workspace["state"])
+
+
+def record_denial(actor_id: str, resource_type: str, action: str, reason: str) -> bool:
+    """Appends one refusal, on its own connection (so a rolled-back request cannot undo it), unless this actor already has
+    DENIALS_PER_ACTOR_MINUTE in the last minute. True if written."""
+    since = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
+    with as_service(), _connect() as conn:
+        return conn.execute(
+            "INSERT INTO denials (id, at, actor_id, resource_type, action, reason) "
+            "SELECT ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM denials WHERE actor_id = ? AND at > ?) < ?",
+            (_new_id(), _now(), actor_id, resource_type, action, reason, actor_id, since, DENIALS_PER_ACTOR_MINUTE),
+        ).rowcount == 1
 
 
 def create_user(email: str, *, password_hash: str | None = None, email_verified: bool = False, status: str = "approved") -> str:

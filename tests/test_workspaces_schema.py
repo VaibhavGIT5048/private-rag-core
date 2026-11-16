@@ -12,7 +12,7 @@ from APP import db, rls
 from tests.test_rls import Rls, needs_server
 
 ROOT = Path(__file__).resolve().parent.parent
-GATED = ("workspaces", "memberships")
+GATED = ("workspaces", "memberships", "denials")
 
 
 def rows(sql, params=()):
@@ -130,9 +130,26 @@ class TenantColumn(Rls):
                 conn.execute("INSERT INTO user_state (owner_id, key, value, revision, updated_at) VALUES (?, 'k', 'v', 1, 'now')", (self.a,))
         self.assertEqual(rows("SELECT tenant_id FROM user_state WHERE owner_id = ? AND key = 'k'", (self.a,)), [(self.a,)])
 
+    def test_a_row_created_with_no_tenant_bound_gets_its_creators_workspace_not_an_empty_one(self):
+        # The service ingesting for a user, a background job, an admin script: service mode, no tenant bound. An empty tenant_id
+        # would make the permission service refuse the row's own owner.
+        with db.as_service():
+            doc = db.create_document(self.a, "made-by-the-service.pdf", pages=1)
+        self.assertEqual(rows("SELECT tenant_id FROM documents WHERE id = ?", (doc,)), [(self.a,)])
+
+    def test_a_tenant_that_is_bound_or_given_is_kept_not_replaced_by_the_creator(self):
+        with db.as_service(), db._connect() as conn:
+            conn.execute("INSERT INTO workspaces (id, kind, name, state, created_at) VALUES ('ws-1', 'team', 'x', 'active', 'now')")
+        with db._connect(owner=True) as conn:
+            conn.execute("INSERT INTO documents (id, owner_id, filename, ingested_at, tenant_id) VALUES ('given', ?, 'x.pdf', 'now', 'ws-1')", (self.a,))
+            conn.execute("SELECT set_config('app.tenant_id', 'ws-1', true)")
+            conn.execute("INSERT INTO documents (id, owner_id, filename, ingested_at) VALUES ('bound', ?, 'y.pdf', 'now')", (self.a,))
+        self.assertEqual(rows("SELECT id, tenant_id FROM documents WHERE id IN ('given', 'bound') ORDER BY id"), [("bound", "ws-1"), ("given", "ws-1")])
+
     def test_rows_that_existed_before_the_column_are_filled_from_the_owner_and_a_rerun_changes_nothing(self):
         with db._connect(owner=True) as conn:
-            conn.execute("ALTER TABLE documents DROP COLUMN tenant_id CASCADE")      # the schema as it was before this release
+            conn.execute("DROP TRIGGER tenant_fill ON documents")                    # the schema as it was before this release:
+            conn.execute("ALTER TABLE documents DROP COLUMN tenant_id CASCADE")      # no trigger, no column
         with db._connect(owner=True) as conn:
             conn.execute("INSERT INTO documents (id, owner_id, filename, ingested_at) VALUES ('old', ?, 'old.pdf', 'now')", (self.a,))
         db.init_db()
@@ -208,7 +225,8 @@ class GatedWrites(Rls):
                 conn.execute("INSERT INTO memberships (workspace_id, user_id, role, state) VALUES ('w1', ?, 'owner', 'active')", (self.b,))
         with db.as_tenant(self.a), db._connect() as conn:
             self.assertEqual([r[0] for r in conn.execute("SELECT user_id FROM memberships").fetchall()], [self.a])
-            self.assertEqual([r[0] for r in conn.execute("SELECT id FROM workspaces").fetchall()], [self.a])   # its personal one
+            self.assertEqual(sorted(r[0] for r in conn.execute("SELECT id FROM workspaces").fetchall()),
+                             sorted([self.a, "w1"]))                  # its personal one, and the team it is an active member of
         with db.as_service(), db._connect() as conn:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM memberships").fetchone()[0], 2)
 
@@ -235,6 +253,13 @@ class ServiceModeIsEnteredOnlyWhereAllowed(unittest.TestCase):
         for match in re.finditer(r"(?<!def )_service_in\(", source):       # calls, not the definition
             found.add(re.findall(r"^def (\w+)\(", source[:match.start()], re.M)[-1])
         self.assertEqual(found, self.ALLOWED)
+
+    def test_only_the_named_lookups_run_a_whole_query_in_service_mode_inside_db_py(self):
+        # The permission service has to ask whose a guessed id is, and what a user is in a workspace, across workspaces; and the
+        # denial log is written in service mode. These three and nothing else in db.py (the background workers do it elsewhere).
+        source = (ROOT / "APP" / "db.py").read_text()
+        found = {re.findall(r"^def (\w+)\(", source[:m.start()], re.M)[-1] for m in re.finditer(r"with as_service\(\)", source)}
+        self.assertEqual(found, {"resource_tenant", "membership_of", "record_denial"})
 
     def test_no_other_module_writes_the_gated_tables(self):
         for path in (ROOT / "APP").rglob("*.py"):

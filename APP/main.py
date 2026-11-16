@@ -35,6 +35,7 @@ from APP.security import environment as environment_guard
 from APP.parsers import ooxml_guard
 from APP.accounts import email_policy, presence, usage
 from APP.ops.health import DependencyMonitor
+from APP.accounts.authz import authorized
 from APP.accounts.demo_access import DemoRequest, deliver_demo_request, notify_admin_of_pending_account
 from APP.rag import originals
 from APP.rag.evidence import LIMITED_CONTEXT, UNVERIFIED_ANSWER
@@ -711,7 +712,7 @@ def create_app() -> FastAPI:
                             detail={"path": payload.path} if payload.path else None)
         return Response(status_code=204)
 
-    @app.post("/ingest/async", response_model=IngestJobStatus, status_code=202)
+    @app.post("/ingest/async", response_model=IngestJobStatus, status_code=202, dependencies=[Depends(authorized('upload'))])
     @limiter.shared_limit(lambda: INGEST_RATE_LIMIT, scope="ingest")
     def ingest_async(
         request: Request,
@@ -837,14 +838,14 @@ def create_app() -> FastAPI:
                                                        "kind": row["kind"], "bytes": row["bytes"]})
         return {"groups": [{"kind": k, "items": v} for k, v in sorted(groups.items())]}
 
-    @app.post("/samples/{sample_id}/use", response_model=IngestJobStatus, status_code=202)
+    @app.post("/samples/{sample_id}/use", response_model=IngestJobStatus, status_code=202, dependencies=[Depends(authorized('upload'))])
     @limiter.shared_limit(lambda: INGEST_RATE_LIMIT, scope="ingest")
     def use_sample(request: Request, sample_id: str, client_upload_id: str | None = None,
                    current_user=Depends(get_current_user)) -> IngestJobStatus:
         spool_path, filename = admin_api.spool_sample(sample_id)
         return _queue_ingest(request, current_user, spool_path, filename, client_upload_id=client_upload_id, source="sample")
 
-    @app.get("/ingest/jobs/{job_id}", response_model=IngestJobStatus)
+    @app.get("/ingest/jobs/{job_id}", response_model=IngestJobStatus, dependencies=[Depends(authorized('upload', 'job', 'job_id'))])
     def ingest_job_status(job_id: str, current_user=Depends(get_current_user)) -> IngestJobStatus:
         job = job_store.get(job_id, current_user["id"])
         if job is None:
@@ -930,7 +931,7 @@ def create_app() -> FastAPI:
             await asyncio.to_thread(_forget_question, payload, current_user)
             raise
 
-    @app.post("/query", response_model=QueryResponse)
+    @app.post("/query", response_model=QueryResponse, dependencies=[Depends(authorized('ask'))])
     @limiter.shared_limit(lambda: QUERY_RATE_LIMIT, scope="query")
     async def query(
         request: Request,
@@ -959,7 +960,7 @@ def create_app() -> FastAPI:
         await asyncio.to_thread(_remember_answer, payload, current_user, final)
         return final
 
-    @app.post("/query/stream")
+    @app.post("/query/stream", dependencies=[Depends(authorized('ask'))])
     @limiter.shared_limit(lambda: QUERY_RATE_LIMIT, scope="query")
     async def query_stream(
         request: Request,
@@ -1428,18 +1429,18 @@ def create_app() -> FastAPI:
     # Documents — list/resume/delete, all scoped to the authenticated user.
     # ----------------------------------------------------------------- #
 
-    @app.get("/documents", response_model=list[DocumentSummary])
+    @app.get("/documents", response_model=list[DocumentSummary], dependencies=[Depends(authorized('list_documents'))])
     def list_documents(request: Request, current_user=Depends(get_current_user)) -> list[DocumentSummary]:
         service = get_service(request)
         return service.list_documents(current_user["id"])
 
-    @app.get("/documents/{document_id}/history", response_model=list[ChatTurnSummary])
+    @app.get("/documents/{document_id}/history", response_model=list[ChatTurnSummary], dependencies=[Depends(authorized('use_private_chat'))])
     def document_history(request: Request, document_id: str, limit: int = Query(1000, ge=1, le=1000), offset: int = Query(0, ge=0),
                          current_user=Depends(get_current_user)) -> list[ChatTurnSummary]:
         service = get_service(request)
         return service.get_chat_history(document_id, current_user["id"], limit, offset)
 
-    @app.delete("/documents/{document_id}", response_model=DeleteDocumentResponse)
+    @app.delete("/documents/{document_id}", response_model=DeleteDocumentResponse, dependencies=[Depends(authorized('delete_document', 'document', 'document_id'))])
     def delete_document(request: Request, document_id: str, current_user=Depends(get_current_user)) -> DeleteDocumentResponse:
         service = get_service(request)
         deleted = service.remove_document(document_id, current_user["id"])
@@ -1448,19 +1449,19 @@ def create_app() -> FastAPI:
         activity.record("document.deleted", request=request, user=current_user)
         return DeleteDocumentResponse(document_id=document_id, deleted=True)
 
-    @app.get("/conversations/{conversation_id}/turns", response_model=list[ChatTurnSummary])
+    @app.get("/conversations/{conversation_id}/turns", response_model=list[ChatTurnSummary], dependencies=[Depends(authorized('use_private_chat'))])
     def conversation_turns(conversation_id: str = PathParam(pattern=CONVERSATION_ID_PATTERN),
                            current_user=Depends(get_current_user)) -> list[ChatTurnSummary]:
         """A conversation's messages, as the server saved them: the workspace's only source for them."""
         from APP.rag.service import RAGService
         return [RAGService.turn_summary(t) for t in db.list_conversation_turns(current_user["id"], conversation_id)]
 
-    @app.delete("/conversations/{conversation_id}/turns")
+    @app.delete("/conversations/{conversation_id}/turns", dependencies=[Depends(authorized('use_private_chat'))])
     def delete_conversation_turns(conversation_id: str = PathParam(pattern=CONVERSATION_ID_PATTERN),
                                   current_user=Depends(get_current_user)) -> dict[str, int]:
         return {"deleted": db.delete_conversation_turns(current_user["id"], conversation_id)}
 
-    @app.delete("/documents/{document_id}/history")
+    @app.delete("/documents/{document_id}/history", dependencies=[Depends(authorized('use_private_chat'))])
     def delete_document_history(document_id: str, current_user=Depends(get_current_user)) -> dict[str, int]:
         # Clears this document's Q&A log without touching the document, its
         # index, or its files. Used when a single-document conversation is
@@ -1477,12 +1478,12 @@ def create_app() -> FastAPI:
     # revision check the workspace UI is built against.
     # ----------------------------------------------------------------- #
 
-    @app.get("/state/{key:path}", response_model=StateRecord)
+    @app.get("/state/{key:path}", response_model=StateRecord, dependencies=[Depends(authorized('use_private_chat'))])
     def read_state(key: str, current_user=Depends(get_current_user)) -> StateRecord:
         raw, revision = db.read_state(current_user["id"], key)
         return StateRecord(value=json.loads(raw) if raw is not None else None, revision=revision)
 
-    @app.put("/state/{key:path}", response_model=StateWriteResult)
+    @app.put("/state/{key:path}", response_model=StateWriteResult, dependencies=[Depends(authorized('use_private_chat'))])
     def write_state(
         key: str, payload: StateWriteRequest, current_user=Depends(get_current_user)
     ) -> StateWriteResult:
@@ -1503,7 +1504,7 @@ def create_app() -> FastAPI:
             )
         return StateWriteResult(revision=revision, updated=_utc_now_iso())
 
-    @app.delete("/state/{key:path}")
+    @app.delete("/state/{key:path}", dependencies=[Depends(authorized('use_private_chat'))])
     def delete_state(key: str, current_user=Depends(get_current_user)) -> dict[str, bool]:
         return {"deleted": db.delete_state(current_user["id"], key)}
 
@@ -1531,12 +1532,12 @@ def create_app() -> FastAPI:
             updated_at=row["updated_at"],
         )
 
-    @app.get("/conversations/{conversation_id}/annotations", response_model=list[Annotation])
+    @app.get("/conversations/{conversation_id}/annotations", response_model=list[Annotation], dependencies=[Depends(authorized('use_private_chat'))])
     def list_annotations(conversation_id: str, limit: int = Query(1000, ge=1, le=1000), offset: int = Query(0, ge=0),
                          current_user=Depends(get_current_user)) -> list[Annotation]:
         return [_annotation_from_row(r) for r in db.list_annotations(current_user["id"], conversation_id, limit, offset)]
 
-    @app.post("/conversations/{conversation_id}/annotations", response_model=Annotation, status_code=201)
+    @app.post("/conversations/{conversation_id}/annotations", response_model=Annotation, status_code=201, dependencies=[Depends(authorized('use_private_chat'))])
     def create_annotation(
         conversation_id: str, payload: AnnotationCreate, request: Request, current_user=Depends(get_current_user)
     ) -> Annotation:
@@ -1598,7 +1599,7 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=413, detail=str(exc)) from exc
         return _annotation_from_row(row)
 
-    @app.patch("/annotations/{annotation_id}", response_model=Annotation)
+    @app.patch("/annotations/{annotation_id}", response_model=Annotation, dependencies=[Depends(authorized('use_private_chat', 'annotation', 'annotation_id'))])
     def update_annotation(
         annotation_id: str, payload: AnnotationUpdate, current_user=Depends(get_current_user)
     ) -> Annotation:
@@ -1609,13 +1610,13 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=404, detail="Annotation not found")
         return _annotation_from_row(row)
 
-    @app.delete("/annotations/{annotation_id}")
+    @app.delete("/annotations/{annotation_id}", dependencies=[Depends(authorized('use_private_chat', 'annotation', 'annotation_id'))])
     def delete_annotation(annotation_id: str, current_user=Depends(get_current_user)) -> dict[str, bool]:
         if not db.delete_annotation(annotation_id, current_user["id"]):
             raise HTTPException(status_code=404, detail="Annotation not found")
         return {"deleted": True}
 
-    @app.delete("/conversations/{conversation_id}/annotations")
+    @app.delete("/conversations/{conversation_id}/annotations", dependencies=[Depends(authorized('use_private_chat'))])
     def delete_conversation_annotations(
         conversation_id: str, current_user=Depends(get_current_user)
     ) -> dict[str, int]:
@@ -1627,14 +1628,14 @@ def create_app() -> FastAPI:
     # Notes — revision-tracked per conversation
     # ----------------------------------------------------------------- #
 
-    @app.get("/conversations/{conversation_id}/notes", response_model=Note)
+    @app.get("/conversations/{conversation_id}/notes", response_model=Note, dependencies=[Depends(authorized('use_private_chat'))])
     def read_note(conversation_id: str, current_user=Depends(get_current_user)) -> Note:
         note = db.get_note(current_user["id"], conversation_id)
         # Revision 0 with empty content is the honest representation of a note
         # that has never been written — not an error.
         return Note(**note) if note else Note(conversation_id=conversation_id, revision=0, content="")
 
-    @app.put("/conversations/{conversation_id}/notes", response_model=Note)
+    @app.put("/conversations/{conversation_id}/notes", response_model=Note, dependencies=[Depends(authorized('use_private_chat'))])
     def save_note(
         conversation_id: str, payload: NoteSaveRequest, current_user=Depends(get_current_user)
     ) -> Note:
@@ -1657,14 +1658,14 @@ def create_app() -> FastAPI:
             )
         return Note(**saved)
 
-    @app.delete("/conversations/{conversation_id}/notes")
+    @app.delete("/conversations/{conversation_id}/notes", dependencies=[Depends(authorized('use_private_chat'))])
     def delete_note(conversation_id: str, current_user=Depends(get_current_user)) -> dict[str, bool]:
         # Notes are one-per-conversation (unique on owner_id+conversation_id),
         # so deleting them is unambiguous and never touches another
         # conversation's notes, even one against the same document.
         return {"deleted": db.delete_note(current_user["id"], conversation_id)}
 
-    @app.get("/conversations/{conversation_id}/notes/versions", response_model=list[NoteRevisionSummary])
+    @app.get("/conversations/{conversation_id}/notes/versions", response_model=list[NoteRevisionSummary], dependencies=[Depends(authorized('use_private_chat'))])
     def list_note_versions(conversation_id: str, limit: int = Query(1000, ge=1, le=1000), offset: int = Query(0, ge=0),
                            current_user=Depends(get_current_user)) -> list[NoteRevisionSummary]:
         return [
@@ -1675,7 +1676,7 @@ def create_app() -> FastAPI:
             for r in db.list_note_revisions(current_user["id"], conversation_id, limit, offset)
         ]
 
-    @app.post("/conversations/{conversation_id}/notes/versions/{revision}/restore", response_model=Note)
+    @app.post("/conversations/{conversation_id}/notes/versions/{revision}/restore", response_model=Note, dependencies=[Depends(authorized('use_private_chat'))])
     def restore_note_version(
         conversation_id: str, revision: int, current_user=Depends(get_current_user)
     ) -> Note:
@@ -1694,7 +1695,7 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=409, detail="These notes changed while restoring. Try again.")
         return Note(**saved)
 
-    @app.get("/documents/{document_id}/file")
+    @app.get("/documents/{document_id}/file", dependencies=[Depends(authorized('download_original', 'document', 'document_id'))])
     def document_file(request: Request, document_id: str, current_user=Depends(get_current_user)):
         """The retained original, for its owner only. 404 alike for a missing
         document, someone else's, one still processing, or one ingested before
@@ -1711,7 +1712,7 @@ def create_app() -> FastAPI:
             headers={"Cache-Control": "private, no-store"},
         )
 
-    @app.get("/documents/{document_id}/evidence")
+    @app.get("/documents/{document_id}/evidence", dependencies=[Depends(authorized('read_citation_passage', 'document', 'document_id'))])
     def evidence_status(document_id: str, current_user=Depends(get_current_user)):
         from APP.extraction import store
         from APP.extraction.worker import enabled, paid_enabled
@@ -1723,7 +1724,7 @@ def create_app() -> FastAPI:
                              for r in store.records(current_user['id'], document_id) if r['provenance'] != 'native']
         return result
 
-    @app.get("/documents/{document_id}/evidence/{record_id}/asset")
+    @app.get("/documents/{document_id}/evidence/{record_id}/asset", dependencies=[Depends(authorized('read_citation_passage', 'document', 'document_id'))])
     def evidence_asset(document_id: str, record_id: str, current_user=Depends(get_current_user)):
         from APP.extraction import store
         from fastapi.responses import FileResponse
@@ -1733,7 +1734,7 @@ def create_app() -> FastAPI:
         return FileResponse(record['asset_path'], media_type='application/pdf' if record['asset_path'].endswith('.pdf') else 'image/png',
                             headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'})
 
-    @app.post("/documents/{document_id}/evidence")
+    @app.post("/documents/{document_id}/evidence", dependencies=[Depends(authorized('upload', 'document', 'document_id'))])
     @limiter.limit(lambda: EVIDENCE_RATE_LIMIT)
     def queue_evidence(request: Request, document_id: str, mode: str = 'read', region_id: str | None = None,
                        current_user=Depends(get_current_user)):
@@ -1758,7 +1759,7 @@ def create_app() -> FastAPI:
         store.requeue(document_id, mode, region_id)
         return store.status(current_user['id'],document_id)
 
-    @app.get("/documents/{document_id}/pages", response_model=list[DocumentPage])
+    @app.get("/documents/{document_id}/pages", response_model=list[DocumentPage], dependencies=[Depends(authorized('read_document', 'document', 'document_id'))])
     def document_pages(request: Request, document_id: str, current_user=Depends(get_current_user)) -> list[DocumentPage]:
         """Real extracted text, grouped by page, for the workspace preview.
 
