@@ -268,6 +268,13 @@ class GatedWrites(Rls):
         self.assertTrue(set(GATED) <= forced)
 
 
+@needs_server
+class NoPrivilegeEscalationInFunctions(Rls):
+    def test_no_function_in_the_schema_runs_with_its_owners_rights(self):
+        """A SECURITY DEFINER function would run as the table owner and could step around the row rules (design section 9)."""
+        self.assertEqual(rows("SELECT proname FROM pg_proc WHERE prosecdef AND pronamespace = current_schema()::regnamespace"), [])
+
+
 class ServiceModeIsEnteredOnlyWhereAllowed(unittest.TestCase):
     """Service mode inside a request is the bypass. Writes to the gated tables happen only in these functions."""
     ALLOWED = {"_insert_user", "delete_user_rows", "delete_unverified_user", "delete_document"}     # init_db runs as the table owner, which the rules do not apply to

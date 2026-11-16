@@ -468,6 +468,120 @@ class TeamIsolation(World):
         self.assertFalse(folder.exists())
         self.assertTrue(mine.exists())
 
+    # ---- T3.1.7 (completed): the role x action matrix over HTTP, and a teammate's private rows beyond chat turns.
+    def everyone(self):
+        """One person per role in the team, and an outsider. Erin is the owner, Frank is the chat-only member."""
+        self.team_world()
+        with db.as_service(), db._connect() as conn:
+            self.adam, self.hana = self.person("adam@example.com"), self.person("hana@example.com")
+            for user, role in ((self.adam, "admin"), (self.hana, "content_manager")):
+                conn.execute("INSERT INTO memberships (workspace_id, user_id, role, state) VALUES (?, ?, ?, 'active')", (self.TEAM, user, role))
+        return {"owner": self.erin, "admin": self.adam, "content_manager": self.hana, "member": self.frank, "outsider": self.gus}
+
+    def attempt(self, user, action):
+        """The request that exercises one action, made by `user` in the team. Returns the status code."""
+        from unittest.mock import Mock
+        team_doc = self.team_doc
+        if action == "delete_document":                       # a fresh document each time: a delete is permanent
+            with db.as_tenant(self.TEAM, self.erin):
+                team_doc = db.create_document(self.erin, "to-delete.pdf", pages=1, tenant_id=self.TEAM)
+        if action == "ask":
+            self.service.answer = Mock(side_effect=RuntimeError("stop after the permission check"))
+        requests = {
+            "list_documents": ("get", "/documents", None),
+            "read_document": ("get", f"/documents/{team_doc}/pages", None),
+            "download_original": ("get", f"/documents/{team_doc}/file", None),
+            "read_citation_passage": ("get", f"/documents/{team_doc}/evidence", None),
+            "use_private_chat": ("get", f"/conversations/org:{team_doc}/turns", None),
+            "ask": ("post", "/query", {"document_id": team_doc, "question": "q"}),
+            "delete_document": ("delete", f"/documents/{team_doc}", None),
+        }
+        method, path, body = requests[action]
+        return self.call_in(user, self.TEAM, method, path, body).status_code
+
+    def test_every_role_gets_exactly_what_the_capability_table_gives_it_on_every_route(self):
+        from APP.accounts import authz
+        people = self.everyone()
+        self.team_files()
+        actions = ["list_documents", "read_document", "download_original", "read_citation_passage", "use_private_chat", "ask", "delete_document"]
+        for role, user in people.items():
+            for action in actions:
+                allowed = action in authz.CAPABILITIES.get(role, set())
+                status = self.attempt(user, action)
+                with self.subTest(role=role, action=action):
+                    self.assertEqual(status != 404, allowed, f"{role} {action}: status {status}, table says {'allowed' if allowed else 'refused'}")
+
+    def test_uploading_is_checked_by_role_before_it_is_refused_for_shared_workspaces(self):
+        from APP.accounts import authz
+        for role, user in self.everyone().items():
+            status = self.client.post("/ingest/async", headers={**self.headers(user), "X-Citely-Workspace": self.TEAM},
+                                      files={"file": ("a.txt", b"hello", "text/plain")}).status_code
+            with self.subTest(role=role):
+                self.assertEqual(status, 403 if "upload" in authz.CAPABILITIES.get(role, set()) else 404, role)
+
+    def test_every_action_a_route_declares_is_covered_by_the_matrix_so_a_new_one_cannot_slip_by(self):
+        from tests.test_authz_routes import declared, every_route
+        covered = {"list_documents", "read_document", "download_original", "read_citation_passage", "use_private_chat", "ask", "delete_document", "upload"}
+        used = {action for _, _, route in every_route() for action, _, _ in declared(route)}
+        self.assertEqual(used - covered, set(), "a route declares an action the role matrix does not exercise yet: add it above")
+
+    def test_a_teammate_never_reads_anothers_notes_highlights_saved_state_or_remembered_answers(self):
+        self.team_world()
+        conv, key = f"org:{self.team_doc}", f"chat:org:{self.team_doc}"
+        with db.as_tenant(self.TEAM, self.erin):
+            db.save_note(self.erin, conv, "org", "ERIN-NOTE-TEXT", 0)
+            db.create_annotation(self.erin, workspace_id="org", conversation_id=conv, document_id=self.team_doc, kind="citation",
+                                 page_number=1, quote="ERIN-QUOTE-TEXT")
+            db.write_state(self.erin, key, json.dumps({"messages": ["ERIN-STATE-TEXT"]}), 0)
+            db.remember_answer("erin-cache-key", self.erin, [self.team_doc], "ERIN-CACHED-TEXT", "[]")
+        mine = [self.call_in(self.erin, self.TEAM, "get", p).text for p in (f"/conversations/{conv}/notes", f"/conversations/{conv}/annotations", f"/state/{key}")]
+        for marker, text in zip(("ERIN-NOTE-TEXT", "ERIN-QUOTE-TEXT", "ERIN-STATE-TEXT"), mine):
+            self.assertIn(marker, text, "the owner of the private rows sees them")
+        for path in (f"/conversations/{conv}/notes", f"/conversations/{conv}/notes/versions", f"/conversations/{conv}/annotations", f"/state/{key}"):
+            theirs = self.call_in(self.frank, self.TEAM, "get", path)
+            for marker in ("ERIN-NOTE-TEXT", "ERIN-QUOTE-TEXT", "ERIN-STATE-TEXT"):
+                self.assertNotIn(marker, theirs.text, path)
+        with db.as_tenant(self.TEAM, self.frank):
+            self.assertIsNone(db.cached_answer("erin-cache-key", self.frank), "a remembered answer is only served to the one who asked")
+
+    def test_story_acceptance_another_workspace_gets_nothing_of_a_teams_files_chats_citations_or_search_results_even_by_guessing_ids(self):
+        """The story's own test (design section 1): Gina belongs to another team, Gus to none; both know the team's ids exactly."""
+        from qdrant_client import QdrantClient, models
+        from APP.rag.vector_store import QdrantVectorStore
+        self.team_world()
+        self.team_files()
+        conv = f"org:{self.team_doc}"
+        with db.as_tenant(self.TEAM, self.erin):
+            db.create_chat_turn(self.team_doc, self.erin, "ERIN-PRIVATE-QUESTION", "ERIN-PRIVATE-ANSWER", "[]", conversation_id=conv, tenant_id=self.TEAM)
+        d = self.team_doc
+        reads = [("get", f"/documents/{d}/pages"), ("get", f"/documents/{d}/file"), ("get", f"/documents/{d}/evidence"),
+                 ("get", f"/documents/{d}/evidence/{uuid.uuid4().hex}/asset"), ("get", f"/documents/{d}/history"),
+                 ("get", f"/conversations/{conv}/turns"), ("get", "/documents")]
+        for who, user in (("Gina", self.gina), ("Gus", self.gus)):
+            for header in (self.TEAM, self.OTHER_TEAM, None):
+                for method, path in reads:
+                    if header != self.TEAM and path in ("/documents", f"/documents/{d}/history", f"/conversations/{conv}/turns"):
+                        continue                # workspace-level lists: in their own workspace they are legitimately empty or their own
+                    with self.subTest(who=who, header=header, path=path):
+                        response = self.call_in(user, header, method, path)
+                        self.assertIn(response.status_code, (200, 404), response.text[:120])
+                        for marker in ("TEAM-MARKER", "ERIN-PRIVATE", "team-secret.docx"):
+                            self.assertNotIn(marker, response.text)
+                        if response.status_code == 200:
+                            self.assertIn(response.json(), ([], {}), "a 200 here may only be an empty list")
+            with self.subTest(who=who, path="/query"):
+                for header in (self.TEAM, self.OTHER_TEAM, None):
+                    self.assertEqual(self.call_in(user, header, "post", "/query", {"document_id": d, "question": "ERIN-PRIVATE-QUESTION"}).status_code, 404)
+        # Search results: the vector store is built for one workspace's key and one document, and finds nothing for any other key.
+        client = QdrantClient(":memory:")
+        client.create_collection("t", vectors_config=models.VectorParams(size=3, distance=models.Distance.COSINE))
+        client.upsert("t", [models.PointStruct(id=1, vector=[1.0, 0.0, 0.0], payload={"owner_id": self.TEAM, "document_id": d, "text": "TEAM-MARKER chunk", "metadata": {"page": 1}})])
+        embeddings = SimpleNamespace(embed_documents=lambda texts: [[1.0, 0.0, 0.0] for _ in texts], embed_query=lambda t: [1.0, 0.0, 0.0])
+        found = lambda key: [r.page_content for r in QdrantVectorStore(client, "t", embeddings, document_id=d, owner_id=key).similarity_search("x", k=10)]
+        self.assertEqual(found(self.TEAM), ["TEAM-MARKER chunk"])
+        for other in (self.OTHER_TEAM, self.gina, self.gus, self.frank):
+            self.assertEqual(found(other), [], other)
+
     def call_in(self, user, workspace, method, path, body=None):
         headers = {**self.headers(user), **({"X-Citely-Workspace": workspace} if workspace else {})}
         return getattr(self.client, method)(path, headers=headers, **({"json": body} if body is not None else {}))
