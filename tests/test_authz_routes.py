@@ -25,6 +25,7 @@ WORKSPACE_LEVEL_WITH_A_DOCUMENT_ID = {("GET", "/documents/{document_id}/history"
 # Signed in, but about the caller's own account or the shared sample list: no workspace data, so no workspace action.
 ACCOUNT = {
     ("POST", "/auth/accept-privacy-policy"), ("POST", "/auth/logout"), ("POST", "/auth/session"), ("GET", "/me"), ("POST", "/me/presence"),
+    ("PUT", "/me/profile"),               # the person's own settings, the same in every workspace
     ("POST", "/me/sign-out-everywhere"), ("GET", "/me/trusted-browsers"), ("DELETE", "/me/trusted-browsers/{browser_id}"),
     ("GET", "/me/usage"), ("GET", "/samples"),
 }

@@ -495,6 +495,7 @@ class TeamIsolation(World):
             "use_private_chat": ("get", f"/conversations/org:{team_doc}/turns", None),
             "ask": ("post", "/query", {"document_id": team_doc, "question": "q"}),
             "delete_document": ("delete", f"/documents/{team_doc}", None),
+            "organize": ("post", "/catalog/folders", {"id": uuid.uuid4().hex[:12], "space_id": "org", "name": "f-" + uuid.uuid4().hex[:8]}),
         }
         method, path, body = requests[action]
         return self.call_in(user, self.TEAM, method, path, body).status_code
@@ -503,7 +504,7 @@ class TeamIsolation(World):
         from APP.accounts import authz
         people = self.everyone()
         self.team_files()
-        actions = ["list_documents", "read_document", "download_original", "read_citation_passage", "use_private_chat", "ask", "delete_document"]
+        actions = ["list_documents", "read_document", "download_original", "read_citation_passage", "use_private_chat", "ask", "delete_document", "organize"]
         for role, user in people.items():
             for action in actions:
                 allowed = action in authz.CAPABILITIES.get(role, set())
@@ -521,7 +522,7 @@ class TeamIsolation(World):
 
     def test_every_action_a_route_declares_is_covered_by_the_matrix_so_a_new_one_cannot_slip_by(self):
         from tests.test_authz_routes import declared, every_route
-        covered = {"list_documents", "read_document", "download_original", "read_citation_passage", "use_private_chat", "ask", "delete_document", "upload"}
+        covered = {"list_documents", "read_document", "download_original", "read_citation_passage", "use_private_chat", "ask", "delete_document", "upload", "organize"}
         used = {action for _, _, route in every_route() for action, _, _ in declared(route)}
         self.assertEqual(used - covered, set(), "a route declares an action the role matrix does not exercise yet: add it above")
 

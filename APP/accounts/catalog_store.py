@@ -53,6 +53,10 @@ CREATE TABLE IF NOT EXISTS catalog_placements (
     FOREIGN KEY (tenant_id, space_id) REFERENCES catalog_spaces (tenant_id, space_id) ON DELETE CASCADE,
     FOREIGN KEY (tenant_id, folder_id) REFERENCES catalog_folders (tenant_id, folder_id)
 );
+-- A name is unique inside its space (a workspace's spaces, a space's folders and collections), whatever its case.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_catalog_spaces_name ON catalog_spaces (tenant_id, lower(name));
+CREATE UNIQUE INDEX IF NOT EXISTS idx_catalog_folders_name ON catalog_folders (tenant_id, space_id, lower(name));
+CREATE UNIQUE INDEX IF NOT EXISTS idx_catalog_collections_name ON catalog_collections (tenant_id, space_id, lower(name));
 -- One row per person: whether they are on the server catalog. The only owner of that fact.
 CREATE TABLE IF NOT EXISTS catalog_migration (
     owner_id TEXT PRIMARY KEY REFERENCES users(id),
