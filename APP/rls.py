@@ -11,10 +11,14 @@ ROLE = "citely_app"
 _SERVICE = "current_setting('app.service', true) = 'on'"
 _TENANT = "owner_id = current_setting('app.tenant_id', true)"
 
-# Rows with an owner_id column.
-OWNED = ("documents", "answer_cache", "chat_turns", "annotations", "notes", "user_state", "storage_ledger",
-         "storage_reservations", "usage_totals", "usage_account_daily", "evidence_files", "extraction_cache",
-         "extraction_charges", "ingest_jobs", "question_requests")
+# Content and its keepers, by who may see a row (docs/EPIC3-3.1-DESIGN.md, section 4):
+#   WORKSPACE: every member of the row's workspace (documents, their evidence, the workspace's storage and OCR cache);
+#   PRIVATE:   only the member who created it, inside the workspace (chats, notes, highlights, state, uploads, retries);
+#   ACCOUNT:   the person, whatever workspace the request names (their usage).
+WORKSPACE = ("documents", "evidence_files", "extraction_cache", "extraction_charges", "storage_ledger", "storage_reservations")
+PRIVATE = ("answer_cache", "chat_turns", "annotations", "notes", "user_state", "ingest_jobs", "question_requests")
+ACCOUNT = ("usage_totals", "usage_account_daily")
+OWNED = (*WORKSPACE, *PRIVATE, *ACCOUNT)
 # Rows reached through a parent: visible only when the parent row is (the parent's policy applies inside).
 CHILD = {
     "note_revisions": "EXISTS (SELECT 1 FROM notes p WHERE p.id = note_revisions.note_id)",
@@ -40,6 +44,17 @@ TABLES = (*OWNED, *CHILD, *GATED)
 IDENTITY = {"auth_identities", "otp_codes", "password_reset_tokens", "email_links", "trusted_browsers", "revoked_sessions", "events"}
 
 
+# "The acting user", with the previous image's binding in mind: it sets only the tenant (the user's own id), so with no user
+# bound the acting user IS the tenant, which makes the old image a personal owner of the workspace it names. That fallback is
+# removed, with the previous image out of the rollback window (design doc, section 12, item 1).
+_MEMBER = (f"({_ACTING} = tenant_id OR EXISTS (SELECT 1 FROM memberships m WHERE m.workspace_id = tenant_id "
+           f"AND m.user_id = {_ACTING} AND m.state = 'active'))")
+_IN_THE_WORKSPACE = f"(tenant_id = current_setting('app.tenant_id', true) AND {_MEMBER})"
+_RULE = {**{t: _IN_THE_WORKSPACE for t in WORKSPACE},
+         **{t: f"({_IN_THE_WORKSPACE} AND owner_id = {_ACTING})" for t in PRIVATE},
+         **{t: f"(owner_id = {_ACTING})" for t in ACCOUNT}}
+
+
 def statements() -> list[str]:
     out = [
         f"DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '{ROLE}') THEN "
@@ -59,9 +74,20 @@ def statements() -> list[str]:
                     f"CREATE POLICY update_service ON {table} FOR UPDATE TO {ROLE} USING ({_SERVICE}) WITH CHECK ({_SERVICE})",
                     f"CREATE POLICY delete_service ON {table} FOR DELETE TO {ROLE} USING ({_SERVICE})"]
             continue
-        rule = f"({CHILD[table]})" if table in CHILD else f"({_TENANT} OR {_SERVICE})"
-        out += [f"DROP POLICY IF EXISTS tenant ON {table}",
-                f"CREATE POLICY tenant ON {table} FOR ALL TO {ROLE} USING {rule} WITH CHECK {rule}"]
+        rule = f"({CHILD[table]})" if table in CHILD else f"({_RULE[table]} OR {_SERVICE})"
+        out += [f"DROP POLICY IF EXISTS tenant ON {table}", f"DROP POLICY IF EXISTS tenant_read ON {table}",
+                f"DROP POLICY IF EXISTS tenant_insert ON {table}", f"DROP POLICY IF EXISTS tenant_update ON {table}",
+                f"DROP POLICY IF EXISTS tenant_delete ON {table}"]
+        if table in WORKSPACE:
+            # Any member may read, update and delete what the workspace holds (what ROLE may do is authorize()'s decision), but a
+            # row is INSERTED by its creator: a caller that names someone else as the creator is a bug, and is refused here.
+            inserted = f"({_RULE[table]} AND owner_id = {_ACTING} OR {_SERVICE})"
+            out += [f"CREATE POLICY tenant_read ON {table} FOR SELECT TO {ROLE} USING {rule}",
+                    f"CREATE POLICY tenant_insert ON {table} FOR INSERT TO {ROLE} WITH CHECK {inserted}",
+                    f"CREATE POLICY tenant_update ON {table} FOR UPDATE TO {ROLE} USING {rule} WITH CHECK {rule}",
+                    f"CREATE POLICY tenant_delete ON {table} FOR DELETE TO {ROLE} USING {rule}"]
+        else:
+            out += [f"CREATE POLICY tenant ON {table} FOR ALL TO {ROLE} USING {rule} WITH CHECK {rule}"]
     return out
 
 

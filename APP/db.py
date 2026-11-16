@@ -422,9 +422,19 @@ _tenant: contextvars.ContextVar = contextvars.ContextVar("citely_tenant", defaul
 _service: contextvars.ContextVar = contextvars.ContextVar("citely_service", default=os.getenv("CITELY_PG_SERVICE_BY_DEFAULT") == "1")
 
 
+_user: contextvars.ContextVar = contextvars.ContextVar("citely_user", default="")
+
+
 def bind_tenant(owner_id: str) -> None:
-    """For the rest of this request: the verified user's rows (and only theirs) are visible."""
-    _tenant.set(owner_id)
+    """For the rest of this request: the verified user's own (personal) workspace, and nothing else, is visible."""
+    bind_workspace(owner_id, owner_id)
+
+
+def bind_workspace(user_id: str, tenant_id: str) -> None:
+    """For the rest of this request: the rows of workspace `tenant_id` that user `user_id` may see. The caller has already
+    checked that the user is the workspace's personal owner or an active member (APP/accounts/authz.py)."""
+    _user.set(user_id)
+    _tenant.set(tenant_id)
     _service.set(False)
 
 
@@ -434,13 +444,15 @@ def bind_service() -> None:
 
 
 @contextmanager
-def as_tenant(owner_id: str):
-    """One user's rows and nothing else, whatever the surrounding code was allowed to see."""
-    tenant, service = _tenant.set(owner_id), _service.set(False)
+def as_tenant(tenant_id: str, user_id: str | None = None):
+    """One workspace's rows as one user, whatever the surrounding code was allowed to see. With no user it is the personal
+    case: the workspace is the user's own and the user is its id (the form the code used before workspaces)."""
+    tenant, user, service = _tenant.set(tenant_id), _user.set(user_id if user_id is not None else tenant_id), _service.set(False)
     try:
         yield
     finally:
         _service.reset(service)
+        _user.reset(user)
         _tenant.reset(tenant)
 
 
@@ -483,8 +495,8 @@ def _pg_transaction(conn, lock: bool, owner: bool = False):
             schema = "t_" + hashlib.sha1(str(DB_PATH).encode()).hexdigest()[:16]
             conn.execute(f"CREATE SCHEMA IF NOT EXISTS {schema}")
             conn.execute(f"SET search_path TO {schema}")
-        conn.execute("SELECT set_config('app.tenant_id', ?, true), set_config('app.service', ?, true)",
-                     (_tenant.get(), "on" if _service.get() else "off"))
+        conn.execute("SELECT set_config('app.tenant_id', ?, true), set_config('app.user_id', ?, true), set_config('app.service', ?, true)",
+                     (_tenant.get(), _user.get(), "on" if _service.get() else "off"))
         role = os.getenv("CITELY_PG_SET_ROLE")
         if role and not owner:
             # Tests only: the suite connects as a superuser, so it takes the API's limited role per transaction.
