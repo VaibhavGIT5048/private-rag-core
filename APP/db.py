@@ -620,6 +620,8 @@ _MIGRATIONS = (
 TENANT_TABLES = ("documents", "answer_cache", "chat_turns", "annotations", "notes", "user_state", "storage_ledger",
                  "storage_reservations", "evidence_files", "extraction_cache", "extraction_charges", "ingest_jobs",
                  "question_requests")
+# Where an upload is to land in the folder catalog, kept on the job so a reload cannot lose it (docs/EPIC3-3.1-DESIGN.md, section 16).
+_UPLOAD_DESTINATION = ("ALTER TABLE ingest_jobs ADD COLUMN space_id TEXT", "ALTER TABLE ingest_jobs ADD COLUMN folder_id TEXT")
 _TENANT_MIGRATIONS = tuple(
     statement
     for table in TENANT_TABLES
@@ -663,7 +665,7 @@ _TENANT_TRIGGERS = (
     for statement in (f"DROP TRIGGER IF EXISTS tenant_fill ON {table}",
                       f"CREATE TRIGGER tenant_fill BEFORE INSERT ON {table} FOR EACH ROW EXECUTE FUNCTION citely_fill_tenant()")
 )
-_MIGRATIONS = _MIGRATIONS + _TENANT_MIGRATIONS + _TENANT_KEYS + _TENANT_TRIGGERS
+_MIGRATIONS = _MIGRATIONS + _TENANT_MIGRATIONS + _TENANT_KEYS + _TENANT_TRIGGERS + _UPLOAD_DESTINATION
 
 
 # Constraints added to tables that already exist. Idempotent. NOT VALID: rows saved before this are not re-checked, every new
@@ -1852,10 +1854,14 @@ def finish_ingest(
     original_bytes: int | None,
     original_sha256: str | None,
     original_extraction_version: str | None,
+    destination: tuple[str | None, str | None] | None = None,
 ) -> bool:
     """Atomically marks an ingesting document ready, records its original and
     turns the reservation into committed usage. Returns False — changing
-    nothing — if the row is no longer ingesting (it was deleted meanwhile)."""
+    nothing — if the row is no longer ingesting (it was deleted meanwhile).
+    `destination` (space, folder) places the document in the folder catalog in the same transaction. A destination that does not
+    exist (a folder deleted meanwhile) or a workspace with no catalog yet places nothing: the document is at the root of the
+    default space, where nothing is lost."""
     with _immediate() as conn:
         cur = conn.execute(
             "UPDATE documents SET status = 'ready', original_path = ?, original_bytes = ?, original_sha256 = ?, "
@@ -1866,6 +1872,16 @@ def finish_ingest(
             return False
         if reservation_id is not None:
             _commit_reservation(conn, reservation_id)
+        if destination and destination[0]:
+            space_id, folder_id = destination
+            conn.execute(
+                "INSERT INTO catalog_placements (tenant_id, document_id, space_id, folder_id, owner_id) "
+                "SELECT d.tenant_id, d.id, ?, ?, d.owner_id FROM documents d WHERE d.id = ? AND d.tenant_id = ? "
+                "AND EXISTS (SELECT 1 FROM catalog_spaces WHERE tenant_id = d.tenant_id AND space_id = ?) "
+                "AND (?::text IS NULL OR EXISTS (SELECT 1 FROM catalog_folders WHERE tenant_id = d.tenant_id AND folder_id = ? AND space_id = ?)) "
+                "AND NOT (?::text IS NULL AND ? = (SELECT space_id FROM catalog_spaces WHERE tenant_id = d.tenant_id ORDER BY sort_order, space_id LIMIT 1)) "
+                "ON CONFLICT (tenant_id, document_id) DO NOTHING",
+                (space_id, folder_id, document_id, tenant_id, space_id, folder_id, folder_id, space_id, folder_id, space_id))
     return True
 
 

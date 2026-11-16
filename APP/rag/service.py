@@ -213,7 +213,7 @@ class RAGService:
         return [vectors[text] for text in texts]
 
     def ingest(self, owner_id: str, filename: str, raw_bytes: bytes, chunk_size: int, chunk_overlap: int, quality_threshold: float,
-               max_pages: int | None = None) -> IngestResponse:
+               max_pages: int | None = None, destination: tuple[str | None, str | None] | None = None) -> IngestResponse:
         # Per-stage timings, same rationale as answer()'s query_timings: "large
         # files are slow" isn't actionable on its own — OCR-bound and
         # embedding-bound documents need completely different fixes, and
@@ -330,7 +330,7 @@ class RAGService:
             # answering from content the document no longer contains.
             doc_cache.invalidate(owner_id, document_id)
             db.update_document_counts(document_id, chunks=len(retrieval_chunks), indexed_chunks=len(retrieval_chunks))
-            if not db.finish_ingest(document_id, owner_id, reservation_id=reservation_id, **original):
+            if not db.finish_ingest(document_id, owner_id, reservation_id=reservation_id, destination=destination, **original):
                 raise RuntimeError("This document was deleted while it was being processed.")
         except BaseException:
             self._discard_failed_ingest(document_id, owner_id, reservation_id)

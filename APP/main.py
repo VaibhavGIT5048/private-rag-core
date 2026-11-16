@@ -722,6 +722,8 @@ def create_app() -> FastAPI:
         request: Request,
         file: UploadFile = File(...),
         client_upload_id: str | None = Form(None, max_length=100),
+        space_id: str | None = Form(None, pattern=r"^[A-Za-z0-9_.:-]{1,64}$"),
+        folder_id: str | None = Form(None, pattern=r"^[A-Za-z0-9_.:-]{1,64}$"),
         current_user=Depends(get_current_user),
     ) -> IngestJobStatus:
         """Non-blocking ingest: returns a job id immediately, poll
@@ -756,10 +758,10 @@ def create_app() -> FastAPI:
             raise
 
         return _queue_ingest(request, current_user, spool.name, file.filename or "upload",
-                             client_upload_id=client_upload_id, source="upload")
+                             client_upload_id=client_upload_id, source="upload", destination=(space_id, folder_id))
 
     def _queue_ingest(request: Request, current_user, spool_path: str, filename: str, *, client_upload_id: str | None = None,
-                      source: str = "upload") -> IngestJobStatus:
+                      source: str = "upload", destination: tuple[str | None, str | None] = (None, None)) -> IngestJobStatus:
         """Checks limits, counts the upload, and queues the ingest of a file
         already spooled to local disk. Takes ownership of spool_path."""
         service = get_service(request)
@@ -774,7 +776,7 @@ def create_app() -> FastAPI:
         except BaseException:
             os.unlink(spool_path)
             raise
-        job, created = job_store.create_once(owner_id, filename, client_upload_id, usage_day=day)
+        job, created = job_store.create_once(owner_id, filename, client_upload_id, usage_day=day, destination=destination)
         if not created:
             # A retry of an upload that already arrived: report that job, ingest
             # nothing, and don't count it twice.
@@ -804,6 +806,7 @@ def create_app() -> FastAPI:
                     chunk_overlap=INGEST_CHUNK_OVERLAP,
                     quality_threshold=INGEST_QUALITY_THRESHOLD,
                     max_pages=usage.max_pages() if limited else None,
+                    destination=(job.space_id, job.folder_id),        # from the job, so a retried upload keeps its first destination
                 )
                 if not job_store.mark(job.id, jobs.SUCCEEDED, result=result.model_dump()):
                     logger.warning("ingest_finished_after_its_job_failed", job_id=job.id)
