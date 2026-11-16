@@ -782,11 +782,41 @@ def record_denial(actor_id: str, resource_type: str, action: str, reason: str) -
     DENIALS_PER_ACTOR_MINUTE in the last minute. True if written."""
     since = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
     with as_service(), _connect() as conn:
-        return conn.execute(
+        written = conn.execute(
             "INSERT INTO denials (id, at, actor_id, resource_type, action, reason) "
             "SELECT ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM denials WHERE actor_id = ? AND at > ?) < ?",
             (_new_id(), _now(), actor_id, resource_type, action, reason, actor_id, since, DENIALS_PER_ACTOR_MINUTE),
         ).rowcount == 1
+        alert = _alert_on_denial_burst(conn, actor_id) if written else None
+    if alert:
+        import structlog
+        structlog.get_logger("security").warning("denial_burst", actor_id=actor_id, **alert)    # no workspace, resource or content
+    return written
+
+
+DENIAL_BURST_REFUSALS = 20            # this many refusals of one person ...
+DENIAL_BURST_MINUTES = 5              # ... within this many minutes is a burst (someone guessing ids)
+DENIAL_ALERT_QUIET_MINUTES = 60       # and one person is alerted at most this often
+
+
+def _alert_on_denial_burst(conn, actor_id: str) -> dict | None:
+    """Raises the alert if this person's refusals make a burst and they have not been alerted lately; returns what it recorded.
+    The alert is an `events` row (the admin console's activity feed), and that row is its own state: one from the last quiet
+    period means "already alerted", so there is no flag to drift. The lock makes two refusals of one person that arrive together
+    take turns, so the second sees the first's alert."""
+    conn.execute("SELECT pg_advisory_xact_lock(hashtext(?))", ("denial-burst:" + actor_id,))
+    now = datetime.now(timezone.utc)
+    refusals = conn.execute("SELECT COUNT(*) FROM denials WHERE actor_id = ? AND at > ?",
+                            (actor_id, (now - timedelta(minutes=DENIAL_BURST_MINUTES)).isoformat())).fetchone()[0]
+    if refusals < DENIAL_BURST_REFUSALS:
+        return None
+    if conn.execute("SELECT 1 FROM events WHERE type = 'security.denial_burst' AND user_id = ? AND at > ?",
+                    (actor_id, (now - timedelta(minutes=DENIAL_ALERT_QUIET_MINUTES)).isoformat())).fetchone():
+        return None
+    user = conn.execute("SELECT email FROM users WHERE id = ?", (actor_id,)).fetchone()
+    detail = {"refusals": refusals, "minutes": DENIAL_BURST_MINUTES}
+    _record_event_in(conn, "security.denial_burst", user_id=actor_id, email=user["email"] if user else None, detail=detail)
+    return detail
 
 
 def _insert_user(conn, email: str, *, password_hash: str | None, email_verified: bool, status: str) -> str:

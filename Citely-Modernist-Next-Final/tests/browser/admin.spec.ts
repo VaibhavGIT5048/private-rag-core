@@ -130,6 +130,8 @@ async function adminApi(page: Page, opts: Opts = {}) {
       return json(200, data);
     }
     if (path === '/admin/events' && url.searchParams.get('type') === 'admin.notified') return json(200, {items: notified});
+    if (path === '/admin/events' && url.searchParams.get('type') === 'security.') return json(200, {items: [
+      {id: 3, at: new Date().toISOString(), type: 'security.denial_burst', email: 'guesser@example.org', country: null, timezone: null, detail: {refusals: 20, minutes: 5}}]});
     if (path === '/admin/events' && opts.eventPages && !url.searchParams.get('type')) {
       const before = Number(url.searchParams.get('before_id') || 1000);
       if (url.searchParams.get('before_id')) {
@@ -395,6 +397,10 @@ test('activity filters, demo requests, and an unreachable vector store shown as 
   await expect(page.locator('.adm-event').first()).toContainText('kind: pdf · pages: 12');
   await page.getByRole('button', {name: 'Sign-ins'}).click();
   await expect.poll(() => api.log.filter(r => r.path === '/admin/events').at(-1)!.query).toContain('type=auth.login%2Cauth.login_failed%2Cauth.login_blocked');
+  await page.getByRole('button', {name: 'Security'}).click();
+  await expect(page.locator('.adm-event')).toHaveCount(1);
+  await expect(page.locator('.adm-event').first()).toContainText('Burst of refused requests');
+  await expect(page.locator('.adm-event').first()).toContainText('refusals: 20 · minutes: 5');
   await sections(page).getByRole('button', {name: 'Demo requests'}).click();
   await page.locator('.adm-card').filter({hasText: 'Asha'}).getByRole('button', {name: 'Approve'}).click();
   await expect(page.locator('.adm-note')).toHaveText('asha@example.org approved and emailed.');
