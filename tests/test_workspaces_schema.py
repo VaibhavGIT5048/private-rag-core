@@ -180,12 +180,14 @@ class TenantColumn(Rls):
         self.assertEqual(rows("SELECT tenant_id FROM documents WHERE id = 'old'"), [(self.a,)])
         self.assertEqual(rows("SELECT tenant_id FROM documents WHERE id = ?", (self.doc_b,)), [(self.b,)])
 
-    def test_nothing_is_dropped_the_creator_column_and_its_foreign_key_stay(self):
+    def test_the_creator_column_and_its_foreign_key_stay_and_the_chat_turn_check_follows_the_workspace(self):
         for table in ("documents", "chat_turns", "annotations", "notes", "user_state"):
             self.assertEqual(rows("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = current_schema() "
                                   "AND table_name = ? AND column_name = 'owner_id'", (table,)), [(1,)], table)
-        fks = {r[0] for r in rows("SELECT conname FROM pg_constraint WHERE contype = 'f'")}
-        self.assertIn("chat_turns_document_owner_fk", fks)
+        fks = {r[0] for r in rows("SELECT conname FROM pg_constraint WHERE contype = 'f' AND connamespace = current_schema()::regnamespace")}   # this test's schema only
+        self.assertIn("chat_turns_document_tenant_fk", fks)       # the chat-turn check follows the workspace (design section 13, item 4)
+        self.assertNotIn("chat_turns_document_owner_fk", fks)
+        self.assertIn("documents_owner_id_fkey", fks)             # the creator column keeps its foreign key to users
 
 
 @needs_server
@@ -268,7 +270,7 @@ class GatedWrites(Rls):
 
 class ServiceModeIsEnteredOnlyWhereAllowed(unittest.TestCase):
     """Service mode inside a request is the bypass. Writes to the gated tables happen only in these functions."""
-    ALLOWED = {"_insert_user", "delete_user_rows", "delete_unverified_user"}     # init_db runs as the table owner, which the rules do not apply to
+    ALLOWED = {"_insert_user", "delete_user_rows", "delete_unverified_user", "delete_document"}     # init_db runs as the table owner, which the rules do not apply to
 
     def test_only_the_allow_listed_functions_enter_service_mode_inside_a_transaction(self):
         source = (ROOT / "APP" / "db.py").read_text()

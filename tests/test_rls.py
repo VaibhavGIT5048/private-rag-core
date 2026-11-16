@@ -186,5 +186,6 @@ class ChatTurnsStayWithTheirDocumentsOwner(Rls):
     def test_the_constraint_survives_a_second_startup(self):
         db.init_db()                                   # migrations run on every start
         with db.as_service(), db._connect(owner=True) as conn:
-            found = conn.execute("SELECT COUNT(*) FROM pg_constraint WHERE conname = 'chat_turns_document_owner_fk' AND conrelid = 'chat_turns'::regclass").fetchone()[0]
-        self.assertEqual(found, 1)
+            found = conn.execute("SELECT COUNT(*) FROM pg_constraint WHERE conname = 'chat_turns_document_tenant_fk' AND conrelid = 'chat_turns'::regclass").fetchone()[0]
+            old = conn.execute("SELECT COUNT(*) FROM pg_constraint WHERE conname = 'chat_turns_document_owner_fk' AND conrelid = 'chat_turns'::regclass").fetchone()[0]
+        self.assertEqual((found, old), (1, 0), "the check follows the workspace now, and the old creator-only one stays dropped")

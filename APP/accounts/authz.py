@@ -102,6 +102,10 @@ def authorized(action: str, kind: str | None = None, param: str | None = None):
             decision = authorize(user_id, action, tenant_id=requested or user_id)
             if not decision.allowed:
                 raise HTTPException(status_code=decision.http_status, detail="Workspace not available." if requested else "Not found")
+        if action == "upload" and decision.tenant_id != user_id:
+            # Not built yet, so refused in the open rather than half-working: a shared workspace's storage cap, upload quota and
+            # extraction budget belong to Epic 03 story 3.2 (plans and entitlements). Until then only personal uploads exist.
+            raise HTTPException(status_code=403, detail="Uploading to a shared workspace is not available yet.")
         db.bind_workspace(user_id, decision.tenant_id)
     dependency.__authz__ = (action, kind, param)
     return dependency

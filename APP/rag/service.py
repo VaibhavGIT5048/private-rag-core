@@ -416,11 +416,11 @@ class RAGService:
         """Every ready document that has page texts. Safe to repeat."""
         with db.as_service():                       # a system job over every owner's documents
             with db._connect() as conn:
-                rows = conn.execute("SELECT id, owner_id FROM documents WHERE status = 'ready'").fetchall()
+                rows = conn.execute("SELECT id, tenant_id FROM documents WHERE status = 'ready'").fetchall()
             done = 0
             for row in rows:
                 try:
-                    done += bool(self.backfill_evidence(row["owner_id"], row["id"]))
+                    done += bool(self.backfill_evidence(row["tenant_id"], row["id"]))
                 except Exception:
                     logger.exception("evidence_backfill_failed", document_id=row["id"])
             return done
@@ -618,11 +618,12 @@ class RAGService:
         (case, spacing and punctuation aside), same prompt: same summary."""
         stamps = []
         for document_id in sorted(document_ids):
-            index = document_index_dir(owner_id, document_id) / 'bm25.pkl'
+            stored_by = db.storage_key(document_id, owner_id)
+            index = document_index_dir(stored_by, document_id) / 'bm25.pkl'
             stat = index.stat() if index.exists() else None
-            stamps.append([document_id, evidence_store.revision(owner_id, document_id), stat.st_mtime_ns if stat else 0, stat.st_size if stat else 0])
+            stamps.append([document_id, evidence_store.revision(stored_by, document_id), stat.st_mtime_ns if stat else 0, stat.st_size if stat else 0])
         words = " ".join(re.findall(r"\w+", question.casefold()))
-        return hashlib.sha256(json.dumps([owner_id, stamps, words, self.SUMMARY_PROMPT_VERSION, MAX_CONTEXT_TOKENS]).encode()).hexdigest()
+        return hashlib.sha256(json.dumps([db._ws(owner_id), owner_id, stamps, words, self.SUMMARY_PROMPT_VERSION, MAX_CONTEXT_TOKENS]).encode()).hexdigest()
 
     @staticmethod
     def _answer_tokens(question: str, overview: bool) -> int:
@@ -717,14 +718,17 @@ class RAGService:
 
         # Every id must be one of this owner's documents, whatever the route checked: a turn
         # saved against someone else's document would also block them from deleting it.
+        keys = {}                                   # whose id each document's files are filed under: its workspace's
         for document_id in target_ids:
-            if db.get_document(document_id, owner_id) is None:
+            row = db.get_document(document_id, owner_id)
+            if row is None:
                 raise FileNotFoundError(f"No document {document_id}")
+            keys[document_id] = row["tenant_id"]
 
         artifacts = []
         for document_id in target_ids:
             try:
-                artifacts.append((document_id, *self._load_document_artifacts(document_id, owner_id)))
+                artifacts.append((document_id, *self._load_document_artifacts(document_id, keys[document_id])))
             except FileNotFoundError:
                 # One unindexed file in a folder must not fail the whole
                 # conversation — it just contributes nothing to this answer.
@@ -920,7 +924,7 @@ class RAGService:
                 id=row["id"], filename=row["filename"], ingested_at=row["ingested_at"],
                 pages=row["pages"], chunks=row["chunks"], indexed_chunks=row["indexed_chunks"],
                 has_original=bool(row["original_path"]),
-                original_compatible=self._original_compatible(owner_id, row) if row["original_path"] else None,
+                original_compatible=self._original_compatible(row["tenant_id"], row) if row["original_path"] else None,
                 category=row["category"], subcategory=row["subcategory"], category_label=row["category_label"], category_state=row["category_state"],
             )
             for row in db.list_documents(owner_id)
@@ -966,8 +970,10 @@ class RAGService:
         viewer must render it unchanged. Returns None when the document does
         not belong to this owner.
         """
-        if db.get_document(document_id, owner_id) is None:
+        row = db.get_document(document_id, owner_id)
+        if row is None:
             return None
+        owner_id = row["tenant_id"]                     # the files are filed under the workspace, whoever in it asks
 
         payload = self._load_page_texts(owner_id, document_id)
         if payload is not None:
@@ -1019,8 +1025,10 @@ class RAGService:
         # Drop the cached artifacts first: leaving them behind would keep a
         # deleted document's chunks resident (and in Redis until its TTL) after
         # the user asked for them to be gone.
-        doc_cache.invalidate(owner_id, document_id)
+        stored_by = db.storage_key(document_id, owner_id)
+        doc_cache.invalidate(stored_by, document_id)
         deleted = db.delete_document(document_id, owner_id)
+        owner_id = stored_by
         if deleted:
             # The database row and BM25/Qdrant artifacts are separate stores; the
             # ownership check already happened above (delete_document only
@@ -1059,7 +1067,7 @@ class RAGService:
         if row is None or row["status"] != "ready" or not row["original_path"]:
             return None
         path = Path(row["original_path"])
-        base = document_index_dir(owner_id, document_id).resolve()
+        base = document_index_dir(row["tenant_id"], document_id).resolve()
         # The stored path is ours, but never serve anything outside this
         # document's own directory regardless of what the row says.
         try:

@@ -98,7 +98,7 @@ class Binding(Rls):
         self.assertEqual(self.get(self.member, "/probe-doc/team-doc", self.member).status_code, 404)   # names their own, but the thing is the team's
 
     def test_the_role_in_that_workspace_decides(self):
-        self.assertEqual(self.get(self.owner, "/probe-upload", TEAM).status_code, 200)
+        self.assertEqual(self.get(self.owner, "/probe-upload", TEAM).status_code, 403)       # allowed by role, refused: not built (story 3.2)
         self.assertEqual(self.get(self.member, "/probe-upload", TEAM).status_code, 404)       # chat-only
         self.assertEqual(self.get(self.member, "/probe-upload").status_code, 200)             # but owner of their own workspace
 

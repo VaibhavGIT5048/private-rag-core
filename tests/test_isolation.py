@@ -239,17 +239,17 @@ class TeamIsolation(World):
                                        (self.OTHER_TEAM, self.gina, "owner"), (self.OTHER_TEAM, self.erin, "member")):
                     conn.execute("INSERT INTO memberships (workspace_id, user_id, role, state) VALUES (?, ?, ?, 'active')", (ws, user, role))
         # the API a team document needs: created by Erin, owned by the workspace
-        self.team_doc = db.create_document(self.erin, "team-secret.docx", pages=1, tenant_id=self.TEAM)
-        self.other_doc = db.create_document(self.gina, "other-team.docx", pages=1, tenant_id=self.OTHER_TEAM)
+        with db.as_tenant(self.TEAM, self.erin):
+            self.team_doc = db.create_document(self.erin, "team-secret.docx", pages=1, tenant_id=self.TEAM)
+        with db.as_tenant(self.OTHER_TEAM, self.gina):
+            self.other_doc = db.create_document(self.gina, "other-team.docx", pages=1, tenant_id=self.OTHER_TEAM)
 
-    @pending("T3.1.4 (second part): the workspace named by the request, and rules by tenant and membership")
     def test_a_member_sees_the_teams_documents_and_an_outsider_sees_none(self):
         self.team_world()
         self.assertEqual([d["id"] for d in self.call_in(self.frank, self.TEAM, "get", "/documents").json()], [self.team_doc])
         self.assertEqual(self.call_in(self.gus, self.TEAM, "get", "/documents").status_code, 404)
         self.assertEqual(self.call_in(self.gus, None, "get", f"/documents/{self.team_doc}/pages").status_code, 404)
 
-    @pending("T3.1.4 (second part): the workspace named by the request, and rules by tenant and membership")
     def test_a_user_in_two_workspaces_sees_only_the_one_the_request_names(self):
         self.team_world()
         in_team_1 = [d["id"] for d in self.call_in(self.erin, self.TEAM, "get", "/documents").json()]
@@ -258,7 +258,6 @@ class TeamIsolation(World):
         self.assertEqual(self.call_in(self.erin, self.TEAM, "get", f"/documents/{self.other_doc}/pages").status_code, 404,
                          "a document of the other workspace is not reachable through this one, whatever Erin's role there")
 
-    @pending("T3.1.4 (second part): the workspace named by the request, and rules by tenant and membership")
     def test_a_header_naming_a_workspace_the_user_is_not_in_is_a_404_not_a_switch(self):
         self.team_world()
         response = self.call_in(self.gus, self.TEAM, "get", "/documents")
@@ -267,11 +266,11 @@ class TeamIsolation(World):
         nonexistent = self.call_in(self.gus, "ws-no-such-thing", "get", "/documents")
         self.assertEqual((response.status_code, response.json()["detail"]), (nonexistent.status_code, nonexistent.json()["detail"]))
 
-    @pending("T3.1.4 (second part): private rows are the creator's inside a workspace")
     def test_a_private_chat_in_a_team_is_not_visible_to_a_teammate(self):
         self.team_world()
         conv = f"org:{self.team_doc}"
-        db.create_chat_turn(self.team_doc, self.erin, "ERIN-PRIVATE-QUESTION", "a", "[]", conversation_id=conv, tenant_id=self.TEAM)
+        with db.as_tenant(self.TEAM, self.erin):
+            db.create_chat_turn(self.team_doc, self.erin, "ERIN-PRIVATE-QUESTION", "a", "[]", conversation_id=conv, tenant_id=self.TEAM)
         mine = self.call_in(self.erin, self.TEAM, "get", f"/conversations/{conv}/turns")
         theirs = self.call_in(self.frank, self.TEAM, "get", f"/conversations/{conv}/turns")
         self.assertIn("ERIN-PRIVATE-QUESTION", mine.text)
@@ -285,11 +284,102 @@ class TeamIsolation(World):
             db.remove_member(self.TEAM, self.frank)
         self.assertEqual(self.call_in(self.frank, self.TEAM, "get", f"/documents/{self.team_doc}/pages").status_code, 404)
 
-    @pending("T3.1.3: one permission service with a capability table per role")
     def test_a_chat_only_member_cannot_upload_delete_or_download_the_original(self):
         self.team_world()
         self.assertEqual(self.call_in(self.frank, self.TEAM, "delete", f"/documents/{self.team_doc}").status_code, 404)
         self.assertEqual(self.call_in(self.frank, self.TEAM, "get", f"/documents/{self.team_doc}/file").status_code, 404)
+
+    def test_a_member_reads_the_pages_of_a_document_a_teammate_uploaded(self):
+        self.team_world()
+        # A chat-only member (Frank) may not read pages (the role table); the owner of the workspace may, and her files are
+        # filed under her own id whoever asks.
+        self.assertEqual(self.call_in(self.frank, self.TEAM, "get", f"/documents/{self.team_doc}/pages").status_code, 404)
+        self.assertEqual(self.call_in(self.erin, self.TEAM, "get", f"/documents/{self.team_doc}/pages").status_code, 200)
+        self.assertEqual(self.call_in(self.erin, None, "get", f"/documents/{self.team_doc}/pages").status_code, 200,
+                         "the document names its own workspace, so no header is needed")
+
+    def test_an_owner_deletes_a_team_document_for_everyone_and_the_other_workspace_is_untouched(self):
+        self.team_world()
+        self.assertEqual(self.call_in(self.erin, self.TEAM, "delete", f"/documents/{self.team_doc}").status_code, 200)
+        self.assertEqual(self.call_in(self.frank, self.TEAM, "get", "/documents").json(), [])
+        self.assertEqual([d["id"] for d in self.call_in(self.erin, self.OTHER_TEAM, "get", "/documents").json()], [self.other_doc])
+
+    def test_uploading_to_a_shared_workspace_is_refused_in_the_open_until_its_limits_exist(self):
+        self.team_world()
+        refused = self.client.post("/ingest/async", headers={**self.headers(self.erin), "X-Citely-Workspace": self.TEAM},
+                                   files={"file": ("a.txt", b"hello", "text/plain")})
+        self.assertEqual(refused.status_code, 403)
+        self.assertIn("not available yet", refused.json()["detail"])
+
+    def team_files(self, marker="TEAM-MARKER"):
+        """What a team upload will leave on disk (story 3.2 adds the upload itself): the pages and an original, filed under the
+        WORKSPACE's id, with a document row created by Erin."""
+        from pathlib import Path
+        from APP.rag.vector_store import document_index_dir
+        self.service._save_page_texts(self.TEAM, self.team_doc, {1: marker + " page one"})
+        folder = document_index_dir(self.TEAM, self.team_doc)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "original.pdf").write_bytes(b"%PDF-1.4 " + marker.encode())
+        with db._connect(owner=True) as conn:
+            conn.execute("UPDATE documents SET original_path = ?, original_bytes = 20, original_extraction_version = 'v' WHERE id = ?",
+                         (str(folder / "original.pdf"), self.team_doc))
+        return folder
+
+    def test_a_teammate_reaches_the_real_files_filed_under_the_workspace(self):
+        self.team_world()
+        self.team_files()
+        # A third member who may read (a content manager) is the reader; Frank is chat-only and Gus is nobody's.
+        with db.as_service(), db._connect() as conn:
+            self.hana = self.person("hana@example.com")
+            conn.execute("INSERT INTO memberships (workspace_id, user_id, role, state) VALUES (?, ?, 'content_manager', 'active')", (self.TEAM, self.hana))
+        pages = self.call_in(self.hana, self.TEAM, "get", f"/documents/{self.team_doc}/pages")
+        self.assertEqual(pages.status_code, 200)
+        self.assertIn("TEAM-MARKER page one", pages.text)
+        original = self.call_in(self.hana, self.TEAM, "get", f"/documents/{self.team_doc}/file")
+        self.assertEqual(original.status_code, 200)
+        self.assertIn(b"TEAM-MARKER", original.content)
+        self.assertEqual(self.call_in(self.hana, self.TEAM, "get", f"/documents/{self.team_doc}/evidence").status_code, 200)
+        for outsider in (self.gus, self.frank):                    # nobody's, and chat-only
+            for path in ("pages", "file"):
+                response = self.call_in(outsider, self.TEAM, "get", f"/documents/{self.team_doc}/{path}")
+                self.assertEqual(response.status_code, 404, (outsider, path))
+                self.assertNotIn("TEAM-MARKER", response.text)
+
+    def test_a_chat_only_member_asks_about_a_team_document_and_the_index_is_read_from_the_workspaces_files(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from langchain_core.documents import Document
+        from APP.schemas import QueryRequest
+        self.team_world()
+        asked = []
+        service = self.service
+        service.chat_provider = Mock(chat_model="test")
+        service._load_document_artifacts = Mock(side_effect=lambda ident, key: asked.append(key) or (ident, None, []))
+        service._rewrite_query_if_needed = Mock(side_effect=lambda q, history, provider: q)
+        service._generate_answer = Mock(return_value=("The answer [C1].", False))
+        service.get_document_pages = Mock(return_value=[])
+        retrieve = lambda **kw: [(Document(page_content="Evidence", metadata={"source": "a.pdf", "page": 1}), 0.5)]
+        with db.as_tenant(self.TEAM, self.frank), \
+             patch("APP.rag.service.hybrid_retrieve", side_effect=retrieve), \
+             patch("APP.rag.service.expand_with_neighbors_scored", side_effect=lambda **kw: kw["results"]):
+            service.answer(self.frank, QueryRequest(document_id=self.team_doc, question="What is it?", conversation_id=f"org:{self.team_doc}"))
+        self.assertEqual(asked, [self.TEAM], "the index key is the workspace's id, not Frank's and not the uploader's")
+        with db.as_tenant(self.TEAM, self.frank):
+            self.assertEqual(len(db.list_conversation_turns(self.frank, f"org:{self.team_doc}")), 1)
+        with db.as_tenant(self.TEAM, self.erin):
+            self.assertEqual(db.list_conversation_turns(self.erin, f"org:{self.team_doc}"), [], "Frank's chat is his alone")
+        with db.as_tenant(self.gus, self.gus):
+            with self.assertRaises(FileNotFoundError):
+                service.answer(self.gus, QueryRequest(document_id=self.team_doc, question="x"))
+
+    def test_deleting_a_team_document_removes_its_files_and_leaves_the_other_workspaces_files(self):
+        self.team_world()
+        folder = self.team_files()
+        mine = self.service._page_texts_path(self.alice, self.doc)
+        self.assertTrue(mine.exists())
+        self.assertEqual(self.call_in(self.erin, self.TEAM, "delete", f"/documents/{self.team_doc}").status_code, 200)
+        self.assertFalse(folder.exists())
+        self.assertTrue(mine.exists())
 
     def call_in(self, user, workspace, method, path, body=None):
         headers = {**self.headers(user), **({"X-Citely-Workspace": workspace} if workspace else {})}

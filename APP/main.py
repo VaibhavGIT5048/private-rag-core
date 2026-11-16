@@ -296,7 +296,7 @@ def _recover_interrupted_uploads(service) -> None:
     with db.as_service():
         documents = db.interrupted_ingests(started)
         for row in documents:
-            service._discard_failed_ingest(row["id"], row["owner_id"], row["reservation_id"])
+            service._discard_failed_ingest(row["id"], row["tenant_id"], row["reservation_id"])        # a workspace id: files are filed by workspace
         failed = jobs.recover_interrupted(started)
     if documents or failed:
         logger.warning("interrupted_uploads_recovered", documents=len(documents), jobs=failed)
@@ -1717,19 +1717,20 @@ def create_app() -> FastAPI:
     def evidence_status(document_id: str, current_user=Depends(get_current_user)):
         from APP.extraction import store
         from APP.extraction.worker import enabled, paid_enabled
-        if db.get_document(document_id, current_user['id']) is None:
+        row = db.get_document(document_id, current_user['id'])
+        if row is None:
             raise HTTPException(status_code=404, detail="Document not found")
-        result = store.status(current_user['id'], document_id)
+        result = store.status(row['tenant_id'], document_id)         # filed under the workspace, whoever in it asks
         result.update(enabled=enabled(), paid_enabled=paid_enabled())
         result['records'] = [{k: r[k] for k in ('id','region_id','provenance','content_type','text','extractor')}
-                             for r in store.records(current_user['id'], document_id) if r['provenance'] != 'native']
+                             for r in store.records(row['tenant_id'], document_id) if r['provenance'] != 'native']
         return result
 
     @app.get("/documents/{document_id}/evidence/{record_id}/asset", dependencies=[Depends(authorized('read_citation_passage', 'document', 'document_id'))])
     def evidence_asset(document_id: str, record_id: str, current_user=Depends(get_current_user)):
         from APP.extraction import store
         from fastapi.responses import FileResponse
-        record = next((r for r in store.records(current_user['id'], document_id) if r['id'] == record_id), None)
+        record = next((r for r in store.records(db.storage_key(document_id, current_user['id']), document_id) if r['id'] == record_id), None)
         if not record or not record['asset_path'] or not Path(record['asset_path']).is_file():
             raise HTTPException(status_code=404, detail="Evidence asset not found")
         return FileResponse(record['asset_path'], media_type='application/pdf' if record['asset_path'].endswith('.pdf') else 'image/png',

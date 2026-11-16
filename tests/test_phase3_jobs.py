@@ -184,7 +184,7 @@ class IngestingDocumentsHaveAnExit(DbCase):
         reservation = self.ingesting("doc-left")
         self.ingesting("doc-now", backdate=False)
         found = db.interrupted_ingests(time.time() - 60)
-        self.assertEqual([(r["id"], r["owner_id"], r["reservation_id"]) for r in found], [("doc-left", self.user["id"], reservation)])
+        self.assertEqual([(r["id"], r["tenant_id"], r["reservation_id"]) for r in found], [("doc-left", self.user["id"], reservation)])
 
     def test_a_document_still_ingesting_is_never_served(self):
         self.ingesting("doc-left")
