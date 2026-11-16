@@ -895,6 +895,7 @@ class RAGService:
         answer = re.sub(r'\[C(p?\d+)\]', lambda m: ''.join(f'[{number}]' for number in replacements.get(m[1], [])), answer)
         answer = re.sub(r'\[E(\d+)\]', lambda m: ''.join(f'[{n}]' for n in replacements.get('e' + m[1], [])), answer)
         sources_json = json.dumps([s.model_dump() for s in sources])
+        self._still_allowed_to_ask(owner_id)
         turn_id = self._save_turn(owner_id, request, answer, sources_json)
         if cache_key and validation_reason == 'accepted' and sources:
             db.remember_answer(cache_key, owner_id, [a[0] for a in artifacts], answer, sources_json)
@@ -917,6 +918,16 @@ class RAGService:
             model=chat_provider.chat_model,
             collection_name=self.settings.qdrant_collection,
         )
+
+    @staticmethod
+    def _still_allowed_to_ask(owner_id: str) -> None:
+        """An answer takes seconds, and access is checked when the request starts. A member removed (or a workspace suspended,
+        or a role lowered) while it was being written must get nothing saved or remembered: this asks the permission service
+        again, just before the turn is stored. The refusal is the ordinary "not found", which the route turns into a 404 and
+        gives the question back (usage released, question id free)."""
+        from APP.accounts import authz              # imported here: authz sits on the web layer
+        if not authz.authorize(owner_id, "ask", tenant_id=db._ws(owner_id)).allowed:
+            raise FileNotFoundError("Not found")
 
     def list_documents(self, owner_id: str) -> list[DocumentSummary]:
         return [

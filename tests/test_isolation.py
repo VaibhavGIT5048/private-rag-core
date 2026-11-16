@@ -4,9 +4,8 @@ One world, probed by HTTP like a browser would: Alice has a document with its or
 annotation, a state record, a cached answer, an upload job and files on disk. Everyone else guesses her ids.
 
   PERSONAL: Bob and Dave (own personal workspaces) against Alice. Must pass today and keep passing.
-  TEAM:     the same questions for a team workspace whose id differs from every user. They are marked `pending(...)` and
-            run against the API the later tasks add; when a task makes one pass, unittest reports an *unexpected success*,
-            which fails the suite and forces the marker to be removed. So the list of what is still to do cannot rot.
+  TEAM:     the same questions for a team workspace whose id differs from every user, plus the removed-member, suspended,
+            downgraded and answer-in-flight cases (T3.1.5).
 
 Every "not allowed" answer must be a 404 that is identical for a real id and an invented one (so ids cannot be probed), and
 no response may contain any of Alice's marker strings. Runs with service mode OFF, as the VM does: a query that runs with
@@ -27,14 +26,6 @@ from APP.rag import cache as doc_cache
 from tests.test_originals import MB, OriginalsTestCase
 
 MARKERS = ("ALICE-SECRET", "ALICE-QUESTION", "ALICE-ANSWER", "ALICE-NOTE", "ALICE-QUOTE", "ALICE-STATE", "ALICE-CACHED", "alice-secret.docx")
-
-
-def pending(task: str):
-    """An expected failure that names the task that will make it pass. Passing early is an error (see the module docstring)."""
-    def mark(test):
-        test.__doc__ = f"[pending until {task}] {test.__doc__ or ''}".strip()
-        return unittest.expectedFailure(test)
-    return mark
 
 
 class World(OriginalsTestCase):
@@ -225,7 +216,7 @@ class PersonalIsolation(World):
 
 class TeamIsolation(World):
     """The same questions for a team workspace. Written against the API the later tasks add (a `tenant_id` argument on the
-    data functions, membership checks on every route); each is pending until its task lands."""
+    data functions, membership checks on every route)."""
     TEAM, OTHER_TEAM = "ws-team-1", "ws-team-2"
 
     def team_world(self):
@@ -276,13 +267,109 @@ class TeamIsolation(World):
         self.assertIn("ERIN-PRIVATE-QUESTION", mine.text)
         self.assertNotIn("ERIN-PRIVATE-QUESTION", theirs.text)
 
-    @pending("T3.1.5: access rechecked at use time")
-    def test_a_removed_member_is_refused_on_the_very_next_request_and_served_nothing_cached(self):
+    # ---- T3.1.5: access is rechecked on every request, so a change of membership, role or workspace state shows on the very next
+    # one, with every cache warm. (Removing a member is built in story 3.5; here the state is changed the way that story will.)
+    def reader_and_chatter(self):
+        """Hana may read (content manager); Frank is chat-only. Both have warmed every cache the document has."""
         self.team_world()
-        self.assertEqual(self.call_in(self.frank, self.TEAM, "get", f"/documents/{self.team_doc}/pages").status_code, 200)
-        with db.as_service():
-            db.remove_member(self.TEAM, self.frank)
-        self.assertEqual(self.call_in(self.frank, self.TEAM, "get", f"/documents/{self.team_doc}/pages").status_code, 404)
+        self.team_files()
+        with db.as_service(), db._connect() as conn:
+            self.hana = self.person("hana@example.com")
+            conn.execute("INSERT INTO memberships (workspace_id, user_id, role, state) VALUES (?, ?, 'content_manager', 'active')", (self.TEAM, self.hana))
+        d = self.team_doc
+        for path in ("pages", "file", "evidence"):
+            self.assertEqual(self.call_in(self.hana, self.TEAM, "get", f"/documents/{d}/{path}").status_code, 200, path)
+        for path in ("", "/evidence"):
+            self.assertEqual(self.call_in(self.frank, self.TEAM, "get", f"/documents{path}" if not path else f"/documents/{d}{path}").status_code, 200, path)
+
+    def routes_of(self, user):
+        d = self.team_doc
+        return [("get", "/documents"), ("get", f"/documents/{d}/pages"), ("get", f"/documents/{d}/file"), ("get", f"/documents/{d}/evidence"),
+                ("get", f"/documents/{d}/history")] if user == self.hana else [("get", "/documents"), ("get", f"/documents/{d}/evidence")]
+
+    def assertRefusedEverywhere(self, user, what):
+        for method, path in self.routes_of(user):
+            for header in (self.TEAM, None):
+                if header is None and path in ("/documents", f"/documents/{self.team_doc}/history"):
+                    continue          # workspace-level routes: with no header they are the user's own workspace, which is allowed
+                response = self.call_in(user, header, method, path)
+                self.assertEqual(response.status_code, 404, f"{what}: {method} {path} header={header}")
+                self.assertNotIn("TEAM-MARKER", response.text, what)
+
+    def change(self, sql, params=()):
+        with db.as_service(), db._connect() as conn:
+            conn.execute(sql, params)
+
+    def test_a_removed_member_is_refused_on_the_very_next_request_and_served_nothing_cached(self):
+        self.reader_and_chatter()
+        self.change("UPDATE memberships SET state = 'removed' WHERE workspace_id = ? AND user_id IN (?, ?)", (self.TEAM, self.hana, self.frank))
+        self.assertRefusedEverywhere(self.hana, "removed")
+        self.assertRefusedEverywhere(self.frank, "removed")
+
+    def test_an_invited_but_not_accepted_member_has_no_access(self):
+        self.reader_and_chatter()
+        self.change("UPDATE memberships SET state = 'invited' WHERE workspace_id = ? AND user_id IN (?, ?)", (self.TEAM, self.hana, self.frank))
+        self.assertRefusedEverywhere(self.hana, "invited")
+        self.assertRefusedEverywhere(self.frank, "invited")
+
+    def test_a_suspended_workspace_refuses_every_member_on_the_next_request(self):
+        self.reader_and_chatter()
+        self.change("UPDATE workspaces SET state = 'suspended' WHERE id = ?", (self.TEAM,))
+        for user in (self.erin, self.hana, self.frank):
+            self.assertRefusedEverywhere(user if user != self.erin else self.hana, "suspended")
+            self.assertEqual(self.call_in(user, self.TEAM, "get", "/documents").status_code, 404)
+
+    def test_a_downgrade_takes_effect_on_the_next_request_for_what_the_new_role_may_not_do(self):
+        self.reader_and_chatter()
+        self.change("UPDATE memberships SET role = 'member' WHERE workspace_id = ? AND user_id = ?", (self.TEAM, self.hana))
+        d = self.team_doc
+        for path in ("pages", "file"):
+            response = self.call_in(self.hana, self.TEAM, "get", f"/documents/{d}/{path}")
+            self.assertEqual(response.status_code, 404, path)
+            self.assertNotIn("TEAM-MARKER", response.text)
+        self.assertEqual(self.call_in(self.hana, self.TEAM, "get", "/documents").status_code, 200, "still a member, so still lists")
+
+    def test_a_member_removed_while_an_answer_is_being_written_gets_nothing_saved_and_the_question_charge_is_given_back(self):
+        from unittest.mock import Mock, patch
+        from langchain_core.documents import Document
+        self.team_world()
+        service = self.service
+        service.chat_provider = Mock(chat_model="test")
+        service._load_document_artifacts = Mock(side_effect=lambda ident, key: (ident, None, []))
+        service._rewrite_query_if_needed = Mock(side_effect=lambda q, history, provider: q)
+        service.get_document_pages = Mock(return_value=[])
+        def removed_while_writing(*args, **kwargs):
+            self.change("UPDATE memberships SET state = 'removed' WHERE workspace_id = ? AND user_id = ?", (self.TEAM, self.frank))
+            return ("The answer [C1].", False)
+        service._generate_answer = Mock(side_effect=removed_while_writing)
+        retrieve = lambda **kw: [(Document(page_content="Evidence", metadata={"source": "a.pdf", "page": 1}), 0.5)]
+        body = {"document_id": self.team_doc, "question": "What is it?", "conversation_id": f"org:{self.team_doc}",
+                "client_question_id": "q-0123456789abcdef"}
+        with patch("APP.rag.service.hybrid_retrieve", side_effect=retrieve), \
+             patch("APP.rag.service.expand_with_neighbors_scored", side_effect=lambda **kw: kw["results"]):
+            first = self.call_in(self.frank, self.TEAM, "post", "/query", body)
+        self.assertEqual(first.status_code, 404, first.text)
+        self.assertNotIn("The answer", first.text)
+        with db._connect(owner=True) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM chat_turns WHERE owner_id = ?", (self.frank,)).fetchone()[0], 0, "no turn saved")
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM answer_cache WHERE owner_id = ?", (self.frank,)).fetchone()[0], 0, "no answer remembered")
+            # The claim row cannot be dropped by the removed member (the rules no longer show it to them), so it ages out: after
+            # QUESTION_STALE_SECONDS it can be taken over and after QUESTION_RETENTION_SECONDS it is purged (design section 13, item 11).
+            self.assertEqual(conn.execute("SELECT state FROM question_requests WHERE owner_id = ?", (self.frank,)).fetchall()[0][0], "asked")
+            used = conn.execute("SELECT COALESCE(SUM(used), 0) FROM usage_account_daily WHERE owner_id = ? AND kind = 'question'", (self.frank,)).fetchone()[0]
+        self.assertEqual(used, 0, "the question was given back")
+
+    def test_a_question_naming_one_document_from_each_of_two_workspaces_is_a_404_in_either(self):
+        self.team_world()
+        body = {"document_id": self.team_doc, "document_ids": [self.other_doc], "question": "compare"}
+        for workspace in (self.TEAM, self.OTHER_TEAM):                 # Erin belongs to both, with a role that may ask
+            response = self.call_in(self.erin, workspace, "post", "/query", body)
+            self.assertEqual(response.status_code, 404, workspace)
+        self.service.chat_provider = mock.Mock(chat_model="test")
+        with db.as_tenant(self.TEAM, self.erin):
+            from APP.schemas import QueryRequest
+            with self.assertRaises(FileNotFoundError):
+                self.service.answer(self.erin, QueryRequest(**body))
 
     def test_a_chat_only_member_cannot_upload_delete_or_download_the_original(self):
         self.team_world()
