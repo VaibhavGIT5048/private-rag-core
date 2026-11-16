@@ -46,9 +46,11 @@ CREATE TABLE IF NOT EXISTS catalog_collection_documents (
     FOREIGN KEY (tenant_id, collection_id) REFERENCES catalog_collections (tenant_id, collection_id) ON DELETE CASCADE,
     FOREIGN KEY (document_id, tenant_id) REFERENCES documents (id, tenant_id) ON DELETE CASCADE
 );
+-- A document is placed in each space that lists it (a copied workspace lists it in two), in one folder or at that space's root. A
+-- document with no row at all sits at the root of the default space.
 CREATE TABLE IF NOT EXISTS catalog_placements (
     tenant_id TEXT NOT NULL, document_id TEXT NOT NULL, space_id TEXT NOT NULL, folder_id TEXT, owner_id TEXT NOT NULL REFERENCES users(id),
-    PRIMARY KEY (tenant_id, document_id),
+    PRIMARY KEY (tenant_id, document_id, space_id),
     FOREIGN KEY (document_id, tenant_id) REFERENCES documents (id, tenant_id) ON DELETE CASCADE,
     FOREIGN KEY (tenant_id, space_id) REFERENCES catalog_spaces (tenant_id, space_id) ON DELETE CASCADE,
     FOREIGN KEY (tenant_id, folder_id) REFERENCES catalog_folders (tenant_id, folder_id)
@@ -156,7 +158,7 @@ def read_rows(tenant_id: str) -> dict:
             "collections": all_("SELECT space_id, collection_id, name, sort_order FROM catalog_collections WHERE tenant_id = ? ORDER BY sort_order"),
             "collection_documents": all_("SELECT collection_id, document_id, sort_order FROM catalog_collection_documents "
                                          "WHERE tenant_id = ? ORDER BY collection_id, sort_order"),
-            "placements": all_("SELECT document_id, space_id, folder_id FROM catalog_placements WHERE tenant_id = ? ORDER BY document_id"),
+            "placements": all_("SELECT document_id, space_id, folder_id FROM catalog_placements WHERE tenant_id = ? ORDER BY document_id, space_id"),
             "categories": {r[0]: r[1] for r in all_("SELECT id, COALESCE(category_label, '') FROM documents "
                                                    "WHERE tenant_id = ? AND category_source = 'user'")},
             "profile": {},

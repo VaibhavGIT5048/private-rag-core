@@ -106,9 +106,7 @@ def create_folder(user_id: str, folder_id: str, space_id: str, name: str, docume
                      "SELECT 1 FROM catalog_folders WHERE tenant_id = ? AND folder_id = ? AND space_id = ? AND name = ?", (tenant, folder_id, space_id, name),
                      "A folder with that name already exists.")
         for doc_id in ids:
-            conn.execute("INSERT INTO catalog_placements (tenant_id, document_id, space_id, folder_id, owner_id) VALUES (?, ?, ?, ?, ?) "
-                         "ON CONFLICT (tenant_id, document_id) DO UPDATE SET space_id = excluded.space_id, folder_id = excluded.folder_id",
-                         (tenant, doc_id, space_id, folder_id, user_id))
+            _place(conn, tenant, user_id, doc_id, space_id, folder_id)
 
 
 def delete_folder(user_id: str, folder_id: str) -> bool:
@@ -118,15 +116,18 @@ def delete_folder(user_id: str, folder_id: str) -> bool:
         row = conn.execute("SELECT space_id FROM catalog_folders WHERE tenant_id = ? AND folder_id = ?", (tenant, folder_id)).fetchone()
         if row is None:
             return False
-        if row["space_id"] == _default_space(conn, tenant):          # the root of the default space needs no row
-            conn.execute("DELETE FROM catalog_placements WHERE tenant_id = ? AND folder_id = ?", (tenant, folder_id))
-        else:
-            conn.execute("UPDATE catalog_placements SET folder_id = NULL WHERE tenant_id = ? AND folder_id = ?", (tenant, folder_id))
+        conn.execute("UPDATE catalog_placements SET folder_id = NULL WHERE tenant_id = ? AND folder_id = ?", (tenant, folder_id))
         return conn.execute("DELETE FROM catalog_folders WHERE tenant_id = ? AND folder_id = ?", (tenant, folder_id)).rowcount == 1
 
 
+def _place(conn, tenant: str, user_id: str, doc_id: str, space_id: str, folder_id: str | None) -> None:
+    conn.execute("INSERT INTO catalog_placements (tenant_id, document_id, space_id, folder_id, owner_id) VALUES (?, ?, ?, ?, ?) "
+                 "ON CONFLICT (tenant_id, document_id, space_id) DO UPDATE SET folder_id = excluded.folder_id",
+                 (tenant, doc_id, space_id, folder_id, user_id))
+
+
 def move_documents(user_id: str, space_id: str, folder_id: str | None, document_ids: list[str]) -> None:
-    """Puts the documents in a folder (or at the root of a space), all or none."""
+    """Puts the documents in a folder (or at the root) of one space, all or none. Their place in any other space is untouched."""
     ids, tenant = list(dict.fromkeys(document_ids)), _tenant(user_id)
     with db._connect() as conn:
         _require_space(conn, tenant, space_id)
@@ -134,14 +135,8 @@ def move_documents(user_id: str, space_id: str, folder_id: str | None, document_
                                                       (tenant, folder_id, space_id)).fetchone():
             raise CatalogError(404, "That folder no longer exists.")
         _require_documents(conn, tenant, ids)
-        at_root = folder_id is None and space_id == _default_space(conn, tenant)          # the root of the default space needs no row
         for doc_id in ids:
-            if at_root:
-                conn.execute("DELETE FROM catalog_placements WHERE tenant_id = ? AND document_id = ?", (tenant, doc_id))
-            else:
-                conn.execute("INSERT INTO catalog_placements (tenant_id, document_id, space_id, folder_id, owner_id) VALUES (?, ?, ?, ?, ?) "
-                             "ON CONFLICT (tenant_id, document_id) DO UPDATE SET space_id = excluded.space_id, folder_id = excluded.folder_id",
-                             (tenant, doc_id, space_id, folder_id, user_id))
+            _place(conn, tenant, user_id, doc_id, space_id, folder_id)
 
 
 def _add_members(conn, tenant: str, user_id: str, collection_id: str, ids: list[str]) -> None:

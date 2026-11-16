@@ -92,7 +92,7 @@ class Ops(World):
         self.assertEqual(self.send(self.alice, "delete", "/catalog/folders/f-1").json(), {"deleted": True})
         space = self.space(self.alice)
         self.assertEqual(({d["id"]: d["folder"] for d in space["docs"]}, space["folders"]), ({self.doc: None}, []))
-        self.assertEqual(db_rows("SELECT COUNT(*) FROM catalog_placements WHERE tenant_id = ?", (self.alice,)), [(0,)])
+        self.assertEqual(db_rows("SELECT folder_id FROM catalog_placements WHERE tenant_id = ?", (self.alice,)), [(None,)])
 
     def test_in_a_second_space_the_documents_of_a_deleted_folder_stay_in_that_space(self):
         self.send(self.alice, "post", "/catalog/spaces", {"id": "sp-2", "name": "Research"})
@@ -114,7 +114,8 @@ class Ops(World):
         self.assertEqual({d["id"]: d["folder"] for d in self.space(self.alice)["docs"]}, {self.doc: "f-1"})
         self.send(self.alice, "put", "/catalog/placements", {"space_id": "org", "folder_id": None, "document_ids": [self.doc]})
         self.assertEqual({d["id"]: d["folder"] for d in self.space(self.alice)["docs"]}, {self.doc: None})
-        self.assertEqual(db_rows("SELECT COUNT(*) FROM catalog_placements WHERE tenant_id = ?", (self.alice,)), [(0,)], "the root of the default space needs no row")
+        self.assertEqual(db_rows("SELECT document_id, space_id, folder_id FROM catalog_placements WHERE tenant_id = ?", (self.alice,)),
+                         [(self.doc, "org", None)], "it stays placed in the space, at its root")
 
     def test_a_move_to_a_folder_or_space_that_does_not_exist_or_of_a_document_that_does_not_is_refused_whole(self):
         self.folder(self.alice, "Reports", id="f-1")
@@ -130,6 +131,16 @@ class Ops(World):
             bobs = db.create_document(self.bob, "bob.pdf", pages=1)
         response = self.send(self.alice, "put", "/catalog/placements", {"space_id": "org", "folder_id": "f-1", "document_ids": [bobs]})
         self.assertEqual(response.status_code, 404)
+
+    def test_a_document_can_sit_in_two_spaces_each_with_its_own_folder_and_moving_it_in_one_leaves_the_other(self):
+        self.send(self.alice, "post", "/catalog/spaces", {"id": "sp-2", "name": "Research"})
+        self.folder(self.alice, "Reports", id="f-1")
+        self.folder(self.alice, "Papers", id="f-2", space_id="sp-2")
+        self.send(self.alice, "put", "/catalog/placements", {"space_id": "org", "folder_id": "f-1", "document_ids": [self.doc]})
+        self.send(self.alice, "put", "/catalog/placements", {"space_id": "sp-2", "folder_id": "f-2", "document_ids": [self.doc]})
+        self.send(self.alice, "put", "/catalog/placements", {"space_id": "org", "folder_id": None, "document_ids": [self.doc]})
+        self.assertEqual({s["id"]: {d["id"]: d["folder"] for d in s["docs"]} for s in self.catalog(self.alice)},
+                         {"org": {self.doc: None}, "sp-2": {self.doc: "f-2"}})
 
     # ---- collections -------------------------------------------------------------------------------------------------------------
     def test_a_collection_is_created_edited_added_to_and_removed(self):

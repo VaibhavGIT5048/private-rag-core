@@ -1879,9 +1879,8 @@ def finish_ingest(
                 "SELECT d.tenant_id, d.id, ?, ?, d.owner_id FROM documents d WHERE d.id = ? AND d.tenant_id = ? "
                 "AND EXISTS (SELECT 1 FROM catalog_spaces WHERE tenant_id = d.tenant_id AND space_id = ?) "
                 "AND (?::text IS NULL OR EXISTS (SELECT 1 FROM catalog_folders WHERE tenant_id = d.tenant_id AND folder_id = ? AND space_id = ?)) "
-                "AND NOT (?::text IS NULL AND ? = (SELECT space_id FROM catalog_spaces WHERE tenant_id = d.tenant_id ORDER BY sort_order, space_id LIMIT 1)) "
-                "ON CONFLICT (tenant_id, document_id) DO NOTHING",
-                (space_id, folder_id, document_id, tenant_id, space_id, folder_id, folder_id, space_id, folder_id, space_id))
+                "ON CONFLICT (tenant_id, document_id, space_id) DO NOTHING",
+                (space_id, folder_id, document_id, tenant_id, space_id, folder_id, folder_id, space_id))
     return True
 
 

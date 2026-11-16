@@ -43,9 +43,20 @@ class Plan(unittest.TestCase):
         self.assertEqual(plan["collections"], [("org", "c1", "Q3", 0)])
         self.assertEqual(plan["collection_documents"], [("c1", "d2", 0), ("c1", "d1", 1)], "a document that no longer exists is not kept")
 
-    def test_a_document_in_a_folder_or_a_second_space_gets_a_placement_and_one_at_the_root_of_the_default_space_does_not(self):
-        placements = {p[0]: p[1:] for p in rows_for()["placements"]}
-        self.assertEqual(placements, {"d1": ("org", "f1"), "d3": ("sp2", None)})
+    def test_every_place_a_document_is_listed_becomes_a_placement_in_its_space_and_folder(self):
+        self.assertEqual(set(rows_for()["placements"]), {("d1", "org", "f1"), ("d2", "org", None), ("d3", "sp2", None)})
+
+    def test_a_document_copied_into_a_second_space_is_placed_in_both_with_its_own_folder(self):
+        source = legacy()
+        source["orgs"][0]["spaces"][1]["docs"].append({"id": "d1", "name": "a.pdf", "pages": 3, "status": "Ready", "folder": None})
+        placements = rows_for(source)["placements"]
+        self.assertEqual({p for p in placements if p[0] == "d1"}, {("d1", "org", "f1"), ("d1", "sp2", None)})
+
+    def test_the_same_document_twice_in_one_space_fails_instead_of_picking_one(self):
+        source = legacy()
+        source["orgs"][0]["spaces"][0]["docs"].append(dict(source["orgs"][0]["spaces"][0]["docs"][0]))
+        with self.assertRaises(catalog.CatalogShapeError):
+            rows_for(source)
 
     def test_only_a_category_a_person_set_by_hand_is_kept_the_automatic_one_comes_from_the_document(self):
         self.assertEqual(rows_for()["categories"], {"d1": "Finance"})
@@ -119,7 +130,15 @@ class RoundTrip(unittest.TestCase):
         self.assertEqual(space["collections"], [{"id": "c1", "name": "Q3", "documentIds": ["d2", "d1"]}])
         self.assertEqual(rebuilt["profile"], {"name": "Asha", "compact": True})
 
-    def test_a_document_with_no_placement_sits_at_the_root_of_the_default_space(self):
+    def test_a_copied_document_is_listed_in_each_space_it_was_placed_in(self):
+        source = legacy()
+        source["orgs"][0]["spaces"][1]["docs"].append({"id": "d1", "name": "a.pdf", "pages": 3, "status": "Ready", "folder": None})
+        rebuilt = catalog.rebuild(rows_for(source), self.documents())
+        spaces = {s["id"]: {d["id"]: d["folder"] for d in s["docs"]} for s in rebuilt["orgs"][0]["spaces"]}
+        self.assertEqual(spaces, {"org": {"d1": "f1", "d2": None}, "sp2": {"d3": None, "d1": None}})
+        self.assertEqual(catalog.verify(source, rebuilt, OWNED), [])
+
+    def test_a_document_with_no_placement_at_all_sits_at_the_root_of_the_default_space(self):
         plan = rows_for()
         documents = self.documents() + [{"id": "new", "filename": "n.pdf", "pages": 1, "ingested_at": "2026-12-01T00:00:00+00:00",
                                          "category_label": None, "category_source": None, "original_bytes": None}]

@@ -53,7 +53,7 @@ def plan(record, owned: dict) -> dict:
         raise CatalogShapeError("'profile' is not an object")
     out = {"spaces": [], "folders": [], "collections": [], "collection_documents": [], "placements": [], "categories": {},
            "profile": dict(profile), "dropped": {"in_flight": 0, "missing_documents": 0}}
-    placed: set[str] = set()
+    placed: set[tuple[str, str]] = set()          # (document, space): a document may be placed in several spaces (a copied workspace)
     default_space = spaces[0].get("id") if isinstance(spaces[0], dict) else None
     for s_pos, space in enumerate(spaces):
         _keys(space, _SPACE, "a space")
@@ -70,16 +70,17 @@ def plan(record, owned: dict) -> dict:
             if doc_id not in owned:
                 out["dropped"]["in_flight" if entry.get("jobId") or entry.get("status") in _UPLOAD_STATES else "missing_documents"] += 1
                 continue
-            if doc_id in placed:
-                raise CatalogShapeError(f"document {doc_id!r} is listed in two places")
-            placed.add(doc_id)
+            if (doc_id, space_id) in placed:
+                raise CatalogShapeError(f"document {doc_id!r} is listed twice in space {space_id!r}")
+            placed.add((doc_id, space_id))
             folder = entry.get("folder")
             if folder is not None and folder not in folder_ids:
                 raise CatalogShapeError(f"document {doc_id!r} is in folder {folder!r}, which does not exist")
-            if folder is not None or space_id != default_space:
-                out["placements"].append((doc_id, space_id, folder))
+            out["placements"].append((doc_id, space_id, folder))
             if entry.get("categorySource") == "user" or (entry.get("category") and entry.get("categorySource") != "auto"):
-                out["categories"][doc_id] = entry.get("category") or ""      # "" is a category a person cleared by hand
+                label = entry.get("category") or ""                          # "" is a category a person cleared by hand
+                if out["categories"].setdefault(doc_id, label) != label:
+                    raise CatalogShapeError(f"document {doc_id!r} has two different categories in two spaces")
         for c_pos, collection in enumerate(_list(space, "collections", f"space {space_id}")):
             _keys(collection, _COLLECTION, "a collection")
             out["collections"].append((space_id, collection["id"], collection["name"], c_pos))
@@ -102,19 +103,21 @@ def rebuild(rows: dict, documents: list) -> dict:
     category_source, original_bytes). A document with no placement sits at the root of the default space."""
     spaces = sorted(rows["spaces"], key=lambda r: r[2])
     default_space = spaces[0][0]
-    placement = {doc_id: (space_id, folder) for doc_id, space_id, folder in rows["placements"]}
+    placed: dict[str, list] = {}                         # document -> [(space, folder)]; none at all means the root of the default space
+    for doc_id, space_id, folder in rows["placements"]:
+        placed.setdefault(doc_id, []).append((space_id, folder))
     by_space: dict[str, list] = {space_id: [] for space_id, _, _ in spaces}
     for doc in sorted(documents, key=lambda d: (d["ingested_at"] or "", d["id"])):
-        space_id, folder = placement.get(doc["id"], (default_space, None))
-        if space_id not in by_space:
-            space_id, folder = default_space, None
-        entry = {"id": doc["id"], "name": doc["filename"], "pages": doc["pages"] or 1, "size": _size_text(doc.get("original_bytes")),
-                 "kind": "document", "status": "Ready", "folder": folder, "ingestedAt": doc["ingested_at"]}
-        if doc["id"] in rows["categories"]:
-            entry.update(category=rows["categories"][doc["id"]], categorySource="user")
-        elif doc.get("category_label"):
-            entry.update(category=doc["category_label"], categorySource="auto")
-        by_space[space_id].append(entry)
+        for space_id, folder in placed.get(doc["id"]) or [(default_space, None)]:
+            if space_id not in by_space:
+                continue
+            entry = {"id": doc["id"], "name": doc["filename"], "pages": doc["pages"] or 1, "size": _size_text(doc.get("original_bytes")),
+                     "kind": "document", "status": "Ready", "folder": folder, "ingestedAt": doc["ingested_at"]}
+            if doc["id"] in rows["categories"]:
+                entry.update(category=rows["categories"][doc["id"]], categorySource="user")
+            elif doc.get("category_label"):
+                entry.update(category=doc["category_label"], categorySource="auto")
+            by_space[space_id].append(entry)
     existing = {d["id"] for d in documents}
     collection_docs: dict[str, list] = {}
     for collection_id, doc_id, pos in sorted(rows["collection_documents"], key=lambda r: (r[0], r[2])):
@@ -132,20 +135,21 @@ def _comparable(record: dict, owned_ids: set) -> dict:
     """What a catalog says that is not derived: spaces, folders, collections, where each existing document sits, hand-set categories, profile."""
     spaces = record["orgs"][0]["spaces"]
     default_space = spaces[0]["id"]
-    docs: dict[str, tuple] = {}
+    docs: dict[tuple, str | None] = {}                    # (document, space) -> folder
+    categories: dict[str, str] = {}                       # document -> the category a person set by hand (one per document, not per space)
     for space in spaces:
         for entry in space.get("docs", []):
             if entry["id"] in owned_ids:
-                is_hand = entry.get("categorySource") == "user" or (entry.get("category") and entry.get("categorySource") != "auto")
-                hand = (entry.get("category") or "") if is_hand else None
-                docs[entry["id"]] = (space["id"], entry.get("folder"), hand)
-    for doc_id in owned_ids - set(docs):
-        docs[doc_id] = (default_space, None, None)
+                docs[(entry["id"], space["id"])] = entry.get("folder")
+                if entry.get("categorySource") == "user" or (entry.get("category") and entry.get("categorySource") != "auto"):
+                    categories.setdefault(entry["id"], entry.get("category") or "")
+    for doc_id in owned_ids - {d for d, _ in docs}:
+        docs[(doc_id, default_space)] = None
     return {
         "spaces": [(s["id"], s["name"]) for s in spaces],
         "folders": {s["id"]: [(f["id"], f["name"]) for f in s.get("folders", [])] for s in spaces},
         "collections": {s["id"]: [(c["id"], c["name"], [i for i in c.get("documentIds", []) if i in owned_ids]) for c in s.get("collections", [])] for s in spaces},
-        "docs": docs, "profile": dict(record.get("profile") or {}),
+        "docs": docs, "categories": categories, "profile": dict(record.get("profile") or {}),
     }
 
 
@@ -153,4 +157,4 @@ def verify(source: dict, rebuilt: dict, owned) -> list[str]:
     """The differences, each one a line naming the part. Empty means the server rows say what the old record said."""
     owned_ids = set(owned)
     before, after = _comparable(source, owned_ids), _comparable(rebuilt, owned_ids)
-    return [f"{part} differ" for part in ("spaces", "folders", "collections", "docs", "profile") if before[part] != after[part]]
+    return [f"{part} differ" for part in ("spaces", "folders", "collections", "docs", "categories", "profile") if before[part] != after[part]]
