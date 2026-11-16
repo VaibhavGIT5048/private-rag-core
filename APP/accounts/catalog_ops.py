@@ -12,7 +12,7 @@ from APP import db
 
 _ID = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
 MAX_NAME, MAX_CATEGORY = 120, 80
-_UNIQUE, _FOREIGN_KEY = "23505", "23503"
+_UNIQUE = "23505"
 
 
 class CatalogError(Exception):
@@ -91,10 +91,13 @@ def rename_space(user_id: str, space_id: str, name: str) -> None:
         raise CatalogError(404, "That workspace no longer exists.")
 
 
-def create_folder(user_id: str, folder_id: str, space_id: str, name: str) -> None:
+def create_folder(user_id: str, folder_id: str, space_id: str, name: str, document_ids: list[str] | None = None) -> None:
+    """Creates a folder and, in the same transaction, moves the given documents into it (a new folder made from a selection)."""
     folder_id, name, tenant = _id(folder_id), _name(name), _tenant(user_id)
+    ids = list(dict.fromkeys(document_ids or []))
     with db._connect() as conn:
         _require_space(conn, tenant, _id(space_id))
+        _require_documents(conn, tenant, ids)
         _insert_once(conn,
                      "INSERT INTO catalog_folders (tenant_id, folder_id, space_id, owner_id, name, sort_order) "
                      "SELECT ?, ?, ?, ?, ?, COALESCE(MAX(sort_order), -1) + 1 FROM catalog_folders WHERE tenant_id = ? AND space_id = ? "
@@ -102,17 +105,24 @@ def create_folder(user_id: str, folder_id: str, space_id: str, name: str) -> Non
                      (tenant, folder_id, space_id, user_id, name, tenant, space_id),
                      "SELECT 1 FROM catalog_folders WHERE tenant_id = ? AND folder_id = ? AND space_id = ? AND name = ?", (tenant, folder_id, space_id, name),
                      "A folder with that name already exists.")
+        for doc_id in ids:
+            conn.execute("INSERT INTO catalog_placements (tenant_id, document_id, space_id, folder_id, owner_id) VALUES (?, ?, ?, ?, ?) "
+                         "ON CONFLICT (tenant_id, document_id) DO UPDATE SET space_id = excluded.space_id, folder_id = excluded.folder_id",
+                         (tenant, doc_id, space_id, folder_id, user_id))
 
 
 def delete_folder(user_id: str, folder_id: str) -> bool:
+    """Deletes a folder. Its documents are kept: in the same transaction they move to the root of the folder's space."""
     tenant = _tenant(user_id)
     with db._connect() as conn:
-        try:
-            return conn.execute("DELETE FROM catalog_folders WHERE tenant_id = ? AND folder_id = ?", (tenant, folder_id)).rowcount == 1
-        except db.IntegrityError as exc:
-            if getattr(exc, "sqlstate", None) == _FOREIGN_KEY:
-                raise CatalogError(409, "The folder still holds documents.") from exc
-            raise
+        row = conn.execute("SELECT space_id FROM catalog_folders WHERE tenant_id = ? AND folder_id = ?", (tenant, folder_id)).fetchone()
+        if row is None:
+            return False
+        if row["space_id"] == _default_space(conn, tenant):          # the root of the default space needs no row
+            conn.execute("DELETE FROM catalog_placements WHERE tenant_id = ? AND folder_id = ?", (tenant, folder_id))
+        else:
+            conn.execute("UPDATE catalog_placements SET folder_id = NULL WHERE tenant_id = ? AND folder_id = ?", (tenant, folder_id))
+        return conn.execute("DELETE FROM catalog_folders WHERE tenant_id = ? AND folder_id = ?", (tenant, folder_id)).rowcount == 1
 
 
 def move_documents(user_id: str, space_id: str, folder_id: str | None, document_ids: list[str]) -> None:

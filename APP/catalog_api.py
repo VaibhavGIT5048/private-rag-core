@@ -23,7 +23,7 @@ CLIENT = "catalog-1"          # the value the new frontend sends in X-Citely-Cli
 def get_catalog(request: Request, current_user=Depends(get_current_user)) -> dict:
     user, tenant = current_user["id"], db._ws(current_user["id"])
     if tenant != user:
-        return {"mode": "server", "catalog": store.catalog_for(user, tenant)}
+        return {"mode": "server", "catalog": store.catalog_for(user, tenant), "profile_revision": store.read_profile(user)[1]}
     row = store.current(user)
     state = row["state"] if row else "pending"
     if state in ("pending", "failed") and store.switch_on() and request.headers.get("X-Citely-Client") == CLIENT:
@@ -31,7 +31,7 @@ def get_catalog(request: Request, current_user=Depends(get_current_user)) -> dic
         row = store.current(user)
         state = row["state"]
     if state == "verified":
-        return {"mode": "server", "catalog": store.catalog_for(user, tenant)}
+        return {"mode": "server", "catalog": store.catalog_for(user, tenant), "profile_revision": store.read_profile(user)[1]}
     if state == "migrating":
         return {"mode": "migrating"}
     return {"mode": "legacy", "migration": state, "error": (row or {}).get("error")}
@@ -71,6 +71,7 @@ class FolderIn(BaseModel):
     id: StrictStr
     space_id: StrictStr
     name: StrictStr
+    document_ids: list[StrictStr] = Field(default_factory=list, max_length=500)    # a folder made from a selection takes them with it
 
 
 class PlacementIn(BaseModel):
@@ -118,7 +119,7 @@ def rename_space(space_id: str, body: NameIn, current_user=Depends(get_current_u
 
 @router.post("/catalog/folders", dependencies=_organize())
 def create_folder(body: FolderIn, current_user=Depends(get_current_user)) -> dict:
-    _run(ops.create_folder, current_user["id"], body.id, body.space_id, body.name)
+    _run(ops.create_folder, current_user["id"], body.id, body.space_id, body.name, body.document_ids)
     return {"ok": True}
 
 

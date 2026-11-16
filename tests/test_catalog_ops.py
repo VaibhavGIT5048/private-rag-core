@@ -54,6 +54,20 @@ class Ops(World):
         self.assertEqual(self.folder(self.alice, "Reports", id="f-1").status_code, 200)
         self.assertEqual([(f["id"], f["name"]) for f in self.space(self.alice)["folders"]], [("f-1", "Reports")])
 
+    def test_a_folder_created_with_documents_takes_them_in_the_same_step_and_a_failure_leaves_neither(self):
+        body = {"id": "f-1", "space_id": "org", "name": "Reports", "document_ids": [self.doc]}
+        self.assertEqual(self.send(self.alice, "post", "/catalog/folders", body).status_code, 200)
+        self.assertEqual({d["id"]: d["folder"] for d in self.space(self.alice)["docs"]}, {self.doc: "f-1"})
+        bad = {"id": "f-2", "space_id": "org", "name": "Other", "document_ids": ["ghost"]}
+        self.assertEqual(self.send(self.alice, "post", "/catalog/folders", bad).status_code, 404)
+        self.assertEqual([f["id"] for f in self.space(self.alice)["folders"]], ["f-1"], "no empty folder was left behind")
+
+    def test_retrying_a_folder_that_already_took_its_documents_changes_nothing(self):
+        body = {"id": "f-1", "space_id": "org", "name": "Reports", "document_ids": [self.doc]}
+        self.send(self.alice, "post", "/catalog/folders", body)
+        self.assertEqual(self.send(self.alice, "post", "/catalog/folders", body).status_code, 200)
+        self.assertEqual(len(self.space(self.alice)["folders"]), 1)
+
     def test_the_same_id_and_name_again_is_a_retry_and_changes_nothing_a_different_name_is_refused(self):
         self.folder(self.alice, "Reports", id="f-1")
         self.assertEqual(self.folder(self.alice, "Reports", id="f-1").status_code, 200)
@@ -72,11 +86,24 @@ class Ops(World):
             self.assertEqual(self.send(self.alice, "post", "/catalog/folders", body).status_code, 422, body)
         self.assertEqual(self.folder(self.alice, "ok", space_id="no-such-space").status_code, 404)
 
-    def test_an_empty_folder_is_deleted_a_folder_with_documents_is_refused_and_a_missing_one_is_already_gone(self):
+    def test_deleting_a_folder_keeps_its_documents_and_moves_them_to_the_root_in_the_same_step(self):
         self.folder(self.alice, "Reports", id="f-1")
         self.send(self.alice, "put", "/catalog/placements", {"space_id": "org", "folder_id": "f-1", "document_ids": [self.doc]})
-        self.assertEqual(self.send(self.alice, "delete", "/catalog/folders/f-1").status_code, 409)
-        self.send(self.alice, "put", "/catalog/placements", {"space_id": "org", "folder_id": None, "document_ids": [self.doc]})
+        self.assertEqual(self.send(self.alice, "delete", "/catalog/folders/f-1").json(), {"deleted": True})
+        space = self.space(self.alice)
+        self.assertEqual(({d["id"]: d["folder"] for d in space["docs"]}, space["folders"]), ({self.doc: None}, []))
+        self.assertEqual(db_rows("SELECT COUNT(*) FROM catalog_placements WHERE tenant_id = ?", (self.alice,)), [(0,)])
+
+    def test_in_a_second_space_the_documents_of_a_deleted_folder_stay_in_that_space(self):
+        self.send(self.alice, "post", "/catalog/spaces", {"id": "sp-2", "name": "Research"})
+        self.folder(self.alice, "Papers", id="f-2", space_id="sp-2")
+        self.send(self.alice, "put", "/catalog/placements", {"space_id": "sp-2", "folder_id": "f-2", "document_ids": [self.doc]})
+        self.send(self.alice, "delete", "/catalog/folders/f-2")
+        self.assertEqual({d["id"]: d["folder"] for d in self.space(self.alice, space_id="sp-2")["docs"]}, {self.doc: None})
+        self.assertEqual(self.space(self.alice)["docs"], [], "the document did not move to another space")
+
+    def test_a_folder_that_is_already_gone_is_deleted_again_without_error(self):
+        self.folder(self.alice, "Reports", id="f-1")
         self.assertEqual(self.send(self.alice, "delete", "/catalog/folders/f-1").json(), {"deleted": True})
         self.assertEqual(self.send(self.alice, "delete", "/catalog/folders/f-1").json(), {"deleted": False})
 

@@ -61,6 +61,7 @@ class CatalogApi(World):
         self.assertEqual([f["name"] for f in space["folders"]], ["Reports"])
         self.assertEqual({d["id"]: d["folder"] for d in space["docs"]}, {self.doc: "f1"})
         self.assertEqual(body["catalog"]["profile"], {"name": "Alice"})
+        self.assertGreaterEqual(body["profile_revision"], 1, "the browser needs the profile's revision to save it")
         self.assertEqual(self.migration(), "verified")
         self.assertEqual(self.get(self.alice, NEW).json()["mode"], "server")           # and again: the same, nothing re-run
         self.assertEqual(self.get(self.alice).json()["mode"], "server")                # an old frontend is told the truth too

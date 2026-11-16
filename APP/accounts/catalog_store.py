@@ -68,7 +68,7 @@ WORKSPACE_TABLES = ("catalog_spaces", "catalog_folders", "catalog_collections", 
 MOVES = {("pending", "migrating"), ("migrating", "verified"), ("migrating", "failed"), ("failed", "migrating")}
 STALE_MINUTES = 10
 EMPTY = {"orgs": [{"id": catalog.DEFAULT_ORG, "name": "Personal", "spaces": [{"id": "org", "name": "My workspace", "docs": [], "folders": []}]}]}
-PROFILE_KEY = "profile"
+PROFILE_KEY = "person_profile"          # not "profile": the browser already reads a saved record of that name at start-up
 
 
 def _now() -> str:
