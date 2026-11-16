@@ -35,6 +35,9 @@ class PgCase(unittest.TestCase):
         self.schema = "t_" + uuid.uuid4().hex[:10]
         self.conn.execute(f"CREATE SCHEMA {self.schema}")
         self.conn.execute(f"SET search_path TO {self.schema}")
+        # The app binds a tenant on every transaction (APP/db.py _pg_transaction). A content row inserted with none is refused
+        # on purpose (tenant_id is NOT NULL, defaulting to the bound tenant), so a bare test connection binds one as well.
+        self.conn.execute("SELECT set_config('app.tenant_id', 'u1', false)")
         self.conn.commit()                                # else a rollback in cleanup undoes both
         self.addCleanup(self._drop)
 

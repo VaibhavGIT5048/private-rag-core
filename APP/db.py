@@ -67,6 +67,29 @@ CREATE TABLE IF NOT EXISTS password_reset_tokens (
     consumed_at TEXT
 );
 
+-- Epic 03 (docs/EPIC3-3.1-DESIGN.md). A personal workspace has the user's own id (no membership row: the user is its owner);
+-- team and org workspaces have their own ids and membership rows. Both tables are readable by their own user and written
+-- only in service mode (APP/rls.py), by the named functions in this module.
+CREATE TABLE IF NOT EXISTS workspaces (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('personal', 'team', 'org')),
+    name TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL CHECK (state IN ('provisioning', 'active', 'suspended', 'closed')),
+    created_by TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS memberships (
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+    user_id TEXT NOT NULL REFERENCES users(id),
+    role TEXT NOT NULL CHECK (role IN ('owner', 'admin', 'content_manager', 'member')),
+    state TEXT NOT NULL CHECK (state IN ('invited', 'active', 'removed')),
+    invited_at TEXT,
+    joined_at TEXT,
+    removed_at TEXT,
+    PRIMARY KEY (workspace_id, user_id)
+);
+
 CREATE TABLE IF NOT EXISTS documents (
     id TEXT PRIMARY KEY,
     owner_id TEXT NOT NULL REFERENCES users(id),
@@ -556,6 +579,41 @@ _MIGRATIONS = (
 )
 
 
+# The workspace that owns a row (Epic 03). owner_id keeps meaning "the user who created it" and keeps its foreign key; tenant_id
+# is the workspace. Added in four repeatable steps: the column, then its default (so a writer that omits it, such as the
+# previous image during a deploy or after a rollback, still gets the tenant the login bound), then a fill from owner_id for
+# rows that exist (a personal workspace's id is its user's id), then NOT NULL.
+TENANT_TABLES = ("documents", "answer_cache", "chat_turns", "annotations", "notes", "user_state", "storage_ledger",
+                 "storage_reservations", "evidence_files", "extraction_cache", "extraction_charges", "ingest_jobs",
+                 "question_requests")
+_TENANT_MIGRATIONS = tuple(
+    statement
+    for table in TENANT_TABLES
+    for statement in (
+        f"ALTER TABLE {table} ADD COLUMN tenant_id TEXT",
+        f"ALTER TABLE {table} ALTER COLUMN tenant_id SET DEFAULT current_setting('app.tenant_id', true)",
+        f"UPDATE {table} SET tenant_id = owner_id WHERE tenant_id IS NULL",
+        f"ALTER TABLE {table} ALTER COLUMN tenant_id SET NOT NULL",
+    )
+)
+# The keys the design needs once a workspace has two members, added NEXT to the old ones (expand). Code moves onto them in
+# later steps; the old keys are dropped in a later release, after the rollback window.
+_TENANT_KEYS = (
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_documents_id_tenant ON documents(id, tenant_id)",
+    "CREATE INDEX IF NOT EXISTS idx_chat_turns_tenant_conversation ON chat_turns(tenant_id, owner_id, conversation_id, created_at)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_notes_tenant_owner_conversation ON notes(tenant_id, owner_id, conversation_id)",
+    "CREATE INDEX IF NOT EXISTS idx_annotations_tenant_conversation ON annotations(tenant_id, owner_id, conversation_id)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_user_state_tenant_owner_key ON user_state(tenant_id, owner_id, key)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_question_requests_tenant_key ON question_requests(tenant_id, owner_id, client_key)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_ingest_jobs_tenant_live_key ON ingest_jobs(tenant_id, owner_id, client_key) "
+    "WHERE client_key IS NOT NULL AND status <> 'failed'",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_extraction_cache_tenant_key ON extraction_cache(tenant_id, cache_key)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_storage_ledger_tenant ON storage_ledger(tenant_id)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_answer_cache_tenant_owner_key ON answer_cache(tenant_id, owner_id, cache_key)",
+)
+_MIGRATIONS = _MIGRATIONS + _TENANT_MIGRATIONS + _TENANT_KEYS
+
+
 # Constraints added to tables that already exist. Idempotent. NOT VALID: rows saved before this are not re-checked, every new
 # or changed row is.
 _PG_CONSTRAINTS = (
@@ -587,6 +645,9 @@ def init_db() -> None:
         # An address that never entered its code never had an account in any
         # useful sense (it could not sign in), and no longer may hold a row.
         _delete_unverified_users(conn)
+        # Users that predate workspaces get their personal one. Idempotent, and access never depends on it (derived).
+        conn.execute("INSERT INTO workspaces (id, kind, name, state, created_by, created_at) "
+                     "SELECT id, 'personal', 'Personal', 'active', id, ? FROM users ON CONFLICT (id) DO NOTHING", (_now(),))
         _require_one_account_per_inbox(conn)
         conn.execute("DELETE FROM email_links WHERE expires_at < ?", (_now(),))
 
@@ -617,6 +678,14 @@ def get_user_by_identity(provider: str, provider_user_id: str) -> Row | None:
         ).fetchone()
 
 
+def _service_in(conn) -> None:
+    """Turns service mode on for the REST OF THIS TRANSACTION. Only the functions named in
+    tests/test_workspaces_schema.py (ServiceModeIsEnteredOnlyWhereAllowed) call it: workspaces and memberships are written
+    only in service mode, so a request can never enrol itself (APP/rls.py). The setting is transaction-local and set by
+    server code only, never from a request's input."""
+    conn.execute("SELECT set_config('app.service', 'on', true)")
+
+
 def create_user(email: str, *, password_hash: str | None = None, email_verified: bool = False, status: str = "approved") -> str:
     from APP.accounts.access_control import canonical_email
     user_id = _new_id()
@@ -625,6 +694,11 @@ def create_user(email: str, *, password_hash: str | None = None, email_verified:
             "INSERT INTO users (id, email, email_verified, password_hash, created_at, email_canonical, status, status_changed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (user_id, email, int(email_verified), password_hash, _now(), canonical_email(email), status, _now()),
         )
+        # The user and its personal workspace are one transaction, whichever path creates the user (sign-up, Google, GitHub).
+        # Personal membership is derived (the workspace id is the user's id), so no membership row is written.
+        _service_in(conn)
+        conn.execute("INSERT INTO workspaces (id, kind, name, state, created_by, created_at) VALUES (?, 'personal', 'Personal', 'active', ?, ?)",
+                     (user_id, user_id, _now()))
     return user_id
 
 
@@ -1677,6 +1751,8 @@ def _delete_unverified_users(conn: pg.Conn) -> int:
     for user_id in ids:
         for table in _USER_TABLES:
             conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
+        conn.execute("DELETE FROM memberships WHERE user_id = ?", (user_id,))     # init_db is the table owner: the rules do not apply
+        conn.execute("DELETE FROM workspaces WHERE id = ?", (user_id,))
         conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
     return len(ids)
 
@@ -2115,6 +2191,9 @@ def delete_user_rows(user_id: str) -> None:
         canonical = canonical_email(user["email"])
         conn.execute("DELETE FROM access_approvals WHERE email_canonical = ?", (canonical,))
         conn.execute("DELETE FROM email_links WHERE email_canonical = ?", (canonical,))
+        _service_in(conn)
+        conn.execute("DELETE FROM memberships WHERE user_id = ?", (user_id,))     # before the user (foreign key)
+        conn.execute("DELETE FROM workspaces WHERE id = ?", (user_id,))           # the personal workspace
         conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
 
 

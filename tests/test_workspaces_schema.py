@@ -1,0 +1,248 @@
+"""Epic 03, story 3.1, T3.1.1 and the first part of T3.1.4 (docs/EPIC3-3.1-DESIGN.md): workspaces and memberships exist on the server, every content table
+carries a tenant_id next to the creator's owner_id, the new keys are added next to the old ones, a user and its personal
+workspace are created and deleted together, and the new tables are written only in service mode.
+
+Nothing here changes what any request sees: a personal workspace's id is its user's id, so tenant_id equals owner_id for
+every row that exists. Runs against a real PostgreSQL: set CITELY_TEST_PG_URL."""
+import re
+import unittest
+from pathlib import Path
+
+from APP import db, rls
+from tests.test_rls import Rls, needs_server
+
+ROOT = Path(__file__).resolve().parent.parent
+GATED = ("workspaces", "memberships")
+
+
+def rows(sql, params=()):
+    with db._connect(owner=True) as conn:
+        return [tuple(r) for r in conn.execute(sql, params).fetchall()]
+
+
+@needs_server
+class NewTables(Rls):
+    def test_workspaces_and_memberships_exist_and_refuse_nonsense(self):
+        names = {r[0] for r in rows("SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema()")}
+        self.assertTrue({"workspaces", "memberships"} <= names)
+        with db.as_service():
+            with self.assertRaises(Exception):
+                with db._connect() as conn:
+                    conn.execute("INSERT INTO workspaces (id, kind, name, state, created_at) VALUES ('w', 'galaxy', 'x', 'active', 'now')")
+            with self.assertRaises(Exception):
+                with db._connect() as conn:
+                    conn.execute("INSERT INTO workspaces (id, kind, name, state, created_at) VALUES ('w', 'team', 'x', 'dreaming', 'now')")
+            with db._connect() as conn:
+                conn.execute("INSERT INTO workspaces (id, kind, name, state, created_at) VALUES ('w1', 'team', 'x', 'active', 'now')")
+            with self.assertRaises(Exception):
+                with db._connect() as conn:
+                    conn.execute("INSERT INTO memberships (workspace_id, user_id, role, state) VALUES ('w1', ?, 'emperor', 'active')", (self.a,))
+            with self.assertRaises(Exception):
+                with db._connect() as conn:
+                    conn.execute("INSERT INTO memberships (workspace_id, user_id, role, state) VALUES ('w1', ?, 'member', 'lurking')", (self.a,))
+
+    def test_a_member_row_is_unique_per_workspace_and_user(self):
+        with db.as_service():
+            with db._connect() as conn:
+                conn.execute("INSERT INTO workspaces (id, kind, name, state, created_at) VALUES ('w1', 'team', 'x', 'active', 'now')")
+                conn.execute("INSERT INTO memberships (workspace_id, user_id, role, state) VALUES ('w1', ?, 'owner', 'active')", (self.a,))
+            with self.assertRaises(Exception):
+                with db._connect() as conn:
+                    conn.execute("INSERT INTO memberships (workspace_id, user_id, role, state) VALUES ('w1', ?, 'member', 'active')", (self.a,))
+
+
+@needs_server
+class PersonalWorkspace(Rls):
+    def test_every_user_has_a_personal_workspace_named_by_the_users_id_and_no_membership_row(self):
+        for user in (self.a, self.b):
+            self.assertEqual(rows("SELECT kind, state, created_by FROM workspaces WHERE id = ?", (user,)), [("personal", "active", user)])
+            self.assertEqual(rows("SELECT COUNT(*) FROM memberships WHERE user_id = ?", (user,)), [(0,)])   # personal membership is derived
+
+    def test_users_that_predate_workspaces_get_one_and_a_second_start_changes_nothing(self):
+        with db._connect(owner=True) as conn:
+            conn.execute("DELETE FROM workspaces")
+        db.init_db()
+        db.init_db()
+        self.assertEqual(rows("SELECT id FROM workspaces WHERE kind = 'personal' ORDER BY id"), sorted([(self.a,), (self.b,)]))
+
+    def test_a_user_and_its_workspace_are_created_in_one_transaction(self):
+        with db.as_service():
+            before = rows("SELECT COUNT(*) FROM workspaces")[0][0]
+            with self.assertRaises(Exception):
+                db.create_user("a@example.invalid")          # the inbox is taken: the user insert fails
+        self.assertEqual(rows("SELECT COUNT(*) FROM workspaces")[0][0], before)    # and no workspace was left behind
+
+    def test_creating_a_user_works_in_a_request_with_service_mode_off(self):
+        # Sign-up completion has no bound user and the VM defaults service mode off; the workspace insert must still land.
+        token = db._service.set(False)
+        try:
+            user = db.create_user("late@example.invalid", email_verified=True)
+        finally:
+            db._service.reset(token)
+        self.assertEqual(rows("SELECT kind FROM workspaces WHERE id = ?", (user,)), [("personal",)])
+
+    def test_deleting_a_user_removes_the_workspace_and_any_memberships(self):
+        with db.as_service():
+            with db._connect() as conn:
+                conn.execute("INSERT INTO workspaces (id, kind, name, state, created_at) VALUES ('w1', 'team', 'x', 'active', 'now')")
+                conn.execute("INSERT INTO memberships (workspace_id, user_id, role, state) VALUES ('w1', ?, 'member', 'active')", (self.b,))
+            db.delete_user_rows(self.b)
+        self.assertEqual(rows("SELECT COUNT(*) FROM workspaces WHERE id = ?", (self.b,)), [(0,)])
+        self.assertEqual(rows("SELECT COUNT(*) FROM memberships WHERE user_id = ?", (self.b,)), [(0,)])
+        self.assertEqual(rows("SELECT COUNT(*) FROM users WHERE id = ?", (self.b,)), [(0,)])
+        self.assertEqual(rows("SELECT COUNT(*) FROM workspaces WHERE id = ?", (self.a,)), [(1,)])     # nobody else's
+
+    def test_a_deploy_with_an_unverified_user_present_still_starts_and_removes_that_user_and_its_workspace(self):
+        with db.as_service():
+            ghost = db.create_user("ghost@example.invalid")             # never verified, no documents
+            with db._connect() as conn:
+                conn.execute("INSERT INTO workspaces (id, kind, name, state, created_at) VALUES ('w1', 'team', 'x', 'active', 'now')")
+                conn.execute("INSERT INTO memberships (workspace_id, user_id, role, state) VALUES ('w1', ?, 'member', 'invited')", (ghost,))
+        db.init_db()                                                     # every deploy runs it, and deletes unverified users
+        self.assertEqual(rows("SELECT COUNT(*) FROM users WHERE id = ?", (ghost,)), [(0,)])
+        self.assertEqual(rows("SELECT COUNT(*) FROM workspaces WHERE id = ?", (ghost,)), [(0,)])
+        self.assertEqual(rows("SELECT COUNT(*) FROM memberships WHERE user_id = ?", (ghost,)), [(0,)])
+
+
+@needs_server
+class TenantColumn(Rls):
+    def test_every_content_table_has_a_not_null_tenant_id_with_a_default(self):
+        for table in db.TENANT_TABLES:
+            with self.subTest(table=table):
+                col = rows("SELECT is_nullable, column_default FROM information_schema.columns "
+                           "WHERE table_schema = current_schema() AND table_name = ? AND column_name = 'tenant_id'", (table,))
+                self.assertEqual(len(col), 1)
+                self.assertEqual(col[0][0], "NO")
+                self.assertIn("app.tenant_id", col[0][1])
+
+    def test_the_list_is_every_table_the_design_makes_workspace_or_private(self):
+        self.assertEqual(set(db.TENANT_TABLES), {
+            "documents", "answer_cache", "chat_turns", "annotations", "notes", "user_state", "storage_ledger",
+            "storage_reservations", "evidence_files", "extraction_cache", "extraction_charges", "ingest_jobs", "question_requests"})
+
+    def test_a_row_made_through_the_code_gets_its_creators_workspace(self):
+        self.assertEqual(rows("SELECT tenant_id FROM documents WHERE id = ?", (self.doc_a,)), [(self.a,)])
+        self.assertEqual(rows("SELECT tenant_id FROM documents WHERE id = ?", (self.doc_b,)), [(self.b,)])
+
+    def test_an_insert_that_omits_the_column_like_an_older_build_gets_the_bound_tenant(self):
+        with db.as_tenant(self.a):
+            with db._connect() as conn:
+                conn.execute("INSERT INTO user_state (owner_id, key, value, revision, updated_at) VALUES (?, 'k', 'v', 1, 'now')", (self.a,))
+        self.assertEqual(rows("SELECT tenant_id FROM user_state WHERE owner_id = ? AND key = 'k'", (self.a,)), [(self.a,)])
+
+    def test_rows_that_existed_before_the_column_are_filled_from_the_owner_and_a_rerun_changes_nothing(self):
+        with db._connect(owner=True) as conn:
+            conn.execute("ALTER TABLE documents DROP COLUMN tenant_id CASCADE")      # the schema as it was before this release
+        with db._connect(owner=True) as conn:
+            conn.execute("INSERT INTO documents (id, owner_id, filename, ingested_at) VALUES ('old', ?, 'old.pdf', 'now')", (self.a,))
+        db.init_db()
+        db.init_db()
+        self.assertEqual(rows("SELECT tenant_id FROM documents WHERE id = 'old'"), [(self.a,)])
+        self.assertEqual(rows("SELECT tenant_id FROM documents WHERE id = ?", (self.doc_b,)), [(self.b,)])
+
+    def test_nothing_is_dropped_the_creator_column_and_its_foreign_key_stay(self):
+        for table in ("documents", "chat_turns", "annotations", "notes", "user_state"):
+            self.assertEqual(rows("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = current_schema() "
+                                  "AND table_name = ? AND column_name = 'owner_id'", (table,)), [(1,)], table)
+        fks = {r[0] for r in rows("SELECT conname FROM pg_constraint WHERE contype = 'f'")}
+        self.assertIn("chat_turns_document_owner_fk", fks)
+
+
+@needs_server
+class NewKeysNextToOldOnes(Rls):
+    def indexes(self):
+        return {r[0]: r[1] for r in rows("SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = current_schema()")}
+
+    def test_the_tenant_keys_exist_and_the_old_ones_are_still_there(self):
+        idx = self.indexes()
+        new = {
+            "idx_documents_id_tenant": ("UNIQUE", "documents", "(id, tenant_id)"),
+            "idx_chat_turns_tenant_conversation": ("", "chat_turns", "(tenant_id, owner_id, conversation_id, created_at)"),
+            "idx_notes_tenant_owner_conversation": ("UNIQUE", "notes", "(tenant_id, owner_id, conversation_id)"),
+            "idx_annotations_tenant_conversation": ("", "annotations", "(tenant_id, owner_id, conversation_id)"),
+            "idx_user_state_tenant_owner_key": ("UNIQUE", "user_state", "(tenant_id, owner_id, key)"),
+            "idx_question_requests_tenant_key": ("UNIQUE", "question_requests", "(tenant_id, owner_id, client_key)"),
+            "idx_ingest_jobs_tenant_live_key": ("UNIQUE", "ingest_jobs", "(tenant_id, owner_id, client_key)"),
+            "idx_extraction_cache_tenant_key": ("UNIQUE", "extraction_cache", "(tenant_id, cache_key)"),
+            "idx_storage_ledger_tenant": ("UNIQUE", "storage_ledger", "(tenant_id)"),
+            "idx_answer_cache_tenant_owner_key": ("UNIQUE", "answer_cache", "(tenant_id, owner_id, cache_key)"),
+        }
+        for name, (kind, table, cols) in new.items():
+            with self.subTest(index=name):
+                self.assertIn(name, idx)
+                self.assertIn(cols, idx[name])
+                self.assertIn(table, idx[name])
+                self.assertEqual("UNIQUE" in idx[name], kind == "UNIQUE")
+        for old in ("idx_documents_id_owner", "idx_ingest_jobs_live_key", "idx_chat_turns_conversation", "idx_annotations_conversation"):
+            self.assertIn(old, idx, f"{old} is dropped only in the later contract release")
+
+
+@needs_server
+class GatedWrites(Rls):
+    """The design's section 2: memberships and workspaces are readable by their own user and written only in service mode."""
+
+    def test_a_request_cannot_enrol_itself_or_edit_a_membership(self):
+        with db.as_service():
+            with db._connect() as conn:
+                conn.execute("INSERT INTO workspaces (id, kind, name, state, created_at) VALUES ('w1', 'team', 'x', 'active', 'now')")
+                conn.execute("INSERT INTO memberships (workspace_id, user_id, role, state) VALUES ('w1', ?, 'owner', 'active')", (self.a,))
+        with db.as_tenant(self.b):                                            # service mode off: a normal request
+            with self.assertRaises(Exception):
+                with db._connect() as conn:
+                    conn.execute("INSERT INTO memberships (workspace_id, user_id, role, state) VALUES ('w1', ?, 'owner', 'active')", (self.b,))
+            with self.assertRaises(Exception):
+                with db._connect() as conn:
+                    conn.execute("INSERT INTO workspaces (id, kind, name, state, created_at) VALUES ('w2', 'team', 'mine', 'active', 'now')")
+        with db.as_tenant(self.a):
+            with db._connect() as conn:
+                changed = conn.execute("UPDATE memberships SET state = 'removed' WHERE user_id = ?", (self.a,)).rowcount
+                gone = conn.execute("DELETE FROM memberships WHERE user_id = ?", (self.a,)).rowcount
+            self.assertEqual((changed, gone), (0, 0))                         # even the owner of the row cannot change it in a request
+        self.assertEqual(rows("SELECT COUNT(*) FROM memberships"), [(1,)])
+
+    def test_a_request_sees_only_its_own_workspace_and_membership_rows(self):
+        with db.as_service():
+            with db._connect() as conn:
+                conn.execute("INSERT INTO workspaces (id, kind, name, state, created_at) VALUES ('w1', 'team', 'x', 'active', 'now')")
+                conn.execute("INSERT INTO memberships (workspace_id, user_id, role, state) VALUES ('w1', ?, 'member', 'active')", (self.a,))
+                conn.execute("INSERT INTO memberships (workspace_id, user_id, role, state) VALUES ('w1', ?, 'owner', 'active')", (self.b,))
+        with db.as_tenant(self.a), db._connect() as conn:
+            self.assertEqual([r[0] for r in conn.execute("SELECT user_id FROM memberships").fetchall()], [self.a])
+            self.assertEqual([r[0] for r in conn.execute("SELECT id FROM workspaces").fetchall()], [self.a])   # its personal one
+        with db.as_service(), db._connect() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM memberships").fetchone()[0], 2)
+
+    def test_with_no_tenant_nothing_is_visible(self):
+        self.assertEqual(self.ids("SELECT id FROM workspaces"), [])
+        self.assertEqual(self.ids("SELECT workspace_id FROM memberships"), [])
+
+    def test_the_new_tables_are_forced_and_classified(self):
+        for table in GATED:
+            self.assertIn(table, rls.TABLES)
+        with db.as_service(), db._connect(owner=True) as conn:
+            forced = {r[0] for r in conn.execute("SELECT relname FROM pg_class WHERE relrowsecurity AND relforcerowsecurity "
+                                                 "AND relnamespace = current_schema()::regnamespace").fetchall()}
+        self.assertTrue(set(GATED) <= forced)
+
+
+class ServiceModeIsEnteredOnlyWhereAllowed(unittest.TestCase):
+    """Service mode inside a request is the bypass. Writes to the gated tables happen only in these functions."""
+    ALLOWED = {"create_user", "delete_user_rows"}     # init_db runs as the table owner, which the rules do not apply to
+
+    def test_only_the_allow_listed_functions_enter_service_mode_inside_a_transaction(self):
+        source = (ROOT / "APP" / "db.py").read_text()
+        found = set()
+        for match in re.finditer(r"(?<!def )_service_in\(", source):       # calls, not the definition
+            found.add(re.findall(r"^def (\w+)\(", source[:match.start()], re.M)[-1])
+        self.assertEqual(found, self.ALLOWED)
+
+    def test_no_other_module_writes_the_gated_tables(self):
+        for path in (ROOT / "APP").rglob("*.py"):
+            if path.name == "db.py":
+                continue
+            text = path.read_text()
+            self.assertNotRegex(text, r"(INSERT INTO|UPDATE|DELETE FROM)\s+(workspaces|memberships)\b", str(path))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -23,7 +23,16 @@ CHILD = {
     "evidence_records": "EXISTS (SELECT 1 FROM evidence_regions p WHERE p.id = evidence_records.region_id)",
     "evidence_jobs": "EXISTS (SELECT 1 FROM evidence_files p WHERE p.document_id = evidence_jobs.document_id)",
 }
-TABLES = (*OWNED, *CHILD)
+# Epic 03 tables (docs/EPIC3-3.1-DESIGN.md, section 2). Readable by their own user, written ONLY in service mode: a request
+# can never enrol itself or edit a membership (proven in the Postgres harness). "Their own user" is the acting user, which is
+# the bound user when there is one and otherwise the tenant: the previous image binds only the tenant (the user's own id), so
+# it keeps working against these rules during a deploy and after a rollback.
+_ACTING = "COALESCE(NULLIF(current_setting('app.user_id', true), ''), current_setting('app.tenant_id', true))"
+GATED = {
+    "workspaces": f"id = {_ACTING}",
+    "memberships": f"user_id = {_ACTING}",
+}
+TABLES = (*OWNED, *CHILD, *GATED)
 # Named by user but read before anyone is logged in (sign-in, codes, resets) or by the admin pages, so they
 # cannot carry a tenant. Application checks guard them; a test fails if a new table is left out of both lists.
 IDENTITY = {"auth_identities", "otp_codes", "password_reset_tokens", "email_links", "trusted_browsers", "revoked_sessions", "events"}
@@ -38,9 +47,18 @@ def statements() -> list[str]:
         f"EXECUTE format('GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA %I TO {ROLE}', current_schema()); END $$",
     ]
     for table in TABLES:
+        out += [f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY", f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY"]
+        if table in GATED:
+            out += [f"DROP POLICY IF EXISTS tenant ON {table}", f"DROP POLICY IF EXISTS read_own ON {table}",
+                    f"DROP POLICY IF EXISTS write_service ON {table}", f"DROP POLICY IF EXISTS update_service ON {table}",
+                    f"DROP POLICY IF EXISTS delete_service ON {table}",
+                    f"CREATE POLICY read_own ON {table} FOR SELECT TO {ROLE} USING (({GATED[table]}) OR {_SERVICE})",
+                    f"CREATE POLICY write_service ON {table} FOR INSERT TO {ROLE} WITH CHECK ({_SERVICE})",
+                    f"CREATE POLICY update_service ON {table} FOR UPDATE TO {ROLE} USING ({_SERVICE}) WITH CHECK ({_SERVICE})",
+                    f"CREATE POLICY delete_service ON {table} FOR DELETE TO {ROLE} USING ({_SERVICE})"]
+            continue
         rule = f"({CHILD[table]})" if table in CHILD else f"({_TENANT} OR {_SERVICE})"
-        out += [f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY", f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY",
-                f"DROP POLICY IF EXISTS tenant ON {table}",
+        out += [f"DROP POLICY IF EXISTS tenant ON {table}",
                 f"CREATE POLICY tenant ON {table} FOR ALL TO {ROLE} USING {rule} WITH CHECK {rule}"]
     return out
 
