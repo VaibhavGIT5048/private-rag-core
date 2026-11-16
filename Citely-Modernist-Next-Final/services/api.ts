@@ -523,9 +523,12 @@ export function deleteDocument(documentId: string) {
 // Ingest + query
 // ---------------------------------------------------------------------------
 
-function ingestForm({ file, chunkSize, chunkOverlap, qualityThreshold, clientUploadId }: IngestParams) {
+function ingestForm({ file, chunkSize, chunkOverlap, qualityThreshold, clientUploadId, spaceId, folderId }: IngestParams) {
   const form = new FormData()
   if (clientUploadId) form.append('client_upload_id', clientUploadId)
+  // Where the document goes once it is ready (the server places it). An older server ignores both fields.
+  if (spaceId) form.append('space_id', spaceId)
+  if (folderId) form.append('folder_id', folderId)
   form.append('file', file)
   form.append('chunk_size', String(chunkSize))
   form.append('chunk_overlap', String(chunkOverlap))

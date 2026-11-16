@@ -34,6 +34,7 @@ async function setup(page: Page) {
     const docId = p.includes('/doc1/') || p.endsWith('/doc1') ? 'doc1' : p.includes('/doc9/') ? 'doc9' : p.match(/org:(doc\d)/)?.[1];
     if (p === '/health' || p === '/ready') return json({status: 'ok', ready: true, readiness: 'ready'});
     if (p === '/warmup') return json({status: 'warm'});
+    if (p === '/catalog') return json({mode: 'legacy', migration: 'pending', error: null});   // answered, so the browser logs no 404 for it
     if (p === '/me') return json({id: 'test-owner', email: 'test@example.com', status: 'approved', is_admin: false, privacy_policy_accepted: true, accepted_privacy_policy_version: '1.4'});   // the session is the cookie: the page asks who it is
     if (p === '/me/usage') return json({limited: false});
     if (p === '/me/presence') return route.fulfill({status: 204});

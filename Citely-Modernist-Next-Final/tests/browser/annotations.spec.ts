@@ -24,6 +24,7 @@ async function setup(page:Page,sources=[range('first',0,327),range('second',328,
   else if(path==='/me')data={id:'test-owner',email:'test@example.com',status:'approved',is_admin:false,privacy_policy_accepted: true, accepted_privacy_policy_version: '1.4'};
   else if(path==='/me/usage')data={limited:false};
   else if(path==='/me/presence')return route.fulfill({status:204});
+  else if(path==='/catalog'){status=404;data={detail:'Not Found'}}   // an older server: the workspace reads that as the browser-written catalog
   else throw Error('Unexpected API request '+path);
   await route.fulfill({status,contentType:'application/json',body:JSON.stringify(data)});
  });
