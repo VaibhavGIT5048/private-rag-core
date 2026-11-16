@@ -23,11 +23,11 @@ from APP.auth import get_current_user
 
 ROLES = ("owner", "admin", "content_manager", "member")
 ACTIONS = ("list_documents", "read_document", "download_original", "read_citation_passage", "ask", "use_private_chat",
-           "upload", "delete_document", "export", "manage_members", "manage_workspace")
+           "upload", "delete_document", "organize", "export", "manage_members", "manage_workspace")
 
 # role -> what it may do. The one place that says so; the tests are driven by it.
 _MEMBER = {"list_documents", "ask", "read_citation_passage", "use_private_chat"}                      # chat-only by default
-_CONTENT_MANAGER = _MEMBER | {"read_document", "download_original", "upload", "delete_document"}
+_CONTENT_MANAGER = _MEMBER | {"read_document", "download_original", "upload", "delete_document", "organize"}   # organize: folders, collections, placement, categories
 _ADMIN = set(ACTIONS) - {"manage_workspace"}
 CAPABILITIES: dict[str, set[str]] = {
     "owner": set(ACTIONS),

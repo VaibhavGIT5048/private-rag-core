@@ -35,6 +35,8 @@ from APP.security import environment as environment_guard
 from APP.parsers import ooxml_guard
 from APP.accounts import email_policy, presence, usage
 from APP.ops.health import DependencyMonitor
+from APP.accounts import catalog_store
+from APP import catalog_api
 from APP.accounts.authz import authorized
 from APP.accounts.demo_access import DemoRequest, deliver_demo_request, notify_admin_of_pending_account
 from APP.rag import originals
@@ -478,7 +480,8 @@ def create_app() -> FastAPI:
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
         allow_headers=["Content-Type", "Authorization", "X-Request-ID", "X-OpenAI-Api-Key", "X-Check-Token", "X-Dev-Key", "X-Session-Transport",
                        "X-Citely-Client",     # the admin console's sign-ins get the console's own cookie (auth.ADMIN_SESSION_COOKIE)
-                       "X-Citely-Workspace"],   # which workspace the request acts in (APP/accounts/authz.py)
+                       "X-Citely-Workspace",    # which workspace the request acts in (APP/accounts/authz.py)
+                       "X-Citely-Client"],      # the new frontend names itself; only it may start a catalog move (APP/catalog_api.py)
         # Lets the workspace tell a demo limit apart from a rate limit (both 429).
         expose_headers=["X-Citely-Limit", "X-Citely-Account", "X-Citely-Lock", "X-Request-ID"],
         # Every authenticated call needs a preflight, cached per address; the
@@ -1484,10 +1487,17 @@ def create_app() -> FastAPI:
         raw, revision = db.read_state(current_user["id"], key)
         return StateRecord(value=json.loads(raw) if raw is not None else None, revision=revision)
 
+    def _refuse_moved_catalog(key: str, user_id: str) -> None:
+        """The browser-written `catalog` record is read-only once a person's folders moved to the server (or are moving), and a team
+        has none. A tab still running the old frontend is told to reload; nothing it saves can overwrite the server catalog."""
+        if key == "catalog" and catalog_store.legacy_locked(user_id, db._ws(user_id)):
+            raise HTTPException(status_code=423, detail="Your folders moved to the new version of Citely. Reload this page.")
+
     @app.put("/state/{key:path}", response_model=StateWriteResult, dependencies=[Depends(authorized('use_private_chat'))])
     def write_state(
         key: str, payload: StateWriteRequest, current_user=Depends(get_current_user)
     ) -> StateWriteResult:
+        _refuse_moved_catalog(key, current_user["id"])
         if len(key) > MAX_STATE_KEY_LENGTH:
             raise HTTPException(status_code=422, detail="That workspace key is too long.")
         serialized = json.dumps(payload.value, separators=(",", ":"))
@@ -1507,6 +1517,7 @@ def create_app() -> FastAPI:
 
     @app.delete("/state/{key:path}", dependencies=[Depends(authorized('use_private_chat'))])
     def delete_state(key: str, current_user=Depends(get_current_user)) -> dict[str, bool]:
+        _refuse_moved_catalog(key, current_user["id"])
         return {"deleted": db.delete_state(current_user["id"], key)}
 
     # ----------------------------------------------------------------- #
@@ -1775,6 +1786,7 @@ def create_app() -> FastAPI:
         return [DocumentPage(**p) for p in pages]
 
     app.include_router(admin_api.router)
+    app.include_router(catalog_api.router)
     return app
 
 

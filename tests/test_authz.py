@@ -31,7 +31,7 @@ class CapabilityTable(unittest.TestCase):
     def test_the_default_member_is_chat_only(self):
         member = authz.CAPABILITIES["member"]
         self.assertEqual(member, {"list_documents", "ask", "read_citation_passage", "use_private_chat"})
-        for forbidden in ("upload", "delete_document", "download_original", "export", "manage_members", "manage_workspace", "read_document"):
+        for forbidden in ("upload", "delete_document", "download_original", "export", "manage_members", "manage_workspace", "read_document", "organize"):
             self.assertNotIn(forbidden, member)
 
     def test_roles_only_ever_grow_from_member_to_owner(self):
@@ -45,7 +45,7 @@ class CapabilityTable(unittest.TestCase):
 
     def test_a_content_manager_manages_content_but_not_people(self):
         cm = authz.CAPABILITIES["content_manager"]
-        self.assertTrue({"upload", "delete_document", "read_document", "download_original"} <= cm)
+        self.assertTrue({"upload", "delete_document", "read_document", "download_original", "organize"} <= cm)
         self.assertFalse({"manage_members", "manage_workspace"} & cm)
 
 

@@ -31,7 +31,7 @@ from APP.accounts import presence, usage
 from APP.ops.refreshing import Refreshing
 from APP.auth import generate_reset_token, get_current_user, hash_reset_token
 from APP.auth import email as mail
-from APP.accounts import demo_access
+from APP.accounts import catalog_store, demo_access
 from APP.accounts.account_access import mask_email
 from APP.accounts.demo_access import _send, approve_email
 from APP.rag import originals
@@ -243,6 +243,24 @@ def reset_today(request: Request, admin=Depends(require_admin)) -> dict:
     before = db.reset_daily_usage(usage.today())
     activity.record("admin.daily_reset", request=request, user=admin, detail={f"{k}_before": n for k, n in before.items()})
     return {"cleared": before, "shared": _shared_today()}
+
+
+class CatalogSwitch(BaseModel):
+    on: bool
+
+
+@router.get("/catalog-switch")
+def catalog_switch() -> dict:
+    """Whether people's folders may start moving to the server, and how many have moved."""
+    return {"on": catalog_store.switch_on(), "moved": catalog_store.moved_count()}
+
+
+@router.put("/catalog-switch")
+def set_catalog_switch(body: CatalogSwitch, request: Request, admin=Depends(require_admin)) -> dict:
+    if not catalog_store.set_switch(body.on):
+        raise HTTPException(status_code=409, detail="Some people's folders have already moved, so this cannot be turned off.")
+    activity.record("admin.catalog_switch", request=request, user=admin, detail={"on": body.on})
+    return {"on": body.on, "moved": catalog_store.moved_count()}
 
 
 class DeleteAccount(BaseModel):
