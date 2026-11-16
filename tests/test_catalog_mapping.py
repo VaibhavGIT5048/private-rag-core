@@ -60,6 +60,11 @@ class Plan(unittest.TestCase):
         self.assertEqual(plan["dropped"], {"in_flight": 1, "missing_documents": 1})
         self.assertNotIn("up", {p[0] for p in plan["placements"]})
 
+    def test_a_category_a_person_cleared_by_hand_stays_cleared(self):
+        source = legacy()
+        source["orgs"][0]["spaces"][0]["docs"][1].update(category="", categorySource="user")
+        self.assertEqual(rows_for(source)["categories"], {"d1": "Finance", "d2": ""})
+
     def test_the_profile_is_carried_over_untouched(self):
         self.assertEqual(rows_for()["profile"], {"name": "Asha", "compact": True})
 

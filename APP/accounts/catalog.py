@@ -78,8 +78,8 @@ def plan(record, owned: dict) -> dict:
                 raise CatalogShapeError(f"document {doc_id!r} is in folder {folder!r}, which does not exist")
             if folder is not None or space_id != default_space:
                 out["placements"].append((doc_id, space_id, folder))
-            if entry.get("category") and entry.get("categorySource") != "auto":
-                out["categories"][doc_id] = entry["category"]
+            if entry.get("categorySource") == "user" or (entry.get("category") and entry.get("categorySource") != "auto"):
+                out["categories"][doc_id] = entry.get("category") or ""      # "" is a category a person cleared by hand
         for c_pos, collection in enumerate(_list(space, "collections", f"space {space_id}")):
             _keys(collection, _COLLECTION, "a collection")
             out["collections"].append((space_id, collection["id"], collection["name"], c_pos))
@@ -136,7 +136,8 @@ def _comparable(record: dict, owned_ids: set) -> dict:
     for space in spaces:
         for entry in space.get("docs", []):
             if entry["id"] in owned_ids:
-                hand = entry.get("category") if entry.get("category") and entry.get("categorySource") != "auto" else None
+                is_hand = entry.get("categorySource") == "user" or (entry.get("category") and entry.get("categorySource") != "auto")
+                hand = (entry.get("category") or "") if is_hand else None
                 docs[entry["id"]] = (space["id"], entry.get("folder"), hand)
     for doc_id in owned_ids - set(docs):
         docs[doc_id] = (default_space, None, None)

@@ -696,6 +696,8 @@ def init_db() -> None:
             conn.execute(migration)      # repeatable: APP/pg.py turns ADD COLUMN into ADD COLUMN IF NOT EXISTS
         for statement in _PG_CONSTRAINTS:
             conn.execute(statement)
+        from APP.accounts.catalog_store import SCHEMA as CATALOG_SCHEMA
+        conn.executescript(CATALOG_SCHEMA)       # after the migrations: it references documents (id, tenant_id), which they add
         rls.apply(conn)
         from APP.accounts.access_control import canonical_email
         for row in conn.execute("SELECT id, email FROM users WHERE email_canonical IS NULL").fetchall():
@@ -1322,6 +1324,21 @@ def get_document(document_id: str, owner_id: str) -> Row | None:
         ).fetchone()
 
 
+def set_user_category_in(conn, document_id: str, tenant_id: str, label: str) -> bool:
+    """A person's own category for a document: a further way into `tagged`, from any state, next to the classifier's. The classifier
+    never overwrites it (its moves need `todo`) and the admin's retry never reaches it (it moves only failed and uncategorized).
+    An empty label is a category a person cleared by hand."""
+    return conn.execute(
+        "UPDATE documents SET category = ?, subcategory = NULL, category_label = ?, category_confidence = NULL, category_source = 'user', "
+        "category_state = 'tagged', categorized_at = ?, category_retry_at = NULL WHERE id = ? AND tenant_id = ?",
+        (label, label, _now(), document_id, tenant_id)).rowcount == 1
+
+
+def set_user_category(document_id: str, owner_id: str, label: str) -> bool:
+    with _connect() as conn:
+        return set_user_category_in(conn, document_id, _ws(owner_id), label)
+
+
 def storage_key(document_id: str, owner_id: str) -> str:
     """The name a document's files, index and caches are filed under: its WORKSPACE's id, never the uploader's, so removing
     an uploader can never take a team's files with them. For every document that exists today the workspace is the uploader's
@@ -1895,7 +1912,8 @@ ACCOUNT_STATUSES = ("pending", "approved", "declined", "suspended")
 # Tables holding one owner's data, child tables before their parents so a
 # delete never trips a foreign key.
 _OWNER_TABLES = ("annotations", "chat_turns", "answer_cache", "user_state", "usage_totals", "storage_reservations", "ingest_jobs",
-                 "question_requests",
+                 "question_requests", "catalog_collection_documents", "catalog_placements", "catalog_collections", "catalog_folders",
+                 "catalog_spaces", "catalog_migration",
                  "storage_ledger", "extraction_cache", "documents")
 _USER_TABLES = ("otp_codes", "password_reset_tokens", "auth_identities", "trusted_browsers", "revoked_sessions")
 
