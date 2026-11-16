@@ -477,7 +477,8 @@ def create_app() -> FastAPI:
         # browser's preflight fails before the request is ever sent.
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
         allow_headers=["Content-Type", "Authorization", "X-Request-ID", "X-OpenAI-Api-Key", "X-Check-Token", "X-Dev-Key", "X-Session-Transport",
-                       "X-Citely-Client"],     # the admin console's sign-ins get the console's own cookie (auth.ADMIN_SESSION_COOKIE)
+                       "X-Citely-Client",     # the admin console's sign-ins get the console's own cookie (auth.ADMIN_SESSION_COOKIE)
+                       "X-Citely-Workspace"],   # which workspace the request acts in (APP/accounts/authz.py)
         # Lets the workspace tell a demo limit apart from a rate limit (both 429).
         expose_headers=["X-Citely-Limit", "X-Citely-Account", "X-Citely-Lock", "X-Request-ID"],
         # Every authenticated call needs a preflight, cached per address; the

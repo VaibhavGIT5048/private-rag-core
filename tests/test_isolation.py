@@ -263,7 +263,9 @@ class TeamIsolation(World):
         self.team_world()
         response = self.call_in(self.gus, self.TEAM, "get", "/documents")
         self.assertEqual(response.status_code, 404)
-        self.assertEqual(response.json().get("code"), "workspace_unavailable")
+        self.assertEqual(response.json()["detail"], "Workspace not available.")
+        nonexistent = self.call_in(self.gus, "ws-no-such-thing", "get", "/documents")
+        self.assertEqual((response.status_code, response.json()["detail"]), (nonexistent.status_code, nonexistent.json()["detail"]))
 
     @pending("T3.1.4 (second part): private rows are the creator's inside a workspace")
     def test_a_private_chat_in_a_team_is_not_visible_to_a_teammate(self):

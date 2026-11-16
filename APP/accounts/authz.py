@@ -46,6 +46,7 @@ class Resource(NamedTuple):
 class Decision:
     allowed: bool
     reason: str = "ok"
+    tenant_id: str | None = None          # the workspace that decided it, when allowed
 
     @property
     def http_status(self) -> int:
@@ -75,17 +76,32 @@ def authorize(user_id: str, action: str, *, resource: Resource | None = None, te
         return _deny(user_id, action, kind, "workspace_unavailable")
     if action not in CAPABILITIES.get(role, ()):
         return _deny(user_id, action, kind, "role_lacks_action")
-    return Decision(True)
+    return Decision(True, tenant_id=tenant_id)
 
 
 def authorized(action: str, kind: str | None = None, param: str | None = None):
-    """A route dependency: the route needs `action` on the workspace that owns the `kind` named by path parameter `param`
-    (or on the caller's own workspace when it names none). Runs after the sign-in check, answers 404 on any refusal, and
-    carries what it declares so the route-coverage test can read it."""
+    """A route dependency: the route needs `action` in the workspace that owns the `kind` named by path parameter `param`,
+    or, when it names no resource, in the workspace the request names with the X-Citely-Workspace header (the caller's own
+    personal workspace when there is none). It checks, and only then BINDS (user, workspace) for the handler and the database
+    rules. It must stay `async def`: the binding is set in the request's own task, and a plain def would run in a thread with a
+    copy of the context and lose it. Any refusal is a 404: for a resource, "Not found"; for a named workspace, "Workspace not
+    available." (the same for one that does not exist and one the caller is not in). It carries what it declares so the
+    route-coverage test can read it."""
     async def dependency(request: Request, current_user=Depends(get_current_user)):
-        resource = Resource(kind, request.path_params[param]) if kind else None
-        decision = authorize(current_user["id"], action, resource=resource)
-        if not decision.allowed:
-            raise HTTPException(status_code=decision.http_status, detail="Not found")
+        user_id = current_user["id"]
+        requested = (request.headers.get("X-Citely-Workspace") or "").strip() or None
+        if kind:
+            decision = authorize(user_id, action, resource=Resource(kind, request.path_params[param]))
+            if decision.allowed and requested and requested != decision.tenant_id:
+                # Naming a different workspace than the one that owns the thing is a probe, not a switch.
+                db.record_denial(user_id, kind, action, "workspace_mismatch")
+                raise HTTPException(status_code=404, detail="Not found")
+            if not decision.allowed:
+                raise HTTPException(status_code=decision.http_status, detail="Not found")
+        else:
+            decision = authorize(user_id, action, tenant_id=requested or user_id)
+            if not decision.allowed:
+                raise HTTPException(status_code=decision.http_status, detail="Workspace not available." if requested else "Not found")
+        db.bind_workspace(user_id, decision.tenant_id)
     dependency.__authz__ = (action, kind, param)
     return dependency
