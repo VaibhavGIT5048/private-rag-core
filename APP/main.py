@@ -155,6 +155,9 @@ EVIDENCE_RATE_LIMIT = os.getenv("EVIDENCE_RATE_LIMIT", "20/hour")        # readi
 # above what the app itself sends: presence every 3 minutes, the shell every
 # minute, the admin console every 30 seconds.
 DEFAULT_RATE_LIMIT = os.getenv("DEFAULT_RATE_LIMIT", "300/minute;5000/hour")
+# Changing the folder catalog (and the person's own settings), and importing a whole bundle: tighter than the default, per person.
+CATALOG_WRITE_RATE_LIMIT = os.getenv("CATALOG_WRITE_RATE_LIMIT", "60/minute;600/hour")
+CATALOG_IMPORT_RATE_LIMIT = os.getenv("CATALOG_IMPORT_RATE_LIMIT", "10/minute;60/hour")
 LOGIN_RATE_LIMIT = os.getenv("LOGIN_RATE_LIMIT", "10/minute")
 PASSWORD_RESET_RATE_LIMIT = os.getenv("PASSWORD_RESET_RATE_LIMIT", "5/minute;20/hour")
 # New accounts per visitor address per day. Generous enough for a shared
@@ -411,6 +414,15 @@ def create_app() -> FastAPI:
                        and auth.SESSION_COOKIE in Request(scope).cookies)
     app.add_middleware(request_guard.DefaultLimit, rule=lambda: DEFAULT_RATE_LIMIT,
                        key=lambda scope: _rate_limit_key(Request(scope)))
+    _changes = ("POST", "PUT", "PATCH", "DELETE")
+    app.add_middleware(request_guard.DefaultLimit, rule=lambda: CATALOG_WRITE_RATE_LIMIT, name="catalog-write",
+                       key=lambda scope: _rate_limit_key(Request(scope)),
+                       applies=lambda scope: scope["method"] in _changes and (
+                           scope["path"].startswith("/catalog") or scope["path"] == "/me/profile"
+                           or (scope["path"].startswith("/documents/") and scope["path"].endswith("/category"))))
+    app.add_middleware(request_guard.DefaultLimit, rule=lambda: CATALOG_IMPORT_RATE_LIMIT, name="catalog-import",
+                       key=lambda scope: _rate_limit_key(Request(scope)),
+                       applies=lambda scope: scope["method"] == "POST" and scope["path"] == "/catalog/import")
     app.add_middleware(request_guard.DevKeyGate, key=lambda: os.getenv("DEV_API_KEY", ""))
 
     @app.middleware("http")
@@ -901,6 +913,7 @@ def create_app() -> FastAPI:
             except ValueError:
                 raise HTTPException(status_code=404, detail="Document not found") from None
             if db.get_document(document_id, current_user["id"]) is None:
+                db.record_denial(current_user["id"], "document", "ask", "unknown_document")    # a guess at an id counts toward the burst alert
                 raise HTTPException(status_code=404, detail="Document not found")
 
     def _claim_question(payload: QueryRequest, current_user) -> QueryResponse | None:

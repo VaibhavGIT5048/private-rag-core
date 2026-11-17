@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from typing import NamedTuple
 
 from fastapi import Depends, HTTPException, Request
+from starlette.concurrency import run_in_threadpool
 
 from APP import db
 from APP.auth import get_current_user
@@ -91,15 +92,17 @@ def authorized(action: str, kind: str | None = None, param: str | None = None):
         user_id = current_user["id"]
         requested = (request.headers.get("X-Citely-Workspace") or "").strip() or None
         if kind:
-            decision = authorize(user_id, action, resource=Resource(kind, request.path_params[param]))
+            # The check and the denial log are database work: in a worker thread, never on the event loop (one slow query would stop
+            # every other request). The binding below is set back in this coroutine, so it survives into the handler.
+            decision = await run_in_threadpool(authorize, user_id, action, resource=Resource(kind, request.path_params[param]))
             if decision.allowed and requested and requested != decision.tenant_id:
                 # Naming a different workspace than the one that owns the thing is a probe, not a switch.
-                db.record_denial(user_id, kind, action, "workspace_mismatch")
+                await run_in_threadpool(db.record_denial, user_id, kind, action, "workspace_mismatch")
                 raise HTTPException(status_code=404, detail="Not found")
             if not decision.allowed:
                 raise HTTPException(status_code=decision.http_status, detail="Not found")
         else:
-            decision = authorize(user_id, action, tenant_id=requested or user_id)
+            decision = await run_in_threadpool(authorize, user_id, action, tenant_id=requested or user_id)
             if not decision.allowed:
                 raise HTTPException(status_code=decision.http_status, detail="Workspace not available." if requested else "Not found")
         if action == "upload" and decision.tenant_id != user_id:

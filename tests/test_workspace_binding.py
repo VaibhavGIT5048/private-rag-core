@@ -36,6 +36,10 @@ def probe_app():
     def on_a_document(document_id: str, _=Depends(authz.authorized("read_citation_passage", "document", "document_id"))):
         return {"tenant": db._tenant.get(), "user": db._user.get()}
 
+    @app.get("/ping")
+    async def ping():
+        return {"ok": True}
+
     @app.get("/probe-upload")
     def needs_a_role(_=Depends(authz.authorized("upload"))):
         return {"tenant": db._tenant.get()}
@@ -118,6 +122,26 @@ class Binding(Rls):
         with db._connect(owner=True) as conn:
             rows = [tuple(r) for r in conn.execute("SELECT actor_id, resource_type, action, reason FROM denials").fetchall()]
         self.assertEqual(rows, [(self.outsider, "workspace", "list_documents", "not_a_member")])
+
+    def test_a_slow_permission_check_does_not_stop_the_server_answering_other_requests(self):
+        """The check does database work. Run on the event loop it would freeze every other request for as long as it takes."""
+        import threading
+        import time
+        real = authz.authorize
+
+        def slow(*args, **kwargs):
+            time.sleep(0.7)
+            return real(*args, **kwargs)
+        headers = {"Authorization": "Bearer " + auth.create_access_token(self.member, db.get_user_by_id(self.member)["token_version"])}
+        with mock.patch.object(authz, "authorize", slow), TestClient(probe_app()) as client:
+            worker = threading.Thread(target=lambda: client.get("/probe", headers=headers))
+            worker.start()
+            time.sleep(0.15)                                    # the slow check is now running
+            started = time.perf_counter()
+            self.assertEqual(client.get("/ping").status_code, 200)
+            answered_in = time.perf_counter() - started
+            worker.join(10)
+        self.assertLess(answered_in, 0.35, f"another request waited {answered_in:.2f}s behind the permission check")
 
     def test_the_header_is_allowed_through_cors(self):
         from APP.main import app

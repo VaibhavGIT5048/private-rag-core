@@ -87,16 +87,21 @@ class CookieCsrf:
 
 
 class DefaultLimit:
-    def __init__(self, app, *, rule: Callable[[], str], key: Callable[[Scope], str]):
-        self.app, self.rule, self.key = app, rule, key
+    """An allowance per caller. By default it covers every route ("all-routes"); with `applies` it covers only the requests that
+    function accepts, counted under its own `name`, so a tighter allowance for some routes is separate from the general one."""
+
+    def __init__(self, app, *, rule: Callable[[], str], key: Callable[[Scope], str], name: str = "all-routes",
+                 applies: Callable[[Scope], bool] | None = None):
+        self.app, self.rule, self.key, self.name, self.applies = app, rule, key, name, applies
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or scope["method"] == "OPTIONS" or scope["path"] in UNLIMITED_PATHS:
+        if (scope["type"] != "http" or scope["method"] == "OPTIONS" or scope["path"] in UNLIMITED_PATHS
+                or (self.applies is not None and not self.applies(scope))):
             return await self.app(scope, receive, send)
         key = self.key(scope)
         try:
             # Every window is counted, so a caller over the hourly allowance cannot keep using the per-minute one.
-            allowed = all([throttle.take(str(item), "all-routes", key) for item in parse_many(self.rule())])
+            allowed = all([throttle.take(str(item), self.name, key) for item in parse_many(self.rule())])
         except Exception:  # noqa: BLE001 — the limits store is down: refuse visibly, never let the request through unlimited
             logger.exception("limits_store_error")
             metrics.incr("limits_store.error")

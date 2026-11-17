@@ -56,6 +56,8 @@ def _run(action, *args):
     try:
         return action(*args)
     except ops.CatalogError as exc:
+        if exc.status == 404 and exc.message == "Document not found":
+            db.record_denial(args[0], "document", "organize", "unknown_document")      # a guess at an id counts toward the burst alert
         raise HTTPException(status_code=exc.status, detail=exc.message) from exc
 
 
