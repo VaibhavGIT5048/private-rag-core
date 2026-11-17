@@ -55,10 +55,14 @@ CREATE TABLE IF NOT EXISTS catalog_placements (
     FOREIGN KEY (tenant_id, space_id) REFERENCES catalog_spaces (tenant_id, space_id) ON DELETE CASCADE,
     FOREIGN KEY (tenant_id, folder_id) REFERENCES catalog_folders (tenant_id, folder_id)
 );
--- A name is unique inside its space (a workspace's spaces, a space's folders and collections), whatever its case.
-CREATE UNIQUE INDEX IF NOT EXISTS idx_catalog_spaces_name ON catalog_spaces (tenant_id, lower(name));
-CREATE UNIQUE INDEX IF NOT EXISTS idx_catalog_folders_name ON catalog_folders (tenant_id, space_id, lower(name));
-CREATE UNIQUE INDEX IF NOT EXISTS idx_catalog_collections_name ON catalog_collections (tenant_id, space_id, lower(name));
+-- A name is unique inside its space (a workspace's spaces, a space's folders and collections), compared composed (NFKC) and lowercased,
+-- so a lookalike spelling is the same name. The new indexes are made before the old ones are dropped.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_catalog_spaces_name_nfkc ON catalog_spaces (tenant_id, lower(normalize(name, NFKC)));
+CREATE UNIQUE INDEX IF NOT EXISTS idx_catalog_folders_name_nfkc ON catalog_folders (tenant_id, space_id, lower(normalize(name, NFKC)));
+CREATE UNIQUE INDEX IF NOT EXISTS idx_catalog_collections_name_nfkc ON catalog_collections (tenant_id, space_id, lower(normalize(name, NFKC)));
+DROP INDEX IF EXISTS idx_catalog_spaces_name;
+DROP INDEX IF EXISTS idx_catalog_folders_name;
+DROP INDEX IF EXISTS idx_catalog_collections_name;
 -- One row per person: whether they are on the server catalog. The only owner of that fact.
 CREATE TABLE IF NOT EXISTS catalog_migration (
     owner_id TEXT PRIMARY KEY REFERENCES users(id),
@@ -70,6 +74,7 @@ WORKSPACE_TABLES = ("catalog_spaces", "catalog_folders", "catalog_collections", 
 MOVES = {("pending", "migrating"), ("migrating", "verified"), ("migrating", "failed"), ("failed", "migrating")}
 STALE_MINUTES = 10
 EMPTY = {"orgs": [{"id": catalog.DEFAULT_ORG, "name": "Personal", "spaces": [{"id": "org", "name": "My workspace", "docs": [], "folders": []}]}]}
+DEFAULT_SPACE_ID, DEFAULT_SPACE_NAME = "org", "My workspace"
 PROFILE_KEY = "person_profile"          # not "profile": the browser already reads a saved record of that name at start-up
 
 
@@ -169,8 +174,8 @@ def write_rows(tenant_id: str, owner_id: str, plan: dict) -> None:
 def ensure_default_space(tenant_id: str, owner_id: str) -> None:
     """A workspace that has never had a catalog (a new team) starts with the one default space. Idempotent."""
     with db._connect() as conn:
-        conn.execute("INSERT INTO catalog_spaces (tenant_id, space_id, owner_id, name, sort_order) VALUES (?, 'org', ?, 'My workspace', 0) "
-                     "ON CONFLICT (tenant_id, space_id) DO NOTHING", (tenant_id, owner_id))
+        conn.execute("INSERT INTO catalog_spaces (tenant_id, space_id, owner_id, name, sort_order) VALUES (?, ?, ?, ?, 0) "
+                     "ON CONFLICT (tenant_id, space_id) DO NOTHING", (tenant_id, DEFAULT_SPACE_ID, owner_id, DEFAULT_SPACE_NAME))
 
 
 # ---- the person's profile (the same in every workspace) -----------------------------------------------------------------
@@ -188,8 +193,9 @@ def write_profile(user_id: str, profile: dict, expected_revision: int) -> int | 
 # ---- reading the catalog in the browser's shape ---------------------------------------------------------------------------
 def catalog_for(user_id: str, tenant_id: str) -> dict:
     """The catalog of the workspace the request is bound to, in the shape the browser reads."""
-    ensure_default_space(tenant_id, user_id)
     rows = read_rows(tenant_id)
+    if not rows["spaces"]:                                     # a read writes nothing: a workspace nobody has organized yet shows the default space
+        rows["spaces"] = [(DEFAULT_SPACE_ID, DEFAULT_SPACE_NAME, 0)]
     rows["profile"] = read_profile(user_id)[0]
     documents = [dict(r) for r in db.list_documents(user_id)]
     return catalog.rebuild(rows, documents)

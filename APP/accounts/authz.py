@@ -63,7 +63,7 @@ def authorize(user_id: str, action: str, *, resource: Resource | None = None, te
     if action not in ACTIONS:
         return _deny(user_id, str(action)[:60], kind, "unknown_action")
     if resource is not None:
-        tenant_id = db.resource_tenant(resource.kind, resource.id)
+        tenant_id = None if "\x00" in resource.id else db.resource_tenant(resource.kind, resource.id)      # a NUL cannot be stored, so it names nothing
         if tenant_id is None:
             return _deny(user_id, action, kind, "not_found")
     elif tenant_id is None:

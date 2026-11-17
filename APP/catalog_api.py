@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import json
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Path, Request
 from pydantic import BaseModel, Field, StrictStr
 
 from APP import db
@@ -16,6 +18,7 @@ from APP.accounts.authz import authorized
 from APP.auth import get_current_user
 
 router = APIRouter(tags=["catalog"])
+PathId = Annotated[str, Path(pattern=r"^[^\x00]+$")]   # an id the old browser wrote may be odd, but a NUL byte is not storable: a 422, not a 500
 CLIENT = "catalog-1"          # the value the new frontend sends in X-Citely-Client; an old build sends nothing
 
 
@@ -136,7 +139,7 @@ def create_space(body: SpaceIn, current_user=Depends(get_current_user)) -> dict:
 
 
 @router.patch("/catalog/spaces/{space_id}", dependencies=_organize())
-def rename_space(space_id: str, body: NameIn, current_user=Depends(get_current_user)) -> dict:
+def rename_space(space_id: PathId, body: NameIn, current_user=Depends(get_current_user)) -> dict:
     _run(ops.rename_space, current_user["id"], space_id, body.name)
     return {"ok": True}
 
@@ -148,7 +151,7 @@ def create_folder(body: FolderIn, current_user=Depends(get_current_user)) -> dic
 
 
 @router.delete("/catalog/folders/{folder_id}", dependencies=_organize())
-def delete_folder(folder_id: str, current_user=Depends(get_current_user)) -> dict:
+def delete_folder(folder_id: PathId, current_user=Depends(get_current_user)) -> dict:
     return {"deleted": _run(ops.delete_folder, current_user["id"], folder_id)}
 
 
@@ -165,19 +168,19 @@ def create_collection(body: CollectionIn, current_user=Depends(get_current_user)
 
 
 @router.put("/catalog/collections/{collection_id}", dependencies=_organize())
-def update_collection(collection_id: str, body: CollectionEdit, current_user=Depends(get_current_user)) -> dict:
+def update_collection(collection_id: PathId, body: CollectionEdit, current_user=Depends(get_current_user)) -> dict:
     _run(ops.update_collection, current_user["id"], collection_id, body.name, body.document_ids)
     return {"ok": True}
 
 
 @router.post("/catalog/collections/{collection_id}/documents", dependencies=_organize())
-def add_to_collection(collection_id: str, body: DocumentsIn, current_user=Depends(get_current_user)) -> dict:
+def add_to_collection(collection_id: PathId, body: DocumentsIn, current_user=Depends(get_current_user)) -> dict:
     _run(ops.add_to_collection, current_user["id"], collection_id, body.document_ids)
     return {"ok": True}
 
 
 @router.delete("/catalog/collections/{collection_id}", dependencies=_organize())
-def delete_collection(collection_id: str, current_user=Depends(get_current_user)) -> dict:
+def delete_collection(collection_id: PathId, current_user=Depends(get_current_user)) -> dict:
     return {"deleted": _run(ops.delete_collection, current_user["id"], collection_id)}
 
 
