@@ -6,17 +6,11 @@ document is a 404, and the id the caller supplies is the retry key: sending the 
 Who may call them (`organize`) and whether the person is on the server catalog are decided in the routes."""
 from __future__ import annotations
 
-import re
-import unicodedata
-
 from APP import db
 from APP.accounts import catalog
 
-_ID = re.compile(r"[A-Za-z0-9_.:-]{1,64}")        # matched with fullmatch: `$` would also accept a trailing newline
-MAX_NAME, MAX_CATEGORY = 120, 80
+MAX_NAME, MAX_CATEGORY = catalog.MAX_NAME, catalog.MAX_CATEGORY      # the rules live in catalog.py: the move repairs an old record with the same ones
 _UNIQUE, _FOREIGN_KEY = "23505", "23503"
-_UNSAFE = {"Cc", "Cf", "Cs", "Zl", "Zp"}            # control, format (zero-width, direction marks), surrogate, line and paragraph separators
-_BLANK = {0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800}   # letters and symbols that draw nothing: Hangul fillers, braille blank
 
 
 class CatalogError(Exception):
@@ -26,36 +20,28 @@ class CatalogError(Exception):
 
 
 def _id(value) -> str:
-    if not isinstance(value, str) or not _ID.fullmatch(value) or not value.strip("."):      # "." and ".." are path segments in a URL
+    if not catalog.valid_id(value):
         raise CatalogError(422, "That id is not valid.")
     return value
 
 
 def _text(value, limit: int) -> str | None:
-    """The text trimmed and composed (NFC), or None when it is not text, too long, or holds a control, format or separator character."""
-    if not isinstance(value, str):
-        return None
-    text = unicodedata.normalize("NFC", value.strip())
-    if len(text) > limit or any(unicodedata.category(c) in _UNSAFE for c in text):
-        return None
-    return text
-
-
-def _visible(text: str) -> bool:
-    return any(unicodedata.category(c)[0] in "LNPS" and ord(c) not in _BLANK for c in text)
+    """The text trimmed and composed (NFC), or None when it is not text, too long, or holds a control, format or separator character
+    (a zero-width joiner or non-joiner is kept only between two visible characters)."""
+    return catalog.clean_text(value, limit)
 
 
 def _name(value, limit: int = MAX_NAME) -> str:
     """Whether two names are the same is decided by the unique indexes, on the name composed (NFKC) and lowercased."""
     text = _text(value, limit)
-    if not text or not _visible(text):
+    if not text or not catalog.visible(text):
         raise CatalogError(422, f"A name is required, up to {limit} characters, on one line.")
     return text
 
 
 def _label(value) -> str:
     text = _text(value, MAX_CATEGORY)
-    if text is None or (text and not _visible(text)):
+    if text is None or (text and not catalog.visible(text)):
         raise CatalogError(422, f"A category is text of up to {MAX_CATEGORY} characters.")
     return text
 

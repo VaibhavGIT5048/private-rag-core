@@ -229,6 +229,8 @@ def migrate(user_id: str) -> str:
             with db._connect() as conn:                       # ONE transaction: all of it, or none of it
                 owned = {d["id"]: d for d in db.list_documents(user_id, conn)}
                 plan = catalog.plan(record, owned)
+                if plan["repairs"]:
+                    logger.info("catalog_move_repaired", repairs=plan["repairs"])      # how many, never which name or id
                 write_rows(user_id, user_id, plan, conn)
                 stored, stored_revision = read_profile(user_id, conn)
                 if stored != plan["profile"] and write_profile(user_id, plan["profile"], stored_revision, conn) is None:
