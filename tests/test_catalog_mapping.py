@@ -118,6 +118,17 @@ class Plan(unittest.TestCase):
             rows_for(source)
 
 
+class RepeatedMembers(unittest.TestCase):
+    def test_a_collection_that_lists_the_same_document_twice_keeps_it_once_in_its_first_place_and_the_move_verifies(self):
+        source = legacy()
+        source["orgs"][0]["spaces"][0]["collections"][0]["documentIds"] = ["d2", "d1", "d2", "d1", "d2"]
+        plan = catalog.plan(source, OWNED)
+        self.assertEqual(plan["collection_documents"], [("c1", "d2", 0), ("c1", "d1", 1)])
+        documents = [{"id": i, "filename": f"{i}.pdf", "pages": 2, "ingested_at": f"2026-11-0{n}T00:00:00+00:00", "category_label": None,
+                      "category_source": None, "original_bytes": None} for n, i in enumerate(("d1", "d2", "d3"), 1)]
+        self.assertEqual(catalog.verify(source, catalog.rebuild(plan, documents), OWNED), [])
+
+
 class RoundTrip(unittest.TestCase):
     def documents(self):
         return [{"id": i, "filename": f"{i}.pdf", "pages": 2, "ingested_at": f"2026-11-0{n}T00:00:00+00:00", "category_label": None,

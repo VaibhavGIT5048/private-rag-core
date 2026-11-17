@@ -287,7 +287,7 @@ def plan(record, owned: dict) -> dict:
                     raise CatalogShapeError("a document has two different categories in two spaces")
         for c_pos, collection in enumerate(space["collections"]):
             out["collections"].append((space_id, collection["id"], collection["name"], c_pos))
-            ids = [i for i in _list(collection, "documentIds", "a collection") if i in owned]
+            ids = list(dict.fromkeys(i for i in _list(collection, "documentIds", "a collection") if i in owned))      # a document twice in one collection is kept once, in its first place
             out["collection_documents"].extend((collection["id"], doc_id, pos) for pos, doc_id in enumerate(ids))
     return out
 
@@ -351,7 +351,7 @@ def _comparable(record: dict, owned_ids: set) -> dict:
     return {
         "spaces": [(s["id"], s["name"]) for s in spaces],
         "folders": {s["id"]: [(f["id"], f["name"]) for f in s.get("folders", [])] for s in spaces},
-        "collections": {s["id"]: [(c["id"], c["name"], [i for i in c.get("documentIds", []) if i in owned_ids]) for c in s.get("collections", [])] for s in spaces},
+        "collections": {s["id"]: [(c["id"], c["name"], list(dict.fromkeys(i for i in c.get("documentIds", []) if i in owned_ids))) for c in s.get("collections", [])] for s in spaces},
         "docs": docs, "categories": categories, "profile": dict(record.get("profile") or {}),
     }
 
