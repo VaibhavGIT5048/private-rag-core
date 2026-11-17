@@ -7,7 +7,7 @@ from unittest import mock
 from urllib.parse import quote
 
 from APP import db
-from APP.accounts import catalog_ops as ops
+from APP.accounts import catalog, catalog_ops as ops
 from APP.accounts import catalog_store as store
 from tests.test_isolation import World
 
@@ -55,6 +55,57 @@ class Hygiene(World):
         for bad in ("​", "a‮b", "a b", "x" * 81, "ㅤ", "​" * 10, 5, None):
             with self.subTest(label=repr(bad)), self.assertRaises(ops.CatalogError):
                 ops._label(bad)
+
+    JOINED = {"family": "\U0001F468\u200d\U0001F469\u200d\U0001F467", "profession": "\U0001F469\u200d\u2695\ufe0f",
+              "skin tone": "\U0001F468\U0001F3FD\u200d\U0001F4BB", "flag": "\U0001F3F3\ufe0f\u200d\U0001F308",
+              "heart on fire": "\u2764\ufe0f\u200d\U0001F525", "Persian": "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645",
+              "Hindi conjunct": "\u0915\u094d\u200d\u0937", "in a sentence": "Team \U0001F469\u200d\U0001F4BB 2026"}
+
+    def test_a_joiner_between_two_visible_characters_is_accepted_in_a_name_and_a_label(self):
+        for what, good in self.JOINED.items():
+            with self.subTest(what=what):
+                self.assertEqual(ops._name(good), good)
+                self.assertEqual(ops._label(good), good)
+
+    def test_a_joiner_at_the_start_or_end_doubled_or_next_to_a_space_is_refused(self):
+        z, n = "\u200d", "\u200c"
+        for bad in (z + "a", "a" + z, n + "a", "a" + n, "a" + z + z + "b", "a" + n + n + "b", "a" + z + n + "b", "a " + z + "b", "a" + z + " b",
+                    "a\u00a0" + n + "b", z, n, "\U0001F469" + z, "a" + z + "\u200b" + "b", "a" + z + "\ufe0f", "\ufe0f" + z + "a", "a" + z + "\u0301b"):
+            with self.subTest(name=repr(bad)):
+                with self.assertRaises(ops.CatalogError):
+                    ops._name(bad)
+                with self.assertRaises(ops.CatalogError):
+                    ops._label(bad)
+
+    def test_every_other_format_character_stays_refused_even_next_to_visible_ones(self):
+        for bad in ("a\u200bb", "a\u2060b", "a\ufeffb", "a\u200eb", "a\u200fb", "a\u202ab", "a\u2066b", "a\u00adb", "a\u180eb", "a\U000E0041b"):
+            with self.subTest(name=repr(bad)), self.assertRaises(ops.CatalogError):
+                ops._name(bad)
+
+    def test_a_joined_name_is_stored_unchanged_and_the_length_limit_counts_every_code_point(self):
+        family = self.JOINED["family"]
+        self.assertEqual(self.folder(family, id="fam").status_code, 200)
+        self.assertEqual(rows("SELECT name FROM catalog_folders WHERE folder_id = 'fam'"), [(family,)])
+        self.assertEqual(self.folder("\u0645\u200c" * 60 + "\u0645", id="long").status_code, 422, "121 code points")
+        self.assertEqual(self.folder("\u0645\u200c" * 59 + "\u0645x", id="ok120").status_code, 200)
+
+    def test_a_joiner_does_not_make_a_lookalike_the_same_name_to_the_database_so_the_plan_does_not_either(self):
+        self.assertEqual(self.folder("ab", id="plain").status_code, 200)
+        self.assertEqual(self.folder("a\u200cb", id="joined").status_code, 200)
+        self.assertNotEqual(catalog.name_key("ab"), catalog.name_key("a\u200cb"))
+
+    def test_the_plans_name_key_is_the_databases_unique_index_key(self):
+        """The plan numbers duplicates by `catalog.name_key`; a clash it misses would fail on the index and strand the person."""
+        chars = [chr(i) for i in range(0x20, 0x30000) if not 0xD800 <= i < 0xE000 and unicodedata.category(chr(i)) != "Cn"]
+        samples = ["Stra\u00dfe", "STRASSE", "\u03a3\u03a3", "\u03b1\u03c2", "\u0130stanbul", "\ufb01le", "\uff32eports", "\u212b", "A\u030a",
+                   "\u01c5", "a\u200db", "\U0001F469\u200d\U0001F4BB"]
+        wrong = []
+        with db._connect(owner=True) as conn:
+            for start in range(0, len(chars), 20000):
+                chunk = chars[start:start + 20000] + (samples if start == 0 else [])
+                got = conn.execute("SELECT lower(normalize(t, NFKC)) FROM unnest(?::text[]) WITH ORDINALITY AS u(t, n) ORDER BY n", (chunk,)).fetchall()
+                wrong += [(hex(ord(c[0])), catalog.name_key(c), g[0]) for c, g in zip(chunk, got) if catalog.name_key(c) != g[0]]
+        self.assertEqual(wrong, [])
 
     # ---- names (stored) -----------------------------------------------------------------------------------------------------
     def test_a_name_that_is_the_same_after_normalising_and_lowercasing_is_a_duplicate_in_every_kind(self):
