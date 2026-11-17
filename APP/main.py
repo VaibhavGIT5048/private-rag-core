@@ -36,6 +36,7 @@ from APP.parsers import ooxml_guard
 from APP.accounts import email_policy, presence, usage
 from APP.ops.health import DependencyMonitor
 from APP import catalog_api
+from APP.accounts import authz
 from APP.accounts.authz import authorized
 from APP.accounts.demo_access import DemoRequest, deliver_demo_request, notify_admin_of_pending_account
 from APP.rag import originals
@@ -1548,6 +1549,18 @@ def create_app() -> FastAPI:
             updated_at=row["updated_at"],
         )
 
+    def _citation_issued_to(user_id: str, conversation_id: str, payload: AnnotationCreate) -> dict | None:
+        """The source the server saved in one of THIS user's turns for this document, when it is the citation the payload names and
+        the payload's quote is that source's own quote; otherwise None."""
+        if payload.kind != "citation" or not payload.citation_id:
+            return None
+        for turn in db.context_turns(payload.document_id, user_id, conversation_id):
+            for source in json.loads(turn["sources_json"] or "[]"):
+                if (source.get("citation_id") == payload.citation_id and (source.get("document_id") or turn["document_id"]) == payload.document_id
+                        and source.get("quote") == payload.quote):
+                    return source
+        return None
+
     @app.get("/conversations/{conversation_id}/annotations", response_model=list[Annotation], dependencies=[Depends(authorized('use_private_chat'))])
     def list_annotations(conversation_id: str, limit: int = Query(1000, ge=1, le=1000), offset: int = Query(0, ge=0),
                          current_user=Depends(get_current_user)) -> list[Annotation]:
@@ -1561,6 +1574,26 @@ def create_app() -> FastAPI:
         # annotations into another's document.
         if db.get_document(payload.document_id, current_user["id"]) is None:
             raise HTTPException(status_code=404, detail="Document not found")
+        if not authz.authorize(current_user["id"], "read_document", resource=authz.Resource("document", payload.document_id)).allowed:
+            # A member who may not read the pages must not learn them through this route (it answers 201 or 422 by comparing
+            # the caller's quote with the page text). They may keep only a citation the server issued to them, exactly as
+            # issued; every refusal is the same 404, and the page text is never read for them.
+            issued = _citation_issued_to(current_user["id"], conversation_id, payload)
+            if issued is None:
+                raise HTTPException(status_code=404, detail="Document not found")
+            try:
+                row = db.create_annotation(
+                    current_user["id"], workspace_id=payload.workspace_id, conversation_id=conversation_id, document_id=payload.document_id,
+                    kind="citation", citation_id=payload.citation_id, quote=issued["quote"],
+                    page_number=int(issued.get("page") or payload.page_number), page_char_start=issued.get("page_char_start"),
+                    page_char_end=issued.get("page_char_end"), extraction_version=issued.get("extraction_version") or "",
+                    anchor=json.dumps(issued["anchor"]) if issued.get("anchor") else None,
+                    bounding_boxes=json.dumps([b.model_dump() for b in payload.bounding_boxes]) if payload.bounding_boxes else None,
+                    note=payload.note,
+                )
+            except db.WorkspaceQuotaExceeded as exc:
+                raise HTTPException(status_code=413, detail=str(exc)) from exc
+            return _annotation_from_row(row)
         if (
             payload.page_char_start is not None
             and payload.page_char_end is not None

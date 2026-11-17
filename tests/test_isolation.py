@@ -441,6 +441,90 @@ class TeamIsolation(World):
         self.assertEqual(asset.status_code, 200)
         self.assertIn(b"TEAM-OCR-FILE-BYTES", asset.content)
 
+    # ---- highlights are not a page-text oracle for a member who may not read the pages -----------------------------------------
+    ISSUED_QUOTE = "an issued passage"
+
+    def issue_citation(self, user, citation_id="cit-issued", document=None, conversation=None):
+        """What answering a question saves: a turn of `user`'s whose sources carry the citation the server issued."""
+        document = document or self.team_doc
+        source = {"citation_id": citation_id, "document_id": document, "page": 1, "quote": self.ISSUED_QUOTE, "content": self.ISSUED_QUOTE,
+                  "page_char_start": 2, "page_char_end": 2 + len(self.ISSUED_QUOTE), "extraction_version": "issued-v", "anchor": None}
+        with db.as_tenant(self.TEAM, user):
+            db.create_chat_turn(document, user, "q", "a", json.dumps([source]), conversation_id=conversation or f"org:{document}", tenant_id=self.TEAM)
+
+    def highlight(self, user, **over):
+        body = {"document_id": self.team_doc, "workspace_id": "org", "kind": "manual-highlight", "page_number": 1, "quote": "TEAM-MARKER", "page_char_start": 0,
+                "page_char_end": 11, "extraction_version": "x"}
+        return self.call_in(user, self.TEAM, "post", f"/conversations/org:{self.team_doc}/annotations", {**body, **over})
+
+    def real_page(self):
+        with db.as_tenant(self.TEAM, self.erin):
+            return self.service.get_document_pages(self.team_doc, self.erin)[0]
+
+    def saved_highlights(self, user):
+        with db.as_tenant(self.TEAM, user):
+            return db.list_annotations(user, f"org:{self.team_doc}")
+
+    def test_a_chat_only_member_cannot_use_highlights_to_guess_a_documents_text_and_the_server_never_reads_the_page_for_them(self):
+        self.reader_and_chatter()
+        self.issue_citation(self.frank)
+        real = self.real_page()
+        guesses = [
+            ("right guess", dict(quote=real["text"][:11], page_char_start=0, page_char_end=11, extraction_version=real["extraction_version"])),
+            ("wrong guess", dict(quote="NOT-THE-TEXT", page_char_start=0, page_char_end=12, extraction_version=real["extraction_version"])),
+            ("stale version", dict(extraction_version="old-version")),
+            ("no offsets", dict(page_char_start=None, page_char_end=None)),
+            ("a citation kind with a citation id nobody issued", dict(kind="citation", citation_id="guessed", quote=real["text"][:11])),
+            ("the issued id with the real page text as the quote", dict(kind="citation", citation_id="cit-issued", quote=real["text"][:11])),
+        ]
+        with mock.patch.object(self.service, "get_document_pages", wraps=self.service.get_document_pages) as pages:
+            answers = {name: self.highlight(self.frank, **over) for name, over in guesses}
+        pages.assert_not_called()
+        self.assertEqual({(r.status_code, r.json()["detail"]) for r in answers.values()}, {(404, "Document not found")},
+                         {n: r.status_code for n, r in answers.items()})
+        self.assertEqual(self.saved_highlights(self.frank), [])
+
+    def test_a_chat_only_member_keeps_a_citation_the_server_issued_to_them_and_the_server_stores_its_own_values(self):
+        self.reader_and_chatter()
+        self.issue_citation(self.frank)
+        with mock.patch.object(self.service, "get_document_pages", wraps=self.service.get_document_pages) as pages:
+            made = self.highlight(self.frank, kind="citation", citation_id="cit-issued", quote=self.ISSUED_QUOTE, page_number=7,
+                                  page_char_start=40, page_char_end=50, extraction_version="caller-v")
+        pages.assert_not_called()
+        self.assertEqual(made.status_code, 201, made.text)
+        kept = made.json()
+        self.assertEqual((kept["kind"], kept["citation_id"], kept["quote"]), ("citation", "cit-issued", self.ISSUED_QUOTE))
+        self.assertEqual((kept["page_number"], kept["page_char_start"], kept["page_char_end"], kept["extraction_version"]),
+                         (1, 2, 2 + len(self.ISSUED_QUOTE), "issued-v"), "the offsets are the server's, not the caller's")
+
+    def test_a_citation_issued_to_someone_else_or_for_another_document_is_not_the_members_to_keep(self):
+        self.reader_and_chatter()
+        self.issue_citation(self.erin, "cit-erin")                                     # issued to Erin, not to Frank
+        with db.as_tenant(self.TEAM, self.erin):
+            other = db.create_document(self.erin, "second.docx", pages=1, tenant_id=self.TEAM)
+        self.issue_citation(self.frank, "cit-other-doc", document=other, conversation=f"org:{self.team_doc}")   # Frank's, but for another document
+        for citation in ("cit-erin", "cit-other-doc"):
+            refused = self.highlight(self.frank, kind="citation", citation_id=citation, quote=self.ISSUED_QUOTE)
+            self.assertEqual(refused.status_code, 404, citation)
+        self.assertEqual(self.saved_highlights(self.frank), [])
+
+    def test_a_member_who_may_read_the_pages_highlights_as_before_exact_text_only(self):
+        self.reader_and_chatter()
+        real = self.real_page()
+        right = dict(quote=real["text"][:11], page_char_start=0, page_char_end=11, extraction_version=real["extraction_version"])
+        self.assertEqual(self.highlight(self.hana, **right).status_code, 201)
+        self.assertEqual(self.highlight(self.hana, **{**right, "quote": "NOT-THE-TEXT"}).status_code, 422)
+        self.assertEqual(self.highlight(self.hana, **{**right, "extraction_version": "old"}).status_code, 409)
+        self.assertEqual(self.highlight(self.erin, **right).status_code, 201, "the workspace owner too")
+
+    def test_a_chat_only_members_kept_citation_does_not_appear_to_a_teammate(self):
+        self.reader_and_chatter()
+        self.issue_citation(self.frank)
+        self.assertEqual(self.highlight(self.frank, kind="citation", citation_id="cit-issued", quote=self.ISSUED_QUOTE).status_code, 201)
+        mine = self.call_in(self.frank, self.TEAM, "get", f"/conversations/org:{self.team_doc}/annotations")
+        theirs = self.call_in(self.hana, self.TEAM, "get", f"/conversations/org:{self.team_doc}/annotations")
+        self.assertEqual((len(mine.json()), theirs.json()), (1, []))
+
     def team_files(self, marker="TEAM-MARKER"):
         """What a team upload will leave on disk (story 3.2 adds the upload itself): the pages and an original, filed under the
         WORKSPACE's id, with a document row created by Erin."""
