@@ -7,12 +7,15 @@ Who may call them (`organize`) and whether the person is on the server catalog a
 from __future__ import annotations
 
 import re
+import unicodedata
 
 from APP import db
 
-_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
+_ID = re.compile(r"[A-Za-z0-9_.:-]{1,64}")        # matched with fullmatch: `$` would also accept a trailing newline
 MAX_NAME, MAX_CATEGORY = 120, 80
-_UNIQUE = "23505"
+_UNIQUE, _FOREIGN_KEY = "23505", "23503"
+_UNSAFE = {"Cc", "Cf", "Cs", "Zl", "Zp"}            # control, format (zero-width, direction marks), surrogate, line and paragraph separators
+_BLANK = {0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800}   # letters and symbols that draw nothing: Hangul fillers, braille blank
 
 
 class CatalogError(Exception):
@@ -22,15 +25,37 @@ class CatalogError(Exception):
 
 
 def _id(value) -> str:
-    if not isinstance(value, str) or not _ID.match(value):
+    if not isinstance(value, str) or not _ID.fullmatch(value) or not value.strip("."):      # "." and ".." are path segments in a URL
         raise CatalogError(422, "That id is not valid.")
     return value
 
 
+def _text(value, limit: int) -> str | None:
+    """The text trimmed and composed (NFC), or None when it is not text, too long, or holds a control, format or separator character."""
+    if not isinstance(value, str):
+        return None
+    text = unicodedata.normalize("NFC", value.strip())
+    if len(text) > limit or any(unicodedata.category(c) in _UNSAFE for c in text):
+        return None
+    return text
+
+
+def _visible(text: str) -> bool:
+    return any(unicodedata.category(c)[0] in "LNPS" and ord(c) not in _BLANK for c in text)
+
+
 def _name(value, limit: int = MAX_NAME) -> str:
-    text = value.strip() if isinstance(value, str) else ""
-    if not text or len(text) > limit or any(ord(c) < 32 or ord(c) == 127 for c in text):
+    """Whether two names are the same is decided by the unique indexes, on the name composed (NFKC) and lowercased."""
+    text = _text(value, limit)
+    if not text or not _visible(text):
         raise CatalogError(422, f"A name is required, up to {limit} characters, on one line.")
+    return text
+
+
+def _label(value) -> str:
+    text = _text(value, MAX_CATEGORY)
+    if text is None or (text and not _visible(text)):
+        raise CatalogError(422, f"A category is text of up to {MAX_CATEGORY} characters.")
     return text
 
 
@@ -40,6 +65,19 @@ def _tenant(user_id: str) -> str:
 
 def _taken(exc: Exception, message: str) -> CatalogError:
     return CatalogError(409, message) if getattr(exc, "sqlstate", None) == _UNIQUE else exc
+
+
+def _vanished(exc: Exception) -> Exception:
+    """A row the call points at (a document, folder or space) was deleted by another request after the call checked it: a foreign key
+    violation, answered as a 404. The call raises out of its transaction, so none of it is kept."""
+    if getattr(exc, "sqlstate", None) != _FOREIGN_KEY:
+        return exc
+    constraint = getattr(getattr(exc, "diag", None), "constraint_name", None) or ""
+    if "folder_id" in constraint:
+        return CatalogError(404, "That folder no longer exists.")
+    if "space_id" in constraint:
+        return CatalogError(404, "That workspace no longer exists.")
+    return CatalogError(404, "Document not found")
 
 
 def _default_space(conn, tenant: str) -> str | None:
@@ -132,12 +170,15 @@ def _place(conn, tenant: str, user_id: str, doc_id: str, space_id: str, folder_i
     """Places a document in one space. A document with no row at all is at the root of the default space; giving it its first row in
     another space (a copy or an import) writes that implicit place down first, so it does not silently leave the source."""
     default = _default_space(conn, tenant)
-    if space_id != default and default and not conn.execute("SELECT 1 FROM catalog_placements WHERE tenant_id = ? AND document_id = ?", (tenant, doc_id)).fetchone():
-        conn.execute("INSERT INTO catalog_placements (tenant_id, document_id, space_id, folder_id, owner_id) VALUES (?, ?, ?, NULL, ?) "
-                     "ON CONFLICT (tenant_id, document_id, space_id) DO NOTHING", (tenant, doc_id, default, user_id))
-    conn.execute("INSERT INTO catalog_placements (tenant_id, document_id, space_id, folder_id, owner_id) VALUES (?, ?, ?, ?, ?) "
-                 "ON CONFLICT (tenant_id, document_id, space_id) DO UPDATE SET folder_id = excluded.folder_id",
-                 (tenant, doc_id, space_id, folder_id, user_id))
+    try:
+        if space_id != default and default and not conn.execute("SELECT 1 FROM catalog_placements WHERE tenant_id = ? AND document_id = ?", (tenant, doc_id)).fetchone():
+            conn.execute("INSERT INTO catalog_placements (tenant_id, document_id, space_id, folder_id, owner_id) VALUES (?, ?, ?, NULL, ?) "
+                         "ON CONFLICT (tenant_id, document_id, space_id) DO NOTHING", (tenant, doc_id, default, user_id))
+        conn.execute("INSERT INTO catalog_placements (tenant_id, document_id, space_id, folder_id, owner_id) VALUES (?, ?, ?, ?, ?) "
+                     "ON CONFLICT (tenant_id, document_id, space_id) DO UPDATE SET folder_id = excluded.folder_id",
+                     (tenant, doc_id, space_id, folder_id, user_id))
+    except db.IntegrityError as exc:
+        raise _vanished(exc) from exc
 
 
 def move_documents(user_id: str, space_id: str, folder_id: str | None, document_ids: list[str]) -> None:
@@ -155,9 +196,12 @@ def move_documents(user_id: str, space_id: str, folder_id: str | None, document_
 
 def _add_members(conn, tenant: str, user_id: str, collection_id: str, ids: list[str]) -> None:
     for doc_id in ids:
-        conn.execute("INSERT INTO catalog_collection_documents (tenant_id, collection_id, document_id, owner_id, sort_order) "
-                     "SELECT ?, ?, ?, ?, COALESCE(MAX(sort_order), -1) + 1 FROM catalog_collection_documents WHERE tenant_id = ? AND collection_id = ? "
-                     "ON CONFLICT (tenant_id, collection_id, document_id) DO NOTHING", (tenant, collection_id, doc_id, user_id, tenant, collection_id))
+        try:
+            conn.execute("INSERT INTO catalog_collection_documents (tenant_id, collection_id, document_id, owner_id, sort_order) "
+                         "SELECT ?, ?, ?, ?, COALESCE(MAX(sort_order), -1) + 1 FROM catalog_collection_documents WHERE tenant_id = ? AND collection_id = ? "
+                         "ON CONFLICT (tenant_id, collection_id, document_id) DO NOTHING", (tenant, collection_id, doc_id, user_id, tenant, collection_id))
+        except db.IntegrityError as exc:
+            raise _vanished(exc) from exc
 
 
 def _collection_in(conn, tenant: str, user_id: str, collection_id: str, space_id: str, name: str, ids: list[str]) -> None:
@@ -169,8 +213,10 @@ def _collection_in(conn, tenant: str, user_id: str, collection_id: str, space_id
     except db.IntegrityError as exc:
         raise _taken(exc, "A collection with that name already exists.") from exc
     if not created:                                                                     # a retry of the same request, or a clash of ids
-        if not conn.execute("SELECT 1 FROM catalog_collections WHERE tenant_id = ? AND collection_id = ? AND space_id = ? AND name = ?",
-                            (tenant, collection_id, space_id, name)).fetchone():
+        members = {r["document_id"] for r in conn.execute("SELECT document_id FROM catalog_collection_documents WHERE tenant_id = ? AND collection_id = ?",
+                                                          (tenant, collection_id)).fetchall()}
+        if members != set(ids) or not conn.execute("SELECT 1 FROM catalog_collections WHERE tenant_id = ? AND collection_id = ? AND space_id = ? AND name = ?",
+                                                    (tenant, collection_id, space_id, name)).fetchone():
             raise CatalogError(409, "That id is already used.")
         return
     _add_members(conn, tenant, user_id, collection_id, ids)
@@ -250,7 +296,5 @@ def delete_collection(user_id: str, collection_id: str) -> bool:
 
 def set_category(user_id: str, document_id: str, label) -> None:
     """A person's own category, which may be empty (cleared by hand). Not a state of its own: see db.set_user_category_in."""
-    if not isinstance(label, str) or len(label.strip()) > MAX_CATEGORY or any(ord(c) < 32 for c in label):
-        raise CatalogError(422, f"A category is text of up to {MAX_CATEGORY} characters.")
-    if not db.set_user_category(document_id, user_id, label.strip()):
+    if not db.set_user_category(document_id, user_id, _label(label)):
         raise CatalogError(404, "Document not found")
