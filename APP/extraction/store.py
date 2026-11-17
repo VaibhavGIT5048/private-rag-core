@@ -55,15 +55,23 @@ def identity(*parts):
     return str(uuid5(NAMESPACE_URL, json.dumps(parts, sort_keys=True, ensure_ascii=False)))
 
 
-def register(owner, document, raw, total_pages):
+# Every function below is handed `workspace`: the id of the workspace that owns the document (db.storage_key), the same string the
+# document's files are filed under. A row also keeps `owner_id`, the PERSON who created it (the insert rule checks it is the
+# acting user); for a personal workspace the two are the same string. Reads filter on the workspace, never on the creator.
+def _file_row(workspace, creator):
+    return creator or workspace, workspace
+
+
+def register(workspace, document, raw, total_pages, creator=None):
     version = hashlib.sha256(raw).hexdigest()
+    created_by, tenant = _file_row(workspace, creator)
     with db._immediate() as conn:
-        conn.execute('INSERT OR IGNORE INTO evidence_files VALUES (?,?,?,0,?,?)',
-                     (document, owner, version, total_pages, time.time()))
+        conn.execute('INSERT OR IGNORE INTO evidence_files (document_id, owner_id, file_version, revision, total_pages, created, tenant_id) '
+                     'VALUES (?,?,?,0,?,?,?)', (document, created_by, version, total_pages, time.time(), tenant))
     return version
 
 
-def register_existing(owner, document, page_payload, original_sha256=None):
+def register_existing(workspace, document, page_payload, original_sha256=None, creator=None):
     """Brings a document uploaded before evidence records existed into them,
     without changing anything it already has. The document becomes file
     version 1 (identified by its original's hash when it has one); each page
@@ -75,9 +83,10 @@ def register_existing(owner, document, page_payload, original_sha256=None):
     pages = page_payload.get('pages') or {}
     extraction_version = page_payload.get('extraction_version') or ''
     version = original_sha256 or identity('legacy-file', document)
+    created_by, tenant = _file_row(workspace, creator)
     with db._immediate() as conn:
-        conn.execute('INSERT OR IGNORE INTO evidence_files VALUES (?,?,?,0,?,?)',
-                     (document, owner, version, len(pages), time.time()))
+        conn.execute('INSERT OR IGNORE INTO evidence_files (document_id, owner_id, file_version, revision, total_pages, created, tenant_id) '
+                     'VALUES (?,?,?,0,?,?,?)', (document, created_by, version, len(pages), time.time(), tenant))
     for number, text in sorted(pages.items(), key=lambda item: int(item[0])):
         region = add_region(document, version, {'page': int(number), 'kind': 'page_text'}, state='done')
         add_record(region, text, provenance='native', content_type='text', extractor='native:page-text',
@@ -85,7 +94,7 @@ def register_existing(owner, document, page_payload, original_sha256=None):
     return version
 
 
-def record_for_page(owner, document, page, extraction_version):
+def record_for_page(workspace, document, page, extraction_version):
     """The extraction record an existing citation or saved highlight points
     at: the native page text under that extraction_version. Later OCR or
     description records never match, so they can't change what an old
@@ -93,7 +102,7 @@ def record_for_page(owner, document, page, extraction_version):
     with db._connect() as conn:
         for row in conn.execute("""SELECT e.id,e.text,e.settings,r.id AS region_id FROM evidence_records e
                 JOIN evidence_regions r ON r.id=e.region_id JOIN evidence_files f ON f.document_id=r.document_id
-                WHERE f.owner_id=? AND f.document_id=? AND e.provenance='native' AND e.extractor='native:page-text'""", (owner, document)):
+                WHERE f.tenant_id=? AND f.document_id=? AND e.provenance='native' AND e.extractor='native:page-text'""", (workspace, document)):
             if json.loads(row['settings']).get('extraction_version') == extraction_version and json.loads(
                     conn.execute('SELECT location FROM evidence_regions WHERE id=?', (row['region_id'],)).fetchone()['location']).get('page') == int(page):
                 return dict(row)
@@ -120,16 +129,16 @@ def add_record(region, text, *, provenance='ocr', content_type='text', extractor
     return rid
 
 
-def revision(owner, document):
+def revision(workspace, document):
     with db._connect() as conn:
-        row = conn.execute('SELECT revision FROM evidence_files WHERE document_id=? AND owner_id=?', (document, owner)).fetchone()
+        row = conn.execute('SELECT revision FROM evidence_files WHERE document_id=? AND tenant_id=?', (document, workspace)).fetchone()
     return row['revision'] if row else 0
 
 
-def publish(owner, document, expected):
+def publish(workspace, document, expected):
     with db._immediate() as conn:
-        updated = conn.execute('UPDATE evidence_files SET revision=revision+1 WHERE document_id=? AND owner_id=? AND revision=?',
-                               (document, owner, expected)).rowcount
+        updated = conn.execute('UPDATE evidence_files SET revision=revision+1 WHERE document_id=? AND tenant_id=? AND revision=?',
+                               (document, workspace, expected)).rowcount
         if updated != 1:
             raise RuntimeError('Evidence changed during publication; retry indexing.')
         conn.execute("UPDATE evidence_jobs SET state='done',updated=? WHERE document_id=? AND state='indexed_pending'", (time.time(),document))
@@ -139,7 +148,7 @@ PUBLISH_MAX_WAIT_SECONDS = 90
 
 
 def documents_ready_to_publish(now=None, max_wait=PUBLISH_MAX_WAIT_SECONDS):
-    """Documents with picture text waiting to be published: (owner, document).
+    """Documents with picture text waiting to be published: (workspace, document).
     A document with pictures still being read waits for the batch to finish, so
     thirty pictures make one publish, not thirty (each publish rewrites the
     keyword index and clears the caches). It never waits longer than max_wait
@@ -147,12 +156,12 @@ def documents_ready_to_publish(now=None, max_wait=PUBLISH_MAX_WAIT_SECONDS):
     of a long batch."""
     now = now or time.time()
     with db._connect() as conn:
-        rows = conn.execute("""SELECT f.owner_id, j.document_id,
+        rows = conn.execute("""SELECT f.tenant_id, j.document_id,
                  SUM(CASE WHEN j.state IN ('queued','running') THEN 1 ELSE 0 END) AS busy,
                  MIN(CASE WHEN j.state='indexed_pending' THEN j.updated END) AS oldest
                FROM evidence_jobs j JOIN evidence_files f ON f.document_id=j.document_id
-               GROUP BY j.document_id, f.owner_id HAVING SUM(CASE WHEN j.state='indexed_pending' THEN 1 ELSE 0 END) > 0""").fetchall()
-    return [(r['owner_id'], r['document_id']) for r in rows if not r['busy'] or now - r['oldest'] >= max_wait]
+               GROUP BY j.document_id, f.tenant_id HAVING SUM(CASE WHEN j.state='indexed_pending' THEN 1 ELSE 0 END) > 0""").fetchall()
+    return [(r['tenant_id'], r['document_id']) for r in rows if not r['busy'] or now - r['oldest'] >= max_wait]
 
 
 def settle_jobs(document):
@@ -161,11 +170,11 @@ def settle_jobs(document):
         conn.execute("UPDATE evidence_jobs SET state='done',updated=? WHERE document_id=? AND state='indexed_pending'", (time.time(), document))
 
 
-def records(owner, document):
+def records(workspace, document):
     with db._connect() as conn:
         return [dict(r) for r in conn.execute('''SELECT e.*, r.location,r.asset_path,r.asset_hash,r.document_id
           FROM evidence_records e JOIN evidence_regions r ON r.id=e.region_id
-          JOIN evidence_files f ON f.document_id=r.document_id WHERE f.owner_id=? AND f.document_id=? ORDER BY e.created,e.id''',(owner,document))]
+          JOIN evidence_files f ON f.document_id=r.document_id WHERE f.tenant_id=? AND f.document_id=? ORDER BY e.created,e.id''',(workspace,document))]
 
 
 def mark_inventoried(document):
@@ -174,20 +183,20 @@ def mark_inventoried(document):
         conn.execute('INSERT OR IGNORE INTO evidence_inventoried VALUES (?,?)', (document, time.time()))
 
 
-def has_inventory(owner, document):
+def has_inventory(workspace, document):
     """Whether this document's pictures were already inventoried. Backfilled
     page text alone does not count: the inventory is a separate step. Marked
     done even when it found no pictures, so it is never repeated for nothing."""
     with db._connect() as conn:
-        return conn.execute("SELECT 1 FROM evidence_files f WHERE f.owner_id=? AND f.document_id=? AND ("
+        return conn.execute("SELECT 1 FROM evidence_files f WHERE f.tenant_id=? AND f.document_id=? AND ("
                             "EXISTS (SELECT 1 FROM evidence_inventoried i WHERE i.document_id=f.document_id) OR "
                             "EXISTS (SELECT 1 FROM evidence_regions r WHERE r.document_id=f.document_id AND r.asset_hash IS NOT NULL))",
-                            (owner, document)).fetchone() is not None
+                            (workspace, document)).fetchone() is not None
 
 
-def status(owner, document):
+def status(workspace, document):
     with db._connect() as conn:
-        f = conn.execute('SELECT * FROM evidence_files WHERE owner_id=? AND document_id=?',(owner,document)).fetchone()
+        f = conn.execute('SELECT * FROM evidence_files WHERE tenant_id=? AND document_id=?',(workspace,document)).fetchone()
         if not f: return {'revision':0,'state':'not_started','regions':[]}
         rows = [dict(r) for r in conn.execute('SELECT id,state,error,location,mode FROM evidence_regions WHERE document_id=? AND asset_hash IS NOT NULL',(document,))]
         jobs = conn.execute("SELECT COUNT(*) FROM evidence_jobs WHERE document_id=? AND state IN ('queued','running','indexed_pending')",(document,)).fetchone()[0]

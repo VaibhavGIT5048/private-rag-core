@@ -401,26 +401,28 @@ class RAGService:
         db.record_category_result(document_id, owner_id, tag, unassignable=outcome == "unassignable")
         return tag
 
-    def backfill_evidence(self, owner_id: str, document_id: str) -> bool:
+    def backfill_evidence(self, owner_id: str, document_id: str, creator: str | None = None) -> bool:
         """Records an existing document's pages as native evidence (see
-        evidence_store.register_existing). Changes no search index or cache."""
+        evidence_store.register_existing). Changes no search index or cache.
+        `owner_id` is the workspace key (for a personal workspace, the person); `creator` is the person the
+        record is filed as created by, when that is not the same string."""
         payload = self._load_page_texts(owner_id, document_id)
         row = db.get_document(document_id, owner_id)
         if not payload or row is None:
             return False
         sha = row["original_sha256"] if "original_sha256" in row.keys() else None
-        evidence_store.register_existing(owner_id, document_id, payload, sha)
+        evidence_store.register_existing(owner_id, document_id, payload, sha, creator=creator)
         return True
 
     def backfill_all_evidence(self) -> int:
         """Every ready document that has page texts. Safe to repeat."""
         with db.as_service():                       # a system job over every owner's documents
             with db._connect() as conn:
-                rows = conn.execute("SELECT id, tenant_id FROM documents WHERE status = 'ready'").fetchall()
+                rows = conn.execute("SELECT id, tenant_id, owner_id FROM documents WHERE status = 'ready'").fetchall()
             done = 0
             for row in rows:
                 try:
-                    done += bool(self.backfill_evidence(row["tenant_id"], row["id"]))
+                    done += bool(self.backfill_evidence(row["tenant_id"], row["id"], creator=row["owner_id"]))
                 except Exception:
                     logger.exception("evidence_backfill_failed", document_id=row["id"])
             return done
