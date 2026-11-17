@@ -698,8 +698,10 @@ def init_db() -> None:
             conn.execute(migration)      # repeatable: APP/pg.py turns ADD COLUMN into ADD COLUMN IF NOT EXISTS
         for statement in _PG_CONSTRAINTS:
             conn.execute(statement)
-        from APP.accounts.catalog_store import SCHEMA as CATALOG_SCHEMA
-        conn.executescript(CATALOG_SCHEMA)       # after the migrations: it references documents (id, tenant_id), which they add
+        from APP.accounts import catalog_store
+        conn.executescript(catalog_store.SCHEMA)       # after the migrations: it references documents (id, tenant_id), which they add
+        for statement in (*catalog_store._DROP_CREATOR_KEYS, *catalog_store._MACHINE_COLUMNS):
+            conn.execute(statement)
         rls.apply(conn)
         from APP.accounts.access_control import canonical_email
         for row in conn.execute("SELECT id, email FROM users WHERE email_canonical IS NULL").fetchall():
@@ -1188,12 +1190,13 @@ def update_document_counts(document_id: str, *, chunks: int, indexed_chunks: int
         )
 
 
-def list_documents(owner_id: str) -> list[Row]:
-    # Only finished documents: a row mid-ingest has no index yet.
-    with _connect() as conn:
-        return conn.execute(
-            "SELECT * FROM documents WHERE tenant_id = ? AND status = 'ready' ORDER BY ingested_at DESC", (_ws(owner_id),)
-        ).fetchall()
+def list_documents(owner_id: str, conn=None) -> list[Row]:
+    # Only finished documents: a row mid-ingest has no index yet. With `conn`, inside that caller's transaction.
+    sql, args = "SELECT * FROM documents WHERE tenant_id = ? AND status = 'ready' ORDER BY ingested_at DESC", (_ws(owner_id),)
+    if conn is not None:
+        return conn.execute(sql, args).fetchall()
+    with _connect() as own:
+        return own.execute(sql, args).fetchall()
 
 
 # A document's category state. A document is todo until it is tagged, or until the classifiers answered but nothing fits
@@ -1326,6 +1329,113 @@ def get_document(document_id: str, owner_id: str) -> Row | None:
         ).fetchone()
 
 
+# ---- the catalog's move to the server: who may write the old record, and the machine's service-written moves (docs/EPIC3-3.1-DESIGN.md, section 17)
+CATALOG_KEY = "catalog"                  # the browser-written record that the server catalog replaces
+CATALOG_STALE_MINUTES = 10               # a move older than this that nobody finished is failed by age
+CATALOG_RETRY_MINUTES = 5                # a failed move is retried by a new request after this, or at once if the old record changed
+REASON_INTERRUPTED = "The move was interrupted."
+
+
+class LegacyCatalogLocked(Exception):
+    """The browser-written catalog record can no longer be written: this person's folders are on the server (or moving there), or the
+    workspace is a team's. The routes answer 423."""
+
+
+class CatalogRunLost(Exception):
+    """A move found it no longer holds its run (it was failed by age and may have been taken over). Its transaction rolls back."""
+
+
+def _catalog_lock(conn, user_id: str) -> None:
+    """One lock per person (not the app-wide write lock) that orders the old record's saves against that person's move."""
+    conn.execute("SELECT pg_advisory_xact_lock(hashtext(?))", ("catalog:" + user_id,))
+
+
+def _minutes_ago(minutes: int) -> str:
+    return (datetime.now(timezone.utc) - timedelta(minutes=minutes)).isoformat()
+
+
+def _guard_legacy_catalog(conn, user_id: str, tenant: str) -> None:
+    """Called inside the save's own transaction, so the check and the write cannot be split by a move starting between them."""
+    _catalog_lock(conn, user_id)
+    if tenant != user_id:
+        raise LegacyCatalogLocked()
+    row = conn.execute("SELECT state, started_at FROM catalog_migration WHERE owner_id = ?", (user_id,)).fetchone()
+    if row and (row["state"] == "verified" or (row["state"] == "migrating" and row["started_at"] >= _minutes_ago(CATALOG_STALE_MINUTES))):
+        raise LegacyCatalogLocked()
+
+
+def _expire_catalog_run(conn, user_id: str) -> bool:
+    return conn.execute(
+        "UPDATE catalog_migration SET state = 'failed', error = ?, finished_at = ? WHERE owner_id = ? AND state = 'migrating' AND started_at < ?",
+        (REASON_INTERRUPTED, _now(), user_id, _minutes_ago(CATALOG_STALE_MINUTES))).rowcount == 1
+
+
+def catalog_ensure(user_id: str) -> None:
+    with _connect() as conn:
+        _service_in(conn)
+        conn.execute("INSERT INTO catalog_migration (owner_id) VALUES (?) ON CONFLICT (owner_id) DO NOTHING", (user_id,))
+
+
+def catalog_expire(user_id: str) -> bool:
+    """A run that nobody finished (a crash, a restart) becomes `failed` by its age. Checked by requests, never by a startup sweep."""
+    with _connect() as conn:
+        _catalog_lock(conn, user_id)
+        _service_in(conn)
+        return _expire_catalog_run(conn, user_id)
+
+
+def catalog_claim(user_id: str):
+    """The one move into `migrating`. Returns ("claimed", old_record_text_or_None, its_revision, run_id) when this request now owns the
+    move, or (state,) when it does not: `verified`, `migrating` (someone else is moving), or `failed` (retried only if the old record
+    changed or CATALOG_RETRY_MINUTES passed). Reads the old record and flips the state in ONE transaction under the person's lock."""
+    with _connect() as conn:
+        _catalog_lock(conn, user_id)
+        _service_in(conn)
+        conn.execute("INSERT INTO catalog_migration (owner_id) VALUES (?) ON CONFLICT (owner_id) DO NOTHING", (user_id,))
+        _expire_catalog_run(conn, user_id)
+        row = conn.execute("SELECT state, source_revision, finished_at FROM catalog_migration WHERE owner_id = ?", (user_id,)).fetchone()
+        legacy = conn.execute("SELECT value, revision FROM user_state WHERE tenant_id = ? AND owner_id = ? AND key = ?",
+                              (user_id, user_id, CATALOG_KEY)).fetchone()
+        revision = legacy["revision"] if legacy else 0
+        state = row["state"]
+        if state in ("verified", "migrating"):
+            return (state,)
+        if state == "failed" and revision == row["source_revision"] and row["finished_at"] and row["finished_at"] > _minutes_ago(CATALOG_RETRY_MINUTES):
+            return ("failed",)
+        run_id = _new_id()
+        if conn.execute("UPDATE catalog_migration SET state = 'migrating', run_id = ?, started_at = ?, finished_at = NULL, error = NULL, "
+                        "source_revision = ? WHERE owner_id = ? AND state = ?", (run_id, _now(), revision, user_id, state)).rowcount != 1:
+            return ("migrating",)
+        return ("claimed", legacy["value"] if legacy else None, revision, run_id)
+
+
+def catalog_finish(conn, user_id: str, run_id: str) -> None:
+    """The LAST statement of the move's transaction: `verified`, only for the run that holds `run_id`. Service mode is on for what
+    follows in that transaction, so nothing else may come after it."""
+    _service_in(conn)
+    if conn.execute("UPDATE catalog_migration SET state = 'verified', error = NULL, finished_at = ? "
+                    "WHERE owner_id = ? AND state = 'migrating' AND run_id = ?", (_now(), user_id, run_id)).rowcount != 1:
+        raise CatalogRunLost()
+
+
+def catalog_fail(user_id: str, run_id: str, reason: str) -> bool:
+    """`failed`, with a FIXED reason (never a stored value or database text), only for the run that holds `run_id`."""
+    with _connect() as conn:
+        _service_in(conn)
+        return conn.execute("UPDATE catalog_migration SET state = 'failed', error = ?, finished_at = ? "
+                            "WHERE owner_id = ? AND state = 'migrating' AND run_id = ?", (reason, _now(), user_id, run_id)).rowcount == 1
+
+
+def catalog_move(user_id: str, expected: str, to: str, *, error: str | None = None) -> bool:
+    """A declared move by compare-and-set, for the machine's own tests and tools (the claim and finish above are the live paths)."""
+    with _connect() as conn:
+        _service_in(conn)
+        return conn.execute("UPDATE catalog_migration SET state = ?, error = ?, "
+                            "started_at = CASE WHEN ? = 'migrating' THEN ? ELSE started_at END, "
+                            "finished_at = CASE WHEN ? IN ('verified', 'failed') THEN ? ELSE NULL END "
+                            "WHERE owner_id = ? AND state = ?", (to, error, to, _now(), to, _now(), user_id, expected)).rowcount == 1
+
+
 def set_user_category_in(conn, document_id: str, tenant_id: str, label: str) -> bool:
     """A person's own category for a document: a further way into `tagged`, from any state, next to the classifier's. The classifier
     never overwrites it (its moves need `todo`) and the admin's retry never reaches it (it moves only failed and uncategorized).
@@ -1334,6 +1444,17 @@ def set_user_category_in(conn, document_id: str, tenant_id: str, label: str) -> 
         "UPDATE documents SET category = ?, subcategory = NULL, category_label = ?, category_confidence = NULL, category_source = 'user', "
         "category_state = 'tagged', categorized_at = ?, category_retry_at = NULL WHERE id = ? AND tenant_id = ?",
         (label, label, _now(), document_id, tenant_id)).rowcount == 1
+
+
+def set_user_categories_in(conn, tenant_id: str, labels: dict[str, str]) -> None:
+    """The same as set_user_category_in for many documents, in ONE statement."""
+    if not labels:
+        return
+    conn.execute(
+        "UPDATE documents d SET category = u.label, subcategory = NULL, category_label = u.label, category_confidence = NULL, "
+        "category_source = 'user', category_state = 'tagged', categorized_at = ?, category_retry_at = NULL "
+        "FROM unnest(?::text[], ?::text[]) AS u(id, label) WHERE d.id = u.id AND d.tenant_id = ?",
+        (_now(), list(labels), list(labels.values()), tenant_id))
 
 
 def set_user_category(document_id: str, owner_id: str, label: str) -> bool:
@@ -1738,6 +1859,8 @@ def write_state(owner_id: str, key: str, value: str, expected_revision: int) -> 
     """
     now, tenant = _now(), _ws(owner_id)
     with _immediate() as conn:
+        if key == CATALOG_KEY:
+            _guard_legacy_catalog(conn, owner_id, tenant)
         held = conn.execute("SELECT COUNT(*) AS keys, COALESCE(SUM(LENGTH(value)), 0) AS bytes FROM user_state WHERE tenant_id = ? AND owner_id = ?",
                             (tenant, owner_id)).fetchone()
         previous = conn.execute("SELECT LENGTH(value) AS size FROM user_state WHERE tenant_id = ? AND owner_id = ? AND key = ?",
@@ -1769,6 +1892,8 @@ def write_state(owner_id: str, key: str, value: str, expected_revision: int) -> 
 
 def delete_state(owner_id: str, key: str) -> bool:
     with _immediate() as conn:
+        if key == CATALOG_KEY:
+            _guard_legacy_catalog(conn, owner_id, _ws(owner_id))
         gone = conn.execute(
             "DELETE FROM user_state WHERE tenant_id = ? AND owner_id = ? AND key = ? RETURNING revision", (_ws(owner_id), owner_id, key)
         ).fetchone()
@@ -1927,9 +2052,10 @@ ACCOUNT_STATUSES = ("pending", "approved", "declined", "suspended")
 # Tables holding one owner's data, child tables before their parents so a
 # delete never trips a foreign key.
 _OWNER_TABLES = ("annotations", "chat_turns", "answer_cache", "user_state", "usage_totals", "storage_reservations", "ingest_jobs",
-                 "question_requests", "catalog_collection_documents", "catalog_placements", "catalog_collections", "catalog_folders",
-                 "catalog_spaces", "catalog_migration",
+                 "person_profile",
                  "storage_ledger", "extraction_cache", "documents")
+# The catalog rows of a person's OWN workspace, children first. Never the rows they created in a team: those belong to the team.
+_PERSONAL_CATALOG_TABLES = ("catalog_collection_documents", "catalog_placements", "catalog_collections", "catalog_folders", "catalog_spaces")
 _USER_TABLES = ("otp_codes", "password_reset_tokens", "auth_identities", "trusted_browsers", "revoked_sessions")
 
 
@@ -2374,6 +2500,8 @@ def delete_user_rows(user_id: str) -> None:
         for note_id in note_ids:
             conn.execute("DELETE FROM note_revisions WHERE note_id = ?", (note_id,))
         conn.execute("DELETE FROM notes WHERE owner_id = ?", (user_id,))
+        for table in _PERSONAL_CATALOG_TABLES:
+            conn.execute(f"DELETE FROM {table} WHERE tenant_id = ?", (user_id,))
         for table in _OWNER_TABLES:
             conn.execute(f"DELETE FROM {table} WHERE owner_id = ?", (user_id,))
         for table in _USER_TABLES:
@@ -2382,6 +2510,7 @@ def delete_user_rows(user_id: str) -> None:
         conn.execute("DELETE FROM access_approvals WHERE email_canonical = ?", (canonical,))
         conn.execute("DELETE FROM email_links WHERE email_canonical = ?", (canonical,))
         _service_in(conn)
+        conn.execute("DELETE FROM catalog_migration WHERE owner_id = ?", (user_id,))      # a gated table: written in service mode only
         conn.execute("DELETE FROM memberships WHERE user_id = ?", (user_id,))     # before the user (foreign key)
         conn.execute("DELETE FROM workspaces WHERE id = ?", (user_id,))           # the personal workspace
         conn.execute("DELETE FROM users WHERE id = ?", (user_id,))

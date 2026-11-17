@@ -35,7 +35,6 @@ from APP.security import environment as environment_guard
 from APP.parsers import ooxml_guard
 from APP.accounts import email_policy, presence, usage
 from APP.ops.health import DependencyMonitor
-from APP.accounts import catalog_store
 from APP import catalog_api
 from APP.accounts.authz import authorized
 from APP.accounts.demo_access import DemoRequest, deliver_demo_request, notify_admin_of_pending_account
@@ -1490,17 +1489,15 @@ def create_app() -> FastAPI:
         raw, revision = db.read_state(current_user["id"], key)
         return StateRecord(value=json.loads(raw) if raw is not None else None, revision=revision)
 
-    def _refuse_moved_catalog(key: str, user_id: str) -> None:
-        """The browser-written `catalog` record is read-only once a person's folders moved to the server (or are moving), and a team
-        has none. A tab still running the old frontend is told to reload; nothing it saves can overwrite the server catalog."""
-        if key == "catalog" and catalog_store.legacy_locked(user_id, db._ws(user_id)):
-            raise HTTPException(status_code=423, detail="Your folders moved to the new version of Citely. Reload this page.")
+    # The browser-written `catalog` record is read-only once a person's folders moved to the server (or are moving), and a team has none.
+    # The check is made INSIDE the save's own transaction (db._guard_legacy_catalog), so a move starting between a check and a write
+    # cannot lose the write. An old tab is told to reload; nothing it saves can overwrite the server catalog.
+    LOCKED_CATALOG = "Your folders moved to the new version of Citely. Reload this page."
 
     @app.put("/state/{key:path}", response_model=StateWriteResult, dependencies=[Depends(authorized('use_private_chat'))])
     def write_state(
         key: str, payload: StateWriteRequest, current_user=Depends(get_current_user)
     ) -> StateWriteResult:
-        _refuse_moved_catalog(key, current_user["id"])
         if len(key) > MAX_STATE_KEY_LENGTH:
             raise HTTPException(status_code=422, detail="That workspace key is too long.")
         serialized = json.dumps(payload.value, separators=(",", ":"))
@@ -1508,6 +1505,8 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=413, detail="This workspace record is too large to save.")
         try:
             revision = db.write_state(current_user["id"], key, serialized, payload.revision)
+        except db.LegacyCatalogLocked:
+            raise HTTPException(status_code=423, detail=LOCKED_CATALOG) from None
         except db.WorkspaceQuotaExceeded as exc:
             raise HTTPException(status_code=413, detail=str(exc)) from exc
         if revision is None:
@@ -1520,8 +1519,10 @@ def create_app() -> FastAPI:
 
     @app.delete("/state/{key:path}", dependencies=[Depends(authorized('use_private_chat'))])
     def delete_state(key: str, current_user=Depends(get_current_user)) -> dict[str, bool]:
-        _refuse_moved_catalog(key, current_user["id"])
-        return {"deleted": db.delete_state(current_user["id"], key)}
+        try:
+            return {"deleted": db.delete_state(current_user["id"], key)}
+        except db.LegacyCatalogLocked:
+            raise HTTPException(status_code=423, detail=LOCKED_CATALOG) from None
 
     # ----------------------------------------------------------------- #
     # Annotations — kept citations and manual highlights

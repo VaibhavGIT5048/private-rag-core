@@ -277,7 +277,8 @@ class NoPrivilegeEscalationInFunctions(Rls):
 
 class ServiceModeIsEnteredOnlyWhereAllowed(unittest.TestCase):
     """Service mode inside a request is the bypass. Writes to the gated tables happen only in these functions."""
-    ALLOWED = {"_insert_user", "delete_user_rows", "delete_unverified_user", "delete_document"}     # init_db runs as the table owner, which the rules do not apply to
+    ALLOWED = {"_insert_user", "delete_user_rows", "delete_unverified_user", "delete_document",
+               "catalog_claim", "catalog_finish", "catalog_fail", "catalog_expire", "catalog_ensure", "catalog_move"}     # the migration machine's moves     # init_db runs as the table owner, which the rules do not apply to
 
     def test_only_the_allow_listed_functions_enter_service_mode_inside_a_transaction(self):
         source = (ROOT / "APP" / "db.py").read_text()

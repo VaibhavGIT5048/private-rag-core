@@ -18,7 +18,7 @@ _TENANT = "owner_id = current_setting('app.tenant_id', true)"
 WORKSPACE = ("documents", "evidence_files", "extraction_cache", "extraction_charges", "storage_ledger", "storage_reservations",
              "catalog_spaces", "catalog_folders", "catalog_collections", "catalog_collection_documents", "catalog_placements")
 PRIVATE = ("answer_cache", "chat_turns", "annotations", "notes", "user_state", "ingest_jobs", "question_requests")
-ACCOUNT = ("usage_totals", "usage_account_daily", "catalog_migration")
+ACCOUNT = ("usage_totals", "usage_account_daily", "person_profile")
 OWNED = (*WORKSPACE, *PRIVATE, *ACCOUNT)
 # Rows reached through a parent: visible only when the parent row is (the parent's policy applies inside).
 CHILD = {
@@ -38,6 +38,7 @@ GATED = {
     "workspaces": f"id = {_ACTING} OR EXISTS (SELECT 1 FROM memberships m WHERE m.workspace_id = workspaces.id AND m.user_id = {_ACTING} AND m.state = 'active')",
     "memberships": f"user_id = {_ACTING}",
     "denials": "false",          # the security log: no request reads it; the server writes it in service mode
+    "catalog_migration": f"owner_id = {_ACTING}",    # a person reads their own move; only the named service-mode functions in db.py write it
 }
 TABLES = (*OWNED, *CHILD, *GATED)
 # Named by user but read before anyone is logged in (sign-in, codes, resets) or by the admin pages, so they

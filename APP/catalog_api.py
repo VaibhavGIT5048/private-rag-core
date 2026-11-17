@@ -25,6 +25,8 @@ def get_catalog(request: Request, current_user=Depends(get_current_user)) -> dic
     if tenant != user:
         return {"mode": "server", "catalog": store.catalog_for(user, tenant), "profile_revision": store.read_profile(user)[1]}
     row = store.current(user)
+    if row and row["state"] == "migrating" and store.expire_stale(user):      # a move nobody finished (a restart) is failed by age
+        row = store.current(user)
     state = row["state"] if row else "pending"
     if state in ("pending", "failed") and request.headers.get("X-Citely-Client") == CLIENT:
         store.migrate(user)
@@ -199,9 +201,10 @@ def set_category(document_id: str, body: CategoryIn, current_user=Depends(get_cu
 @router.put("/me/profile")
 def save_profile(body: ProfileIn, current_user=Depends(get_current_user)) -> dict:
     """The person's own settings (display name, layout): the same in every workspace, so no workspace action applies."""
-    if len(json.dumps(body.profile)) > 8192:
-        raise HTTPException(status_code=422, detail="That profile is too large.")
-    revision = store.write_profile(current_user["id"], body.profile, body.revision)
+    try:
+        revision = store.write_profile(current_user["id"], body.profile, body.revision)
+    except store.ProfileError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
     if revision is None:
         raise HTTPException(status_code=409, detail="Your profile was saved elsewhere. Reload to continue.")
     return {"revision": revision}

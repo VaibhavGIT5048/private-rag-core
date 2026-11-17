@@ -7,7 +7,11 @@ Pure functions, no database (docs/EPIC3-3.1-DESIGN.md, section 16):
 What is derived from the documents list (name, pages, status, dates, size) is never stored; uploads in flight are not migrated."""
 from __future__ import annotations
 
+import re
+
 DEFAULT_ORG = "personal"
+# What one workspace may hold (docs/EPIC3-3.1-DESIGN.md, section 17). The browser's own bundle limits are far below these.
+MAX_SPACES, MAX_FOLDERS, MAX_COLLECTIONS, MAX_IMPORT_MEMBERSHIPS = 100, 1000, 500, 5000
 _CATALOG, _ORG, _SPACE = {"orgs", "profile"}, {"id", "name", "spaces"}, {"id", "name", "docs", "folders", "collections"}
 _FOLDER, _COLLECTION = {"id", "name"}, {"id", "name", "documentIds"}
 # What the browser has ever put on a document entry. Derived ones are dropped on purpose; the rest are placement or a hand-set category.
@@ -20,18 +24,23 @@ class CatalogShapeError(ValueError):
     """The record is not something this migration knows how to move. The message names the key or the problem."""
 
 
+def _shown(key) -> str:
+    """A key name that may be put in a message: plain names only, anything else is not echoed (it is the person's own text)."""
+    return repr(key) if isinstance(key, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,40}", key) else "an unreadable name"
+
+
 def _keys(obj, allowed: set, where: str):
     if not isinstance(obj, dict):
         raise CatalogShapeError(f"{where} is not an object")
-    extra = sorted(set(obj) - allowed)
+    extra = sorted(set(obj) - allowed, key=str)
     if extra:
-        raise CatalogShapeError(f"unknown key {extra[0]!r} in {where}")
+        raise CatalogShapeError(f"unknown key {_shown(extra[0])} in {where}")
 
 
 def _list(obj: dict, key: str, where: str) -> list:
     value = obj.get(key, [])
     if not isinstance(value, list):
-        raise CatalogShapeError(f"{key!r} in {where} is not a list")
+        raise CatalogShapeError(f"{_shown(key)} in {where} is not a list")
     return value
 
 
@@ -44,7 +53,7 @@ def plan(record, owned: dict) -> dict:
     org = orgs[0]
     _keys(org, _ORG, "an organization")
     if org.get("id") != DEFAULT_ORG:
-        raise CatalogShapeError(f"unknown organization id {org.get('id')!r}")
+        raise CatalogShapeError("the organization has an id this version does not know")
     spaces = _list(org, "spaces", "the organization")
     if not spaces:
         raise CatalogShapeError("the organization has no space")
@@ -60,32 +69,34 @@ def plan(record, owned: dict) -> dict:
         space_id = space["id"]
         out["spaces"].append((space_id, space["name"], s_pos))
         folder_ids = set()
-        for f_pos, folder in enumerate(_list(space, "folders", f"space {space_id}")):
+        for f_pos, folder in enumerate(_list(space, "folders", "a space")):
             _keys(folder, _FOLDER, "a folder")
             folder_ids.add(folder["id"])
             out["folders"].append((space_id, folder["id"], folder["name"], f_pos))
-        for entry in _list(space, "docs", f"space {space_id}"):
+        for entry in _list(space, "docs", "a space"):
             _keys(entry, _DOC, "a document entry")
             doc_id = entry["id"]
             if doc_id not in owned:
                 out["dropped"]["in_flight" if entry.get("jobId") or entry.get("status") in _UPLOAD_STATES else "missing_documents"] += 1
                 continue
             if (doc_id, space_id) in placed:
-                raise CatalogShapeError(f"document {doc_id!r} is listed twice in space {space_id!r}")
+                raise CatalogShapeError("a document is listed twice in one space")
             placed.add((doc_id, space_id))
             folder = entry.get("folder")
             if folder is not None and folder not in folder_ids:
-                raise CatalogShapeError(f"document {doc_id!r} is in folder {folder!r}, which does not exist")
+                raise CatalogShapeError("a document is in a folder that does not exist")
             out["placements"].append((doc_id, space_id, folder))
             if entry.get("categorySource") == "user" or (entry.get("category") and entry.get("categorySource") != "auto"):
                 label = entry.get("category") or ""                          # "" is a category a person cleared by hand
                 if out["categories"].setdefault(doc_id, label) != label:
-                    raise CatalogShapeError(f"document {doc_id!r} has two different categories in two spaces")
-        for c_pos, collection in enumerate(_list(space, "collections", f"space {space_id}")):
+                    raise CatalogShapeError("a document has two different categories in two spaces")
+        for c_pos, collection in enumerate(_list(space, "collections", "a space")):
             _keys(collection, _COLLECTION, "a collection")
             out["collections"].append((space_id, collection["id"], collection["name"], c_pos))
             ids = [i for i in _list(collection, "documentIds", "a collection") if i in owned]
             out["collection_documents"].extend((collection["id"], doc_id, pos) for pos, doc_id in enumerate(ids))
+    if len(out["spaces"]) > MAX_SPACES or len(out["folders"]) > MAX_FOLDERS or len(out["collections"]) > MAX_COLLECTIONS:
+        raise CatalogShapeError("the catalog is larger than this version supports")
     return out
 
 
