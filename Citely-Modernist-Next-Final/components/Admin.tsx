@@ -62,6 +62,7 @@ const EVENT_LABELS: Record<string, string> = {
   "admin.sample_added": "Sample added", "admin.sample_deleted": "Sample deleted", "email.failed": "Email not delivered",
   "auth.signup_refused": "Sign-up refused", "demo.request_refused": "Demo request refused", "admin.password_reset": "Reset link sent", "auth.password_reset_requested": "Reset link requested", "auth.password_reset": "Password reset", "account.privacy_accepted": "Privacy policy accepted",
   "admin.limits_changed": "Limits changed", "admin.usage_reset": "Account limits reset", "admin.daily_reset": "Today's shared count cleared", "question.unanswered": "Not enough information (not counted)", "question.unverified": "Answer not verified (not counted)", "admin.uptime_check": "Uptime checked",
+  "security.denial_burst": "Burst of refused requests",
   "admin.notified": "Admin notification", "admin.notification_test": "Test notification requested",
 };
 const eventLabel = (t: string) => EVENT_LABELS[t] || t;
@@ -828,7 +829,7 @@ function Users({ env, pendingOnly = false, onNotices }: { env: AdminEnv; pending
 }
 
 const ACTIVITY_FILTERS: [string, string][] = [["", "All"], ["auth.login,auth.login_failed,auth.login_blocked", "Sign-ins"], ["auth.signup", "Sign-ups"],
-  ["upload", "Uploads"], ["question", "Questions"], ["session.start", "Visits"], ["demo.request", "Demo requests"], ["admin.", "Admin"], ["auth.signup_refused,demo.request_refused", "Refused"], ["admin.notified", "Notifications"], ["email.failed", "Email problems"], ["server.start", "Server"]];
+  ["upload", "Uploads"], ["question", "Questions"], ["session.start", "Visits"], ["demo.request", "Demo requests"], ["admin.", "Admin"], ["auth.signup_refused,demo.request_refused", "Refused"], ["admin.notified", "Notifications"], ["email.failed", "Email problems"], ["server.start", "Server"], ["security.", "Security"]];
 
 /** The filter is kept by the console, so a banner can open Activity on Notifications. */
 function Activity({ env, type, setType }: { env: AdminEnv; type: string; setType: (t: string) => void }) {

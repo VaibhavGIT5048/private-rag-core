@@ -35,6 +35,9 @@ from APP.security import environment as environment_guard
 from APP.parsers import ooxml_guard
 from APP.accounts import email_policy, presence, usage
 from APP.ops.health import DependencyMonitor
+from APP import catalog_api
+from APP.accounts import authz
+from APP.accounts.authz import authorized
 from APP.accounts.demo_access import DemoRequest, deliver_demo_request, notify_admin_of_pending_account
 from APP.rag import originals
 from APP.rag.evidence import LIMITED_CONTEXT, UNVERIFIED_ANSWER
@@ -153,6 +156,9 @@ EVIDENCE_RATE_LIMIT = os.getenv("EVIDENCE_RATE_LIMIT", "20/hour")        # readi
 # above what the app itself sends: presence every 3 minutes, the shell every
 # minute, the admin console every 30 seconds.
 DEFAULT_RATE_LIMIT = os.getenv("DEFAULT_RATE_LIMIT", "300/minute;5000/hour")
+# Changing the folder catalog (and the person's own settings), and importing a whole bundle: tighter than the default, per person.
+CATALOG_WRITE_RATE_LIMIT = os.getenv("CATALOG_WRITE_RATE_LIMIT", "60/minute;600/hour")
+CATALOG_IMPORT_RATE_LIMIT = os.getenv("CATALOG_IMPORT_RATE_LIMIT", "10/minute;60/hour")
 LOGIN_RATE_LIMIT = os.getenv("LOGIN_RATE_LIMIT", "10/minute")
 PASSWORD_RESET_RATE_LIMIT = os.getenv("PASSWORD_RESET_RATE_LIMIT", "5/minute;20/hour")
 # New accounts per visitor address per day. Generous enough for a shared
@@ -295,7 +301,7 @@ def _recover_interrupted_uploads(service) -> None:
     with db.as_service():
         documents = db.interrupted_ingests(started)
         for row in documents:
-            service._discard_failed_ingest(row["id"], row["owner_id"], row["reservation_id"])
+            service._discard_failed_ingest(row["id"], row["tenant_id"], row["reservation_id"])        # a workspace id: files are filed by workspace
         failed = jobs.recover_interrupted(started)
     if documents or failed:
         logger.warning("interrupted_uploads_recovered", documents=len(documents), jobs=failed)
@@ -409,6 +415,15 @@ def create_app() -> FastAPI:
                        and auth.SESSION_COOKIE in Request(scope).cookies)
     app.add_middleware(request_guard.DefaultLimit, rule=lambda: DEFAULT_RATE_LIMIT,
                        key=lambda scope: _rate_limit_key(Request(scope)))
+    _changes = ("POST", "PUT", "PATCH", "DELETE")
+    app.add_middleware(request_guard.DefaultLimit, rule=lambda: CATALOG_WRITE_RATE_LIMIT, name="catalog-write",
+                       key=lambda scope: _rate_limit_key(Request(scope)),
+                       applies=lambda scope: scope["method"] in _changes and (
+                           scope["path"].startswith("/catalog") or scope["path"] == "/me/profile"
+                           or (scope["path"].startswith("/documents/") and scope["path"].endswith("/category"))))
+    app.add_middleware(request_guard.DefaultLimit, rule=lambda: CATALOG_IMPORT_RATE_LIMIT, name="catalog-import",
+                       key=lambda scope: _rate_limit_key(Request(scope)),
+                       applies=lambda scope: scope["method"] == "POST" and scope["path"] == "/catalog/import")
     app.add_middleware(request_guard.DevKeyGate, key=lambda: os.getenv("DEV_API_KEY", ""))
 
     @app.middleware("http")
@@ -476,7 +491,9 @@ def create_app() -> FastAPI:
         # browser's preflight fails before the request is ever sent.
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
         allow_headers=["Content-Type", "Authorization", "X-Request-ID", "X-OpenAI-Api-Key", "X-Check-Token", "X-Dev-Key", "X-Session-Transport",
-                       "X-Citely-Client"],     # the admin console's sign-ins get the console's own cookie (auth.ADMIN_SESSION_COOKIE)
+                       "X-Citely-Client",     # the admin console's sign-ins get the console's own cookie (auth.ADMIN_SESSION_COOKIE)
+                       "X-Citely-Workspace",    # which workspace the request acts in (APP/accounts/authz.py)
+                       "X-Citely-Client"],      # the new frontend names itself; only it may start a catalog move (APP/catalog_api.py)
         # Lets the workspace tell a demo limit apart from a rate limit (both 429).
         expose_headers=["X-Citely-Limit", "X-Citely-Account", "X-Citely-Lock", "X-Request-ID"],
         # Every authenticated call needs a preflight, cached per address; the
@@ -711,12 +728,14 @@ def create_app() -> FastAPI:
                             detail={"path": payload.path} if payload.path else None)
         return Response(status_code=204)
 
-    @app.post("/ingest/async", response_model=IngestJobStatus, status_code=202)
+    @app.post("/ingest/async", response_model=IngestJobStatus, status_code=202, dependencies=[Depends(authorized('upload'))])
     @limiter.shared_limit(lambda: INGEST_RATE_LIMIT, scope="ingest")
     def ingest_async(
         request: Request,
         file: UploadFile = File(...),
         client_upload_id: str | None = Form(None, max_length=100),
+        space_id: str | None = Form(None, pattern=r"^[A-Za-z0-9_.:-]{1,64}$"),
+        folder_id: str | None = Form(None, pattern=r"^[A-Za-z0-9_.:-]{1,64}$"),
         current_user=Depends(get_current_user),
     ) -> IngestJobStatus:
         """Non-blocking ingest: returns a job id immediately, poll
@@ -751,10 +770,10 @@ def create_app() -> FastAPI:
             raise
 
         return _queue_ingest(request, current_user, spool.name, file.filename or "upload",
-                             client_upload_id=client_upload_id, source="upload")
+                             client_upload_id=client_upload_id, source="upload", destination=(space_id, folder_id))
 
     def _queue_ingest(request: Request, current_user, spool_path: str, filename: str, *, client_upload_id: str | None = None,
-                      source: str = "upload") -> IngestJobStatus:
+                      source: str = "upload", destination: tuple[str | None, str | None] = (None, None)) -> IngestJobStatus:
         """Checks limits, counts the upload, and queues the ingest of a file
         already spooled to local disk. Takes ownership of spool_path."""
         service = get_service(request)
@@ -769,7 +788,7 @@ def create_app() -> FastAPI:
         except BaseException:
             os.unlink(spool_path)
             raise
-        job, created = job_store.create_once(owner_id, filename, client_upload_id, usage_day=day)
+        job, created = job_store.create_once(owner_id, filename, client_upload_id, usage_day=day, destination=destination)
         if not created:
             # A retry of an upload that already arrived: report that job, ingest
             # nothing, and don't count it twice.
@@ -779,7 +798,7 @@ def create_app() -> FastAPI:
 
         def _run() -> None:
             # A pool thread starts with no tenant: this job is for one user and sees only their rows.
-            with db.as_tenant(owner_id):
+            with db.as_personal(owner_id):
                 _ingest(job)
 
         def _ingest(job) -> None:
@@ -799,6 +818,7 @@ def create_app() -> FastAPI:
                     chunk_overlap=INGEST_CHUNK_OVERLAP,
                     quality_threshold=INGEST_QUALITY_THRESHOLD,
                     max_pages=usage.max_pages() if limited else None,
+                    destination=(job.space_id, job.folder_id),        # from the job, so a retried upload keeps its first destination
                 )
                 if not job_store.mark(job.id, jobs.SUCCEEDED, result=result.model_dump()):
                     logger.warning("ingest_finished_after_its_job_failed", job_id=job.id)
@@ -837,14 +857,14 @@ def create_app() -> FastAPI:
                                                        "kind": row["kind"], "bytes": row["bytes"]})
         return {"groups": [{"kind": k, "items": v} for k, v in sorted(groups.items())]}
 
-    @app.post("/samples/{sample_id}/use", response_model=IngestJobStatus, status_code=202)
+    @app.post("/samples/{sample_id}/use", response_model=IngestJobStatus, status_code=202, dependencies=[Depends(authorized('upload'))])
     @limiter.shared_limit(lambda: INGEST_RATE_LIMIT, scope="ingest")
     def use_sample(request: Request, sample_id: str, client_upload_id: str | None = None,
                    current_user=Depends(get_current_user)) -> IngestJobStatus:
         spool_path, filename = admin_api.spool_sample(sample_id)
         return _queue_ingest(request, current_user, spool_path, filename, client_upload_id=client_upload_id, source="sample")
 
-    @app.get("/ingest/jobs/{job_id}", response_model=IngestJobStatus)
+    @app.get("/ingest/jobs/{job_id}", response_model=IngestJobStatus, dependencies=[Depends(authorized('upload', 'job', 'job_id'))])
     def ingest_job_status(job_id: str, current_user=Depends(get_current_user)) -> IngestJobStatus:
         job = job_store.get(job_id, current_user["id"])
         if job is None:
@@ -894,6 +914,7 @@ def create_app() -> FastAPI:
             except ValueError:
                 raise HTTPException(status_code=404, detail="Document not found") from None
             if db.get_document(document_id, current_user["id"]) is None:
+                db.record_denial(current_user["id"], "document", "ask", "unknown_document")    # a guess at an id counts toward the burst alert
                 raise HTTPException(status_code=404, detail="Document not found")
 
     def _claim_question(payload: QueryRequest, current_user) -> QueryResponse | None:
@@ -930,7 +951,7 @@ def create_app() -> FastAPI:
             await asyncio.to_thread(_forget_question, payload, current_user)
             raise
 
-    @app.post("/query", response_model=QueryResponse)
+    @app.post("/query", response_model=QueryResponse, dependencies=[Depends(authorized('ask'))])
     @limiter.shared_limit(lambda: QUERY_RATE_LIMIT, scope="query")
     async def query(
         request: Request,
@@ -959,7 +980,7 @@ def create_app() -> FastAPI:
         await asyncio.to_thread(_remember_answer, payload, current_user, final)
         return final
 
-    @app.post("/query/stream")
+    @app.post("/query/stream", dependencies=[Depends(authorized('ask'))])
     @limiter.shared_limit(lambda: QUERY_RATE_LIMIT, scope="query")
     async def query_stream(
         request: Request,
@@ -1428,18 +1449,18 @@ def create_app() -> FastAPI:
     # Documents — list/resume/delete, all scoped to the authenticated user.
     # ----------------------------------------------------------------- #
 
-    @app.get("/documents", response_model=list[DocumentSummary])
+    @app.get("/documents", response_model=list[DocumentSummary], dependencies=[Depends(authorized('list_documents'))])
     def list_documents(request: Request, current_user=Depends(get_current_user)) -> list[DocumentSummary]:
         service = get_service(request)
         return service.list_documents(current_user["id"])
 
-    @app.get("/documents/{document_id}/history", response_model=list[ChatTurnSummary])
+    @app.get("/documents/{document_id}/history", response_model=list[ChatTurnSummary], dependencies=[Depends(authorized('use_private_chat'))])
     def document_history(request: Request, document_id: str, limit: int = Query(1000, ge=1, le=1000), offset: int = Query(0, ge=0),
                          current_user=Depends(get_current_user)) -> list[ChatTurnSummary]:
         service = get_service(request)
         return service.get_chat_history(document_id, current_user["id"], limit, offset)
 
-    @app.delete("/documents/{document_id}", response_model=DeleteDocumentResponse)
+    @app.delete("/documents/{document_id}", response_model=DeleteDocumentResponse, dependencies=[Depends(authorized('delete_document', 'document', 'document_id'))])
     def delete_document(request: Request, document_id: str, current_user=Depends(get_current_user)) -> DeleteDocumentResponse:
         service = get_service(request)
         deleted = service.remove_document(document_id, current_user["id"])
@@ -1448,19 +1469,19 @@ def create_app() -> FastAPI:
         activity.record("document.deleted", request=request, user=current_user)
         return DeleteDocumentResponse(document_id=document_id, deleted=True)
 
-    @app.get("/conversations/{conversation_id}/turns", response_model=list[ChatTurnSummary])
+    @app.get("/conversations/{conversation_id}/turns", response_model=list[ChatTurnSummary], dependencies=[Depends(authorized('use_private_chat'))])
     def conversation_turns(conversation_id: str = PathParam(pattern=CONVERSATION_ID_PATTERN),
                            current_user=Depends(get_current_user)) -> list[ChatTurnSummary]:
         """A conversation's messages, as the server saved them: the workspace's only source for them."""
         from APP.rag.service import RAGService
         return [RAGService.turn_summary(t) for t in db.list_conversation_turns(current_user["id"], conversation_id)]
 
-    @app.delete("/conversations/{conversation_id}/turns")
+    @app.delete("/conversations/{conversation_id}/turns", dependencies=[Depends(authorized('use_private_chat'))])
     def delete_conversation_turns(conversation_id: str = PathParam(pattern=CONVERSATION_ID_PATTERN),
                                   current_user=Depends(get_current_user)) -> dict[str, int]:
         return {"deleted": db.delete_conversation_turns(current_user["id"], conversation_id)}
 
-    @app.delete("/documents/{document_id}/history")
+    @app.delete("/documents/{document_id}/history", dependencies=[Depends(authorized('use_private_chat'))])
     def delete_document_history(document_id: str, current_user=Depends(get_current_user)) -> dict[str, int]:
         # Clears this document's Q&A log without touching the document, its
         # index, or its files. Used when a single-document conversation is
@@ -1477,12 +1498,17 @@ def create_app() -> FastAPI:
     # revision check the workspace UI is built against.
     # ----------------------------------------------------------------- #
 
-    @app.get("/state/{key:path}", response_model=StateRecord)
+    @app.get("/state/{key:path}", response_model=StateRecord, dependencies=[Depends(authorized('use_private_chat'))])
     def read_state(key: str, current_user=Depends(get_current_user)) -> StateRecord:
         raw, revision = db.read_state(current_user["id"], key)
         return StateRecord(value=json.loads(raw) if raw is not None else None, revision=revision)
 
-    @app.put("/state/{key:path}", response_model=StateWriteResult)
+    # The browser-written `catalog` record is read-only once a person's folders moved to the server (or are moving), and a team has none.
+    # The check is made INSIDE the save's own transaction (db._guard_legacy_catalog), so a move starting between a check and a write
+    # cannot lose the write. An old tab is told to reload; nothing it saves can overwrite the server catalog.
+    LOCKED_CATALOG = "Your folders moved to the new version of Citely. Reload this page."
+
+    @app.put("/state/{key:path}", response_model=StateWriteResult, dependencies=[Depends(authorized('use_private_chat'))])
     def write_state(
         key: str, payload: StateWriteRequest, current_user=Depends(get_current_user)
     ) -> StateWriteResult:
@@ -1493,6 +1519,8 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=413, detail="This workspace record is too large to save.")
         try:
             revision = db.write_state(current_user["id"], key, serialized, payload.revision)
+        except db.LegacyCatalogLocked:
+            raise HTTPException(status_code=423, detail=LOCKED_CATALOG) from None
         except db.WorkspaceQuotaExceeded as exc:
             raise HTTPException(status_code=413, detail=str(exc)) from exc
         if revision is None:
@@ -1503,9 +1531,12 @@ def create_app() -> FastAPI:
             )
         return StateWriteResult(revision=revision, updated=_utc_now_iso())
 
-    @app.delete("/state/{key:path}")
+    @app.delete("/state/{key:path}", dependencies=[Depends(authorized('use_private_chat'))])
     def delete_state(key: str, current_user=Depends(get_current_user)) -> dict[str, bool]:
-        return {"deleted": db.delete_state(current_user["id"], key)}
+        try:
+            return {"deleted": db.delete_state(current_user["id"], key)}
+        except db.LegacyCatalogLocked:
+            raise HTTPException(status_code=423, detail=LOCKED_CATALOG) from None
 
     # ----------------------------------------------------------------- #
     # Annotations — kept citations and manual highlights
@@ -1531,12 +1562,24 @@ def create_app() -> FastAPI:
             updated_at=row["updated_at"],
         )
 
-    @app.get("/conversations/{conversation_id}/annotations", response_model=list[Annotation])
+    def _citation_issued_to(user_id: str, conversation_id: str, payload: AnnotationCreate) -> dict | None:
+        """The source the server saved in one of THIS user's turns for this document, when it is the citation the payload names and
+        the payload's quote is that source's own quote; otherwise None."""
+        if payload.kind != "citation" or not payload.citation_id:
+            return None
+        for turn in db.context_turns(payload.document_id, user_id, conversation_id):
+            for source in json.loads(turn["sources_json"] or "[]"):
+                if (source.get("citation_id") == payload.citation_id and (source.get("document_id") or turn["document_id"]) == payload.document_id
+                        and source.get("quote") == payload.quote):
+                    return source
+        return None
+
+    @app.get("/conversations/{conversation_id}/annotations", response_model=list[Annotation], dependencies=[Depends(authorized('use_private_chat'))])
     def list_annotations(conversation_id: str, limit: int = Query(1000, ge=1, le=1000), offset: int = Query(0, ge=0),
                          current_user=Depends(get_current_user)) -> list[Annotation]:
         return [_annotation_from_row(r) for r in db.list_annotations(current_user["id"], conversation_id, limit, offset)]
 
-    @app.post("/conversations/{conversation_id}/annotations", response_model=Annotation, status_code=201)
+    @app.post("/conversations/{conversation_id}/annotations", response_model=Annotation, status_code=201, dependencies=[Depends(authorized('use_private_chat'))])
     def create_annotation(
         conversation_id: str, payload: AnnotationCreate, request: Request, current_user=Depends(get_current_user)
     ) -> Annotation:
@@ -1544,6 +1587,26 @@ def create_app() -> FastAPI:
         # annotations into another's document.
         if db.get_document(payload.document_id, current_user["id"]) is None:
             raise HTTPException(status_code=404, detail="Document not found")
+        if not authz.authorize(current_user["id"], "read_document", resource=authz.Resource("document", payload.document_id), record=False).allowed:
+            # A member who may not read the pages must not learn them through this route (it answers 201 or 422 by comparing
+            # the caller's quote with the page text). They may keep only a citation the server issued to them, exactly as
+            # issued; every refusal is the same 404, and the page text is never read for them.
+            issued = _citation_issued_to(current_user["id"], conversation_id, payload)
+            if issued is None:
+                raise HTTPException(status_code=404, detail="Document not found")
+            try:
+                row = db.create_annotation(
+                    current_user["id"], workspace_id=payload.workspace_id, conversation_id=conversation_id, document_id=payload.document_id,
+                    kind="citation", citation_id=payload.citation_id, quote=issued["quote"],
+                    page_number=int(issued.get("page") or payload.page_number), page_char_start=issued.get("page_char_start"),
+                    page_char_end=issued.get("page_char_end"), extraction_version=issued.get("extraction_version") or "",
+                    anchor=json.dumps(issued["anchor"]) if issued.get("anchor") else None,
+                    bounding_boxes=json.dumps([b.model_dump() for b in payload.bounding_boxes]) if payload.bounding_boxes else None,
+                    note=payload.note,
+                )
+            except db.WorkspaceQuotaExceeded as exc:
+                raise HTTPException(status_code=413, detail=str(exc)) from exc
+            return _annotation_from_row(row)
         if (
             payload.page_char_start is not None
             and payload.page_char_end is not None
@@ -1598,7 +1661,7 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=413, detail=str(exc)) from exc
         return _annotation_from_row(row)
 
-    @app.patch("/annotations/{annotation_id}", response_model=Annotation)
+    @app.patch("/annotations/{annotation_id}", response_model=Annotation, dependencies=[Depends(authorized('use_private_chat', 'annotation', 'annotation_id'))])
     def update_annotation(
         annotation_id: str, payload: AnnotationUpdate, current_user=Depends(get_current_user)
     ) -> Annotation:
@@ -1609,13 +1672,13 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=404, detail="Annotation not found")
         return _annotation_from_row(row)
 
-    @app.delete("/annotations/{annotation_id}")
+    @app.delete("/annotations/{annotation_id}", dependencies=[Depends(authorized('use_private_chat', 'annotation', 'annotation_id'))])
     def delete_annotation(annotation_id: str, current_user=Depends(get_current_user)) -> dict[str, bool]:
         if not db.delete_annotation(annotation_id, current_user["id"]):
             raise HTTPException(status_code=404, detail="Annotation not found")
         return {"deleted": True}
 
-    @app.delete("/conversations/{conversation_id}/annotations")
+    @app.delete("/conversations/{conversation_id}/annotations", dependencies=[Depends(authorized('use_private_chat'))])
     def delete_conversation_annotations(
         conversation_id: str, current_user=Depends(get_current_user)
     ) -> dict[str, int]:
@@ -1627,14 +1690,14 @@ def create_app() -> FastAPI:
     # Notes — revision-tracked per conversation
     # ----------------------------------------------------------------- #
 
-    @app.get("/conversations/{conversation_id}/notes", response_model=Note)
+    @app.get("/conversations/{conversation_id}/notes", response_model=Note, dependencies=[Depends(authorized('use_private_chat'))])
     def read_note(conversation_id: str, current_user=Depends(get_current_user)) -> Note:
         note = db.get_note(current_user["id"], conversation_id)
         # Revision 0 with empty content is the honest representation of a note
         # that has never been written — not an error.
         return Note(**note) if note else Note(conversation_id=conversation_id, revision=0, content="")
 
-    @app.put("/conversations/{conversation_id}/notes", response_model=Note)
+    @app.put("/conversations/{conversation_id}/notes", response_model=Note, dependencies=[Depends(authorized('use_private_chat'))])
     def save_note(
         conversation_id: str, payload: NoteSaveRequest, current_user=Depends(get_current_user)
     ) -> Note:
@@ -1657,14 +1720,14 @@ def create_app() -> FastAPI:
             )
         return Note(**saved)
 
-    @app.delete("/conversations/{conversation_id}/notes")
+    @app.delete("/conversations/{conversation_id}/notes", dependencies=[Depends(authorized('use_private_chat'))])
     def delete_note(conversation_id: str, current_user=Depends(get_current_user)) -> dict[str, bool]:
         # Notes are one-per-conversation (unique on owner_id+conversation_id),
         # so deleting them is unambiguous and never touches another
         # conversation's notes, even one against the same document.
         return {"deleted": db.delete_note(current_user["id"], conversation_id)}
 
-    @app.get("/conversations/{conversation_id}/notes/versions", response_model=list[NoteRevisionSummary])
+    @app.get("/conversations/{conversation_id}/notes/versions", response_model=list[NoteRevisionSummary], dependencies=[Depends(authorized('use_private_chat'))])
     def list_note_versions(conversation_id: str, limit: int = Query(1000, ge=1, le=1000), offset: int = Query(0, ge=0),
                            current_user=Depends(get_current_user)) -> list[NoteRevisionSummary]:
         return [
@@ -1675,7 +1738,7 @@ def create_app() -> FastAPI:
             for r in db.list_note_revisions(current_user["id"], conversation_id, limit, offset)
         ]
 
-    @app.post("/conversations/{conversation_id}/notes/versions/{revision}/restore", response_model=Note)
+    @app.post("/conversations/{conversation_id}/notes/versions/{revision}/restore", response_model=Note, dependencies=[Depends(authorized('use_private_chat'))])
     def restore_note_version(
         conversation_id: str, revision: int, current_user=Depends(get_current_user)
     ) -> Note:
@@ -1694,7 +1757,7 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=409, detail="These notes changed while restoring. Try again.")
         return Note(**saved)
 
-    @app.get("/documents/{document_id}/file")
+    @app.get("/documents/{document_id}/file", dependencies=[Depends(authorized('download_original', 'document', 'document_id'))])
     def document_file(request: Request, document_id: str, current_user=Depends(get_current_user)):
         """The retained original, for its owner only. 404 alike for a missing
         document, someone else's, one still processing, or one ingested before
@@ -1711,29 +1774,30 @@ def create_app() -> FastAPI:
             headers={"Cache-Control": "private, no-store"},
         )
 
-    @app.get("/documents/{document_id}/evidence")
+    @app.get("/documents/{document_id}/evidence", dependencies=[Depends(authorized('read_document', 'document', 'document_id'))])    # the OCR text is the document's content
     def evidence_status(document_id: str, current_user=Depends(get_current_user)):
         from APP.extraction import store
         from APP.extraction.worker import enabled, paid_enabled
-        if db.get_document(document_id, current_user['id']) is None:
+        row = db.get_document(document_id, current_user['id'])
+        if row is None:
             raise HTTPException(status_code=404, detail="Document not found")
-        result = store.status(current_user['id'], document_id)
+        result = store.status(row['tenant_id'], document_id)         # filed under the workspace, whoever in it asks
         result.update(enabled=enabled(), paid_enabled=paid_enabled())
         result['records'] = [{k: r[k] for k in ('id','region_id','provenance','content_type','text','extractor')}
-                             for r in store.records(current_user['id'], document_id) if r['provenance'] != 'native']
+                             for r in store.records(row['tenant_id'], document_id) if r['provenance'] != 'native']
         return result
 
-    @app.get("/documents/{document_id}/evidence/{record_id}/asset")
+    @app.get("/documents/{document_id}/evidence/{record_id}/asset", dependencies=[Depends(authorized('read_document', 'document', 'document_id'))])    # the picture file is the document's content
     def evidence_asset(document_id: str, record_id: str, current_user=Depends(get_current_user)):
         from APP.extraction import store
         from fastapi.responses import FileResponse
-        record = next((r for r in store.records(current_user['id'], document_id) if r['id'] == record_id), None)
+        record = next((r for r in store.records(db.storage_key(document_id, current_user['id']), document_id) if r['id'] == record_id), None)
         if not record or not record['asset_path'] or not Path(record['asset_path']).is_file():
             raise HTTPException(status_code=404, detail="Evidence asset not found")
         return FileResponse(record['asset_path'], media_type='application/pdf' if record['asset_path'].endswith('.pdf') else 'image/png',
                             headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'})
 
-    @app.post("/documents/{document_id}/evidence")
+    @app.post("/documents/{document_id}/evidence", dependencies=[Depends(authorized('upload', 'document', 'document_id'))])
     @limiter.limit(lambda: EVIDENCE_RATE_LIMIT)
     def queue_evidence(request: Request, document_id: str, mode: str = 'read', region_id: str | None = None,
                        current_user=Depends(get_current_user)):
@@ -1747,18 +1811,19 @@ def create_app() -> FastAPI:
         row=db.get_document(document_id,current_user['id'])
         if row is None: raise HTTPException(status_code=404, detail="Document not found")
         service=get_service(request)
-        service.backfill_evidence(current_user['id'],document_id)
-        if not store.has_inventory(current_user['id'],document_id):
+        workspace=row['tenant_id']          # evidence and files are filed under the workspace, whoever in it asks; the asker is only the creator of a new record
+        service.backfill_evidence(workspace,document_id,creator=current_user['id'])
+        if not store.has_inventory(workspace,document_id):
             if not row['original_path']:
                 raise HTTPException(status_code=409, detail="Re-upload this file to process images; its original was not retained")
             raw=Path(row['original_path']).read_bytes()
             inventory=inspect(raw,row['filename'])
-            _,_,chunks=service._load_document_artifacts(document_id,current_user['id'])
-            persist(current_user['id'],document_id,raw,row['filename'],inventory,chunks)
+            _,_,chunks=service._load_document_artifacts(document_id,workspace)
+            persist(workspace,document_id,raw,row['filename'],inventory,chunks,creator=current_user['id'])
         store.requeue(document_id, mode, region_id)
-        return store.status(current_user['id'],document_id)
+        return store.status(workspace,document_id)
 
-    @app.get("/documents/{document_id}/pages", response_model=list[DocumentPage])
+    @app.get("/documents/{document_id}/pages", response_model=list[DocumentPage], dependencies=[Depends(authorized('read_document', 'document', 'document_id'))])
     def document_pages(request: Request, document_id: str, current_user=Depends(get_current_user)) -> list[DocumentPage]:
         """Real extracted text, grouped by page, for the workspace preview.
 
@@ -1772,6 +1837,7 @@ def create_app() -> FastAPI:
         return [DocumentPage(**p) for p in pages]
 
     app.include_router(admin_api.router)
+    app.include_router(catalog_api.router)
     return app
 
 

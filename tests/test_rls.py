@@ -28,9 +28,9 @@ class Rls(unittest.TestCase):
         with db.as_service():
             self.a = db.create_user("a@example.invalid", email_verified=True)
             self.b = db.create_user("b@example.invalid", email_verified=True)
-        with db.as_tenant(self.a):
+        with db.as_personal(self.a):
             self.doc_a = db.create_document(self.a, "A-secret.pdf", pages=1)
-        with db.as_tenant(self.b):
+        with db.as_personal(self.b):
             self.doc_b = db.create_document(self.b, "B-secret.pdf", pages=1)
 
     def ids(self, sql="SELECT id FROM documents"):
@@ -57,32 +57,32 @@ class Policies(Rls):
 @needs_server
 class TwoTenants(Rls):
     def test_each_tenant_sees_only_its_own_rows_even_without_a_where_clause(self):
-        with db.as_tenant(self.a):
+        with db.as_personal(self.a):
             self.assertEqual(self.ids(), [self.doc_a])
-        with db.as_tenant(self.b):
+        with db.as_personal(self.b):
             self.assertEqual(self.ids(), [self.doc_b])
 
     def test_another_tenants_id_is_invisible_by_any_route_to_the_row(self):
-        with db.as_tenant(self.b):
+        with db.as_personal(self.b):
             self.assertEqual(self.ids(f"SELECT id FROM documents WHERE id = '{self.doc_a}'"), [])
             self.assertIsNone(db.get_document(self.doc_a, self.b))
             self.assertIsNone(db.get_document(self.doc_a, self.a))        # even asking as the owner, from B's session
             self.assertEqual(self.ids("SELECT d.id FROM documents d JOIN users u ON u.id = d.owner_id"), [self.doc_b])
 
     def test_child_tables_follow_their_parent(self):
-        with db.as_tenant(self.a):
+        with db.as_personal(self.a):
             db.create_annotation(self.a, workspace_id="w", conversation_id="c", document_id=self.doc_a, kind="citation", page_number=1, quote="q")
-        with db.as_tenant(self.b):
+        with db.as_personal(self.b):
             self.assertEqual(self.ids("SELECT id FROM annotations"), [])
-        with db.as_tenant(self.a):
+        with db.as_personal(self.a):
             self.assertEqual(len(self.ids("SELECT id FROM annotations")), 1)
 
     def test_a_tenant_cannot_write_rows_for_another(self):
-        with db.as_tenant(self.b), self.assertRaises(Exception):
+        with db.as_personal(self.b), self.assertRaises(Exception):
             db.create_document(self.a, "planted.pdf", pages=1)
 
     def test_a_tenant_cannot_update_or_delete_anothers_rows(self):
-        with db.as_tenant(self.b), db._connect() as conn:
+        with db.as_personal(self.b), db._connect() as conn:
             self.assertEqual(conn.execute("UPDATE documents SET filename = 'x' WHERE id = ?", (self.doc_a,)).rowcount, 0)
             self.assertEqual(conn.execute("DELETE FROM documents WHERE id = ?", (self.doc_a,)).rowcount, 0)
         with db.as_service():
@@ -98,7 +98,7 @@ class TwoTenants(Rls):
             self.assertEqual(self.ids(), sorted([self.doc_a, self.doc_b]))
 
     def test_the_tenant_comes_back_to_nothing_when_the_block_ends(self):
-        with db.as_tenant(self.a):
+        with db.as_personal(self.a):
             pass
         self.assertEqual(self.ids(), [])
 
@@ -106,7 +106,7 @@ class TwoTenants(Rls):
         for sql in ("ALTER TABLE documents DISABLE ROW LEVEL SECURITY", "DROP POLICY tenant ON documents",
                     "CREATE ROLE intruder", "ALTER ROLE citely_app BYPASSRLS"):
             with self.subTest(sql), self.assertRaises(Exception):
-                with db.as_tenant(self.a), db._connect() as conn:
+                with db.as_personal(self.a), db._connect() as conn:
                     conn.execute(sql)
 
     def test_a_real_login_as_the_role_is_confined(self):
@@ -175,16 +175,17 @@ class ChatTurnsStayWithTheirDocumentsOwner(Rls):
     (which would also stop its real owner deleting it)."""
 
     def test_a_turn_for_another_owners_document_is_refused_by_the_database(self):
-        with db.as_tenant(self.b), self.assertRaises(Exception) as caught:
+        with db.as_personal(self.b), self.assertRaises(Exception) as caught:
             db.create_chat_turn(self.doc_a, self.b, "q", "a", "[]")
         self.assertIn("foreign key", str(caught.exception).lower())
 
     def test_a_turn_for_ones_own_document_is_saved(self):
-        with db.as_tenant(self.a):
+        with db.as_personal(self.a):
             self.assertTrue(db.create_chat_turn(self.doc_a, self.a, "q", "a", "[]"))
 
     def test_the_constraint_survives_a_second_startup(self):
         db.init_db()                                   # migrations run on every start
         with db.as_service(), db._connect(owner=True) as conn:
-            found = conn.execute("SELECT COUNT(*) FROM pg_constraint WHERE conname = 'chat_turns_document_owner_fk' AND conrelid = 'chat_turns'::regclass").fetchone()[0]
-        self.assertEqual(found, 1)
+            found = conn.execute("SELECT COUNT(*) FROM pg_constraint WHERE conname = 'chat_turns_document_tenant_fk' AND conrelid = 'chat_turns'::regclass").fetchone()[0]
+            old = conn.execute("SELECT COUNT(*) FROM pg_constraint WHERE conname = 'chat_turns_document_owner_fk' AND conrelid = 'chat_turns'::regclass").fetchone()[0]
+        self.assertEqual((found, old), (1, 0), "the check follows the workspace now, and the old creator-only one stays dropped")

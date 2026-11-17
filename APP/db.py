@@ -67,6 +67,41 @@ CREATE TABLE IF NOT EXISTS password_reset_tokens (
     consumed_at TEXT
 );
 
+-- Epic 03 (docs/EPIC3-3.1-DESIGN.md). A personal workspace has the user's own id (no membership row: the user is its owner);
+-- team and org workspaces have their own ids and membership rows. Both tables are readable by their own user and written
+-- only in service mode (APP/rls.py), by the named functions in this module.
+CREATE TABLE IF NOT EXISTS workspaces (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('personal', 'team', 'org')),
+    name TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL CHECK (state IN ('provisioning', 'active', 'suspended', 'closed')),
+    created_by TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS memberships (
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+    user_id TEXT NOT NULL REFERENCES users(id),
+    role TEXT NOT NULL CHECK (role IN ('owner', 'admin', 'content_manager', 'member')),
+    state TEXT NOT NULL CHECK (state IN ('invited', 'active', 'removed')),
+    invited_at TEXT,
+    joined_at TEXT,
+    removed_at TEXT,
+    PRIMARY KEY (workspace_id, user_id)
+);
+
+-- Every request the permission service refused (APP/accounts/authz.py): who, what kind of thing, which action, why. Never the
+-- resource's id or any document text. Append-only; written on its own connection; deleted after DENIALS_KEEP_DAYS.
+CREATE TABLE IF NOT EXISTS denials (
+    id TEXT PRIMARY KEY,
+    at TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    resource_type TEXT NOT NULL,
+    action TEXT NOT NULL,
+    reason TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_denials_actor_at ON denials(actor_id, at);
+
 CREATE TABLE IF NOT EXISTS documents (
     id TEXT PRIMARY KEY,
     owner_id TEXT NOT NULL REFERENCES users(id),
@@ -387,26 +422,53 @@ _tenant: contextvars.ContextVar = contextvars.ContextVar("citely_tenant", defaul
 _service: contextvars.ContextVar = contextvars.ContextVar("citely_service", default=os.getenv("CITELY_PG_SERVICE_BY_DEFAULT") == "1")
 
 
+_user: contextvars.ContextVar = contextvars.ContextVar("citely_user", default="")
+
+
 def bind_tenant(owner_id: str) -> None:
-    """For the rest of this request: the verified user's rows (and only theirs) are visible."""
-    _tenant.set(owner_id)
+    """For the rest of this request: the verified user's own (personal) workspace, and nothing else, is visible."""
+    bind_workspace(owner_id, owner_id)
+
+
+def bind_workspace(user_id: str, tenant_id: str) -> None:
+    """For the rest of this request: the rows of workspace `tenant_id` that user `user_id` may see. The caller has already
+    checked that the user is the workspace's personal owner or an active member (APP/accounts/authz.py)."""
+    _user.set(user_id)
+    _tenant.set(tenant_id)
     _service.set(False)
 
 
+def _ws(owner_id: str) -> str:
+    """The workspace a query acts in: the one this request is bound to, else (a worker, a script, the previous image) the
+    user's own. A function that is handed a user id is therefore about that user's workspace unless a workspace is bound."""
+    return _tenant.get() or owner_id
+
+
 def bind_service() -> None:
-    """For the rest of this request: an admin page, which reads every tenant."""
+    """For the rest of this request: an admin page, which reads every tenant. It acts on the ids it is given, so it belongs to
+    no workspace of its own: the workspace the sign-in bound (the admin's personal one) is cleared, otherwise every function
+    handed another user's id would look in the admin's workspace instead and find nothing."""
     _service.set(True)
+    _tenant.set(None)
+    _user.set(None)
 
 
 @contextmanager
-def as_tenant(owner_id: str):
-    """One user's rows and nothing else, whatever the surrounding code was allowed to see."""
-    tenant, service = _tenant.set(owner_id), _service.set(False)
+def as_tenant(tenant_id: str, user_id: str):
+    """One workspace's rows as one user, whatever the surrounding code was allowed to see. BOTH are required: a job that names a
+    workspace and forgets who acts in it must fail, not run as that workspace's owner. (The personal case is `as_personal`.)"""
+    tenant, user, service = _tenant.set(tenant_id), _user.set(user_id), _service.set(False)
     try:
         yield
     finally:
         _service.reset(service)
+        _user.reset(user)
         _tenant.reset(tenant)
+
+
+def as_personal(user_id: str):
+    """A person's own personal workspace, acting as themselves (a personal workspace has the person's id)."""
+    return as_tenant(user_id, user_id)
 
 
 @contextmanager
@@ -448,8 +510,8 @@ def _pg_transaction(conn, lock: bool, owner: bool = False):
             schema = "t_" + hashlib.sha1(str(DB_PATH).encode()).hexdigest()[:16]
             conn.execute(f"CREATE SCHEMA IF NOT EXISTS {schema}")
             conn.execute(f"SET search_path TO {schema}")
-        conn.execute("SELECT set_config('app.tenant_id', ?, true), set_config('app.service', ?, true)",
-                     (_tenant.get(), "on" if _service.get() else "off"))
+        conn.execute("SELECT set_config('app.tenant_id', ?, true), set_config('app.user_id', ?, true), set_config('app.service', ?, true)",
+                     (_tenant.get(), _user.get(), "on" if _service.get() else "off"))
         role = os.getenv("CITELY_PG_SET_ROLE")
         if role and not owner:
             # Tests only: the suite connects as a superuser, so it takes the API's limited role per transaction.
@@ -556,18 +618,79 @@ _MIGRATIONS = (
 )
 
 
+# The workspace that owns a row (Epic 03). owner_id keeps meaning "the user who created it" and keeps its foreign key; tenant_id
+# is the workspace. Added in four repeatable steps: the column, then its default (so a writer that omits it, such as the
+# previous image during a deploy or after a rollback, still gets the tenant the login bound), then a fill from owner_id for
+# rows that exist (a personal workspace's id is its user's id), then NOT NULL.
+TENANT_TABLES = ("documents", "answer_cache", "chat_turns", "annotations", "notes", "user_state", "storage_ledger",
+                 "storage_reservations", "evidence_files", "extraction_cache", "extraction_charges", "ingest_jobs",
+                 "question_requests")
+# Where an upload is to land in the folder catalog, kept on the job so a reload cannot lose it (docs/EPIC3-3.1-DESIGN.md, section 16).
+_UPLOAD_DESTINATION = ("ALTER TABLE ingest_jobs ADD COLUMN space_id TEXT", "ALTER TABLE ingest_jobs ADD COLUMN folder_id TEXT")
+_TENANT_MIGRATIONS = tuple(
+    statement
+    for table in TENANT_TABLES
+    for statement in (
+        f"ALTER TABLE {table} ADD COLUMN tenant_id TEXT",
+        f"ALTER TABLE {table} ALTER COLUMN tenant_id SET DEFAULT current_setting('app.tenant_id', true)",
+        f"UPDATE {table} SET tenant_id = owner_id WHERE tenant_id IS NULL",
+        f"ALTER TABLE {table} ALTER COLUMN tenant_id SET NOT NULL",
+    )
+)
+# The keys the design needs once a workspace has two members, added NEXT to the old ones (expand). Code moves onto them in
+# later steps; the old keys are dropped in a later release, after the rollback window.
+_TENANT_KEYS = (
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_documents_id_tenant ON documents(id, tenant_id)",
+    "CREATE INDEX IF NOT EXISTS idx_chat_turns_tenant_conversation ON chat_turns(tenant_id, owner_id, conversation_id, created_at)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_notes_tenant_owner_conversation ON notes(tenant_id, owner_id, conversation_id)",
+    "CREATE INDEX IF NOT EXISTS idx_annotations_tenant_conversation ON annotations(tenant_id, owner_id, conversation_id)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_user_state_tenant_owner_key ON user_state(tenant_id, owner_id, key)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_question_requests_tenant_key ON question_requests(tenant_id, owner_id, client_key)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_ingest_jobs_tenant_live_key ON ingest_jobs(tenant_id, owner_id, client_key) "
+    "WHERE client_key IS NOT NULL AND status <> 'failed'",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_extraction_cache_tenant_key ON extraction_cache(tenant_id, cache_key)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_storage_ledger_tenant ON storage_ledger(tenant_id)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_answer_cache_tenant_owner_key ON answer_cache(tenant_id, owner_id, cache_key)",
+)
+# A row inserted with no tenant, none given and none bound (the service ingesting for a user, a background job, an admin
+# script), belongs to its creator's personal workspace: the creator's id. The column default covers a bound tenant, this covers
+# the rest, so an empty tenant_id can never exist and lock out the row's own owner. A tenant that is given or bound is kept.
+_TENANT_TRIGGERS = (
+    # The workspace a query acts in: the one the request is bound to, else the row's own user. The SQL twin of db._ws().
+    """CREATE OR REPLACE FUNCTION citely_ws(owner text) RETURNS text AS $$
+       SELECT COALESCE(NULLIF(current_setting('app.tenant_id', true), ''), owner) $$ LANGUAGE sql STABLE""",
+    """CREATE OR REPLACE FUNCTION citely_fill_tenant() RETURNS trigger AS $$
+       BEGIN
+         IF NEW.tenant_id IS NULL OR NEW.tenant_id = '' THEN NEW.tenant_id := NEW.owner_id; END IF;
+         RETURN NEW;
+       END $$ LANGUAGE plpgsql""",
+) + tuple(
+    statement
+    for table in TENANT_TABLES
+    for statement in (f"DROP TRIGGER IF EXISTS tenant_fill ON {table}",
+                      f"CREATE TRIGGER tenant_fill BEFORE INSERT ON {table} FOR EACH ROW EXECUTE FUNCTION citely_fill_tenant()")
+)
+_MIGRATIONS = _MIGRATIONS + _TENANT_MIGRATIONS + _TENANT_KEYS + _TENANT_TRIGGERS + _UPLOAD_DESTINATION
+
+
 # Constraints added to tables that already exist. Idempotent. NOT VALID: rows saved before this are not re-checked, every new
 # or changed row is.
 _PG_CONSTRAINTS = (
-    # A chat turn's owner must be the owner of its document, so a turn can never be saved against
-    # someone else's document (which would also stop that owner deleting it).
+    # A chat turn belongs to the workspace of its document, so a turn can never be saved against a document of another
+    # workspace. (It used to say "the same owner", which a teammate asking about the team's document is not.) The old
+    # constraint goes in the same step: the previous image still gets this check, because its tenant is its owner.
     """DO $$ BEGIN
-         IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chat_turns_document_owner_fk'
+         IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chat_turns_document_tenant_fk'
                         AND conrelid = 'chat_turns'::regclass) THEN
-           ALTER TABLE chat_turns ADD CONSTRAINT chat_turns_document_owner_fk
-             FOREIGN KEY (document_id, owner_id) REFERENCES documents (id, owner_id) NOT VALID;
+           ALTER TABLE chat_turns ADD CONSTRAINT chat_turns_document_tenant_fk
+             FOREIGN KEY (document_id, tenant_id) REFERENCES documents (id, tenant_id) NOT VALID;
          END IF;
        END $$""",
+    "ALTER TABLE chat_turns DROP CONSTRAINT IF EXISTS chat_turns_document_owner_fk",
+    # The same key name (a space id such as `org`) exists in every workspace a person belongs to. The previous image only
+    # ever inserts here with a plain INSERT, so dropping the old key cannot break it: uniqueness now comes from
+    # idx_user_state_tenant_owner_key (tenant, owner, key).
+    "ALTER TABLE user_state DROP CONSTRAINT IF EXISTS user_state_pkey",
 )
 
 
@@ -580,6 +703,10 @@ def init_db() -> None:
             conn.execute(migration)      # repeatable: APP/pg.py turns ADD COLUMN into ADD COLUMN IF NOT EXISTS
         for statement in _PG_CONSTRAINTS:
             conn.execute(statement)
+        from APP.accounts import catalog_store
+        conn.executescript(catalog_store.SCHEMA)       # after the migrations: it references documents (id, tenant_id), which they add
+        for statement in (*catalog_store._DROP_CREATOR_KEYS, *catalog_store._MACHINE_COLUMNS):
+            conn.execute(statement)
         rls.apply(conn)
         from APP.accounts.access_control import canonical_email
         for row in conn.execute("SELECT id, email FROM users WHERE email_canonical IS NULL").fetchall():
@@ -587,8 +714,12 @@ def init_db() -> None:
         # An address that never entered its code never had an account in any
         # useful sense (it could not sign in), and no longer may hold a row.
         _delete_unverified_users(conn)
+        # Users that predate workspaces get their personal one. Idempotent, and access never depends on it (derived).
+        conn.execute("INSERT INTO workspaces (id, kind, name, state, created_by, created_at) "
+                     "SELECT id, 'personal', 'Personal', 'active', id, ? FROM users ON CONFLICT (id) DO NOTHING", (_now(),))
         _require_one_account_per_inbox(conn)
         conn.execute("DELETE FROM email_links WHERE expires_at < ?", (_now(),))
+        conn.execute("DELETE FROM denials WHERE at < ?", ((datetime.now(timezone.utc) - timedelta(days=DENIALS_KEEP_DAYS)).isoformat(),))
 
 
 # --------------------------------------------------------------------------- #
@@ -617,15 +748,106 @@ def get_user_by_identity(provider: str, provider_user_id: str) -> Row | None:
         ).fetchone()
 
 
-def create_user(email: str, *, password_hash: str | None = None, email_verified: bool = False, status: str = "approved") -> str:
+def _service_in(conn) -> None:
+    """Turns service mode on for the REST OF THIS TRANSACTION. Only the functions named in
+    tests/test_workspaces_schema.py (ServiceModeIsEnteredOnlyWhereAllowed) call it: workspaces and memberships are written
+    only in service mode, so a request can never enrol itself (APP/rls.py). The setting is transaction-local and set by
+    server code only, never from a request's input."""
+    conn.execute("SELECT set_config('app.service', 'on', true)")
+
+
+DENIALS_PER_ACTOR_MINUTE = 30       # a guessing flood fills the log no faster than this per person
+DENIALS_KEEP_DAYS = 90
+_RESOURCE_TABLES = {"document": "documents", "annotation": "annotations", "job": "ingest_jobs"}
+
+
+def resource_tenant(kind: str, resource_id: str) -> str | None:
+    """The workspace that owns this document, annotation or job, or None. A named service-mode lookup: the rows of other
+    workspaces are hidden from a request by design, and the permission service has to ask whose a guessed id is. It returns
+    the workspace id and nothing else, and the caller only ever learns allowed or not found."""
+    table = _RESOURCE_TABLES.get(kind)
+    if table is None:
+        return None
+    with as_service(), _connect() as conn:
+        row = conn.execute(f"SELECT tenant_id FROM {table} WHERE id = ?", (resource_id,)).fetchone()
+    return row["tenant_id"] if row else None
+
+
+def membership_of(user_id: str, tenant_id: str) -> tuple[str, str] | None:
+    """(role, workspace state) of this user in this workspace, or None if they are not an active member. A personal
+    workspace (its id is the user's id) is owned by that user without any membership row."""
+    with as_service(), _connect() as conn:
+        workspace = conn.execute("SELECT state FROM workspaces WHERE id = ?", (tenant_id,)).fetchone()
+        if tenant_id == user_id:
+            return ("owner", workspace["state"] if workspace else "active")
+        if workspace is None:
+            return None
+        member = conn.execute("SELECT role, state FROM memberships WHERE workspace_id = ? AND user_id = ?", (tenant_id, user_id)).fetchone()
+        if member is None or member["state"] != "active":
+            return None
+        return (member["role"], workspace["state"])
+
+
+def record_denial(actor_id: str, resource_type: str, action: str, reason: str) -> bool:
+    """Appends one refusal, on its own connection (so a rolled-back request cannot undo it), unless this actor already has
+    DENIALS_PER_ACTOR_MINUTE in the last minute. True if written."""
+    since = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
+    with as_service(), _connect() as conn:
+        written = conn.execute(
+            "INSERT INTO denials (id, at, actor_id, resource_type, action, reason) "
+            "SELECT ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM denials WHERE actor_id = ? AND at > ?) < ?",
+            (_new_id(), _now(), actor_id, resource_type, action, reason, actor_id, since, DENIALS_PER_ACTOR_MINUTE),
+        ).rowcount == 1
+        alert = _alert_on_denial_burst(conn, actor_id) if written else None
+    if alert:
+        import structlog
+        structlog.get_logger("security").warning("denial_burst", actor_id=actor_id, **alert)    # no workspace, resource or content
+    return written
+
+
+DENIAL_BURST_REFUSALS = 20            # this many refusals of one person ...
+DENIAL_BURST_MINUTES = 5              # ... within this many minutes is a burst (someone guessing ids)
+DENIAL_ALERT_QUIET_MINUTES = 60       # and one person is alerted at most this often
+
+
+def _alert_on_denial_burst(conn, actor_id: str) -> dict | None:
+    """Raises the alert if this person's refusals make a burst and they have not been alerted lately; returns what it recorded.
+    The alert is an `events` row (the admin console's activity feed), and that row is its own state: one from the last quiet
+    period means "already alerted", so there is no flag to drift. The lock makes two refusals of one person that arrive together
+    take turns, so the second sees the first's alert."""
+    conn.execute("SELECT pg_advisory_xact_lock(hashtext(?))", ("denial-burst:" + actor_id,))
+    now = datetime.now(timezone.utc)
+    refusals = conn.execute("SELECT COUNT(*) FROM denials WHERE actor_id = ? AND at > ?",
+                            (actor_id, (now - timedelta(minutes=DENIAL_BURST_MINUTES)).isoformat())).fetchone()[0]
+    if refusals < DENIAL_BURST_REFUSALS:
+        return None
+    if conn.execute("SELECT 1 FROM events WHERE type = 'security.denial_burst' AND user_id = ? AND at > ?",
+                    (actor_id, (now - timedelta(minutes=DENIAL_ALERT_QUIET_MINUTES)).isoformat())).fetchone():
+        return None
+    user = conn.execute("SELECT email FROM users WHERE id = ?", (actor_id,)).fetchone()
+    detail = {"refusals": refusals, "minutes": DENIAL_BURST_MINUTES}
+    _record_event_in(conn, "security.denial_burst", user_id=actor_id, email=user["email"] if user else None, detail=detail)
+    return detail
+
+
+def _insert_user(conn, email: str, *, password_hash: str | None, email_verified: bool, status: str) -> str:
+    """The ONE place a user row is inserted, with its personal workspace, in the caller's transaction (sign-up, sign-up link,
+    Google, GitHub: all come here). Personal membership is derived (the workspace id is the user's id), so no membership row."""
     from APP.accounts.access_control import canonical_email
     user_id = _new_id()
-    with _connect() as conn:
-        conn.execute(
-            "INSERT INTO users (id, email, email_verified, password_hash, created_at, email_canonical, status, status_changed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (user_id, email, int(email_verified), password_hash, _now(), canonical_email(email), status, _now()),
-        )
+    conn.execute(
+        "INSERT INTO users (id, email, email_verified, password_hash, created_at, email_canonical, status, status_changed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (user_id, email, int(email_verified), password_hash, _now(), canonical_email(email), status, _now()),
+    )
+    _service_in(conn)
+    conn.execute("INSERT INTO workspaces (id, kind, name, state, created_by, created_at) VALUES (?, 'personal', 'Personal', 'active', ?, ?)",
+                 (user_id, user_id, _now()))
     return user_id
+
+
+def create_user(email: str, *, password_hash: str | None = None, email_verified: bool = False, status: str = "approved") -> str:
+    with _connect() as conn:
+        return _insert_user(conn, email, password_hash=password_hash, email_verified=email_verified, status=status)
 
 
 def get_user_by_canonical_email(canonical: str) -> Row | None:
@@ -953,12 +1175,14 @@ def reset_password_with_token(user_id: str, token_hash: str, new_password_hash: 
 # Documents
 # --------------------------------------------------------------------------- #
 
-def create_document(owner_id: str, filename: str, *, pages: int | None = None, status: str = "ready") -> str:
+def create_document(owner_id: str, filename: str, *, pages: int | None = None, status: str = "ready",
+                    tenant_id: str | None = None) -> str:
+    """`owner_id` is the creator; the document belongs to `tenant_id`, else the bound workspace, else the creator's own."""
     document_id = _new_id()
     with _connect() as conn:
         conn.execute(
-            "INSERT INTO documents (id, owner_id, filename, ingested_at, pages, chunks, indexed_chunks, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (document_id, owner_id, filename, _now(), pages, None, None, status),
+            "INSERT INTO documents (id, owner_id, tenant_id, filename, ingested_at, pages, chunks, indexed_chunks, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (document_id, owner_id, tenant_id or _ws(owner_id), filename, _now(), pages, None, None, status),
         )
     return document_id
 
@@ -971,12 +1195,13 @@ def update_document_counts(document_id: str, *, chunks: int, indexed_chunks: int
         )
 
 
-def list_documents(owner_id: str) -> list[Row]:
-    # Only finished documents: a row mid-ingest has no index yet.
-    with _connect() as conn:
-        return conn.execute(
-            "SELECT * FROM documents WHERE owner_id = ? AND status = 'ready' ORDER BY ingested_at DESC", (owner_id,)
-        ).fetchall()
+def list_documents(owner_id: str, conn=None) -> list[Row]:
+    # Only finished documents: a row mid-ingest has no index yet. With `conn`, inside that caller's transaction.
+    sql, args = "SELECT * FROM documents WHERE tenant_id = ? AND status = 'ready' ORDER BY ingested_at DESC", (_ws(owner_id),)
+    if conn is not None:
+        return conn.execute(sql, args).fetchall()
+    with _connect() as own:
+        return own.execute(sql, args).fetchall()
 
 
 # A document's category state. A document is todo until it is tagged, or until the classifiers answered but nothing fits
@@ -1101,42 +1326,194 @@ def list_stuck_categorizations(limit: int = 100) -> list[Row]:
 
 
 def get_document(document_id: str, owner_id: str) -> Row | None:
-    """A ready document of this owner. One still ingesting is never served (nor queried, nor deleted by a request):
+    """A ready document of the workspace this request acts in (`owner_id` is the asking user). One still ingesting is never served (nor queried, nor deleted by a request):
     it either becomes ready or is removed by its ingest's own cleanup or, after a restart, interrupted_ingests."""
     with _connect() as conn:
         return conn.execute(
-            "SELECT * FROM documents WHERE id = ? AND owner_id = ? AND status = 'ready'", (document_id, owner_id)
+            "SELECT * FROM documents WHERE id = ? AND tenant_id = ? AND status = 'ready'", (document_id, _ws(owner_id))
         ).fetchone()
 
 
+# ---- the catalog's move to the server: who may write the old record, and the machine's service-written moves (docs/EPIC3-3.1-DESIGN.md, section 17)
+CATALOG_KEY = "catalog"                  # the browser-written record that the server catalog replaces
+CATALOG_STALE_MINUTES = 10               # a move older than this that nobody finished is failed by age
+CATALOG_LIVE_UPLOAD_SECONDS = 3600       # an upload job untouched for this long is not "live": a stuck job cannot hold a move back for ever
+CATALOG_RETRY_MINUTES = 5                # a failed move is retried by a new request after this, or at once if the old record changed
+REASON_INTERRUPTED = "The move was interrupted."
+
+
+class LegacyCatalogLocked(Exception):
+    """The browser-written catalog record can no longer be written: this person's folders are on the server (or moving there), or the
+    workspace is a team's. The routes answer 423."""
+
+
+class CatalogRunLost(Exception):
+    """A move found it no longer holds its run (it was failed by age and may have been taken over). Its transaction rolls back."""
+
+
+def _catalog_lock(conn, user_id: str) -> None:
+    """One lock per person (not the app-wide write lock) that orders the old record's saves against that person's move."""
+    conn.execute("SELECT pg_advisory_xact_lock(hashtext(?))", ("catalog:" + user_id,))
+
+
+def _minutes_ago(minutes: int) -> str:
+    return (datetime.now(timezone.utc) - timedelta(minutes=minutes)).isoformat()
+
+
+def _guard_legacy_catalog(conn, user_id: str, tenant: str) -> None:
+    """Called inside the save's own transaction, so the check and the write cannot be split by a move starting between them."""
+    _catalog_lock(conn, user_id)
+    if tenant != user_id:
+        raise LegacyCatalogLocked()
+    row = conn.execute("SELECT state, started_at FROM catalog_migration WHERE owner_id = ?", (user_id,)).fetchone()
+    if row and (row["state"] == "verified" or (row["state"] == "migrating" and row["started_at"] >= _minutes_ago(CATALOG_STALE_MINUTES))):
+        raise LegacyCatalogLocked()
+
+
+def _expire_catalog_run(conn, user_id: str) -> bool:
+    return conn.execute(
+        "UPDATE catalog_migration SET state = 'failed', error = ?, finished_at = ? WHERE owner_id = ? AND state = 'migrating' AND started_at < ?",
+        (REASON_INTERRUPTED, _now(), user_id, _minutes_ago(CATALOG_STALE_MINUTES))).rowcount == 1
+
+
+def catalog_ensure(user_id: str) -> None:
+    with _connect() as conn:
+        _service_in(conn)
+        conn.execute("INSERT INTO catalog_migration (owner_id) VALUES (?) ON CONFLICT (owner_id) DO NOTHING", (user_id,))
+
+
+def catalog_expire(user_id: str) -> bool:
+    """A run that nobody finished (a crash, a restart) becomes `failed` by its age. Checked by requests, never by a startup sweep."""
+    with _connect() as conn:
+        _catalog_lock(conn, user_id)
+        _service_in(conn)
+        return _expire_catalog_run(conn, user_id)
+
+
+def catalog_claim(user_id: str):
+    """The one move into `migrating`. Returns ("claimed", old_record_text_or_None, its_revision, run_id) when this request now owns the
+    move, or (state,) when it does not: `verified`, `migrating` (someone else is moving), or `failed` (retried only if the old record
+    changed or CATALOG_RETRY_MINUTES passed). Reads the old record and flips the state in ONE transaction under the person's lock."""
+    with _connect() as conn:
+        _catalog_lock(conn, user_id)
+        _service_in(conn)
+        conn.execute("INSERT INTO catalog_migration (owner_id) VALUES (?) ON CONFLICT (owner_id) DO NOTHING", (user_id,))
+        _expire_catalog_run(conn, user_id)
+        row = conn.execute("SELECT state, source_revision, finished_at FROM catalog_migration WHERE owner_id = ?", (user_id,)).fetchone()
+        legacy = conn.execute("SELECT value, revision FROM user_state WHERE tenant_id = ? AND owner_id = ? AND key = ?",
+                              (user_id, user_id, CATALOG_KEY)).fetchone()
+        revision = legacy["revision"] if legacy else 0
+        state = row["state"]
+        if state in ("verified", "migrating"):
+            return (state,)
+        if state == "failed" and revision == row["source_revision"] and row["finished_at"] and row["finished_at"] > _minutes_ago(CATALOG_RETRY_MINUTES):
+            return ("failed",)
+        if conn.execute("SELECT 1 FROM ingest_jobs WHERE owner_id = ? AND status IN ('queued', 'running') AND updated_at > ? LIMIT 1",
+                        (user_id, time.time() - CATALOG_LIVE_UPLOAD_SECONDS)).fetchone():
+            return (state, "waiting")        # an upload is still being made: its place is only in the old record, so the move waits
+        run_id = _new_id()
+        if conn.execute("UPDATE catalog_migration SET state = 'migrating', run_id = ?, started_at = ?, finished_at = NULL, error = NULL, "
+                        "source_revision = ? WHERE owner_id = ? AND state = ?", (run_id, _now(), revision, user_id, state)).rowcount != 1:
+            return ("migrating",)
+        return ("claimed", legacy["value"] if legacy else None, revision, run_id)
+
+
+def catalog_finish(conn, user_id: str, run_id: str) -> None:
+    """The LAST statement of the move's transaction: `verified`, only for the run that holds `run_id`. Service mode is on for what
+    follows in that transaction, so nothing else may come after it."""
+    _service_in(conn)
+    if conn.execute("UPDATE catalog_migration SET state = 'verified', error = NULL, finished_at = ? "
+                    "WHERE owner_id = ? AND state = 'migrating' AND run_id = ?", (_now(), user_id, run_id)).rowcount != 1:
+        raise CatalogRunLost()
+
+
+def catalog_fail(user_id: str, run_id: str, reason: str) -> bool:
+    """`failed`, with a FIXED reason (never a stored value or database text), only for the run that holds `run_id`."""
+    with _connect() as conn:
+        _service_in(conn)
+        return conn.execute("UPDATE catalog_migration SET state = 'failed', error = ?, finished_at = ? "
+                            "WHERE owner_id = ? AND state = 'migrating' AND run_id = ?", (reason, _now(), user_id, run_id)).rowcount == 1
+
+
+def catalog_move(user_id: str, expected: str, to: str, *, error: str | None = None) -> bool:
+    """A declared move by compare-and-set, for the machine's own tests and tools (the claim and finish above are the live paths)."""
+    with _connect() as conn:
+        _service_in(conn)
+        return conn.execute("UPDATE catalog_migration SET state = ?, error = ?, "
+                            "started_at = CASE WHEN ? = 'migrating' THEN ? ELSE started_at END, "
+                            "finished_at = CASE WHEN ? IN ('verified', 'failed') THEN ? ELSE NULL END "
+                            "WHERE owner_id = ? AND state = ?", (to, error, to, _now(), to, _now(), user_id, expected)).rowcount == 1
+
+
+def set_user_category_in(conn, document_id: str, tenant_id: str, label: str) -> bool:
+    """A person's own category for a document: a further way into `tagged`, from any state, next to the classifier's. The classifier
+    never overwrites it (its moves need `todo`) and the admin's retry never reaches it (it moves only failed and uncategorized).
+    An empty label is a category a person cleared by hand."""
+    return conn.execute(
+        "UPDATE documents SET category = ?, subcategory = NULL, category_label = ?, category_confidence = NULL, category_source = 'user', "
+        "category_state = 'tagged', categorized_at = ?, category_retry_at = NULL WHERE id = ? AND tenant_id = ?",
+        (label, label, _now(), document_id, tenant_id)).rowcount == 1
+
+
+def set_user_categories_in(conn, tenant_id: str, labels: dict[str, str]) -> None:
+    """The same as set_user_category_in for many documents, in ONE statement."""
+    if not labels:
+        return
+    conn.execute(
+        "UPDATE documents d SET category = u.label, subcategory = NULL, category_label = u.label, category_confidence = NULL, "
+        "category_source = 'user', category_state = 'tagged', categorized_at = ?, category_retry_at = NULL "
+        "FROM unnest(?::text[], ?::text[]) AS u(id, label) WHERE d.id = u.id AND d.tenant_id = ?",
+        (_now(), list(labels), list(labels.values()), tenant_id))
+
+
+def set_user_category(document_id: str, owner_id: str, label: str) -> bool:
+    with _connect() as conn:
+        return set_user_category_in(conn, document_id, _ws(owner_id), label)
+
+
+def storage_key(document_id: str, owner_id: str) -> str:
+    """The name a document's files, index and caches are filed under: its WORKSPACE's id, never the uploader's, so removing
+    an uploader can never take a team's files with them. For every document that exists today the workspace is the uploader's
+    personal one, so the key is the same string as before and nothing moves. For anything that is not a document of the bound
+    workspace this returns the asker, which finds nothing, as before."""
+    with _connect() as conn:
+        row = conn.execute("SELECT tenant_id FROM documents WHERE id = ? AND tenant_id = ?", (document_id, _ws(owner_id))).fetchone()
+    return row["tenant_id"] if row else owner_id
+
+
 def delete_document(document_id: str, owner_id: str) -> bool:
+    """Removes a document of the workspace this request acts in. A workspace-level effect: it takes every member's dependent
+    rows with it (their chats, highlights, remembered answers), not only the caller's, and that is the one place a request
+    reaches other members' private rows. It does so only after the document is found inside the bound workspace under the
+    ordinary rules, and every statement after that is filtered by that workspace and that document."""
+    tenant = _ws(owner_id)
     # Children first: both tables carry a foreign key to documents(id) and
     # foreign keys are enforced, so removing the parent while rows still point
     # at it fails the whole transaction.
     with _connect() as conn:
         row = conn.execute(
-            "SELECT original_bytes FROM documents WHERE id = ? AND owner_id = ?", (document_id, owner_id)
+            "SELECT original_bytes FROM documents WHERE id = ? AND tenant_id = ?", (document_id, tenant)
         ).fetchone()
-        # A stored original stops counting against the owner's storage in the
+        if row is None:
+            return False
+        _service_in(conn)
+        # A stored original stops counting against the workspace's storage in the
         # same transaction that removes its row.
-        if row is not None and row["original_bytes"]:
+        if row["original_bytes"]:
             conn.execute(
-                "UPDATE storage_ledger SET committed = MAX(0, committed - ?) WHERE owner_id = ?",
-                (row["original_bytes"], owner_id),
+                "UPDATE storage_ledger SET committed = MAX(0, committed - ?) WHERE tenant_id = ?",
+                (row["original_bytes"], tenant),
             )
-        if row is not None:
-            # shortcut: OCR text is cached by image hash, not by document, so all of this owner's goes;
-            # the cost is a paid re-read if they upload the same images again.
-            conn.execute("DELETE FROM extraction_cache WHERE owner_id = ?", (owner_id,))
-        conn.execute("DELETE FROM chat_turns WHERE document_id = ? AND owner_id = ?", (document_id, owner_id))
-        conn.execute("DELETE FROM answer_cache WHERE owner_id = ? AND (',' || document_ids || ',') LIKE ?",
-                     (owner_id, f"%,{document_id},%"))
+        # shortcut: OCR text is cached by image hash, not by document, so all of this workspace's goes;
+        # the cost is a paid re-read if the same images are uploaded again.
+        conn.execute("DELETE FROM extraction_cache WHERE tenant_id = ?", (tenant,))
+        conn.execute("DELETE FROM chat_turns WHERE document_id = ? AND tenant_id = ?", (document_id, tenant))
+        conn.execute("DELETE FROM answer_cache WHERE tenant_id = ? AND (',' || document_ids || ',') LIKE ?",
+                     (tenant, f"%,{document_id},%"))
         # Highlights anchor into this document's text; keeping them would leave
         # saved evidence pointing at a document that no longer exists.
-        conn.execute("DELETE FROM annotations WHERE document_id = ? AND owner_id = ?", (document_id, owner_id))
-        cur = conn.execute(
-            "DELETE FROM documents WHERE id = ? AND owner_id = ?", (document_id, owner_id)
-        )
+        conn.execute("DELETE FROM annotations WHERE document_id = ? AND tenant_id = ?", (document_id, tenant))
+        cur = conn.execute("DELETE FROM documents WHERE id = ? AND tenant_id = ?", (document_id, tenant))
         return cur.rowcount > 0
 
 
@@ -1149,16 +1526,17 @@ ANSWER_CACHE_DAYS = 30
 
 def cached_answer(cache_key: str, owner_id: str):
     with _connect() as conn:
-        return conn.execute("SELECT answer, sources_json FROM answer_cache WHERE cache_key = ? AND owner_id = ? AND created_at >= ?",
-                            (cache_key, owner_id, (datetime.now(timezone.utc) - timedelta(days=ANSWER_CACHE_DAYS)).isoformat())).fetchone()
+        return conn.execute("SELECT answer, sources_json FROM answer_cache WHERE cache_key = ? AND tenant_id = ? AND owner_id = ? AND created_at >= ?",
+                            (cache_key, _ws(owner_id), owner_id, (datetime.now(timezone.utc) - timedelta(days=ANSWER_CACHE_DAYS)).isoformat())).fetchone()
 
 
 def remember_answer(cache_key: str, owner_id: str, document_ids: list[str], answer: str, sources_json: str) -> None:
     now = datetime.now(timezone.utc)
     with _connect() as conn:
-        conn.execute("INSERT INTO answer_cache (cache_key, owner_id, document_ids, answer, sources_json, created_at) VALUES (?, ?, ?, ?, ?, ?) "
-                     "ON CONFLICT(cache_key) DO UPDATE SET answer = excluded.answer, sources_json = excluded.sources_json, created_at = excluded.created_at",
-                     (cache_key, owner_id, ",".join(document_ids), answer, sources_json, now.isoformat()))
+        conn.execute("INSERT INTO answer_cache (cache_key, owner_id, tenant_id, document_ids, answer, sources_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?) "
+                     "ON CONFLICT(cache_key) DO UPDATE SET answer = excluded.answer, sources_json = excluded.sources_json, created_at = excluded.created_at "
+                     "WHERE answer_cache.tenant_id = excluded.tenant_id AND answer_cache.owner_id = excluded.owner_id",
+                     (cache_key, owner_id, _ws(owner_id), ",".join(document_ids), answer, sources_json, now.isoformat()))
         conn.execute("DELETE FROM answer_cache WHERE created_at < ?", ((now - timedelta(days=ANSWER_CACHE_DAYS)).isoformat(),))
 
 
@@ -1167,14 +1545,14 @@ def remember_answer(cache_key: str, owner_id: str, document_ids: list[str], answ
 # --------------------------------------------------------------------------- #
 
 def create_chat_turn(document_id: str, owner_id: str, question: str, answer: str, sources_json: str, *,
-                     conversation_id: str | None = None, client_question_id: str | None = None) -> str:
+                     conversation_id: str | None = None, client_question_id: str | None = None, tenant_id: str | None = None) -> str:
     """The only writer of chat history: one answered question of one conversation."""
     turn_id = _new_id()
     with _connect() as conn:
         conn.execute(
-            "INSERT INTO chat_turns (id, document_id, owner_id, question, answer, sources_json, created_at, conversation_id, "
-            "client_question_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (turn_id, document_id, owner_id, question, answer, sources_json, _now(), conversation_id, client_question_id),
+            "INSERT INTO chat_turns (id, document_id, owner_id, tenant_id, question, answer, sources_json, created_at, conversation_id, "
+            "client_question_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (turn_id, document_id, owner_id, tenant_id or _ws(owner_id), question, answer, sources_json, _now(), conversation_id, client_question_id),
         )
     return turn_id
 
@@ -1182,7 +1560,7 @@ def create_chat_turn(document_id: str, owner_id: str, question: str, answer: str
 def list_conversation_turns(owner_id: str, conversation_id: str) -> list[Row]:
     """A conversation's turns, oldest first."""
     with _connect() as conn:
-        return conn.execute("SELECT * FROM chat_turns WHERE owner_id = ? AND conversation_id = ? ORDER BY created_at ASC, id ASC",
+        return conn.execute("SELECT * FROM chat_turns WHERE owner_id = ? AND tenant_id = citely_ws(owner_id) AND conversation_id = ? ORDER BY created_at ASC, id ASC",
                             (owner_id, conversation_id)).fetchall()
 
 
@@ -1192,14 +1570,14 @@ def context_turns(document_id: str, owner_id: str, conversation_id: str | None) 
     if conversation_id is None:
         return list_chat_turns(document_id, owner_id)
     with _connect() as conn:
-        return conn.execute("SELECT * FROM chat_turns WHERE owner_id = ? AND (conversation_id = ? OR "
+        return conn.execute("SELECT * FROM chat_turns WHERE owner_id = ? AND tenant_id = citely_ws(owner_id) AND (conversation_id = ? OR "
                             "(conversation_id IS NULL AND document_id = ?)) ORDER BY created_at ASC, id ASC",
                             (owner_id, conversation_id, document_id)).fetchall()
 
 
 def delete_conversation_turns(owner_id: str, conversation_id: str) -> int:
     with _connect() as conn:
-        return conn.execute("DELETE FROM chat_turns WHERE owner_id = ? AND conversation_id = ?",
+        return conn.execute("DELETE FROM chat_turns WHERE owner_id = ? AND tenant_id = citely_ws(owner_id) AND conversation_id = ?",
                             (owner_id, conversation_id)).rowcount
 
 
@@ -1207,7 +1585,7 @@ def list_chat_turns(document_id: str, owner_id: str, limit: int | None = None, o
                     unnamed_only: bool = False) -> list[Row]:
     """Oldest first. Without a limit, all of them (the answer prompt takes the last few itself).
     unnamed_only: only turns saved before conversations were named (a named one is read by its conversation)."""
-    sql = ("SELECT * FROM chat_turns WHERE document_id = ? AND owner_id = ?"
+    sql = ("SELECT * FROM chat_turns WHERE document_id = ? AND owner_id = ? AND tenant_id = citely_ws(owner_id)"
            + (" AND conversation_id IS NULL" if unnamed_only else "") + " ORDER BY created_at ASC, id ASC")
     args: tuple = (document_id, owner_id)
     if limit is not None:
@@ -1256,11 +1634,11 @@ def create_annotation(
     now = _now()
     with _immediate() as conn:         # the count and the insert in one locked transaction, so parallel requests cannot overshoot
         held = conn.execute(
-            "SELECT COUNT(*) AS n FROM annotations WHERE owner_id = ? AND conversation_id = ?", (owner_id, conversation_id)
+            "SELECT COUNT(*) AS n FROM annotations WHERE owner_id = ? AND tenant_id = citely_ws(owner_id) AND conversation_id = ?", (owner_id, conversation_id)
         ).fetchone()["n"]
         if held >= MAX_ANNOTATIONS_PER_CONVERSATION:
             raise WorkspaceQuotaExceeded("This conversation has reached its limit of saved highlights.")
-        if conn.execute("SELECT COUNT(*) AS n FROM annotations WHERE owner_id = ?", (owner_id,)).fetchone()["n"] >= MAX_ANNOTATIONS_PER_ACCOUNT:
+        if conn.execute("SELECT COUNT(*) AS n FROM annotations WHERE owner_id = ? AND tenant_id = citely_ws(owner_id)", (owner_id,)).fetchone()["n"] >= MAX_ANNOTATIONS_PER_ACCOUNT:
             raise WorkspaceQuotaExceeded("This account has reached its limit of saved highlights.")
         conn.execute(
             "INSERT INTO annotations (id, owner_id, workspace_id, conversation_id, document_id, kind,"
@@ -1277,7 +1655,7 @@ def create_annotation(
 def list_annotations(owner_id: str, conversation_id: str, limit: int = 1000, offset: int = 0) -> list[Row]:
     with _connect() as conn:
         return conn.execute(
-            "SELECT * FROM annotations WHERE owner_id = ? AND conversation_id = ?"
+            "SELECT * FROM annotations WHERE owner_id = ? AND tenant_id = citely_ws(owner_id) AND conversation_id = ?"
             " ORDER BY document_id, page_number, page_char_start, id LIMIT ? OFFSET ?",
             (owner_id, conversation_id, limit, offset),
         ).fetchall()
@@ -1286,12 +1664,12 @@ def list_annotations(owner_id: str, conversation_id: str, limit: int = 1000, off
 def update_annotation(annotation_id: str, owner_id: str, *, note: str | None, quote: str | None) -> Row | None:
     with _connect() as conn:
         current = conn.execute(
-            "SELECT * FROM annotations WHERE id = ? AND owner_id = ?", (annotation_id, owner_id)
+            "SELECT * FROM annotations WHERE id = ? AND owner_id = ? AND tenant_id = citely_ws(owner_id)", (annotation_id, owner_id)
         ).fetchone()
         if current is None:
             return None
         conn.execute(
-            "UPDATE annotations SET note = ?, quote = ?, updated_at = ? WHERE id = ? AND owner_id = ?",
+            "UPDATE annotations SET note = ?, quote = ?, updated_at = ? WHERE id = ? AND owner_id = ? AND tenant_id = citely_ws(owner_id)",
             (note if note is not None else current["note"],
              quote if quote is not None else current["quote"],
              _now(), annotation_id, owner_id),
@@ -1302,7 +1680,7 @@ def update_annotation(annotation_id: str, owner_id: str, *, note: str | None, qu
 def delete_annotation(annotation_id: str, owner_id: str) -> bool:
     with _connect() as conn:
         return conn.execute(
-            "DELETE FROM annotations WHERE id = ? AND owner_id = ?", (annotation_id, owner_id)
+            "DELETE FROM annotations WHERE id = ? AND owner_id = ? AND tenant_id = citely_ws(owner_id)", (annotation_id, owner_id)
         ).rowcount > 0
 
 
@@ -1322,7 +1700,7 @@ def _raise_revision_floor(conn, owner_id: str, revision: int) -> None:
 def get_note(owner_id: str, conversation_id: str) -> dict | None:
     with _connect() as conn:
         note = conn.execute(
-            "SELECT * FROM notes WHERE owner_id = ? AND conversation_id = ?",
+            "SELECT * FROM notes WHERE owner_id = ? AND tenant_id = citely_ws(owner_id) AND conversation_id = ?",
             (owner_id, conversation_id),
         ).fetchone()
         if note is None:
@@ -1354,14 +1732,14 @@ def save_note(
     now = _now()
     with _immediate() as conn:
         note = conn.execute(
-            "SELECT * FROM notes WHERE owner_id = ? AND conversation_id = ?",
+            "SELECT * FROM notes WHERE owner_id = ? AND tenant_id = citely_ws(owner_id) AND conversation_id = ?",
             (owner_id, conversation_id),
         ).fetchone()
 
         if note is None:
             if expected_revision != 0:
                 return None
-            if conn.execute("SELECT COUNT(*) AS n FROM notes WHERE owner_id = ?", (owner_id,)).fetchone()["n"] >= MAX_NOTES_PER_ACCOUNT:
+            if conn.execute("SELECT COUNT(*) AS n FROM notes WHERE owner_id = ? AND tenant_id = citely_ws(owner_id)", (owner_id,)).fetchone()["n"] >= MAX_NOTES_PER_ACCOUNT:
                 raise WorkspaceQuotaExceeded("This account has reached its limit of notes.")
             note_id = _new_id()
             current_revision = _revision_floor(conn, owner_id)       # 0 for an owner who never deleted one
@@ -1410,7 +1788,7 @@ def list_note_revisions(owner_id: str, conversation_id: str, limit: int = 1000, 
         return conn.execute(
             "SELECT r.revision, r.content, r.created_by, r.created_at FROM note_revisions r"
             " JOIN notes n ON n.id = r.note_id"
-            " WHERE n.owner_id = ? AND n.conversation_id = ? ORDER BY r.revision DESC LIMIT ? OFFSET ?",
+            " WHERE n.owner_id = ? AND n.tenant_id = citely_ws(n.owner_id) AND n.conversation_id = ? ORDER BY r.revision DESC LIMIT ? OFFSET ?",
             (owner_id, conversation_id, limit, offset),
         ).fetchall()
 
@@ -1419,7 +1797,7 @@ def get_note_revision(owner_id: str, conversation_id: str, revision: int) -> Row
     with _connect() as conn:
         return conn.execute(
             "SELECT r.revision, r.content FROM note_revisions r JOIN notes n ON n.id = r.note_id"
-            " WHERE n.owner_id = ? AND n.conversation_id = ? AND r.revision = ?",
+            " WHERE n.owner_id = ? AND n.tenant_id = citely_ws(n.owner_id) AND n.conversation_id = ? AND r.revision = ?",
             (owner_id, conversation_id, revision),
         ).fetchone()
 
@@ -1431,7 +1809,7 @@ def delete_annotations_for_conversation(conversation_id: str, owner_id: str) -> 
     them, not to the document as a whole."""
     with _connect() as conn:
         return conn.execute(
-            "DELETE FROM annotations WHERE conversation_id = ? AND owner_id = ?",
+            "DELETE FROM annotations WHERE conversation_id = ? AND owner_id = ? AND tenant_id = citely_ws(owner_id)",
             (conversation_id, owner_id),
         ).rowcount
 
@@ -1442,7 +1820,7 @@ def delete_note(owner_id: str, conversation_id: str) -> bool:
     would be a half-deleted state no code path expects to read back."""
     with _immediate() as conn:
         note = conn.execute(
-            "SELECT id, current_revision FROM notes WHERE owner_id = ? AND conversation_id = ?",
+            "SELECT id, current_revision FROM notes WHERE owner_id = ? AND tenant_id = citely_ws(owner_id) AND conversation_id = ?",
             (owner_id, conversation_id),
         ).fetchone()
         if note is None:
@@ -1460,7 +1838,7 @@ def delete_chat_turns_for_document(document_id: str, owner_id: str) -> int:
     conversation and are deleted with it (delete_conversation_turns), never by another one."""
     with _connect() as conn:
         return conn.execute(
-            "DELETE FROM chat_turns WHERE document_id = ? AND owner_id = ? AND conversation_id IS NULL",
+            "DELETE FROM chat_turns WHERE document_id = ? AND owner_id = ? AND tenant_id = citely_ws(owner_id) AND conversation_id IS NULL",
             (document_id, owner_id),
         ).rowcount
 
@@ -1474,8 +1852,8 @@ def read_state(owner_id: str, key: str) -> tuple[str | None, int]:
     which is what a first-run client expects — absence is not an error."""
     with _connect() as conn:
         row = conn.execute(
-            "SELECT value, revision FROM user_state WHERE owner_id = ? AND key = ?",
-            (owner_id, key),
+            "SELECT value, revision FROM user_state WHERE tenant_id = ? AND owner_id = ? AND key = ?",
+            (_ws(owner_id), owner_id, key),
         ).fetchone()
     return (row["value"], row["revision"]) if row else (None, 0)
 
@@ -1488,12 +1866,14 @@ def write_state(owner_id: str, key: str, value: str, expected_revision: int) -> 
     Insert and update are one transaction, and the UPDATE carries the revision
     check in its own WHERE clause so the check and the write cannot be split.
     """
-    now = _now()
+    now, tenant = _now(), _ws(owner_id)
     with _immediate() as conn:
-        held = conn.execute("SELECT COUNT(*) AS keys, COALESCE(SUM(LENGTH(value)), 0) AS bytes FROM user_state WHERE owner_id = ?",
-                            (owner_id,)).fetchone()
-        previous = conn.execute("SELECT LENGTH(value) AS size FROM user_state WHERE owner_id = ? AND key = ?",
-                                (owner_id, key)).fetchone()
+        if key == CATALOG_KEY:
+            _guard_legacy_catalog(conn, owner_id, tenant)
+        held = conn.execute("SELECT COUNT(*) AS keys, COALESCE(SUM(LENGTH(value)), 0) AS bytes FROM user_state WHERE tenant_id = ? AND owner_id = ?",
+                            (tenant, owner_id)).fetchone()
+        previous = conn.execute("SELECT LENGTH(value) AS size FROM user_state WHERE tenant_id = ? AND owner_id = ? AND key = ?",
+                                (tenant, owner_id, key)).fetchone()
         growth = len(value) - (previous["size"] if previous else 0)
         if previous is None and held["keys"] >= MAX_STATE_KEYS:
             raise WorkspaceQuotaExceeded("This workspace has reached its limit of saved items.")
@@ -1505,24 +1885,26 @@ def write_state(owner_id: str, key: str, value: str, expected_revision: int) -> 
             first = _revision_floor(conn, owner_id) + 1
             try:
                 conn.execute(
-                    "INSERT INTO user_state (owner_id, key, value, revision, updated_at) VALUES (?, ?, ?, ?, ?)",
-                    (owner_id, key, value, first, now),
+                    "INSERT INTO user_state (owner_id, tenant_id, key, value, revision, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+                    (owner_id, tenant, key, value, first, now),
                 )
                 return first
             except IntegrityError:
                 return None
         cursor = conn.execute(
             "UPDATE user_state SET value = ?, revision = revision + 1, updated_at = ? "
-            "WHERE owner_id = ? AND key = ? AND revision = ?",
-            (value, now, owner_id, key, expected_revision),
+            "WHERE tenant_id = ? AND owner_id = ? AND key = ? AND revision = ?",
+            (value, now, tenant, owner_id, key, expected_revision),
         )
         return expected_revision + 1 if cursor.rowcount else None
 
 
 def delete_state(owner_id: str, key: str) -> bool:
     with _immediate() as conn:
+        if key == CATALOG_KEY:
+            _guard_legacy_catalog(conn, owner_id, _ws(owner_id))
         gone = conn.execute(
-            "DELETE FROM user_state WHERE owner_id = ? AND key = ? RETURNING revision", (owner_id, key)
+            "DELETE FROM user_state WHERE tenant_id = ? AND owner_id = ? AND key = ? RETURNING revision", (_ws(owner_id), owner_id, key)
         ).fetchone()
         if gone is None:
             return False
@@ -1599,27 +1981,41 @@ def release_reservation(reservation_id: str) -> None:
 
 def finish_ingest(
     document_id: str,
-    owner_id: str,
+    tenant_id: str,
     *,
     reservation_id: str | None,
     original_path: str | None,
     original_bytes: int | None,
     original_sha256: str | None,
     original_extraction_version: str | None,
+    destination: tuple[str | None, str | None] | None = None,
 ) -> bool:
     """Atomically marks an ingesting document ready, records its original and
     turns the reservation into committed usage. Returns False — changing
-    nothing — if the row is no longer ingesting (it was deleted meanwhile)."""
+    nothing — if the row is no longer ingesting (it was deleted meanwhile).
+    `destination` (space, folder) places the document in the folder catalog in the same transaction. A destination that does not
+    exist (a folder deleted meanwhile) or a workspace with no catalog yet places nothing: the document is at the root of the
+    default space, where nothing is lost."""
     with _immediate() as conn:
         cur = conn.execute(
             "UPDATE documents SET status = 'ready', original_path = ?, original_bytes = ?, original_sha256 = ?, "
-            "original_extraction_version = ? WHERE id = ? AND owner_id = ? AND status = 'ingesting'",
-            (original_path, original_bytes, original_sha256, original_extraction_version, document_id, owner_id),
+            "original_extraction_version = ? WHERE id = ? AND tenant_id = ? AND status = 'ingesting'",
+            (original_path, original_bytes, original_sha256, original_extraction_version, document_id, tenant_id),
         )
         if cur.rowcount == 0:
             return False
         if reservation_id is not None:
             _commit_reservation(conn, reservation_id)
+        if destination and destination[0]:
+            space_id, folder_id = destination
+            conn.execute(
+                "INSERT INTO catalog_placements (tenant_id, document_id, space_id, folder_id, owner_id) "
+                "SELECT d.tenant_id, d.id, ?, "
+                "CASE WHEN EXISTS (SELECT 1 FROM catalog_folders WHERE tenant_id = d.tenant_id AND folder_id = ? AND space_id = ?) THEN ?::text ELSE NULL END, "
+                "d.owner_id FROM documents d WHERE d.id = ? AND d.tenant_id = ? "
+                "AND EXISTS (SELECT 1 FROM catalog_spaces WHERE tenant_id = d.tenant_id AND space_id = ?) "
+                "ON CONFLICT (tenant_id, document_id, space_id) DO NOTHING",
+                (space_id, folder_id, space_id, folder_id, document_id, tenant_id, space_id))
     return True
 
 
@@ -1642,18 +2038,18 @@ def interrupted_ingests(started_at: float) -> list[Row]:
     since = datetime.fromtimestamp(started_at, timezone.utc).isoformat()
     with _connect() as conn:
         return conn.execute(
-            "SELECT d.id, d.owner_id, r.id AS reservation_id FROM documents d "
+            "SELECT d.id, d.tenant_id, r.id AS reservation_id FROM documents d "
             "LEFT JOIN storage_reservations r ON r.document_id = d.id "
             "WHERE d.status = 'ingesting' AND d.ingested_at < ? ORDER BY d.id", (since,)).fetchall()
 
 
-def discard_ingesting_document(document_id: str, owner_id: str) -> None:
+def discard_ingesting_document(document_id: str, tenant_id: str) -> None:
     """Removes the row of an ingest that failed before becoming ready. Nothing
     can reference it yet (it was never listed), so no children exist."""
     with _connect() as conn:
         conn.execute(
-            "DELETE FROM documents WHERE id = ? AND owner_id = ? AND status = 'ingesting'",
-            (document_id, owner_id),
+            "DELETE FROM documents WHERE id = ? AND tenant_id = ? AND status = 'ingesting'",
+            (document_id, tenant_id),
         )
 
 
@@ -1666,8 +2062,10 @@ ACCOUNT_STATUSES = ("pending", "approved", "declined", "suspended")
 # Tables holding one owner's data, child tables before their parents so a
 # delete never trips a foreign key.
 _OWNER_TABLES = ("annotations", "chat_turns", "answer_cache", "user_state", "usage_totals", "storage_reservations", "ingest_jobs",
-                 "question_requests",
+                 "person_profile",
                  "storage_ledger", "extraction_cache", "documents")
+# The catalog rows of a person's OWN workspace, children first. Never the rows they created in a team: those belong to the team.
+_PERSONAL_CATALOG_TABLES = ("catalog_collection_documents", "catalog_placements", "catalog_collections", "catalog_folders", "catalog_spaces")
 _USER_TABLES = ("otp_codes", "password_reset_tokens", "auth_identities", "trusted_browsers", "revoked_sessions")
 
 
@@ -1677,6 +2075,8 @@ def _delete_unverified_users(conn: pg.Conn) -> int:
     for user_id in ids:
         for table in _USER_TABLES:
             conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
+        conn.execute("DELETE FROM memberships WHERE user_id = ?", (user_id,))     # init_db is the table owner: the rules do not apply
+        conn.execute("DELETE FROM workspaces WHERE id = ?", (user_id,))
         conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
     return len(ids)
 
@@ -1820,7 +2220,6 @@ def complete_signup_link(token_hash: str, password_hash: str, status: str) -> st
     made. Returns the new user's id; None when the link is not live (wrong, used, expired); raises AccountExists
     (and uses nothing) when the inbox has an account by now."""
     from APP.accounts.access_control import canonical_email
-    user_id = _new_id()
     try:
         with _immediate() as conn:
             row = _use_link(conn, token_hash, "signup")
@@ -1828,9 +2227,7 @@ def complete_signup_link(token_hash: str, password_hash: str, status: str) -> st
                 return None
             if conn.execute("SELECT 1 FROM users WHERE email_canonical = ?", (canonical_email(row["email"]),)).fetchone():
                 raise AccountExists()
-            conn.execute("INSERT INTO users (id, email, email_verified, password_hash, created_at, email_canonical, status, status_changed_at) "
-                         "VALUES (?, ?, 1, ?, ?, ?, ?, ?)",
-                         (user_id, row["email"], password_hash, _now(), canonical_email(row["email"]), status, _now()))
+            user_id = _insert_user(conn, row["email"], password_hash=password_hash, email_verified=True, status=status)
     except IntegrityError as exc:
         raise AccountExists() from exc
     return user_id
@@ -1844,7 +2241,12 @@ def delete_unverified_user(user_id: str) -> None:
             return
         for table in _USER_TABLES:
             conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
-        conn.execute("DELETE FROM users WHERE id = ? AND id NOT IN (SELECT owner_id FROM documents)", (user_id,))
+        if conn.execute("SELECT 1 FROM documents WHERE owner_id = ?", (user_id,)).fetchone():
+            return                                          # it holds a document: it is not a ghost
+        _service_in(conn)
+        conn.execute("DELETE FROM memberships WHERE user_id = ?", (user_id,))
+        conn.execute("DELETE FROM workspaces WHERE id = ?", (user_id,))
+        conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
 
 
 # --------------------------------------------------------------------------- #
@@ -2108,6 +2510,8 @@ def delete_user_rows(user_id: str) -> None:
         for note_id in note_ids:
             conn.execute("DELETE FROM note_revisions WHERE note_id = ?", (note_id,))
         conn.execute("DELETE FROM notes WHERE owner_id = ?", (user_id,))
+        for table in _PERSONAL_CATALOG_TABLES:
+            conn.execute(f"DELETE FROM {table} WHERE tenant_id = ?", (user_id,))
         for table in _OWNER_TABLES:
             conn.execute(f"DELETE FROM {table} WHERE owner_id = ?", (user_id,))
         for table in _USER_TABLES:
@@ -2115,6 +2519,10 @@ def delete_user_rows(user_id: str) -> None:
         canonical = canonical_email(user["email"])
         conn.execute("DELETE FROM access_approvals WHERE email_canonical = ?", (canonical,))
         conn.execute("DELETE FROM email_links WHERE email_canonical = ?", (canonical,))
+        _service_in(conn)
+        conn.execute("DELETE FROM catalog_migration WHERE owner_id = ?", (user_id,))      # a gated table: written in service mode only
+        conn.execute("DELETE FROM memberships WHERE user_id = ?", (user_id,))     # before the user (foreign key)
+        conn.execute("DELETE FROM workspaces WHERE id = ?", (user_id,))           # the personal workspace
         conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
 
 

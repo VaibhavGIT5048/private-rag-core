@@ -5,6 +5,7 @@ const pendingFiles = new Map<string, File>();
 import type { DocumentPage, Annotation, AnnotationCreate, Note, NoteRevision, ChatTurnSummary } from './types/api';
 import * as ranges from './lib/ranges.mjs';
 import {pollUpload} from './lib/upload-poll.mjs';
+import {readCatalog} from './lib/catalog-reply.mjs';
 import {startUpload as startUploadSafely} from './lib/upload-start.mjs';
 import {workspacePresence} from './lib/presence.mjs';
 import {clearSnapshots} from './lib/snapshot.mjs';
@@ -43,7 +44,7 @@ const pages = new Map<string, DocumentPage[]>();
 let inflightWrites = 0;
 const viewerModules: Record<string, Promise<any>> = {};
 const trackWrite = <T>(p: Promise<T>): Promise<T> => { inflightWrites++; return p.finally(() => { inflightWrites--; }); };
-const send = <T>(path:string, method:string, value:unknown, signal?:AbortSignal) => api.request<T>(path, {method,headers:api.authHeaders({'Content-Type':'application/json'}),body:value === undefined ? undefined : JSON.stringify(value),timeout:TIMEOUTS.query,signal});
+const send = <T>(path:string, method:string, value:unknown, signal?:AbortSignal, extraHeaders?:Record<string,string>) => api.request<T>(path, {method,headers:api.authHeaders({'Content-Type':'application/json',...extraHeaders}),body:value === undefined ? undefined : JSON.stringify(value),timeout:TIMEOUTS.query,signal});
 /** Reads are retried after a transient failure (no response, 502/503/504),
  *  waiting quietly for the server to answer in between (a deploy restart). Writes are never retried
  *  here: they are revision-checked, and an ambiguous failure is reconciled by
@@ -58,9 +59,13 @@ async function retryRead<T>(run: () => Promise<T>, signal?: AbortSignal): Promis
     }
   }
 }
-const request = <T>(path:string, method='GET', value?:unknown, signal?:AbortSignal): Promise<T> =>
-  method === 'GET' ? retryRead(() => send<T>(path, method, value, signal), signal) : trackWrite(send<T>(path, method, value, signal));
+const request = <T>(path:string, method='GET', value?:unknown, signal?:AbortSignal, extraHeaders?:Record<string,string>): Promise<T> =>
+  method === 'GET' ? retryRead(() => send<T>(path, method, value, signal, extraHeaders), signal) : trackWrite(send<T>(path, method, value, signal, extraHeaders));
+const enc = encodeURIComponent;
+// The folder catalog's calls (T3.1.2). Each is one action; the id the page supplies is its retry key.
+const catalogCall = <T = {ok: boolean}>(path:string, method:string, value?:unknown) => request<T>('/catalog' + path, method, value);
 const statePath = (key:string) => '/state/' + encodeURIComponent(key);
+
 const bridge = {
  asset, pages, pendingFiles, ranges, development: process.env.NODE_ENV !== 'production',
  // Formats rendered from the original file. Off unless enabled at build time.
@@ -117,6 +122,26 @@ const bridge = {
  async signOutEverywhere() { await adapter.signOutEverywhere(); },
  async read(key:string) { return request<{value:any;revision:number}>(statePath(key)); },
  async write(key:string,value:unknown,revision:number) { return request<{revision:number;updated:string}>(statePath(key),'PUT',{value,revision}); },
+ /** Which of legacy / migrating / server the person's folders are in, and in server mode the catalog (see lib/catalog-reply.mjs).
+  *  Naming this client is what lets the server start moving a person's folders; a 404 is an older server (legacy). */
+ catalog: () => readCatalog(() => request<any>('/catalog', 'GET', undefined, undefined, {'X-Citely-Client': 'catalog-1'})),
+ createSpace: (id:string, name:string) => catalogCall('/spaces', 'POST', {id, name}),
+ renameSpace: (id:string, name:string) => catalogCall('/spaces/' + enc(id), 'PATCH', {name}),
+ /** documentIds are moved into the new folder in the same step. */
+ createFolder: (id:string, spaceId:string, name:string, documentIds:string[] = []) => catalogCall('/folders', 'POST', {id, space_id: spaceId, name, document_ids: documentIds}),
+ /** The folder's documents are kept and move to the space's root. */
+ deleteFolder: (id:string) => catalogCall<{deleted:boolean}>('/folders/' + enc(id), 'DELETE'),
+ moveDocuments: (spaceId:string, folderId:string|null, documentIds:string[]) => catalogCall('/placements', 'PUT', {space_id: spaceId, folder_id: folderId, document_ids: documentIds}),
+ createCollection: (id:string, spaceId:string, name:string, documentIds:string[]) => catalogCall('/collections', 'POST', {id, space_id: spaceId, name, document_ids: documentIds}),
+ /** Replaces the sources (and/or the name). */
+ updateCollection: (id:string, change:{name?:string; documentIds?:string[]}) => catalogCall('/collections/' + enc(id), 'PUT', {...(change.name !== undefined ? {name: change.name} : {}), ...(change.documentIds !== undefined ? {document_ids: change.documentIds} : {})}),
+ addToCollection: (id:string, documentIds:string[]) => catalogCall('/collections/' + enc(id) + '/documents', 'POST', {document_ids: documentIds}),
+ deleteCollection: (id:string) => catalogCall<{deleted:boolean}>('/collections/' + enc(id), 'DELETE'),
+ /** label '' is a category the person cleared by hand. */
+ setCategory: (documentId:string, label:string) => request<{ok:boolean}>('/documents/' + enc(documentId) + '/category', 'PATCH', {label}),
+ saveProfile: (profile:Record<string,unknown>, revision:number) => request<{revision:number}>('/me/profile', 'PUT', {profile, revision}),
+ /** A copied or imported workspace bundle, applied all or none. */
+ importBundle: (bundle:{new_space:{id:string;name:string}|null; target_space_id:string|null; folders:{id:string;name:string}[]; collections:{id:string;name:string;document_ids:string[]}[]; placements:{document_id:string;folder_id:string|null}[]}) => catalogCall('/import', 'POST', bundle),
  documents: () => retryRead(() => api.listDocuments()),
  deleteDocument: api.deleteDocument,
  async loadPages(id:string, signal?:AbortSignal) { pages.set(id,await request<DocumentPage[]>('/documents/'+encodeURIComponent(id)+'/pages','GET',undefined,signal)); return pages.get(id)!; },
@@ -152,8 +177,9 @@ const bridge = {
   if (ids.length > 25) throw Error('Folder conversations support up to 25 connected documents.');
   return trackWrite(api.queryStream(ids[0],question,INGEST_DEFAULTS.topK,ids.slice(1),progress));
  },
- startUpload: (file:File,signal?:AbortSignal,clientUploadId?:string,onWait?:(text:string)=>void) => trackWrite(startUploadSafely(
-  s => api.ingestAsync({file,...INGEST_DEFAULTS,clientUploadId},s),
+ /** destination: where the server places the document once it is ready (server-mode catalog only; an older server ignores it). */
+ startUpload: (file:File,signal?:AbortSignal,clientUploadId?:string,onWait?:(text:string)=>void,destination?:{spaceId:string;folderId:string|null}) => trackWrite(startUploadSafely(
+  s => api.ingestAsync({file,...INGEST_DEFAULTS,clientUploadId,...destination},s),
   {signal,onWait,isTransient:(e:unknown) => { const t = e instanceof api.ApiError && e.isTransient; if (t) markServerUnknown(); return t; },
    reachable:({signal}:{signal?:AbortSignal}) => ensureReachable({signal})})),
  // Samples the admin offers in Upload. Listed once the server answers;

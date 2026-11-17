@@ -83,6 +83,9 @@ export interface IngestParams {
   /** The client's id for this upload; a resend with the same id is answered
    *  with the job already created, never a second ingest. */
   clientUploadId?: string
+  /** The destination of the upload (the workspace and, if any, folder it was started in). */
+  spaceId?: string
+  folderId?: string | null
 }
 
 /** Connectivity state derived from polling /health. */

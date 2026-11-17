@@ -67,9 +67,9 @@ class InventoryMatchesTheCode(unittest.TestCase):
 
     def test_every_database_table_is_listed_as_a_store(self):
         text, tables = doc(), set()
-        for path in (ROOT / "APP" / "db.py", ROOT / "APP" / "extraction" / "store.py"):
+        for path in (ROOT / "APP" / "db.py", ROOT / "APP" / "extraction" / "store.py", ROOT / "APP" / "accounts" / "catalog_store.py"):
             tables |= set(TABLE.findall(path.read_text()))
-        self.assertGreaterEqual(len(tables), 29)
+        self.assertGreaterEqual(len(tables), 35)
         self.assertEqual(sorted(t for t in tables if f"`{t}`" not in text), [], "list these tables under 'Stores'")
 
 

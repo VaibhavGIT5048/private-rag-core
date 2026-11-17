@@ -23,3 +23,10 @@ RG=*.yml
 # output for carrying design decisions into a future project).
 RAG_PIPELINE_FOUNDATION.txt
 REUSABLE_FOUNDATION.txt
+
+# Planning and design notes stay on this machine (owner's rule, 2026-11-17). The exceptions are what the repository itself
+# needs: the README's images (docs/readme) and the two documents a CI test reads (docs/DATA-FLOWS.md and docs/DECISION-POSTGRES.md).
+docs/*
+!docs/readme/
+!docs/DATA-FLOWS.md
+!docs/DECISION-POSTGRES.md
