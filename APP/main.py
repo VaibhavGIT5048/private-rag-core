@@ -1798,16 +1798,17 @@ def create_app() -> FastAPI:
         row=db.get_document(document_id,current_user['id'])
         if row is None: raise HTTPException(status_code=404, detail="Document not found")
         service=get_service(request)
-        service.backfill_evidence(current_user['id'],document_id)
-        if not store.has_inventory(current_user['id'],document_id):
+        workspace=row['tenant_id']          # evidence and files are filed under the workspace, whoever in it asks; the asker is only the creator of a new record
+        service.backfill_evidence(workspace,document_id,creator=current_user['id'])
+        if not store.has_inventory(workspace,document_id):
             if not row['original_path']:
                 raise HTTPException(status_code=409, detail="Re-upload this file to process images; its original was not retained")
             raw=Path(row['original_path']).read_bytes()
             inventory=inspect(raw,row['filename'])
-            _,_,chunks=service._load_document_artifacts(document_id,current_user['id'])
-            persist(current_user['id'],document_id,raw,row['filename'],inventory,chunks)
+            _,_,chunks=service._load_document_artifacts(document_id,workspace)
+            persist(workspace,document_id,raw,row['filename'],inventory,chunks,creator=current_user['id'])
         store.requeue(document_id, mode, region_id)
-        return store.status(current_user['id'],document_id)
+        return store.status(workspace,document_id)
 
     @app.get("/documents/{document_id}/pages", response_model=list[DocumentPage], dependencies=[Depends(authorized('read_document', 'document', 'document_id'))])
     def document_pages(request: Request, document_id: str, current_user=Depends(get_current_user)) -> list[DocumentPage]:

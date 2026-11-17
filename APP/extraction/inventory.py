@@ -236,12 +236,12 @@ def inspect(raw: bytes, filename: str) -> Inventory:
     return Inventory(0)
 
 
-def persist(owner, document, raw, filename, inventory, native_chunks):
+def persist(workspace, document, raw, filename, inventory, native_chunks, creator=None):
     from APP.extraction import store
     from APP.rag.vector_store import document_index_dir
     import os
-    version=store.register(owner,document,raw,inventory.pages)
-    root=document_index_dir(owner,document)/'evidence'; root.mkdir(parents=True,exist_ok=True)
+    version=store.register(workspace,document,raw,inventory.pages,creator=creator)
+    root=document_index_dir(workspace,document)/'evidence'; root.mkdir(parents=True,exist_ok=True)
     # Keep immutable native snapshots. Their existing page offsets stay valid.
     for chunk in native_chunks:
         location={'page':chunk.metadata.get('page',1),'native_anchor':chunk.metadata.get('native_anchor'),
