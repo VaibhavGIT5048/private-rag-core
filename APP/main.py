@@ -1587,7 +1587,7 @@ def create_app() -> FastAPI:
         # annotations into another's document.
         if db.get_document(payload.document_id, current_user["id"]) is None:
             raise HTTPException(status_code=404, detail="Document not found")
-        if not authz.authorize(current_user["id"], "read_document", resource=authz.Resource("document", payload.document_id)).allowed:
+        if not authz.authorize(current_user["id"], "read_document", resource=authz.Resource("document", payload.document_id), record=False).allowed:
             # A member who may not read the pages must not learn them through this route (it answers 201 or 422 by comparing
             # the caller's quote with the page text). They may keep only a citation the server issued to them, exactly as
             # issued; every refusal is the same 404, and the page text is never read for them.

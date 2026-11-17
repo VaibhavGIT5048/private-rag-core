@@ -54,29 +54,32 @@ class Decision:
         return 200 if self.allowed else 404            # a refusal and a missing id are indistinguishable from outside
 
 
-def _deny(user_id: str, action: str, kind: str, reason: str) -> Decision:
-    db.record_denial(user_id, kind, action, reason)
+def _deny(user_id: str, action: str, kind: str, reason: str, record: bool = True) -> Decision:
+    if record:
+        db.record_denial(user_id, kind, action, reason)
     return Decision(False, reason)
 
 
-def authorize(user_id: str, action: str, *, resource: Resource | None = None, tenant_id: str | None = None) -> Decision:
+def authorize(user_id: str, action: str, *, resource: Resource | None = None, tenant_id: str | None = None, record: bool = True) -> Decision:
+    """`record=False` is for asking what a person MAY do (to choose between two behaviours), never for guarding a route: a refusal
+    that actually stops a request must be recorded, or probing leaves no trace."""
     kind = resource.kind if resource else "workspace"
     if action not in ACTIONS:
-        return _deny(user_id, str(action)[:60], kind, "unknown_action")
+        return _deny(user_id, str(action)[:60], kind, "unknown_action", record)
     if resource is not None:
         tenant_id = None if "\x00" in resource.id else db.resource_tenant(resource.kind, resource.id)      # a NUL cannot be stored, so it names nothing
         if tenant_id is None:
-            return _deny(user_id, action, kind, "not_found")
+            return _deny(user_id, action, kind, "not_found", record)
     elif tenant_id is None:
         tenant_id = user_id                              # no resource named: the caller's own personal workspace
     membership = db.membership_of(user_id, tenant_id)
     if membership is None:
-        return _deny(user_id, action, kind, "not_a_member")
+        return _deny(user_id, action, kind, "not_a_member", record)
     role, workspace_state = membership
     if workspace_state != "active":
-        return _deny(user_id, action, kind, "workspace_unavailable")
+        return _deny(user_id, action, kind, "workspace_unavailable", record)
     if action not in CAPABILITIES.get(role, ()):
-        return _deny(user_id, action, kind, "role_lacks_action")
+        return _deny(user_id, action, kind, "role_lacks_action", record)
     return Decision(True, tenant_id=tenant_id)
 
 

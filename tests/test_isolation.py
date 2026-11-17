@@ -487,6 +487,8 @@ class TeamIsolation(World):
     def test_a_chat_only_member_keeps_a_citation_the_server_issued_to_them_and_the_server_stores_its_own_values(self):
         self.reader_and_chatter()
         self.issue_citation(self.frank)
+        with db._connect(owner=True) as conn:
+            before = conn.execute("SELECT COUNT(*) FROM denials WHERE actor_id = ?", (self.frank,)).fetchone()[0]     # the set-up itself is refused some reads
         with mock.patch.object(self.service, "get_document_pages", wraps=self.service.get_document_pages) as pages:
             made = self.highlight(self.frank, kind="citation", citation_id="cit-issued", quote=self.ISSUED_QUOTE, page_number=7,
                                   page_char_start=40, page_char_end=50, extraction_version="caller-v")
@@ -496,6 +498,9 @@ class TeamIsolation(World):
         self.assertEqual((kept["kind"], kept["citation_id"], kept["quote"]), ("citation", "cit-issued", self.ISSUED_QUOTE))
         self.assertEqual((kept["page_number"], kept["page_char_start"], kept["page_char_end"], kept["extraction_version"]),
                          (1, 2, 2 + len(self.ISSUED_QUOTE), "issued-v"), "the offsets are the server's, not the caller's")
+        with db._connect(owner=True) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM denials WHERE actor_id = ?", (self.frank,)).fetchone()[0], before,
+                             "asking whether this person may read the page is not a refusal: a legitimate keep must leave no denial row")
 
     def test_a_citation_issued_to_someone_else_or_for_another_document_is_not_the_members_to_keep(self):
         self.reader_and_chatter()
