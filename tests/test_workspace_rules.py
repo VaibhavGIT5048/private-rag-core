@@ -217,6 +217,16 @@ class Rules(Rls):
         for user, tenant in ((self.erin, OTHER), (self.erin, self.erin), (self.frank, TEAM)):
             self.assertEqual(self.both(user, tenant, lambda: db.cached_answer("same-key", user)), (None, None), (user, tenant))
 
+    def test_naming_a_workspace_without_naming_who_acts_in_it_is_an_error_not_a_personal_workspace(self):
+        """A job that forgets the acting user must not silently run with the owner's rights of the workspace it names."""
+        with self.assertRaises(TypeError):
+            db.as_tenant(TEAM)
+        with db.as_personal(self.gus):                              # the personal case has its own, explicit name
+            self.assertEqual((db._tenant.get(), db._user.get()), (self.gus, self.gus))
+        with db.as_tenant(TEAM, self.frank):
+            self.assertEqual((db._tenant.get(), db._user.get()), (TEAM, self.frank))
+        self.assertFalse(db._tenant.get(), "leaving the block leaves nothing bound")
+
     def test_an_admin_request_acts_on_the_user_it_names_not_in_its_own_workspace(self):
         """get_current_user binds the signed-in user's workspace, then require_admin switches service mode on. The admin's pages hand
         a target user's id to these functions, so the admin's own workspace must not win over it."""

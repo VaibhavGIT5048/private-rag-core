@@ -16,7 +16,7 @@ DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 class UploadDestination(World):
     def setUp(self):
         super().setUp()
-        with db.as_tenant(self.alice):
+        with db.as_personal(self.alice):
             self.finish_the_upload_job()
             store.migrate(self.alice)
         self.send_catalog("post", "/catalog/folders", {"id": "f-1", "space_id": "org", "name": "Reports"})

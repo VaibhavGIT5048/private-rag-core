@@ -219,7 +219,7 @@ def catalog_for(user_id: str, tenant_id: str, conn=None) -> dict:
 def migrate(user_id: str) -> str:
     """Moves one person (their personal workspace) onto the server catalog. Returns their state: `verified`, `failed`, or `migrating`
     when another request is already doing it. Safe to call again: a verified person is left alone."""
-    with db.as_tenant(user_id, user_id):
+    with db.as_personal(user_id):
         claim = db.catalog_claim(user_id)
         if claim[0] != "claimed":
             return claim[0]

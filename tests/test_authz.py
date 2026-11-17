@@ -143,7 +143,7 @@ class Authorize(Rls):
         self.assertFalse(self.allowed(self.member, "read_document", resource=authz.Resource("document", self.doc_a)))
 
     def test_annotations_and_jobs_resolve_to_their_workspace_too(self):
-        with db.as_tenant(self.a):
+        with db.as_personal(self.a):
             annotation = db.create_annotation(self.a, workspace_id="org", conversation_id="org:" + self.doc_a, document_id=self.doc_a,
                                               kind="citation", page_number=1, quote="q")["id"]
         self.assertTrue(self.allowed(self.a, "use_private_chat", resource=authz.Resource("annotation", annotation)))
@@ -188,11 +188,11 @@ class Denials(Rls):
 
     def test_a_request_cannot_read_write_or_delete_the_log(self):
         authz.authorize(self.b, "read_document", resource=authz.Resource("document", self.doc_a))
-        with db.as_tenant(self.b), db._connect() as conn:
+        with db.as_personal(self.b), db._connect() as conn:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM denials").fetchone()[0], 0)
             with self.assertRaises(Exception):
                 conn.execute("INSERT INTO denials (id, at, actor_id, resource_type, action, reason) VALUES ('x', 'now', 'b', 'document', 'a', 'r')")
-        with db.as_tenant(self.b), db._connect() as conn:
+        with db.as_personal(self.b), db._connect() as conn:
             self.assertEqual(conn.execute("DELETE FROM denials").rowcount, 0)
         self.assertEqual(len(self.denial_rows()), 1)
 
@@ -216,7 +216,7 @@ class WorkspaceVisibility(Rls):
                 conn.execute("INSERT INTO workspaces (id, kind, name, state, created_at) VALUES (?, 'team', ?, 'active', 'now')", (ws, ws))
             conn.execute("INSERT INTO memberships (workspace_id, user_id, role, state) VALUES ('ws-1', ?, 'member', 'active')", (self.a,))
             conn.execute("INSERT INTO memberships (workspace_id, user_id, role, state) VALUES ('ws-2', ?, 'member', 'removed')", (self.a,))
-        with db.as_tenant(self.a), db._connect() as conn:
+        with db.as_personal(self.a), db._connect() as conn:
             seen = sorted(r[0] for r in conn.execute("SELECT id FROM workspaces").fetchall())
         self.assertEqual(seen, sorted([self.a, "ws-1"]))          # own personal workspace, the team they are active in; not the one they were removed from
 

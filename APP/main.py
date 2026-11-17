@@ -798,7 +798,7 @@ def create_app() -> FastAPI:
 
         def _run() -> None:
             # A pool thread starts with no tenant: this job is for one user and sees only their rows.
-            with db.as_tenant(owner_id):
+            with db.as_personal(owner_id):
                 _ingest(job)
 
         def _ingest(job) -> None:

@@ -87,10 +87,10 @@ class WorkspaceKey(World):
 
     def test_a_personal_document_is_filed_exactly_as_before(self):
         # Alice's own document: the creator and the workspace are the same string, so the key means the same thing either way.
-        with db.as_tenant(self.alice):
+        with db.as_personal(self.alice):
             self.assertTrue(self.service.backfill_evidence(self.alice, self.doc))
         self.assertEqual(self.columns(self.doc), [{"owner_id": self.alice, "tenant_id": self.alice}])
-        with db.as_tenant(self.alice):
+        with db.as_personal(self.alice):
             self.assertEqual(store.status(self.alice, self.doc)["state"], "complete")
             self.assertTrue(store.records(self.alice, self.doc))
         self.assertEqual(store.status(self.erin, self.doc)["state"], "not_started")

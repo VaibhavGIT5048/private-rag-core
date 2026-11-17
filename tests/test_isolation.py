@@ -50,7 +50,7 @@ class World(OriginalsTestCase):
         """The world's queued upload job is a LIVE upload, and a person's move waits for those (design section 12, item 9). A test that
         moves Alice finishes it first."""
         from APP.ops.jobs import FAILED
-        with db.as_tenant(self.alice):
+        with db.as_personal(self.alice):
             job_store.mark(self.job, FAILED, error="finished for the test")
 
     def person(self, email):
@@ -62,7 +62,7 @@ class World(OriginalsTestCase):
         return {"Authorization": "Bearer " + auth.create_access_token(user, db.get_user_by_id(user)["token_version"])}
 
     def build_alices_world(self):
-        with db.as_tenant(self.alice):
+        with db.as_personal(self.alice):
             self.doc = self.service.ingest(owner_id=self.alice, filename="alice-secret.docx", raw_bytes=b"ALICE-SECRET original bytes " * 50,
                                            chunk_size=1000, chunk_overlap=100, quality_threshold=0.0).document_id
             self.conv = f"org:{self.doc}"
@@ -78,7 +78,7 @@ class World(OriginalsTestCase):
 
     def snapshot(self):
         """Everything of Alice's, read as Alice, to compare before and after an attack."""
-        with db.as_tenant(self.alice):
+        with db.as_personal(self.alice):
             return json.dumps({
                 "docs": [d["id"] for d in db.list_documents(self.alice)],
                 "turns": [t["question"] for t in db.list_conversation_turns(self.alice, self.conv)] if hasattr(db, "list_conversation_turns") else [],
@@ -181,9 +181,9 @@ class PersonalIsolation(World):
                 self.assertEqual(getattr(self.client, method)(path, **({"json": body} if body is not None else {})).status_code, 401)
 
     def test_a_cached_answer_is_only_served_to_its_owner(self):
-        with db.as_tenant(self.alice):
+        with db.as_personal(self.alice):
             self.assertIsNotNone(db.cached_answer(self.cache_key, self.alice))
-        with db.as_tenant(self.bob):
+        with db.as_personal(self.bob):
             self.assertIsNone(db.cached_answer(self.cache_key, self.bob))
             self.assertIsNone(db.cached_answer(self.cache_key, self.alice), "naming Alice's id must not reach her row")
 
@@ -196,7 +196,7 @@ class PersonalIsolation(World):
     def test_files_live_under_the_owners_folder_and_another_user_cannot_reach_or_remove_them(self):
         folder = f"data/documents/{self.alice}/{self.doc}"
         self.assertTrue(os.path.isdir(folder))
-        with db.as_tenant(self.bob):
+        with db.as_personal(self.bob):
             self.assertIsNone(self.service.get_original(self.doc, self.bob))
             self.assertFalse(self.service.remove_document(self.doc, self.bob))
         self.assertTrue(os.path.isdir(folder))

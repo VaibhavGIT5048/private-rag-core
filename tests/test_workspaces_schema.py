@@ -148,7 +148,7 @@ class TenantColumn(Rls):
         self.assertEqual(rows("SELECT tenant_id FROM documents WHERE id = ?", (self.doc_b,)), [(self.b,)])
 
     def test_an_insert_that_omits_the_column_like_an_older_build_gets_the_bound_tenant(self):
-        with db.as_tenant(self.a):
+        with db.as_personal(self.a):
             with db._connect() as conn:
                 conn.execute("INSERT INTO user_state (owner_id, key, value, revision, updated_at) VALUES (?, 'k', 'v', 1, 'now')", (self.a,))
         self.assertEqual(rows("SELECT tenant_id FROM user_state WHERE owner_id = ? AND key = 'k'", (self.a,)), [(self.a,)])
@@ -228,14 +228,14 @@ class GatedWrites(Rls):
             with db._connect() as conn:
                 conn.execute("INSERT INTO workspaces (id, kind, name, state, created_at) VALUES ('w1', 'team', 'x', 'active', 'now')")
                 conn.execute("INSERT INTO memberships (workspace_id, user_id, role, state) VALUES ('w1', ?, 'owner', 'active')", (self.a,))
-        with db.as_tenant(self.b):                                            # service mode off: a normal request
+        with db.as_personal(self.b):                                            # service mode off: a normal request
             with self.assertRaises(Exception):
                 with db._connect() as conn:
                     conn.execute("INSERT INTO memberships (workspace_id, user_id, role, state) VALUES ('w1', ?, 'owner', 'active')", (self.b,))
             with self.assertRaises(Exception):
                 with db._connect() as conn:
                     conn.execute("INSERT INTO workspaces (id, kind, name, state, created_at) VALUES ('w2', 'team', 'mine', 'active', 'now')")
-        with db.as_tenant(self.a):
+        with db.as_personal(self.a):
             with db._connect() as conn:
                 changed = conn.execute("UPDATE memberships SET state = 'removed' WHERE user_id = ?", (self.a,)).rowcount
                 gone = conn.execute("DELETE FROM memberships WHERE user_id = ?", (self.a,)).rowcount
@@ -248,7 +248,7 @@ class GatedWrites(Rls):
                 conn.execute("INSERT INTO workspaces (id, kind, name, state, created_at) VALUES ('w1', 'team', 'x', 'active', 'now')")
                 conn.execute("INSERT INTO memberships (workspace_id, user_id, role, state) VALUES ('w1', ?, 'member', 'active')", (self.a,))
                 conn.execute("INSERT INTO memberships (workspace_id, user_id, role, state) VALUES ('w1', ?, 'owner', 'active')", (self.b,))
-        with db.as_tenant(self.a), db._connect() as conn:
+        with db.as_personal(self.a), db._connect() as conn:
             self.assertEqual([r[0] for r in conn.execute("SELECT user_id FROM memberships").fetchall()], [self.a])
             self.assertEqual(sorted(r[0] for r in conn.execute("SELECT id FROM workspaces").fetchall()),
                              sorted([self.a, "w1"]))                  # its personal one, and the team it is an active member of

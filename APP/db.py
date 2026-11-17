@@ -454,16 +454,21 @@ def bind_service() -> None:
 
 
 @contextmanager
-def as_tenant(tenant_id: str, user_id: str | None = None):
-    """One workspace's rows as one user, whatever the surrounding code was allowed to see. With no user it is the personal
-    case: the workspace is the user's own and the user is its id (the form the code used before workspaces)."""
-    tenant, user, service = _tenant.set(tenant_id), _user.set(user_id if user_id is not None else tenant_id), _service.set(False)
+def as_tenant(tenant_id: str, user_id: str):
+    """One workspace's rows as one user, whatever the surrounding code was allowed to see. BOTH are required: a job that names a
+    workspace and forgets who acts in it must fail, not run as that workspace's owner. (The personal case is `as_personal`.)"""
+    tenant, user, service = _tenant.set(tenant_id), _user.set(user_id), _service.set(False)
     try:
         yield
     finally:
         _service.reset(service)
         _user.reset(user)
         _tenant.reset(tenant)
+
+
+def as_personal(user_id: str):
+    """A person's own personal workspace, acting as themselves (a personal workspace has the person's id)."""
+    return as_tenant(user_id, user_id)
 
 
 @contextmanager

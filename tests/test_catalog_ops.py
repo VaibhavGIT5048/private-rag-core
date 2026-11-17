@@ -18,7 +18,7 @@ TEAM = "ws-catalog-ops"
 class Ops(World):
     def setUp(self):
         super().setUp()
-        with db.as_tenant(self.alice):
+        with db.as_personal(self.alice):
             self.finish_the_upload_job()
             store.migrate(self.alice)                                    # alice is on the server catalog, with her one document
         with db.as_service():
@@ -128,7 +128,7 @@ class Ops(World):
 
     def test_a_document_of_someone_elses_workspace_cannot_be_moved_through_mine(self):
         self.folder(self.alice, "Reports", id="f-1")
-        with db.as_tenant(self.bob):
+        with db.as_personal(self.bob):
             bobs = db.create_document(self.bob, "bob.pdf", pages=1)
         response = self.send(self.alice, "put", "/catalog/placements", {"space_id": "org", "folder_id": "f-1", "document_ids": [bobs]})
         self.assertEqual(response.status_code, 404)
@@ -180,7 +180,7 @@ class Ops(World):
         self.assertEqual(self.send(self.alice, "patch", f"/documents/{self.doc}/category", {"label": "Finance"}).status_code, 200)
         entry = self.space(self.alice)["docs"][0]
         self.assertEqual((entry["category"], entry["categorySource"]), ("Finance", "user"))
-        with db.as_tenant(self.alice):
+        with db.as_personal(self.alice):
             self.assertFalse(db.record_category_result(self.doc, self.alice, None, unassignable=True), "the classifier's moves need todo")
         self.assertEqual(self.space(self.alice)["docs"][0]["category"], "Finance")
         self.send(self.alice, "patch", f"/documents/{self.doc}/category", {"label": ""})
@@ -276,7 +276,7 @@ class Ops(World):
         results, gate = [], threading.Barrier(2)
         def create(n):
             gate.wait()
-            with db.as_tenant(self.alice):
+            with db.as_personal(self.alice):
                 try:
                     ops.create_folder(self.alice, f"id-{n}", "org", "Same")
                     results.append(200)

@@ -97,14 +97,14 @@ class MigrationMachine(Rls):
 
     def test_the_declared_moves_and_nothing_else(self):
         self.assertEqual(store.MOVES, {("pending", "migrating"), ("migrating", "verified"), ("migrating", "failed"), ("failed", "migrating")})
-        with db.as_tenant(self.a):
+        with db.as_personal(self.a):
             store.ensure(self.a)
             for expected, to in (("pending", "verified"), ("verified", "pending"), ("failed", "verified"), ("verified", "migrating"), ("pending", "failed")):
                 with self.subTest(move=(expected, to)), self.assertRaises(ValueError):
                     store.move(self.a, expected, to)
 
     def test_a_move_only_happens_from_the_state_it_expects(self):
-        with db.as_tenant(self.a):
+        with db.as_personal(self.a):
             store.ensure(self.a)
             self.assertFalse(store.move(self.a, "migrating", "verified"), "it is pending, not migrating")
             self.assertTrue(store.move(self.a, "pending", "migrating"))
@@ -114,12 +114,12 @@ class MigrationMachine(Rls):
         self.assertEqual(self.state(), "migrating")
 
     def test_two_requests_claiming_at_once_get_one_run(self):
-        with db.as_tenant(self.a):
+        with db.as_personal(self.a):
             store.ensure(self.a)
         wins, gate = [], threading.Barrier(2)
         def claim():
             gate.wait()
-            with db.as_tenant(self.a):
+            with db.as_personal(self.a):
                 wins.append(store.move(self.a, "pending", "migrating"))
         threads = [threading.Thread(target=claim) for _ in range(2)]
         [t.start() for t in threads]
@@ -127,20 +127,20 @@ class MigrationMachine(Rls):
         self.assertEqual(sorted(wins), [False, True])
 
     def test_a_run_that_nobody_finished_becomes_failed_by_age_and_can_be_retried(self):
-        with db.as_tenant(self.a):
+        with db.as_personal(self.a):
             store.ensure(self.a)
             store.move(self.a, "pending", "migrating")
         with db._connect(owner=True) as conn:
             conn.execute("UPDATE catalog_migration SET started_at = ? WHERE owner_id = ?",
                          ((datetime.now(timezone.utc) - timedelta(minutes=store.STALE_MINUTES + 1)).isoformat(), self.a))
-        with db.as_tenant(self.a):
+        with db.as_personal(self.a):
             self.assertTrue(store.expire_stale(self.a))
             self.assertEqual(store.current(self.a)["state"], "failed")
             self.assertFalse(store.expire_stale(self.a), "a second sweep finds nothing to move")
             self.assertTrue(store.move(self.a, "failed", "migrating"))
 
     def test_a_recent_run_is_left_alone(self):
-        with db.as_tenant(self.a):
+        with db.as_personal(self.a):
             store.ensure(self.a)
             store.move(self.a, "pending", "migrating")
             self.assertFalse(store.expire_stale(self.a))
@@ -151,13 +151,13 @@ class MigrationMachine(Rls):
 class Migrate(Rls):
     def save_legacy(self, record, user=None):
         user = user or self.a
-        with db.as_tenant(user):
+        with db.as_personal(user):
             return db.write_state(user, "catalog", json.dumps(record), 0)
 
     def test_a_person_with_a_catalog_is_moved_verified_and_their_old_record_is_left_exactly_as_it_was(self):
         record = legacy_for(self.doc_a)
         self.save_legacy(record)
-        with db.as_tenant(self.a):
+        with db.as_personal(self.a):
             self.assertEqual(store.migrate(self.a), "verified")
             self.assertEqual(json.loads(db.read_state(self.a, "catalog")[0]), record)
             rebuilt = store.catalog_for(self.a, self.a)
@@ -166,7 +166,7 @@ class Migrate(Rls):
         self.assertEqual(rebuilt["orgs"][0]["spaces"][0]["docs"][0]["category"], "Finance")
 
     def test_a_person_who_never_saved_a_catalog_gets_the_default_space(self):
-        with db.as_tenant(self.a):
+        with db.as_personal(self.a):
             self.assertEqual(store.migrate(self.a), "verified")
             rebuilt = store.catalog_for(self.a, self.a)
         self.assertEqual([s["id"] for s in rebuilt["orgs"][0]["spaces"]], ["org"])
@@ -176,7 +176,7 @@ class Migrate(Rls):
         record = legacy_for(self.doc_a)
         record["orgs"][0]["spaces"][0]["surprise"] = 1
         self.save_legacy(record)
-        with db.as_tenant(self.a):
+        with db.as_personal(self.a):
             self.assertEqual(store.migrate(self.a), "failed")
             self.assertIn("surprise", store.current(self.a)["error"])
             self.assertEqual(json.loads(db.read_state(self.a, "catalog")[0]), record)
@@ -185,7 +185,7 @@ class Migrate(Rls):
         record = legacy_for(self.doc_a)
         record["surprise"] = 1
         revision = self.save_legacy(record)
-        with db.as_tenant(self.a):
+        with db.as_personal(self.a):
             self.assertEqual(store.migrate(self.a), "failed")
             del record["surprise"]
             db.write_state(self.a, "catalog", json.dumps(record), revision)
@@ -193,7 +193,7 @@ class Migrate(Rls):
 
     def test_running_a_verified_person_again_does_nothing(self):
         self.save_legacy(legacy_for(self.doc_a))
-        with db.as_tenant(self.a):
+        with db.as_personal(self.a):
             store.migrate(self.a)
             before = rows("SELECT started_at, finished_at FROM catalog_migration WHERE owner_id = ?", (self.a,))
             self.assertEqual(store.migrate(self.a), "verified")
@@ -204,15 +204,15 @@ class Migrate(Rls):
         original = catalog.rebuild
         catalog.rebuild = lambda r, d: {**original(r, d), "profile": {"name": "tampered"}}
         self.addCleanup(setattr, catalog, "rebuild", original)
-        with db.as_tenant(self.a):
+        with db.as_personal(self.a):
             self.assertEqual(store.migrate(self.a), "failed")
             self.assertIn("profile", store.current(self.a)["error"])
 
     def test_two_people_migrate_independently_and_never_see_each_others_rows(self):
         self.save_legacy(legacy_for(self.doc_a))
-        with db.as_tenant(self.a):
+        with db.as_personal(self.a):
             store.migrate(self.a)
-        with db.as_tenant(self.b):
+        with db.as_personal(self.b):
             store.migrate(self.b)
             theirs = store.catalog_for(self.b, self.b)
         self.assertEqual(theirs["orgs"][0]["spaces"][0]["folders"], [])

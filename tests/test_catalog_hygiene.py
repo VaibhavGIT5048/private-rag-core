@@ -22,7 +22,7 @@ def rows(sql, params=()):
 class Hygiene(World):
     def setUp(self):
         super().setUp()
-        with db.as_tenant(self.alice):
+        with db.as_personal(self.alice):
             self.finish_the_upload_job()
             store.migrate(self.alice)
 
@@ -154,7 +154,7 @@ class Hygiene(World):
 
     def test_a_folder_id_the_old_browser_wrote_can_still_be_deleted(self):
         weird = "é\n" + "x" * 100
-        with db.as_tenant(self.alice):
+        with db.as_personal(self.alice):
             ops.create_space(self.alice, "s9", "S9")
         with db._connect(owner=True) as conn:
             conn.execute("INSERT INTO catalog_folders (tenant_id, folder_id, space_id, owner_id, name, sort_order) VALUES (?, ?, 's9', ?, 'Old', 0)",
@@ -187,7 +187,7 @@ class Hygiene(World):
         real = ops._place
 
         def delete_first(conn, tenant, user_id, doc_id, space_id, folder_id):
-            with db.as_tenant(self.alice):
+            with db.as_personal(self.alice):
                 db.delete_document(doc_id, self.alice)
             return real(conn, tenant, user_id, doc_id, space_id, folder_id)
         return mock.patch.object(ops, "_place", delete_first)
@@ -204,7 +204,7 @@ class Hygiene(World):
         real = ops._add_members
 
         def delete_first(conn, tenant, user_id, collection_id, ids):
-            with db.as_tenant(self.alice):
+            with db.as_personal(self.alice):
                 db.delete_document(ids[0], self.alice)
             return real(conn, tenant, user_id, collection_id, ids)
         with mock.patch.object(ops, "_add_members", delete_first):
@@ -220,14 +220,14 @@ class Hygiene(World):
             with db._connect() as other:
                 other.execute("DELETE FROM catalog_folders WHERE tenant_id = ? AND folder_id = 'f1'", (tenant,))
             return real(conn, tenant, user_id, doc_id, space_id, folder_id)
-        with mock.patch.object(ops, "_place", drop_folder), db.as_tenant(self.alice):
+        with mock.patch.object(ops, "_place", drop_folder), db.as_personal(self.alice):
             with self.assertRaises(ops.CatalogError) as caught:
                 ops.move_documents(self.alice, "org", "f1", [self.doc])
         self.assertEqual((caught.exception.status, caught.exception.message), (404, "That folder no longer exists."))
 
     # ---- a collection retried with other members ----------------------------------------------------------------------------
     def test_a_collection_retried_with_other_members_is_a_409_and_with_the_same_members_a_no_op(self):
-        with db.as_tenant(self.alice):
+        with db.as_personal(self.alice):
             second = db.create_document(self.alice, "second.pdf", pages=1)
         make = lambda ids, name="C": self.send(self.alice, "post", "/catalog/collections",
                                               {"id": "c1", "space_id": "org", "name": name, "document_ids": ids})

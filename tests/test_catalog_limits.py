@@ -48,7 +48,7 @@ class UnknownDocumentsInABody(World):
         super().setUp()
         from APP.accounts import catalog_store
         self.finish_the_upload_job()
-        with db.as_tenant(self.alice):
+        with db.as_personal(self.alice):
             catalog_store.migrate(self.alice)                  # the catalog calls need a person whose folders are on the server
 
     def alerts(self, user):

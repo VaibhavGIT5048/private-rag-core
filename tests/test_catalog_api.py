@@ -29,7 +29,7 @@ class CatalogApi(World):
         self.finish_the_upload_job()
         with db.as_service():
             self.admin = self.person(ADMIN)
-        with db.as_tenant(self.alice):
+        with db.as_personal(self.alice):
             self.revision = db.write_state(self.alice, "catalog", json.dumps(legacy_record(self.doc)), 0)
 
     def get(self, user, headers=None, workspace=None):
@@ -37,7 +37,7 @@ class CatalogApi(World):
         return self.client.get("/catalog", headers={**self.headers(user), **extra})
 
     def migration(self, user=None):
-        with db.as_tenant(user or self.alice):
+        with db.as_personal(user or self.alice):
             return (store.current(user or self.alice) or {}).get("state")
 
     def test_an_old_frontend_never_triggers_a_move(self):
@@ -63,10 +63,10 @@ class CatalogApi(World):
 
     def test_once_moved_or_moving_the_old_record_cannot_be_written_or_deleted_and_is_still_readable(self):
         for state in ("migrating", "verified"):
-            with db.as_tenant(self.alice):
+            with db.as_personal(self.alice):
                 store.ensure(self.alice)
             if state == "migrating":
-                with db.as_tenant(self.alice):
+                with db.as_personal(self.alice):
                     self.assertTrue(store.move(self.alice, "pending", "migrating"))
             else:
                 with db._connect(owner=True) as conn:
@@ -83,7 +83,7 @@ class CatalogApi(World):
     def test_a_failed_move_leaves_the_old_record_in_charge_and_says_why(self):
         bad = legacy_record(self.doc)
         bad["surprise"] = 1
-        with db.as_tenant(self.alice):
+        with db.as_personal(self.alice):
             db.write_state(self.alice, "catalog", json.dumps(bad), self.revision)
         body = self.get(self.alice, NEW).json()
         self.assertEqual((body["mode"], body["migration"]), ("legacy", "failed"))
