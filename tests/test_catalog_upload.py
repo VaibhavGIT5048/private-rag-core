@@ -17,6 +17,7 @@ class UploadDestination(World):
     def setUp(self):
         super().setUp()
         with db.as_tenant(self.alice):
+            self.finish_the_upload_job()
             store.migrate(self.alice)
         self.send_catalog("post", "/catalog/folders", {"id": "f-1", "space_id": "org", "name": "Reports"})
 
@@ -64,7 +65,7 @@ class UploadDestination(World):
     def test_a_folder_that_was_deleted_meanwhile_does_not_fail_the_upload(self):
         done = self.finish(self.upload(space_id="org", folder_id="gone").json()["job_id"])
         self.assertEqual(done["status"], "succeeded", done)
-        self.assertNotIn(done["result"]["document_id"], self.placements(), "it lands at the root of the default space")
+        self.assertEqual(self.placements()[done["result"]["document_id"]], ("org", None), "it lands at the root of the space it was sent to")
 
     def test_a_retry_with_the_same_upload_id_keeps_the_first_destination_and_makes_one_document(self):
         first = self.upload(client_upload_id="row-1", space_id="org", folder_id="f-1").json()["job_id"]

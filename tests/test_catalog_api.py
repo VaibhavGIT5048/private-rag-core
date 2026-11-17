@@ -26,6 +26,7 @@ class CatalogApi(World):
         super().setUp()
         env = mock.patch.dict(os.environ, {"CITELY_ADMIN_EMAILS": ADMIN}); env.start()
         self.addCleanup(env.stop)
+        self.finish_the_upload_job()
         with db.as_service():
             self.admin = self.person(ADMIN)
         with db.as_tenant(self.alice):

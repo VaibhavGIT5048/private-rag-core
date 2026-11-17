@@ -46,6 +46,13 @@ class World(OriginalsTestCase):
         self.client = TestClient(app)
         self.build_alices_world()
 
+    def finish_the_upload_job(self):
+        """The world's queued upload job is a LIVE upload, and a person's move waits for those (design section 12, item 9). A test that
+        moves Alice finishes it first."""
+        from APP.ops.jobs import FAILED
+        with db.as_tenant(self.alice):
+            job_store.mark(self.job, FAILED, error="finished for the test")
+
     def person(self, email):
         user = db.create_user(email, email_verified=True)
         db.record_privacy_policy_acceptance(user, PRIVACY_POLICY_VERSION)

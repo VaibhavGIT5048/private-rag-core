@@ -10,6 +10,7 @@ import re
 import unicodedata
 
 from APP import db
+from APP.accounts import catalog
 
 _ID = re.compile(r"[A-Za-z0-9_.:-]{1,64}")        # matched with fullmatch: `$` would also accept a trailing newline
 MAX_NAME, MAX_CATEGORY = 120, 80
@@ -96,6 +97,19 @@ def _require_documents(conn, tenant: str, ids: list[str]) -> None:
         raise CatalogError(404, "Document not found")
 
 
+def _lock(conn, tenant: str) -> None:
+    """One lock per workspace for the catalog's creating calls, so a count and the insert it allows cannot be split by another request."""
+    conn.execute("SELECT pg_advisory_xact_lock(hashtext(?))", ("catalog-ws:" + tenant,))
+
+
+def _room(conn, tenant: str, table: str, id_column: str, new_id: str, limit: int, what: str) -> None:
+    """Refuses (409) a NEW row once the workspace holds `limit` of them. A row that already exists is a retry and is let through."""
+    if conn.execute(f"SELECT 1 FROM {table} WHERE tenant_id = ? AND {id_column} = ?", (tenant, new_id)).fetchone():
+        return
+    if conn.execute(f"SELECT COUNT(*) FROM {table} WHERE tenant_id = ?", (tenant,)).fetchone()[0] >= limit:
+        raise CatalogError(409, f"This workspace has reached its limit of {limit} {what}.")
+
+
 def _insert_once(conn, sql: str, params: tuple, same_sql: str, same_params: tuple, name_message: str) -> None:
     """Inserts; if the id already exists with the same content that is a retry and succeeds, otherwise 409."""
     try:
@@ -108,6 +122,7 @@ def _insert_once(conn, sql: str, params: tuple, same_sql: str, same_params: tupl
 
 
 def _space_in(conn, tenant: str, user_id: str, space_id: str, name: str) -> None:
+    _room(conn, tenant, "catalog_spaces", "space_id", space_id, catalog.MAX_SPACES, "workspaces")
     _insert_once(conn,
                  "INSERT INTO catalog_spaces (tenant_id, space_id, owner_id, name, sort_order) "
                  "SELECT ?, ?, ?, ?, COALESCE(MAX(sort_order), -1) + 1 FROM catalog_spaces WHERE tenant_id = ? ON CONFLICT (tenant_id, space_id) DO NOTHING",
@@ -119,6 +134,7 @@ def _space_in(conn, tenant: str, user_id: str, space_id: str, name: str) -> None
 def create_space(user_id: str, space_id: str, name: str) -> None:
     space_id, name, tenant = _id(space_id), _name(name), _tenant(user_id)
     with db._connect() as conn:
+        _lock(conn, tenant)
         _space_in(conn, tenant, user_id, space_id, name)
 
 
@@ -134,6 +150,7 @@ def rename_space(user_id: str, space_id: str, name: str) -> None:
 
 
 def _folder_in(conn, tenant: str, user_id: str, folder_id: str, space_id: str, name: str) -> None:
+    _room(conn, tenant, "catalog_folders", "folder_id", folder_id, catalog.MAX_FOLDERS, "folders")
     _insert_once(conn,
                  "INSERT INTO catalog_folders (tenant_id, folder_id, space_id, owner_id, name, sort_order) "
                  "SELECT ?, ?, ?, ?, ?, COALESCE(MAX(sort_order), -1) + 1 FROM catalog_folders WHERE tenant_id = ? AND space_id = ? "
@@ -148,6 +165,7 @@ def create_folder(user_id: str, folder_id: str, space_id: str, name: str, docume
     folder_id, name, tenant = _id(folder_id), _name(name), _tenant(user_id)
     ids = list(dict.fromkeys(document_ids or []))
     with db._connect() as conn:
+        _lock(conn, tenant)
         _require_space(conn, tenant, _id(space_id))
         _require_documents(conn, tenant, ids)
         _folder_in(conn, tenant, user_id, folder_id, space_id, name)
@@ -205,6 +223,7 @@ def _add_members(conn, tenant: str, user_id: str, collection_id: str, ids: list[
 
 
 def _collection_in(conn, tenant: str, user_id: str, collection_id: str, space_id: str, name: str, ids: list[str]) -> None:
+    _room(conn, tenant, "catalog_collections", "collection_id", collection_id, catalog.MAX_COLLECTIONS, "collections")
     try:
         created = conn.execute("INSERT INTO catalog_collections (tenant_id, collection_id, space_id, owner_id, name, sort_order) "
                                "SELECT ?, ?, ?, ?, ?, COALESCE(MAX(sort_order), -1) + 1 FROM catalog_collections WHERE tenant_id = ? AND space_id = ? "
@@ -226,6 +245,7 @@ def create_collection(user_id: str, collection_id: str, space_id: str, name: str
     collection_id, name, tenant = _id(collection_id), _name(name), _tenant(user_id)
     ids = list(dict.fromkeys(document_ids))
     with db._connect() as conn:
+        _lock(conn, tenant)
         _require_space(conn, tenant, _id(space_id))
         _require_documents(conn, tenant, ids)
         _collection_in(conn, tenant, user_id, collection_id, space_id, name, ids)
@@ -236,7 +256,10 @@ def import_bundle(user_id: str, new_space: dict | None, target_space_id: str | N
     """A workspace bundle (a copy or an import): its space (new or existing), folders, collections and placements, all or none. The
     ids the caller supplies are the retry key, so sending the same bundle again changes nothing."""
     tenant = _tenant(user_id)
+    if sum(len(c.get("document_ids") or []) for c in collections) > catalog.MAX_IMPORT_MEMBERSHIPS:
+        raise CatalogError(422, f"A bundle may place at most {catalog.MAX_IMPORT_MEMBERSHIPS} documents in collections.")
     with db._connect() as conn:
+        _lock(conn, tenant)
         if new_space is not None:
             space_id = _id(new_space.get("id"))
             _space_in(conn, tenant, user_id, space_id, _name(new_space.get("name")))

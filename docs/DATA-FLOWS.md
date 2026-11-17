@@ -85,6 +85,7 @@ PostgreSQL, one database per environment on the VM. Every row below is keyed by 
 | `denials` | Each request the permission service refused: when, who, the kind of thing, the action, the reason. Never the thing's id or any document text; at most 30 per person per minute; deleted after 90 days |
 | `catalog_spaces`, `catalog_folders`, `catalog_collections`, `catalog_collection_documents`, `catalog_placements` | The folder catalog of a workspace: its spaces, folders, collections, which documents are in each collection, and where a document sits (space and folder). Names a person typed for folders, collections and spaces, never document text. Every member of the workspace reads them; changing them needs the content-manager role. Removed with the document or the account |
 | `catalog_migration` | One row per person: whether their folder catalog has moved from the browser-written record to the tables above (pending, migrating, verified, failed), the revision of the old record that was read, when, and the error if it failed (a field name or a short reason, never document text) |
+| `person_profile` | A person's own settings (display name, layout and similar), one row per person, the same in every workspace they belong to. Only what the person typed into their settings, up to 8 KiB, never document text. Removed with the account |
 | `otp_codes` | Hashed one-time codes |
 | `password_reset_tokens` | Hashed reset tokens |
 | `trusted_browsers` | Hashed tokens for remembered browsers |

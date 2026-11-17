@@ -1332,6 +1332,7 @@ def get_document(document_id: str, owner_id: str) -> Row | None:
 # ---- the catalog's move to the server: who may write the old record, and the machine's service-written moves (docs/EPIC3-3.1-DESIGN.md, section 17)
 CATALOG_KEY = "catalog"                  # the browser-written record that the server catalog replaces
 CATALOG_STALE_MINUTES = 10               # a move older than this that nobody finished is failed by age
+CATALOG_LIVE_UPLOAD_SECONDS = 3600       # an upload job untouched for this long is not "live": a stuck job cannot hold a move back for ever
 CATALOG_RETRY_MINUTES = 5                # a failed move is retried by a new request after this, or at once if the old record changed
 REASON_INTERRUPTED = "The move was interrupted."
 
@@ -1402,6 +1403,9 @@ def catalog_claim(user_id: str):
             return (state,)
         if state == "failed" and revision == row["source_revision"] and row["finished_at"] and row["finished_at"] > _minutes_ago(CATALOG_RETRY_MINUTES):
             return ("failed",)
+        if conn.execute("SELECT 1 FROM ingest_jobs WHERE owner_id = ? AND status IN ('queued', 'running') AND updated_at > ? LIMIT 1",
+                        (user_id, time.time() - CATALOG_LIVE_UPLOAD_SECONDS)).fetchone():
+            return (state, "waiting")        # an upload is still being made: its place is only in the old record, so the move waits
         run_id = _new_id()
         if conn.execute("UPDATE catalog_migration SET state = 'migrating', run_id = ?, started_at = ?, finished_at = NULL, error = NULL, "
                         "source_revision = ? WHERE owner_id = ? AND state = ?", (run_id, _now(), revision, user_id, state)).rowcount != 1:
@@ -2001,11 +2005,12 @@ def finish_ingest(
             space_id, folder_id = destination
             conn.execute(
                 "INSERT INTO catalog_placements (tenant_id, document_id, space_id, folder_id, owner_id) "
-                "SELECT d.tenant_id, d.id, ?, ?, d.owner_id FROM documents d WHERE d.id = ? AND d.tenant_id = ? "
+                "SELECT d.tenant_id, d.id, ?, "
+                "CASE WHEN EXISTS (SELECT 1 FROM catalog_folders WHERE tenant_id = d.tenant_id AND folder_id = ? AND space_id = ?) THEN ?::text ELSE NULL END, "
+                "d.owner_id FROM documents d WHERE d.id = ? AND d.tenant_id = ? "
                 "AND EXISTS (SELECT 1 FROM catalog_spaces WHERE tenant_id = d.tenant_id AND space_id = ?) "
-                "AND (?::text IS NULL OR EXISTS (SELECT 1 FROM catalog_folders WHERE tenant_id = d.tenant_id AND folder_id = ? AND space_id = ?)) "
                 "ON CONFLICT (tenant_id, document_id, space_id) DO NOTHING",
-                (space_id, folder_id, document_id, tenant_id, space_id, folder_id, folder_id, space_id))
+                (space_id, folder_id, space_id, folder_id, document_id, tenant_id, space_id))
     return True
 
 

@@ -31,7 +31,8 @@ class Classified(Rls):
     def test_every_catalog_table_is_under_the_workspace_rules(self):
         for table in store.WORKSPACE_TABLES:
             self.assertIn(table, rls.WORKSPACE, table)
-        self.assertIn("catalog_migration", rls.ACCOUNT)
+        self.assertIn("catalog_migration", rls.GATED)           # a person reads their own move; only the service-mode functions in db.py write it
+        self.assertIn("person_profile", rls.ACCOUNT)
         with db.as_service(), db._connect(owner=True) as conn:
             forced = {r[0] for r in conn.execute("SELECT relname FROM pg_class WHERE relrowsecurity AND relforcerowsecurity "
                                                  "AND relnamespace = current_schema()::regnamespace").fetchall()}

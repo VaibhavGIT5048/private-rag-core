@@ -23,6 +23,7 @@ class Hygiene(World):
     def setUp(self):
         super().setUp()
         with db.as_tenant(self.alice):
+            self.finish_the_upload_job()
             store.migrate(self.alice)
 
     def send(self, user, method, path, body=None, workspace=None):

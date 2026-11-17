@@ -245,10 +245,15 @@ def migrate(user_id: str) -> str:
         except db.CatalogRunLost:
             logger.warning("catalog_move_run_lost")
             return (current(user_id) or {}).get("state", "failed")          # failed by age meanwhile: say what is true
-        except (MoveFailed, catalog.CatalogShapeError) as exc:
-            reason = str(exc)
-        except Exception as exc:                                   # a visible, retryable `failed`; the type is logged, never the text
-            logger.warning("catalog_move_failed", error_type=type(exc).__name__)
-            reason = GENERIC_FAILURE
+        except BaseException as exc:
+            if isinstance(exc, (MoveFailed, catalog.CatalogShapeError)):
+                reason = str(exc)
+            elif isinstance(exc, Exception):
+                logger.warning("catalog_move_failed", error_type=type(exc).__name__)      # the type is logged, never the text
+                reason = GENERIC_FAILURE
+            else:                                                  # SystemExit, KeyboardInterrupt: say so, then let it go on
+                db.catalog_fail(user_id, run_id, GENERIC_FAILURE)
+                raise
+
         db.catalog_fail(user_id, run_id, reason[:300])
         return "failed"

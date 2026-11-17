@@ -19,6 +19,7 @@ class Ops(World):
     def setUp(self):
         super().setUp()
         with db.as_tenant(self.alice):
+            self.finish_the_upload_job()
             store.migrate(self.alice)                                    # alice is on the server catalog, with her one document
         with db.as_service():
             self.erin, self.hana, self.frank, self.gus = (self.person(f"{n}@example.com") for n in ("erin", "hana", "frank", "gus"))
