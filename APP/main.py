@@ -1728,7 +1728,7 @@ def create_app() -> FastAPI:
             headers={"Cache-Control": "private, no-store"},
         )
 
-    @app.get("/documents/{document_id}/evidence", dependencies=[Depends(authorized('read_citation_passage', 'document', 'document_id'))])
+    @app.get("/documents/{document_id}/evidence", dependencies=[Depends(authorized('read_document', 'document', 'document_id'))])    # the OCR text is the document's content
     def evidence_status(document_id: str, current_user=Depends(get_current_user)):
         from APP.extraction import store
         from APP.extraction.worker import enabled, paid_enabled
@@ -1741,7 +1741,7 @@ def create_app() -> FastAPI:
                              for r in store.records(row['tenant_id'], document_id) if r['provenance'] != 'native']
         return result
 
-    @app.get("/documents/{document_id}/evidence/{record_id}/asset", dependencies=[Depends(authorized('read_citation_passage', 'document', 'document_id'))])
+    @app.get("/documents/{document_id}/evidence/{record_id}/asset", dependencies=[Depends(authorized('read_document', 'document', 'document_id'))])    # the picture file is the document's content
     def evidence_asset(document_id: str, record_id: str, current_user=Depends(get_current_user)):
         from APP.extraction import store
         from fastapi.responses import FileResponse

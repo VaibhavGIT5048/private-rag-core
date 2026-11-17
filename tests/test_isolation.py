@@ -286,8 +286,8 @@ class TeamIsolation(World):
         d = self.team_doc
         for path in ("pages", "file", "evidence"):
             self.assertEqual(self.call_in(self.hana, self.TEAM, "get", f"/documents/{d}/{path}").status_code, 200, path)
-        for path in ("", "/evidence"):
-            self.assertEqual(self.call_in(self.frank, self.TEAM, "get", f"/documents{path}" if not path else f"/documents/{d}{path}").status_code, 200, path)
+        self.assertEqual(self.call_in(self.frank, self.TEAM, "get", "/documents").status_code, 200, "a chat-only member still lists documents")
+        self.assertEqual(self.call_in(self.frank, self.TEAM, "get", f"/documents/{d}/evidence").status_code, 404, "but the evidence text needs read_document")
 
     def routes_of(self, user):
         d = self.team_doc
@@ -330,7 +330,7 @@ class TeamIsolation(World):
         self.reader_and_chatter()
         self.change("UPDATE memberships SET role = 'member' WHERE workspace_id = ? AND user_id = ?", (self.TEAM, self.hana))
         d = self.team_doc
-        for path in ("pages", "file"):
+        for path in ("pages", "file", "evidence"):
             response = self.call_in(self.hana, self.TEAM, "get", f"/documents/{d}/{path}")
             self.assertEqual(response.status_code, 404, path)
             self.assertNotIn("TEAM-MARKER", response.text)
@@ -404,6 +404,42 @@ class TeamIsolation(World):
                                    files={"file": ("a.txt", b"hello", "text/plain")})
         self.assertEqual(refused.status_code, 403)
         self.assertIn("not available yet", refused.json()["detail"])
+
+    OCR_TEXT = "TEAM-OCR-SECRET text read from a picture"
+
+    def team_ocr(self):
+        """A picture of the team document, its file on disk and the text read from it, all filed under the workspace."""
+        from pathlib import Path
+        from APP.extraction import store
+        from APP.rag.vector_store import document_index_dir
+        if getattr(self, "evidence_record", None):
+            return
+        folder = document_index_dir(self.TEAM, self.team_doc) / "evidence"
+        folder.mkdir(parents=True, exist_ok=True)
+        asset = folder / "picture.png"
+        asset.write_bytes(b"\x89PNG TEAM-OCR-FILE-BYTES")
+        with db.as_tenant(self.TEAM, self.erin), db.as_service():      # fixture rows, written past the creator-only insert rule
+            version = store.register(self.TEAM, self.team_doc, b"raw", 1)
+            region = store.add_region(self.team_doc, version, {"page": 1, "kind": "image"}, asset_hash="h1", asset_path=str(asset), state="done")
+            self.evidence_record = store.add_record(region, self.OCR_TEXT, provenance="ocr", extractor="test:ocr")
+
+    def test_a_chat_only_member_gets_none_of_the_ocr_text_or_picture_files_of_a_team_document(self):
+        self.reader_and_chatter()
+        self.team_ocr()
+        d = self.team_doc
+        for path in (f"/documents/{d}/evidence", f"/documents/{d}/evidence/{self.evidence_record}/asset"):
+            refused = self.call_in(self.frank, self.TEAM, "get", path)
+            self.assertEqual(refused.status_code, 404, path)
+            self.assertNotIn("TEAM-OCR", refused.text, path)
+            self.assertNotIn("TEAM-OCR", refused.content.decode("latin-1"), path)
+            invented = self.call_in(self.frank, self.TEAM, "get", path.replace(d, "no-such-document"))
+            self.assertEqual((invented.status_code, invented.json()["detail"]), (404, refused.json()["detail"]), "a real id and an invented one answer alike")
+        reader = self.call_in(self.hana, self.TEAM, "get", f"/documents/{d}/evidence")
+        self.assertEqual(reader.status_code, 200)
+        self.assertIn(self.OCR_TEXT, reader.text, "a content manager reads the evidence")
+        asset = self.call_in(self.hana, self.TEAM, "get", f"/documents/{d}/evidence/{self.evidence_record}/asset")
+        self.assertEqual(asset.status_code, 200)
+        self.assertIn(b"TEAM-OCR-FILE-BYTES", asset.content)
 
     def team_files(self, marker="TEAM-MARKER"):
         """What a team upload will leave on disk (story 3.2 adds the upload itself): the pages and an original, filed under the
@@ -489,6 +525,7 @@ class TeamIsolation(World):
         """The request that exercises one action, made by `user` in the team. Returns the status code."""
         from unittest.mock import Mock
         team_doc = self.team_doc
+        self.team_ocr()
         if action == "delete_document":                       # a fresh document each time: a delete is permanent
             with db.as_tenant(self.TEAM, self.erin):
                 team_doc = db.create_document(self.erin, "to-delete.pdf", pages=1, tenant_id=self.TEAM)
@@ -498,7 +535,8 @@ class TeamIsolation(World):
             "list_documents": ("get", "/documents", None),
             "read_document": ("get", f"/documents/{team_doc}/pages", None),
             "download_original": ("get", f"/documents/{team_doc}/file", None),
-            "read_citation_passage": ("get", f"/documents/{team_doc}/evidence", None),
+            "evidence": ("get", f"/documents/{team_doc}/evidence", None),                                      # needs read_document
+            "evidence_asset": ("get", f"/documents/{team_doc}/evidence/{self.evidence_record}/asset", None),   # needs read_document
             "use_private_chat": ("get", f"/conversations/org:{team_doc}/turns", None),
             "ask": ("post", "/query", {"document_id": team_doc, "question": "q"}),
             "delete_document": ("delete", f"/documents/{team_doc}", None),
@@ -511,10 +549,13 @@ class TeamIsolation(World):
         from APP.accounts import authz
         people = self.everyone()
         self.team_files()
-        actions = ["list_documents", "read_document", "download_original", "read_citation_passage", "use_private_chat", "ask", "delete_document", "organize"]
+        # (request, the capability the table must hold for it). The evidence text and its files are the document's content, so
+        # they need read_document, not the citation-passage right a chat-only member has.
+        actions = [(a, a) for a in ("list_documents", "read_document", "download_original", "use_private_chat", "ask", "delete_document", "organize")]
+        actions += [("evidence", "read_document"), ("evidence_asset", "read_document")]
         for role, user in people.items():
-            for action in actions:
-                allowed = action in authz.CAPABILITIES.get(role, set())
+            for action, capability in actions:
+                allowed = capability in authz.CAPABILITIES.get(role, set())
                 status = self.attempt(user, action)
                 with self.subTest(role=role, action=action):
                     self.assertEqual(status != 404, allowed, f"{role} {action}: status {status}, table says {'allowed' if allowed else 'refused'}")
