@@ -2062,7 +2062,7 @@ ACCOUNT_STATUSES = ("pending", "approved", "declined", "suspended")
 # Tables holding one owner's data, child tables before their parents so a
 # delete never trips a foreign key.
 _OWNER_TABLES = ("annotations", "chat_turns", "answer_cache", "user_state", "usage_totals", "storage_reservations", "ingest_jobs",
-                 "person_profile",
+                 "person_profile", "question_requests",
                  "storage_ledger", "extraction_cache", "documents")
 # The catalog rows of a person's OWN workspace, children first. Never the rows they created in a team: those belong to the team.
 _PERSONAL_CATALOG_TABLES = ("catalog_collection_documents", "catalog_placements", "catalog_collections", "catalog_folders", "catalog_spaces")

@@ -115,6 +115,15 @@ class PersonalWorkspace(Rls):
         self.assertEqual(rows("SELECT COUNT(*) FROM users WHERE id = ?", (self.b,)), [(0,)])
         self.assertEqual(rows("SELECT COUNT(*) FROM workspaces WHERE id = ?", (self.a,)), [(1,)])     # nobody else's
 
+    def test_deleting_a_user_removes_their_question_requests_and_nobody_elses(self):
+        with db.as_service():
+            with db._connect() as conn:
+                for owner in (self.a, self.b):
+                    conn.execute("INSERT INTO question_requests (owner_id, client_key, fingerprint, state, updated_at) VALUES (?, 'k', 'f', 'asked', 1)", (owner,))
+            db.delete_user_rows(self.b)
+        self.assertEqual(rows("SELECT COUNT(*) FROM question_requests WHERE owner_id = ?", (self.b,)), [(0,)])
+        self.assertEqual(rows("SELECT COUNT(*) FROM question_requests WHERE owner_id = ?", (self.a,)), [(1,)])
+
     def test_a_deploy_with_an_unverified_user_present_still_starts_and_removes_that_user_and_its_workspace(self):
         with db.as_service():
             ghost = db.create_user("ghost@example.invalid")             # never verified, no documents
