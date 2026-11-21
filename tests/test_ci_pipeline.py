@@ -529,3 +529,18 @@ class AdminConsolePolicy(unittest.TestCase):
         step = next(s for j in jobs.values() for s in j.get("steps", []) if s.get("name") == "Build the admin console (from main)")
         self.assertEqual(step["env"]["NEXT_PUBLIC_ADMIN_SITE"], "true")
         self.assertIn("npm run build", step["run"])
+
+
+class TheBackendSuiteRunsEveryTestFile(unittest.TestCase):
+    """The pen tests (tests/pentest_*.py) are real tests of the security rules; unittest's default pattern (test*.py) skipped them,
+    so a stale one went unnoticed. And Postgres needs more than Docker's default 64 MB of shared memory, or it crashes mid-run."""
+
+    def setUp(self):
+        self.job = next(j for j in workflow("ci.yml")["jobs"].values() if "postgres" in (j.get("services") or {}))
+
+    def test_the_pen_tests_run_in_ci(self):
+        runs = " ".join(flat(s.get("run", "")) for s in self.job["steps"])
+        self.assertIn('discover -s tests -p "pentest_*.py"', runs)
+
+    def test_the_test_postgres_has_enough_shared_memory(self):
+        self.assertIn("--shm-size=1g", flat(self.job["services"]["postgres"]["options"]))
