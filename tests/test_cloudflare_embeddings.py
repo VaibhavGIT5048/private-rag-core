@@ -126,6 +126,30 @@ class CloudflareEmbeddingTests(unittest.TestCase):
         self.assertEqual(row["used"], 100)
         self.assertEqual(emb._DailyTokenLedger().used(day), 100)   # a new process after scale-to-zero
 
+    def test_provider_budget_refusal_leaves_the_paid_callback_unmarked(self):
+        started = []
+        with patch.object(emb, "daily_token_budget", return_value=0), emb.embedding_meter.watch(
+                on_start=lambda: started.append(True)):
+            with self.assertRaises(emb.EmbeddingCapacityError):
+                self.provider.embed_documents(["normal document chunk"])
+        self.assertEqual(started, [])
+        self.assertEqual(self.client.calls, [])
+
+    def test_a_gateway_refusal_gives_the_reserved_embedding_tokens_back(self):
+        calls_at_refusal = []
+        day = self.provider._day()
+
+        def refuse():
+            calls_at_refusal.append(emb._LEDGER.used(day))
+            raise RuntimeError("reservation expired")
+
+        text = "normal document chunk"
+        with emb.embedding_meter.watch(on_start=refuse), self.assertRaisesRegex(RuntimeError, "reservation expired"):
+            self.provider.embed_documents([text])
+        self.assertEqual(calls_at_refusal, [emb.estimated_tokens(text)])
+        self.assertEqual(emb._LEDGER.used(day), 0)
+        self.assertEqual(self.client.calls, [])
+
     def test_a_failed_request_gives_its_reservation_back(self):
         self.client.queue = [FakeResponse(400, text="bad")]
         with self.assertRaises(RuntimeError):

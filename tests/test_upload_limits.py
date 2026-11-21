@@ -368,6 +368,14 @@ class AFailedIngestAndTheUploadEntry(LimitBase):
         self.assertEqual([e["state"] for e in self.entries("upload")], ["released"])
         self.assertEqual(self.entries("embedding"), [])
 
+    def test_an_embedding_capacity_refusal_releases_an_unpaid_upload(self):
+        with mock.patch.object(embedding_module, "daily_token_budget", return_value=0):
+            job = self.finish(self.cm, self.up(self.cm))
+        self.assertEqual(job["status"], "failed")
+        self.assertEqual([row["state"] for row in self.entries("upload")], ["released"])
+        self.assertEqual(self.entries("embedding"), [])
+        self.assertEqual(self.reservations(TEAM), [])
+
     def test_a_failure_after_the_parse_reached_paid_ocr_keeps_the_entry_settled(self):
         def parse_then_fail(filename, raw):
             paid.mark()                                 # what the OCR adapter does just before the paid call

@@ -285,11 +285,16 @@ class CloudflareEmbeddingProvider(EmbeddingProvider):
         if not texts:
             return []
         groups = self._batches(texts)
-        embedding_meter.starting()                      # the paid requests are about to go out (a watcher may refuse them)
         # Reserve the padded size of every request up front (an overestimate),
         # so a document is either embedded whole or refused before any call.
         padded = [len(g) * max(estimated_tokens(texts[i]) for i in g) for g in groups]
-        day = self._reserve(sum(padded))
+        reserved = sum(padded)
+        day = self._reserve(reserved)
+        try:
+            embedding_meter.starting()
+        except BaseException:
+            self._settle(day, reserved, 0)  # the gateway refused before any provider dispatch
+            raise
         billed_by: dict[int, tuple[int, bool]] = {}     # request -> (billed tokens, whether Cloudflare reported them)
 
         def run(n: int) -> list[list[float]]:
