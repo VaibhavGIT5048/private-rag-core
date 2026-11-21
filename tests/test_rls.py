@@ -197,6 +197,9 @@ class OverHttp(Rls):
         def probe(current_user=Depends(get_current_user)):
             seen["rows"] = self.ids("SELECT id FROM documents")           # no owner filter at all
             return {}
+        # The probe is added to the shared app: take it away again, or the route-coverage test run later in the same process
+        # finds an undeclared route.
+        self.addCleanup(lambda: app.router.routes.remove(next(r for r in app.router.routes if getattr(r, "path", "") == "/__rls_probe")))
         self.assertEqual(self.client.get("/__rls_probe", headers=self.headers(self.a)).status_code, 200)
         self.assertEqual(seen["rows"], [self.doc_a])
         self.assertEqual(self.client.get("/__rls_probe", headers=self.headers(self.b)).status_code, 200)
