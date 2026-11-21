@@ -102,6 +102,22 @@ class CloudflareEmbeddingTests(unittest.TestCase):
         self.provider.embed_documents(["a" * 100, "b" * 50])
         self.assertEqual(emb._LEDGER.used(self.provider._day()), 2 * 100)   # the reported padded tokens, not our overestimate
 
+    def test_unusable_embedding_billing_metadata_keeps_the_reserved_estimate(self):
+        text = "normal document chunk"
+        estimate = emb.estimated_tokens(text)
+        day = self.provider._day()
+        for value in (-1, True, 3.5, 2**31, None):
+            with self.subTest(value=value):
+                self.client.queue = [FakeResponse(200, {"result": {
+                    "data": [[3.0, 4.0, 1.0]],
+                    "meta": {"cost_metric_value_1": value},
+                }})]
+                before = emb._LEDGER.used(day)
+                with emb.embedding_meter.watch() as used:
+                    self.assertEqual(len(self.provider.embed_documents([text])), 1)
+                self.assertEqual((used.billed, used.measured), (estimate, False))
+                self.assertEqual(emb._LEDGER.used(day) - before, estimate)
+
     def test_the_count_is_in_the_database_at_once_and_survives_a_restart(self):
         self.provider.embed_documents(["a" * 100])
         day = self.provider._day()

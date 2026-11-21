@@ -125,6 +125,7 @@ CLOUDFLARE_BATCH_SIZE = int(os.getenv("CLOUDFLARE_EMBEDDING_BATCH_SIZE", "32"))
 # Workers AI pads every text in a request to the longest one, bills the
 # padded total, and refuses a request over 60,000 padded tokens (measured).
 # Requests are grouped by length and kept under this, by our overestimate.
+CLOUDFLARE_PROVIDER_MAX_PADDED_TOKENS = 60_000
 CLOUDFLARE_MAX_PADDED_TOKENS = int(os.getenv("CLOUDFLARE_MAX_PADDED_TOKENS", "48000"))
 CLOUDFLARE_TIMEOUT_SECONDS = float(os.getenv("CLOUDFLARE_TIMEOUT_SECONDS", "60"))
 CLOUDFLARE_ATTEMPTS = 4
@@ -257,8 +258,12 @@ class CloudflareEmbeddingProvider(EmbeddingProvider):
                 data = result.get("data")
                 if not isinstance(data, list) or len(data) != len(texts):
                     raise RuntimeError("Cloudflare returned an unexpected embedding response")
-                billed = (result.get("meta") or {}).get("cost_metric_value_1")
-                return data, (int(billed) if isinstance(billed, (int, float)) else None)
+                meta = result.get("meta")
+                billed = meta.get("cost_metric_value_1") if isinstance(meta, dict) else None
+                if (isinstance(billed, (int, float)) and not isinstance(billed, bool)
+                        and 0 <= billed <= CLOUDFLARE_PROVIDER_MAX_PADDED_TOKENS and billed == int(billed)):
+                    return data, int(billed)
+                return data, None
             body = response.text[:300]
             # The free plan answers 429 once the day's allowance is gone; our own
             # budget should stop us first, but treat it the same way.
