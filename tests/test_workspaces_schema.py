@@ -288,7 +288,9 @@ class ServiceModeIsEnteredOnlyWhereAllowed(unittest.TestCase):
     """Service mode inside a request is the bypass. Writes to the gated tables happen only in these functions."""
     ALLOWED = {"_insert_user", "delete_user_rows", "delete_unverified_user", "delete_document",
                "catalog_claim", "catalog_finish", "catalog_fail", "catalog_expire", "catalog_ensure", "catalog_move",     # the migration machine's moves
-               "entitlement_rows", "assign_plan", "set_override", "clear_override"}     # plans and entitlements (T3.2.1)
+               "entitlement_rows", "assign_plan", "set_override", "clear_override",     # plans and entitlements (T3.2.1)
+               "ledger_reserve", "ledger_mark_paid", "ledger_settle", "ledger_release", "ledger_expire", "ledger_adjust",
+               "ledger_balance"}     # the ledger (T3.2.2); the one state mover, _ledger_move, runs inside their transactions
 
     def test_only_the_allow_listed_functions_enter_service_mode_inside_a_transaction(self):
         source = (ROOT / "APP" / "db.py").read_text()
@@ -309,7 +311,7 @@ class ServiceModeIsEnteredOnlyWhereAllowed(unittest.TestCase):
             if path.name == "db.py":
                 continue
             text = path.read_text()
-            self.assertNotRegex(text, r"(INSERT INTO|UPDATE|DELETE FROM)\s+(workspaces|memberships|plans|entitlements|workspace_plans|model_rates)\b", str(path))
+            self.assertNotRegex(text, r"(INSERT INTO|UPDATE|DELETE FROM)\s+(workspaces|memberships|plans|entitlements|workspace_plans|model_rates|ledger_entries)\b", str(path))
 
 
 if __name__ == "__main__":

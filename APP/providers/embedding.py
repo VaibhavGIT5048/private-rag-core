@@ -154,22 +154,20 @@ class _DailyTokenLedger:
     than letting it through unmetered.
     """
 
-    KIND = "cloudflare_embedding_tokens"
-
     def reserve(self, day: str, tokens: int, cap: int) -> bool:
         from APP import db
 
-        return db.add_daily_amount(day, self.KIND, tokens, cap=cap)
+        return db.embedding_budget_add(day, tokens, cap=cap)
 
     def adjust(self, day: str, delta: int) -> None:
         from APP import db
 
-        db.add_daily_amount(day, self.KIND, delta, cap=2**62)
+        db.embedding_budget_add(day, delta, cap=2**62)
 
     def used(self, day: str) -> int:
         from APP import db
 
-        return db.daily_used(day, self.KIND)
+        return db.embedding_budget_used(day)
 
 
 _LEDGER = _DailyTokenLedger()

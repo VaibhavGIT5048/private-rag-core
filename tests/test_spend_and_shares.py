@@ -186,7 +186,7 @@ class SharedEmbeddingLedgerTest(Base):
         self.assertEqual(granted.count(True), 10)
 
     def test_a_database_failure_refuses_the_reservation_instead_of_passing_it(self):
-        with patch.object(db, "add_daily_amount", side_effect=RuntimeError("database down")):
+        with patch.object(db, "embedding_budget_add", side_effect=RuntimeError("database down")):
             with self.assertRaises(RuntimeError):
                 emb._DailyTokenLedger().reserve(self.day, 10, 100)
 

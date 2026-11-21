@@ -106,7 +106,7 @@ class CloudflareEmbeddingTests(unittest.TestCase):
         self.provider.embed_documents(["a" * 100])
         day = self.provider._day()
         with db._connect() as conn:
-            row = conn.execute("SELECT used FROM usage_daily WHERE day = ? AND kind = 'cloudflare_embedding_tokens'", (day,)).fetchone()
+            row = conn.execute("SELECT used FROM embedding_budget_daily WHERE day = ?", (day,)).fetchone()
         self.assertEqual(row["used"], 100)
         self.assertEqual(emb._DailyTokenLedger().used(day), 100)   # a new process after scale-to-zero
 
@@ -190,7 +190,7 @@ class CloudflareEmbeddingTests(unittest.TestCase):
         import threading
         granted = []
         def go():
-            granted.append(db.add_daily_amount("2026-10-07", "cloudflare_embedding_tokens", 10, cap=100))
+            granted.append(db.embedding_budget_add("2026-10-07", 10, cap=100))
         threads = [threading.Thread(target=go) for _ in range(25)]
         [t.start() for t in threads]; [t.join() for t in threads]
         self.assertEqual(granted.count(True), 10)
