@@ -281,7 +281,7 @@ def move_job(conn, job_id, to, *, error=None, mode=None) -> bool:
 
 def claim():
     with db._immediate() as conn:
-        row=conn.execute("""SELECT j.*,r.location,r.asset_path,r.asset_hash,r.mode,f.owner_id
+        row=conn.execute("""SELECT j.*,r.location,r.asset_path,r.asset_hash,r.mode,f.owner_id,f.tenant_id AS workspace_id
           FROM evidence_jobs j JOIN evidence_regions r ON r.id=j.region_id JOIN evidence_files f ON f.document_id=j.document_id
           JOIN documents d ON d.id=j.document_id WHERE j.state='queued' AND d.status='ready' ORDER BY j.updated LIMIT 1""").fetchone()
         if not row or not move_job(conn, row['id'], 'running'): return None

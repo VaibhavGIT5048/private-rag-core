@@ -22,6 +22,7 @@ from APP.rag import cache as doc_cache
 from APP.rag import originals
 from APP.rag.chunking import build_page_texts, chunk_documents, finalize_native_chunks, extraction_version
 from APP.rag.generator import SYSTEM_PROMPT
+from APP.ai import embedding_meter, gateway, meter
 from APP.rag import answer_style
 from APP.rag.streaming import StreamGate
 from APP.rag.evidence import (selected_evidence, source_for, bounded_absence, checked_quotes, verified_excerpt_answer, near_quote,
@@ -283,7 +284,8 @@ class RAGService:
         # Compute every chunk's embedding once, up front — feeds both the
         # quality-gate overlap check and indexing below, collapsing what
         # used to be three separate embedding passes into one.
-        vectors = self._embed_all([c.page_content for c in chunks])
+        with embedding_meter.watch() as embedded:
+            vectors = self._embed_all([c.page_content for c in chunks])
         _mark("embed_ms")
 
         processed_chunks = apply_quality_gate(chunks, threshold_score=quality_threshold, vectors=vectors)
@@ -344,7 +346,8 @@ class RAGService:
             # id — re-indexing under a cached key is exactly how a cache starts
             # answering from content the document no longer contains.
             doc_cache.invalidate(owner_id, document_id)
-            db.update_document_counts(document_id, chunks=len(retrieval_chunks), indexed_chunks=len(retrieval_chunks))
+            db.update_document_counts(document_id, chunks=len(retrieval_chunks), indexed_chunks=len(retrieval_chunks),
+                                      embedded_tokens=embedded.billed if embedded.calls else None)    # None: the provider reports none
             if not db.finish_ingest(document_id, owner_id, reservation_id=reservation_id, destination=destination, **original):
                 raise RuntimeError("This document was deleted while it was being processed.")
         except BaseException:
@@ -394,6 +397,30 @@ class RAGService:
         from APP import categorize
         if not categorize.enabled() or not db.claim_category_attempt(document_id, owner_id):
             return None
+        # Billed to the document's workspace (never the creator's personal one), as feature "categorize" at 0 points, with the real
+        # tokens the classifier used (0 when TypeSafe answered: it reports none). Each attempt is its own line.
+        workspace = db.resource_tenant("document", document_id) or owner_id
+        request_id = f"categorize:{document_id}"
+        try:
+            with gateway.call(gateway.Context(workspace, owner_id, request_id, db.ledger_attempts(workspace, request_id)),
+                              "categorize", points=0) as call:
+                used = meter.start()
+                tag, outcome = self._classify(owner_id, document_id, filename, page_texts)
+                spent = used.totals(("categorize",))
+                call.settle(input_tokens=spent.prompt_tokens, output_tokens=spent.completion_tokens, charged_points=0,
+                            measured=spent.measured)
+        except gateway.Refused as refused:
+            # Not an outage: no classifier was asked. The attempt is given back and the document waits for the refusal's reset.
+            wait = refused.retry_after_seconds or db.CATEGORY_DEFER_SECONDS
+            db.defer_category_attempt(document_id, owner_id, wait)
+            logger.warning("document_categorize_deferred", document_id=document_id, reason=refused.key, wait_seconds=wait)
+            return None
+        db.record_category_result(document_id, owner_id, tag, unassignable=outcome == "unassignable")
+        return tag
+
+    def _classify(self, owner_id: str, document_id: str, filename: str, page_texts: dict[int, str] | None):
+        """Asks the classifiers. Returns (tag or None, outcome); never raises."""
+        from APP import categorize
         tag, outcome = None, "outage"
         try:
             if page_texts is None:
@@ -413,8 +440,7 @@ class RAGService:
                         confidence=tag.confidence if tag else None, outcome="tagged" if tag else outcome)
         except Exception:  # noqa: BLE001 — logged; counted as an outage so a later pass retries it, a limited number of times
             logger.exception("document_categorize_failed", document_id=document_id)
-        db.record_category_result(document_id, owner_id, tag, unassignable=outcome == "unassignable")
-        return tag
+        return tag, outcome
 
     def backfill_evidence(self, owner_id: str, document_id: str, creator: str | None = None) -> bool:
         """Records an existing document's pages as native evidence (see

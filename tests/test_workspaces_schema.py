@@ -291,7 +291,8 @@ class ServiceModeIsEnteredOnlyWhereAllowed(unittest.TestCase):
                "entitlement_rows", "assign_plan", "set_override", "clear_override",     # plans and entitlements (T3.2.1)
                "ledger_reserve", "ledger_mark_paid", "ledger_settle", "ledger_release", "ledger_expire", "ledger_adjust", "ledger_refund",
                "ledger_balance", "ledger_entry", "workspace_state", "workspace_plan_id", "ledger_attempts",
-               "reserve_storage"}     # reserve_storage (T3.2.6): creates a team's storage row, which no member's own id names; the other storage moves run under the workspace rules. The ledger (T3.2.2); the one state mover, _ledger_move, runs inside their transactions; workspace_state reads workspaces.state (T3.2.4)
+               "reserve_storage",
+               "workspace_holdings"}  # workspace_holdings (T3.2.6b1): a read-only count of a workspace's documents, pages and live upload jobs; the jobs are private to each member, so the count needs service mode; two numbers come out. reserve_storage (T3.2.6): creates a team's storage row, which no member's own id names; the other storage moves run under the workspace rules. The ledger (T3.2.2); the one state mover, _ledger_move, runs inside their transactions; workspace_state reads workspaces.state (T3.2.4)
 
     def test_only_the_allow_listed_functions_enter_service_mode_inside_a_transaction(self):
         source = (ROOT / "APP" / "db.py").read_text()

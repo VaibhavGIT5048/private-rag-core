@@ -120,13 +120,20 @@ def max_upload_bytes() -> int:
     return int(settings()["max_upload_mb"]) * 1024 * 1024
 
 
+def enforces_entitlements(workspace_id: str | None, user_id: str | None) -> bool:
+    """THE team/personal split of Epic 03 story 3.2 until the cut-over (T3.2.7): a shared workspace (one that is not `user_id`'s
+    own personal workspace) is governed by its plan's entitlements now; a personal workspace keeps today's limits (this module's
+    settings), because changing them is user-visible. The cut-over deletes this function and its callers' branches."""
+    return bool(workspace_id) and workspace_id != user_id
+
+
 def storage_limit_bytes(workspace_id: str | None = None, user_id: str | None = None) -> int:
     """Retained-source cap, independent of daily usage quotas. A shared workspace (one that is not `user_id`'s own personal
     workspace) takes its own plan's `storage_mb`; a personal workspace keeps the admin's setting until enforcement moves to
     entitlements (T3.2.7)."""
     from APP.accounts import entitlements
     from APP.rag import originals
-    if workspace_id and workspace_id != user_id:
+    if enforces_entitlements(workspace_id, user_id):
         return entitlements.effective(workspace_id)["storage_mb"] * 1024 * 1024
     value = settings().get("storage_mb")
     return originals.ORIGINALS_MAX_BYTES_PER_OWNER if value is None else int(value) * 1024 * 1024

@@ -36,8 +36,8 @@ from APP.parsers import ooxml_guard
 from APP.accounts import email_policy, presence, usage
 from APP.ops.health import DependencyMonitor
 from APP import catalog_api
-from APP.accounts import allowance, authz
-from APP.ai import credits, gateway, meter
+from APP.accounts import allowance, authz, entitlements
+from APP.ai import credits, embedding_meter, gateway, meter
 from APP.accounts.authz import authorized
 from APP.accounts.demo_access import DemoRequest, deliver_demo_request, notify_admin_of_pending_account
 from APP.rag import originals
@@ -414,6 +414,11 @@ def _refusal_parts(refused: "gateway.Refused", workspace_id: str, now: datetime 
         "workspace_suspended": "This workspace is suspended, so it cannot ask or upload right now.",
         "workspace_closed": "This workspace is closed.",
         "storage": f"This file would take you over your {refused.limit // (1024 * 1024)} MB storage. Remove a document or ask your workspace owner.",
+        "documents": f"You have {refused.used} documents. Delete one to add another, or see Plus (coming soon).",
+        "pages_held": f"This file would take you over your {refused.limit} pages. Delete a document to add another, or see Plus (coming soon).",
+        "uploads_per_day": f"You've reached today's upload limit. It resets at {local:%H:%M}." if local else "",
+        "max_upload_mb": f"Files can be up to {refused.limit} MB on your plan. This one is bigger.",
+        "max_pages_per_document": f"Documents can have up to {refused.limit} pages on your plan. This one has {refused.used}.",
     }.get(refused.key) or "This limit is reached for now. Try again later."
     body = {"detail": detail, "limit_key": refused.key, "retry_after_seconds": wait,
             "resets_at": resets.strftime("%Y-%m-%dT%H:%M:%SZ") if resets else None, "plan": db.workspace_plan_id(workspace_id) or "free"}
@@ -429,6 +434,45 @@ def _open_question(workspace_id: str, user_id: str, request_key: str):
     manager = gateway.call(gateway.Context(workspace_id, user_id, request_key, attempt), "question", points=credits.CEILING,
                            min_points=credits.FLOOR, ttl_seconds=QUESTION_RESERVATION_SECONDS)
     return manager, manager.__enter__()
+
+
+def _end_upload(manager, error: BaseException | None) -> None:
+    """Closes an upload's ledger entry: settled when the job finished (or failed after paid work started), released when it
+    failed before any paid work (the gateway decides from `error`). A manager of None (a personal workspace) does nothing."""
+    if manager is not None:
+        manager.__exit__(*((type(error), error, error.__traceback__) if error else (None, None, None)))
+
+
+def _workspace_upload_gate(workspace_id: str, spool_path: str, filename: str):
+    """The workspace's limits on one upload, from its entitlements (call only where usage.enforces_entitlements): file size and
+    pages of the file first, then what the workspace already holds. Raises gateway.Refused naming the limit. Returns `admit(conn)`,
+    which re-checks what is held inside the transaction that creates the job, under the workspace's lock, so two uploads arriving
+    together cannot both take the last place."""
+    values, size = entitlements.effective(workspace_id), os.path.getsize(spool_path)
+    if size > values["max_upload_mb"] * 1024 * 1024:
+        raise gateway.Refused("max_upload_mb", "file too big", used=size, limit=values["max_upload_mb"])
+    with open(spool_path, "rb") as fh:
+        raw = fh.read()
+    try:
+        ooxml_guard.preflight(raw, filename)              # page_count opens the archive, so it is checked first
+    except ooxml_guard.UnsafeDocument as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    pages = usage.page_count(raw, filename)               # None when the format does not say: that check passes
+    if pages is not None and pages > values["max_pages_per_document"]:
+        raise gateway.Refused("max_pages_per_document", "too many pages", used=pages, limit=values["max_pages_per_document"])
+
+    def room(held: dict) -> None:
+        if held["documents"] >= values["uploads"]:
+            raise gateway.Refused("documents", "documents held", used=held["documents"], limit=values["uploads"])
+        if held["pages"] + (pages or 0) > values["pages_held"]:
+            raise gateway.Refused("pages_held", "pages held", used=held["pages"], limit=values["pages_held"])
+
+    room(db.workspace_holdings(workspace_id))             # the early answer, before anything is reserved
+
+    def admit(conn) -> None:
+        db.lock_workspace_holdings(conn, workspace_id)
+        room(db.workspace_holdings(workspace_id))
+    return admit
 
 
 def _record_question(call: "gateway.Call", used: "meter.Meter") -> None:
@@ -679,6 +723,7 @@ def create_app() -> FastAPI:
 
         def _warm() -> None:
             ok = False
+            metrics.incr("ai.unbilled_call", purpose="warmup")       # billed to no workspace and never refused: counted here instead of the ledger
             try:
                 service.embedding_provider.embed_query("warmup")
                 warm_reranker()
@@ -856,11 +901,20 @@ def create_app() -> FastAPI:
         workspace = db._ws(owner_id)
         limited = usage.is_limited(current_user)
         country = activity.country_of(ac.client_ip(request))
-        day = reservation_id = None
+        shared = usage.enforces_entitlements(workspace, owner_id)
+        day = reservation_id = upload_manager = upload_call = admit = None
+        job_id = str(uuid4())                       # keys the upload's ledger entry and its embedding lines
         try:
             if limited:
                 with open(spool_path, "rb") as fh:
                     _check_demo_document(current_user, fh.read(), filename)
+            if shared:
+                earlier = job_store.live_with_key(owner_id, client_upload_id) if client_upload_id else None
+                if earlier is not None:
+                    # A retry of an upload that already arrived: report that job, whatever the limits now say about a new one.
+                    os.unlink(spool_path)
+                    return IngestJobStatus(**earlier.to_dict())
+                admit = _workspace_upload_gate(workspace, spool_path, filename)
             day = _reserve_or_429(current_user, usage.UPLOAD)
             if originals.ORIGINALS_ENABLED:
                 # Before the 202, so a full storage is a real 413 and not a job that fails later.
@@ -869,8 +923,13 @@ def create_app() -> FastAPI:
                     reservation_id = db.reserve_storage(workspace, "", os.path.getsize(spool_path), cap)
                 except db.StorageQuotaExceeded as exc:
                     raise gateway.Refused("storage", str(exc), limit=cap) from exc
+            if shared:
+                # One upload unit in the ledger, so uploads_per_day counts it; refused here when the day's uploads are used.
+                upload_manager = gateway.call(gateway.Context(workspace, owner_id, job_id, 0), "upload", units=1, points=0,
+                                              ttl_seconds=jobs.JOB_STALE_SECONDS)
+                upload_call = upload_manager.__enter__()
             job, created = job_store.create_once(owner_id, filename, client_upload_id, usage_day=day, destination=destination,
-                                                 reservation_id=reservation_id)
+                                                 reservation_id=reservation_id, job_id=job_id, admit=admit)
             if not created:
                 # A retry of an upload that already arrived: report that job, ingest nothing, and don't count it twice.
                 usage.release(current_user, usage.UPLOAD, day)
@@ -878,6 +937,7 @@ def create_app() -> FastAPI:
                 if reservation_id:
                     db.release_reservation(reservation_id)
                     reservation_id = None
+                _end_upload(upload_manager, RuntimeError("the upload already has a job"))
                 os.unlink(spool_path)
                 return IngestJobStatus(**job.to_dict())
         except BaseException as exc:
@@ -889,7 +949,10 @@ def create_app() -> FastAPI:
                     if reservation_id:
                         db.release_reservation(reservation_id)
                 finally:
-                    os.unlink(spool_path)
+                    try:
+                        _end_upload(upload_manager, exc)
+                    finally:
+                        os.unlink(spool_path)
             if isinstance(exc, gateway.Refused):
                 status, body, headers = _refusal_parts(exc, workspace)
                 return JSONResponse(status_code=status, content=body, headers=headers)
@@ -900,27 +963,48 @@ def create_app() -> FastAPI:
             with db.as_tenant(workspace, owner_id):
                 _ingest(job)
 
+        def _close_upload(error: BaseException | None) -> None:
+            """Settles or releases the upload's ledger entry. A failure to do so is logged, never raised: the entry's own expiry
+            (db.ledger_expire) settles it if paid work started and releases it otherwise."""
+            try:
+                _end_upload(upload_manager, error)
+            except Exception:  # noqa: BLE001 — see above
+                logger.exception("upload_ledger_entry_not_closed", job_id=job.id)
+
+        seq = [0]                                    # the embedding lines of this job: call_seq 1, 2, ... (0 is the upload entry's)
+
+        def _record_embedding(tokens: int, measured: bool) -> None:
+            """One embedding call's real billed tokens, in the ledger under this job, charged nothing."""
+            seq[0] += 1
+            with gateway.call(gateway.Context(workspace, owner_id, job.id, seq[0]), "embedding", units=0, points=0) as line:
+                line.settle(input_tokens=tokens, charged_points=0, measured=measured)
+
         def _ingest(job) -> None:
             if not job_store.mark(job.id, jobs.RUNNING):
                 # Already failed before a worker got to it (and its upload and storage given back): nothing to do.
                 os.unlink(spool_path)
+                _close_upload(RuntimeError("the job failed before it started"))
                 return
-            work = usage.track()
+            # The upload's ledger entry is marked paid just before the first paid call: the parse that reaches paid OCR, or the
+            # first embedding request. Failing before that releases it.
+            mark_paid = upload_call.paid if upload_call else None
+            work = usage.track(on_paid=mark_paid)
             try:
                 with open(spool_path, "rb") as fh:
                     payload = fh.read()
-                result = service.ingest(
-                    owner_id=owner_id,
-                    workspace_id=workspace,
-                    reservation_id=reservation_id,
-                    filename=filename,
-                    raw_bytes=payload,
-                    chunk_size=INGEST_CHUNK_SIZE,
-                    chunk_overlap=INGEST_CHUNK_OVERLAP,
-                    quality_threshold=INGEST_QUALITY_THRESHOLD,
-                    max_pages=usage.max_pages() if limited else None,
-                    destination=(job.space_id, job.folder_id),        # from the job, so a retried upload keeps its first destination
-                )
+                with embedding_meter.watch(on_start=mark_paid, on_call=_record_embedding):
+                    result = service.ingest(
+                        owner_id=owner_id,
+                        workspace_id=workspace,
+                        reservation_id=reservation_id,
+                        filename=filename,
+                        raw_bytes=payload,
+                        chunk_size=INGEST_CHUNK_SIZE,
+                        chunk_overlap=INGEST_CHUNK_OVERLAP,
+                        quality_threshold=INGEST_QUALITY_THRESHOLD,
+                        max_pages=usage.max_pages() if limited else None,
+                        destination=(job.space_id, job.folder_id),        # from the job, so a retried upload keeps its first destination
+                    )
                 if not job_store.mark(job.id, jobs.SUCCEEDED, result=result.model_dump()):
                     logger.warning("ingest_finished_after_its_job_failed", job_id=job.id)
             except Exception as exc:  # noqa: BLE001 — surfaced via job.error
@@ -929,7 +1013,9 @@ def create_app() -> FastAPI:
                 if reservation_id:
                     db.release_reservation(reservation_id)             # a no-op when ingest already gave it back
                 job_store.mark(job.id, jobs.FAILED, error=str(exc))
+                _close_upload(exc)
             else:
+                _close_upload(None)
                 # Recorded after the job is marked done, and never able to fail it.
                 activity.record("upload", user=current_user, country=country,
                                 detail={"kind": getattr(result, "file_type", None), "pages": getattr(result, "pages", None),

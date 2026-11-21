@@ -14,6 +14,8 @@ import threading
 import time
 from datetime import datetime, timezone
 
+from APP.ai import embedding_meter
+
 DEFAULT_BGE_MODEL = os.getenv("BGE_MODEL_NAME", "BAAI/bge-m3")
 DEFAULT_BYO_EMBEDDING_MODEL = os.getenv("OPENAI_EMBEDDING_MODEL", "text-embedding-3-small")
 
@@ -278,10 +280,12 @@ class CloudflareEmbeddingProvider(EmbeddingProvider):
         if not texts:
             return []
         groups = self._batches(texts)
+        embedding_meter.starting()                      # the paid requests are about to go out (a watcher may refuse them)
         # Reserve the padded size of every request up front (an overestimate),
         # so a document is either embedded whole or refused before any call.
         padded = [len(g) * max(estimated_tokens(texts[i]) for i in g) for g in groups]
         day = self._reserve(sum(padded))
+        billed_by: dict[int, tuple[int, bool]] = {}     # request -> (billed tokens, whether Cloudflare reported them)
 
         def run(n: int) -> list[list[float]]:
             try:
@@ -290,17 +294,24 @@ class CloudflareEmbeddingProvider(EmbeddingProvider):
                 self._settle(day, padded[n], 0)
                 raise
             self._settle(day, padded[n], billed)
+            billed_by[n] = (padded[n] if billed is None else billed, billed is not None)    # an unreported request counts at its estimate
             return vectors
 
-        if len(groups) == 1:
-            results = [run(0)]
-        else:
-            # A few requests in flight at once: a 30-page upload is a handful
-            # of requests, and waiting on each in turn would add up.
-            from concurrent.futures import ThreadPoolExecutor
+        try:
+            if len(groups) == 1:
+                results = [run(0)]
+            else:
+                # A few requests in flight at once: a 30-page upload is a handful
+                # of requests, and waiting on each in turn would add up.
+                from concurrent.futures import ThreadPoolExecutor
 
-            with ThreadPoolExecutor(max_workers=min(4, len(groups))) as pool:
-                results = list(pool.map(run, range(len(groups))))
+                with ThreadPoolExecutor(max_workers=min(4, len(groups))) as pool:
+                    results = list(pool.map(run, range(len(groups))))
+        finally:
+            # Here, on the calling thread: the pool's threads do not carry the caller's context. What was billed is
+            # recorded even when a later request failed.
+            if billed_by:
+                embedding_meter.report(sum(t for t, _ in billed_by.values()), all(m for _, m in billed_by.values()))
         out: list[list[float] | None] = [None] * len(texts)
         for group, vectors in zip(groups, results):
             for i, v in zip(group, vectors):

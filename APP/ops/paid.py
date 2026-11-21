@@ -19,9 +19,10 @@ _box = contextvars.ContextVar("citely_paid_work", default=None)
 CHILD_FD = "CITELY_PAID_FD"
 
 
-def track() -> dict:
-    """Starts watching one request. Call in the thread or task that will do the work."""
-    box = {"paid": False}
+def track(on_paid=None) -> dict:
+    """Starts watching one request. Call in the thread or task that will do the work. `on_paid()` runs once, when the first
+    paid call is marked (it may raise to stop the call)."""
+    box = {"paid": False, "on_paid": on_paid}
     _box.set(box)
     return box
 
@@ -30,7 +31,10 @@ def mark() -> None:
     """A paid call is about to be made."""
     box = _box.get()
     if box is not None:
+        first = not box["paid"]
         box["paid"] = True
+        if first and box["on_paid"]:
+            box["on_paid"]()
     fd = os.environ.get(CHILD_FD)
     if fd:
         try:

@@ -776,7 +776,10 @@ _PLAN_TRIGGER = (
     "DROP TRIGGER IF EXISTS default_plan ON workspaces",
     "CREATE TRIGGER default_plan AFTER INSERT ON workspaces FOR EACH ROW EXECUTE FUNCTION citely_default_plan()",
 )
-_MIGRATIONS = _MIGRATIONS + _TENANT_MIGRATIONS + _TENANT_KEYS + _TENANT_TRIGGERS + _UPLOAD_DESTINATION + _PLAN_TRIGGER
+# The tokens Cloudflare billed to embed a document's chunks (T3.2.6b1): its page-equivalents are ceil(tokens / 1000). NULL for a
+# document embedded before this, or by a provider that reports none: it counts by its pages.
+_EMBEDDED_TOKENS = ("ALTER TABLE documents ADD COLUMN embedded_tokens INTEGER",)
+_MIGRATIONS = _MIGRATIONS + _TENANT_MIGRATIONS + _TENANT_KEYS + _TENANT_TRIGGERS + _UPLOAD_DESTINATION + _PLAN_TRIGGER + _EMBEDDED_TOKENS
 
 
 # Constraints added to tables that already exist. Idempotent. NOT VALID: rows saved before this are not re-checked, every new
@@ -1336,12 +1339,37 @@ def create_document(owner_id: str, filename: str, *, pages: int | None = None, s
     return document_id
 
 
-def update_document_counts(document_id: str, *, chunks: int, indexed_chunks: int) -> None:
+def update_document_counts(document_id: str, *, chunks: int, indexed_chunks: int, embedded_tokens: int | None = None) -> None:
+    """`embedded_tokens` (the billed tokens of the document's embeddings) is written only when given: None leaves it as it was."""
     with _connect() as conn:
         conn.execute(
-            "UPDATE documents SET chunks = ?, indexed_chunks = ? WHERE id = ?",
-            (chunks, indexed_chunks, document_id),
+            "UPDATE documents SET chunks = ?, indexed_chunks = ?, embedded_tokens = COALESCE(?, embedded_tokens) WHERE id = ?",
+            (chunks, indexed_chunks, embedded_tokens, document_id),
         )
+
+
+def workspace_holdings(workspace_id: str) -> dict:
+    """What a workspace holds against its limits: {"documents": finished documents plus uploads queued or running, "pages": the
+    page-equivalents of its finished documents}. A document's page-equivalents are ceil(embedded_tokens / 1000), or its pages when
+    it has no billed tokens (embedded before they were kept). A document still ingesting is not counted: its upload job is.
+    A read in service mode, because upload jobs are private to the member who made them and the count must include every
+    member's; the workspace is named in every statement and only two numbers come out."""
+    with _connect() as conn:
+        _service_in(conn)
+        documents, pages = conn.execute(
+            "SELECT COUNT(*), CAST(COALESCE(SUM(CASE WHEN embedded_tokens IS NULL THEN COALESCE(pages, 0) "
+            "ELSE (embedded_tokens + 999) / 1000 END), 0) AS bigint) FROM documents WHERE tenant_id = ? AND status = 'ready'",
+            (workspace_id,)).fetchone()
+        live = conn.execute("SELECT COUNT(*) FROM ingest_jobs WHERE tenant_id = ? AND status IN ('queued', 'running')",
+                            (workspace_id,)).fetchone()[0]
+    return {"documents": int(documents) + int(live), "pages": int(pages)}
+
+
+def lock_workspace_holdings(conn, workspace_id: str) -> None:
+    """Serialises, for this transaction, everyone who adds to the workspace's holdings: the check (workspace_holdings, on its own
+    connection, so it sees every committed job) and the insert of the new upload job are one step. The same lock the ledger takes
+    for the workspace; this transaction makes no ledger call, so it never waits on itself."""
+    _ledger_lock(conn, workspace_id)
 
 
 def list_documents(owner_id: str, conn=None) -> list[Row]:
@@ -1359,6 +1387,7 @@ def list_documents(owner_id: str, conn=None) -> list[Row]:
 #
 #   claim_category_attempt   todo, due        -> todo, attempt counted, leased (category_retry_at = now + lease)
 #   record_category_result   todo             -> tagged | uncategorized | failed (attempts used up) | todo (backing off)
+#   defer_category_attempt   todo, claimed    -> todo, the attempt given back, not due until a given time (the gateway refused it)
 #   requeue_categorization   failed, uncategorized -> todo, attempts 0   (the admin's authorized retry)
 CATEGORY_MAX_ATTEMPTS = 5          # classifier tries that failed for outage reasons before a document is "failed"
 CATEGORY_BACKOFF_BASE = 60         # seconds after the first failed attempt; times 4 for each further one ...
@@ -1387,6 +1416,20 @@ def claim_category_attempt(document_id: str, owner_id: str) -> bool:
             " AND (category_retry_at IS NULL OR category_retry_at <= ?)",
             (_later(CATEGORY_LEASE_SECONDS), document_id, owner_id, _now()),
         ).rowcount == 1
+
+
+CATEGORY_DEFER_SECONDS = 1800      # how long a refused attempt waits when the refusal names no reset time (a suspended workspace)
+
+
+def defer_category_attempt(document_id: str, owner_id: str, wait_seconds: float) -> bool:
+    """Gives back a claimed attempt that the gateway refused before any classifier was asked: the attempt is not counted (a refusal
+    is not an outage, so it never moves the document toward 'failed') and the document is not due again for `wait_seconds`, so the
+    backlog does not ask every half minute. Only a todo document with a counted attempt moves; False otherwise."""
+    with _connect() as conn:
+        return conn.execute(
+            "UPDATE documents SET category_attempts = category_attempts - 1, category_retry_at = ?"
+            " WHERE id = ? AND owner_id = ? AND category_state = 'todo' AND category_attempts > 0",
+            (_later(wait_seconds), document_id, owner_id)).rowcount == 1
 
 
 def record_category_result(document_id: str, owner_id: str, tag=None, *, unassignable: bool = False) -> bool:

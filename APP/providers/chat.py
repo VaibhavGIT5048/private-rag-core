@@ -12,6 +12,7 @@ import os
 from openai import BadRequestError, OpenAI
 
 from APP.ai import meter
+from APP.ops import metrics
 
 
 class ContentFilterError(Exception):
@@ -193,11 +194,22 @@ class ChatProvider:
         }
         if self.reasoning_effort:
             kwargs["reasoning_effort"] = self.reasoning_effort
+        metrics.incr("ai.unbilled_call", purpose="health_probe")     # billed to no workspace and never refused: counted here instead of the ledger
         try:
             self._create(**kwargs)
             return True  # no exception raised — reachable and functioning
         except Exception:
             return False
+
+
+def structured_completion(chat_provider, kwargs: dict, purpose: str) -> str:
+    """One chat completion with a caller-built request (a JSON schema answer), through the provider's own client and recorded in
+    the request's usage meter under `purpose` like every other completion (APP/ai/meter.py). Returns the message text. The
+    categorizer uses it so no module outside this folder calls the chat client itself."""
+    response = chat_provider.client.chat.completions.create(**kwargs)
+    text = response.choices[0].message.content or ""
+    ChatProvider._record_usage(purpose, kwargs.get("messages"), text, getattr(response, "usage", None))
+    return text
 
 
 class AzureOpenAIChatProvider(ChatProvider):

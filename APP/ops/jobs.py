@@ -73,11 +73,13 @@ class JobStore:
 
     def create_once(self, owner_id: str, filename: str, client_key: str | None, *,
                     usage_day: str | None = None, destination: tuple[str | None, str | None] = (None, None),
-                    reservation_id: str | None = None) -> tuple[Job, bool]:
+                    reservation_id: str | None = None, job_id: str | None = None, admit=None) -> tuple[Job, bool]:
         """Returns (job, created). With a client_key this owner already used, returns that job instead, unless it
         failed (a retry of a failed upload is a genuine new attempt). A unique index keeps two requests with one key,
         arriving together, to one job. `usage_day` is the day the upload was counted on, so it can be given back; `reservation_id`
-        is the storage the upload holds, so every exit of the job can give it back."""
+        is the storage the upload holds, so every exit of the job can give it back. `job_id` lets the caller choose the id (it keys the
+        upload's ledger entry). `admit(conn)` runs inside the transaction that inserts the job, just before the insert, and may
+        raise to refuse the upload: a check and the job it allows are one step."""
         now = time.time()
         with db._connect() as conn:
             conn.execute("DELETE FROM ingest_jobs WHERE status IN ('succeeded', 'failed') AND updated_at < ?",
@@ -86,9 +88,11 @@ class JobStore:
             existing = self._live_with_key(owner_id, client_key)
             if existing is not None:
                 return existing, False
-        job_id = str(uuid4())
+        job_id = job_id or str(uuid4())
         try:
             with db._connect() as conn:
+                if admit is not None:
+                    admit(conn)
                 conn.execute("INSERT INTO ingest_jobs (id, owner_id, filename, client_key, status, usage_day, created_at, updated_at, space_id, folder_id, reservation_id) "
                              "VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?)", (job_id, owner_id, filename, client_key, usage_day, now, now, *destination, reservation_id))
                 return Job.from_row(_row(conn, job_id)), True
@@ -97,6 +101,10 @@ class JobStore:
             if existing is None:
                 raise
             return existing, False
+
+    def live_with_key(self, owner_id: str, client_key: str) -> Job | None:
+        """The job an earlier request with this key made, unless it failed (a retry of a failed upload is a new attempt)."""
+        return self._live_with_key(owner_id, client_key)
 
     @staticmethod
     def _live_with_key(owner_id: str, client_key: str) -> Job | None:
