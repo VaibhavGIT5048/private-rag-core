@@ -35,6 +35,11 @@ async function setup(page: Page) {
     if (p === '/health' || p === '/ready') return json({status: 'ok', ready: true, readiness: 'ready'});
     if (p === '/warmup') return json({status: 'warm'});
     if (p === '/catalog') return json({mode: 'legacy', migration: 'pending', error: null});   // answered, so the browser logs no 404 for it
+    if (p === '/workspace/allowance') return json({   // answered as the 3.2 backend does (docs/EPIC3-3.2-API.md), so the browser logs no 404 for it
+      workspace: {id: 'u1', name: 'Personal', kind: 'personal'}, plan: {id: 'free', name: 'Free'},
+      questions: {day: {used_percent: 0, resets_at: '2026-11-22T18:30:00Z'}, week: {used_percent: 0, resets_at: '2026-11-23T18:30:00Z'}},
+      documents: {used: 1, limit: 10}, pages: {used: 3, limit: 300}, storage: {used_mb: 1, limit_mb: 100},
+      questions_per_document: {limit: 10}, members: {limit: 1}, upgrade: {payments: false, interest_form: true}});
     if (p === '/me') return json({id: 'test-owner', email: 'test@example.com', status: 'approved', is_admin: false, privacy_policy_accepted: true, accepted_privacy_policy_version: '1.4'});   // the session is the cookie: the page asks who it is
     if (p === '/me/usage') return json({limited: false});
     if (p === '/me/presence') return route.fulfill({status: 204});

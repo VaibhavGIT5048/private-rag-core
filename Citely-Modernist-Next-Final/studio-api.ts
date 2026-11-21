@@ -65,6 +65,10 @@ const enc = encodeURIComponent;
 // The folder catalog's calls (T3.1.2). Each is one action; the id the page supplies is its retry key.
 const catalogCall = <T = {ok: boolean}>(path:string, method:string, value?:unknown) => request<T>('/catalog' + path, method, value);
 const statePath = (key:string) => '/state/' + encodeURIComponent(key);
+// Calls that act in the workspace the person is working in carry its id (services/api.ts workspaceHeader). The folder catalog,
+// the account's own state (profile, the legacy catalog record) and /me/* do not: they are not any one workspace's.
+const scoped = () => api.workspaceHeader();
+const stateScope = (key:string) => key.startsWith('chat:') ? api.workspaceHeader() : undefined;
 
 const bridge = {
  asset, pages, pendingFiles, ranges, development: process.env.NODE_ENV !== 'production',
@@ -75,6 +79,8 @@ const bridge = {
  inflightWrites: () => inflightWrites,
  /** Demo allowance for the signed-in account (404 from an older backend reads as unlimited). */
  usage: () => retryRead(() => api.getUsage()),
+ /** The page names, once, how to read the team workspace it is in (a function, read when each request is sent). */
+ useWorkspace: api.useWorkspace,
  /** The workspace's allowance (story 3.2). Cancelled by `signal` when a newer read replaces it. */
  allowance: (workspaceId?: string | null, signal?: AbortSignal) => retryRead(() => api.getAllowance(workspaceId, signal), signal),
  /** The signed-in user from this device's session, without asking the
@@ -122,8 +128,8 @@ const bridge = {
  removeTrustedBrowser: (id: string) => api.removeTrustedBrowser(id),
  // Signing out fires rag:signed-out, whose listener below goes to /signin/.
  async signOutEverywhere() { await adapter.signOutEverywhere(); },
- async read(key:string) { return request<{value:any;revision:number}>(statePath(key)); },
- async write(key:string,value:unknown,revision:number) { return request<{revision:number;updated:string}>(statePath(key),'PUT',{value,revision}); },
+ async read(key:string) { return request<{value:any;revision:number}>(statePath(key), 'GET', undefined, undefined, stateScope(key)); },
+ async write(key:string,value:unknown,revision:number) { return request<{revision:number;updated:string}>(statePath(key),'PUT',{value,revision},undefined,stateScope(key)); },
  /** Which of legacy / migrating / server the person's folders are in, and in server mode the catalog (see lib/catalog-reply.mjs).
   *  Naming this client is what lets the server start moving a person's folders; a 404 is an older server (legacy). */
  catalog: () => readCatalog(() => request<any>('/catalog', 'GET', undefined, undefined, {'X-Citely-Client': 'catalog-1'})),
@@ -146,21 +152,21 @@ const bridge = {
  importBundle: (bundle:{new_space:{id:string;name:string}|null; target_space_id:string|null; folders:{id:string;name:string}[]; collections:{id:string;name:string;document_ids:string[]}[]; placements:{document_id:string;folder_id:string|null}[]}) => catalogCall('/import', 'POST', bundle),
  documents: () => retryRead(() => api.listDocuments()),
  deleteDocument: api.deleteDocument,
- async loadPages(id:string, signal?:AbortSignal) { pages.set(id,await request<DocumentPage[]>('/documents/'+encodeURIComponent(id)+'/pages','GET',undefined,signal)); return pages.get(id)!; },
- annotations: (conversation:string) => request<Annotation[]>('/conversations/'+encodeURIComponent(conversation)+'/annotations'),
- createAnnotation: (conversation:string, value:AnnotationCreate) => request<Annotation>('/conversations/'+encodeURIComponent(conversation)+'/annotations','POST',value),
- deleteAnnotation: (id:string) => request('/annotations/'+encodeURIComponent(id),'DELETE'),
- deleteConversationAnnotations: (conversation:string) => request('/conversations/'+encodeURIComponent(conversation)+'/annotations','DELETE'),
- note: (conversation:string) => request<Note>('/conversations/'+encodeURIComponent(conversation)+'/notes'),
- saveNote: (conversation:string, content:string, expected_revision:number, workspace_id:string) => request<Note>('/conversations/'+encodeURIComponent(conversation)+'/notes','PUT',{content,expected_revision,workspace_id}),
- deleteNote: (conversation:string) => request('/conversations/'+encodeURIComponent(conversation)+'/notes','DELETE'),
- noteHistory: (conversation:string) => request<NoteRevision[]>('/conversations/'+encodeURIComponent(conversation)+'/notes/versions'),
- restoreNote: (conversation:string, revision:number) => request<Note>('/conversations/'+encodeURIComponent(conversation)+'/notes/versions/'+revision+'/restore','POST'),
+ async loadPages(id:string, signal?:AbortSignal) { pages.set(id,await request<DocumentPage[]>('/documents/'+encodeURIComponent(id)+'/pages','GET',undefined,signal,scoped())); return pages.get(id)!; },
+ annotations: (conversation:string) => request<Annotation[]>('/conversations/'+encodeURIComponent(conversation)+'/annotations','GET',undefined,undefined,scoped()),
+ createAnnotation: (conversation:string, value:AnnotationCreate) => request<Annotation>('/conversations/'+encodeURIComponent(conversation)+'/annotations','POST',value,undefined,scoped()),
+ deleteAnnotation: (id:string) => request('/annotations/'+encodeURIComponent(id),'DELETE',undefined,undefined,scoped()),
+ deleteConversationAnnotations: (conversation:string) => request('/conversations/'+encodeURIComponent(conversation)+'/annotations','DELETE',undefined,undefined,scoped()),
+ note: (conversation:string) => request<Note>('/conversations/'+encodeURIComponent(conversation)+'/notes','GET',undefined,undefined,scoped()),
+ saveNote: (conversation:string, content:string, expected_revision:number, workspace_id:string) => request<Note>('/conversations/'+encodeURIComponent(conversation)+'/notes','PUT',{content,expected_revision,workspace_id},undefined,scoped()),
+ deleteNote: (conversation:string) => request('/conversations/'+encodeURIComponent(conversation)+'/notes','DELETE',undefined,undefined,scoped()),
+ noteHistory: (conversation:string) => request<NoteRevision[]>('/conversations/'+encodeURIComponent(conversation)+'/notes/versions','GET',undefined,undefined,scoped()),
+ restoreNote: (conversation:string, revision:number) => request<Note>('/conversations/'+encodeURIComponent(conversation)+'/notes/versions/'+revision+'/restore','POST',undefined,undefined,scoped()),
  history: (id:string) => retryRead(() => api.getChatHistory(id)),
  // A conversation's messages: the server saves each answer as a turn and is their only writer.
- turns: (conversation:string) => retryRead(() => request<ChatTurnSummary[]>('/conversations/'+encodeURIComponent(conversation)+'/turns')),
- deleteTurns: (conversation:string) => request('/conversations/'+encodeURIComponent(conversation)+'/turns','DELETE'),
- deleteHistory: (id:string) => request('/documents/'+encodeURIComponent(id)+'/history','DELETE'),
+ turns: (conversation:string) => retryRead(() => request<ChatTurnSummary[]>('/conversations/'+encodeURIComponent(conversation)+'/turns','GET',undefined,undefined,scoped())),
+ deleteTurns: (conversation:string) => request('/conversations/'+encodeURIComponent(conversation)+'/turns','DELETE',undefined,undefined,scoped()),
+ deleteHistory: (id:string) => request('/documents/'+encodeURIComponent(id)+'/history','DELETE',undefined,undefined,scoped()),
  async deleteConversation(spaceId:string, deskId:string, deskType:'file'|'folder') {
   // Order matters only in that each step is independently safe to retry: if
   // one fails partway, re-running this deletes what's left rather than
@@ -173,27 +179,28 @@ const bridge = {
    deskType==='file' ? bridge.deleteHistory(deskId) : Promise.resolve(),
   ]);
  },
- deleteState: (key:string) => request(statePath(key),'DELETE'),
+ deleteState: (key:string) => request(statePath(key),'DELETE',undefined,undefined,stateScope(key)),
  async ask(ids:string[],question:string,progress:api.AnswerProgress={}) {
   if (!ids.length) throw Error('Add a ready document before asking a question.');
   if (ids.length > 25) throw Error('Folder conversations support up to 25 connected documents.');
   return trackWrite(api.queryStream(ids[0],question,INGEST_DEFAULTS.topK,ids.slice(1),progress));
  },
  /** destination: where the server places the document once it is ready (server-mode catalog only; an older server ignores it). */
- startUpload: (file:File,signal?:AbortSignal,clientUploadId?:string,onWait?:(text:string)=>void,destination?:{spaceId:string;folderId:string|null}) => trackWrite(startUploadSafely(
-  s => api.ingestAsync({file,...INGEST_DEFAULTS,clientUploadId,...destination},s),
+ startUpload: (file:File,signal?:AbortSignal,clientUploadId?:string,onWait?:(text:string)=>void,destination?:{spaceId:string;folderId:string|null},workspace?:string|null) => trackWrite(startUploadSafely(
+  s => api.ingestAsync({file,...INGEST_DEFAULTS,clientUploadId,...destination},s,workspace),
   {signal,onWait,isTransient:(e:unknown) => { const t = e instanceof api.ApiError && e.isTransient; if (t) markServerUnknown(); return t; },
    reachable:({signal}:{signal?:AbortSignal}) => ensureReachable({signal})})),
  // Samples the admin offers in Upload. Listed once the server answers;
  // using one is an upload (same retry-safe start, job and limits).
  samples: async () => { await ensureReachable(); return (await api.listSamples()).groups; },
- startSample: (sampleId:string,signal?:AbortSignal,clientUploadId?:string,onWait?:(text:string)=>void) => trackWrite(startUploadSafely(
-  s => api.useSample(sampleId,clientUploadId,s),
+ startSample: (sampleId:string,signal?:AbortSignal,clientUploadId?:string,onWait?:(text:string)=>void,workspace?:string|null) => trackWrite(startUploadSafely(
+  s => api.useSample(sampleId,clientUploadId,s,workspace),
   {signal,onWait,isTransient:(e:unknown) => { const t = e instanceof api.ApiError && e.isTransient; if (t) markServerUnknown(); return t; },
    reachable:({signal}:{signal?:AbortSignal}) => ensureReachable({signal})})),
- pollUpload: (job:any,options:any) => pollUpload(job,api.getIngestJob,{timeout:TIMEOUTS.ingest,...options}),
+ // `options.workspace`: the workspace that started the job (a poll goes on after the person switches).
+ pollUpload: (job:any,options:any) => pollUpload(job,(id:string,signal?:AbortSignal) => api.getIngestJob(id,signal,options?.workspace),{timeout:TIMEOUTS.ingest,...options}),
  // How one upload job ended (the server keeps jobs, so this works after a reload too).
- job: (jobId:string) => api.getIngestJob(jobId),
+ job: (jobId:string,workspace?:string|null) => api.getIngestJob(jobId,undefined,workspace),
 };
 (window as any).CitelyAPI = bridge;
 window.addEventListener('rag:signed-out',()=>location.replace(asset('/signin/')));

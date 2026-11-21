@@ -82,7 +82,9 @@ function scheduleAllowRead(){clearTimeout(allowTimer);const q=allow.data?.questi
  const at=Math.min(...['day','week'].map(k=>q[k]&&q[k].used_percent>=100&&q[k].resets_at?Date.parse(q[k].resets_at):Infinity));
  if(at<Infinity)allowTimer=setTimeout(()=>void refreshUsage(),Math.min(Math.max(at-Date.now(),0)+1000,2**31-1))}
 // The workspace this page is acting in: a team workspace names itself, the personal one sends nothing.
-const workspaceHeader=()=>space()?.workspace_id||null;
+const workspaceHeader=()=>catalog?space()?.workspace_id||null:null;
+// Every workspace-scoped request (asking, uploads and their jobs, documents, conversations) reads it when it is sent.
+window.CitelyAPI.useWorkspace?.(workspaceHeader);
 async function readAllowance(){
  allowAbort?.abort();const ctl=allowAbort=new AbortController();setAllow({type:'read'});
  try{const data=await window.CitelyAPI.allowance(workspaceHeader(),ctl.signal);if(ctl.signal.aborted)return;setAllow({type:'ok',data})}
@@ -1151,7 +1153,7 @@ function mapCitations(sources,fallback){return R.uniqueCitations(sources.map((c,
 
 // A row that still holds a job asks the server how that job ended (the server keeps jobs): finished means the row
 // becomes that document, so it is never listed twice; failed shows why. A job the server no longer knows is failed.
-async function resolvePendingUploads(){for(const w of catalog.orgs.flatMap(o=>o.spaces))for(const d of w.docs){if(!d.jobId)continue;let job;try{job=await window.CitelyAPI.job(d.jobId)}catch(e){if(e?.status===404){d.status='Failed';d.uploadError='The server no longer knows this upload. Upload it again.'}continue}if(job.status==='succeeded'&&job.result?.document_id){const key=d.id;Object.assign(d,{id:job.result.document_id,pages:job.result.pages||d.pages,status:'Ready',uploadError:''});delete d.jobId;delete d.uploadNote;for(const c of w.collections||[])c.documentIds=(c.documentIds||[]).map(id=>id===key?d.id:id)}else if(job.status==='failed'){d.status='Failed';d.uploadError=job.error||'The upload failed.'}}}
+async function resolvePendingUploads(){for(const w of catalog.orgs.flatMap(o=>o.spaces))for(const d of w.docs){if(!d.jobId)continue;let job;try{job=await window.CitelyAPI.job(d.jobId,w.workspace_id||null)}catch(e){if(e?.status===404){d.status='Failed';d.uploadError='The server no longer knows this upload. Upload it again.'}continue}if(job.status==='succeeded'&&job.result?.document_id){const key=d.id;Object.assign(d,{id:job.result.document_id,pages:job.result.pages||d.pages,status:'Ready',uploadError:''});delete d.jobId;delete d.uploadNote;for(const c of w.collections||[])c.documentIds=(c.documentIds||[]).map(id=>id===key?d.id:id)}else if(job.status==='failed'){d.status='Failed';d.uploadError=job.error||'The upload failed.'}}}
 async function syncDocuments(pending){await resolvePendingUploads();const documents=await (pending||window.CitelyAPI.documents()),owned=new Map(documents.map(d=>[d.id,d])),seen=new Set();for(const d of documents){originalInfo.set(d.id,{has:!!d.has_original,compatible:d.original_compatible!==false});categoryStates.set(d.id,d.category_state)}for(const w of catalog.orgs.flatMap(o=>o.spaces)){if(catalogMode!=='server')w.docs=w.docs.filter(d=>owned.has(d.id)||d.jobId);for(const d of w.docs){const real=owned.get(d.id);if(!real)continue;Object.assign(d,{name:real.filename,pages:real.pages||1,status:'Ready',ingestedAt:real.ingested_at});categoryStates.set(d.id,real.category_state);autoCategory(d,real.category_label);seen.add(d.id)}}const target=space();for(const d of documents){if(!seen.has(d.id)&&catalogMode!=='server'){const entry={id:d.id,name:d.filename,ingestedAt:d.ingested_at,pages:d.pages||1,size:'—',kind:'document',status:'Ready',folder:null,added:new Date(d.ingested_at).toLocaleDateString()};autoCategory(entry,d.category_label);target.docs.push(entry)}}await saveCatalog();}
 // The rows of the last multi-file pick: if a limit refused some of them, one line says which were added and which not, and why.
 let uploadBatch=null;
@@ -1179,19 +1181,20 @@ function patchUploadRow(d,spaceId,previousId=d.id){
 }
 async function processUpload(d,file,spaceId=currentSpace){
  if(uploadControllers.has(d.id)||uploadsStopped||spaceId!==currentSpace)return;
- const key=d.id,controller=new AbortController();uploadControllers.set(key,controller);d.uploadError='';if(d.status==='Not added')d.status='Queued';
+ const key=d.id,controller=new AbortController(),teamId=spaceIn(catalog,spaceId)?.workspace_id||null;uploadControllers.set(key,controller);   // the workspace this upload belongs to, for its job too, if the person switches meanwhile
+ d.uploadError='';if(d.status==='Not added')d.status='Queued';
  const active=()=>!controller.signal.aborted&&!uploadsStopped&&currentSpace===spaceId;
  let ready=false;   // once the server has the document, a later failure (saving this list) never makes it Failed
  try{
   // The row's own id doubles as the upload's id, so a resend after a timeout
   // finds the job the server already has instead of ingesting twice.
-  let job=d.jobId?{job_id:d.jobId,status:d.status==='Processing'?'running':'queued'}:await (file?.sampleId?window.CitelyAPI.startSample(file.sampleId,controller.signal,d.id,note=>{if(active()){d.uploadNote=note;patchUploadRow(d,spaceId)}}):window.CitelyAPI.startUpload(file,controller.signal,d.id,note=>{if(active()){d.uploadNote=note;patchUploadRow(d,spaceId)}},catalogMode==='server'?{spaceId,folderId:d.folder??null}:undefined));
+  let job=d.jobId?{job_id:d.jobId,status:d.status==='Processing'?'running':'queued'}:await (file?.sampleId?window.CitelyAPI.startSample(file.sampleId,controller.signal,d.id,note=>{if(active()){d.uploadNote=note;patchUploadRow(d,spaceId)}},teamId):window.CitelyAPI.startUpload(file,controller.signal,d.id,note=>{if(active()){d.uploadNote=note;patchUploadRow(d,spaceId)}},catalogMode==='server'?{spaceId,folderId:d.folder??null}:undefined,teamId));
   delete d.uploadNote;
   if(!active())return;
   // Saving the job id only lets a reload find the job again: if that save fails, the upload goes on (the next save
   // carries the id) rather than stopping while the server keeps working on it.
   d.jobId=job.job_id;try{await saveCatalog()}catch(saveError){d.uploadNote='Uploading. This list will be saved again shortly ('+saveError.message+').';patchUploadRow(d,spaceId)}
-  const result=await window.CitelyAPI.pollUpload(job,{signal:controller.signal,
+  const result=await window.CitelyAPI.pollUpload(job,{signal:controller.signal,workspace:teamId,
    onStatus:job=>{if(!active())return;d.status=job.status==='queued'?'Queued':job.status==='failed'?'Failed':job.status==='succeeded'?'Ready':'Processing';patchUploadRow(d,spaceId);},
    onError:message=>{if(active()){d.uploadError=message;patchUploadRow(d,spaceId);}}});
   if(!active())return;

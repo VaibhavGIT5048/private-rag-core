@@ -25,6 +25,7 @@ async function setup(page:Page,sources=[range('first',0,327),range('second',328,
   else if(path==='/me/usage')data={limited:false};
   else if(path==='/me/presence')return route.fulfill({status:204});
   else if(path==='/catalog'){status=404;data={detail:'Not Found'}}   // an older server: the workspace reads that as the browser-written catalog
+  else if(path==='/workspace/allowance'){status=404;data={detail:'Not Found'}}   // an older server: the workspace falls back to its old panel
   else throw Error('Unexpected API request '+path);
   await route.fulfill({status,contentType:'application/json',body:JSON.stringify(data)});
  });

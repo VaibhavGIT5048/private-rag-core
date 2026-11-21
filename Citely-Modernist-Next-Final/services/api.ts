@@ -309,6 +309,20 @@ export function authHeaders(extra?: Record<string, string>): Record<string, stri
   return { ...(token ? { Authorization: 'Bearer ' + token } : {}), ...extra }
 }
 
+/** The workspace a request acts in. `undefined` is the one the page is in right now; `null` the personal one; an id names a
+ *  team workspace. A request fixes it when it is sent: switching workspace never changes a request already on its way. */
+export type Workspace = string | null | undefined
+let workspaceNow: () => string | null = () => null
+/** The page tells this module, once, where to read the team workspace it is working in (null for the personal one). */
+export function useWorkspace(source: () => string | null) { workspaceNow = source }
+/** The header that names the workspace, or nothing for the personal one. Only workspace-scoped calls add it: never sign-in,
+ *  /me, /me/usage, presence, admin, privacy or the folder catalog. */
+export function workspaceHeader(workspace?: Workspace): Record<string, string> {
+  const id = workspace === undefined ? workspaceNow() : workspace
+  return id ? { 'X-Citely-Workspace': id } : {}
+}
+const workspaceHeaders = (workspace?: Workspace, extra?: Record<string, string>) => authHeaders({ ...workspaceHeader(workspace), ...extra })
+
 const jsonHeaders = { 'Content-Type': 'application/json' }
 const signInHeaders = () => BEARER_SESSION ? { ...jsonHeaders, 'X-Session-Transport': 'bearer' } : jsonHeaders
 
@@ -494,7 +508,7 @@ export async function fetchOriginal(documentId: string, signal?: AbortSignal): P
   signal?.addEventListener('abort', onAbort)
   try {
     const response = await fetch(`${API_BASE_URL}/documents/${encodeURIComponent(documentId)}/file`, {
-      headers: withDevKey(authHeaders()), credentials: BEARER_SESSION ? 'omit' : 'include', signal: controller.signal,
+      headers: withDevKey(workspaceHeaders()), credentials: BEARER_SESSION ? 'omit' : 'include', signal: controller.signal,
     })
     if (!response.ok) {
       if (response.status === 401) clearSession()
@@ -513,7 +527,7 @@ export async function fetchOriginal(documentId: string, signal?: AbortSignal): P
 
 export function listDocuments(signal?: AbortSignal) {
   return request<DocumentSummary[]>(ROUTES.documents, {
-    headers: authHeaders(),
+    headers: workspaceHeaders(),
     timeout: TIMEOUTS.health,
     signal,
   })
@@ -521,7 +535,7 @@ export function listDocuments(signal?: AbortSignal) {
 
 export function getChatHistory(documentId: string, signal?: AbortSignal) {
   return request<ChatTurnSummary[]>(ROUTES.documentHistory(documentId), {
-    headers: authHeaders(),
+    headers: workspaceHeaders(),
     timeout: TIMEOUTS.health,
     signal,
   })
@@ -530,7 +544,7 @@ export function getChatHistory(documentId: string, signal?: AbortSignal) {
 export function deleteDocument(documentId: string) {
   return request<DeleteDocumentResponse>(ROUTES.document(documentId), {
     method: 'DELETE',
-    headers: authHeaders(),
+    headers: workspaceHeaders(),
     timeout: TIMEOUTS.health,
   })
 }
@@ -557,18 +571,18 @@ export function ingest(params: IngestParams) {
   return request<IngestResponse>(ROUTES.ingest, {
     method: 'POST',
     body: ingestForm(params),
-    headers: authHeaders(),
+    headers: workspaceHeaders(),
     timeout: TIMEOUTS.ingest,
   })
 }
 
 /** Returns a job id immediately. Preferred for large files: a synchronous
  *  ingest is bounded by the hosting platform's request timeout, this isn't. */
-export function ingestAsync(params: IngestParams, signal?: AbortSignal) {
+export function ingestAsync(params: IngestParams, signal?: AbortSignal, workspace?: Workspace) {
   return request<IngestJobStatus>(ROUTES.ingestAsync, {
     method: 'POST',
     body: ingestForm(params),
-    headers: authHeaders(),
+    headers: workspaceHeaders(workspace),
     timeout: TIMEOUTS.upload,
     signal,
   })
@@ -583,11 +597,11 @@ export function listSamples(signal?: AbortSignal) {
 
 /** Adds a sample to the account like an upload (same job, limits and
  *  retry-safe client upload id); only the file comes from the server. */
-export function useSample(sampleId: string, clientUploadId?: string, signal?: AbortSignal) {
+export function useSample(sampleId: string, clientUploadId?: string, signal?: AbortSignal, workspace?: Workspace) {
   const query = clientUploadId ? '?client_upload_id=' + encodeURIComponent(clientUploadId) : ''
   return request<IngestJobStatus>(`/samples/${encodeURIComponent(sampleId)}/use${query}`, {
     method: 'POST',
-    headers: authHeaders(),
+    headers: workspaceHeaders(workspace),
     timeout: TIMEOUTS.upload,
     signal,
   })
@@ -623,24 +637,25 @@ export interface AllowanceSnapshot {
  *  An older backend answers 404: the caller falls back to getUsage(). */
 export function getAllowance(workspaceId?: string | null, signal?: AbortSignal) {
   return request<AllowanceSnapshot>('/workspace/allowance', {
-    headers: authHeaders(workspaceId ? { 'X-Citely-Workspace': workspaceId } : undefined), timeout: TIMEOUTS.health, signal })
+    headers: workspaceHeaders(workspaceId ?? null), timeout: TIMEOUTS.health, signal })
 }
 
-export function getIngestJob(jobId: string, signal?: AbortSignal) {
+/** A job is read in the workspace that started it, which is not always the one the page is in now. */
+export function getIngestJob(jobId: string, signal?: AbortSignal, workspace?: Workspace) {
   return request<IngestJobStatus>(ROUTES.ingestJob(jobId), {
-    headers: authHeaders(),
+    headers: workspaceHeaders(workspace),
     timeout: TIMEOUTS.health,
     signal,
   })
 }
 
-export function query(documentId: string, question: string, topK: number, byoOpenAiKey?: string, documentIds: string[] = []) {
+export function query(documentId: string, question: string, topK: number, byoOpenAiKey?: string, documentIds: string[] = [], workspace?: Workspace) {
   const extra: Record<string, string> = { ...jsonHeaders }
   if (byoOpenAiKey) extra[BYO_OPENAI_KEY_HEADER] = byoOpenAiKey
 
   return request<QueryResponse>(ROUTES.query, {
     method: 'POST',
-    headers: authHeaders(extra),
+    headers: workspaceHeaders(workspace, extra),
     body: JSON.stringify({ document_id: documentId, question, top_k: topK, document_ids: documentIds }),
     timeout: TIMEOUTS.query,
   })
@@ -663,6 +678,7 @@ export interface AnswerProgress {
 /** The same answer as query(), shown while it is written. Falls back to
  *  query() against a server without the streaming route. */
 export async function queryStream(documentId: string, question: string, topK: number, documentIds: string[] = [], progress: AnswerProgress = {}): Promise<QueryResponse> {
+  const workspace = workspaceNow()   // fixed now: the ordinary-route fallback below acts in the same workspace
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), TIMEOUTS.query)
   const stop = () => controller.abort()
@@ -674,7 +690,7 @@ export async function queryStream(documentId: string, question: string, topK: nu
     try {
       response = await fetch(`${API_BASE_URL}${ROUTES.query}/stream`, {
         method: 'POST',
-        headers: withDevKey(authHeaders({ ...jsonHeaders })),
+        headers: withDevKey(workspaceHeaders(workspace, { ...jsonHeaders })),
         credentials: BEARER_SESSION ? 'omit' : 'include',
         body: JSON.stringify({ document_id: documentId, question, top_k: topK, document_ids: documentIds,
           ...(progress.questionId ? { client_question_id: progress.questionId } : {}),
@@ -693,7 +709,7 @@ export async function queryStream(documentId: string, question: string, topK: nu
       // An older server without the streaming route: ask the ordinary way.
       if ((response.status === 404 || response.status === 405) && (payload as any)?.detail === (response.status === 404 ? 'Not Found' : 'Method Not Allowed')) {
         clearTimeout(timer)
-        return query(documentId, question, topK, undefined, documentIds)
+        return query(documentId, question, topK, undefined, documentIds, workspace)
       }
       failFrom(response, payload, {})
     }
