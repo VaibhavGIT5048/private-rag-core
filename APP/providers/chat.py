@@ -54,13 +54,13 @@ class ChatProvider:
 
     @staticmethod
     def _record_usage(purpose: str, messages, text: str, reported) -> None:
-        """Adds this completion to the request's meter, if there is one. The provider's own usage when it sent whole counts;
+        """Adds this completion to the request's meter, if there is one. The provider's own usage when it sent usable whole counts;
         otherwise the length of the text over 4, marked unmeasured, so a missing usage never makes a call free."""
         current = meter.current()
         if current is None:
             return
         prompt, completion = getattr(reported, "prompt_tokens", None), getattr(reported, "completion_tokens", None)
-        if all(isinstance(n, int) and not isinstance(n, bool) and n >= 0 for n in (prompt, completion)):
+        if all(isinstance(n, int) and not isinstance(n, bool) and 0 <= n <= meter.MAX_LEDGER_TOKENS for n in (prompt, completion)):
             current.add(purpose, prompt, completion, True)
             return
         sent = sum(len(str(m.get("content") or "")) for m in messages or ())

@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import NamedTuple
 
 PURPOSES = ("answer", "rewrite", "repair", "categorize", "other")
+MAX_LEDGER_TOKENS = 2**31 - 1  # ledger_entries stores each token total as a PostgreSQL INTEGER
 
 
 class Record(NamedTuple):
@@ -54,8 +55,11 @@ class Meter:
         wanted = {_purpose(p) for p in purposes}
         with self._lock:
             found = [r for r in self.records if r.purpose in wanted]
-        return Totals(sum(r.prompt_tokens for r in found), sum(r.completion_tokens for r in found),
-                      bool(found) and all(r.measured for r in found))
+        prompt = sum(r.prompt_tokens for r in found)
+        completion = sum(r.completion_tokens for r in found)
+        fits_ledger = max(prompt, completion) <= MAX_LEDGER_TOKENS
+        return Totals(min(prompt, MAX_LEDGER_TOKENS), min(completion, MAX_LEDGER_TOKENS),
+                      fits_ledger and bool(found) and all(r.measured for r in found))
 
 
 _current: ContextVar[Meter | None] = ContextVar("citely_chat_meter", default=None)
