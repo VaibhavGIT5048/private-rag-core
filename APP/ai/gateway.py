@@ -1,0 +1,125 @@
+"""The gateway every paid call goes through (Epic 03, story 3.2, T3.2.4 core). No provider is called here.
+
+`call(...)` checks policy and the workspace's state, then reserves credit points under the plan's limits (db.ledger_reserve). The
+caller calls `paid()` just before the provider call (refused if the reservation expired) and `settle()` with what the call cost.
+On exit the reservation is settled (normal exit, or an exception after paid) or released (an exception before paid). A request
+whose entry already exists and is not reserved is a replay: it does nothing on exit and its paid() is refused. A request whose
+entry already exists and is still reserved is a joined attempt: only one attempt's paid() succeeds (the other is refused
+"in_progress"), and a joined attempt changes the entry on exit only if its own paid() succeeded. The creator that did not pay itself also leaves
+the entry alone on exit when another attempt marked it paid (the database refuses to release a paid entry).
+A settle or release that finds the entry already moved (the reaper got there first) is logged as a warning, never raised."""
+from __future__ import annotations
+
+import logging
+import math
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timezone
+
+from APP import db
+from APP.accounts import allowance
+from APP.ai.credits import charge_points
+
+log = logging.getLogger("citely.gateway")
+_WORKSPACE_REFUSALS = {"closed": "workspace_closed", "suspended": "workspace_suspended", "provisioning": "workspace_provisioning"}
+
+
+@dataclass(frozen=True)
+class Context:
+    """Who is asking. `workspace_id` MUST come from the authorization decision (Decision.tenant_id, APP/accounts/authz.py), never
+    from request input: the ledger writes run in service mode, so the database does not check the workspace for us."""
+    workspace_id: str
+    user_id: str | None
+    request_id: str
+    call_seq: int = 0
+
+
+class Refused(Exception):
+    """A paid call that may not go out. `key` is a limit key from db.LedgerLimitReached, or one of workspace_closed,
+    workspace_suspended, workspace_provisioning, workspace_unknown, expired, in_progress, replay, policy."""
+
+    def __init__(self, key: str, detail: str = "", *, retry_after_seconds: int = 0, used: int = 0, limit: int = 0):
+        super().__init__(detail or key)
+        self.key, self.retry_after_seconds, self.used, self.limit = key, retry_after_seconds, used, limit
+
+
+def policy_check(ctx: Context, feature: str, model) -> None:
+    """Hook for story 3.3: raises Refused("policy") to deny a call. Allows every call for now."""
+    return None
+
+
+class Call:
+    def __init__(self, entry: dict, *, replay: bool, now: datetime, joined: bool = False):
+        self.entry, self.replay, self.joined = entry, replay, joined
+        self._now, self._paid = now, False
+        self._settled = dict(input_tokens=0, output_tokens=0, charged_points=None, measured=False, micro_usd=0)
+
+    def paid(self, *, now: datetime | None = None) -> None:
+        if self._paid:
+            return
+        if self.replay:
+            raise Refused("replay", "this request was already handled, the paid call must not go out again")
+        if not db.ledger_mark_paid(self.entry["id"], now=now or self._now):
+            latest = db.ledger_entry(self.entry["id"])
+            if latest is not None and latest["paid_started_at"] is not None:
+                self.joined = True                      # another attempt is paying: this one must not touch the entry on exit
+                raise Refused("in_progress", "another attempt of this request is making the paid call")
+            raise Refused("expired", "the reservation expired before the paid call")
+        self._paid = True
+
+    def settle(self, input_tokens: int = 0, output_tokens: int = 0, charged_points: int | None = None, measured: bool = False,
+               micro_usd: int = 0) -> None:
+        self._settled = dict(input_tokens=input_tokens, output_tokens=output_tokens, charged_points=charged_points,
+                             measured=measured, micro_usd=micro_usd)
+
+
+@contextmanager
+def call(ctx: Context, feature: str, *, model: str | None = None, units: int = 1, points: int, ttl_seconds: int = 600,
+         now: datetime | None = None):
+    now = now or datetime.now(timezone.utc)
+    policy_check(ctx, feature, model)
+    state = db.workspace_state(ctx.workspace_id)
+    if state != "active":
+        raise Refused(_WORKSPACE_REFUSALS.get(state, "workspace_unknown"), f"workspace is {state or 'unknown'}")
+    try:
+        entry = db.ledger_reserve(ctx.workspace_id, ctx.user_id, feature, ctx.request_id, ctx.call_seq, units,
+                                  charge_points(feature, points), ttl_seconds, model=model, now=now,
+                                  limits=allowance.limits_for(ctx.workspace_id, feature, now))
+    except db.LedgerLimitReached as full:
+        reset = "week_reset" if full.key == "credits_per_week" else "day_reset"
+        wait = math.ceil((allowance.windows(now)[reset] - now).total_seconds())
+        raise Refused(full.key, str(full), retry_after_seconds=wait, used=full.used, limit=full.limit) from full
+
+    handle = Call(entry, replay=entry["state"] != "reserved", now=now, joined=not entry["created"])
+    if handle.replay:
+        yield handle
+        return
+    try:
+        yield handle
+    except BaseException:
+        if handle._paid:
+            _moved(db.ledger_settle(entry["id"], entry["reserved_units"], entry["reserved_credits"], 0, 0, 0, False),
+                   entry, feature, "settle")
+        elif not handle.joined and not _paid_by_another(entry):
+            _moved(db.ledger_release(entry["id"], "failed before the call"), entry, feature, "release")
+        raise
+    if handle.joined and not handle._paid:
+        return                                                  # the entry belongs to the attempt that created it
+    if not handle._paid and _paid_by_another(entry):
+        return                                                  # another attempt of the request is paying: it settles
+    figures = handle._settled
+    charged = entry["reserved_credits"] if figures["charged_points"] is None else figures["charged_points"]
+    _moved(db.ledger_settle(entry["id"], units, charged, figures["input_tokens"], figures["output_tokens"], figures["micro_usd"],
+                            figures["measured"]), entry, feature, "settle")
+
+
+def _paid_by_another(entry: dict) -> bool:
+    """True when the entry is marked paid. Called only by an attempt that did not mark it itself, so the mark is another attempt's."""
+    latest = db.ledger_entry(entry["id"])
+    return latest is not None and latest["paid_started_at"] is not None
+
+
+def _moved(done: bool, entry: dict, feature: str, what: str) -> None:
+    """A settle or release that finds the entry already moved (the reaper got there first) is a warning, never an error."""
+    if not done:
+        log.warning("gateway: %s after the entry was already moved (entry %s, feature %s)", what, entry["id"], feature)

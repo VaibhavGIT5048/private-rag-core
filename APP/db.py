@@ -2515,13 +2515,14 @@ def clear_override(workspace_id: str, key: str, by: str, reason: str) -> bool:
 #   Owner       ledger_entries.state. Moved only by _ledger_move, which only the functions below call.
 #   States      reserved (a call may happen) -> settled or released. Both are final.
 #   Moves       LEDGER_MOVES: reserved->settled (the call finished: ledger_settle, or ledger_expire on an entry marked paid),
-#               reserved->released (the call cost nothing: ledger_release, or ledger_expire on an entry never marked paid).
+#               reserved->released (the call cost nothing: ledger_release, or ledger_expire on an entry never marked paid; both
+#               only when paid_started_at IS NULL: a paid entry is never released, it can only be settled).
 #               A settled or released entry never moves again. An adjustment is born settled (ledger_adjust), a row, not a move.
 #   Guard       UPDATE ... WHERE id = ? AND state = 'reserved'. Zero rows means somebody else moved it: the caller gets False.
 #               The reservation is one transaction under a per-workspace advisory lock, two-argument form
 #               (LEDGER_LOCK_NS, hashtext(workspace)), so it cannot collide with lock 1, 'catalog:' or 'denial-burst:'.
 #   Paid marker paid_started_at is a fact on a reserved entry, not a state: one guarded write, WHERE state = 'reserved' AND
-#               expires_at > now. Zero rows means the paid call must not go out.
+#               expires_at > now AND paid_started_at IS NULL. Zero rows means the paid call must not go out; only the first marker wins.
 #   Effects     Settle writes the charge (clamped to what was reserved), tokens, micro-USD, measured (true only when a provider
 #               reported usage) and the time. Release writes release_reason and the time. Each is in the same statement as the move.
 #   Exit        Every reserved entry has expires_at. ledger_expire applies the rule by AGE, never "everything at start": paid_started_at
@@ -2600,7 +2601,8 @@ def ledger_reserve(workspace_id: str, user_id: str | None, feature: str, request
     sequence) returns the entry that exists, whatever its state, and never a second reservation. With `limits` (LedgerLimit
     items) the new amount must also fit under each of them, summed from the ledger inside the same locked transaction, else
     LedgerLimitReached is raised and nothing is written; the workspace's old entries are expired by age first so a dead
-    reservation never holds points. Bad input and an unknown workspace raise ValueError before anything is written."""
+    reservation never holds points. Bad input and an unknown workspace raise ValueError before anything is written. The returned
+    dict also has "created": True when THIS call inserted the row, False when it already existed (exact, from the INSERT)."""
     if feature not in LEDGER_FEATURES or feature == "adjustment":
         raise ValueError(f"unknown feature: {feature!r}")
     units, credits, call_seq = _ledger_count("units", units), _ledger_count("credits", credits), _ledger_count("call_seq", call_seq)
@@ -2632,13 +2634,13 @@ def ledger_reserve(workspace_id: str, user_id: str | None, feature: str, request
                     (workspace_id, item.since, *args)).fetchone()[0])
                 if used + amount > item.limit:
                     raise LedgerLimitReached(item.key, used, item.limit)
-        conn.execute(
+        inserted = conn.execute(
             "INSERT INTO ledger_entries (id, workspace_id, user_id, feature, model, state, request_id, call_seq, reserved_units, "
             "reserved_credits, expires_at, created_at) VALUES (?, ?, ?, ?, ?, 'reserved', ?, ?, ?, ?, ?, ?) "
-            "ON CONFLICT (workspace_id, request_id, call_seq) DO NOTHING",
+            "ON CONFLICT (workspace_id, request_id, call_seq) DO NOTHING RETURNING id",
             (_new_id(), workspace_id, user_id, feature, model, request_id, call_seq, units, credits,
-             now + timedelta(seconds=ttl_seconds), now))
-        return _ledger_entry(conn, workspace_id, request_id, call_seq)
+             now + timedelta(seconds=ttl_seconds), now)).fetchone()
+        return {**_ledger_entry(conn, workspace_id, request_id, call_seq), "created": inserted is not None}
 
 
 def ledger_refund(workspace_id: str, request_id: str, *, reason: str, day_start, cap: int, now=None) -> bool:
@@ -2673,13 +2675,23 @@ def ledger_refund(workspace_id: str, request_id: str, *, reason: str, day_start,
 
 
 def ledger_mark_paid(entry_id: str, *, now=None) -> bool:
-    """The guarded write that says paid work is about to start. False (zero rows) when the entry is not reserved or has expired:
-    the paid call must not go out. Marking twice is harmless (the first time stays)."""
+    """The guarded write that says paid work is about to start. True only for the FIRST mark of a reserved entry that has not
+    expired. False (zero rows) when the entry is not reserved, has expired, or was already marked: the paid call must not go out
+    (a second attempt of the same request must not make it again). The first time stays."""
     now = now or datetime.now(timezone.utc)
     with _connect() as conn:
         _service_in(conn)
-        return conn.execute("UPDATE ledger_entries SET paid_started_at = COALESCE(paid_started_at, ?) "
-                            "WHERE id = ? AND state = 'reserved' AND expires_at > ?", (now, entry_id, now)).rowcount == 1
+        return conn.execute("UPDATE ledger_entries SET paid_started_at = ? "
+                            "WHERE id = ? AND state = 'reserved' AND expires_at > ? AND paid_started_at IS NULL",
+                            (now, entry_id, now)).rowcount == 1
+
+
+def ledger_entry(entry_id: str) -> dict | None:
+    """One ledger entry as a dict (the columns in _LEDGER_COLUMNS), or None if there is no such entry."""
+    with _connect() as conn:
+        _service_in(conn)
+        row = conn.execute(f"SELECT {_LEDGER_COLUMNS} FROM ledger_entries WHERE id = ?", (entry_id,)).fetchone()
+    return None if row is None else dict(row)
 
 
 def ledger_settle(entry_id: str, charged_units: int, charged_credits: int, input_tokens: int, output_tokens: int,
@@ -2696,12 +2708,13 @@ def ledger_settle(entry_id: str, charged_units: int, charged_credits: int, input
 
 
 def ledger_release(entry_id: str, reason: str) -> bool:
-    """reserved to released: the call cost nothing. False if the entry was not reserved."""
+    """reserved to released: the call cost nothing. False if the entry was not reserved, or if it was marked paid (paid_started_at
+    set): a paid entry is never released, it can only be settled (by its attempt, or by ledger_expire)."""
     if not isinstance(reason, str) or not reason.strip():
         raise ValueError("a release needs a reason")
     with _connect() as conn:
         _service_in(conn)
-        return _ledger_move(conn, entry_id, "reserved", "released", "release_reason = ?", (reason,))
+        return _ledger_move(conn, entry_id, "reserved", "released", "release_reason = ?", (reason,), guard="AND paid_started_at IS NULL")
 
 
 def ledger_expire(workspace_id: str | None = None, *, now=None) -> dict:
@@ -2766,6 +2779,14 @@ def ledger_balance(workspace_id: str, since, *, until=None, feature: str | None 
             "CAST(COALESCE(SUM(CASE state WHEN 'reserved' THEN reserved_credits WHEN 'settled' THEN charged_credits ELSE 0 END), 0) AS bigint) "
             f"FROM ledger_entries WHERE {where}", tuple(args)).fetchone()
     return {"units": int(units), "credits": int(credits)}
+
+
+def workspace_state(workspace_id: str) -> str | None:
+    """The workspace's state ('provisioning', 'active', 'suspended' or 'closed'), or None if there is no such workspace."""
+    with _connect() as conn:
+        _service_in(conn)
+        row = conn.execute("SELECT state FROM workspaces WHERE id = ?", (workspace_id,)).fetchone()
+    return None if row is None else row["state"]
 
 
 def _backfill_ledger(conn) -> None:

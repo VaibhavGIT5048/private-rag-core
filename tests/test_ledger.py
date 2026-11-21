@@ -120,12 +120,49 @@ class TheMoves(Ledger):
         self.assertEqual((after["state"], after["release_reason"], after["charged_units"], after["charged_credits"]), ("released", "provider refused", 0, 0))
         self.assertIsNotNone(after["settled_at"])
 
+    def test_a_paid_entry_is_never_released_and_stays_reserved_for_its_settle(self):
+        e = self.reserve(now=T0)
+        self.assertTrue(db.ledger_mark_paid(e["id"], now=T0 + timedelta(seconds=5)))
+        self.assertFalse(db.ledger_release(e["id"], "failed before the call"))
+        after = entry(e["id"])
+        self.assertEqual((after["state"], after["release_reason"], after["settled_at"]), ("reserved", None, None))
+        self.assertTrue(db.ledger_settle(e["id"], 1, 2, 10, 5, 7, True))
+        self.assertEqual(entry(e["id"])["state"], "settled")
+
+    def test_an_unpaid_reserved_entry_is_still_released(self):
+        e = self.reserve(now=T0)
+        self.assertTrue(db.ledger_release(e["id"], "failed before the call"))
+        self.assertEqual(entry(e["id"])["state"], "released")
+
     def test_marking_paid_is_a_fact_on_a_reserved_entry_and_not_a_move(self):
         e = self.reserve(now=T0)
         self.assertTrue(db.ledger_mark_paid(e["id"], now=T0 + timedelta(seconds=5)))
         after = entry(e["id"])
         self.assertEqual(after["state"], "reserved")
         self.assertEqual(after["paid_started_at"], T0 + timedelta(seconds=5))
+
+    def test_marking_paid_succeeds_once_and_the_first_time_stays(self):
+        e = self.reserve(now=T0)
+        self.assertTrue(db.ledger_mark_paid(e["id"], now=T0 + timedelta(seconds=5)))
+        self.assertFalse(db.ledger_mark_paid(e["id"], now=T0 + timedelta(seconds=9)))
+        self.assertEqual(entry(e["id"])["paid_started_at"], T0 + timedelta(seconds=5))
+
+    def test_two_threads_marking_the_same_entry_at_once_get_exactly_one_true(self):
+        e = self.reserve(now=T0)
+        gate, got = threading.Barrier(2), []
+
+        def mark():
+            gate.wait(10)
+            got.append(db.ledger_mark_paid(e["id"], now=T0 + timedelta(seconds=5)))
+        threads = [threading.Thread(target=mark) for _ in range(2)]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+        self.assertEqual(sorted(got), [False, True])
+
+    def test_one_entry_is_read_by_id_and_an_unknown_id_is_none(self):
+        e = self.reserve(now=T0)
+        self.assertEqual(db.ledger_entry(e["id"]), {k: v for k, v in e.items() if k != "created"})      # "created" is only a reserve answer
+        self.assertIsNone(db.ledger_entry("nope"))
 
     def test_a_settled_entry_cannot_be_settled_again_or_released(self):
         e = self.reserve()
@@ -184,6 +221,23 @@ class Reserving(Ledger):
         self.assertEqual(again["id"], first["id"])
         self.assertEqual((again["reserved_units"], again["reserved_credits"]), (1, 2))
         self.assertEqual(rows("SELECT COUNT(*) FROM ledger_entries WHERE workspace_id = ?", (self.a,)), [(1,)])
+
+    def test_the_reserve_says_exactly_whether_this_call_made_the_entry(self):
+        self.assertIs(self.reserve(now=T0)["created"], True)
+        self.assertIs(self.reserve(now=T0)["created"], False)                              # the same key again
+        self.assertIs(self.reserve(now=T0 + timedelta(seconds=5))["created"], False)       # whatever the clock says
+        self.assertIs(self.reserve(seq=1, now=T0)["created"], True)
+
+    def test_simultaneous_reserves_of_one_key_have_exactly_one_creator(self):
+        gate, got = threading.Barrier(6), []
+
+        def go():
+            gate.wait(10)
+            got.append(self.reserve(self.a, "race", now=T0)["created"])
+        threads = [threading.Thread(target=go) for _ in range(6)]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+        self.assertEqual(sorted(got), [False] * 5 + [True])
 
     def test_a_retry_after_the_entry_is_final_sees_it_as_it_is(self):
         first = self.reserve()
