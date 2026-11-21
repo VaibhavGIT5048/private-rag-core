@@ -53,10 +53,12 @@ class TheWindows(unittest.TestCase):
 
 
 class Allowance(Rls):
-    def reserve(self, request_id, *, credits=100, units=1, workspace=None, feature="question", now=NOW, ttl=600, limits=None):
+    def reserve(self, request_id, *, credits=100, units=1, workspace=None, feature="question", now=NOW, ttl=600, limits=None,
+                min_credits=None):
         ws = workspace or self.a
         return db.ledger_reserve(ws, self.a, feature, request_id, 0, units, credits, ttl, now=now,
-                                 limits=allowance.limits_for(ws, feature, now) if limits is None else limits)
+                                 limits=allowance.limits_for(ws, feature, now) if limits is None else limits,
+                                 **({} if min_credits is None else {"min_credits": min_credits}))
 
     def finished_question(self, request_id, *, now, credits=100):
         """A question that was asked and answered at `now`: reserved, then settled at what it cost."""
@@ -216,6 +218,85 @@ class TheAcceptanceTests(Allowance):
         db.clear_override(self.a, "credits_per_day", by="admin-1", reason="done")
         with self.assertRaises(db.LedgerLimitReached):
             self.reserve("q5", credits=1)
+
+
+@needs_server
+class TheShrinkToFit(Allowance):
+    def test_the_last_question_of_the_day_shrinks_to_the_room_that_is_left(self):
+        self.reserve("used", credits=350)
+        entry = self.reserve("last", credits=250, min_credits=40)
+        self.assertEqual((entry["state"], entry["reserved_credits"]), ("reserved", 50))
+        self.assertEqual(rows("SELECT reserved_credits FROM ledger_entries WHERE id = ?", (entry["id"],)), [(50,)])
+
+    def test_less_room_than_the_minimum_is_refused_naming_the_day_and_writes_nothing(self):
+        self.reserve("used", credits=370)
+        with self.assertRaises(db.LedgerLimitReached) as caught:
+            self.reserve("last", credits=250, min_credits=40)
+        self.assertEqual((caught.exception.key, caught.exception.used, caught.exception.limit), ("credits_per_day", 370, 400))
+        self.assertEqual(self.ledger_rows(), 1)
+
+    def test_a_request_that_fits_is_not_shrunk(self):
+        self.assertEqual(self.reserve("fits", credits=250, min_credits=40)["reserved_credits"], 250)
+
+    def test_the_week_having_less_room_than_the_day_sets_the_size(self):
+        self.finished_question("thu", now=NOW - timedelta(days=2), credits=400)
+        self.finished_question("fri", now=NOW - timedelta(days=1), credits=380)   # the week has 20 left, today is empty
+        entry = self.reserve("today", credits=250, min_credits=10)
+        self.assertEqual(entry["reserved_credits"], 20)
+
+    def test_a_week_with_less_room_than_the_minimum_is_refused_naming_the_week(self):
+        self.finished_question("thu", now=NOW - timedelta(days=2), credits=400)
+        self.finished_question("fri", now=NOW - timedelta(days=1), credits=380)
+        with self.assertRaises(db.LedgerLimitReached) as caught:
+            self.reserve("today", credits=250, min_credits=40)
+        self.assertEqual(caught.exception.key, "credits_per_week")
+
+    def test_a_full_window_is_refused_whatever_the_minimum(self):
+        self.reserve("full", credits=400)
+        with self.assertRaises(db.LedgerLimitReached):
+            self.reserve("more", credits=250, min_credits=1)
+
+    def test_units_limits_are_never_shrunk(self):
+        limits = [db.LedgerLimit("uploads_per_day", "units", 1, NOW - timedelta(hours=1))]
+        self.reserve("u1", feature="upload", credits=0, limits=limits)
+        with self.assertRaises(db.LedgerLimitReached) as caught:
+            self.reserve("u2", feature="upload", credits=0, limits=limits, min_credits=0)
+        self.assertEqual(caught.exception.key, "uploads_per_day")
+
+    def test_a_replayed_request_returns_its_entry_unchanged(self):
+        self.reserve("used", credits=350)
+        first = self.reserve("last", credits=250, min_credits=40)
+        again = self.reserve("last", credits=250, min_credits=40)
+        self.assertEqual((first["id"], again["reserved_credits"], again["created"]), (again["id"], 50, False))
+
+    def test_a_minimum_that_is_not_a_whole_number_or_is_above_the_request_is_refused_before_anything_is_written(self):
+        for bad in (-1, 251, 1.5, True, "40"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                db.ledger_reserve(self.a, self.a, "question", "bad", 0, 1, 250, 600, now=NOW,
+                                  limits=allowance.limits_for(self.a, "question", NOW), min_credits=bad)
+        self.assertEqual(self.ledger_rows(), 0)
+
+    def test_without_a_minimum_the_same_request_is_refused_as_before(self):
+        self.reserve("used", credits=350)
+        with self.assertRaises(db.LedgerLimitReached):
+            self.reserve("last", credits=250)
+
+    def test_twenty_parallel_shrinking_reserves_never_pass_the_day_and_each_grant_is_at_least_the_minimum(self):
+        granted, gate = [], threading.Barrier(20)
+
+        def ask(i):
+            gate.wait()
+            try:
+                granted.append(self.reserve(f"p{i}", credits=250, min_credits=40)["reserved_credits"])
+            except db.LedgerLimitReached:
+                pass
+
+        threads = [threading.Thread(target=ask, args=(i,)) for i in range(20)]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+        self.assertLessEqual(sum(granted), 400)
+        self.assertTrue(granted and all(g >= 40 for g in granted), granted)
+        self.assertEqual(db.ledger_balance(self.a, NOW - timedelta(days=1))["credits"], sum(granted))
 
 
 @needs_server

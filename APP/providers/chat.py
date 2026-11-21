@@ -11,6 +11,8 @@ import os
 
 from openai import BadRequestError, OpenAI
 
+from APP.ai import meter
+
 
 class ContentFilterError(Exception):
     """Azure OpenAI's Responsible AI filter blocked the request or response.
@@ -44,21 +46,40 @@ class ChatProvider:
             self._client = self._build_client()
         return self._client
 
-    def _create(self, on_delta=None, **kwargs) -> str:
+    @staticmethod
+    def _record_usage(purpose: str, messages, text: str, reported) -> None:
+        """Adds this completion to the request's meter, if there is one. The provider's own usage when it sent whole counts;
+        otherwise the length of the text over 4, marked unmeasured, so a missing usage never makes a call free."""
+        current = meter.current()
+        if current is None:
+            return
+        prompt, completion = getattr(reported, "prompt_tokens", None), getattr(reported, "completion_tokens", None)
+        if all(isinstance(n, int) and not isinstance(n, bool) and n >= 0 for n in (prompt, completion)):
+            current.add(purpose, prompt, completion, True)
+            return
+        sent = sum(len(str(m.get("content") or "")) for m in messages or ())
+        current.add(purpose, sent // 4, len(text) // 4, False)
+
+    def _create(self, on_delta=None, *, purpose: str = "other", **kwargs) -> str:
         """chat.completions.create with unsupported-param self-healing.
 
         Reasoning models reject params like `temperature` or
         `reasoning_effort` outright (400, structured `param` field naming the
         culprit) — rather than hardcoding which models support what, strip
         whatever the API itself just said it doesn't like and retry. Bounded
-        by kwargs' size, so this can't loop forever.
+        by kwargs' size, so this can't loop forever. Each completion's token usage goes to the request's meter under `purpose`
+        (APP/ai/meter.py); a streamed one asks the provider to send its usage in the last chunk.
         """
+        if on_delta is not None:
+            kwargs.setdefault("stream_options", {"include_usage": True})     # part of kwargs so a model that rejects it has it stripped
         for _ in range(len(kwargs)):
             try:
                 if on_delta is None:
                     response = self.client.chat.completions.create(**kwargs)
-                    return response.choices[0].message.content or ""
-                return self._stream(on_delta, **kwargs)
+                    text = response.choices[0].message.content or ""
+                    self._record_usage(purpose, kwargs.get("messages"), text, getattr(response, "usage", None))
+                    return text
+                return self._stream(on_delta, purpose=purpose, **kwargs)
             except BadRequestError as exc:
                 # The SDK sets .body to the *inner* error object already
                 # (openai._client.OpenAI._make_status_error unwraps
@@ -89,28 +110,33 @@ class ChatProvider:
                 raise
         return ""
 
-    def _stream(self, on_delta, **kwargs) -> str:
+    def _stream(self, on_delta, *, purpose: str = "other", **kwargs) -> str:
         """The same completion, delivered as it is written: on_delta gets the
         whole text so far after each piece. Returns the full text. A filter
         that stops the answer part-way raises ContentFilterError, like a
         refused request; anything on_delta raises is the caller's own."""
-        text = []
+        text, reported = [], None
         for chunk in self.client.chat.completions.create(stream=True, **kwargs):
-            # Azure sends a first chunk with no choices (prompt filter results).
+            # Azure sends a first chunk with no choices (prompt filter results); with include_usage the last one has none
+            # either and carries the usage.
+            reported = getattr(chunk, "usage", None) or reported
             for choice in chunk.choices or ():
                 piece = getattr(choice.delta, "content", None)
                 if piece:
                     text.append(piece)
                     on_delta("".join(text))
                 if choice.finish_reason == "content_filter":
+                    self._record_usage(purpose, kwargs.get("messages"), "".join(text), reported)    # the provider did the work
                     raise ContentFilterError("This question could not be answered: Azure's safety filter flagged the answer.")
+        self._record_usage(purpose, kwargs.get("messages"), "".join(text), reported)
         return "".join(text)
 
-    def complete(self, prompt: str, *, max_tokens: int = 512, temperature: float = 0) -> str:
+    def complete(self, prompt: str, *, max_tokens: int = 512, temperature: float = 0, purpose: str = "other") -> str:
         return self.complete_messages(
             [{"role": "user", "content": prompt}],
             max_tokens=max_tokens,
             temperature=temperature,
+            purpose=purpose,
         )
 
     def complete_messages(
@@ -120,6 +146,7 @@ class ChatProvider:
         max_tokens: int = 512,
         temperature: float = 0,
         on_delta=None,
+        purpose: str = "other",
     ) -> str:
         """Complete an explicitly structured chat turn. With on_delta, the
         answer is streamed: on_delta(text_so_far) is called as it is written.
@@ -141,7 +168,7 @@ class ChatProvider:
         }
         if self.reasoning_effort:
             kwargs["reasoning_effort"] = self.reasoning_effort
-        return self._create(on_delta, **kwargs)
+        return self._create(on_delta, purpose=purpose, **kwargs)
 
     def is_healthy(self) -> bool:
         # A minimal real completion, not client.models.retrieve() — Azure's

@@ -122,6 +122,27 @@ class TheGateway(Rls):
             c.settle(charged_points=500)
         self.assertEqual(self.entry("q1")["charged_credits"], 100)
 
+    def test_min_points_refuses_when_the_room_left_is_below_the_minimum(self):
+        self.spend("used", 380)
+        with self.assertRaises(gateway.Refused) as caught:
+            with gateway.call(self.ctx("last"), "question", points=250, min_points=40, now=NOW):
+                pass
+        self.assertEqual((caught.exception.key, caught.exception.used, caught.exception.limit), ("credits_per_day", 380, 400))
+        self.assertEqual(self.entries("last"), [])
+
+    def test_min_points_shrinks_the_reservation_to_the_room_and_a_bigger_settle_is_clamped_to_it(self):
+        self.spend("used", 300)
+        with gateway.call(self.ctx("last"), "question", points=250, min_points=40, now=NOW) as c:
+            self.assertEqual(c.entry["reserved_credits"], 100)
+            c.paid(now=NOW)
+            c.settle(charged_points=150)
+        self.assertEqual(self.entry("last")["charged_credits"], 100)
+
+    def test_a_feature_charged_zero_has_a_minimum_of_zero(self):
+        self.spend("used", 400)                                                # the day is full
+        with gateway.call(self.ctx("fix"), "repair", points=250, min_points=40, now=NOW) as c:
+            self.assertEqual(c.entry["reserved_credits"], 0)
+
     def test_an_exception_before_paid_releases_the_entry_and_frees_its_points(self):
         with self.assertRaises(ValueError):
             with gateway.call(self.ctx("f1"), "question", points=300, now=NOW):

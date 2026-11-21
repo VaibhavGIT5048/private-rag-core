@@ -74,17 +74,21 @@ class Call:
 
 
 @contextmanager
-def call(ctx: Context, feature: str, *, model: str | None = None, units: int = 1, points: int, ttl_seconds: int = 600,
-         now: datetime | None = None):
+def call(ctx: Context, feature: str, *, model: str | None = None, units: int = 1, points: int, min_points: int | None = None,
+         ttl_seconds: int = 600, now: datetime | None = None):
+    """`min_points` lets the reservation shrink to the room left in the plan's windows, never below it (db.ledger_reserve
+    min_credits); a feature charged zero always has a minimum of 0."""
     now = now or datetime.now(timezone.utc)
     policy_check(ctx, feature, model)
     state = db.workspace_state(ctx.workspace_id)
     if state != "active":
         raise Refused(_WORKSPACE_REFUSALS.get(state, "workspace_unknown"), f"workspace is {state or 'unknown'}")
     try:
+        charged = charge_points(feature, points)
         entry = db.ledger_reserve(ctx.workspace_id, ctx.user_id, feature, ctx.request_id, ctx.call_seq, units,
-                                  charge_points(feature, points), ttl_seconds, model=model, now=now,
-                                  limits=allowance.limits_for(ctx.workspace_id, feature, now))
+                                  charged, ttl_seconds, model=model, now=now,
+                                  limits=allowance.limits_for(ctx.workspace_id, feature, now),
+                                  min_credits=None if min_points is None else (min_points if charged else 0))
     except db.LedgerLimitReached as full:
         reset = "week_reset" if full.key == "credits_per_week" else "day_reset"
         wait = math.ceil((allowance.windows(now)[reset] - now).total_seconds())

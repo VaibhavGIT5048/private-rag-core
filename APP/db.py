@@ -2596,16 +2596,22 @@ def _ledger_move(conn, entry_id: str, frm: str, to: str, set_sql: str, params: t
 
 
 def ledger_reserve(workspace_id: str, user_id: str | None, feature: str, request_id: str, call_seq: int, units: int, credits: int,
-                   ttl_seconds: int, *, model: str | None = None, now=None, limits: list | None = None) -> dict:
+                   ttl_seconds: int, *, model: str | None = None, now=None, limits: list | None = None,
+                   min_credits: int | None = None) -> dict:
     """Reserves `units` and `credits` for a paid call and returns the entry. Idempotent: the same (workspace, request, call
     sequence) returns the entry that exists, whatever its state, and never a second reservation. With `limits` (LedgerLimit
     items) the new amount must also fit under each of them, summed from the ledger inside the same locked transaction, else
     LedgerLimitReached is raised and nothing is written; the workspace's old entries are expired by age first so a dead
-    reservation never holds points. Bad input and an unknown workspace raise ValueError before anything is written. The returned
-    dict also has "created": True when THIS call inserted the row, False when it already existed (exact, from the INSERT)."""
+    reservation never holds points. With `min_credits` (a whole number from 0 to `credits`) a request that does not fit under the
+    credits limits shrinks to the room that is left (the smallest room across them) as long as that room is at least `min_credits`,
+    else LedgerLimitReached names the limit with the least room; units limits are never shrunk. Bad input and an unknown workspace
+    raise ValueError before anything is written. The returned dict has reserved_credits as actually reserved, and also "created":
+    True when THIS call inserted the row, False when it already existed (exact, from the INSERT)."""
     if feature not in LEDGER_FEATURES or feature == "adjustment":
         raise ValueError(f"unknown feature: {feature!r}")
     units, credits, call_seq = _ledger_count("units", units), _ledger_count("credits", credits), _ledger_count("call_seq", call_seq)
+    if min_credits is not None and _ledger_count("min_credits", min_credits) > credits:
+        raise ValueError("min_credits cannot be above credits")
     if not isinstance(request_id, str) or not request_id:
         raise ValueError("request_id is required")
     if isinstance(ttl_seconds, bool) or not isinstance(ttl_seconds, (int, float)) or ttl_seconds <= 0:
@@ -2623,6 +2629,7 @@ def ledger_reserve(workspace_id: str, user_id: str | None, feature: str, request
         existing = conn.execute("SELECT 1 FROM ledger_entries WHERE workspace_id = ? AND request_id = ? AND call_seq = ?",
                                 (workspace_id, request_id, call_seq)).fetchone()
         if existing is None:
+            tightest = None                                                  # (room, limit item, used): the credits limit with the least room
             for item in limits or ():
                 amount = credits if item.metric == "credits" else units
                 column = "reserved_credits" if item.metric == "credits" else "reserved_units"
@@ -2632,8 +2639,15 @@ def ledger_reserve(workspace_id: str, user_id: str | None, feature: str, request
                     f"SELECT CAST(COALESCE(SUM(CASE state WHEN 'reserved' THEN {column} WHEN 'settled' THEN {charged} ELSE 0 END), 0) AS bigint) "
                     f"FROM ledger_entries WHERE workspace_id = ? AND created_at >= ? {scope}",
                     (workspace_id, item.since, *args)).fetchone()[0])
-                if used + amount > item.limit:
+                if item.metric == "credits" and min_credits is not None:
+                    if tightest is None or item.limit - used < tightest[0]:
+                        tightest = (item.limit - used, item, used)
+                elif used + amount > item.limit:
                     raise LedgerLimitReached(item.key, used, item.limit)
+            if tightest is not None and tightest[0] < credits:
+                if tightest[0] < min_credits:
+                    raise LedgerLimitReached(tightest[1].key, tightest[2], tightest[1].limit)
+                credits = tightest[0]                                        # shrink to the room that is left
         inserted = conn.execute(
             "INSERT INTO ledger_entries (id, workspace_id, user_id, feature, model, state, request_id, call_seq, reserved_units, "
             "reserved_credits, expires_at, created_at) VALUES (?, ?, ?, ?, ?, 'reserved', ?, ?, ?, ?, ?, ?) "
