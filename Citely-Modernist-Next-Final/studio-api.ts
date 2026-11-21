@@ -68,6 +68,8 @@ const statePath = (key:string) => '/state/' + encodeURIComponent(key);
 // Calls that act in the workspace the person is working in carry its id (services/api.ts workspaceHeader). The folder catalog,
 // the account's own state (profile, the legacy catalog record) and /me/* do not: they are not any one workspace's.
 const scoped = () => api.workspaceHeader();
+// A request about one document acts in the workspace that holds it (services/api.ts documentWorkspace), not the one the page is in.
+const scopedFor = (documentId:string) => api.workspaceHeader(api.documentWorkspace(documentId));
 const stateScope = (key:string) => key.startsWith('chat:') ? api.workspaceHeader() : undefined;
 
 const bridge = {
@@ -81,6 +83,8 @@ const bridge = {
  usage: () => retryRead(() => api.getUsage()),
  /** The page names, once, how to read the team workspace it is in (a function, read when each request is sent). */
  useWorkspace: api.useWorkspace,
+ /** ...and how to find the workspace that holds a document (null for the personal one), read when a document's request is sent. */
+ useDocumentWorkspace: api.useDocumentWorkspace,
  /** The workspace's allowance (story 3.2). Cancelled by `signal` when a newer read replaces it. */
  allowance: (workspaceId?: string | null, signal?: AbortSignal) => retryRead(() => api.getAllowance(workspaceId, signal), signal),
  /** The signed-in user from this device's session, without asking the
@@ -150,9 +154,10 @@ const bridge = {
  saveProfile: (profile:Record<string,unknown>, revision:number) => request<{revision:number}>('/me/profile', 'PUT', {profile, revision}),
  /** A copied or imported workspace bundle, applied all or none. */
  importBundle: (bundle:{new_space:{id:string;name:string}|null; target_space_id:string|null; folders:{id:string;name:string}[]; collections:{id:string;name:string;document_ids:string[]}[]; placements:{document_id:string;folder_id:string|null}[]}) => catalogCall('/import', 'POST', bundle),
- documents: () => retryRead(() => api.listDocuments()),
+ /** `workspace`: the one whose documents to list (null = personal); left out, the one the page is in. */
+ documents: (workspace?: string | null) => retryRead(() => api.listDocuments(undefined, workspace)),
  deleteDocument: api.deleteDocument,
- async loadPages(id:string, signal?:AbortSignal) { pages.set(id,await request<DocumentPage[]>('/documents/'+encodeURIComponent(id)+'/pages','GET',undefined,signal,scoped())); return pages.get(id)!; },
+ async loadPages(id:string, signal?:AbortSignal) { pages.set(id,await request<DocumentPage[]>('/documents/'+encodeURIComponent(id)+'/pages','GET',undefined,signal,scopedFor(id))); return pages.get(id)!; },
  annotations: (conversation:string) => request<Annotation[]>('/conversations/'+encodeURIComponent(conversation)+'/annotations','GET',undefined,undefined,scoped()),
  createAnnotation: (conversation:string, value:AnnotationCreate) => request<Annotation>('/conversations/'+encodeURIComponent(conversation)+'/annotations','POST',value,undefined,scoped()),
  deleteAnnotation: (id:string) => request('/annotations/'+encodeURIComponent(id),'DELETE',undefined,undefined,scoped()),
@@ -166,7 +171,7 @@ const bridge = {
  // A conversation's messages: the server saves each answer as a turn and is their only writer.
  turns: (conversation:string) => retryRead(() => request<ChatTurnSummary[]>('/conversations/'+encodeURIComponent(conversation)+'/turns','GET',undefined,undefined,scoped())),
  deleteTurns: (conversation:string) => request('/conversations/'+encodeURIComponent(conversation)+'/turns','DELETE',undefined,undefined,scoped()),
- deleteHistory: (id:string) => request('/documents/'+encodeURIComponent(id)+'/history','DELETE',undefined,undefined,scoped()),
+ deleteHistory: (id:string) => request('/documents/'+encodeURIComponent(id)+'/history','DELETE',undefined,undefined,scopedFor(id)),
  async deleteConversation(spaceId:string, deskId:string, deskType:'file'|'folder') {
   // Order matters only in that each step is independently safe to retry: if
   // one fails partway, re-running this deletes what's left rather than

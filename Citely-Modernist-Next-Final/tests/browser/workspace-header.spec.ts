@@ -109,7 +109,8 @@ test.describe('the workspace header', () => {
     await expect.poll(() => sent(api, mark, r => r.method === 'DELETE' && r.path === '/documents/doc1').length).toBe(1);
     const scoped = since(api, mark).filter(r => r.path.startsWith('/query') || r.path.startsWith('/ingest') || r.path.startsWith('/documents') || r.path.startsWith('/conversations') || r.path.startsWith('/state/chat:'));
     for (const piece of ['/query/stream', '/ingest/async', '/ingest/jobs/', '/documents', '/conversations/', '/state/chat:']) expect(scoped.some(r => r.path.startsWith(piece)), piece).toBe(true);
-    expect(scoped.filter(r => r.workspace !== undefined)).toEqual([]);
+    // The page lists every space in its own workspace when it starts, so the team's list (reloaded above) names the team; nothing else does.
+    expect(scoped.filter(r => r.workspace !== undefined && !(r.path === '/documents' && r.workspace === TEAM))).toEqual([]);
   });
 
   test('after switching from the team to the personal workspace the next request has no header, and back again it has one', async ({page}) => {
@@ -155,5 +156,72 @@ test.describe('the workspace header', () => {
     const accountLevel = api.log.filter(r => r.path === '/me' || r.path === '/me/usage' || r.path === '/me/presence' || r.path === '/catalog' || r.path === '/state/catalog' || r.path === '/state/profile' || r.path === '/health');
     expect(accountLevel.length).toBeGreaterThan(2);
     expect(accountLevel.filter(r => r.workspace !== undefined)).toEqual([]);
+  });
+});
+
+// T3.2.7 follow-up: the document list is read once per workspace the catalog shows (each with its own header, the personal one
+// with none), and a request about one document names the workspace that holds that document, not the one the page is in.
+const owners = {documentOwners: {doc2: TEAM}};
+const cite = (id: string, doc: string) => ({citation_id: id, document_id: doc, evidence_role: 'cited', page: 1, page_char_start: 0, page_char_end: 5, quote: 'Page ', content: 'Evidence', extraction_version: 'v1'});
+const withCitation = async (page: Page, space: string, desk: string, doc: string) => {
+  const api = await mockApi(page, owners);
+  api.records.set('catalog', {value: catalog(), revision: 1});
+  api.turns.set(`${space}:${desk}`, [{id: 't1', question: 'Where?', answer: 'There.', sources: [cite('c1', doc)], created_at: '2026-11-15T10:00:00Z'}]);
+  await page.goto(`studio.html?space=${space}&desk=${desk}`);
+  await expect(page.locator('[data-citation="c1"]')).toBeVisible();
+  return api;
+};
+
+test.describe('the document list and document links name the workspace that holds the document', () => {
+  test.beforeEach(async ({page}) => { await signedIn(page); });
+
+  test('opening the page straight into a team space lists the team documents on first load, with the team header', async ({page}) => {
+    const api = await start(page, 'sp2', owners);
+    await expect(page.locator('button.lx-name[data-open="doc2"]')).toBeVisible();   // no second refresh needed
+    const lists = api.log.filter(r => r.path === '/documents');
+    expect(lists.some(r => r.workspace === TEAM)).toBe(true);
+    expect(lists.every(r => r.workspace === undefined || r.workspace === TEAM)).toBe(true);
+  });
+
+  test('with a personal and a team space in the catalog, each space is listed with its own header (personal: none)', async ({page}) => {
+    const api = await start(page, 'org', owners);
+    await expect(page.locator('button.lx-name[data-open="doc1"]')).toBeVisible();
+    const lists = api.log.filter(r => r.path === '/documents');
+    expect(lists.filter(r => r.workspace === undefined).length).toBeGreaterThan(0);
+    expect(lists.filter(r => r.workspace === TEAM).length).toBeGreaterThan(0);
+    expect(lists.every(r => r.workspace === undefined || r.workspace === TEAM)).toBe(true);
+    await switchTo(page, 'sp2');
+    await expect(page.locator('button.lx-name[data-open="doc2"]')).toBeVisible();
+  });
+
+  test('a citation to a team document, opened from the personal space, reads that document with the team header and does not 404', async ({page}) => {
+    const api = await withCitation(page, 'org', 'doc1', 'doc2');
+    await page.locator('[data-citation="c1"]').click();
+    await expect(page.locator('[data-page-text]')).toHaveAttribute('data-document-id', 'doc2');
+    await expect(page.locator('[data-page-text]')).toHaveText('Page text of doc2.');
+    const pages = api.log.filter(r => r.path === '/documents/doc2/pages');
+    expect(pages.length).toBeGreaterThan(0);
+    expect(pages.every(r => r.workspace === TEAM)).toBe(true);
+    const own = api.log.filter(r => r.path === '/documents/doc1/history');   // the open document is personal: still no header
+    expect(own.length).toBeGreaterThan(0);
+    expect(own.every(r => r.workspace === undefined)).toBe(true);
+  });
+
+  test('a citation to a personal document, opened from a team space, reads it with no header', async ({page}) => {
+    const api = await withCitation(page, 'sp2', 'doc2', 'doc1');
+    await page.locator('[data-citation="c1"]').click();
+    await expect(page.locator('[data-page-text]')).toHaveText('Page text of doc1.');
+    const pages = api.log.filter(r => r.path === '/documents/doc1/pages');
+    expect(pages.length).toBeGreaterThan(0);
+    expect(pages.every(r => r.workspace === undefined)).toBe(true);
+  });
+
+  test('a document that is in no known space is requested with no header', async ({page}) => {
+    const api = await withCitation(page, 'sp2', 'doc2', 'ghost');
+    await page.locator('[data-citation="c1"]').click();
+    await expect(page.locator('[data-page-text]')).toHaveText('Page text of ghost.');
+    const pages = api.log.filter(r => r.path === '/documents/ghost/pages');
+    expect(pages.length).toBeGreaterThan(0);
+    expect(pages.every(r => r.workspace === undefined)).toBe(true);
   });
 });

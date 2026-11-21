@@ -321,6 +321,12 @@ export function workspaceHeader(workspace?: Workspace): Record<string, string> {
   const id = workspace === undefined ? workspaceNow() : workspace
   return id ? { 'X-Citely-Workspace': id } : {}
 }
+/** The page tells this module, once, how to find the workspace that holds a document (null for the personal one, also for a
+ *  document it does not know). A request about one document acts there, not in the workspace the page is in: the server answers 404
+ *  when the header names a different workspace than the document's owner. Until told, a document is in the page's workspace. */
+let workspaceOfDocument: (documentId: string) => string | null = () => workspaceNow()
+export function useDocumentWorkspace(source: (documentId: string) => string | null) { workspaceOfDocument = source }
+export const documentWorkspace = (documentId: string): Workspace => workspaceOfDocument(documentId)
 const workspaceHeaders = (workspace?: Workspace, extra?: Record<string, string>) => authHeaders({ ...workspaceHeader(workspace), ...extra })
 
 const jsonHeaders = { 'Content-Type': 'application/json' }
@@ -508,7 +514,7 @@ export async function fetchOriginal(documentId: string, signal?: AbortSignal): P
   signal?.addEventListener('abort', onAbort)
   try {
     const response = await fetch(`${API_BASE_URL}/documents/${encodeURIComponent(documentId)}/file`, {
-      headers: withDevKey(workspaceHeaders()), credentials: BEARER_SESSION ? 'omit' : 'include', signal: controller.signal,
+      headers: withDevKey(workspaceHeaders(documentWorkspace(documentId))), credentials: BEARER_SESSION ? 'omit' : 'include', signal: controller.signal,
     })
     if (!response.ok) {
       if (response.status === 401) clearSession()
@@ -525,9 +531,10 @@ export async function fetchOriginal(documentId: string, signal?: AbortSignal): P
   }
 }
 
-export function listDocuments(signal?: AbortSignal) {
+/** The documents of one workspace: `workspace` names it (null is the personal one); left out it is the one the page is in. */
+export function listDocuments(signal?: AbortSignal, workspace?: Workspace) {
   return request<DocumentSummary[]>(ROUTES.documents, {
-    headers: workspaceHeaders(),
+    headers: workspaceHeaders(workspace),
     timeout: TIMEOUTS.health,
     signal,
   })
@@ -535,7 +542,7 @@ export function listDocuments(signal?: AbortSignal) {
 
 export function getChatHistory(documentId: string, signal?: AbortSignal) {
   return request<ChatTurnSummary[]>(ROUTES.documentHistory(documentId), {
-    headers: workspaceHeaders(),
+    headers: workspaceHeaders(documentWorkspace(documentId)),
     timeout: TIMEOUTS.health,
     signal,
   })
@@ -544,7 +551,7 @@ export function getChatHistory(documentId: string, signal?: AbortSignal) {
 export function deleteDocument(documentId: string) {
   return request<DeleteDocumentResponse>(ROUTES.document(documentId), {
     method: 'DELETE',
-    headers: workspaceHeaders(),
+    headers: workspaceHeaders(documentWorkspace(documentId)),
     timeout: TIMEOUTS.health,
   })
 }

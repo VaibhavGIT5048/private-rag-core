@@ -49,6 +49,10 @@ export type MockOptions = {
   streamRefusal?: {partial: string; line: any};
   /** POST /ingest/async refuses these file names (by name) with this response. */
   uploadRefusals?: Record<string, {status: number; body: any; headers?: Record<string, string>}>;
+  /** Which workspace owns each document (a document not named here is personal). Set, the mock behaves like the server:
+   *  GET /documents lists only the documents of the workspace the X-Citely-Workspace header names (none = personal), and a
+   *  request about one document that names a different workspace than its owner's is a 404. */
+  documentOwners?: Record<string, string>;
   /** Who GET /me says is signed in (the server's view; default u1, test@example.com, policy accepted). */
   me?: {id?: string; email?: string; acceptedVersion?: string | null};
 };
@@ -194,11 +198,14 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
     else if (opts.account?.blocked && (path.startsWith('/state/') || path === '/documents')) {
       status = 403; data = {detail: 'Blocked'}; headers['X-Citely-Account'] = opts.account.blocked;
     }
+    else if (opts.documentOwners && /^\/documents\/[^/]+(\/|$)/.test(path) && req.headers()['x-citely-workspace'] && req.headers()['x-citely-workspace'] !== opts.documentOwners[path.split('/')[2]]) {
+      status = 404; data = {detail: 'Not found'};
+    }
     else if (/^\/documents\/[^/]+$/.test(path) && method === 'DELETE') {
       const at = docs.findIndex(d => d.id === path.split('/')[2]);
       if (at < 0) { status = 404; data = {detail: 'Document not found'}; } else { docs.splice(at, 1); data = {deleted: true}; }
     }
-    else if (path === '/documents') data = docs;
+    else if (path === '/documents') data = opts.documentOwners ? docs.filter(d => (opts.documentOwners![d.id] || '') === (req.headers()['x-citely-workspace'] || '')) : docs;
     else if (path.endsWith('/pages')) { const id = path.split('/')[2]; data = [{page: 1, text: `Page text of ${id}.`, extraction_version: 'v1'}]; }
     else if (path.endsWith('/history')) data = [];
     else if (path.startsWith('/state/')) {
