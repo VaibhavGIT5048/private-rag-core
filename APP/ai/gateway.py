@@ -52,7 +52,7 @@ def policy_check(ctx: Context, feature: str, model) -> None:
 
 
 class Call:
-    def __init__(self, entry: dict, *, replay: bool, now: datetime, joined: bool = False):
+    def __init__(self, entry: dict, *, replay: bool, now: datetime | None, joined: bool = False):
         self.entry, self.replay, self.joined = entry, replay, joined
         self._now, self._paid = now, False
         self._settled = dict(input_tokens=0, output_tokens=0, charged_points=None, measured=False, micro_usd=0)
@@ -63,7 +63,7 @@ class Call:
             return
         if self.replay:
             raise Refused("replay", "this request was already handled, the paid call must not go out again")
-        if not db.ledger_mark_paid(self.entry["id"], now=now or self._now):
+        if not db.ledger_mark_paid(self.entry["id"], now=now or self._now or datetime.now(timezone.utc)):
             latest = db.ledger_entry(self.entry["id"])
             if latest is not None and latest["paid_started_at"] is not None:
                 self.joined = True                      # another attempt is paying: this one must not touch the entry on exit
@@ -83,6 +83,7 @@ def call(ctx: Context, feature: str, *, model: str | None = None, units: int = 1
          ttl_seconds: int = 600, now: datetime | None = None, site_limited: bool = False):
     """`min_points` lets the reservation shrink to the room left in the plan's windows, never below it (db.ledger_reserve
     min_credits); a feature charged zero always has a minimum of 0."""
+    fixed_now = now
     now = now or datetime.now(timezone.utc)
     policy_check(ctx, feature, model)
     state = db.workspace_state(ctx.workspace_id)
@@ -112,7 +113,7 @@ def call(ctx: Context, feature: str, *, model: str | None = None, units: int = 1
         from APP.accounts.usage import report_budget_warning
 
         report_budget_warning(feature, *entry["pool_warning"])
-    handle = Call(entry, replay=entry["state"] != "reserved", now=now, joined=not entry["created"])
+    handle = Call(entry, replay=entry["state"] != "reserved", now=fixed_now, joined=not entry["created"])
     if handle.replay:
         yield handle
         return
