@@ -101,12 +101,13 @@ class TheQuestionIsMetered(Metering):
         self.assertEqual(done["charged_credits"], credits.question_points(3100, 350))
         self.assertEqual(done["charged_credits"], 87)
 
-    def test_a_rewrite_is_charged_with_the_answer_and_the_request_id_is_the_clients_question_id(self):
+    def test_a_rewrite_is_charged_with_the_answer_under_the_billing_identity(self):
         self.records = [("rewrite", 1200, 40, True), ("answer", 3000, 300, True)]
         body = self.body()
         self.assertEqual(self.ask(body=body).status_code, 200)
         (done,) = self.questions()
-        self.assertEqual(done["request_id"], body["client_question_id"])
+        self.assertTrue(done["request_id"].startswith("question:"))
+        self.assertNotEqual(done["request_id"], body["client_question_id"])
         self.assertEqual((done["input_tokens"], done["output_tokens"]), (4200, 340))
         self.assertEqual(done["charged_credits"], credits.question_points(4200, 340))
 
@@ -306,7 +307,8 @@ class TheLedgerIsGivenBack(Metering):
         body = self.body()
         self.assertEqual(self.ask(body=body).status_code, 200)
         self.assertEqual(self.charged(), 0, "charged 87, given back -87")
-        refunds = [e for e in self.entries(self.member["id"]) if e["request_id"] == "refund:" + body["client_question_id"]]
+        [question] = self.questions()
+        refunds = [e for e in self.entries(self.member["id"]) if e["request_id"] == "refund:" + question["request_id"]]
         self.assertEqual([(e["charged_credits"], e["adjust_reason"]) for e in refunds], [(-87, "unanswered")])
         self.assertEqual(self.ask(body=body).status_code, 200)               # the kept answer: no second refund
         self.assertEqual(len([e for e in self.entries(self.member["id"]) if e["adjust_reason"] == "unanswered"]), 1)

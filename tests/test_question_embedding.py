@@ -39,7 +39,9 @@ class TheQuestionEmbeddingIsRecorded(QuestionEmbedding):
         body = self.body()
         self.assertEqual(self.ask(body=body).status_code, 200)
         [line] = self.lines("embedding")
-        self.assertEqual((line["state"], line["request_id"], line["charged_credits"], line["charged_units"]), ("settled", body["client_question_id"], 0, 0))
+        [question] = self.lines("question")
+        self.assertEqual((line["state"], line["request_id"], line["charged_credits"], line["charged_units"]),
+                         ("settled", question["request_id"], 0, 0))
         self.assertEqual((line["input_tokens"], line["measured"]), (37, True))
         self.assertGreater(line["call_seq"], 0, "its own sequence number, apart from the question entry's")
 

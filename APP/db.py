@@ -1115,10 +1115,11 @@ def finish_question(owner_id: str, client_key: str, response_json: str) -> bool:
 
 
 def drop_question(owner_id: str, client_key: str) -> None:
-    """asked -> gone: the answer failed, so the same id may be asked again."""
+    """Make a failed claim immediately retryable while keeping the question's fingerprint."""
+    retryable_at = time.time() - QUESTION_STALE_SECONDS - 1
     with _connect() as conn:
-        conn.execute("DELETE FROM question_requests WHERE owner_id = ? AND client_key = ? AND state = 'asked'",
-                     (owner_id, client_key))
+        conn.execute("UPDATE question_requests SET updated_at = ? WHERE owner_id = ? AND client_key = ? AND state = 'asked'",
+                     (retryable_at, owner_id, client_key))
 
 
 def usage_counts(owner_id: str, day: str) -> dict:

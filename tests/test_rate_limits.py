@@ -406,8 +406,9 @@ class TheRoutesRefuseInOneBody(RouteBase):
     def test_a_refused_request_can_be_asked_again_under_the_same_question_id(self):
         self.filler(20, minutes=30)
         body = self.body(document_id=self.team_doc)
+        before = self.team_entries()
         self.assert_refusal(self.client.post("/query", headers={**self.headers(self.frank), "X-Citely-Workspace": TEAM}, json=body), "questions_per_hour")
-        self.assertEqual([r for r in self.team_entries() if r["request_id"] == body["client_question_id"]], [])
+        self.assertEqual(self.team_entries(), before)
         with db._connect(owner=True) as conn:
             conn.execute("DELETE FROM ledger_entries WHERE request_id LIKE 'filler-%'")        # make room, then the same id is not stuck as busy
         r = self.client.post("/query", headers={**self.headers(self.frank), "X-Citely-Workspace": TEAM}, json=body)

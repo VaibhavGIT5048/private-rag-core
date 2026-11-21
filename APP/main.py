@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import functools
 import json
 import hashlib
@@ -214,7 +215,6 @@ def _signed_in(scope) -> bool:
 
 def question_fingerprint(payload: QueryRequest) -> str:
     """What a question asks (its documents, in any order, and its text), so a question id names one question only."""
-    import hashlib
     docs = sorted({payload.document_id, *payload.document_ids})
     return hashlib.sha256(json.dumps([payload.document_id, docs, payload.question, payload.top_k]).encode()).hexdigest()
 
@@ -1133,9 +1133,12 @@ def create_app() -> FastAPI:
         status, body, headers = await asyncio.to_thread(_refusal_parts, refused, workspace)
         return JSONResponse(status_code=status, content=body, headers=headers)
 
-    def _question_key(request: Request, payload: QueryRequest) -> str:
-        """The ledger key of a question: the browser's question id (so a retry finds its entry), else this request's own id."""
-        return payload.client_question_id or getattr(request.state, "request_id", None) or uuid4().hex
+    def _question_key(user_id: str, payload: QueryRequest) -> str:
+        """One actor's billing identity for a named question. Unnamed questions each get their own server key."""
+        if payload.client_question_id is None:
+            return f"question:{uuid4().hex}"
+        actor_and_question = f"{user_id}:{payload.client_question_id}".encode()
+        return "question:" + hashlib.sha256(actor_and_question).hexdigest()
 
     @app.post("/query", response_model=QueryResponse, dependencies=[Depends(authorized('ask'))])
     @limiter.shared_limit(lambda: QUERY_RATE_LIMIT, scope="query")
@@ -1150,7 +1153,7 @@ def create_app() -> FastAPI:
         replay = await asyncio.to_thread(_claim_question, payload, current_user)
         if replay is not None:
             return replay.model_copy(update={"request_id": getattr(request.state, "request_id", replay.request_id)})
-        workspace, request_key = db._ws(current_user["id"]), _question_key(request, payload)   # the workspace authorized('ask') bound
+        workspace, request_key = db._ws(current_user["id"]), _question_key(current_user["id"], payload)   # the workspace authorized('ask') bound
         try:
             manager, call = await asyncio.to_thread(_open_question, workspace, current_user["id"], request_key,
                                                    {payload.document_id, *payload.document_ids}, usage.is_limited(current_user))
@@ -1195,7 +1198,7 @@ def create_app() -> FastAPI:
             line = json.dumps({"type": "done", "response": kept.model_dump(mode="json")}, ensure_ascii=False) + "\n"
             return StreamingResponse(iter([line]), media_type="application/x-ndjson",
                                      headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"})
-        workspace, request_key = db._ws(current_user["id"]), _question_key(request, payload)   # the workspace authorized('ask') bound
+        workspace, request_key = db._ws(current_user["id"]), _question_key(current_user["id"], payload)   # the workspace authorized('ask') bound
         try:
             manager, call = await asyncio.to_thread(_open_question, workspace, current_user["id"], request_key,
                                                    {payload.document_id, *payload.document_ids}, usage.is_limited(current_user))

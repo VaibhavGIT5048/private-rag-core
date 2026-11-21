@@ -5,7 +5,7 @@ question; asking again charged a second question and saved it twice. Now the
 browser sends a client_question_id. The first request claims it (asked), the
 answer moves it to answered with the response kept, and a retry with the same id
 gets that response back with no new charge and no new chat turn. A failed answer
-frees the id so it can be asked again; a claim abandoned by a crash is taken
+lets that question retry immediately; a claim abandoned by a crash is taken
 over once it is stale; a second request while the first is still being answered
 is refused.
 """
