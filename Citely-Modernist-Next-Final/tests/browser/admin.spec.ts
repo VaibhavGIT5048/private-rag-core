@@ -695,11 +695,11 @@ test("an account's panel shows what it has used, and Reset limits gives it back"
   const drawer = page.getByRole('complementary', {name: 'Account member@example.org'});
   await expect(drawer).toContainText('2 in total · 1 today');            // uploads
   await expect(drawer).toContainText('4 in total · 2 today');            // questions
-  page.once('dialog', d => d.accept());
+  page.once('dialog', d => d.accept('Support review'));
   await drawer.getByRole('button', {name: 'Reset limits'}).click();
   await expect(drawer.locator('.adm-note')).toContainText('Limits reset: their uploads and questions are back.');
   await expect(drawer.locator('.adm-note')).toContainText("shared daily limit only leaves 3 questions for everyone");
-  expect(api.log.some(r => r.path === '/admin/users/u-mem/reset-usage' && r.method === 'POST')).toBe(true);
+  expect(api.log.find(r => r.path === '/admin/users/u-mem/reset-usage' && r.method === 'POST')?.body?.reason).toBe('Support review');
   await expect(drawer).toContainText('0 in total');
 });
 
@@ -715,23 +715,28 @@ test('Limits: reset one account by email', async ({page}) => {
   await card.getByRole('button', {name: 'Reset their limits'}).click();
   await expect(card.locator('.adm-note').first()).toHaveText('The admin account has no limits to reset.');
   expect(api.log.filter(r => r.path.endsWith('/reset-usage'))).toHaveLength(0);
-  page.once('dialog', d => d.accept());
+  page.once('dialog', d => d.accept('Account correction'));
   await card.getByLabel('Email address of the account to reset').fill('Member@Example.org');
   await card.getByRole('button', {name: 'Reset their limits'}).click();
   await expect(card.locator('.adm-note').first()).toContainText('Reset for member@example.org: 2 uploads and 4 questions given back.');
-  expect(api.log.filter(r => r.path === '/admin/users/u-mem/reset-usage')).toHaveLength(1);
+  expect(api.log.filter(r => r.path === '/admin/users/u-mem/reset-usage').map(r => r.body?.reason)).toEqual(['Account correction']);
 });
 
 test("Limits: clear today's shared count", async ({page}) => {
   const api = await adminApi(page);
-  await page.route(/\/admin\/limits\/reset-today$/, route => route.fulfill({status: 200, contentType: 'application/json', headers: {'Access-Control-Allow-Origin': '*'},
-    body: JSON.stringify({cleared: {question: 7, upload: 1}, shared: {question: {used: 0, limit: 10, left: 10}, upload: {used: 0, limit: 3, left: 3}}})}));
+  const reasons: string[] = [];
+  await page.route(/\/admin\/limits\/reset-today$/, route => {
+    reasons.push(route.request().postDataJSON()?.reason);
+    return route.fulfill({status: 200, contentType: 'application/json', headers: {'Access-Control-Allow-Origin': '*'},
+    body: JSON.stringify({cleared: {question: 7, upload: 1}, shared: {question: {used: 0, limit: 10, left: 10}, upload: {used: 0, limit: 3, left: 3}}})});
+  });
   await signedIn(page);
   await page.goto('admin/#this/limits');
   const card = page.getByRole('region', {name: 'Reset one account'});
-  page.once('dialog', d => d.accept());
+  page.once('dialog', d => d.accept('Daily pool correction'));
   await card.getByRole('button', {name: "Clear today's shared count"}).click();
   await expect(card.getByText("Today's shared count is cleared (it was 7 questions and 1 upload)")).toBeVisible();
+  expect(reasons).toEqual(['Daily pool correction']);
   void api;
 });
 

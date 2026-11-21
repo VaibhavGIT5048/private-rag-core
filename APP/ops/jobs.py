@@ -72,11 +72,11 @@ class JobStore:
         return self.create_once(owner_id, filename, None)[0]
 
     def create_once(self, owner_id: str, filename: str, client_key: str | None, *,
-                    usage_day: str | None = None, destination: tuple[str | None, str | None] = (None, None),
+                    destination: tuple[str | None, str | None] = (None, None),
                     reservation_id: str | None = None, job_id: str | None = None, admit=None) -> tuple[Job, bool]:
         """Returns (job, created). With a client_key this owner already used, returns that job instead, unless it
         failed (a retry of a failed upload is a genuine new attempt). A unique index keeps two requests with one key,
-        arriving together, to one job. `usage_day` is the day the upload was counted on, so it can be given back; `reservation_id`
+        arriving together, to one job. `reservation_id`
         is the storage the upload holds, so every exit of the job can give it back. `job_id` lets the caller choose the id (it keys the
         upload's ledger entry). `admit(conn)` runs inside the transaction that inserts the job, just before the insert, and may
         raise to refuse the upload: a check and the job it allows are one step."""
@@ -93,8 +93,8 @@ class JobStore:
             with db._connect() as conn:
                 if admit is not None:
                     admit(conn)
-                conn.execute("INSERT INTO ingest_jobs (id, owner_id, filename, client_key, status, usage_day, created_at, updated_at, space_id, folder_id, reservation_id) "
-                             "VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?)", (job_id, owner_id, filename, client_key, usage_day, now, now, *destination, reservation_id))
+                conn.execute("INSERT INTO ingest_jobs (id, owner_id, filename, client_key, status, created_at, updated_at, space_id, folder_id, reservation_id) "
+                             "VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)", (job_id, owner_id, filename, client_key, now, now, *destination, reservation_id))
                 return Job.from_row(_row(conn, job_id)), True
         except db.IntegrityError:          # the same key, created a moment ago by a request arriving together
             existing = self._live_with_key(owner_id, client_key) if client_key else None
@@ -146,8 +146,8 @@ def _fail_and_refund(row) -> bool:
     with db._connect() as conn:
         moved = conn.execute("UPDATE ingest_jobs SET status = 'failed', error = ?, updated_at = ? "
                              "WHERE id = ? AND status IN ('queued', 'running')", (INTERRUPTED, time.time(), row["id"])).rowcount
-    if moved == 1 and row["usage_day"]:
-        db.release_usage(row["owner_id"], "upload", day=row["usage_day"])
+        if moved == 1:
+            db.finish_interrupted_upload(conn, row["tenant_id"], row["id"])
     if moved == 1 and row["reservation_id"]:
         db.release_reservation(row["reservation_id"])
     return moved == 1

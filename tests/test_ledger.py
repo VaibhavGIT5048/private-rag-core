@@ -287,12 +287,10 @@ class Reserving(Ledger):
             self.assertFalse(done.wait(1.0), "the locked workspace must wait for its lock")
         self.assertTrue(done.wait(10))
 
-    def test_the_two_ledger_locks_are_the_only_two_argument_ones_and_their_namespaces_are_not_the_writer_lock(self):
+    def test_the_three_ledger_locks_are_the_only_two_argument_ones_and_their_namespaces_are_not_the_writer_lock(self):
         source = (ROOT / "APP" / "db.py").read_text()
-        # the workspace lock and (T3.2.5) the per-user lock of the concurrency cap: each passes its own namespace
-        self.assertEqual(len(re.findall(r"pg_advisory_xact_lock\(\?, ", source)), 2)
-        self.assertNotIn(db.LEDGER_LOCK_NS, (1, db.LEDGER_USER_LOCK_NS))       # 1 is the one-writer lock in _pg_transaction
-        self.assertNotEqual(db.LEDGER_USER_LOCK_NS, 1)
+        self.assertEqual(len(re.findall(r"pg_advisory_xact_lock\(\?, ", source)), 3)
+        self.assertEqual(len({1, db.LEDGER_LOCK_NS, db.LEDGER_USER_LOCK_NS, db.LEDGER_POOL_LOCK_NS}), 4)
 
 
 @needs_server
@@ -512,24 +510,29 @@ class TheBalance(Ledger):
 @needs_server
 class Backfill(Ledger):
     def counters(self):
+        from APP.accounts import usage
+
         with db._connect(owner=True) as conn:
-            conn.execute("INSERT INTO usage_totals (owner_id, kind, used) VALUES (?, 'upload', 3), (?, 'question', 7), (?, 'question', 2)",
-                         (self.a, self.a, self.b))
+            conn.execute("INSERT INTO usage_account_daily (owner_id, day, kind, used) VALUES "
+                         "(?, ?, 'upload', 3), (?, ?, 'question', 7), (?, ?, 'question', 2)",
+                         (self.a, usage.today(), self.a, usage.today(), self.b, usage.today()))
 
     def backfilled(self):
         return rows("SELECT workspace_id, feature, charged_units, charged_credits, state, user_id, request_id, adjust_reason "
                     "FROM ledger_entries WHERE request_id LIKE 'backfill-3.2:%' ORDER BY workspace_id, feature")
 
-    def test_each_account_gets_one_adjustment_per_kind_in_its_personal_workspace_matching_usage_totals(self):
+    def test_each_accounts_current_day_imports_one_adjustment_per_kind(self):
+        from APP.accounts import allowance
+
         self.counters()
         db.init_db()
         found = self.backfilled()
         self.assertEqual(sorted(found), sorted([
-            (self.a, "upload", 3, 0, "settled", self.a, f"backfill-3.2:{self.a}:upload", "backfill 3.2"),
-            (self.a, "question", 7, 0, "settled", self.a, f"backfill-3.2:{self.a}:question", "backfill 3.2"),
-            (self.b, "question", 2, 0, "settled", self.b, f"backfill-3.2:{self.b}:question", "backfill 3.2")]))
-        since = datetime.now(timezone.utc) - timedelta(days=1)
-        self.assertEqual(db.ledger_balance(self.a, since, feature="question"), {"units": 7, "credits": 0})
+            (self.a, "upload", 3, 0, "settled", self.a, f"backfill-3.2:{self.a}:upload", "backfill 3.2 cut-over"),
+            (self.a, "question", 7, 700, "settled", self.a, f"backfill-3.2:{self.a}:question", "backfill 3.2 cut-over"),
+            (self.b, "question", 2, 200, "settled", self.b, f"backfill-3.2:{self.b}:question", "backfill 3.2 cut-over")]))
+        since = allowance.windows()["day_start"]
+        self.assertEqual(db.ledger_balance(self.a, since, feature="question"), {"units": 7, "credits": 700})
         self.assertEqual(db.ledger_balance(self.a, since, feature="upload"), {"units": 3, "credits": 0})
 
     def test_a_second_run_adds_nothing_and_does_not_follow_a_counter_that_moved(self):
@@ -537,7 +540,7 @@ class Backfill(Ledger):
         db.init_db()
         first = self.backfilled()
         with db._connect(owner=True) as conn:
-            conn.execute("UPDATE usage_totals SET used = 99 WHERE owner_id = ? AND kind = 'question'", (self.a,))
+            conn.execute("UPDATE usage_account_daily SET used = 99 WHERE owner_id = ? AND kind = 'question'", (self.a,))
         db.init_db()
         db.init_db()
         self.assertEqual(self.backfilled(), first)
@@ -548,8 +551,11 @@ class Backfill(Ledger):
         self.assertEqual(rows("SELECT COUNT(*) FROM ledger_entries"), [(0,)])
 
     def test_a_counter_of_a_deleted_account_with_no_workspace_is_not_carried(self):
+        from APP.accounts import usage
+
         with db._connect(owner=True) as conn:
-            conn.execute("INSERT INTO usage_totals (owner_id, kind, used) VALUES ('ghost-without-workspace', 'upload', 4)")
+            conn.execute("INSERT INTO usage_account_daily (owner_id, day, kind, used) VALUES "
+                         "('ghost-without-workspace', ?, 'upload', 4)", (usage.today(),))
         db.init_db()
         self.assertEqual(rows("SELECT COUNT(*) FROM ledger_entries"), [(0,)])
 
@@ -628,12 +634,17 @@ class TheEmbeddingBudget(Rls):
     def test_reset_today_leaves_the_embedding_budget_alone_and_still_clears_the_shared_counts(self):
         budget = emb._DailyTokenLedger()
         self.assertTrue(budget.reserve(self.DAY, 100, 1000))
+        from APP.accounts import allowance, usage
+
         with db._connect(owner=True) as conn:
-            conn.execute("INSERT INTO usage_daily (day, kind, used) VALUES (?, 'question', 4)", (self.DAY,))
-        before = db.reset_daily_usage(self.DAY)
-        self.assertEqual(before, {"question": 4})
+            conn.execute("INSERT INTO usage_daily (day, kind, used) VALUES (?, 'question', 4)", (usage.today(),))
+        entry = db.ledger_reserve(self.a, self.a, "question", "pool-spend", 0, 1, 400, 60, pool_limits=(1000, 500))
+        db.ledger_settle(entry["id"], 1, 400, 0, 0, 0, False)
+        before = db.ledger_reset_allowance(self.a, actor=self.a, reason="test reset", key="once", site=True)
+        self.assertEqual(before, {"question": 400, "upload": 0})
         self.assertEqual(budget.used(self.DAY), 100)
-        self.assertEqual(rows("SELECT COUNT(*) FROM usage_daily WHERE day = ?", (self.DAY,)), [(0,)])
+        self.assertEqual(db.ledger_pool_usage(allowance.windows()["day_start"])["site"]["question"], 0)
+        self.assertEqual(rows("SELECT used FROM usage_daily WHERE kind = 'question'"), [(4,)])
         self.assertFalse(budget.reserve(self.DAY, 901, 1000))                       # the guard still sees the 100 already spent
         self.assertTrue(budget.reserve(self.DAY, 900, 1000))
 

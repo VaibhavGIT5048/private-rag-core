@@ -292,6 +292,9 @@ class ServiceModeIsEnteredOnlyWhereAllowed(unittest.TestCase):
                "list_plans", "update_plan", "workspace_overrides", "admin_ledger",     # the admin console (T3.2.7): plans, overrides and the ledger are gated tables nobody's request may read; update_plan is the one writer of a plan's values, the others are read-only
                "ledger_reserve", "ledger_mark_paid", "ledger_settle", "ledger_release", "ledger_expire", "ledger_adjust", "ledger_refund",
                "ledger_balance", "ledger_entry", "workspace_state", "workspace_plan_id", "ledger_attempts",
+               "ledger_pool_usage",       # aggregate the platform pool and, when supplied, one user's own share
+               "ledger_reset_allowance",  # the admin-only audited adjustment of plan allowances or the global pool
+               "finish_interrupted_upload",  # the owning upload job finishes its own ledger entry in the same transaction
                "workspace_summary",     # T3.2.5: a read-only join of one workspace's id, name, kind and plan name for GET /workspace/allowance, after the route authorized the request in that workspace
                "reserve_storage",
                "workspace_holdings"}  # workspace_holdings (T3.2.6b1): a read-only count of a workspace's documents, pages and live upload jobs; the jobs are private to each member, so the count needs service mode; two numbers come out. reserve_storage (T3.2.6): creates a team's storage row, which no member's own id names; the other storage moves run under the workspace rules. The ledger (T3.2.2); the one state mover, _ledger_move, runs inside their transactions; workspace_state reads workspaces.state (T3.2.4)

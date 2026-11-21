@@ -33,7 +33,6 @@ class Context:
     user_id: str | None
     request_id: str
     call_seq: int = 0
-    enforce_caps: bool = False                  # the plan's request caps (T3.2.5) apply: a workspace whose entitlements are enforced
     document_ids: tuple = ()                    # the documents a question names, recorded on its entry and counted per document
 
 
@@ -41,9 +40,10 @@ class Refused(Exception):
     """A paid call that may not go out. `key` is a limit key from db.LedgerLimitReached, or one of workspace_closed,
     workspace_suspended, workspace_provisioning, workspace_unknown, expired, in_progress, replay, policy."""
 
-    def __init__(self, key: str, detail: str = "", *, retry_after_seconds: int = 0, used: int = 0, limit: int = 0):
+    def __init__(self, key: str, detail: str = "", *, retry_after_seconds: int = 0, used: int = 0, limit: int = 0, public_detail: str | None = None):
         super().__init__(detail or key)
         self.key, self.retry_after_seconds, self.used, self.limit = key, retry_after_seconds, used, limit
+        self.public_detail = public_detail
 
 
 def policy_check(ctx: Context, feature: str, model) -> None:
@@ -80,7 +80,7 @@ class Call:
 
 @contextmanager
 def call(ctx: Context, feature: str, *, model: str | None = None, units: int = 1, points: int, min_points: int | None = None,
-         ttl_seconds: int = 600, now: datetime | None = None):
+         ttl_seconds: int = 600, now: datetime | None = None, site_limited: bool = False):
     """`min_points` lets the reservation shrink to the room left in the plan's windows, never below it (db.ledger_reserve
     min_credits); a feature charged zero always has a minimum of 0."""
     now = now or datetime.now(timezone.utc)
@@ -92,15 +92,21 @@ def call(ctx: Context, feature: str, *, model: str | None = None, units: int = 1
         charged = charge_points(feature, points)
         entry = db.ledger_reserve(ctx.workspace_id, ctx.user_id, feature, ctx.request_id, ctx.call_seq, units,
                                   charged, ttl_seconds, model=model, now=now,
-                                  limits=allowance.limits_for(ctx.workspace_id, feature, now, rates=ctx.enforce_caps,
+                                  limits=allowance.limits_for(ctx.workspace_id, feature, now, rates=True,
                                                               document_ids=ctx.document_ids),
                                   min_credits=None if min_points is None else (min_points if charged else 0),
-                                  document_ids=ctx.document_ids)
+                                  document_ids=ctx.document_ids, pool_limits=allowance.pool_limits(feature) if site_limited else None)
     except db.LedgerLimitReached as full:
         reset = "week_reset" if full.key == "credits_per_week" else "day_reset"
         wait = full.retry_after_seconds or (CONCURRENT_RETRY_SECONDS if full.key == "concurrent"
                                             else math.ceil((allowance.windows(now)[reset] - now).total_seconds()))
-        raise Refused(full.key, str(full), retry_after_seconds=wait, used=full.used, limit=full.limit) from full
+        public_detail = None
+        if full.pool_scope:
+            from APP.accounts.usage import MESSAGES
+
+            public_detail = MESSAGES[(feature, full.pool_scope)]
+        raise Refused(full.key, str(full), retry_after_seconds=wait, used=full.used, limit=full.limit,
+                      public_detail=public_detail) from full
 
     handle = Call(entry, replay=entry["state"] != "reserved", now=now, joined=not entry["created"])
     if handle.replay:
@@ -114,9 +120,9 @@ def call(ctx: Context, feature: str, *, model: str | None = None, units: int = 1
             figures = handle._settled
             charged = entry["reserved_credits"] if figures["charged_points"] is None else figures["charged_points"]
             _moved(db.ledger_settle(entry["id"], units, charged, figures["input_tokens"], figures["output_tokens"],
-                                    figures["micro_usd"], figures["measured"]), entry, feature, "settle")
+                                    figures["micro_usd"], figures["measured"], measured_pool=figures["charged_points"] is not None), entry, feature, "settle")
         elif handle._paid:
-            _moved(db.ledger_settle(entry["id"], entry["reserved_units"], entry["reserved_credits"], 0, 0, 0, False),
+            _moved(db.ledger_settle(entry["id"], entry["reserved_units"], entry["reserved_credits"], 0, 0, 0, False, measured_pool=False),
                    entry, feature, "settle")
         elif not handle.joined and not _paid_by_another(entry):
             _moved(db.ledger_release(entry["id"], "failed before the call"), entry, feature, "release")
@@ -128,7 +134,7 @@ def call(ctx: Context, feature: str, *, model: str | None = None, units: int = 1
     figures = handle._settled
     charged = entry["reserved_credits"] if figures["charged_points"] is None else figures["charged_points"]
     _moved(db.ledger_settle(entry["id"], units, charged, figures["input_tokens"], figures["output_tokens"], figures["micro_usd"],
-                            figures["measured"]), entry, feature, "settle")
+                            figures["measured"], measured_pool=figures["charged_points"] is not None), entry, feature, "settle")
 
 
 def _paid_by_another(entry: dict) -> bool:

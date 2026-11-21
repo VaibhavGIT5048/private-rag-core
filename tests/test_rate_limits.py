@@ -1,6 +1,5 @@
 """Epic 03, story 3.2, T3.2.5 (docs/EPIC3-3.2-DESIGN.md sections 6 and 15.2 items 6 to 8): questions per hour, questions per document
-and concurrent questions, counted from the ledger inside the reservation, for workspaces whose plan is enforced (team workspaces now;
-personal ones at the cut-over).
+and concurrent questions, counted from the ledger inside the reservation, for all workspaces.
 
 Three layers: the reservation (db.ledger_reserve with the limits from allowance.limits_for, real PostgreSQL, service mode off), the
 gateway (the refusal it raises), and the routes (the one refusal body, nothing charged or left reserved)."""
@@ -139,11 +138,12 @@ class QuestionsPerHour(Caps):
         results = self.race([lambda i=i: self.reserve(f"par{i}") for i in range(20)])
         self.assertEqual((results.count("granted"), results.count("questions_per_hour")), (18, 2))
 
-    def test_a_personal_workspace_is_not_limited_by_the_hour_before_the_cut_over(self):
-        # Callers pass rates=False for a workspace the entitlements do not govern yet (usage.enforces_entitlements)
-        for i in range(25):
-            self.finished(f"free{i}", rates=False, now=NOW - timedelta(minutes=1))
-        self.assertEqual(self.count(), 25)
+    def test_a_personal_workspace_has_the_same_hour_cap_as_a_team(self):
+        # The cut-over makes the same entitlements apply to every workspace.
+        for i in range(20):
+            self.finished(f"free{i}", now=NOW - timedelta(minutes=1))
+        self.assertEqual(self.refused("next").key, "questions_per_hour")
+        self.assertEqual(self.count(), 20)
 
 
 @needs_server
@@ -256,9 +256,9 @@ class ConcurrentQuestions(Caps):
         self.assertEqual(self.refused("in-the-team", workspace=TEAM, user=self.a).key, "concurrent")
         self.assertEqual(self.reserve("someone-else", workspace=TEAM, user=self.b)["state"], "reserved")
 
-    def test_a_personal_workspace_is_not_capped_before_the_cut_over(self):
-        self.reserve("first", rates=False)
-        self.assertEqual(self.reserve("second", rates=False)["state"], "reserved")
+    def test_a_personal_workspace_enforces_its_concurrency_cap(self):
+        self.reserve("first")
+        self.assertEqual(self.refused("second").key, "concurrent")
 
     def test_the_two_locks_are_in_their_own_namespaces_and_the_user_lock_comes_first(self):
         self.assertNotIn(db.LEDGER_USER_LOCK_NS, (1, db.LEDGER_LOCK_NS))
@@ -269,8 +269,8 @@ class ConcurrentQuestions(Caps):
 
 @needs_server
 class TheGatewayRefusal(Caps):
-    def ctx(self, request_id, *, workspace=None, user=None, docs=(), enforce=True):
-        return gateway.Context(workspace or self.a, user or self.a, request_id, 0, enforce_caps=enforce, document_ids=tuple(docs))
+    def ctx(self, request_id, *, workspace=None, user=None, docs=()):
+        return gateway.Context(workspace or self.a, user or self.a, request_id, 0, document_ids=tuple(docs))
 
     def open(self, request_id, **kw):
         with gateway.call(self.ctx(request_id, **kw), "question", points=10, ttl_seconds=600, now=NOW) as call:
@@ -299,14 +299,15 @@ class TheGatewayRefusal(Caps):
         self.assertEqual((caught.exception.key, caught.exception.retry_after_seconds), ("concurrent", 5))
         self.assertEqual(self.count(), 1, "the refused request was never charged and reserved nothing")
 
-    def test_a_call_that_does_not_enforce_the_caps_ignores_them(self):
+    def test_a_personal_gateway_call_enforces_the_caps_without_a_toggle(self):
         self.reserve("busy")
-        with gateway.call(self.ctx("next", enforce=False), "question", points=10, ttl_seconds=600, now=NOW) as call:
-            call.settle(charged_points=10)
-        self.assertEqual(self.count(), 2)
+        with self.assertRaises(gateway.Refused) as caught:
+            self.open("next")
+        self.assertEqual(caught.exception.key, "concurrent")
+        self.assertEqual(self.count(), 1)
 
-    def test_the_document_ids_are_recorded_on_the_entry_whether_or_not_the_caps_are_enforced(self):
-        self.open("noted", docs=[DOC_X, DOC_Y], enforce=False)
+    def test_the_document_ids_are_recorded_on_the_entry(self):
+        self.open("noted", docs=[DOC_X, DOC_Y])
         self.assertEqual(rows("SELECT document_ids FROM ledger_entries WHERE request_id = 'noted'"), [([DOC_X, DOC_Y],)])
 
 
@@ -412,10 +413,11 @@ class TheRoutesRefuseInOneBody(RouteBase):
         r = self.client.post("/query", headers={**self.headers(self.frank), "X-Citely-Workspace": TEAM}, json=body)
         self.assertEqual(r.status_code, 200, r.text)
 
-    def test_a_personal_workspace_keeps_its_old_behaviour_whatever_the_new_caps_say(self):
+    def test_personal_routes_enforce_the_same_caps_as_team_routes(self):
         self.filler(25, workspace=self.member["id"], user=self.member["id"], minutes=1)
         self.filler(1, state="reserved", workspace=self.member["id"], user=self.member["id"])
-        self.assertEqual(self.ask().status_code, 200)
+        self.assert_refusal(self.ask(), "concurrent")
+        self.service.answer.assert_not_called()
 
     def test_a_question_that_fits_is_recorded_with_its_documents(self):
         self.assertEqual(self.ask_team().status_code, 200)

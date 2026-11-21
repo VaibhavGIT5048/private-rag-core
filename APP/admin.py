@@ -22,6 +22,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse
 from typing import Literal
+from uuid import UUID, uuid4
 
 from pydantic import BaseModel, Field
 
@@ -156,9 +157,12 @@ def user_detail(user_id: str) -> dict:
     user.update(presence.describe(user))
     events = [_event(e) for e in db.list_events(user_id=user_id, limit=100)]
     browsers = [dict(b) for b in db.list_trusted_browsers(user_id)]
-    counts = db.usage_counts(user_id, usage.today())
-    return {"user": user, **detail, "trusted_browsers": browsers, "events": events,
-            "usage": {"total": counts["account"], "today": counts["account_today"]}}
+    windows = allowance.windows()
+    usage_counts = {
+        period: {kind: db.ledger_balance(user_id, windows[start], feature=kind)["units"] for kind in ("upload", "question")}
+        for period, start in (("total", "week_start"), ("today", "day_start"))
+    }
+    return {"user": user, **detail, "trusted_browsers": browsers, "events": events, "usage": usage_counts}
 
 
 class StatusChange(BaseModel):
@@ -218,31 +222,36 @@ def send_password_reset(user_id: str, request: Request, admin=Depends(require_ad
     return {"id": user_id, "sent_to": user["email"]}
 
 
+class AllowanceReset(BaseModel):
+    reason: str = Field(min_length=1, max_length=entitlements.REASON_MAX)
+    operation_id: UUID | None = None
+
+
+def _reason(body: AllowanceReset) -> str:
+    reason = body.reason.strip()
+    if not reason:
+        raise HTTPException(status_code=422, detail="A reason is required.")
+    return reason
+
+
 @router.post("/users/{user_id}/reset-usage")
-def reset_usage(user_id: str, request: Request, admin=Depends(require_admin)) -> dict:
-    """Gives one account its uploads and questions back (everything it has
-    used, in total and today), without touching anyone else's."""
+def reset_usage(user_id: str, body: AllowanceReset, admin=Depends(require_admin)) -> dict:
     user = db.get_user_by_id(user_id)
     if user is None:
         raise HTTPException(status_code=404, detail="User not found.")
-    cleared = db.reset_user_usage(user_id, usage.today())
-    activity.record("admin.usage_reset", request=request, user=admin, detail={"target": user["email"], **{f"{k}_{kind}": n for k, d in cleared.items() for kind, n in d.items()}})
+    cleared = db.ledger_reset_allowance(user_id, actor=admin["id"], reason=_reason(body), key=str(body.operation_id or uuid4()))
     return {"id": user_id, "email": user["email"], "cleared": cleared, "shared": _shared_today()}
 
 
 def _shared_today() -> dict:
-    """The site-wide daily limits as they stand: used and left today, per kind."""
-    lim, used = usage.limits(), db.usage_counts("", usage.today())["daily"]
-    return {kind: {"used": used.get(kind, 0), "limit": lim[kind]["daily"], "left": max(0, lim[kind]["daily"] - used.get(kind, 0))}
-            for kind in (usage.UPLOAD, usage.QUESTION)}
+    used = db.ledger_pool_usage(allowance.windows()["day_start"])["site"]
+    return {kind: {"used": used[kind], "limit": limit, "left": max(0, limit - used[kind])}
+            for kind, limit in allowance.SITE_DAILY_LIMITS.items()}
 
 
 @router.post("/limits/reset-today")
-def reset_today(request: Request, admin=Depends(require_admin)) -> dict:
-    """Clears today's site-wide count (shared by everyone), so the daily limit
-    starts again from zero. Accounts' own counts are untouched."""
-    before = db.reset_daily_usage(usage.today())
-    activity.record("admin.daily_reset", request=request, user=admin, detail={f"{k}_before": n for k, n in before.items()})
+def reset_today(body: AllowanceReset, admin=Depends(require_admin)) -> dict:
+    before = db.ledger_reset_allowance(admin["id"], actor=admin["id"], reason=_reason(body), key=str(body.operation_id or uuid4()), site=True)
     return {"cleared": before, "shared": _shared_today()}
 
 
@@ -414,7 +423,7 @@ def get_limits() -> dict:
     saved = db.get_setting(usage.SETTING_KEY)
     return {"limits": usage.settings(), "defaults": usage.defaults(), "saved": saved is not None,
             "max_upload_mb_cap": MAX_SAMPLE_BYTES // (1024 * 1024),
-            "storage_default_mb": usage.storage_limit_bytes() / (1024 * 1024)}
+            "storage_default_mb": originals.ORIGINALS_MAX_BYTES_PER_OWNER / (1024 * 1024)}
 
 
 @router.put("/limits")
@@ -424,7 +433,7 @@ def put_limits(body: Limits, request: Request, admin=Depends(require_admin)) -> 
     changed = {k: [before.get(k), v] for k, v in after.items() if before.get(k) != v}
     activity.record("admin.limits_changed", request=request, user=admin, detail={k: f"{a} → {b}" for k, (a, b) in changed.items()} or None)
     return {"limits": after, "defaults": usage.defaults(), "saved": True, "max_upload_mb_cap": MAX_SAMPLE_BYTES // (1024 * 1024),
-            "storage_default_mb": usage.storage_limit_bytes() / (1024 * 1024)}
+            "storage_default_mb": originals.ORIGINALS_MAX_BYTES_PER_OWNER / (1024 * 1024)}
 
 
 # --------------------------------------------------------------------------- #

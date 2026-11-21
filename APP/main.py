@@ -382,9 +382,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         logger.info("shutdown_complete")
 
 
-# Questions the system could not answer are given back, up to this many per account per day.
-FREE_UNANSWERED_PER_DAY = 5
-
 # ---- the question meter (Epic 03, story 3.2, T3.2.4; contract in docs/EPIC3-3.2-API.md) ----
 # How long a question's reservation lives: as long as its claim stays fresh (APP/db.py QUESTION_STALE_SECONDS), fixed when the app starts.
 QUESTION_RESERVATION_SECONDS = db.QUESTION_STALE_SECONDS
@@ -424,37 +421,36 @@ def _refusal_parts(refused: "gateway.Refused", workspace_id: str, now: datetime 
         "max_upload_mb": f"Files can be up to {refused.limit} MB on your plan. This one is bigger.",
         "max_pages_per_document": f"Documents can have up to {refused.limit} pages on your plan. This one has {refused.used}.",
     }.get(refused.key) or "This limit is reached for now. Try again later."
-    body = {"detail": detail, "limit_key": refused.key, "retry_after_seconds": wait,
+    body = {"detail": refused.public_detail or detail, "limit_key": refused.key, "retry_after_seconds": wait,
             "resets_at": resets.strftime("%Y-%m-%dT%H:%M:%SZ") if resets else None, "plan": db.workspace_plan_id(workspace_id) or "free"}
     headers = {"X-Citely-Limit": refused.key, **({"Retry-After": str(wait)} if wait else {})}
     return _REFUSAL_STATUS.get(refused.key, 429), body, headers
 
 
-def _open_question(workspace_id: str, user_id: str, request_key: str, document_ids: tuple = ()):
+def _open_question(workspace_id: str, user_id: str, request_key: str, document_ids: tuple, site_limited: bool):
     """Reserves a question in the gateway (up to the ceiling, shrinking to what is left but not below the floor). Returns the
     entered context manager and its call; raises gateway.Refused before anything is reserved. A retry of the same request
     after a failure is its own attempt (the next call_seq): the question claim lets only one attempt run at a time."""
     attempt = db.ledger_attempts(workspace_id, request_key)
-    ctx = gateway.Context(workspace_id, user_id, request_key, attempt, enforce_caps=usage.enforces_entitlements(workspace_id, user_id),
-                          document_ids=tuple(sorted(document_ids)))
+    ctx = gateway.Context(workspace_id, user_id, request_key, attempt, document_ids=tuple(sorted(document_ids)))
     manager = gateway.call(ctx, "question", points=credits.CEILING,
-                           min_points=credits.FLOOR, ttl_seconds=QUESTION_RESERVATION_SECONDS)
+                           min_points=credits.FLOOR, ttl_seconds=QUESTION_RESERVATION_SECONDS, site_limited=site_limited)
     return manager, manager.__enter__()
 
 
 def _end_upload(manager, error: BaseException | None) -> None:
     """Closes an upload's ledger entry: settled when the job finished (or failed after paid work started), released when it
-    failed before any paid work (the gateway decides from `error`). A manager of None (a personal workspace) does nothing."""
+    failed before any paid work (the gateway decides from `error`)."""
     if manager is not None:
         manager.__exit__(*((type(error), error, error.__traceback__) if error else (None, None, None)))
 
 
-def _workspace_upload_gate(workspace_id: str, spool_path: str, filename: str):
-    """The workspace's limits on one upload, from its entitlements (call only where usage.enforces_entitlements): file size and
+def _workspace_upload_gate(workspace_id: str, spool_path: str, filename: str, values: dict):
+    """The workspace's limits on one upload, from its entitlements : file size and
     pages of the file first, then what the workspace already holds. Raises gateway.Refused naming the limit. Returns `admit(conn)`,
     which re-checks what is held inside the transaction that creates the job, under the workspace's lock, so two uploads arriving
     together cannot both take the last place."""
-    values, size = entitlements.effective(workspace_id), os.path.getsize(spool_path)
+    size = os.path.getsize(spool_path)
     if size > values["max_upload_mb"] * 1024 * 1024:
         raise gateway.Refused("max_upload_mb", "file too big", used=size, limit=values["max_upload_mb"])
     with open(spool_path, "rb") as fh:
@@ -776,28 +772,6 @@ def create_app() -> FastAPI:
             return JSONResponse(status_code=503, content=status.model_dump())
         return status
 
-    def _reserve_or_429(user, kind: str):
-        try:
-            return usage.reserve(user, kind)
-        except db.UsageLimitReached as exc:
-            raise HTTPException(status_code=429, detail=usage.message(exc.kind, exc.scope),
-                                headers={"X-Citely-Limit": f"{exc.kind}-{exc.scope}"}) from exc
-
-    def _check_demo_document(user, raw: bytes, filename: str) -> None:
-        """Size and page limits for limited accounts, checked before any
-        parsing so an oversized document costs nothing."""
-        if not usage.is_limited(user):
-            return
-        if len(raw) > usage.max_upload_bytes():
-            raise HTTPException(status_code=413, detail=f"In the demo, files can be up to {usage.max_upload_bytes() // (1024 * 1024)} MB.")
-        try:
-            ooxml_guard.preflight(raw, filename)          # page_count opens the archive, so it is checked first
-        except ooxml_guard.UnsafeDocument as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        pages = usage.page_count(raw, filename)
-        if pages is not None and pages > usage.max_pages():
-            raise HTTPException(status_code=413, detail=f"In the demo, documents can have up to {usage.max_pages()} pages, slides or sheets. This one has {pages}.")
-
     @app.get("/workspace/allowance", dependencies=[Depends(authorized('list_documents'))])
     def workspace_allowance(current_user=Depends(get_current_user)) -> dict:
         """The allowance of the workspace this request acts in (docs/EPIC3-3.2-API.md): percentages and held counts, never points."""
@@ -929,41 +903,31 @@ def create_app() -> FastAPI:
         service = get_service(request)
         owner_id = current_user["id"]
         workspace = db._ws(owner_id)
-        limited = usage.is_limited(current_user)
         country = activity.country_of(ac.client_ip(request))
-        shared = usage.enforces_entitlements(workspace, owner_id)
-        day = reservation_id = upload_manager = upload_call = admit = None
+        reservation_id = upload_manager = None
         job_id = str(uuid4())                       # keys the upload's ledger entry and its embedding lines
         try:
-            if limited:
-                with open(spool_path, "rb") as fh:
-                    _check_demo_document(current_user, fh.read(), filename)
-            if shared:
-                earlier = job_store.live_with_key(owner_id, client_upload_id) if client_upload_id else None
-                if earlier is not None:
-                    # A retry of an upload that already arrived: report that job, whatever the limits now say about a new one.
-                    os.unlink(spool_path)
-                    return IngestJobStatus(**earlier.to_dict())
-                admit = _workspace_upload_gate(workspace, spool_path, filename)
-            day = _reserve_or_429(current_user, usage.UPLOAD)
+            earlier = job_store.live_with_key(owner_id, client_upload_id) if client_upload_id else None
+            if earlier is not None:
+                os.unlink(spool_path)
+                return IngestJobStatus(**earlier.to_dict())
+            values = entitlements.effective(workspace)
+            admit = _workspace_upload_gate(workspace, spool_path, filename, values)
             if originals.ORIGINALS_ENABLED:
                 # Before the 202, so a full storage is a real 413 and not a job that fails later.
-                cap = usage.storage_limit_bytes(workspace, owner_id)
+                cap = values["storage_mb"] * 1024 * 1024
                 try:
                     reservation_id = db.reserve_storage(workspace, "", os.path.getsize(spool_path), cap)
                 except db.StorageQuotaExceeded as exc:
                     raise gateway.Refused("storage", str(exc), limit=cap) from exc
-            if shared:
-                # One upload unit in the ledger, so uploads_per_day counts it; refused here when the day's uploads are used.
-                upload_manager = gateway.call(gateway.Context(workspace, owner_id, job_id, 0), "upload", units=1, points=0,
-                                              ttl_seconds=jobs.JOB_STALE_SECONDS)
-                upload_call = upload_manager.__enter__()
-            job, created = job_store.create_once(owner_id, filename, client_upload_id, usage_day=day, destination=destination,
+            manager = gateway.call(gateway.Context(workspace, owner_id, job_id), "upload", units=1, points=0,
+                                   ttl_seconds=jobs.JOB_STALE_SECONDS, site_limited=usage.is_limited(current_user))
+            upload_call = manager.__enter__()
+            upload_manager = manager
+            job, created = job_store.create_once(owner_id, filename, client_upload_id, destination=destination,
                                                  reservation_id=reservation_id, job_id=job_id, admit=admit)
             if not created:
                 # A retry of an upload that already arrived: report that job, ingest nothing, and don't count it twice.
-                usage.release(current_user, usage.UPLOAD, day)
-                day = None
                 if reservation_id:
                     db.release_reservation(reservation_id)
                     reservation_id = None
@@ -971,18 +935,14 @@ def create_app() -> FastAPI:
                 os.unlink(spool_path)
                 return IngestJobStatus(**job.to_dict())
         except BaseException as exc:
-            # Whatever stopped the request, nothing it took stays taken: the use, the reserved bytes, the spooled file.
             try:
-                usage.release(current_user, usage.UPLOAD, day)
+                if reservation_id:
+                    db.release_reservation(reservation_id)
             finally:
                 try:
-                    if reservation_id:
-                        db.release_reservation(reservation_id)
+                    _end_upload(upload_manager, exc)
                 finally:
-                    try:
-                        _end_upload(upload_manager, exc)
-                    finally:
-                        os.unlink(spool_path)
+                    os.unlink(spool_path)
             if isinstance(exc, gateway.Refused):
                 status, body, headers = _refusal_parts(exc, workspace)
                 return JSONResponse(status_code=status, content=body, headers=headers)
@@ -1024,8 +984,8 @@ def create_app() -> FastAPI:
                 return
             # The upload's ledger entry is marked paid just before the first paid call: the parse that reaches paid OCR, or the
             # first embedding request. Failing before that releases it.
-            mark_paid = upload_call.paid if upload_call else None
-            work = usage.track(on_paid=mark_paid, on_ocr=_record_ocr)
+            mark_paid = upload_call.paid
+            usage.track(on_paid=mark_paid, on_ocr=_record_ocr)
             try:
                 with open(spool_path, "rb") as fh:
                     payload = fh.read()
@@ -1039,20 +999,19 @@ def create_app() -> FastAPI:
                         chunk_size=INGEST_CHUNK_SIZE,
                         chunk_overlap=INGEST_CHUNK_OVERLAP,
                         quality_threshold=INGEST_QUALITY_THRESHOLD,
-                        max_pages=usage.max_pages() if limited else None,
+                        max_pages=values["max_pages_per_document"],
                         destination=(job.space_id, job.folder_id),        # from the job, so a retried upload keeps its first destination
                     )
+                _close_upload(None)
                 if not job_store.mark(job.id, jobs.SUCCEEDED, result=result.model_dump()):
                     logger.warning("ingest_finished_after_its_job_failed", job_id=job.id)
             except Exception as exc:  # noqa: BLE001 — surfaced via job.error
                 logger.exception("ingest_job_failed", job_id=job.id)
-                usage.release(current_user, usage.UPLOAD, day, work)   # given back only if no paid work had started
                 if reservation_id:
                     db.release_reservation(reservation_id)             # a no-op when ingest already gave it back
-                job_store.mark(job.id, jobs.FAILED, error=str(exc))
                 _close_upload(exc)
+                job_store.mark(job.id, jobs.FAILED, error=str(exc))
             else:
-                _close_upload(None)
                 # Recorded after the job is marked done, and never able to fail it.
                 activity.record("upload", user=current_user, country=country,
                                 detail={"kind": getattr(result, "file_type", None), "pages": getattr(result, "pages", None),
@@ -1099,7 +1058,7 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=404, detail="Job not found")
         return IngestJobStatus(**job.to_dict())
 
-    async def _finish_answer(request: Request, payload: QueryRequest, current_user, day, response: QueryResponse,
+    async def _finish_answer(request: Request, payload: QueryRequest, current_user, response: QueryResponse,
                              workspace: str, request_key: str) -> QueryResponse:
         """What happens after every answer, streamed or not: an answer the
         system couldn't give is not counted (up to a daily cap), and each
@@ -1111,13 +1070,9 @@ def create_app() -> FastAPI:
             # the question is given back and the attempt recorded for the
             # admin console. Capped per account per day, so asking things the
             # document can't answer is not a way to ask without limit.
-            # The cap is kept by the counter itself, on the day the question was charged (usage.today()).
             kind = "question.unverified" if response.answer == UNVERIFIED_ANSWER else "question.unanswered"
-            refunded = day is not None and await asyncio.to_thread(
-                db.refund_usage, current_user["id"], usage.QUESTION, day=day, cap=FREE_UNANSWERED_PER_DAY)
-            # The ledger gives back what the question was charged, once per request, with the same daily cap (per workspace).
-            await asyncio.to_thread(db.ledger_refund, workspace, request_key, reason=kind.split(".", 1)[1],
-                                    day_start=allowance.windows()["day_start"], cap=FREE_UNANSWERED_PER_DAY)
+            refunded = await asyncio.to_thread(db.ledger_refund, workspace, request_key, reason=kind.split(".", 1)[1],
+                                               day_start=allowance.windows()["day_start"], cap=allowance.MAX_UNANSWERED_REFUNDS)
             await asyncio.to_thread(activity.record, kind, request=request, user=current_user,
                                     detail={"documents": documents, "refunded": refunded})
         else:
@@ -1169,18 +1124,6 @@ def create_app() -> FastAPI:
         if payload.client_question_id is not None:
             db.finish_question(current_user["id"], payload.client_question_id, response.model_dump_json())
 
-    async def _start_question(payload: QueryRequest, current_user):
-        """Claims the question, then reserves its use. Returns (kept answer, None) for a retry, or
-        (None, day) for a new question; a refused reservation frees the claim."""
-        replay = await asyncio.to_thread(_claim_question, payload, current_user)
-        if replay is not None:
-            return replay, None
-        try:
-            return None, await asyncio.to_thread(_reserve_or_429, current_user, usage.QUESTION)
-        except BaseException:
-            await asyncio.to_thread(_forget_question, payload, current_user)
-            raise
-
     async def _refusal_response(refused: gateway.Refused, workspace: str) -> JSONResponse:
         status, body, headers = await asyncio.to_thread(_refusal_parts, refused, workspace)
         return JSONResponse(status_code=status, content=body, headers=headers)
@@ -1199,25 +1142,21 @@ def create_app() -> FastAPI:
     ) -> QueryResponse:
         service = get_service(request)
         await asyncio.to_thread(_require_owned_documents, payload, current_user)
-        # A question counts only once it is answered: the use is taken up front
-        # (so parallel requests can't exceed the limit) and given back on failure.
-        replay, day = await _start_question(payload, current_user)
+        replay = await asyncio.to_thread(_claim_question, payload, current_user)
         if replay is not None:
             return replay.model_copy(update={"request_id": getattr(request.state, "request_id", replay.request_id)})
         workspace, request_key = db._ws(current_user["id"]), _question_key(request, payload)   # the workspace authorized('ask') bound
-        work = usage.track()
+        usage.track()
         try:
             manager, call = await asyncio.to_thread(_open_question, workspace, current_user["id"], request_key,
-                                                   {payload.document_id, *payload.document_ids})
+                                                   {payload.document_id, *payload.document_ids}, usage.is_limited(current_user))
         except gateway.Refused as refused:
-            await asyncio.to_thread(usage.release, current_user, usage.QUESTION, day, work)
             await asyncio.to_thread(_forget_question, payload, current_user)
             return await _refusal_response(refused, workspace)
         try:
             response = await asyncio.to_thread(_answer_metered, manager, call, service.answer, current_user["id"], payload,
                                                x_openai_api_key, byo=bool(x_openai_api_key))
         except BaseException as exc:
-            await asyncio.to_thread(usage.release, current_user, usage.QUESTION, day, work)
             await asyncio.to_thread(_forget_question, payload, current_user)
             if isinstance(exc, gateway.Refused):
                 return await _refusal_response(exc, workspace)
@@ -1225,7 +1164,7 @@ def create_app() -> FastAPI:
             if mapped is not None:
                 raise mapped from exc
             raise
-        final = await _finish_answer(request, payload, current_user, day, response, workspace, request_key)
+        final = await _finish_answer(request, payload, current_user, response, workspace, request_key)
         await asyncio.to_thread(_remember_answer, payload, current_user, final)
         return final
 
@@ -1246,19 +1185,18 @@ def create_app() -> FastAPI:
         "limit reached" is still an ordinary 429."""
         service = get_service(request)
         await asyncio.to_thread(_require_owned_documents, payload, current_user)
-        replay, day = await _start_question(payload, current_user)
+        replay = await asyncio.to_thread(_claim_question, payload, current_user)
         if replay is not None:                  # a retry: the kept answer, as the one final event
             kept = replay.model_copy(update={"request_id": getattr(request.state, "request_id", replay.request_id)})
             line = json.dumps({"type": "done", "response": kept.model_dump(mode="json")}, ensure_ascii=False) + "\n"
             return StreamingResponse(iter([line]), media_type="application/x-ndjson",
                                      headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"})
         workspace, request_key = db._ws(current_user["id"]), _question_key(request, payload)   # the workspace authorized('ask') bound
-        work = usage.track()
+        usage.track()
         try:
             manager, call = await asyncio.to_thread(_open_question, workspace, current_user["id"], request_key,
-                                                   {payload.document_id, *payload.document_ids})
+                                                   {payload.document_id, *payload.document_ids}, usage.is_limited(current_user))
         except gateway.Refused as refused:              # before the stream starts: an ordinary HTTP refusal
-            await asyncio.to_thread(usage.release, current_user, usage.QUESTION, day, work)
             await asyncio.to_thread(_forget_question, payload, current_user)
             return await _refusal_response(refused, workspace)
         loop = asyncio.get_running_loop()
@@ -1272,7 +1210,6 @@ def create_app() -> FastAPI:
                 response = await asyncio.to_thread(_answer_metered, manager, call, service.answer, current_user["id"], payload,
                                                    x_openai_api_key, on_event, byo=bool(x_openai_api_key))
             except BaseException as exc:  # noqa: BLE001 — reported in the stream, never swallowed
-                await asyncio.to_thread(usage.release, current_user, usage.QUESTION, day, work)
                 await asyncio.to_thread(_forget_question, payload, current_user)
                 if isinstance(exc, gateway.Refused):    # after the stream started: one error line in the contract's shape
                     status, body, _ = await asyncio.to_thread(_refusal_parts, exc, workspace)
@@ -1285,7 +1222,7 @@ def create_app() -> FastAPI:
                 await events.put({"type": "error", "status": mapped.status_code if mapped else 500,
                                   "detail": mapped.detail if mapped else "Internal server error"})
                 return
-            final = await _finish_answer(request, payload, current_user, day, response, workspace, request_key)
+            final = await _finish_answer(request, payload, current_user, response, workspace, request_key)
             await asyncio.to_thread(_remember_answer, payload, current_user, final)
             await events.put({"type": "done", "response": final.model_dump(mode="json")})
 

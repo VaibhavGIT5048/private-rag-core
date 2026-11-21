@@ -14,6 +14,16 @@ from APP import db
 from APP.accounts import entitlements
 
 UTC = timezone.utc
+LEGACY_QUESTION_POINTS = 100
+MAX_UNANSWERED_REFUNDS = 5
+SITE_DAILY_LIMITS = {"question": 1000, "upload": 10}
+
+
+def pool_limits(feature: str) -> tuple[int, int] | None:
+    from APP.accounts.usage import ACCOUNT_DAY_SHARE_PERCENT
+
+    limit = SITE_DAILY_LIMITS.get(feature)
+    return None if limit is None else (limit, max(1, limit * ACCOUNT_DAY_SHARE_PERCENT // 100))
 
 
 def zone() -> ZoneInfo:
@@ -45,8 +55,7 @@ def windows(now: datetime | None = None) -> dict:
 def limits_for(workspace_id: str, feature: str, now: datetime | None = None, *, rates: bool = False, document_ids: tuple = ()) -> list:
     """The limits a new reservation of this feature must fit under, from the workspace's effective entitlements right now.
     `rates` adds, for a question, the plan's request caps (T3.2.5): questions in flight (`max_concurrent_ai`), questions in the last
-    rolling hour, and questions per named document today. Callers pass it only for a workspace whose plan is enforced
-    (usage.enforces_entitlements); the credit and upload limits above apply to every workspace as before."""
+    rolling hour, and questions per named document today. The gateway always requests these caps."""
     now = now or datetime.now(UTC)
     values, w = entitlements.effective(workspace_id), windows(now)
     out = [db.LedgerLimit("credits_per_day", "credits", values["credits_per_day"], w["day_start"]),
@@ -80,8 +89,7 @@ def _utc(when: datetime) -> str:
 def snapshot(workspace_id: str, now: datetime | None = None) -> dict:
     """What GET /workspace/allowance returns (docs/EPIC3-3.2-API.md): the workspace, its plan, the day and week question meters as
     whole percentages (rounded down, 0 to 100; None when the plan has no limit), what it holds against its limits, and storage in
-    whole megabytes (rounded up). Read-only: derived from the ledger and entitlements on every call. Personal workspaces show their
-    entitlements too, though those are not enforced for them until the cut-over. Call inside the request's workspace binding."""
+    whole megabytes (rounded up). Read-only: derived from the ledger and entitlements on every call. Call inside the request's workspace binding."""
     now = now or datetime.now(UTC)
     summary = db.workspace_summary(workspace_id)
     if summary is None:

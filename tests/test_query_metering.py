@@ -316,12 +316,11 @@ class TheLedgerIsGivenBack(Metering):
         self.assertEqual(self.charged(), 0)
 
     def test_the_refund_is_capped_per_day_like_the_old_counter(self):
-        from APP.main import FREE_UNANSWERED_PER_DAY
         self.text = LIMITED_CONTEXT
         self.records = [("answer", 1000, 100, True)]                          # 40 points each: the day never fills
-        for _ in range(FREE_UNANSWERED_PER_DAY + 1):
+        for _ in range(allowance.MAX_UNANSWERED_REFUNDS + 1):
             self.assertEqual(self.ask().status_code, 200)
-        self.assertEqual(len([e for e in self.entries(self.member["id"]) if e["adjust_reason"] == "unanswered"]), FREE_UNANSWERED_PER_DAY)
+        self.assertEqual(len([e for e in self.entries(self.member["id"]) if e["adjust_reason"] == "unanswered"]), allowance.MAX_UNANSWERED_REFUNDS)
         self.assertEqual(self.charged(), 40, "the sixth unanswered question stays charged")
 
     def test_an_answered_question_is_not_refunded(self):

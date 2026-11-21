@@ -273,10 +273,16 @@ class TheFileLimits(LimitBase):
         self.refused(r, 413, "max_pages_per_document", "Documents can have up to 2 pages on your plan. This one has 3.")
         self.assert_left_nothing()
 
-    def test_a_document_of_exactly_max_pages_is_accepted_and_unknown_pages_pass_this_check(self):
+    def test_the_page_limit_is_applied_to_both_known_and_parsed_page_counts(self):
         db.set_override(TEAM, "max_pages_per_document", 2, "test", "a small limit")
+        parsed = self.real._load_upload_to_docs
+        self.real._load_upload_to_docs = lambda filename, raw: (parsed(filename, raw)[0][:2], "stub")
         self.assertEqual(self.finish(self.cm, self.up(self.cm, "ok.pdf", pdf_with(2)))["status"], "succeeded")
-        self.assertEqual(self.finish(self.cm, self.up(self.cm, "unknown.txt"))["status"], "succeeded")
+        self.real._load_upload_to_docs = parsed
+        unknown = self.up(self.cm, "unknown.txt")
+        self.assertEqual(unknown.status_code, 202)
+        self.assertEqual(self.finish(self.cm, unknown)["status"], "failed")
+        self.assertIn("up to 2 pages", self.finish(self.cm, unknown)["error"])
 
     def test_an_unsafe_archive_is_still_a_400_for_a_team(self):
         from APP.parsers import ooxml_guard
@@ -286,14 +292,14 @@ class TheFileLimits(LimitBase):
         self.assert_left_nothing()
 
 
-class APersonalWorkspaceKeepsTodaysLimits(LimitBase):
-    def test_the_new_limits_never_refuse_a_personal_upload_and_no_upload_unit_is_taken(self):
+class PersonalWorkspaceLimits(LimitBase):
+    def test_the_personal_plan_refuses_before_a_job_or_ledger_charge(self):
         me = self.cm["id"]
-        for key, value in (("uploads", 0), ("pages_held", 0), ("max_upload_mb", 1), ("max_pages_per_document", 1), ("uploads_per_day", 0)):
-            db.set_override(me, key, value, "test", "tiny personal limits that must not apply yet")
-        r = self.up(self.cm, "p.pdf", pdf_with(3) + b" " * MB, workspace=None)
-        self.assertEqual(self.finish(self.cm, r)["status"], "succeeded")
-        self.assertEqual(self.entries("upload", me), [], "a personal upload is not metered against the new per-day limit yet")
+        db.set_override(me, "max_upload_mb", 1, "test", "personal limit after cut-over")
+        response = self.up(self.cm, "p.pdf", pdf_with(3) + b" " * MB, workspace=None)
+        self.assertEqual(response.status_code, 413, response.text)
+        self.assertEqual(response.json()["limit_key"], "max_upload_mb")
+        self.assertEqual(self.entries("upload", me), [])
 
     def test_a_personal_upload_still_records_its_embeddings_in_the_ledger(self):
         job = self.finish(self.cm, self.up(self.cm, workspace=None))

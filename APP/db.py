@@ -783,7 +783,8 @@ _EMBEDDED_TOKENS = ("ALTER TABLE documents ADD COLUMN embedded_tokens INTEGER",)
 # The documents a question names, so questions_per_document can count them (T3.2.5). Empty for every other entry and for entries the
 # previous image writes (it omits the column).
 _LEDGER_DOCUMENTS = ("ALTER TABLE ledger_entries ADD COLUMN document_ids TEXT[] NOT NULL DEFAULT '{}'",)
-_MIGRATIONS = _MIGRATIONS + _LEDGER_DOCUMENTS + _TENANT_MIGRATIONS + _TENANT_KEYS + _TENANT_TRIGGERS + _UPLOAD_DESTINATION + _PLAN_TRIGGER + _EMBEDDED_TOKENS
+_LEDGER_POOL = ("ALTER TABLE ledger_entries ADD COLUMN pool_amount INTEGER",)
+_MIGRATIONS = _MIGRATIONS + _LEDGER_DOCUMENTS + _LEDGER_POOL + _TENANT_MIGRATIONS + _TENANT_KEYS + _TENANT_TRIGGERS + _UPLOAD_DESTINATION + _PLAN_TRIGGER + _EMBEDDED_TOKENS
 
 
 # Constraints added to tables that already exist. Idempotent. NOT VALID: rows saved before this are not re-checked, every new
@@ -817,6 +818,7 @@ _PG_CONSTRAINTS = (
              'embedding', 'upload', 'ocr', 'ocr_image', 'categorize', 'diagram', 'system', 'adjustment'));
          END IF;
        END $$""",
+    "CREATE INDEX IF NOT EXISTS idx_ledger_pool ON ledger_entries (feature, created_at) WHERE pool_amount IS NOT NULL",
 )
 
 
@@ -2749,18 +2751,20 @@ class LedgerLimit(NamedTuple):
 class LedgerLimitReached(Exception):
     """The reservation does not fit. `key` names the limit (credits_per_day, credits_per_week, uploads_per_day, questions_per_hour,
     questions_per_document, concurrent). `retry_after_seconds` is set for a rolling window (0: the caller knows the wait)."""
-    def __init__(self, key: str, used: int, limit: int, retry_after_seconds: int = 0):
+    def __init__(self, key: str, used: int, limit: int, retry_after_seconds: int = 0, *, pool_scope: str | None = None):
         super().__init__(f"{key}: {used} of {limit} used")
         self.key, self.used, self.limit, self.retry_after_seconds = key, used, limit, retry_after_seconds
+        self.pool_scope = pool_scope
 
 
 LEDGER_LOCK_NS = 0x4C45                         # the first argument of the two-argument advisory lock: never 1
 LEDGER_USER_LOCK_NS = 0x4C46                    # the per-user lock of the concurrency cap. ORDER everywhere: this one, then the workspace's
 LEDGER_FEATURES = ("question", "rewrite", "repair", "embedding", "upload", "ocr", "ocr_image", "categorize", "diagram", "system", "adjustment")
+LEDGER_POOL_LOCK_NS = 0x4C47                    # after the person and workspace locks
 LEDGER_MOVES = {("reserved", "settled"), ("reserved", "released")}
 _LEDGER_COLUMNS = ("id, workspace_id, user_id, feature, model, state, request_id, call_seq, reserved_units, reserved_credits, "
                    "charged_units, charged_credits, input_tokens, output_tokens, estimated_micro_usd, measured, paid_started_at, "
-                   "expires_at, release_reason, adjust_reason, created_at, settled_at")
+                   "expires_at, release_reason, adjust_reason, created_at, settled_at, pool_amount")
 
 
 def _ledger_count(name: str, value) -> int:
@@ -2793,9 +2797,41 @@ def _ledger_move(conn, entry_id: str, frm: str, to: str, set_sql: str, params: t
         (to, now or datetime.now(timezone.utc), *params, entry_id, frm, *guard_params)).rowcount == 1
 
 
+def _pool_lock(conn, since: datetime) -> None:
+    conn.execute("SELECT pg_advisory_xact_lock(?, hashtext(?))", (LEDGER_POOL_LOCK_NS, since.isoformat()))
+
+
+def _pool_reset_time(conn, since: datetime):
+    return conn.execute(
+        "SELECT MAX(created_at) FROM ledger_entries WHERE feature = 'adjustment' AND adjust_reason IS NOT NULL "
+        "AND LEFT(request_id, 11) = 'site-reset:' AND created_at >= ?", (since,)
+    ).fetchone()[0]
+
+
+def _pool_usage(conn, since: datetime, now: datetime, user_id: str | None = None) -> dict:
+    """The allowance day for a person, or the current site accounting window after an audited reset."""
+    reset_at = _pool_reset_time(conn, since) if user_id is None else None
+    who = "AND user_id = ?" if user_id is not None else ""
+    boundary = ">" if reset_at else ">="
+    totals = conn.execute(
+        f"SELECT feature, SUM(pool_amount) FROM ledger_entries WHERE created_at {boundary} ? AND pool_amount IS NOT NULL "
+        f"AND state <> 'released' AND (state <> 'reserved' OR paid_started_at IS NOT NULL OR expires_at > ?) "
+        f"{who} GROUP BY feature", (reset_at or since, now, *((user_id,) if user_id is not None else ()))
+    ).fetchall()
+    return {**dict.fromkeys(("question", "upload"), 0), **{row[0]: max(0, int(row[1])) for row in totals}}
+
+
+def ledger_pool_usage(since: datetime, *, user_id: str | None = None) -> dict:
+    now = datetime.now(timezone.utc)
+    with _connect() as conn:
+        _service_in(conn)
+        return {"site": _pool_usage(conn, since, now),
+                "account": _pool_usage(conn, since, now, user_id) if user_id else {}}
+
+
 def ledger_reserve(workspace_id: str, user_id: str | None, feature: str, request_id: str, call_seq: int, units: int, credits: int,
                    ttl_seconds: int, *, model: str | None = None, now=None, limits: list | None = None,
-                   min_credits: int | None = None, document_ids: tuple = ()) -> dict:
+                   min_credits: int | None = None, document_ids: tuple = (), pool_limits: tuple[int, int] | None = None) -> dict:
     """Reserves `units` and `credits` for a paid call and returns the entry. Idempotent: the same (workspace, request, call
     sequence) returns the entry that exists, whatever its state, and never a second reservation. With `limits` (LedgerLimit
     items) the new amount must also fit under each of them, summed from the ledger inside the same locked transaction, else
@@ -2830,7 +2866,9 @@ def ledger_reserve(workspace_id: str, user_id: str | None, feature: str, request
         _ledger_lock(conn, workspace_id)
         existing = conn.execute("SELECT 1 FROM ledger_entries WHERE workspace_id = ? AND request_id = ? AND call_seq = ?",
                                 (workspace_id, request_id, call_seq)).fetchone()
+        pool_amount = None
         if existing is None:
+            pool_requested = credits if feature == "question" else units
             tightest = None                                                  # (room, limit item, used): the credits limit with the least room
             for item in limits or ():
                 if item.metric == "concurrent":
@@ -2855,9 +2893,10 @@ def ledger_reserve(workspace_id: str, user_id: str | None, feature: str, request
                 column = "reserved_credits" if item.metric == "credits" else "reserved_units"
                 charged = "charged_credits" if item.metric == "credits" else "charged_units"
                 scope, args = ("AND feature = ?", (item.feature,)) if item.feature else ("", ())
+                actual_usage = "AND adjust_reason IS NULL" if item.window_seconds else ""
                 used = int(conn.execute(
                     f"SELECT CAST(COALESCE(SUM(CASE state WHEN 'reserved' THEN {column} WHEN 'settled' THEN {charged} ELSE 0 END), 0) AS bigint) "
-                    f"FROM ledger_entries WHERE workspace_id = ? AND created_at {'>' if item.window_seconds else '>='} ? {scope}",
+                    f"FROM ledger_entries WHERE workspace_id = ? AND created_at {'>' if item.window_seconds else '>='} ? {scope} {actual_usage}",
                     (workspace_id, item.since, *args)).fetchone()[0])
                 if item.window_seconds and used + amount > item.limit:
                     oldest = conn.execute(f"SELECT MIN(created_at) FROM ledger_entries WHERE workspace_id = ? AND created_at > ? "
@@ -2874,12 +2913,34 @@ def ledger_reserve(workspace_id: str, user_id: str | None, feature: str, request
                 if tightest[0] < min_credits:
                     raise LedgerLimitReached(tightest[1].key, tightest[2], tightest[1].limit)
                 credits = tightest[0]                                        # shrink to the room that is left
+            if pool_limits is not None:
+                from APP.accounts import allowance
+
+                since = allowance.windows(now)["day_start"]
+                _pool_lock(conn, since)
+                site_used = _pool_usage(conn, since, now)[feature]
+                actor_used = _pool_usage(conn, since, now, user_id)[feature] if user_id else 0
+                site_cap, actor_cap = pool_limits
+                site_room, actor_room = site_cap - site_used, actor_cap - actor_used
+                room = min(site_room, actor_room)
+                minimum = min_credits if feature == "question" and min_credits is not None else pool_requested
+                if room < minimum:
+                    scope = "daily" if site_room <= actor_room else "share"
+                    key = "credits_per_day" if feature == "question" else "uploads_per_day"
+                    used, cap = (site_used, site_cap) if scope == "daily" else (actor_used, actor_cap)
+                    raise LedgerLimitReached(key, used, cap, pool_scope=scope)
+                pool_amount = min(pool_requested, room)
+                if feature == "question":
+                    credits = min(credits, pool_amount)
+                reset_at = _pool_reset_time(conn, since)
+                if reset_at and now <= reset_at:
+                    now = reset_at + timedelta(microseconds=1)
         inserted = conn.execute(
             "INSERT INTO ledger_entries (id, workspace_id, user_id, feature, model, state, request_id, call_seq, reserved_units, "
-            "reserved_credits, expires_at, created_at, document_ids) VALUES (?, ?, ?, ?, ?, 'reserved', ?, ?, ?, ?, ?, ?, ?) "
+            "reserved_credits, expires_at, created_at, document_ids, pool_amount) VALUES (?, ?, ?, ?, ?, 'reserved', ?, ?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT (workspace_id, request_id, call_seq) DO NOTHING RETURNING id",
             (_new_id(), workspace_id, user_id, feature, model, request_id, call_seq, units, credits,
-             now + timedelta(seconds=ttl_seconds), now, list(document_ids))).fetchone()
+             now + timedelta(seconds=ttl_seconds), now, list(document_ids), pool_amount)).fetchone()
         return {**_ledger_entry(conn, workspace_id, request_id, call_seq), "created": inserted is not None}
 
 
@@ -2936,7 +2997,7 @@ def ledger_entry(entry_id: str) -> dict | None:
 
 
 def ledger_settle(entry_id: str, charged_units: int, charged_credits: int, input_tokens: int, output_tokens: int,
-                  micro_usd: int, measured: bool) -> bool:
+                  micro_usd: int, measured: bool, *, measured_pool: bool = True) -> bool:
     """reserved to settled. What is charged against the allowance is clamped to what was reserved; the actual tokens and cost are
     kept beside it. False if the entry was not reserved (already settled or released, or unknown)."""
     figures = [_ledger_count(n, v) for n, v in (("charged_units", charged_units), ("charged_credits", charged_credits),
@@ -2945,7 +3006,10 @@ def ledger_settle(entry_id: str, charged_units: int, charged_credits: int, input
         _service_in(conn)
         return _ledger_move(conn, entry_id, "reserved", "settled",
                             "charged_units = LEAST(?, reserved_units), charged_credits = LEAST(?, reserved_credits), "
-                            "input_tokens = ?, output_tokens = ?, estimated_micro_usd = ?, measured = ?", (*figures, bool(measured)))
+                            "input_tokens = ?, output_tokens = ?, estimated_micro_usd = ?, measured = ?, "
+                            "pool_amount = CASE WHEN pool_amount IS NULL THEN NULL "
+                            "WHEN feature = 'question' THEN LEAST(pool_amount, ?) ELSE LEAST(pool_amount, ?) END",
+                            (*figures, bool(measured), charged_credits if measured_pool else None, charged_units))
 
 
 def ledger_release(entry_id: str, reason: str) -> bool:
@@ -2956,6 +3020,22 @@ def ledger_release(entry_id: str, reason: str) -> bool:
     with _connect() as conn:
         _service_in(conn)
         return _ledger_move(conn, entry_id, "reserved", "released", "release_reason = ?", (reason,), guard="AND paid_started_at IS NULL")
+
+
+def finish_interrupted_upload(conn, workspace_id: str, job_id: str) -> None:
+    """Use the same paid marker as the reaper when the owning job can no longer run."""
+    _service_in(conn)
+    entry = conn.execute(
+        "SELECT id FROM ledger_entries WHERE workspace_id = ? AND request_id = ? AND call_seq = 0 AND feature = 'upload'",
+        (workspace_id, job_id),
+    ).fetchone()
+    if entry is None:
+        return
+    if not _ledger_move(conn, entry["id"], "reserved", "released", "release_reason = 'job interrupted'",
+                        guard="AND paid_started_at IS NULL"):
+        _ledger_move(conn, entry["id"], "reserved", "settled",
+                     "charged_units = reserved_units, charged_credits = reserved_credits",
+                     guard="AND paid_started_at IS NOT NULL")
 
 
 def ledger_expire(workspace_id: str | None = None, *, now=None) -> dict:
@@ -3060,16 +3140,28 @@ def workspace_state(workspace_id: str) -> str | None:
 
 
 def _backfill_ledger(conn) -> None:
-    """Each account's current used counts (usage_totals) as one settled adjustment per kind in its PERSONAL workspace, keyed
-    'backfill-3.2:<workspace>:<kind>', so a second run, or a later restart, adds nothing and never follows a counter that moved.
-    The entry's id is its key. Credits are 0: no credit weights exist before T3.2.3."""
+    """Carry only the current local week's daily counters into the new allowance, idempotently."""
+    from APP.accounts import allowance
+
+    now = datetime.now(timezone.utc)
+    tz = allowance.zone()
+    week = allowance.windows(now)["week_start"].astimezone(tz).date().isoformat()
+    today = now.astimezone(tz).date().isoformat()
     conn.execute(
-        "INSERT INTO ledger_entries (id, workspace_id, user_id, feature, state, request_id, call_seq, reserved_units, reserved_credits, "
-        "charged_units, charged_credits, adjust_reason, created_at, settled_at) "
-        "SELECT 'backfill-3.2:' || w.id || ':' || t.kind, w.id, w.id, t.kind, 'settled', 'backfill-3.2:' || w.id || ':' || t.kind, 0, "
-        "t.used, 0, t.used, 0, 'backfill 3.2', now(), now() "
-        "FROM usage_totals t JOIN workspaces w ON w.id = t.owner_id AND w.kind = 'personal' WHERE t.kind IN ('upload', 'question') "
-        "ON CONFLICT (workspace_id, request_id, call_seq) DO NOTHING")
+        "INSERT INTO ledger_entries (id, workspace_id, user_id, feature, state, request_id, call_seq, reserved_units, "
+        "reserved_credits, charged_units, charged_credits, adjust_reason, created_at, settled_at, pool_amount) "
+        "SELECT 'cutover-3.2:' || w.id || ':' || t.kind || ':' || t.day, w.id, w.id, t.kind, 'settled', "
+        "'backfill-3.2:' || w.id || ':' || t.kind, EXTRACT(ISODOW FROM CAST(t.day AS date))::integer, "
+        "t.used, CASE WHEN t.kind = 'question' THEN t.used * ? ELSE 0 END, "
+        "t.used, CASE WHEN t.kind = 'question' THEN t.used * ? ELSE 0 END, 'backfill 3.2 cut-over', "
+        "CAST(t.day AS date)::timestamp AT TIME ZONE ?, ?, "
+        "CASE WHEN t.day = ? THEN CASE WHEN t.kind = 'question' THEN t.used * ? ELSE t.used END END "
+        "FROM usage_account_daily t JOIN workspaces w ON w.id = t.owner_id AND w.kind = 'personal' "
+        "WHERE t.kind IN ('upload', 'question') AND t.day >= ? AND t.day <= ? AND t.used > 0 "
+        "ON CONFLICT (workspace_id, request_id, call_seq) DO NOTHING",
+        (allowance.LEGACY_QUESTION_POINTS, allowance.LEGACY_QUESTION_POINTS, tz.key, now, today,
+         allowance.LEGACY_QUESTION_POINTS, week, today),
+    )
 
 
 def _detach_ledger(conn, user_id: str) -> None:
@@ -3106,29 +3198,69 @@ def admin_notice_summary(since: str) -> tuple[int, Row | None, Row | None]:
         return failed, last("failed"), last("sent")
 
 
-def reset_user_usage(owner_id: str, day: str) -> dict:
-    """Gives an account its allowance back: everything it has used (in total
-    and per day) goes to zero, and what it used today is also given back to
-    the site-wide daily count it was part of. One transaction. Returns what
-    was cleared."""
-    with _immediate() as conn:
-        totals = {r["kind"]: r["used"] for r in conn.execute("SELECT kind, used FROM usage_totals WHERE owner_id = ?", (owner_id,))}
-        today = {r["kind"]: r["used"] for r in conn.execute(
-            "SELECT kind, used FROM usage_account_daily WHERE owner_id = ? AND day = ?", (owner_id, day))}
-        for kind, used in today.items():
-            conn.execute("UPDATE usage_daily SET used = MAX(used - ?, 0) WHERE day = ? AND kind = ?", (used, day, kind))
-        conn.execute("DELETE FROM usage_totals WHERE owner_id = ?", (owner_id,))
-        conn.execute("DELETE FROM usage_account_daily WHERE owner_id = ?", (owner_id,))
-    return {"total": totals, "today": today}
+def _record_allowance_adjustment(conn, workspace, reason, key, now, *, feature="adjustment", units=0, credits=0,
+                                 user_id=None, pool_amount=None, seq=0) -> None:
+    conn.execute(
+        "INSERT INTO ledger_entries (id, workspace_id, user_id, feature, state, request_id, call_seq, reserved_units, reserved_credits, "
+        "charged_units, charged_credits, adjust_reason, created_at, settled_at, pool_amount) "
+        "VALUES (?, ?, ?, ?, 'settled', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (_new_id(), workspace, user_id, feature, key, seq, units, credits, units, credits, reason, now, now, pool_amount),
+    )
 
 
-def reset_daily_usage(day: str) -> dict:
-    """Sets the site-wide count for one day back to zero; returns what it was.
-    Accounts' own counts and the Cloudflare embedding budget (its own table) are untouched."""
-    with _immediate() as conn:
-        before = {r["kind"]: r["used"] for r in conn.execute("SELECT kind, used FROM usage_daily WHERE day = ?", (day,))}
-        conn.execute("DELETE FROM usage_daily WHERE day = ?", (day,))
-    return before
+def ledger_reset_allowance(workspace: str, *, actor: str, reason: str, key: str, site: bool = False) -> dict:
+    """An audited adjustment, with the same locks as admissions. A site reset leaves plan balances unchanged."""
+    from APP.accounts import allowance
+
+    with _connect() as conn:
+        _service_in(conn)
+        _ledger_lock(conn, workspace)
+        now = datetime.now(timezone.utc)
+        windows = allowance.windows(now)
+        since = windows["day_start"]
+        _pool_lock(conn, since)
+        key = ("site-reset:" if site else "workspace-reset:") + key
+        if conn.execute("SELECT 1 FROM ledger_entries WHERE workspace_id = ? AND request_id = ? AND call_seq = 0",
+                        (workspace, key)).fetchone() is not None:
+            return {} if site else {"total": {}, "today": {}}
+        before = _pool_usage(conn, since, now) if site else None
+        _record_allowance_adjustment(conn, workspace, reason, key, datetime.now(timezone.utc))
+        _record_event_in(conn, "allowance.adjusted", user_id=actor,
+                         detail={"workspace_id": None if site else workspace, "scope": "site" if site else "workspace", "reason": reason})
+        if site:
+            return before
+
+        spent = conn.execute(
+            "SELECT feature, created_at >= ?, SUM(charged_units), SUM(charged_credits) "
+            "FROM ledger_entries WHERE workspace_id = ? AND state = 'settled' AND created_at >= ? "
+            "AND feature IN ('question', 'upload') GROUP BY 1, 2 ORDER BY 1, 2",
+            (since, workspace, windows["week_start"]),
+        ).fetchall()
+        balances = {"total": {}, "today": {}}
+        for seq, (feature, today, units, credits) in enumerate(spent, 1):
+            units, credits = max(0, int(units)), max(0, int(credits))
+            balances["total"][feature] = balances["total"].get(feature, 0) + units
+            if today:
+                balances["today"][feature] = units
+            created = now if today else since - timedelta(microseconds=1)
+            _record_allowance_adjustment(conn, workspace, reason, key, created,
+                                         feature=feature, units=-units, credits=-credits, seq=seq)
+        # Return only this person's settled share. The entries before the latest site reset
+        # still count against their own share, but reversing them must not change the site total.
+        site_reset = _pool_reset_time(conn, since)
+        boundary = site_reset or since - timedelta(microseconds=1)
+        pool_spent = conn.execute(
+            "SELECT feature, created_at > ?, SUM(pool_amount) FROM ledger_entries WHERE workspace_id = ? "
+            "AND user_id = ? AND state = 'settled' AND created_at >= ? AND pool_amount IS NOT NULL "
+            "GROUP BY 1, 2 ORDER BY 1, 2",
+            (boundary, workspace, workspace, since),
+        ).fetchall()
+        for seq, (feature, after_reset, amount) in enumerate(pool_spent, len(spent) + 1):
+            if amount > 0:
+                created = datetime.now(timezone.utc) if after_reset else since
+                _record_allowance_adjustment(conn, workspace, reason, key, created, feature=feature,
+                                             user_id=workspace, pool_amount=-int(amount), seq=seq)
+        return balances
 
 
 # --------------------------------------------------------------------------- #

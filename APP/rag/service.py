@@ -249,7 +249,7 @@ class RAGService:
         # Fail fast, before paying for parsing and embedding, when the original
         # clearly cannot be stored. The binding check is the reservation below.
         if originals.ORIGINALS_ENABLED and reservation_id is None:
-            storage_cap = usage.storage_limit_bytes(owner_id, creator_id)
+            storage_cap = usage.storage_limit_bytes(owner_id)
             committed, reserved = db.storage_usage(owner_id)
             if committed + reserved + len(raw_bytes) > storage_cap:
                 raise db.StorageQuotaExceeded(
