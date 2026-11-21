@@ -7,12 +7,14 @@ drift quietly. What the code cannot show (a provider's own retention) is marked 
 ## Upload
 
 1. **Browser** sends the file to `POST /ingest/async` on the API (`api.citelyapp.tech`, dev: `dev-api`) with the
-   user's login token. Once the API names are proxied (docs/CLOUDFLARE-FRONT.md), the request passes through Cloudflare's
+   user's login token and selected workspace. Once the API names are proxied (docs/CLOUDFLARE-FRONT.md), the request passes through Cloudflare's
    network first, which decrypts and re-encrypts it in transit: it sees the file bytes, questions, answers, sign-in
    details and the visitor's IP address, and caches no API response. Cloudflare Turnstile and the sign-in providers only see sign-in, never files.
-2. **API** (Oracle VM) checks type, size and the owner's storage allowance (`storage_ledger`,
-   `storage_reservations`), writes the original under `data/documents/<owner>/<document>/` and a row in
-   `documents` (file name, page and chunk counts). The file name is the only document detail kept in the database.
+2. **API** (Oracle VM) checks membership and upload permission, then applies the selected workspace's file, storage
+   and plan limits. It reserves storage bytes (`storage_reservations`) and an upload unit (`ledger_entries`) before
+   accepting the job. When processing succeeds, it commits storage (`storage_ledger`) and records the ready document.
+   The original is under `data/documents/<workspace>/<document>/` and the document row holds its name, page and chunk counts.
+   An interrupted job releases unused storage. The upload unit is released before any paid work or settled after work starts.
 3. **Parsing** picks a parser by extension (`APP/parsers/router.py`):
    - `.txt .md .json .log .csv` never leave the server.
    - `.pdf`, `.pptx`, `.xlsx` are read locally first; the whole file goes to Azure Document Intelligence, then
@@ -29,15 +31,19 @@ drift quietly. What the code cannot show (a provider's own retention) is marked 
 
 ## Question
 
-1. **Browser** sends the question and the chosen document ids to `POST /query` or `/query/stream`.
-2. **API** checks the login, looks in `answer_cache` (owner, documents, question), then embeds the question with
-   Cloudflare Workers AI and searches Qdrant for that owner's chunks.
+1. **Browser** sends the question, chosen document ids and selected workspace to `POST /query` or `/query/stream`.
+2. **API** authorizes the workspace and documents, claims the browser's question id when present and reserves points from the
+   workspace allowance. It looks in `answer_cache`, then embeds the question with Cloudflare Workers AI and searches Qdrant
+   for that workspace's chunks. A named retry can return the saved answer from `question_requests`.
 3. **Chat model.** The question and the retrieved chunks go to Azure OpenAI (gpt-5-mini, UAE North) in prod and
    dev. If no Azure key is set the code falls back to OpenAI directly (`OPENAI_API_KEY`); neither environment
    sets it.
 4. The answer and its sources are stored in `chat_turns` (question, answer, sources) and `answer_cache`, and
    streamed back. The activity log (`events`) records the type of event, the user, country and timezone, never the
    question or the file name.
+5. The gateway settles the reservation using the measured chat tokens and records measured embedding usage separately. The
+   workspace allowance endpoint returns the caller's own usage percentages and resource totals. The admin ledger endpoint
+   returns aggregate units, token counts, points and estimated costs to the site admin.
 
 ## Deletion
 
@@ -83,6 +89,12 @@ PostgreSQL, one database per environment on the VM. Every row below is keyed by 
 | `workspaces` | Each workspace (personal, team or organization): its kind, name and state. A personal workspace has the user's own id. Written only by the server |
 | `memberships` | Who belongs to a team or organization workspace, with their role and state (a personal workspace has no row: its user is its owner). A person reads only their own rows; written only by the server |
 | `denials` | Each request the permission service refused: when, who, the kind of thing, the action, the reason. Never the thing's id or any document text; at most 30 per person per minute; deleted after 90 days |
+| `plans` | The plans a workspace can be on (Free, Plus, Team and the hidden Internal one): name, order, whether it is shown. No personal data. Written only by the server |
+| `entitlements` | What each plan allows, and the overrides set on one workspace (a key, a value, who set it, when and why). A workspace's overrides are deleted with its account. Written only by the server |
+| `workspace_plans` | Which plan each workspace is on, and when and by whom it last changed. Deleted with the workspace. Written only by the server |
+| `model_rates` | What a unit of each paid action costs, per model. No personal data; empty until credits are enforced. Written only by the server |
+| `ledger_entries` | One row per reservation of a paid call (a question, an upload, a picture read, an embedding): the workspace billed, the person who made it, the feature, the model, the amounts reserved and charged, the token counts, an estimated cost, and the times. Never a question, an answer or any document text. When an account is deleted the person's id is removed from its rows and the rows stay (the spend is the platform's record). Written and read only by the server |
+| `embedding_budget_daily` | How many Cloudflare embedding tokens have been used on each UTC day, to stay inside the free allowance. A number per day, no person and no text. The admin "reset today" does not clear it |
 | `catalog_spaces`, `catalog_folders`, `catalog_collections`, `catalog_collection_documents`, `catalog_placements` | The folder catalog of a workspace: its spaces, folders, collections, which documents are in each collection, and where a document sits (space and folder). Names a person typed for folders, collections and spaces, never document text. Every member of the workspace reads them; changing them needs the content-manager role. Removed with the document or the account |
 | `catalog_migration` | One row per person: whether their folder catalog has moved from the browser-written record to the tables above (pending, migrating, verified, failed), the revision of the old record that was read, when, and the error if it failed (a field name or a short reason, never document text) |
 | `person_profile` | A person's own settings (display name, layout and similar), one row per person, the same in every workspace they belong to. Only what the person typed into their settings, up to 8 KiB, never document text. Removed with the account |

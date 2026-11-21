@@ -14,6 +14,8 @@ import threading
 import time
 from datetime import datetime, timezone
 
+from APP.ai import embedding_meter
+
 DEFAULT_BGE_MODEL = os.getenv("BGE_MODEL_NAME", "BAAI/bge-m3")
 DEFAULT_BYO_EMBEDDING_MODEL = os.getenv("OPENAI_EMBEDDING_MODEL", "text-embedding-3-small")
 
@@ -123,6 +125,7 @@ CLOUDFLARE_BATCH_SIZE = int(os.getenv("CLOUDFLARE_EMBEDDING_BATCH_SIZE", "32"))
 # Workers AI pads every text in a request to the longest one, bills the
 # padded total, and refuses a request over 60,000 padded tokens (measured).
 # Requests are grouped by length and kept under this, by our overestimate.
+CLOUDFLARE_PROVIDER_MAX_PADDED_TOKENS = 60_000
 CLOUDFLARE_MAX_PADDED_TOKENS = int(os.getenv("CLOUDFLARE_MAX_PADDED_TOKENS", "48000"))
 CLOUDFLARE_TIMEOUT_SECONDS = float(os.getenv("CLOUDFLARE_TIMEOUT_SECONDS", "60"))
 CLOUDFLARE_ATTEMPTS = 4
@@ -154,22 +157,20 @@ class _DailyTokenLedger:
     than letting it through unmetered.
     """
 
-    KIND = "cloudflare_embedding_tokens"
-
     def reserve(self, day: str, tokens: int, cap: int) -> bool:
         from APP import db
 
-        return db.add_daily_amount(day, self.KIND, tokens, cap=cap)
+        return db.embedding_budget_add(day, tokens, cap=cap)
 
     def adjust(self, day: str, delta: int) -> None:
         from APP import db
 
-        db.add_daily_amount(day, self.KIND, delta, cap=2**62)
+        db.embedding_budget_add(day, delta, cap=2**62)
 
     def used(self, day: str) -> int:
         from APP import db
 
-        return db.daily_used(day, self.KIND)
+        return db.embedding_budget_used(day)
 
 
 _LEDGER = _DailyTokenLedger()
@@ -257,8 +258,12 @@ class CloudflareEmbeddingProvider(EmbeddingProvider):
                 data = result.get("data")
                 if not isinstance(data, list) or len(data) != len(texts):
                     raise RuntimeError("Cloudflare returned an unexpected embedding response")
-                billed = (result.get("meta") or {}).get("cost_metric_value_1")
-                return data, (int(billed) if isinstance(billed, (int, float)) else None)
+                meta = result.get("meta")
+                billed = meta.get("cost_metric_value_1") if isinstance(meta, dict) else None
+                if (isinstance(billed, (int, float)) and not isinstance(billed, bool)
+                        and 0 <= billed <= CLOUDFLARE_PROVIDER_MAX_PADDED_TOKENS and billed == int(billed)):
+                    return data, int(billed)
+                return data, None
             body = response.text[:300]
             # The free plan answers 429 once the day's allowance is gone; our own
             # budget should stop us first, but treat it the same way.
@@ -283,7 +288,14 @@ class CloudflareEmbeddingProvider(EmbeddingProvider):
         # Reserve the padded size of every request up front (an overestimate),
         # so a document is either embedded whole or refused before any call.
         padded = [len(g) * max(estimated_tokens(texts[i]) for i in g) for g in groups]
-        day = self._reserve(sum(padded))
+        reserved = sum(padded)
+        day = self._reserve(reserved)
+        try:
+            embedding_meter.starting()
+        except BaseException:
+            self._settle(day, reserved, 0)  # the gateway refused before any provider dispatch
+            raise
+        billed_by: dict[int, tuple[int, bool]] = {}     # request -> (billed tokens, whether Cloudflare reported them)
 
         def run(n: int) -> list[list[float]]:
             try:
@@ -292,17 +304,24 @@ class CloudflareEmbeddingProvider(EmbeddingProvider):
                 self._settle(day, padded[n], 0)
                 raise
             self._settle(day, padded[n], billed)
+            billed_by[n] = (padded[n] if billed is None else billed, billed is not None)    # an unreported request counts at its estimate
             return vectors
 
-        if len(groups) == 1:
-            results = [run(0)]
-        else:
-            # A few requests in flight at once: a 30-page upload is a handful
-            # of requests, and waiting on each in turn would add up.
-            from concurrent.futures import ThreadPoolExecutor
+        try:
+            if len(groups) == 1:
+                results = [run(0)]
+            else:
+                # A few requests in flight at once: a 30-page upload is a handful
+                # of requests, and waiting on each in turn would add up.
+                from concurrent.futures import ThreadPoolExecutor
 
-            with ThreadPoolExecutor(max_workers=min(4, len(groups))) as pool:
-                results = list(pool.map(run, range(len(groups))))
+                with ThreadPoolExecutor(max_workers=min(4, len(groups))) as pool:
+                    results = list(pool.map(run, range(len(groups))))
+        finally:
+            # Here, on the calling thread: the pool's threads do not carry the caller's context. What was billed is
+            # recorded even when a later request failed.
+            if billed_by:
+                embedding_meter.report(sum(t for t, _ in billed_by.values()), all(m for _, m in billed_by.values()))
         out: list[list[float] | None] = [None] * len(texts)
         for group, vectors in zip(groups, results):
             for i, v in zip(group, vectors):

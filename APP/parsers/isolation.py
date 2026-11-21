@@ -22,6 +22,7 @@ import importlib
 import io
 import os
 import pickle
+import re
 import subprocess
 import sys
 import tempfile
@@ -35,6 +36,8 @@ logger = structlog.get_logger("rag_api.isolation")
 
 PARSE_MEMORY_MB = int(os.getenv("PARSE_MEMORY_MB", "2048"))
 PARSE_TIMEOUT_SECONDS = int(os.getenv("PARSE_TIMEOUT_SECONDS", "900"))
+OCR_MAX_PAGES = 100_000
+OCR_MAX_MICRO_USD = 2_000_000_000
 _MAX_ANSWER_BYTES = 256 * 1024 * 1024
 _ROOT = str(Path(__file__).resolve().parents[2])
 
@@ -78,9 +81,9 @@ def run(target: str, *args, timeout: int | None = None):
             except subprocess.TimeoutExpired:
                 child.kill()
                 child.communicate()
-                _carry_paid_mark(signal_in)
+                _carry_child_signals(signal_in)
                 raise ParseFailed("Reading this document took too long and was stopped.") from None
-            _carry_paid_mark(signal_in)
+            _carry_child_signals(signal_in)
             result = _read_answer(child, errors, answer, target)
     finally:
         os.close(signal_in)
@@ -89,14 +92,21 @@ def run(target: str, *args, timeout: int | None = None):
     return result
 
 
-def _carry_paid_mark(signal_in: int) -> None:
-    """If the child said it was about to make a paid call, the request has made one."""
+def _carry_child_signals(signal_in: int) -> None:
+    """What the child said on the pipe: a byte `P` when it was about to make a paid call (the request has made one), and a line
+    `O <pages> <micro_usd>` for each paid OCR read it finished (the request records it)."""
     os.set_blocking(signal_in, False)
+    data = b""
     try:
-        if os.read(signal_in, 1):
-            paid_work.mark()
+        while chunk := os.read(signal_in, 65536):
+            data += chunk
     except BlockingIOError:
         pass
+    reads = re.findall(rb"O (\d{1,12}) (\d{1,18})\n", data)
+    if b"P" in re.sub(rb"O \d+ \d+\n", b"", data):
+        paid_work.mark()
+    for pages, micro_usd in reads:      # a hostile document may drive the child, so what it claims is capped (the ledger columns are 32-bit)
+        paid_work.record_ocr(min(int(pages), OCR_MAX_PAGES), min(int(micro_usd), OCR_MAX_MICRO_USD))
 
 
 def _read_answer(child, errors, answer: bytes, target: str):

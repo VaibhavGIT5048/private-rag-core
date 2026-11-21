@@ -31,10 +31,8 @@ async function prodAndDev(page: Page, setup: Setup) {
       new_24h: 0, new_7d: 1, online_now: 1, active_24h: 2, documents: 3, questions: 12, demo_requests_pending: 0, demo_requests_total: 0},
       per_day: Array.from({length: 14}, (_, i) => ({day: day(13 - i), uploads: 0, questions: 0, signups: 0, requests: 1, errors: 0})),
       limits: {enabled: true, period: 'total', uploads_per_account: 3, questions_per_account: 5, uploads_per_day: 200, questions_per_day: 1000, max_upload_mb: 10, max_pages: 300}, usage_today: {upload: 0, question: 0}});
-    if (path === '/admin/limits') {
-      const limits = {enabled: true, uploads: 3, questions: 5, period: 'total', daily_uploads: 200, daily_questions: 1000, max_upload_mb: 10, max_pages: 300, storage_mb: setup.storageMb};
-      return json({limits, defaults: limits, saved: true, max_upload_mb_cap: 50, storage_default_mb: setup.storageMb ?? 1024});
-    }
+    if (path === '/admin/plans') return json([{id: 'free', name: 'Free', visible: true, sort_order: 10,
+      values: {storage_mb: setup.storageMb ?? 1024, max_upload_mb: 10}}]);
     if (path === '/admin/database') {
       if (setup.volume === 'error') return json({detail: 'Disk unavailable'}, 500);
       return json({database: {engine: 'PostgreSQL', bytes: 1_200_000, modified_at: new Date().toISOString(), tables: {users: setup.members}},
@@ -53,7 +51,7 @@ test('prod: the guide is the last card in Limits, from the server\'s volume, wit
   await prodAndDev(page, {members: 120, storageMb: 1024});
   await page.goto('admin/#prod/limits');
   await expect(guide(page)).toBeVisible();
-  await expect(page.locator('form.adm-limits > section').last()).toHaveAttribute('aria-label', 'Capacity guide');
+  await expect(page.locator('.adm-limits > section').last()).toHaveAttribute('aria-label', 'Capacity guide');
   await expect(guide(page)).toContainText('Based on this server’s 102 GB volume, with a quarter kept free: 76.5 GB for people’s data.');
   await expect(guide(page)).toContainText('This server has 120 accounts.');
   await expect(guide(page).getByRole('columnheader')).toHaveText(['Users', 'Minimum', 'Safe range', 'Maximum', 'Suggested']);
@@ -101,7 +99,7 @@ test('prod: a smaller server volume scales the table', async ({page}) => {
 test('dev: no capacity guide (dev is for testing), and nothing is fetched for it', async ({page}) => {
   const log = await prodAndDev(page, {members: 120, storageMb: 1024});
   await page.goto('admin/#dev/limits');
-  await expect(page.getByRole('button', {name: 'Save limits'})).toBeVisible();
+  await expect(page.getByRole('button', {name: 'Edit Free'})).toBeVisible();
   await expect(page.getByLabel('Reset one account')).toBeVisible();
   await expect(guide(page)).toHaveCount(0);
   expect(log.filter(c => c.env === 'dev' && c.path === '/admin/database')).toHaveLength(0);

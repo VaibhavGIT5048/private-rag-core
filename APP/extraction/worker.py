@@ -1,4 +1,5 @@
-"""Single durable enrichment worker; no paid call without a ledger reservation.
+"""Single durable enrichment worker; no paid call without a ledger reservation, and none without the gateway's (feature
+ocr_image, 0 points, the document's workspace): the extraction caps below stay as the platform's own limits.
 
 Automatic SDK retries are disabled: ambiguous failures remain pending rather
 than silently purchasing a second extraction. Deployment currently uses one
@@ -6,12 +7,14 @@ application process; do not start recovery concurrently in multiple replicas.
 """
 from __future__ import annotations
 import hashlib
+import io
 import json
 import os
 import threading
 import time
 from pathlib import Path
 from APP import db
+from APP.ai import gateway
 from APP.extraction import store
 
 
@@ -48,6 +51,17 @@ class AzureExtractor:
         finally: client.close()
 
 
+def _expected_pages(data):
+    """Pages known before the paid call: a PDF's own count, one for a picture."""
+    if data[:5]==b'%PDF-':
+        try:
+            from pypdf import PdfReader
+            return max(1,len(PdfReader(io.BytesIO(data)).pages))
+        except Exception:
+            return 1
+    return 1
+
+
 def process(job, provider=None):
     """Runs one claimed job to an end state, whatever fails on the way."""
     try:
@@ -70,20 +84,36 @@ def _process(job, provider=None):
         try:
             data=Path(job['asset_path']).read_bytes() # preflight before reserving/sending
             amount=provider.estimate(job['mode'])
-            charge=store.reserve(owner,document,key,amount,int(os.getenv('EXTRACTION_UPLOAD_CAP_MICROUSD','0')),
+            pages=_expected_pages(data)   # what is known before the call, so the reservation covers it
+            charge=store.reserve(owner,document,key,amount*pages,int(os.getenv('EXTRACTION_UPLOAD_CAP_MICROUSD','0')),
                                  int(os.getenv('EXTRACTION_DAILY_CAP_MICROUSD','0')))
         except (ValueError,OSError) as exc:
             store.finish(job,'blocked',str(exc)); return
-        # Pending is written BEFORE dispatch. A process crash can never release
-        # a request that may already have been billed.
-        store.charge_state(charge,'pending')
+        # The gateway's entry for this request, billed to the document's workspace (not the creator's personal one).
+        workspace=job.get('workspace_id') or owner
+        failed=False
         try:
-            result=provider.extract(data,job['mode'])
-            store.cache(owner,document,key,result)
-            # Document Intelligence reports pages, not a final monetary bill.
-            # Compute from configured regional rates, retaining usage in cache.
-            store.charge_state(charge,'reconciled',amount*result.get('pages',1))
-        except Exception:
+            with gateway.call(gateway.Context(workspace,owner,f'ocr:{charge}',0),'ocr_image',model=settings.get('model'),
+                              units=pages,points=0) as call:
+                # Marked paid, then pending, BEFORE dispatch. A process crash can never release a request that may
+                # already have been billed.
+                call.paid()
+                store.charge_state(charge,'pending')
+                try:
+                    result=provider.extract(data,job['mode'])
+                    store.cache(owner,document,key,result)
+                    # Document Intelligence reports pages, not a final monetary bill. Compute from configured regional
+                    # rates, retaining usage in cache. What the cap settles is never above what it reserved; the cost
+                    # really billed is kept beside it in the ledger.
+                    billed=amount*result.get('pages',1)
+                    store.charge_state(charge,'reconciled',min(billed,amount*pages))
+                    call.settle(micro_usd=billed,measured=True)
+                except Exception:
+                    failed=True       # sent, so its cost is uncertain: the gateway settles it at the reservation, never as free
+        except gateway.Refused as refused:
+            store.charge_state(charge,'released')   # nothing was sent
+            store.finish(job,'blocked',f'Image processing is paused for this workspace: {refused}.'); return
+        if failed:
             store.finish(job,'failed','The OCR request did not complete. Its charge is uncertain, so it is not retried by itself.'); return
     text=result.get('text','').strip()
     if text:

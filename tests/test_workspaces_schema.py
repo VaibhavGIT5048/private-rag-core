@@ -115,6 +115,15 @@ class PersonalWorkspace(Rls):
         self.assertEqual(rows("SELECT COUNT(*) FROM users WHERE id = ?", (self.b,)), [(0,)])
         self.assertEqual(rows("SELECT COUNT(*) FROM workspaces WHERE id = ?", (self.a,)), [(1,)])     # nobody else's
 
+    def test_deleting_a_user_removes_their_question_requests_and_nobody_elses(self):
+        with db.as_service():
+            with db._connect() as conn:
+                for owner in (self.a, self.b):
+                    conn.execute("INSERT INTO question_requests (owner_id, client_key, fingerprint, state, updated_at) VALUES (?, 'k', 'f', 'asked', 1)", (owner,))
+            db.delete_user_rows(self.b)
+        self.assertEqual(rows("SELECT COUNT(*) FROM question_requests WHERE owner_id = ?", (self.b,)), [(0,)])
+        self.assertEqual(rows("SELECT COUNT(*) FROM question_requests WHERE owner_id = ?", (self.a,)), [(1,)])
+
     def test_a_deploy_with_an_unverified_user_present_still_starts_and_removes_that_user_and_its_workspace(self):
         with db.as_service():
             ghost = db.create_user("ghost@example.invalid")             # never verified, no documents
@@ -180,14 +189,14 @@ class TenantColumn(Rls):
         self.assertEqual(rows("SELECT tenant_id FROM documents WHERE id = 'old'"), [(self.a,)])
         self.assertEqual(rows("SELECT tenant_id FROM documents WHERE id = ?", (self.doc_b,)), [(self.b,)])
 
-    def test_the_creator_column_and_its_foreign_key_stay_and_the_chat_turn_check_follows_the_workspace(self):
+    def test_the_creator_column_stays_and_the_chat_turn_check_follows_the_workspace(self):
         for table in ("documents", "chat_turns", "annotations", "notes", "user_state"):
             self.assertEqual(rows("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = current_schema() "
                                   "AND table_name = ? AND column_name = 'owner_id'", (table,)), [(1,)], table)
         fks = {r[0] for r in rows("SELECT conname FROM pg_constraint WHERE contype = 'f' AND connamespace = current_schema()::regnamespace")}   # this test's schema only
         self.assertIn("chat_turns_document_tenant_fk", fks)       # the chat-turn check follows the workspace (design section 13, item 4)
         self.assertNotIn("chat_turns_document_owner_fk", fks)
-        self.assertIn("documents_owner_id_fkey", fks)             # the creator column keeps its foreign key to users
+        self.assertNotIn("documents_owner_id_fkey", fks)          # the creator column is a plain "created by" (T3.2.6, design 3.2 section 7): a removed member's team documents stay
 
 
 @needs_server
@@ -278,7 +287,17 @@ class NoPrivilegeEscalationInFunctions(Rls):
 class ServiceModeIsEnteredOnlyWhereAllowed(unittest.TestCase):
     """Service mode inside a request is the bypass. Writes to the gated tables happen only in these functions."""
     ALLOWED = {"_insert_user", "delete_user_rows", "delete_unverified_user", "delete_document",
-               "catalog_claim", "catalog_finish", "catalog_fail", "catalog_expire", "catalog_ensure", "catalog_move"}     # the migration machine's moves     # init_db runs as the table owner, which the rules do not apply to
+               "catalog_claim", "catalog_finish", "catalog_fail", "catalog_expire", "catalog_ensure", "catalog_move",     # the migration machine's moves
+               "entitlement_rows", "assign_plan", "set_override", "clear_override",     # plans and entitlements (T3.2.1)
+               "list_plans", "update_plan", "workspace_overrides", "admin_ledger",     # the admin console (T3.2.7): plans, overrides and the ledger are gated tables nobody's request may read; update_plan is the one writer of a plan's values, the others are read-only
+               "ledger_reserve", "ledger_mark_paid", "ledger_settle", "ledger_release", "ledger_expire", "ledger_adjust", "ledger_refund",
+               "ledger_balance", "ledger_entry", "workspace_state", "workspace_plan_id", "ledger_attempts",
+               "ledger_pool_usage",       # aggregate the platform pool and, when supplied, one user's own share
+               "ledger_reset_allowance",  # the admin-only audited adjustment of plan allowances or the global pool
+               "finish_interrupted_upload",  # the owning upload job finishes its own ledger entry in the same transaction
+               "workspace_summary",     # T3.2.5: a read-only join of one workspace's id, name, kind and plan name for GET /workspace/allowance, after the route authorized the request in that workspace
+               "reserve_storage",
+               "workspace_holdings"}  # workspace_holdings (T3.2.6b1): a read-only count of a workspace's documents, pages and live upload jobs; the jobs are private to each member, so the count needs service mode; two numbers come out. reserve_storage (T3.2.6): creates a team's storage row, which no member's own id names; the other storage moves run under the workspace rules. The ledger (T3.2.2); the one state mover, _ledger_move, runs inside their transactions; workspace_state reads workspaces.state (T3.2.4)
 
     def test_only_the_allow_listed_functions_enter_service_mode_inside_a_transaction(self):
         source = (ROOT / "APP" / "db.py").read_text()
@@ -299,7 +318,7 @@ class ServiceModeIsEnteredOnlyWhereAllowed(unittest.TestCase):
             if path.name == "db.py":
                 continue
             text = path.read_text()
-            self.assertNotRegex(text, r"(INSERT INTO|UPDATE|DELETE FROM)\s+(workspaces|memberships)\b", str(path))
+            self.assertNotRegex(text, r"(INSERT INTO|UPDATE|DELETE FROM)\s+(workspaces|memberships|plans|entitlements|workspace_plans|model_rates|ledger_entries)\b", str(path))
 
 
 if __name__ == "__main__":

@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextvars
 import hashlib
 import json
+import math
 import os
 import threading
 import time
@@ -16,7 +17,7 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Iterator
+from typing import Iterator, NamedTuple
 
 from APP import pg, rls
 
@@ -88,6 +89,97 @@ CREATE TABLE IF NOT EXISTS memberships (
     joined_at TEXT,
     removed_at TEXT,
     PRIMARY KEY (workspace_id, user_id)
+);
+
+-- Plans and entitlements (docs/EPIC3-3.2-DESIGN.md, section 3.2): what a workspace is allowed. Not a state machine: each table
+-- holds the CURRENT row, changed by exactly one function (assign_plan, set_override, clear_override in this module) in the same
+-- transaction as its activity event (plan.changed, entitlement.override_set, entitlement.override_cleared), so the history is
+-- the event log. Class GATED in APP/rls.py: no request reads or writes them, the server does, in service mode. Nothing enforces
+-- the values yet. A workspace's plan is a row created with the workspace (trigger citely_default_plan, see _PLAN_TRIGGER).
+CREATE TABLE IF NOT EXISTS plans (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    visible BOOLEAN NOT NULL DEFAULT true
+);
+
+-- scope_kind 'plan': a plan's value for a key (scope_id is a plans id); 'workspace': that workspace's override (scope_id is a
+-- workspaces id, deleted with the account; no foreign key because the column holds either kind of id). The key and value are
+-- checked by APP/accounts/entitlements.py before any write: the registry of keys is code, so it can grow without a migration.
+CREATE TABLE IF NOT EXISTS entitlements (
+    scope_kind TEXT NOT NULL CHECK (scope_kind IN ('plan', 'workspace')),
+    scope_id TEXT NOT NULL,
+    key TEXT NOT NULL,
+    value TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    set_by TEXT NOT NULL,
+    set_at TEXT NOT NULL,
+    PRIMARY KEY (scope_kind, scope_id, key)
+);
+
+-- ON DELETE CASCADE: the previous image deletes workspaces (account deletion, the startup clean-up of unverified users) and
+-- knows nothing of this table; a row here must never make that fail.
+CREATE TABLE IF NOT EXISTS workspace_plans (
+    workspace_id TEXT PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE,
+    plan_id TEXT NOT NULL REFERENCES plans(id),
+    changed_at TEXT NOT NULL,
+    changed_by TEXT NOT NULL
+);
+
+-- What a unit of each paid action costs, as data. Empty until the credit rules need it.
+CREATE TABLE IF NOT EXISTS model_rates (
+    model TEXT NOT NULL,
+    basis TEXT NOT NULL CHECK (basis IN ('per_1k_input_tokens', 'per_1k_output_tokens', 'per_page', 'per_call')),
+    units INTEGER NOT NULL CHECK (units >= 0),
+    micro_usd INTEGER NOT NULL CHECK (micro_usd >= 0),
+    active_from TEXT NOT NULL,
+    PRIMARY KEY (model, basis, active_from)
+);
+
+-- One row per reservation of a paid call (docs/EPIC3-3.2-PLAN.md section 4; the state table is above the ledger functions in this
+-- module). state moves only through _ledger_move. Class GATED in APP/rls.py: no request reads or writes it, the server does, in
+-- service mode, through the ledger_* functions. user_id and workspace_id carry no foreign key on purpose: deleting an account
+-- sets user_id to NULL and the spend row stays. An adjustment (adjust_reason set) is written directly as settled, and may be
+-- negative (a refund). A reserved row always has an expiry, so it always has an exit.
+CREATE TABLE IF NOT EXISTS ledger_entries (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    user_id TEXT,
+    feature TEXT NOT NULL CHECK (feature IN ('question', 'rewrite', 'repair', 'embedding', 'upload', 'ocr', 'ocr_image', 'categorize',
+                                              'diagram', 'system', 'adjustment')),
+    model TEXT,
+    state TEXT NOT NULL CHECK (state IN ('reserved', 'settled', 'released')),
+    request_id TEXT NOT NULL,
+    call_seq INTEGER NOT NULL DEFAULT 0 CHECK (call_seq >= 0),
+    reserved_units INTEGER NOT NULL DEFAULT 0,
+    reserved_credits INTEGER NOT NULL DEFAULT 0,
+    charged_units INTEGER NOT NULL DEFAULT 0,
+    charged_credits INTEGER NOT NULL DEFAULT 0,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    estimated_micro_usd INTEGER NOT NULL DEFAULT 0,
+    measured BOOLEAN NOT NULL DEFAULT false,
+    paid_started_at TIMESTAMPTZ,
+    expires_at TIMESTAMPTZ,
+    release_reason TEXT,
+    adjust_reason TEXT,
+    created_at TIMESTAMPTZ NOT NULL,
+    settled_at TIMESTAMPTZ,
+    UNIQUE (workspace_id, request_id, call_seq),
+    CHECK (charged_units <= reserved_units AND charged_credits <= reserved_credits),
+    CHECK (state <> 'reserved' OR expires_at IS NOT NULL),
+    CHECK ((adjust_reason IS NULL AND reserved_units >= 0 AND reserved_credits >= 0 AND charged_units >= 0 AND charged_credits >= 0)
+           OR (adjust_reason <> '' AND state = 'settled' AND charged_units = reserved_units AND charged_credits = reserved_credits))
+);
+CREATE INDEX IF NOT EXISTS idx_ledger_workspace_created ON ledger_entries(workspace_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_ledger_reserved_expiry ON ledger_entries(expires_at) WHERE state = 'reserved';
+
+-- Today's Cloudflare embedding tokens, one row per UTC day, read and written by APP/providers/embedding.py. It used to be a row
+-- of usage_daily, which the admin "reset today" deleted: a reset must never clear a spend guard for a free allowance. A global
+-- counter with no person in it, like usage_daily, so it has no row-level policy (the server's own guard is the cap check).
+CREATE TABLE IF NOT EXISTS embedding_budget_daily (
+    day TEXT PRIMARY KEY,
+    used INTEGER NOT NULL DEFAULT 0 CHECK (used >= 0)
 );
 
 -- Every request the permission service refused (APP/accounts/authz.py): who, what kind of thing, which action, why. Never the
@@ -626,7 +718,9 @@ TENANT_TABLES = ("documents", "answer_cache", "chat_turns", "annotations", "note
                  "storage_reservations", "evidence_files", "extraction_cache", "extraction_charges", "ingest_jobs",
                  "question_requests")
 # Where an upload is to land in the folder catalog, kept on the job so a reload cannot lose it (docs/EPIC3-3.1-DESIGN.md, section 16).
-_UPLOAD_DESTINATION = ("ALTER TABLE ingest_jobs ADD COLUMN space_id TEXT", "ALTER TABLE ingest_jobs ADD COLUMN folder_id TEXT")
+_UPLOAD_DESTINATION = ("ALTER TABLE ingest_jobs ADD COLUMN space_id TEXT", "ALTER TABLE ingest_jobs ADD COLUMN folder_id TEXT",
+                       # The storage reservation the upload holds, so every exit of the job can give it back (T3.2.6).
+                       "ALTER TABLE ingest_jobs ADD COLUMN reservation_id TEXT")
 _TENANT_MIGRATIONS = tuple(
     statement
     for table in TENANT_TABLES
@@ -670,7 +764,27 @@ _TENANT_TRIGGERS = (
     for statement in (f"DROP TRIGGER IF EXISTS tenant_fill ON {table}",
                       f"CREATE TRIGGER tenant_fill BEFORE INSERT ON {table} FOR EACH ROW EXECUTE FUNCTION citely_fill_tenant()")
 )
-_MIGRATIONS = _MIGRATIONS + _TENANT_MIGRATIONS + _TENANT_KEYS + _TENANT_TRIGGERS + _UPLOAD_DESTINATION
+# Every workspace has a plan row from the moment it exists, whatever path created it (a person's sign-up, a team or organization
+# later, the previous image): the row is written by the same statement's transaction. It is the Free plan; assign_plan changes it.
+_PLAN_TRIGGER = (
+    """CREATE OR REPLACE FUNCTION citely_default_plan() RETURNS trigger AS $$
+       BEGIN
+         INSERT INTO workspace_plans (workspace_id, plan_id, changed_at, changed_by)
+         VALUES (NEW.id, 'free', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"'), 'system:created')
+         ON CONFLICT (workspace_id) DO NOTHING;
+         RETURN NEW;
+       END $$ LANGUAGE plpgsql""",
+    "DROP TRIGGER IF EXISTS default_plan ON workspaces",
+    "CREATE TRIGGER default_plan AFTER INSERT ON workspaces FOR EACH ROW EXECUTE FUNCTION citely_default_plan()",
+)
+# The tokens Cloudflare billed to embed a document's chunks (T3.2.6b1): its page-equivalents are ceil(tokens / 1000). NULL for a
+# document embedded before this, or by a provider that reports none: it counts by its pages.
+_EMBEDDED_TOKENS = ("ALTER TABLE documents ADD COLUMN embedded_tokens INTEGER",)
+# The documents a question names, so questions_per_document can count them (T3.2.5). Empty for every other entry and for entries the
+# previous image writes (it omits the column).
+_LEDGER_DOCUMENTS = ("ALTER TABLE ledger_entries ADD COLUMN document_ids TEXT[] NOT NULL DEFAULT '{}'",)
+_LEDGER_POOL = ("ALTER TABLE ledger_entries ADD COLUMN pool_amount INTEGER",)
+_MIGRATIONS = _MIGRATIONS + _LEDGER_DOCUMENTS + _LEDGER_POOL + _TENANT_MIGRATIONS + _TENANT_KEYS + _TENANT_TRIGGERS + _UPLOAD_DESTINATION + _PLAN_TRIGGER + _EMBEDDED_TOKENS
 
 
 # Constraints added to tables that already exist. Idempotent. NOT VALID: rows saved before this are not re-checked, every new
@@ -691,6 +805,20 @@ _PG_CONSTRAINTS = (
     # ever inserts here with a plain INSERT, so dropping the old key cannot break it: uniqueness now comes from
     # idx_user_state_tenant_owner_key (tenant, owner, key).
     "ALTER TABLE user_state DROP CONSTRAINT IF EXISTS user_state_pkey",
+    # A document's owner_id is its creator, a plain "created by" with no foreign key (as for the catalog tables): removing a person
+    # must not remove or block what a team keeps (T3.2.6). The previous image only inserts and reads it, so this cannot break it.
+    "ALTER TABLE documents DROP CONSTRAINT IF EXISTS documents_owner_id_fkey",
+    # Upload OCR gets its own ledger feature, 'ocr' (T3.2.5): the check of an existing table is widened once (a superset: the previous
+    # image never writes 'ocr', so it keeps working). A table made by this version already has it, and nothing is done.
+    """DO $$ BEGIN
+         IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ledger_entries_feature_check'
+                        AND conrelid = 'ledger_entries'::regclass AND pg_get_constraintdef(oid) LIKE '%''ocr''%') THEN
+           ALTER TABLE ledger_entries DROP CONSTRAINT IF EXISTS ledger_entries_feature_check;
+           ALTER TABLE ledger_entries ADD CONSTRAINT ledger_entries_feature_check CHECK (feature IN ('question', 'rewrite', 'repair',
+             'embedding', 'upload', 'ocr', 'ocr_image', 'categorize', 'diagram', 'system', 'adjustment'));
+         END IF;
+       END $$""",
+    "CREATE INDEX IF NOT EXISTS idx_ledger_pool ON ledger_entries (feature, created_at) WHERE pool_amount IS NOT NULL",
 )
 
 
@@ -708,6 +836,7 @@ def init_db() -> None:
         for statement in (*catalog_store._DROP_CREATOR_KEYS, *catalog_store._MACHINE_COLUMNS):
             conn.execute(statement)
         rls.apply(conn)
+        _seed_plans(conn)             # before any workspace is inserted below: the plan trigger needs 'free' to exist
         from APP.accounts.access_control import canonical_email
         for row in conn.execute("SELECT id, email FROM users WHERE email_canonical IS NULL").fetchall():
             conn.execute("UPDATE users SET email_canonical = ? WHERE id = ?", (canonical_email(row["email"]), row["id"]))
@@ -717,9 +846,46 @@ def init_db() -> None:
         # Users that predate workspaces get their personal one. Idempotent, and access never depends on it (derived).
         conn.execute("INSERT INTO workspaces (id, kind, name, state, created_by, created_at) "
                      "SELECT id, 'personal', 'Personal', 'active', id, ? FROM users ON CONFLICT (id) DO NOTHING", (_now(),))
+        _backfill_workspace_plans(conn)
+        _sync_admin_plans(conn)
+        _backfill_ledger(conn)
         _require_one_account_per_inbox(conn)
         conn.execute("DELETE FROM email_links WHERE expires_at < ?", (_now(),))
         conn.execute("DELETE FROM denials WHERE at < ?", ((datetime.now(timezone.utc) - timedelta(days=DENIALS_KEEP_DAYS)).isoformat(),))
+
+
+def _seed_plans(conn) -> None:
+    """The plans and their values (APP/accounts/entitlements.py PLANS), written once: a row that exists is never overwritten, so an
+    admin's later edit survives every restart."""
+    from APP.accounts import entitlements
+    for plan_id, name, sort_order, visible, values in entitlements.PLANS:
+        conn.execute("INSERT INTO plans (id, name, sort_order, visible) VALUES (?, ?, ?, ?) ON CONFLICT (id) DO NOTHING",
+                     (plan_id, name, sort_order, visible))
+        for key, value in values.items():
+            conn.execute("INSERT INTO entitlements (scope_kind, scope_id, key, value, reason, set_by, set_at) "
+                         "VALUES ('plan', ?, ?, ?, 'seed', 'system:seed', ?) ON CONFLICT DO NOTHING", (plan_id, key, json.dumps(value), _now()))
+
+
+def _backfill_workspace_plans(conn) -> None:
+    """Every workspace that has no plan row gets Free. Idempotent; a row that exists is never touched."""
+    conn.execute("INSERT INTO workspace_plans (workspace_id, plan_id, changed_at, changed_by) "
+                 "SELECT id, 'free', ?, 'system:backfill' FROM workspaces ON CONFLICT (workspace_id) DO NOTHING", (_now(),))
+
+
+def _sync_admin_plans(conn) -> None:
+    """Admins' workspaces are on the hidden Internal plan. Idempotent, and only a plan the system itself assigned is moved: a plan a
+    person chose with assign_plan is never taken back by a restart. Each move is recorded like any plan change."""
+    from APP.accounts.access_control import admin_emails
+    emails = sorted(admin_emails())
+    if not emails:
+        return
+    for row in conn.execute("SELECT w.workspace_id, w.plan_id FROM workspace_plans w JOIN users u ON u.id = w.workspace_id "
+                            "WHERE u.email_canonical = ANY(?) AND w.plan_id <> 'internal' AND w.changed_by LIKE 'system:%'", (emails,)).fetchall():
+        moved = conn.execute("UPDATE workspace_plans SET plan_id = 'internal', changed_at = ?, changed_by = 'system:admin-sync' "
+                             "WHERE workspace_id = ? AND plan_id = ?", (_now(), row["workspace_id"], row["plan_id"])).rowcount
+        if moved:
+            _record_event_in(conn, "plan.changed", user_id=row["workspace_id"], detail={
+                "workspace_id": row["workspace_id"], "from": row["plan_id"], "to": "internal", "by": "system:admin-sync", "reason": "admin account"})
 
 
 # --------------------------------------------------------------------------- #
@@ -833,7 +999,7 @@ def _alert_on_denial_burst(conn, actor_id: str) -> dict | None:
 def _insert_user(conn, email: str, *, password_hash: str | None, email_verified: bool, status: str) -> str:
     """The ONE place a user row is inserted, with its personal workspace, in the caller's transaction (sign-up, sign-up link,
     Google, GitHub: all come here). Personal membership is derived (the workspace id is the user's id), so no membership row."""
-    from APP.accounts.access_control import canonical_email
+    from APP.accounts.access_control import canonical_email, is_admin_email
     user_id = _new_id()
     conn.execute(
         "INSERT INTO users (id, email, email_verified, password_hash, created_at, email_canonical, status, status_changed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -841,7 +1007,9 @@ def _insert_user(conn, email: str, *, password_hash: str | None, email_verified:
     )
     _service_in(conn)
     conn.execute("INSERT INTO workspaces (id, kind, name, state, created_by, created_at) VALUES (?, 'personal', 'Personal', 'active', ?, ?)",
-                 (user_id, user_id, _now()))
+                 (user_id, user_id, _now()))          # its plan row (Free) is written by the workspaces trigger, in this transaction
+    if is_admin_email(email):
+        conn.execute("UPDATE workspace_plans SET plan_id = 'internal' WHERE workspace_id = ?", (user_id,))
     return user_id
 
 
@@ -886,73 +1054,24 @@ def is_access_approved(email: str) -> bool:
 # Usage limits
 # --------------------------------------------------------------------------- #
 
-class UsageLimitReached(Exception):
-    """scope is "account" (this person's total) or "daily" (everyone, today)."""
-
-    def __init__(self, kind: str, scope: str):
-        super().__init__(f"{kind} limit reached ({scope})")
-        self.kind, self.scope = kind, scope
-
-
-def reserve_usage(owner_id: str, kind: str, *, per_account: int, daily: int, day: str, account_resets_daily: bool = False,
-                  account_day_share: int | None = None) -> int:
-    """Counts one use and returns today's running total for everyone, or raises
-    UsageLimitReached without counting. The check and the increment happen in one
-    write transaction, so simultaneous requests can never exceed any limit. The
-    account limit is a total, or per day when account_resets_daily. No one account
-    may use more than account_day_share of the day's shared budget, so one person
-    cannot use it all up for everyone else."""
-    with _immediate() as conn:
-        if account_resets_daily:
-            mine = conn.execute("SELECT used FROM usage_account_daily WHERE owner_id = ? AND day = ? AND kind = ?",
-                                (owner_id, day, kind)).fetchone()
-        else:
-            mine = conn.execute("SELECT used FROM usage_totals WHERE owner_id = ? AND kind = ?", (owner_id, kind)).fetchone()
-        today = conn.execute("SELECT used FROM usage_daily WHERE day = ? AND kind = ?", (day, kind)).fetchone()
-        if (mine["used"] if mine else 0) >= per_account:
-            raise UsageLimitReached(kind, "account")
-        if (today["used"] if today else 0) >= daily:
-            raise UsageLimitReached(kind, "daily")
-        if account_day_share is not None:
-            mine_today = conn.execute("SELECT used FROM usage_account_daily WHERE owner_id = ? AND day = ? AND kind = ?",
-                                      (owner_id, day, kind)).fetchone()
-            if (mine_today["used"] if mine_today else 0) >= account_day_share:
-                raise UsageLimitReached(kind, "share")
-        conn.execute("INSERT INTO usage_totals (owner_id, kind, used) VALUES (?, ?, 1) "
-                     "ON CONFLICT(owner_id, kind) DO UPDATE SET used = usage_totals.used + 1", (owner_id, kind))
-        conn.execute("INSERT INTO usage_account_daily (owner_id, day, kind, used) VALUES (?, ?, ?, 1) "
-                     "ON CONFLICT(owner_id, day, kind) DO UPDATE SET used = usage_account_daily.used + 1", (owner_id, day, kind))
-        conn.execute("INSERT INTO usage_daily (day, kind, used) VALUES (?, ?, 1) "
-                     "ON CONFLICT(day, kind) DO UPDATE SET used = usage_daily.used + 1", (day, kind))
-        return (today["used"] if today else 0) + 1
-
-
-def daily_used(day: str, kind: str) -> int:
+def embedding_budget_used(day: str) -> int:
+    """Cloudflare embedding tokens counted for this UTC day."""
     with _connect() as conn:
-        row = conn.execute("SELECT used FROM usage_daily WHERE day = ? AND kind = ?", (day, kind)).fetchone()
+        row = conn.execute("SELECT used FROM embedding_budget_daily WHERE day = ?", (day,)).fetchone()
     return row["used"] if row else 0
 
 
-def add_daily_amount(day: str, kind: str, amount: int, *, cap: int) -> bool:
-    """Adds amount to the day's running total for kind, unless that would go
-    over cap; returns whether it was added. A negative amount (a correction)
-    is always applied, never below zero. One write transaction, so
-    simultaneous callers can't overshoot together."""
+def embedding_budget_add(day: str, amount: int, *, cap: int) -> bool:
+    """Adds amount to the day's embedding tokens, unless that would go over cap; returns whether it was added. A negative amount
+    (a correction) is always applied, never below zero. One write transaction, so simultaneous callers can't overshoot together.
+    The admin "reset today" does not touch this table (reset_daily_usage)."""
     with _immediate() as conn:
-        row = conn.execute("SELECT used FROM usage_daily WHERE day = ? AND kind = ?", (day, kind)).fetchone()
+        row = conn.execute("SELECT used FROM embedding_budget_daily WHERE day = ?", (day,)).fetchone()
         if amount > 0 and (row["used"] if row else 0) + amount > cap:
             return False
-        conn.execute("INSERT INTO usage_daily (day, kind, used) VALUES (?, ?, MAX(?, 0)) "
-                     "ON CONFLICT(day, kind) DO UPDATE SET used = MAX(usage_daily.used + ?, 0)", (day, kind, amount, amount))
+        conn.execute("INSERT INTO embedding_budget_daily (day, used) VALUES (?, MAX(?, 0)) "
+                     "ON CONFLICT(day) DO UPDATE SET used = MAX(embedding_budget_daily.used + ?, 0)", (day, amount, amount))
         return True
-
-
-def release_usage(owner_id: str, kind: str, *, day: str) -> None:
-    """Gives back one use counted by reserve_usage (the work failed)."""
-    with _immediate() as conn:
-        conn.execute("UPDATE usage_totals SET used = MAX(used - 1, 0) WHERE owner_id = ? AND kind = ?", (owner_id, kind))
-        conn.execute("UPDATE usage_account_daily SET used = MAX(used - 1, 0) WHERE owner_id = ? AND day = ? AND kind = ?", (owner_id, day, kind))
-        conn.execute("UPDATE usage_daily SET used = MAX(used - 1, 0) WHERE day = ? AND kind = ?", (day, kind))
 
 
 # A claim older than this is a request that died (crash, restart) and may be taken over; well past the
@@ -996,26 +1115,11 @@ def finish_question(owner_id: str, client_key: str, response_json: str) -> bool:
 
 
 def drop_question(owner_id: str, client_key: str) -> None:
-    """asked -> gone: the answer failed, so the same id may be asked again."""
+    """Make a failed claim immediately retryable while keeping the question's fingerprint."""
+    retryable_at = time.time() - QUESTION_STALE_SECONDS - 1
     with _connect() as conn:
-        conn.execute("DELETE FROM question_requests WHERE owner_id = ? AND client_key = ? AND state = 'asked'",
-                     (owner_id, client_key))
-
-
-def refund_usage(owner_id: str, kind: str, *, day: str, cap: int) -> bool:
-    """Gives back one use charged on `day`, if fewer than `cap` were given back
-    that day; returns whether it was. The cap check and the give-back are one
-    guarded UPDATE of the row the use was charged to, so simultaneous refunds
-    can never pass the cap."""
-    with _immediate() as conn:
-        cur = conn.execute("UPDATE usage_account_daily SET used = used - 1, refunded = refunded + 1 "
-                           "WHERE owner_id = ? AND day = ? AND kind = ? AND used > 0 AND refunded < ?",
-                           (owner_id, day, kind, cap))
-        if cur.rowcount == 0:
-            return False
-        conn.execute("UPDATE usage_totals SET used = MAX(used - 1, 0) WHERE owner_id = ? AND kind = ?", (owner_id, kind))
-        conn.execute("UPDATE usage_daily SET used = MAX(used - 1, 0) WHERE day = ? AND kind = ?", (day, kind))
-    return True
+        conn.execute("UPDATE question_requests SET updated_at = ? WHERE owner_id = ? AND client_key = ? AND state = 'asked'",
+                     (retryable_at, owner_id, client_key))
 
 
 def usage_counts(owner_id: str, day: str) -> dict:
@@ -1187,12 +1291,43 @@ def create_document(owner_id: str, filename: str, *, pages: int | None = None, s
     return document_id
 
 
-def update_document_counts(document_id: str, *, chunks: int, indexed_chunks: int) -> None:
+def update_document_counts(document_id: str, *, chunks: int, indexed_chunks: int, embedded_tokens: int | None = None) -> None:
+    """`embedded_tokens` (the billed tokens of the document's embeddings) is written only when given: None leaves it as it was."""
     with _connect() as conn:
         conn.execute(
-            "UPDATE documents SET chunks = ?, indexed_chunks = ? WHERE id = ?",
-            (chunks, indexed_chunks, document_id),
+            "UPDATE documents SET chunks = ?, indexed_chunks = ?, embedded_tokens = COALESCE(?, embedded_tokens) WHERE id = ?",
+            (chunks, indexed_chunks, embedded_tokens, document_id),
         )
+
+
+def _ready_document_holdings(conn: pg.Conn, workspace_id: str) -> tuple[int, int]:
+    documents, pages = conn.execute(
+        "SELECT COUNT(*), CAST(COALESCE(SUM(CASE WHEN embedded_tokens IS NULL THEN COALESCE(pages, 0) "
+        "ELSE (CAST(embedded_tokens AS bigint) + 999) / 1000 END), 0) AS bigint) "
+        "FROM documents WHERE tenant_id = ? AND status = 'ready'",
+        (workspace_id,)).fetchone()
+    return int(documents), int(pages)
+
+
+def workspace_holdings(workspace_id: str) -> dict:
+    """What a workspace holds against its limits: {"documents": finished documents plus uploads queued or running, "pages": the
+    page-equivalents of its finished documents}. A document's page-equivalents are ceil(embedded_tokens / 1000), or its pages when
+    it has no billed tokens (embedded before they were kept). A document still ingesting is not counted: its upload job is.
+    A read in service mode, because upload jobs are private to the member who made them and the count must include every
+    member's; the workspace is named in every statement and only two numbers come out."""
+    with _connect() as conn:
+        _service_in(conn)
+        documents, pages = _ready_document_holdings(conn, workspace_id)
+        live = conn.execute("SELECT COUNT(*) FROM ingest_jobs WHERE tenant_id = ? AND status IN ('queued', 'running')",
+                            (workspace_id,)).fetchone()[0]
+    return {"documents": documents + int(live), "pages": pages}
+
+
+def lock_workspace_holdings(conn, workspace_id: str) -> None:
+    """Serialises, for this transaction, everyone who adds to the workspace's holdings: the check (workspace_holdings, on its own
+    connection, so it sees every committed job) and the insert of the new upload job are one step. The same lock the ledger takes
+    for the workspace; this transaction makes no ledger call, so it never waits on itself."""
+    _ledger_lock(conn, workspace_id)
 
 
 def list_documents(owner_id: str, conn=None) -> list[Row]:
@@ -1210,6 +1345,7 @@ def list_documents(owner_id: str, conn=None) -> list[Row]:
 #
 #   claim_category_attempt   todo, due        -> todo, attempt counted, leased (category_retry_at = now + lease)
 #   record_category_result   todo             -> tagged | uncategorized | failed (attempts used up) | todo (backing off)
+#   defer_category_attempt   todo, claimed    -> todo, the attempt given back, not due until a given time (the gateway refused it)
 #   requeue_categorization   failed, uncategorized -> todo, attempts 0   (the admin's authorized retry)
 CATEGORY_MAX_ATTEMPTS = 5          # classifier tries that failed for outage reasons before a document is "failed"
 CATEGORY_BACKOFF_BASE = 60         # seconds after the first failed attempt; times 4 for each further one ...
@@ -1238,6 +1374,20 @@ def claim_category_attempt(document_id: str, owner_id: str) -> bool:
             " AND (category_retry_at IS NULL OR category_retry_at <= ?)",
             (_later(CATEGORY_LEASE_SECONDS), document_id, owner_id, _now()),
         ).rowcount == 1
+
+
+CATEGORY_DEFER_SECONDS = 1800      # how long a refused attempt waits when the refusal names no reset time (a suspended workspace)
+
+
+def defer_category_attempt(document_id: str, owner_id: str, wait_seconds: float) -> bool:
+    """Gives back a claimed attempt that the gateway refused before any classifier was asked: the attempt is not counted (a refusal
+    is not an outage, so it never moves the document toward 'failed') and the document is not due again for `wait_seconds`, so the
+    backlog does not ask every half minute. Only a todo document with a counted attempt moves; False otherwise."""
+    with _connect() as conn:
+        return conn.execute(
+            "UPDATE documents SET category_attempts = category_attempts - 1, category_retry_at = ?"
+            " WHERE id = ? AND owner_id = ? AND category_state = 'todo' AND category_attempts > 0",
+            (_later(wait_seconds), document_id, owner_id)).rowcount == 1
 
 
 def record_category_result(document_id: str, owner_id: str, tag=None, *, unassignable: bool = False) -> bool:
@@ -1915,10 +2065,30 @@ def delete_state(owner_id: str, key: str) -> bool:
 # --------------------------------------------------------------------------- #
 # Original files — storage ledger and lifecycle
 # --------------------------------------------------------------------------- #
+#
+# STATE DESIGN: a storage reservation (docs/EPIC3-3.2-DESIGN.md, 15.2 items 10 and 14)
+#   Owner:   the row in storage_reservations (bytes held for one upload) and the workspace's storage_ledger row, counted per
+#            WORKSPACE (tenant_id), never per uploader. A personal workspace's id is its user's id, so owner_id is filled with the
+#            workspace id and the previous image still reads the same row by owner_id.
+#   States:  reserved -> committed | released. Both end the reservation: its row is deleted in the same transaction that moves
+#            its bytes (reserved -> committed, or reserved -> gone); there is no row left to be in a third state.
+#   Moves:   reserve   = reserve_storage(): check committed + reserved + n <= cap and add the row, in one transaction under the
+#                        write lock (_immediate), so two uploads at once cannot both pass; the request calls it BEFORE the 202.
+#            commit    = _commit_reservation(), inside finish_ingest()'s transaction, together with the document turning ready.
+#            release   = release_reservation(): the failed ingest, a retried upload that found its job, the failed job.
+#   Guard:   the reservation row must exist (a second commit or release finds none and changes nothing); the cap check above.
+#   Exit if interrupted: the reservation is owned by its upload job (ingest_jobs.reservation_id). jobs.recover_interrupted and a
+#            job unfinished past JOB_STALE_SECONDS release it. One that has no job (the process died between reserving and
+#            creating the job) is released BY AGE: reserve_storage() first releases this workspace's reservations older than
+#            STORAGE_RESERVATION_TTL_SECONDS (longer than a job may live), through release_reservation().
+#   Retry key: the browser's client_upload_id names the job; a retry that finds its job releases the reservation it just took.
 
 class StorageQuotaExceeded(Exception):
     pass
 
+
+# A job lives at most jobs.JOB_STALE_SECONDS (2 h); a reservation older than this has no live owner.
+STORAGE_RESERVATION_TTL_SECONDS = 3 * 3600
 
 # Test seam: called between reading the ledger and writing the reservation,
 # so a test can widen that window and prove concurrent callers cannot both
@@ -1935,21 +2105,27 @@ def _immediate() -> Iterator[pg.Conn]:
         yield conn
 
 
-def storage_usage(owner_id: str) -> tuple[int, int]:
+def storage_usage(workspace_id: str) -> tuple[int, int]:
+    """(committed, reserved) bytes of one workspace (a person's id names their personal one)."""
     with _connect() as conn:
         row = conn.execute(
-            "SELECT committed, reserved FROM storage_ledger WHERE owner_id = ?", (owner_id,)
+            "SELECT committed, reserved FROM storage_ledger WHERE tenant_id = ?", (workspace_id,)
         ).fetchone()
     return (row["committed"], row["reserved"]) if row else (0, 0)
 
 
-def reserve_storage(owner_id: str, document_id: str, nbytes: int, cap: int) -> str:
-    """Reserve `nbytes` before writing anything. Raises StorageQuotaExceeded."""
+def reserve_storage(workspace_id: str, document_id: str, nbytes: int, cap: int) -> str:
+    """Reserve `nbytes` of the workspace's storage before writing anything. Raises StorageQuotaExceeded. `document_id` is ''
+    when the upload has no document yet (the request reserves before its job exists)."""
+    release_stale_reservations(workspace_id)
     reservation_id = _new_id()
     with _immediate() as conn:
-        conn.execute("INSERT OR IGNORE INTO storage_ledger (owner_id) VALUES (?)", (owner_id,))
+        # A team's row is made by no member (its owner_id is the team's id, not the acting user's): service mode, every statement
+        # below names the workspace.
+        _service_in(conn)
+        conn.execute("INSERT OR IGNORE INTO storage_ledger (owner_id, tenant_id) VALUES (?, ?)", (workspace_id, workspace_id))
         row = conn.execute(
-            "SELECT committed, reserved FROM storage_ledger WHERE owner_id = ?", (owner_id,)
+            "SELECT committed, reserved FROM storage_ledger WHERE tenant_id = ?", (workspace_id,)
         ).fetchone()
         if _reserve_window_hook is not None:
             _reserve_window_hook()
@@ -1957,10 +2133,10 @@ def reserve_storage(owner_id: str, document_id: str, nbytes: int, cap: int) -> s
             raise StorageQuotaExceeded(
                 f"Storing this file would exceed your {cap // (1024 * 1024)} MB storage limit."
             )
-        conn.execute("UPDATE storage_ledger SET reserved = reserved + ? WHERE owner_id = ?", (nbytes, owner_id))
+        conn.execute("UPDATE storage_ledger SET reserved = reserved + ? WHERE tenant_id = ?", (nbytes, workspace_id))
         conn.execute(
-            "INSERT INTO storage_reservations (id, owner_id, document_id, bytes, created_at) VALUES (?, ?, ?, ?, ?)",
-            (reservation_id, owner_id, document_id, nbytes, _now()),
+            "INSERT INTO storage_reservations (id, owner_id, tenant_id, document_id, bytes, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (reservation_id, workspace_id, workspace_id, document_id, nbytes, _now()),
         )
     return reservation_id
 
@@ -1968,15 +2144,25 @@ def reserve_storage(owner_id: str, document_id: str, nbytes: int, cap: int) -> s
 def release_reservation(reservation_id: str) -> None:
     with _immediate() as conn:
         row = conn.execute(
-            "SELECT owner_id, bytes FROM storage_reservations WHERE id = ?", (reservation_id,)
+            "SELECT tenant_id, bytes FROM storage_reservations WHERE id = ?", (reservation_id,)
         ).fetchone()
         if row is None:
             return
         conn.execute(
-            "UPDATE storage_ledger SET reserved = MAX(0, reserved - ?) WHERE owner_id = ?",
-            (row["bytes"], row["owner_id"]),
+            "UPDATE storage_ledger SET reserved = MAX(0, reserved - ?) WHERE tenant_id = ?",
+            (row["bytes"], row["tenant_id"]),
         )
         conn.execute("DELETE FROM storage_reservations WHERE id = ?", (reservation_id,))
+
+
+def release_stale_reservations(workspace_id: str) -> None:
+    """The age exit: releases this workspace's reservations older than STORAGE_RESERVATION_TTL_SECONDS, each through
+    release_reservation (the one release move)."""
+    with _connect() as conn:
+        stale = conn.execute("SELECT id FROM storage_reservations WHERE tenant_id = ? AND created_at < ?",
+                             (workspace_id, _later(-STORAGE_RESERVATION_TTL_SECONDS))).fetchall()
+    for row in stale:
+        release_reservation(row["id"])
 
 
 def finish_ingest(
@@ -1989,14 +2175,18 @@ def finish_ingest(
     original_sha256: str | None,
     original_extraction_version: str | None,
     destination: tuple[str | None, str | None] | None = None,
+    max_pages_held: int | None = None,
 ) -> bool:
     """Atomically marks an ingesting document ready, records its original and
-    turns the reservation into committed usage. Returns False — changing
+    turns the reservation into committed usage. An over-limit total of measured
+    pages rolls back the transition before storage is committed. Returns False — changing
     nothing — if the row is no longer ingesting (it was deleted meanwhile).
     `destination` (space, folder) places the document in the folder catalog in the same transaction. A destination that does not
     exist (a folder deleted meanwhile) or a workspace with no catalog yet places nothing: the document is at the root of the
     default space, where nothing is lost."""
     with _immediate() as conn:
+        if max_pages_held is not None:
+            lock_workspace_holdings(conn, tenant_id)
         cur = conn.execute(
             "UPDATE documents SET status = 'ready', original_path = ?, original_bytes = ?, original_sha256 = ?, "
             "original_extraction_version = ? WHERE id = ? AND tenant_id = ? AND status = 'ingesting'",
@@ -2004,6 +2194,10 @@ def finish_ingest(
         )
         if cur.rowcount == 0:
             return False
+        if max_pages_held is not None:
+            _, pages = _ready_document_holdings(conn, tenant_id)
+            if pages > max_pages_held:
+                raise RuntimeError(f"This file would take you over your {max_pages_held} pages. Delete a document to add another.")
         if reservation_id is not None:
             _commit_reservation(conn, reservation_id)
         if destination and destination[0]:
@@ -2021,13 +2215,13 @@ def finish_ingest(
 
 def _commit_reservation(conn: pg.Conn, reservation_id: str) -> None:
     row = conn.execute(
-        "SELECT owner_id, bytes FROM storage_reservations WHERE id = ?", (reservation_id,)
+        "SELECT tenant_id, bytes FROM storage_reservations WHERE id = ?", (reservation_id,)
     ).fetchone()
     if row is None:
         return
     conn.execute(
-        "UPDATE storage_ledger SET reserved = MAX(0, reserved - ?), committed = committed + ? WHERE owner_id = ?",
-        (row["bytes"], row["bytes"], row["owner_id"]),
+        "UPDATE storage_ledger SET reserved = MAX(0, reserved - ?), committed = committed + ? WHERE tenant_id = ?",
+        (row["bytes"], row["bytes"], row["tenant_id"]),
     )
     conn.execute("DELETE FROM storage_reservations WHERE id = ?", (reservation_id,))
 
@@ -2061,12 +2255,19 @@ ACCOUNT_STATUSES = ("pending", "approved", "declined", "suspended")
 
 # Tables holding one owner's data, child tables before their parents so a
 # delete never trips a foreign key.
-_OWNER_TABLES = ("annotations", "chat_turns", "answer_cache", "user_state", "usage_totals", "storage_reservations", "ingest_jobs",
-                 "person_profile",
+_OWNER_TABLES = ("annotations", "chat_turns", "answer_cache", "user_state", "usage_totals", "usage_account_daily", "extraction_charges",
+                 "storage_reservations", "ingest_jobs", "person_profile", "question_requests",
                  "storage_ledger", "extraction_cache", "documents")
 # The catalog rows of a person's OWN workspace, children first. Never the rows they created in a team: those belong to the team.
 _PERSONAL_CATALOG_TABLES = ("catalog_collection_documents", "catalog_placements", "catalog_collections", "catalog_folders", "catalog_spaces")
 _USER_TABLES = ("otp_codes", "password_reset_tokens", "auth_identities", "trusted_browsers", "revoked_sessions")
+
+
+def _delete_plan_rows(conn, workspace_id: str) -> None:
+    """A workspace's plan row and its overrides, before the workspace itself. (The plan row would also go by cascade; the
+    overrides carry no foreign key, so this is what removes them.) Caller is in service mode or is the table owner."""
+    conn.execute("DELETE FROM entitlements WHERE scope_kind = 'workspace' AND scope_id = ?", (workspace_id,))
+    conn.execute("DELETE FROM workspace_plans WHERE workspace_id = ?", (workspace_id,))
 
 
 def _delete_unverified_users(conn: pg.Conn) -> int:
@@ -2076,6 +2277,8 @@ def _delete_unverified_users(conn: pg.Conn) -> int:
         for table in _USER_TABLES:
             conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
         conn.execute("DELETE FROM memberships WHERE user_id = ?", (user_id,))     # init_db is the table owner: the rules do not apply
+        _delete_plan_rows(conn, user_id)
+        _detach_ledger(conn, user_id)
         conn.execute("DELETE FROM workspaces WHERE id = ?", (user_id,))
         conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
     return len(ids)
@@ -2245,6 +2448,8 @@ def delete_unverified_user(user_id: str) -> None:
             return                                          # it holds a document: it is not a ghost
         _service_in(conn)
         conn.execute("DELETE FROM memberships WHERE user_id = ?", (user_id,))
+        _delete_plan_rows(conn, user_id)
+        _detach_ledger(conn, user_id)
         conn.execute("DELETE FROM workspaces WHERE id = ?", (user_id,))
         conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
 
@@ -2266,6 +2471,658 @@ def _record_event_in(conn, type: str, *, user_id: str | None = None, email: str 
     conn.execute(
         "INSERT INTO events (at, type, user_id, email, country, timezone, detail) VALUES (?, ?, ?, ?, ?, ?, ?)",
         (_now(), type, user_id, email, country, timezone_name, json.dumps(detail) if detail else None))
+
+
+# ---- plans and entitlements (T3.2.1): service-mode functions, the only writers of these tables after the seeds -------------
+# Each change and its activity event are ONE transaction, and two changes to one workspace take turns (a per-workspace lock), so
+# the "from" in an event is always what the row held when this change ran.
+
+def entitlement_rows(workspace_id: str) -> list[tuple]:
+    """(scope_kind, key, value as JSON text) for this workspace: its own overrides and its plan's values, in one statement, so they
+    come from one snapshot. Read fresh on every call (APP/accounts/entitlements.py effective)."""
+    with _connect() as conn:
+        _service_in(conn)
+        return [tuple(r) for r in conn.execute(
+            "SELECT scope_kind, key, value FROM entitlements WHERE (scope_kind = 'workspace' AND scope_id = ?) "
+            "OR (scope_kind = 'plan' AND scope_id = (SELECT plan_id FROM workspace_plans WHERE workspace_id = ?))",
+            (workspace_id, workspace_id)).fetchall()]
+
+
+def _lock_workspace_entitlements(conn, workspace_id: str) -> str | None:
+    """Takes this workspace's entitlement lock for the transaction and returns the workspace's kind, or None if it does not exist."""
+    conn.execute("SELECT pg_advisory_xact_lock(hashtext(?))", ("entitlements:" + workspace_id,))
+    row = conn.execute("SELECT kind FROM workspaces WHERE id = ?", (workspace_id,)).fetchone()
+    return row["kind"] if row else None
+
+
+def _plan_event(conn, type: str, workspace_id: str, kind: str, detail: dict, by: str, reason: str) -> None:
+    # A personal workspace's id is its user's id, so the person's own activity feed shows it; a team's has no user.
+    _record_event_in(conn, type, user_id=workspace_id if kind == "personal" else None,
+                     detail={"workspace_id": workspace_id, **detail, "by": by, "reason": reason})
+
+
+def assign_plan(workspace_id: str, plan_id: str, by: str, reason: str) -> None:
+    """Moves a workspace onto a plan (its one row), with the plan.changed event, in one transaction. An unknown workspace or plan is
+    refused (EntitlementError) before anything is written."""
+    from APP.accounts import entitlements
+    entitlements.check_audit(by, reason)
+    with _connect() as conn:
+        _service_in(conn)
+        kind = _lock_workspace_entitlements(conn, workspace_id)
+        if kind is None:
+            raise entitlements.NotFound("unknown workspace")
+        if conn.execute("SELECT 1 FROM plans WHERE id = ?", (plan_id,)).fetchone() is None:
+            raise entitlements.NotFound("unknown plan")
+        old = conn.execute("SELECT plan_id FROM workspace_plans WHERE workspace_id = ?", (workspace_id,)).fetchone()
+        conn.execute("INSERT INTO workspace_plans (workspace_id, plan_id, changed_at, changed_by) VALUES (?, ?, ?, ?) "
+                     "ON CONFLICT (workspace_id) DO UPDATE SET plan_id = EXCLUDED.plan_id, changed_at = EXCLUDED.changed_at, "
+                     "changed_by = EXCLUDED.changed_by", (workspace_id, plan_id, _now(), by))
+        _plan_event(conn, "plan.changed", workspace_id, kind, {"from": old["plan_id"] if old else None, "to": plan_id}, by, reason)
+
+
+def set_override(workspace_id: str, key: str, value, by: str, reason: str) -> None:
+    """Sets one workspace's own value for a key (it beats the plan's), with the entitlement.override_set event, in one transaction.
+    An unknown key, a value outside the registry's range, or an unknown workspace is refused before anything is written."""
+    from APP.accounts import entitlements
+    entitlements.check_audit(by, reason)
+    value = entitlements.validate(key, value)
+    with _connect() as conn:
+        _service_in(conn)
+        kind = _lock_workspace_entitlements(conn, workspace_id)
+        if kind is None:
+            raise entitlements.NotFound("unknown workspace")
+        old = conn.execute("SELECT value FROM entitlements WHERE scope_kind = 'workspace' AND scope_id = ? AND key = ?", (workspace_id, key)).fetchone()
+        conn.execute("INSERT INTO entitlements (scope_kind, scope_id, key, value, reason, set_by, set_at) VALUES ('workspace', ?, ?, ?, ?, ?, ?) "
+                     "ON CONFLICT (scope_kind, scope_id, key) DO UPDATE SET value = EXCLUDED.value, reason = EXCLUDED.reason, "
+                     "set_by = EXCLUDED.set_by, set_at = EXCLUDED.set_at", (workspace_id, key, json.dumps(value), reason, by, _now()))
+        _plan_event(conn, "entitlement.override_set", workspace_id, kind,
+                    {"key": key, "from": json.loads(old["value"]) if old else None, "to": value}, by, reason)
+
+
+def clear_override(workspace_id: str, key: str, by: str, reason: str) -> bool:
+    """Removes one workspace's own value for a key, so its plan's applies again, with the entitlement.override_cleared event, in one
+    transaction. True if there was an override; False (and no event) if there was none. An unknown key or workspace is refused."""
+    from APP.accounts import entitlements
+    entitlements.check_audit(by, reason)
+    if key not in entitlements.KEYS:
+        raise entitlements.EntitlementError(f"unknown entitlement key: {key!r}", key)
+    with _connect() as conn:
+        _service_in(conn)
+        kind = _lock_workspace_entitlements(conn, workspace_id)
+        if kind is None:
+            raise entitlements.NotFound("unknown workspace")
+        old = conn.execute("DELETE FROM entitlements WHERE scope_kind = 'workspace' AND scope_id = ? AND key = ? RETURNING value",
+                           (workspace_id, key)).fetchone()
+        if old is None:
+            return False
+        _plan_event(conn, "entitlement.override_cleared", workspace_id, kind, {"key": key, "from": json.loads(old["value"]), "to": None}, by, reason)
+        return True
+
+
+# ---- the admin console's reads and the one plan edit (T3.2.7) ---------------------------------------------------------------
+# No new state: a plan's values are current rows in `entitlements` (scope 'plan'), changed ONLY by update_plan below (one writer),
+# audited by one plan.changed event written in the same transaction. Two edits of one plan take turns (a per-plan lock), so the
+# "from" in an event is what the rows held when that edit ran.
+
+def list_plans() -> list[dict]:
+    """Every plan (the hidden Internal one too) with its values, in display order."""
+    with _connect() as conn:
+        _service_in(conn)
+        plans = [dict(r) for r in conn.execute("SELECT id, name, visible, sort_order FROM plans ORDER BY sort_order, id").fetchall()]
+        values: dict = {}
+        for r in conn.execute("SELECT scope_id, key, value FROM entitlements WHERE scope_kind = 'plan'").fetchall():
+            values.setdefault(r["scope_id"], {})[r["key"]] = json.loads(r["value"])
+    from APP.accounts import entitlements
+    return [{**p, "visible": bool(p["visible"]), "values": {k: v for k, v in values.get(p["id"], {}).items() if k in entitlements.KEYS}} for p in plans]
+
+
+def update_plan(plan_id: str, values: dict, by: str, reason: str) -> dict:
+    """Changes some of a plan's values (the keys not named keep theirs), with ONE plan.changed event listing each [from, to], in one
+    transaction. A value equal to what is stored writes nothing, and if none differs there is no event. Every key and value is
+    checked first, so one bad value writes none. Unknown plan: NotFound. Returns the plan as list_plans() shows it."""
+    from APP.accounts import entitlements
+    entitlements.check_audit(by, reason)
+    if not isinstance(values, dict) or not values:
+        raise entitlements.EntitlementError("at least one value is required", "values")
+    values = {key: entitlements.validate(key, value) for key, value in values.items()}
+    with _connect() as conn:
+        _service_in(conn)
+        conn.execute("SELECT pg_advisory_xact_lock(hashtext(?))", ("plan:" + plan_id,))
+        if conn.execute("SELECT 1 FROM plans WHERE id = ?", (plan_id,)).fetchone() is None:
+            raise entitlements.NotFound("unknown plan")
+        stored = {r["key"]: json.loads(r["value"]) for r in conn.execute(
+            "SELECT key, value FROM entitlements WHERE scope_kind = 'plan' AND scope_id = ?", (plan_id,)).fetchall()}
+        changed = {key: [stored.get(key), value] for key, value in values.items() if stored.get(key) != value}
+        for key, (_, value) in changed.items():
+            conn.execute("INSERT INTO entitlements (scope_kind, scope_id, key, value, reason, set_by, set_at) VALUES ('plan', ?, ?, ?, ?, ?, ?) "
+                         "ON CONFLICT (scope_kind, scope_id, key) DO UPDATE SET value = EXCLUDED.value, reason = EXCLUDED.reason, "
+                         "set_by = EXCLUDED.set_by, set_at = EXCLUDED.set_at", (plan_id, key, json.dumps(value), reason, by, _now()))
+        if changed:
+            _record_event_in(conn, "plan.changed", detail={"plan_id": plan_id, "changed": changed, "by": by, "reason": reason})
+    return next(p for p in list_plans() if p["id"] == plan_id)
+
+
+def workspace_overrides(workspace_id: str) -> dict:
+    """This workspace's own values, {key: {value, reason, set_by, set_at}}, for the admin console. Read-only."""
+    with _connect() as conn:
+        _service_in(conn)
+        rows = conn.execute("SELECT key, value, reason, set_by, set_at FROM entitlements WHERE scope_kind = 'workspace' AND scope_id = ? "
+                            "ORDER BY key", (workspace_id,)).fetchall()
+    return {r["key"]: {"value": json.loads(r["value"]), "reason": r["reason"], "set_by": r["set_by"], "set_at": r["set_at"]} for r in rows}
+
+
+def admin_ledger(workspace_id: str | None, feature: str | None, day: str | None, *, zone: str, today: str, month_start: str,
+                 limit: int = 1000) -> dict:
+    """The admin's ledger viewer: SETTLED entries only (what was spent; reserved and released cost nothing yet or ever), summed per
+    local day and feature, newest day first, plus today's and this month's totals for the same workspace and feature (the day filter
+    does not narrow the totals). Sums and counts only: no entry id, request id, user, document or text ever leaves here. `zone` is
+    the one allowance timezone; `today` and `month_start` are local dates (YYYY-MM-DD) in it."""
+    where, args = ["state = 'settled'"], []
+    if workspace_id is not None:
+        where.append("workspace_id = ?")
+        args.append(workspace_id)
+    if feature is not None:
+        where.append("feature = ?")
+        args.append(feature)
+    local_day = "to_char(created_at AT TIME ZONE ?, 'YYYY-MM-DD')"
+    sums = ("CAST(COUNT(*) AS bigint), CAST(COALESCE(SUM(charged_credits), 0) AS bigint), CAST(COALESCE(SUM(input_tokens), 0) AS bigint), "
+            "CAST(COALESCE(SUM(output_tokens), 0) AS bigint), CAST(COALESCE(SUM(estimated_micro_usd), 0) AS bigint)")
+    with _connect() as conn:
+        _service_in(conn)
+        day_sql = f" AND {local_day} = ?" if day is not None else ""
+        rows = conn.execute(
+            f"SELECT {local_day} AS day, feature, {sums} FROM ledger_entries WHERE {' AND '.join(where)}{day_sql} "
+            f"GROUP BY 1, feature ORDER BY 1 DESC, feature LIMIT ?",
+            (zone, *args, *((zone, day) if day is not None else ()), limit)).fetchall()
+        totals = {}
+        for name, since in (("today", today), ("month", month_start)):
+            row = conn.execute(f"SELECT COALESCE(SUM(charged_credits), 0), COALESCE(SUM(estimated_micro_usd), 0) FROM ledger_entries "
+                               f"WHERE {' AND '.join(where)} AND {local_day} >= ?", (*args, zone, since)).fetchone()
+            totals[name] = {"credits": int(row[0]), "estimated_micro_usd": int(row[1])}
+    return {"rows": [{"day": r[0], "feature": r[1], "entries": int(r[2]), "credits": int(r[3]), "input_tokens": int(r[4]),
+                      "output_tokens": int(r[5]), "estimated_micro_usd": int(r[6])} for r in rows], **totals}
+
+
+# ---- the ledger (T3.2.2) ---------------------------------------------------------------------------------------------------
+# STATE DESIGN (the gate; docs/EPIC3-3.2-PLAN.md section 4, written before the code).
+#
+#   Owner       ledger_entries.state. Moved only by _ledger_move, which only the functions below call.
+#   States      reserved (a call may happen) -> settled or released. Both are final.
+#   Moves       LEDGER_MOVES: reserved->settled (the call finished: ledger_settle, or ledger_expire on an entry marked paid),
+#               reserved->released (the call cost nothing: ledger_release, or ledger_expire on an entry never marked paid; both
+#               only when paid_started_at IS NULL: a paid entry is never released, it can only be settled).
+#               A settled or released entry never moves again. An adjustment is born settled (ledger_adjust), a row, not a move.
+#   Guard       UPDATE ... WHERE id = ? AND state = 'reserved'. Zero rows means somebody else moved it: the caller gets False.
+#               The reservation is one transaction under a per-workspace advisory lock, two-argument form
+#               (LEDGER_LOCK_NS, hashtext(workspace)), so it cannot collide with lock 1, 'catalog:' or 'denial-burst:'.
+#   Paid marker paid_started_at is a fact on a reserved entry, not a state: one guarded write, WHERE state = 'reserved' AND
+#               expires_at > now AND paid_started_at IS NULL. Zero rows means the paid call must not go out; only the first marker wins.
+#   Effects     Settle writes the charge (clamped to what was reserved), tokens, micro-USD, measured (true only when a provider
+#               reported usage) and the time. Release writes release_reason and the time. Each is in the same statement as the move.
+#   Exit        Every reserved entry has expires_at. ledger_expire applies the rule by AGE, never "everything at start": paid_started_at
+#               set means settle at the reserved amount (a paid call may have happened), not measured; not set means release,
+#               reason 'expired'. It is safe to run twice or from two places at once: the guard lets exactly one caller move an entry.
+#   Retry key   (workspace_id, request_id, call_seq) is unique. Reserving the same key again returns the existing entry.
+#   Tests       tests/test_ledger.py: each move, each refused move, clamp, expire with and without the paid flag, two callers at once,
+#               the one-place source check, the lock namespace, a normal request refused by the database.
+#   Not yet     Nothing here enforces a limit or reads the old counters (T3.2.3 reserves under limits, T3.2.7 cuts over). ledger_reserve
+#               takes the workspace lock now so that T3.2.3 adds its check inside the same transaction.
+
+#   T3.2.3     ledger_reserve(limits=...) checks, INSIDE the same locked transaction, that the new amount fits under every limit given
+#               (credit points or units summed over a window, from the ledger); the first limit it does not fit raises
+#               LedgerLimitReached and writes nothing. It first expires that workspace's old entries by age, and a replay of an
+#               existing key returns the entry without a second check. ledger_refund writes a negative adjustment under the same
+#               lock, once per request (key 'refund:<request>') and no more than `cap` a day.
+
+#   T3.2.5     Request caps, derived from the ledger (no state column, no counter): "in flight" is a question entry that is reserved
+#               and unexpired, counted per workspace and per user across all workspaces; questions per hour and per document are
+#               counts of non-released question entries in a window. All are checked inside ledger_reserve, under the locks. LOCK
+#               ORDER, everywhere: the user's lock (LEDGER_USER_LOCK_NS, taken only when a 'concurrent' limit is given), then the
+#               workspace's (LEDGER_LOCK_NS), never the other way round and never nested with _immediate(). A refusal raises before
+#               the INSERT, so it leaves nothing reserved. The exit of an in-flight question is its entry's: settle, release, or
+#               ledger_expire by age.
+
+class LedgerLimit(NamedTuple):
+    """One limit a reservation must fit under. `metric` 'credits' or 'units': summed over entries created since `since` (optionally
+    of one feature) plus the new amount must not exceed `limit`. With `window_seconds` the window is a rolling one that starts
+    AFTER `since` (an entry exactly that old has left it) and a refusal says how long until its oldest entry leaves. With `documents`
+    (units only) the count is of non-released entries of the feature that name each document, one question being one. Metric
+    'concurrent' (T3.2.5): fewer than `limit` entries of the feature may be reserved and unexpired at `since` (the reserve's own
+    time), in this workspace and, across every workspace, for the asking user, under that user's lock (taken before the workspace's)."""
+    key: str
+    metric: str
+    limit: int
+    since: datetime
+    feature: str | None = None
+    window_seconds: int | None = None
+    documents: tuple = ()
+
+
+class LedgerLimitReached(Exception):
+    """The reservation does not fit. `key` names the limit (credits_per_day, credits_per_week, uploads_per_day, questions_per_hour,
+    questions_per_document, concurrent). `retry_after_seconds` is set for a rolling window (0: the caller knows the wait)."""
+    def __init__(self, key: str, used: int, limit: int, retry_after_seconds: int = 0, *, pool_scope: str | None = None):
+        super().__init__(f"{key}: {used} of {limit} used")
+        self.key, self.used, self.limit, self.retry_after_seconds = key, used, limit, retry_after_seconds
+        self.pool_scope = pool_scope
+
+
+LEDGER_LOCK_NS = 0x4C45                         # the first argument of the two-argument advisory lock: never 1
+LEDGER_USER_LOCK_NS = 0x4C46                    # the per-user lock of the concurrency cap. ORDER everywhere: this one, then the workspace's
+LEDGER_FEATURES = ("question", "rewrite", "repair", "embedding", "upload", "ocr", "ocr_image", "categorize", "diagram", "system", "adjustment")
+LEDGER_POOL_LOCK_NS = 0x4C47                    # after the person and workspace locks
+LEDGER_MOVES = {("reserved", "settled"), ("reserved", "released")}
+_LEDGER_COLUMNS = ("id, workspace_id, user_id, feature, model, state, request_id, call_seq, reserved_units, reserved_credits, "
+                   "charged_units, charged_credits, input_tokens, output_tokens, estimated_micro_usd, measured, paid_started_at, "
+                   "expires_at, release_reason, adjust_reason, created_at, settled_at, pool_amount")
+
+
+def _ledger_count(name: str, value) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{name} must be a whole number of at least 0")
+    return value
+
+
+def _ledger_lock(conn, workspace_id: str) -> None:
+    """The workspace's ledger lock for this transaction, and the check that the workspace exists."""
+    conn.execute("SELECT pg_advisory_xact_lock(?, hashtext(?))", (LEDGER_LOCK_NS, workspace_id))
+    if conn.execute("SELECT 1 FROM workspaces WHERE id = ?", (workspace_id,)).fetchone() is None:
+        raise ValueError("unknown workspace")
+
+
+def _ledger_entry(conn, workspace_id: str, request_id: str, call_seq: int) -> dict:
+    return dict(conn.execute(f"SELECT {_LEDGER_COLUMNS} FROM ledger_entries WHERE workspace_id = ? AND request_id = ? AND call_seq = ?",
+                             (workspace_id, request_id, call_seq)).fetchone())
+
+
+def _ledger_move(conn, entry_id: str, frm: str, to: str, set_sql: str, params: tuple = (), *, now=None,
+                 guard: str = "", guard_params: tuple = ()) -> bool:
+    """THE one place an entry's state changes. Refuses a move that is not in LEDGER_MOVES; otherwise one guarded statement,
+    true if this call moved it and false if the entry was not in `frm` (or `guard` did not hold). set_sql and guard are written
+    by the functions in this module, never from a caller's input."""
+    if (frm, to) not in LEDGER_MOVES:
+        raise ValueError(f"an entry cannot move from {frm!r} to {to!r}")
+    return conn.execute(
+        f"UPDATE ledger_entries SET state = ?, settled_at = ?, {set_sql} WHERE id = ? AND state = ? {guard}",
+        (to, now or datetime.now(timezone.utc), *params, entry_id, frm, *guard_params)).rowcount == 1
+
+
+def _pool_lock(conn, since: datetime) -> None:
+    conn.execute("SELECT pg_advisory_xact_lock(?, hashtext(?))", (LEDGER_POOL_LOCK_NS, since.isoformat()))
+
+
+def _pool_reset_time(conn, since: datetime):
+    return conn.execute(
+        "SELECT MAX(created_at) FROM ledger_entries WHERE feature = 'adjustment' AND adjust_reason IS NOT NULL "
+        "AND LEFT(request_id, 11) = 'site-reset:' AND created_at >= ?", (since,)
+    ).fetchone()[0]
+
+
+def _pool_usage(conn, since: datetime, now: datetime, user_id: str | None = None) -> dict:
+    """The allowance day for a person, or the current site accounting window after an audited reset."""
+    reset_at = _pool_reset_time(conn, since) if user_id is None else None
+    who = "AND user_id = ?" if user_id is not None else ""
+    boundary = ">" if reset_at else ">="
+    totals = conn.execute(
+        f"SELECT feature, SUM(pool_amount) FROM ledger_entries WHERE created_at {boundary} ? AND pool_amount IS NOT NULL "
+        f"AND state <> 'released' AND (state <> 'reserved' OR paid_started_at IS NOT NULL OR expires_at > ?) "
+        f"{who} GROUP BY feature", (reset_at or since, now, *((user_id,) if user_id is not None else ()))
+    ).fetchall()
+    return {**dict.fromkeys(("question", "upload"), 0), **{row[0]: max(0, int(row[1])) for row in totals}}
+
+
+def ledger_pool_usage(since: datetime, *, user_id: str | None = None) -> dict:
+    now = datetime.now(timezone.utc)
+    with _connect() as conn:
+        _service_in(conn)
+        return {"site": _pool_usage(conn, since, now),
+                "account": _pool_usage(conn, since, now, user_id) if user_id else {}}
+
+
+def ledger_reserve(workspace_id: str, user_id: str | None, feature: str, request_id: str, call_seq: int, units: int, credits: int,
+                   ttl_seconds: int, *, model: str | None = None, now=None, limits: list | None = None,
+                   min_credits: int | None = None, document_ids: tuple = (), pool_limits: tuple[int, int] | None = None) -> dict:
+    """Reserves `units` and `credits` for a paid call and returns the entry. Idempotent: the same (workspace, request, call
+    sequence) returns the entry that exists, whatever its state, and never a second reservation. With `limits` (LedgerLimit
+    items) the new amount must also fit under each of them, summed from the ledger inside the same locked transaction, else
+    LedgerLimitReached is raised and nothing is written; the workspace's old entries are expired by age first so a dead
+    reservation never holds points. With `min_credits` (a whole number from 0 to `credits`) a request that does not fit under the
+    credits limits shrinks to the room that is left (the smallest room across them) as long as that room is at least `min_credits`,
+    else LedgerLimitReached names the limit with the least room; units limits are never shrunk. Bad input and an unknown workspace
+    raise ValueError before anything is written. The returned dict has reserved_credits as actually reserved, and also "created":
+    True when THIS call inserted the row, False when it already existed (exact, from the INSERT). `document_ids` (the documents a
+    question names) are stored on a new entry so a per-document limit can count them. A 'concurrent' limit takes the user's lock
+    first, then the workspace's (see LedgerLimit)."""
+    if feature not in LEDGER_FEATURES or feature == "adjustment":
+        raise ValueError(f"unknown feature: {feature!r}")
+    units, credits, call_seq = _ledger_count("units", units), _ledger_count("credits", credits), _ledger_count("call_seq", call_seq)
+    if min_credits is not None and _ledger_count("min_credits", min_credits) > credits:
+        raise ValueError("min_credits cannot be above credits")
+    if not isinstance(request_id, str) or not request_id:
+        raise ValueError("request_id is required")
+    if isinstance(ttl_seconds, bool) or not isinstance(ttl_seconds, (int, float)) or ttl_seconds <= 0:
+        raise ValueError("ttl_seconds must be above 0")
+    for item in limits or ():
+        if (not isinstance(item, LedgerLimit) or item.metric not in ("credits", "units", "concurrent") or isinstance(item.limit, bool)
+                or not isinstance(item.limit, int) or item.limit < 0 or not isinstance(item.since, datetime) or item.since.tzinfo is None):
+            raise ValueError(f"not a usable limit: {item!r}")
+    now = now or datetime.now(timezone.utc)
+    if limits:
+        ledger_expire(workspace_id, now=now)                       # its own short transaction; the guard makes it safe to race
+    with _connect() as conn:
+        _service_in(conn)
+        if user_id and any(item.metric == "concurrent" for item in limits or ()):
+            conn.execute("SELECT pg_advisory_xact_lock(?, hashtext(?))", (LEDGER_USER_LOCK_NS, user_id))   # BEFORE the workspace lock
+        _ledger_lock(conn, workspace_id)
+        existing = conn.execute("SELECT 1 FROM ledger_entries WHERE workspace_id = ? AND request_id = ? AND call_seq = ?",
+                                (workspace_id, request_id, call_seq)).fetchone()
+        pool_amount = pool_warning = None
+        if existing is None:
+            pool_requested = credits if feature == "question" else units
+            tightest = None                                                  # (room, limit item, used): the credits limit with the least room
+            for item in limits or ():
+                if item.metric == "concurrent":
+                    in_flight = "feature = ? AND state = 'reserved' AND expires_at > ?"
+                    busy = max(int(conn.execute(f"SELECT COUNT(*) FROM ledger_entries WHERE workspace_id = ? AND {in_flight}",
+                                                (workspace_id, item.feature, item.since)).fetchone()[0]),
+                               int(conn.execute(f"SELECT COUNT(*) FROM ledger_entries WHERE user_id = ? AND {in_flight}",
+                                                (user_id, item.feature, item.since)).fetchone()[0]) if user_id else 0)
+                    if busy >= item.limit:
+                        raise LedgerLimitReached(item.key, busy, item.limit)
+                    continue
+                if item.documents:
+                    for document_id in item.documents:
+                        asked = int(conn.execute(
+                            "SELECT COUNT(*) FROM ledger_entries WHERE workspace_id = ? AND feature = ? AND created_at >= ? "
+                            "AND state <> 'released' AND adjust_reason IS NULL AND ? = ANY(document_ids)",
+                            (workspace_id, item.feature, item.since, document_id)).fetchone()[0])
+                        if asked + 1 > item.limit:
+                            raise LedgerLimitReached(item.key, asked, item.limit)
+                    continue
+                amount = credits if item.metric == "credits" else units
+                column = "reserved_credits" if item.metric == "credits" else "reserved_units"
+                charged = "charged_credits" if item.metric == "credits" else "charged_units"
+                scope, args = ("AND feature = ?", (item.feature,)) if item.feature else ("", ())
+                actual_usage = "AND adjust_reason IS NULL" if item.window_seconds else ""
+                used = int(conn.execute(
+                    f"SELECT CAST(COALESCE(SUM(CASE state WHEN 'reserved' THEN {column} WHEN 'settled' THEN {charged} ELSE 0 END), 0) AS bigint) "
+                    f"FROM ledger_entries WHERE workspace_id = ? AND created_at {'>' if item.window_seconds else '>='} ? {scope} {actual_usage}",
+                    (workspace_id, item.since, *args)).fetchone()[0])
+                if item.window_seconds and used + amount > item.limit:
+                    oldest = conn.execute(f"SELECT MIN(created_at) FROM ledger_entries WHERE workspace_id = ? AND created_at > ? "
+                                          f"AND state <> 'released' AND adjust_reason IS NULL {scope}",
+                                          (workspace_id, item.since, *args)).fetchone()[0]
+                    wait = 1 if oldest is None else max(1, math.ceil((oldest + timedelta(seconds=item.window_seconds) - now).total_seconds()))
+                    raise LedgerLimitReached(item.key, used, item.limit, wait)
+                if item.metric == "credits" and min_credits is not None:
+                    if tightest is None or item.limit - used < tightest[0]:
+                        tightest = (item.limit - used, item, used)
+                elif used + amount > item.limit:
+                    raise LedgerLimitReached(item.key, used, item.limit)
+            if tightest is not None and tightest[0] < credits:
+                if tightest[0] < min_credits:
+                    raise LedgerLimitReached(tightest[1].key, tightest[2], tightest[1].limit)
+                credits = tightest[0]                                        # shrink to the room that is left
+            if pool_limits is not None:
+                from APP.accounts import allowance
+
+                since = allowance.windows(now)["day_start"]
+                _pool_lock(conn, since)
+                site_used = _pool_usage(conn, since, now)[feature]
+                actor_used = _pool_usage(conn, since, now, user_id)[feature] if user_id else 0
+                site_cap, actor_cap = pool_limits
+                site_room, actor_room = site_cap - site_used, actor_cap - actor_used
+                room = min(site_room, actor_room)
+                minimum = min_credits if feature == "question" and min_credits is not None else pool_requested
+                if room < minimum:
+                    scope = "daily" if site_room <= actor_room else "share"
+                    key = "credits_per_day" if feature == "question" else "uploads_per_day"
+                    used, cap = (site_used, site_cap) if scope == "daily" else (actor_used, actor_cap)
+                    raise LedgerLimitReached(key, used, cap, pool_scope=scope)
+                pool_amount = min(pool_requested, room)
+                threshold = math.ceil(site_cap * 0.8)
+                if site_used < threshold <= site_used + pool_amount:
+                    pool_warning = (site_used + pool_amount, site_cap)
+                if feature == "question":
+                    credits = min(credits, pool_amount)
+                reset_at = _pool_reset_time(conn, since)
+                if reset_at and now <= reset_at:
+                    now = reset_at + timedelta(microseconds=1)
+        inserted = conn.execute(
+            "INSERT INTO ledger_entries (id, workspace_id, user_id, feature, model, state, request_id, call_seq, reserved_units, "
+            "reserved_credits, expires_at, created_at, document_ids, pool_amount) VALUES (?, ?, ?, ?, ?, 'reserved', ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT (workspace_id, request_id, call_seq) DO NOTHING RETURNING id",
+            (_new_id(), workspace_id, user_id, feature, model, request_id, call_seq, units, credits,
+             now + timedelta(seconds=ttl_seconds), now, list(document_ids), pool_amount)).fetchone()
+        return {**_ledger_entry(conn, workspace_id, request_id, call_seq), "created": inserted is not None, "pool_warning": pool_warning}
+
+
+def ledger_refund(workspace_id: str, request_id: str, *, reason: str, day_start, cap: int, now=None) -> bool:
+    """Gives back what a request was charged (a question that went unanswered or unverified): one negative adjustment keyed
+    'refund:<request>', so it happens once, and at most `cap` refunds in the workspace since `day_start`. Under the workspace
+    lock, so the count and the write cannot race. False when nothing was charged to this request in this workspace, it was
+    already refunded, or the cap is reached."""
+    if not isinstance(reason, str) or not reason.strip():
+        raise ValueError("a refund needs a reason")
+    if isinstance(cap, bool) or not isinstance(cap, int) or cap < 0:
+        raise ValueError("cap must be a whole number of at least 0")
+    from APP.accounts import allowance
+
+    now, key = now or datetime.now(timezone.utc), "refund:" + request_id
+    day_end = allowance.windows(day_start)["day_reset"]
+    with _connect() as conn:
+        _service_in(conn)
+        _ledger_lock(conn, workspace_id)
+        charged = conn.execute(
+            "SELECT COUNT(*), CAST(COALESCE(SUM(charged_units), 0) AS bigint), CAST(COALESCE(SUM(charged_credits), 0) AS bigint), MIN(created_at) "
+            "FROM ledger_entries WHERE workspace_id = ? AND request_id = ? AND state = 'settled' AND adjust_reason IS NULL "
+            "AND feature = 'question' AND created_at >= ? AND created_at < ?",
+            (workspace_id, request_id, day_start, day_end)).fetchone()
+        if charged[0] == 0 or conn.execute("SELECT 1 FROM ledger_entries WHERE workspace_id = ? AND request_id = ? AND call_seq = 0",
+                                           (workspace_id, key)).fetchone() is not None:
+            return False
+        done = conn.execute("SELECT COUNT(*) FROM ledger_entries WHERE workspace_id = ? AND request_id LIKE 'refund:%' AND created_at >= ? AND created_at < ?",
+                            (workspace_id, day_start, day_end)).fetchone()[0]
+        if done >= cap:
+            return False
+        conn.execute(
+            "INSERT INTO ledger_entries (id, workspace_id, user_id, feature, state, request_id, call_seq, reserved_units, reserved_credits, "
+            "charged_units, charged_credits, adjust_reason, created_at, settled_at) VALUES (?, ?, NULL, 'question', 'settled', ?, 0, ?, ?, ?, ?, ?, ?, ?)",
+            (_new_id(), workspace_id, key, -int(charged[1]), -int(charged[2]), -int(charged[1]), -int(charged[2]), reason, charged[3], now))
+        return True
+
+
+def ledger_mark_paid(entry_id: str, *, now=None) -> bool:
+    """The guarded write that says paid work is about to start. True only for the FIRST mark of a reserved entry that has not
+    expired. False (zero rows) when the entry is not reserved, has expired, or was already marked: the paid call must not go out
+    (a second attempt of the same request must not make it again). The first time stays."""
+    now = now or datetime.now(timezone.utc)
+    with _connect() as conn:
+        _service_in(conn)
+        return conn.execute("UPDATE ledger_entries SET paid_started_at = ? "
+                            "WHERE id = ? AND state = 'reserved' AND expires_at > ? AND paid_started_at IS NULL",
+                            (now, entry_id, now)).rowcount == 1
+
+
+def ledger_entry(entry_id: str) -> dict | None:
+    """One ledger entry as a dict (the columns in _LEDGER_COLUMNS), or None if there is no such entry."""
+    with _connect() as conn:
+        _service_in(conn)
+        row = conn.execute(f"SELECT {_LEDGER_COLUMNS} FROM ledger_entries WHERE id = ?", (entry_id,)).fetchone()
+    return None if row is None else dict(row)
+
+
+def ledger_settle(entry_id: str, charged_units: int, charged_credits: int, input_tokens: int, output_tokens: int,
+                  micro_usd: int, measured: bool, *, measured_pool: bool = True) -> bool:
+    """reserved to settled. What is charged against the allowance is clamped to what was reserved; the actual tokens and cost are
+    kept beside it. False if the entry was not reserved (already settled or released, or unknown)."""
+    figures = [_ledger_count(n, v) for n, v in (("charged_units", charged_units), ("charged_credits", charged_credits),
+                                                ("input_tokens", input_tokens), ("output_tokens", output_tokens), ("micro_usd", micro_usd))]
+    with _connect() as conn:
+        _service_in(conn)
+        return _ledger_move(conn, entry_id, "reserved", "settled",
+                            "charged_units = LEAST(?, reserved_units), charged_credits = LEAST(?, reserved_credits), "
+                            "input_tokens = ?, output_tokens = ?, estimated_micro_usd = ?, measured = ?, "
+                            "pool_amount = CASE WHEN pool_amount IS NULL THEN NULL "
+                            "WHEN feature = 'question' THEN LEAST(pool_amount, ?) ELSE LEAST(pool_amount, ?) END",
+                            (*figures, bool(measured), charged_credits if measured_pool else None, charged_units))
+
+
+def ledger_release(entry_id: str, reason: str) -> bool:
+    """reserved to released: the call cost nothing. False if the entry was not reserved, or if it was marked paid (paid_started_at
+    set): a paid entry is never released, it can only be settled (by its attempt, or by ledger_expire)."""
+    if not isinstance(reason, str) or not reason.strip():
+        raise ValueError("a release needs a reason")
+    with _connect() as conn:
+        _service_in(conn)
+        return _ledger_move(conn, entry_id, "reserved", "released", "release_reason = ?", (reason,), guard="AND paid_started_at IS NULL")
+
+
+def finish_interrupted_upload(conn, workspace_id: str, job_id: str) -> None:
+    """Use the same paid marker as the reaper when the owning job can no longer run."""
+    _service_in(conn)
+    entry = conn.execute(
+        "SELECT id FROM ledger_entries WHERE workspace_id = ? AND request_id = ? AND call_seq = 0 AND feature = 'upload'",
+        (workspace_id, job_id),
+    ).fetchone()
+    if entry is None:
+        return
+    if not _ledger_move(conn, entry["id"], "reserved", "released", "release_reason = 'job interrupted'",
+                        guard="AND paid_started_at IS NULL"):
+        _ledger_move(conn, entry["id"], "reserved", "settled",
+                     "charged_units = reserved_units, charged_credits = reserved_credits",
+                     guard="AND paid_started_at IS NOT NULL")
+
+
+def ledger_expire(workspace_id: str | None = None, *, now=None) -> dict:
+    """Moves every reserved entry whose time is up, by age: marked paid means settled at the reserved amount (not measured), not
+    marked means released as 'expired'. One workspace, or all. Returns {"settled": n, "released": n}. A second run, or two at
+    once, moves nothing twice: the guard in _ledger_move lets one caller win each entry."""
+    now = now or datetime.now(timezone.utc)
+    counts = {"settled": 0, "released": 0}
+    with _connect() as conn:
+        _service_in(conn)
+        scope, args = ("AND workspace_id = ?", (workspace_id,)) if workspace_id else ("", ())
+        ids = [r[0] for r in conn.execute(f"SELECT id FROM ledger_entries WHERE state = 'reserved' AND expires_at <= ? {scope} ORDER BY id",
+                                          (now, *args)).fetchall()]
+        for entry_id in ids:
+            if _ledger_move(conn, entry_id, "reserved", "released", "release_reason = 'expired'", now=now,
+                            guard="AND paid_started_at IS NULL AND expires_at <= ?", guard_params=(now,)):
+                counts["released"] += 1
+            elif _ledger_move(conn, entry_id, "reserved", "settled",
+                              "charged_units = reserved_units, charged_credits = reserved_credits, measured = false", now=now,
+                              guard="AND paid_started_at IS NOT NULL AND expires_at <= ?", guard_params=(now,)):
+                counts["settled"] += 1
+    return counts
+
+
+def ledger_adjust(workspace_id: str, *, feature: str = "adjustment", units: int, credits: int, reason: str, key: str | None = None,
+                  user_id: str | None = None, now=None) -> dict:
+    """Writes a correction (a backfill, a refund, an admin reset) directly as settled; units and credits may be negative. A reason
+    is required. With a `key` the write is idempotent: the same key in the same workspace returns the first entry and adds nothing."""
+    if feature not in LEDGER_FEATURES:
+        raise ValueError(f"unknown feature: {feature!r}")
+    if not isinstance(reason, str) or not reason.strip():
+        raise ValueError("an adjustment needs a reason")
+    if key is not None and (not isinstance(key, str) or not key):
+        raise ValueError("key must be a non-empty string")
+    for name, value in (("units", units), ("credits", credits)):
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValueError(f"{name} must be a whole number")
+    request_id, now = key or "adjust:" + _new_id(), now or datetime.now(timezone.utc)
+    with _connect() as conn:
+        _service_in(conn)
+        _ledger_lock(conn, workspace_id)
+        conn.execute(
+            "INSERT INTO ledger_entries (id, workspace_id, user_id, feature, state, request_id, call_seq, reserved_units, reserved_credits, "
+            "charged_units, charged_credits, adjust_reason, created_at, settled_at) VALUES (?, ?, ?, ?, 'settled', ?, 0, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT (workspace_id, request_id, call_seq) DO NOTHING",
+            (_new_id(), workspace_id, user_id, feature, request_id, units, credits, units, credits, reason, now, now))
+        return _ledger_entry(conn, workspace_id, request_id, 0)
+
+
+def ledger_balance(workspace_id: str, since, *, until=None, feature: str | None = None) -> dict:
+    """What a workspace has used: the sum, over entries created in [since, until), of the reserved amount of a reserved entry and
+    the charge of a settled one (a released entry counts for nothing). Derived on every call; there is no balance table."""
+    where, args = "workspace_id = ? AND created_at >= ?", [workspace_id, since]
+    if until is not None:
+        where, args = where + " AND created_at < ?", [*args, until]
+    if feature is not None:
+        where, args = where + " AND feature = ?", [*args, feature]
+    with _connect() as conn:
+        _service_in(conn)
+        units, credits = conn.execute(
+            "SELECT CAST(COALESCE(SUM(CASE state WHEN 'reserved' THEN reserved_units WHEN 'settled' THEN charged_units ELSE 0 END), 0) AS bigint), "
+            "CAST(COALESCE(SUM(CASE state WHEN 'reserved' THEN reserved_credits WHEN 'settled' THEN charged_credits ELSE 0 END), 0) AS bigint) "
+            f"FROM ledger_entries WHERE {where}", tuple(args)).fetchone()
+    return {"units": int(units), "credits": int(credits)}
+
+
+def workspace_plan_id(workspace_id: str) -> str | None:
+    """The plan a workspace is on ('free', 'plus', 'team', 'internal'), or None if it has no plan row."""
+    with _connect() as conn:
+        _service_in(conn)
+        row = conn.execute("SELECT plan_id FROM workspace_plans WHERE workspace_id = ?", (workspace_id,)).fetchone()
+    return None if row is None else row["plan_id"]
+
+
+def workspace_summary(workspace_id: str) -> dict | None:
+    """{"workspace": {id, name, kind}, "plan": {id, name}} for the allowance page, or None if there is no such workspace (or no plan
+    row). Service mode: the caller has already authorized the request in this workspace; only these four fields come out."""
+    with _connect() as conn:
+        _service_in(conn)
+        row = conn.execute("SELECT w.id, w.name, w.kind, p.id AS plan_id, p.name AS plan_name FROM workspaces w "
+                           "JOIN workspace_plans wp ON wp.workspace_id = w.id JOIN plans p ON p.id = wp.plan_id WHERE w.id = ?",
+                           (workspace_id,)).fetchone()
+    return None if row is None else {"workspace": {"id": row["id"], "name": row["name"], "kind": row["kind"]},
+                                     "plan": {"id": row["plan_id"], "name": row["plan_name"]}}
+
+
+def ledger_attempts(workspace_id: str, request_id: str) -> int:
+    """How many ledger entries (any state, adjustments excluded) a request already has in a workspace: the next attempt's call_seq.
+    Safe without a lock for a question, because the question claim lets one attempt of a request run at a time."""
+    with _connect() as conn:
+        _service_in(conn)
+        return int(conn.execute("SELECT COUNT(*) FROM ledger_entries WHERE workspace_id = ? AND request_id = ? AND adjust_reason IS NULL",
+                                (workspace_id, request_id)).fetchone()[0])
+
+
+def workspace_state(workspace_id: str) -> str | None:
+    """The workspace's state ('provisioning', 'active', 'suspended' or 'closed'), or None if there is no such workspace."""
+    with _connect() as conn:
+        _service_in(conn)
+        row = conn.execute("SELECT state FROM workspaces WHERE id = ?", (workspace_id,)).fetchone()
+    return None if row is None else row["state"]
+
+
+def _backfill_ledger(conn) -> None:
+    """Carry only the current local week's daily counters into the new allowance, idempotently."""
+    from APP.accounts import allowance
+
+    now = datetime.now(timezone.utc)
+    tz = allowance.zone()
+    week = allowance.windows(now)["week_start"].astimezone(tz).date().isoformat()
+    today = now.astimezone(tz).date().isoformat()
+    conn.execute(
+        "INSERT INTO ledger_entries (id, workspace_id, user_id, feature, state, request_id, call_seq, reserved_units, "
+        "reserved_credits, charged_units, charged_credits, adjust_reason, created_at, settled_at, pool_amount) "
+        "SELECT 'cutover-3.2:' || w.id || ':' || t.kind || ':' || t.day, w.id, w.id, t.kind, 'settled', "
+        "'backfill-3.2:' || w.id || ':' || t.kind, EXTRACT(ISODOW FROM CAST(t.day AS date))::integer, "
+        "t.used, CASE WHEN t.kind = 'question' THEN t.used * ? ELSE 0 END, "
+        "t.used, CASE WHEN t.kind = 'question' THEN t.used * ? ELSE 0 END, 'backfill 3.2 cut-over', "
+        "CAST(t.day AS date)::timestamp AT TIME ZONE ?, ?, "
+        "CASE WHEN t.day = ? THEN CASE WHEN t.kind = 'question' THEN t.used * ? ELSE t.used END END "
+        "FROM usage_account_daily t JOIN workspaces w ON w.id = t.owner_id AND w.kind = 'personal' "
+        "WHERE t.kind IN ('upload', 'question') AND t.day >= ? AND t.day <= ? AND t.used > 0 "
+        "ON CONFLICT (workspace_id, request_id, call_seq) DO NOTHING",
+        (allowance.LEGACY_QUESTION_POINTS, allowance.LEGACY_QUESTION_POINTS, tz.key, now, today,
+         allowance.LEGACY_QUESTION_POINTS, week, today),
+    )
+
+
+def _detach_ledger(conn, user_id: str) -> None:
+    """Account deletion: the spend rows stay, with no person on them. Caller is in service mode or is the table owner."""
+    conn.execute("UPDATE ledger_entries SET user_id = NULL WHERE user_id = ?", (user_id,))
 
 
 def list_events(*, types: list[str] | None = None, user_id: str | None = None, since: str | None = None,
@@ -2297,29 +3154,69 @@ def admin_notice_summary(since: str) -> tuple[int, Row | None, Row | None]:
         return failed, last("failed"), last("sent")
 
 
-def reset_user_usage(owner_id: str, day: str) -> dict:
-    """Gives an account its allowance back: everything it has used (in total
-    and per day) goes to zero, and what it used today is also given back to
-    the site-wide daily count it was part of. One transaction. Returns what
-    was cleared."""
-    with _immediate() as conn:
-        totals = {r["kind"]: r["used"] for r in conn.execute("SELECT kind, used FROM usage_totals WHERE owner_id = ?", (owner_id,))}
-        today = {r["kind"]: r["used"] for r in conn.execute(
-            "SELECT kind, used FROM usage_account_daily WHERE owner_id = ? AND day = ?", (owner_id, day))}
-        for kind, used in today.items():
-            conn.execute("UPDATE usage_daily SET used = MAX(used - ?, 0) WHERE day = ? AND kind = ?", (used, day, kind))
-        conn.execute("DELETE FROM usage_totals WHERE owner_id = ?", (owner_id,))
-        conn.execute("DELETE FROM usage_account_daily WHERE owner_id = ?", (owner_id,))
-    return {"total": totals, "today": today}
+def _record_allowance_adjustment(conn, workspace, reason, key, now, *, feature="adjustment", units=0, credits=0,
+                                 user_id=None, pool_amount=None, seq=0) -> None:
+    conn.execute(
+        "INSERT INTO ledger_entries (id, workspace_id, user_id, feature, state, request_id, call_seq, reserved_units, reserved_credits, "
+        "charged_units, charged_credits, adjust_reason, created_at, settled_at, pool_amount) "
+        "VALUES (?, ?, ?, ?, 'settled', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (_new_id(), workspace, user_id, feature, key, seq, units, credits, units, credits, reason, now, now, pool_amount),
+    )
 
 
-def reset_daily_usage(day: str) -> dict:
-    """Sets the site-wide count for one day back to zero; returns what it was.
-    Accounts' own counts are untouched."""
-    with _immediate() as conn:
-        before = {r["kind"]: r["used"] for r in conn.execute("SELECT kind, used FROM usage_daily WHERE day = ?", (day,))}
-        conn.execute("DELETE FROM usage_daily WHERE day = ?", (day,))
-    return before
+def ledger_reset_allowance(workspace: str, *, actor: str, reason: str, key: str, site: bool = False) -> dict:
+    """An audited adjustment, with the same locks as admissions. A site reset leaves plan balances unchanged."""
+    from APP.accounts import allowance
+
+    with _connect() as conn:
+        _service_in(conn)
+        _ledger_lock(conn, workspace)
+        now = datetime.now(timezone.utc)
+        windows = allowance.windows(now)
+        since = windows["day_start"]
+        _pool_lock(conn, since)
+        key = ("site-reset:" if site else "workspace-reset:") + key
+        if conn.execute("SELECT 1 FROM ledger_entries WHERE workspace_id = ? AND request_id = ? AND call_seq = 0",
+                        (workspace, key)).fetchone() is not None:
+            return {} if site else {"total": {}, "today": {}}
+        before = _pool_usage(conn, since, now) if site else None
+        _record_allowance_adjustment(conn, workspace, reason, key, datetime.now(timezone.utc))
+        _record_event_in(conn, "allowance.adjusted", user_id=actor,
+                         detail={"workspace_id": None if site else workspace, "scope": "site" if site else "workspace", "reason": reason})
+        if site:
+            return before
+
+        spent = conn.execute(
+            "SELECT feature, created_at >= ?, SUM(charged_units), SUM(charged_credits) "
+            "FROM ledger_entries WHERE workspace_id = ? AND state = 'settled' AND created_at >= ? "
+            "AND feature IN ('question', 'upload') GROUP BY 1, 2 ORDER BY 1, 2",
+            (since, workspace, windows["week_start"]),
+        ).fetchall()
+        balances = {"total": {}, "today": {}}
+        for seq, (feature, today, units, credits) in enumerate(spent, 1):
+            units, credits = max(0, int(units)), max(0, int(credits))
+            balances["total"][feature] = balances["total"].get(feature, 0) + units
+            if today:
+                balances["today"][feature] = units
+            created = now if today else since - timedelta(microseconds=1)
+            _record_allowance_adjustment(conn, workspace, reason, key, created,
+                                         feature=feature, units=-units, credits=-credits, seq=seq)
+        # Return only this person's settled share. The entries before the latest site reset
+        # still count against their own share, but reversing them must not change the site total.
+        site_reset = _pool_reset_time(conn, since)
+        boundary = site_reset or since - timedelta(microseconds=1)
+        pool_spent = conn.execute(
+            "SELECT feature, created_at > ?, SUM(pool_amount) FROM ledger_entries WHERE workspace_id = ? "
+            "AND user_id = ? AND state = 'settled' AND created_at >= ? AND pool_amount IS NOT NULL "
+            "GROUP BY 1, 2 ORDER BY 1, 2",
+            (boundary, workspace, workspace, since),
+        ).fetchall()
+        for seq, (feature, after_reset, amount) in enumerate(pool_spent, len(spent) + 1):
+            if amount > 0:
+                created = datetime.now(timezone.utc) if after_reset else since
+                _record_allowance_adjustment(conn, workspace, reason, key, created, feature=feature,
+                                             user_id=workspace, pool_amount=-int(amount), seq=seq)
+        return balances
 
 
 # --------------------------------------------------------------------------- #
@@ -2513,7 +3410,9 @@ def delete_user_rows(user_id: str) -> None:
         for table in _PERSONAL_CATALOG_TABLES:
             conn.execute(f"DELETE FROM {table} WHERE tenant_id = ?", (user_id,))
         for table in _OWNER_TABLES:
-            conn.execute(f"DELETE FROM {table} WHERE owner_id = ?", (user_id,))
+            # Documents are deleted by WORKSPACE: a team's documents the person created stay with the team (a removed member's
+            # content stays); only their personal workspace's go.
+            conn.execute(f"DELETE FROM {table} WHERE {'tenant_id' if table == 'documents' else 'owner_id'} = ?", (user_id,))
         for table in _USER_TABLES:
             conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
         canonical = canonical_email(user["email"])
@@ -2522,6 +3421,8 @@ def delete_user_rows(user_id: str) -> None:
         _service_in(conn)
         conn.execute("DELETE FROM catalog_migration WHERE owner_id = ?", (user_id,))      # a gated table: written in service mode only
         conn.execute("DELETE FROM memberships WHERE user_id = ?", (user_id,))     # before the user (foreign key)
+        _delete_plan_rows(conn, user_id)                                          # its plan row and its overrides
+        _detach_ledger(conn, user_id)                                             # the spend rows stay, with no person on them
         conn.execute("DELETE FROM workspaces WHERE id = ?", (user_id,))           # the personal workspace
         conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
 

@@ -7,7 +7,9 @@ call" must not be free use of the service (APP/accounts/usage.py release).
 `track()` starts watching one request, `mark()` says a paid call is about to happen. Parsing
 runs in a child process (APP/parsers/isolation.py), which cannot share memory with the
 request: there `mark()` writes one byte to a pipe the parent passed down (CITELY_PAID_FD),
-and the parent marks the request when it reads it, even if the child was killed afterwards.
+and the parent marks the request when it reads it, even if the child was killed afterwards. The same pipe carries what the paid
+call really read: `record_ocr(pages, micro_usd)` writes one line `O <pages> <micro_usd>` there, and the parent hands it to the
+request's `on_ocr` (it becomes the upload's `ocr` ledger line).
 """
 
 from __future__ import annotations
@@ -19,9 +21,10 @@ _box = contextvars.ContextVar("citely_paid_work", default=None)
 CHILD_FD = "CITELY_PAID_FD"
 
 
-def track() -> dict:
-    """Starts watching one request. Call in the thread or task that will do the work."""
-    box = {"paid": False}
+def track(on_paid=None, on_ocr=None) -> dict:
+    """Starts watching one request. Call in the thread or task that will do the work. `on_paid()` runs once, when the first
+    paid call is marked (it may raise to stop the call). `on_ocr(pages, micro_usd)` runs for each OCR read the work reports."""
+    box = {"paid": False, "on_paid": on_paid, "on_ocr": on_ocr}
     _box.set(box)
     return box
 
@@ -30,10 +33,31 @@ def mark() -> None:
     """A paid call is about to be made."""
     box = _box.get()
     if box is not None:
+        first = not box["paid"]
         box["paid"] = True
+        if first and box["on_paid"]:
+            box["on_paid"]()
     fd = os.environ.get(CHILD_FD)
     if fd:
         try:
             os.write(int(fd), b"P")
         except OSError:
             pass            # the parent closed its end: it has already stopped listening
+
+
+def record_ocr(pages: int, micro_usd: int) -> None:
+    """A paid OCR read finished: `pages` really read, `micro_usd` the estimated cost. In a parse child this goes down the pipe;
+    in the request's own process it goes straight to the watcher. Nothing watching and no pipe: nothing happens."""
+    for name, value in (("pages", pages), ("micro_usd", micro_usd)):
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValueError(f"{name} must be a whole number of at least 0")
+    fd = os.environ.get(CHILD_FD)
+    if fd:
+        try:
+            os.write(int(fd), f"O {pages} {micro_usd}\n".encode())
+        except OSError:
+            pass            # the parent closed its end: it has already stopped listening
+        return
+    box = _box.get()
+    if box is not None and box["on_ocr"]:
+        box["on_ocr"](pages, micro_usd)

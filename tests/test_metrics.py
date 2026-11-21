@@ -162,14 +162,13 @@ class EventMetricsTest(Base):
         self.assertEqual(monitor.snapshot()["readiness"], "degraded")
 
     def test_the_budget_warning_is_counted(self):
-        from APP.accounts import usage
-        from APP import db
-        usage.save_settings({"enabled": True, "uploads": 50, "questions": 50, "period": "total", "daily_uploads": 20,
-                             "daily_questions": 20, "max_upload_mb": 10, "max_pages": 200})
+        from tests.test_spend_and_shares import spend
+
         with patch.dict("os.environ", {"QUOTA_ENABLED": "true"}):
-            users = [self.member(f"u{n}@example.org") for n in range(2)]
-            for n in range(16):
-                usage.reserve(users[n // 8], usage.QUESTION)
+            for choice in range(2):
+                user = self.member(f"u{choice}@example.org")
+                for _ in range(4):
+                    spend(user)
         self.assertTrue([s for s in self.sent if s.startswith("budget.warning:") and "kind:question" in s])
 
 

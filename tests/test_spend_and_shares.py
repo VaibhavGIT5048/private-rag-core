@@ -11,6 +11,7 @@
 """
 
 import threading
+from uuid import uuid4
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -19,14 +20,18 @@ import structlog
 
 import APP.main as main_module
 from APP import db
-from APP.accounts import usage
+from APP.accounts import allowance, usage
+from APP.ai import gateway, meter
 from APP.providers import embedding as emb
 from APP.rag.service import RAGService
 from APP.schemas import QueryResponse
 from tests.test_review_signin import Base
 
-LIMITS = {"enabled": True, "uploads": 50, "questions": 50, "period": "total", "daily_uploads": 20,
-          "daily_questions": 20, "max_upload_mb": 10, "max_pages": 200}
+def spend(user, feature="question", *, points=100):
+    user_id = user["id"]
+    with gateway.call(gateway.Context(user_id, user_id, str(uuid4())), feature, points=points,
+                      site_limited=usage.is_limited(user)) as call:
+        call.settle(charged_points=points if feature == "question" else 0)
 
 
 class UsageBase(Base):
@@ -34,13 +39,13 @@ class UsageBase(Base):
 
     def setUp(self):
         super().setUp()
-        usage.save_settings(LIMITS)
         self.user = self.member()
         self.h = self.headers(self.user)
         self.document = db.create_document(self.user["id"], "a.pdf", pages=1)
 
-    def used(self, kind="questions", user=None):
-        return usage.snapshot(user or self.user)[kind]["used"]
+    def used(self, feature="question", user=None):
+        user = user or self.user
+        return db.ledger_balance(user["id"], allowance.windows()["day_start"], feature=feature)["units"]
 
 
 class QuestionRefundTest(UsageBase):
@@ -92,69 +97,87 @@ class UploadRefundTest(UsageBase):
         def fails_early(**kwargs):
             raise ValueError("No text could be extracted")
         self.assertEqual(self.upload(fails_early).status_code, 202)
-        self.assertEqual(self.used("uploads"), 0)
+        self.assertEqual(self.used("upload"), 0)
 
     def test_a_failure_after_paid_work_started_keeps_the_upload_used(self):
         def fails_late(**kwargs):
             usage.paid()
             raise RuntimeError("OCR failed halfway")
         self.assertEqual(self.upload(fails_late).status_code, 202)
-        self.assertEqual(self.used("uploads"), 1)
+        self.assertEqual(self.used("upload"), 1)
 
 
 class AccountShareTest(UsageBase):
-    def reserve(self, user):
-        return usage.reserve(user, usage.QUESTION)
+    def grant_plan_room(self, user):
+        db.set_override(user["id"], "credits_per_day", 2000, "test", "isolate the site pool")
+        db.set_override(user["id"], "credits_per_week", 2000, "test", "isolate the site pool")
 
     def test_one_account_cannot_use_more_than_its_share_of_the_day(self):
-        self.assertEqual(usage.day_share(usage.QUESTION), 10)         # 50% of 20
-        for _ in range(10):
-            self.reserve(self.user)
-        with self.assertRaises(db.UsageLimitReached) as caught:
-            self.reserve(self.user)
-        self.assertEqual(caught.exception.scope, "share")
+        self.grant_plan_room(self.user)
+        self.assertEqual(allowance.pool_limits("question"), (1000, 500))
+        for _ in range(5):
+            spend(self.user)
+        with self.assertRaises(gateway.Refused) as caught:
+            spend(self.user)
+        self.assertIn("your share", caught.exception.public_detail)
 
     def test_a_second_account_can_still_use_the_service(self):
         other = self.member("other@example.org")
-        for _ in range(10):
-            self.reserve(self.user)
-        for _ in range(10):
-            self.reserve(other)
-        with self.assertRaises(db.UsageLimitReached) as caught:        # now the day itself is used up
-            self.reserve(self.member("third@example.org"))
-        self.assertEqual(caught.exception.scope, "daily")
+        for user in (self.user, other):
+            self.grant_plan_room(user)
+            for _ in range(5):
+                spend(user)
+        with self.assertRaises(gateway.Refused) as caught:
+            spend(self.member("third@example.org"))
+        self.assertIn("live demo has reached", caught.exception.public_detail)
 
-    def test_a_pool_too_small_to_split_is_not_split(self):
-        usage.save_settings({**LIMITS, "daily_questions": 10})
-        self.assertIsNone(usage.day_share(usage.QUESTION))
-        for _ in range(10):
-            self.reserve(self.user)                                    # one account may still use its own allowance
+    def test_the_site_share_leaves_room_for_every_free_question_in_a_day(self):
+        # Case A replaces the old small-pool exemption with a Free limit lower than the share.
+        for _ in range(4):
+            spend(self.user)
+        with self.assertRaises(gateway.Refused) as caught:
+            spend(self.user)
+        self.assertIsNone(caught.exception.public_detail)
 
     def test_the_share_has_a_message_of_its_own(self):
-        self.assertIn("share", usage.message(usage.QUESTION, "share"))
+        self.grant_plan_room(self.user)
+        for _ in range(5):
+            spend(self.user)
+        with self.assertRaisesRegex(gateway.Refused, "credits_per_day") as refusal:
+            spend(self.user)
+        self.assertIn("your share", refusal.exception.public_detail)
 
     def test_the_route_answers_429_with_that_message(self):
+        self.grant_plan_room(self.user)
         service = Mock()
-        service.answer.return_value = QueryResponse(request_id="r", answer="ok", sources=[], model="m", collection_name="c")
+        def answer(*args):
+            usage.paid()
+            meter.current().add("answer", 4000, 350, True)
+            return QueryResponse(request_id="r", answer="ok", sources=[], model="m", collection_name="c")
+
+        service.answer.side_effect = answer
         with patch.object(main_module.app.state, "rag_service", service, create=True):
-            codes = [self.client.post("/query", headers=self.h, json={"document_id": self.document, "question": "What?"})
-                     for _ in range(11)]
-        self.assertEqual([r.status_code for r in codes], [200] * 10 + [429])
-        self.assertEqual(codes[-1].headers["X-Citely-Limit"], "question-share")
+            replies = [self.client.post("/query", headers=self.h, json={"document_id": self.document, "question": "What?"})
+                       for _ in range(6)]
+        self.assertEqual([response.status_code for response in replies], [200] * 5 + [429])
+        self.assertEqual(replies[-1].headers["X-Citely-Limit"], "credits_per_day")
+        self.assertIn("your share", replies[-1].json()["detail"])
 
     def test_admins_are_not_limited(self):
         admin = self.member("citelyapp.tech@gmail.com")
         for _ in range(12):
-            self.assertIsNone(self.reserve(admin))
+            spend(admin)
+        self.assertEqual(db.ledger_pool_usage(allowance.windows()["day_start"])["site"]["question"], 0)
 
     def test_a_warning_is_logged_once_when_a_day_reaches_80_percent(self):
         users = [self.user, self.member("b@example.org")]
         with structlog.testing.capture_logs() as logs:
-            for n in range(16):
-                self.reserve(users[n // 8])
+            for user in users:
+                for _ in range(4):
+                    spend(user)
         warnings = [entry for entry in logs if entry["event"] == "daily_budget_warning"]
         self.assertEqual(len(warnings), 1)
-        self.assertEqual((warnings[0]["used"], warnings[0]["limit"]), (16, 20))
+        self.assertEqual((warnings[0]["used"], warnings[0]["limit"]), (800, 1000))
 
 
 class SharedEmbeddingLedgerTest(Base):
@@ -186,20 +209,16 @@ class SharedEmbeddingLedgerTest(Base):
         self.assertEqual(granted.count(True), 10)
 
     def test_a_database_failure_refuses_the_reservation_instead_of_passing_it(self):
-        with patch.object(db, "add_daily_amount", side_effect=RuntimeError("database down")):
+        with patch.object(db, "embedding_budget_add", side_effect=RuntimeError("database down")):
             with self.assertRaises(RuntimeError):
                 emb._DailyTokenLedger().reserve(self.day, 10, 100)
 
 
 class DemoPoolDefaultsTest(Base):
-    def test_the_whole_demo_serves_five_uploads_and_ten_questions_a_day(self):
-        with patch.dict("os.environ", {}, clear=False):
-            for name in ("QUOTA_DAILY_UPLOADS", "QUOTA_DAILY_QUESTIONS"):
-                __import__("os").environ.pop(name, None)
-            pool = usage.defaults()
-        self.assertEqual((pool["daily_uploads"], pool["daily_questions"]), (5, 10))
+    def test_the_global_pool_uses_the_owner_approved_caps(self):
+        self.assertEqual(allowance.SITE_DAILY_LIMITS, {"upload": 10, "question": 1000})
 
     def test_one_account_cannot_use_the_whole_default_pool(self):
-        pool = usage.defaults()
-        self.assertLess(pool["uploads"], pool["daily_uploads"])
-        self.assertLess(pool["questions"], pool["daily_questions"])
+        for feature in ("upload", "question"):
+            cap, share = allowance.pool_limits(feature)
+            self.assertLess(share, cap)

@@ -85,28 +85,28 @@ class OriginalsTestCase(unittest.TestCase):
 
 class IngestStorageTests(OriginalsTestCase):
     def test_admin_storage_cap_applies_immediately_and_deletion_frees_it(self):
-        usage.save_settings({**usage.settings(), "storage_mb": 2})
+        db.set_override(self.owner, "storage_mb", 2, "test", "set the plan storage cap")
         doc = self.ingest(os.urandom(MB)).document_id
         owner = db.get_user_by_id(self.owner)
-        snapshot = usage.storage_snapshot(owner)
+        snapshot = usage.snapshot(owner)["storage"]
         self.assertEqual((snapshot["used_bytes"], snapshot["limit_bytes"], snapshot["remaining_bytes"]), (MB, 2 * MB, MB))
-        usage.save_settings({**usage.settings(), "storage_mb": 0})
+        db.set_override(self.owner, "storage_mb", 0, "test", "set the plan storage cap")
         parsed = self.service.parse_calls
         with self.assertRaises(db.StorageQuotaExceeded):
             self.ingest(b"another file")
         self.assertEqual(self.service.parse_calls, parsed)
-        self.assertEqual(usage.storage_snapshot(owner)["remaining_bytes"], 0)
+        self.assertEqual(usage.snapshot(owner)["storage"]["remaining_bytes"], 0)
         self.assertIsNotNone(self.service.get_original(doc, self.owner))
         self.service.remove_document(doc, self.owner)
-        usage.save_settings({**usage.settings(), "storage_mb": 1})
-        self.assertEqual(usage.storage_snapshot(owner)["remaining_bytes"], MB)
+        db.set_override(self.owner, "storage_mb", 1, "test", "set the plan storage cap")
+        self.assertEqual(usage.snapshot(owner)["storage"]["remaining_bytes"], MB)
         self.ingest(os.urandom(MB))
         self.assertClean(self.owner)
 
     def test_storage_snapshot_counts_in_flight_uploads(self):
-        usage.save_settings({**usage.settings(), "storage_mb": 3})
-        db.reserve_storage(self.owner, "in-flight", MB, usage.storage_limit_bytes())
-        snapshot = usage.storage_snapshot(db.get_user_by_id(self.owner))
+        db.set_override(self.owner, "storage_mb", 3, "test", "set the plan storage cap")
+        db.reserve_storage(self.owner, "in-flight", MB, usage.storage_limit_bytes(self.owner))
+        snapshot = usage.snapshot(db.get_user_by_id(self.owner))["storage"]
         self.assertEqual((snapshot["used_bytes"], snapshot["reserved_bytes"], snapshot["remaining_bytes"]), (0, MB, 2 * MB))
 
     def test_original_is_stored_byte_identical_and_listed(self):
@@ -147,14 +147,14 @@ class IngestStorageTests(OriginalsTestCase):
         self.assertClean(self.owner)
 
     def test_over_quota_is_rejected_before_paying_for_parsing(self):
-        self.enable(True, cap=MB)
+        db.set_override(self.owner, "storage_mb", 1, "test", "set the plan storage cap")
         with self.assertRaises(db.StorageQuotaExceeded):
             self.ingest(os.urandom(2 * MB))
         self.assertEqual(self.service.parse_calls, 0)
         self.assertClean(self.owner)
 
     def test_concurrent_ingests_never_exceed_the_cap(self):
-        usage.save_settings({**usage.settings(), "storage_mb": 3})
+        db.set_override(self.owner, "storage_mb", 3, "test", "set the plan storage cap")
         ok, rejected, errors = [], [], []
         barrier = threading.Barrier(6)
         def run():

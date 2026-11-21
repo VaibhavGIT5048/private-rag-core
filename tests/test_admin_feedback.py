@@ -5,11 +5,14 @@ request."""
 
 import json
 import unittest
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 from APP import auth, db
-from APP.accounts import usage
+from APP.accounts import allowance, usage
+from APP.ai import gateway, meter
 from tests.test_admin import ADMIN, STRONG, Base
+from tests.test_spend_and_shares import spend
 
 LIMITS = {"enabled": True, "uploads": 2, "questions": 4, "period": "daily", "daily_uploads": 100,
           "daily_questions": 100, "max_upload_mb": 10, "max_pages": 200}
@@ -38,27 +41,31 @@ class LimitsTest(Base):
         for bad in ({**LIMITS, "period": "weekly"}, {**LIMITS, "uploads": -1}, {**LIMITS, "max_upload_mb": 0}):
             self.assertEqual(self.client.put("/admin/limits", headers=h, json=bad).status_code, 422)
 
-    def test_a_daily_account_limit_resets_the_next_day(self):
-        usage.save_settings(LIMITS)
-        with patch.object(usage, "today", return_value="2026-10-11"):
-            usage.reserve(self.member, usage.UPLOAD)
-            usage.reserve(self.member, usage.UPLOAD)
-            with self.assertRaises(db.UsageLimitReached):
-                usage.reserve(self.member, usage.UPLOAD)
-            snap = usage.snapshot(self.member)
-            self.assertEqual((snap["period"], snap["uploads"]["remaining"]), ("daily", 0))
-            self.assertIn("reset tomorrow", usage.message(usage.UPLOAD, "account"))
-        with patch.object(usage, "today", return_value="2026-10-12"):
-            self.assertEqual(usage.reserve(self.member, usage.UPLOAD), "2026-10-12")
-            self.assertEqual(usage.snapshot(self.member)["uploads"]["remaining"], 1)
+    def test_a_daily_plan_upload_limit_resets_the_next_day(self):
+        user = self.member["id"]
+        db.set_override(user, "uploads_per_day", 2, "test", "exercise the daily plan cap")
+        now = datetime.now(timezone.utc)
+        for request_id in ("first", "second"):
+            with gateway.call(gateway.Context(user, user, request_id), "upload", points=0, now=now):
+                pass
+        with self.assertRaises(gateway.Refused) as refusal, gateway.call(
+            gateway.Context(user, user, "third"), "upload", points=0, now=now
+        ):
+            self.fail("the daily upload cap was not checked")
+        self.assertEqual(refusal.exception.key, "uploads_per_day")
+        self.assertEqual(usage.snapshot(self.member)["uploads"]["remaining"], 0)
+        with gateway.call(gateway.Context(user, user, "tomorrow"), "upload", points=0, now=now + timedelta(days=1)):
+            pass
 
-    def test_a_total_account_limit_never_resets(self):
-        usage.save_settings({**LIMITS, "period": "total"})
-        with patch.object(usage, "today", return_value="2026-10-11"):
-            usage.reserve(self.member, usage.UPLOAD)
-            usage.reserve(self.member, usage.UPLOAD)
-        with patch.object(usage, "today", return_value="2026-10-12"), self.assertRaises(db.UsageLimitReached):
-            usage.reserve(self.member, usage.UPLOAD)
+    def test_a_held_document_limit_never_resets(self):
+        # Case A replaced the lifetime upload counter with a held-document cap.
+        user = self.member["id"]
+        db.set_override(user, "uploads", 2, "test", "exercise the held cap")
+        for number in range(2):
+            db.create_document(user, f"held-{number}.txt", pages=1)
+        now = datetime.now(timezone.utc)
+        for day in (now, now + timedelta(days=1)):
+            self.assertEqual(allowance.snapshot(user, day)["documents"], {"used": 2, "limit": 2})
 
     def test_members_cannot_change_limits(self):
         self.assertEqual(self.client.put("/admin/limits", headers=self.headers(self.member), json=LIMITS).status_code, 403)
@@ -126,21 +133,27 @@ if __name__ == "__main__":
 class UnverifiedAnswerTest(Base):
     def test_an_answer_that_fails_the_evidence_check_does_not_use_up_a_question(self):
         from APP.rag.evidence import UNVERIFIED_ANSWER
-        from APP.accounts import usage
         from APP.schemas import QueryResponse
-        usage.save_settings({"enabled": True, "uploads": 3, "questions": 2, "period": "total", "daily_uploads": 100,
-                             "daily_questions": 100, "max_upload_mb": 10, "max_pages": 200})
+
         member = self.user("member@example.org")
+        db.set_override(member["id"], "credits_per_day", 200, "test", "two median questions")
         h = self.headers(member)
         def respond(answer):
-            return QueryResponse(request_id="r", answer=answer, sources=[], model="m", collection_name="c")
+            def call(*args):
+                usage.paid()
+                meter.current().add("answer", 4000, 350, True)
+                return QueryResponse(request_id="r", answer=answer, sources=[], model="m", collection_name="c")
+            return call
         body = {"document_id": db.create_document(member["id"], "a.pdf"), "question": "give me a detailed summary"}
-        self.service.answer.return_value = respond(UNVERIFIED_ANSWER)
-        for _ in range(4):                                             # more failures than the limit of 2
+        self.service.answer.side_effect = respond(UNVERIFIED_ANSWER)
+        stopped = patch.object(usage, "enabled", return_value=False)
+        stopped.start()
+        self.addCleanup(stopped.stop)
+        for _ in range(4):
             self.assertEqual(self.client.post("/query", headers=h, json=body).status_code, 200)
         self.assertEqual(usage.snapshot(member)["questions"]["remaining"], 2)
         self.assertEqual(len(self.events("question.unverified")), 4)
-        self.service.answer.return_value = respond("A real answer [1]")
+        self.service.answer.side_effect = respond("A real answer [1]")
         for _ in range(2):
             self.assertEqual(self.client.post("/query", headers=h, json=body).status_code, 200)
         self.assertEqual(self.client.post("/query", headers=h, json=body).status_code, 429)   # real answers still count
@@ -161,44 +174,46 @@ class UnansweredAndResetTest(Base):
 
     def test_not_enough_information_is_given_back_too_but_not_without_limit(self):
         from APP.rag.evidence import LIMITED_CONTEXT
-        from APP.main import FREE_UNANSWERED_PER_DAY
-        usage.save_settings({**self.LIMITS, "questions": 50})
         member = self.user("member@example.org")
         h = self.headers(member)
-        self.service.answer.return_value = self.respond(LIMITED_CONTEXT)
-        for _ in range(FREE_UNANSWERED_PER_DAY):
+        def unanswered(*args):
+            usage.paid()
+            meter.current().add("answer", 1000, 100, True)
+            return self.respond(LIMITED_CONTEXT)
+
+        self.service.answer.side_effect = unanswered
+        for _ in range(allowance.MAX_UNANSWERED_REFUNDS):
             self.assertEqual(self.client.post("/query", headers=h, json=self.body(member)).status_code, 200)
         self.assertEqual(usage.snapshot(member)["questions"]["used"], 0)                 # all given back
         self.client.post("/query", headers=h, json=self.body(member))                              # one more than the daily allowance of free tries
         self.assertEqual(usage.snapshot(member)["questions"]["used"], 1)
         events = self.events("question.unanswered")
-        self.assertEqual(len(events), FREE_UNANSWERED_PER_DAY + 1)
+        self.assertEqual(len(events), allowance.MAX_UNANSWERED_REFUNDS + 1)
         self.assertIn('"refunded": false', events[0]["detail"])
 
     def test_the_admin_resets_one_account_and_nobody_elses(self):
         admin = self.user(ADMIN)
         a, b = self.user("a@example.org"), self.user("b@example.org")
-        usage.save_settings(self.LIMITS)
-        for who in (a, b):
-            usage.reserve(who, usage.UPLOAD); usage.reserve(who, usage.UPLOAD); usage.reserve(who, usage.QUESTION)
-        before = db.usage_counts("", usage.today())["daily"]
-        r = self.client.post(f"/admin/users/{a['id']}/reset-usage", headers=self.headers(admin))
-        self.assertEqual(r.status_code, 200)
-        self.assertEqual(r.json()["cleared"]["total"], {"upload": 2, "question": 1})
-        self.assertEqual(usage.snapshot(a)["uploads"]["remaining"], 3)
-        self.assertEqual(usage.snapshot(a)["questions"]["remaining"], 2)
-        self.assertEqual(usage.snapshot(b)["uploads"]["remaining"], 1)                      # untouched
-        after = db.usage_counts("", usage.today())["daily"]
-        self.assertEqual((after["upload"], after["question"]), (before["upload"] - 2, before["question"] - 1))   # the site-wide count gets it back too
+        for user in (a, b):
+            for _ in range(2):
+                spend(user, "upload")
+            spend(user)
+        response = self.client.post(f"/admin/users/{a['id']}/reset-usage", headers=self.headers(admin), json={"reason": "adjust account"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["cleared"]["total"], {"upload": 2, "question": 1})
+        day = allowance.windows()["day_start"]
+        self.assertEqual(db.ledger_balance(a["id"], day), {"units": 0, "credits": 0})
+        self.assertEqual(db.ledger_balance(b["id"], day), {"units": 3, "credits": 100})
+        self.assertEqual(db.ledger_pool_usage(day)["site"], {"upload": 2, "question": 100})
         detail = self.client.get(f"/admin/users/{b['id']}", headers=self.headers(admin)).json()
         self.assertEqual(detail["usage"]["total"], {"upload": 2, "question": 1})
-        self.assertEqual(json.loads(self.events("admin.usage_reset")[0]["detail"])["target"], "a@example.org")
+        self.assertEqual(json.loads(self.events("allowance.adjusted")[0]["detail"])["workspace_id"], a["id"])
 
     def test_only_the_admin_can_reset_and_unknown_accounts_are_404(self):
         member = self.user("member@example.org")
         self.assertEqual(self.client.post(f"/admin/users/{member['id']}/reset-usage", headers=self.headers(member)).status_code, 403)
         admin = self.user(ADMIN)
-        self.assertEqual(self.client.post("/admin/users/nobody/reset-usage", headers=self.headers(admin)).status_code, 404)
+        self.assertEqual(self.client.post("/admin/users/nobody/reset-usage", headers=self.headers(admin), json={"reason": "test"}).status_code, 404)
 
 
 class SharedDailyResetTest(Base):
@@ -207,22 +222,22 @@ class SharedDailyResetTest(Base):
 
     def test_a_reset_says_how_much_the_shared_daily_limit_still_allows_and_that_can_be_cleared(self):
         admin = self.user(ADMIN)
-        usage.save_settings(self.LIMITS)
         target = self.user("target@example.org")
         others = [self.user(f"o{i}@example.org") for i in range(4)]
-        for who in others:                                   # 8 of the shared 10 questions used by others
-            usage.reserve(who, usage.QUESTION); usage.reserve(who, usage.QUESTION)
-        usage.reserve(target, usage.QUESTION)
-        r = self.client.post(f"/admin/users/{target['id']}/reset-usage", headers=self.headers(admin)).json()
-        self.assertEqual(r["shared"]["question"], {"used": 8, "limit": 10, "left": 2})
+        for user in others:
+            for _ in range(2):
+                spend(user)
+        spend(target)
+        response = self.client.post(f"/admin/users/{target['id']}/reset-usage", headers=self.headers(admin), json={"reason": "adjust account"})
+        self.assertEqual(response.json()["shared"]["question"], {"used": 800, "limit": 1000, "left": 200})
         snap = usage.snapshot(target)["questions"]
-        self.assertEqual((snap["used"], snap["remaining"]), (0, 2))          # the account is reset; the shared limit holds it to 2
-        r = self.client.post("/admin/limits/reset-today", headers=self.headers(admin))
-        self.assertEqual(r.status_code, 200)
-        self.assertEqual(r.json()["cleared"]["question"], 8)
-        self.assertEqual(usage.snapshot(target)["questions"]["remaining"], 5)
-        self.assertEqual(usage.snapshot(others[0])["questions"]["used"], 2)  # accounts' own counts untouched
-        self.assertEqual(len(self.events("admin.daily_reset")), 1)
+        self.assertEqual((snap["used"], snap["remaining"]), (0, 2))
+        response = self.client.post("/admin/limits/reset-today", headers=self.headers(admin), json={"reason": "adjust site pool"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["cleared"]["question"], 800)
+        self.assertEqual(usage.snapshot(target)["questions"]["remaining"], 4)
+        self.assertEqual(usage.snapshot(others[0])["questions"]["used"], 2)
+        self.assertEqual(len(self.events("allowance.adjusted")), 2)
 
     def test_only_the_admin_can_clear_the_shared_count(self):
         member = self.user("member@example.org")

@@ -104,6 +104,12 @@ class LocalCsvParser(DocumentParser):
         return docs
 
 
+def _record_ocr(pages: int, price_env: str) -> None:
+    """Tells the request what a paid OCR read really covered, with its estimated cost from the configured per-page price (micro-USD;
+    the price is not in the repo, so unset means the cost is recorded as 0 while the pages stay real)."""
+    paid.record_ocr(pages, pages * int(os.getenv(price_env) or "0"))
+
+
 # How long one document may wait on Azure before the read is abandoned (the parse child has its own, longer, backstop).
 AZURE_POLL_TIMEOUT_SECONDS = int(os.getenv("AZURE_POLL_TIMEOUT_SECONDS", "600"))
 
@@ -154,6 +160,7 @@ class AzureDocumentIntelligenceParser(DocumentParser):
 
         docs: list[Document] = []
         pages = getattr(result, "pages", None) or []
+        _record_ocr(len(pages), "OCR_AZURE_MICROUSD_PER_PAGE")
         content = getattr(result, "content", "") or ""
 
         if pages and getattr(result, "paragraphs", None):
@@ -216,6 +223,7 @@ class MistralOcrParser(DocumentParser):
             response.raise_for_status()
             payload = response.json()
 
+        _record_ocr((payload.get("usage_info") or {}).get("pages_processed") or len(payload.get("pages", [])), "OCR_MISTRAL_MICROUSD_PER_PAGE")
         docs: list[Document] = []
         for index, page in enumerate(payload.get("pages", []), start=1):
             text = (page.get("markdown") or page.get("text") or "").strip()

@@ -102,13 +102,53 @@ class CloudflareEmbeddingTests(unittest.TestCase):
         self.provider.embed_documents(["a" * 100, "b" * 50])
         self.assertEqual(emb._LEDGER.used(self.provider._day()), 2 * 100)   # the reported padded tokens, not our overestimate
 
+    def test_unusable_embedding_billing_metadata_keeps_the_reserved_estimate(self):
+        text = "normal document chunk"
+        estimate = emb.estimated_tokens(text)
+        day = self.provider._day()
+        for value in (-1, True, 3.5, 2**31, None):
+            with self.subTest(value=value):
+                self.client.queue = [FakeResponse(200, {"result": {
+                    "data": [[3.0, 4.0, 1.0]],
+                    "meta": {"cost_metric_value_1": value},
+                }})]
+                before = emb._LEDGER.used(day)
+                with emb.embedding_meter.watch() as used:
+                    self.assertEqual(len(self.provider.embed_documents([text])), 1)
+                self.assertEqual((used.billed, used.measured), (estimate, False))
+                self.assertEqual(emb._LEDGER.used(day) - before, estimate)
+
     def test_the_count_is_in_the_database_at_once_and_survives_a_restart(self):
         self.provider.embed_documents(["a" * 100])
         day = self.provider._day()
         with db._connect() as conn:
-            row = conn.execute("SELECT used FROM usage_daily WHERE day = ? AND kind = 'cloudflare_embedding_tokens'", (day,)).fetchone()
+            row = conn.execute("SELECT used FROM embedding_budget_daily WHERE day = ?", (day,)).fetchone()
         self.assertEqual(row["used"], 100)
         self.assertEqual(emb._DailyTokenLedger().used(day), 100)   # a new process after scale-to-zero
+
+    def test_provider_budget_refusal_leaves_the_paid_callback_unmarked(self):
+        started = []
+        with patch.object(emb, "daily_token_budget", return_value=0), emb.embedding_meter.watch(
+                on_start=lambda: started.append(True)):
+            with self.assertRaises(emb.EmbeddingCapacityError):
+                self.provider.embed_documents(["normal document chunk"])
+        self.assertEqual(started, [])
+        self.assertEqual(self.client.calls, [])
+
+    def test_a_gateway_refusal_gives_the_reserved_embedding_tokens_back(self):
+        calls_at_refusal = []
+        day = self.provider._day()
+
+        def refuse():
+            calls_at_refusal.append(emb._LEDGER.used(day))
+            raise RuntimeError("reservation expired")
+
+        text = "normal document chunk"
+        with emb.embedding_meter.watch(on_start=refuse), self.assertRaisesRegex(RuntimeError, "reservation expired"):
+            self.provider.embed_documents([text])
+        self.assertEqual(calls_at_refusal, [emb.estimated_tokens(text)])
+        self.assertEqual(emb._LEDGER.used(day), 0)
+        self.assertEqual(self.client.calls, [])
 
     def test_a_failed_request_gives_its_reservation_back(self):
         self.client.queue = [FakeResponse(400, text="bad")]
@@ -190,7 +230,7 @@ class CloudflareEmbeddingTests(unittest.TestCase):
         import threading
         granted = []
         def go():
-            granted.append(db.add_daily_amount("2026-10-07", "cloudflare_embedding_tokens", 10, cap=100))
+            granted.append(db.embedding_budget_add("2026-10-07", 10, cap=100))
         threads = [threading.Thread(target=go) for _ in range(25)]
         [t.start() for t in threads]; [t.join() for t in threads]
         self.assertEqual(granted.count(True), 10)

@@ -451,8 +451,9 @@ class SamplesTest(Base):
         seen = {}
 
         def ingest(**kw):
+            document = db.create_document(kw["owner_id"], kw["filename"], pages=1, tenant_id=kw["workspace_id"])
             seen.update(kw)
-            return SimpleNamespace(model_dump=lambda: {"document_id": "doc", "pages": 1}, file_type="pdf", pages=1)
+            return SimpleNamespace(model_dump=lambda: {"document_id": document, "pages": 1}, file_type="pdf", pages=1)
         self.service.ingest.side_effect = ingest
         with patch("APP.accounts.usage.page_count", return_value=1):
             r = self.client.post(f"/samples/{sample['id']}/use", headers=self.headers(self.member))

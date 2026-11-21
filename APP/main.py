@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import functools
 import json
 import hashlib
@@ -10,7 +11,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import AsyncIterator
 import uuid
@@ -36,7 +37,8 @@ from APP.parsers import ooxml_guard
 from APP.accounts import email_policy, presence, usage
 from APP.ops.health import DependencyMonitor
 from APP import catalog_api
-from APP.accounts import authz
+from APP.accounts import allowance, authz, entitlements
+from APP.ai import credits, embedding_meter, gateway, meter
 from APP.accounts.authz import authorized
 from APP.accounts.demo_access import DemoRequest, deliver_demo_request, notify_admin_of_pending_account
 from APP.rag import originals
@@ -213,7 +215,6 @@ def _signed_in(scope) -> bool:
 
 def question_fingerprint(payload: QueryRequest) -> str:
     """What a question asks (its documents, in any order, and its text), so a question id names one question only."""
-    import hashlib
     docs = sorted({payload.document_id, *payload.document_ids})
     return hashlib.sha256(json.dumps([payload.document_id, docs, payload.question, payload.top_k]).encode()).hexdigest()
 
@@ -381,8 +382,151 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         logger.info("shutdown_complete")
 
 
-# Questions the system could not answer are given back, up to this many per account per day.
-FREE_UNANSWERED_PER_DAY = 5
+# ---- the question meter (Epic 03, story 3.2, T3.2.4; contract in docs/EPIC3-3.2-API.md) ----
+# How long a question's reservation lives: as long as its claim stays fresh (APP/db.py QUESTION_STALE_SECONDS), fixed when the app starts.
+QUESTION_RESERVATION_SECONDS = db.QUESTION_STALE_SECONDS
+_REFUSAL_STATUS = {"in_progress": 409, "workspace_suspended": 403, "workspace_closed": 403,
+                   "storage": 413, "max_upload_mb": 413, "max_pages_per_document": 413}
+
+
+def _refusal_parts(refused: "gateway.Refused", workspace_id: str, now: datetime | None = None) -> tuple[int, dict, dict]:
+    """The status, body and headers of a refusal, the same on every route: 429 for an allowance or rate limit, 413 for storage
+    and size, 409 for a request another attempt is answering, 403 for a suspended or closed workspace."""
+    now = now or datetime.now(timezone.utc)
+    windows = allowance.windows(now)
+    wait = max(0, int(refused.retry_after_seconds or 0))
+    if refused.key in ("credits_per_day", "uploads_per_day", "questions_per_document"):
+        resets = windows["day_reset"]
+    elif refused.key == "credits_per_week":
+        resets = windows["week_reset"]
+    elif wait:
+        resets = now + timedelta(seconds=wait)
+    else:
+        resets = None                                   # nothing resets: delete something, wait for the other attempt, or upgrade
+    local = resets.astimezone(allowance.zone()) if resets else None
+    detail = {
+        "credits_per_day": f"You've reached today's question limit. It resets at {local:%H:%M}." if local else "",
+        "credits_per_week": f"You've reached this week's question limit. It resets on {local:%A} at {local:%H:%M}." if local else "",
+        "questions_per_hour": f"You've asked {refused.limit} questions per hour, the most your plan allows. Try again in {max(1, -(-wait // 60))} min.",
+        "questions_per_document": f"You've asked {refused.limit} questions about this document today, the most your plan allows. "
+                                  f"It resets at {local:%H:%M}." if local else "",
+        "concurrent": "Another question is still being answered. Wait a moment, then ask again.",
+        "in_progress": "This question is still being answered. Wait a moment, then try again.",
+        "workspace_suspended": "This workspace is suspended, so it cannot ask or upload right now.",
+        "workspace_closed": "This workspace is closed.",
+        "storage": f"This file would take you over your {refused.limit // (1024 * 1024)} MB storage. Remove a document or ask your workspace owner.",
+        "documents": f"You have {refused.used} documents. Delete one to add another, or see Plus (coming soon).",
+        "pages_held": f"This file would take you over your {refused.limit} pages. Delete a document to add another, or see Plus (coming soon).",
+        "uploads_per_day": f"You've reached today's upload limit. It resets at {local:%H:%M}." if local else "",
+        "max_upload_mb": f"Files can be up to {refused.limit} MB on your plan. This one is bigger.",
+        "max_pages_per_document": f"Documents can have up to {refused.limit} pages on your plan. This one has {refused.used}.",
+    }.get(refused.key) or "This limit is reached for now. Try again later."
+    body = {"detail": refused.public_detail or detail, "limit_key": refused.key, "retry_after_seconds": wait,
+            "resets_at": resets.strftime("%Y-%m-%dT%H:%M:%SZ") if resets else None, "plan": db.workspace_plan_id(workspace_id) or "free"}
+    headers = {"X-Citely-Limit": refused.key, **({"Retry-After": str(wait)} if wait else {})}
+    return _REFUSAL_STATUS.get(refused.key, 429), body, headers
+
+
+def _open_question(workspace_id: str, user_id: str, request_key: str, document_ids: tuple, site_limited: bool):
+    """Reserves a question in the gateway (up to the ceiling, shrinking to what is left but not below the floor). Returns the
+    entered context manager and its call; raises gateway.Refused before anything is reserved. A retry of the same request
+    after a failure is its own attempt (the next call_seq): the question claim lets only one attempt run at a time."""
+    attempt = db.ledger_attempts(workspace_id, request_key)
+    ctx = gateway.Context(workspace_id, user_id, request_key, attempt, document_ids=tuple(sorted(document_ids)))
+    manager = gateway.call(ctx, "question", points=credits.CEILING,
+                           min_points=credits.FLOOR, ttl_seconds=QUESTION_RESERVATION_SECONDS, site_limited=site_limited)
+    return manager, manager.__enter__()
+
+
+def _end_upload(manager, error: BaseException | None) -> None:
+    """Closes an upload's ledger entry: settled when the job finished (or failed after paid work started), released when it
+    failed before any paid work (the gateway decides from `error`)."""
+    if manager is not None:
+        manager.__exit__(*((type(error), error, error.__traceback__) if error else (None, None, None)))
+
+
+def _workspace_upload_gate(workspace_id: str, spool_path: str, filename: str, values: dict):
+    """The workspace's limits on one upload, from its entitlements : file size and
+    pages of the file first, then what the workspace already holds. Raises gateway.Refused naming the limit. Returns `admit(conn)`,
+    which re-checks what is held inside the transaction that creates the job, under the workspace's lock, so two uploads arriving
+    together cannot both take the last place."""
+    size = os.path.getsize(spool_path)
+    if size > values["max_upload_mb"] * 1024 * 1024:
+        raise gateway.Refused("max_upload_mb", "file too big", used=size, limit=values["max_upload_mb"])
+    with open(spool_path, "rb") as fh:
+        raw = fh.read()
+    try:
+        ooxml_guard.preflight(raw, filename)              # page_count opens the archive, so it is checked first
+    except ooxml_guard.UnsafeDocument as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    pages = usage.page_count(raw, filename)               # None when the format does not say: that check passes
+    if pages is not None and pages > values["max_pages_per_document"]:
+        raise gateway.Refused("max_pages_per_document", "too many pages", used=pages, limit=values["max_pages_per_document"])
+
+    def room(held: dict) -> None:
+        if held["documents"] >= values["uploads"]:
+            raise gateway.Refused("documents", "documents held", used=held["documents"], limit=values["uploads"])
+        if held["pages"] + (pages or 0) > values["pages_held"]:
+            raise gateway.Refused("pages_held", "pages held", used=held["pages"], limit=values["pages_held"])
+
+    room(db.workspace_holdings(workspace_id))             # the early answer, before anything is reserved
+
+    def admit(conn) -> None:
+        db.lock_workspace_holdings(conn, workspace_id)
+        room(db.workspace_holdings(workspace_id))
+    return admit
+
+
+def _record_question(call: "gateway.Call", used: "meter.Meter") -> None:
+    """What the question really used: tokens over every call (repair included, so the ledger shows the real cost); points over the
+    answer and rewrite calls only; nothing for the user's own key or when no answer or rewrite call happened (a cache hit)."""
+    everything = used.totals(meter.PURPOSES)
+    charged = used.totals(("answer", "rewrite"))
+    asked = any(r.purpose in ("answer", "rewrite") for r in used.records)
+    points = 0 if used.byo or not asked else credits.question_points(charged.prompt_tokens, charged.completion_tokens)
+    call.settle(input_tokens=everything.prompt_tokens, output_tokens=everything.completion_tokens, charged_points=points,
+                measured=everything.measured)
+
+
+def _record_question_embedding(call: "gateway.Call", embedded: "embedding_meter.Meter") -> None:
+    """What the question's own embedding really billed: one 0-point `embedding` line under the question's request id, beside the
+    question's single reservation (it takes the next free sequence number, so a retry never collides). Nothing is recorded when the
+    answer came without embedding. A failure here is logged and never raised: it is a measurement, the answer is already made, and
+    the question's own entry is untouched."""
+    if not embedded.calls:
+        return
+    entry = call.entry
+    try:
+        seq = db.ledger_attempts(entry["workspace_id"], entry["request_id"])
+        with gateway.call(gateway.Context(entry["workspace_id"], entry["user_id"], entry["request_id"], seq), "embedding", units=0,
+                          points=0) as line:
+            line.settle(input_tokens=embedded.billed, charged_points=0, measured=embedded.measured)
+    except Exception:  # noqa: BLE001 — see above
+        logger.exception("question_embedding_not_recorded", request_id=entry["request_id"])
+
+
+def _answer_metered(manager, call, answer, *args, byo: bool = False):
+    """Runs the answer with a usage meter, inside the question's reservation, and closes the reservation on every path."""
+    used = meter.start()
+    used.byo = byo
+    try:
+        usage.track(on_paid=call.paid)
+        with embedding_meter.watch() as embedded:       # the question's own embedding reports here, on this thread
+            try:
+                response = answer(*args)
+            except BaseException:
+                if used.records or used.byo:
+                    _record_question(call, used)
+                raise
+            else:
+                _record_question(call, used)
+            finally:
+                _record_question_embedding(call, embedded)
+    except BaseException as exc:
+        manager.__exit__(type(exc), exc, exc.__traceback__)
+        raise
+    manager.__exit__(None, None, None)
+    return response
 
 
 def create_app() -> FastAPI:
@@ -605,6 +749,7 @@ def create_app() -> FastAPI:
 
         def _warm() -> None:
             ok = False
+            metrics.incr("ai.unbilled_call", purpose="warmup")       # billed to no workspace and never refused: counted here instead of the ledger
             try:
                 service.embedding_provider.embed_query("warmup")
                 warm_reranker()
@@ -632,27 +777,10 @@ def create_app() -> FastAPI:
             return JSONResponse(status_code=503, content=status.model_dump())
         return status
 
-    def _reserve_or_429(user, kind: str):
-        try:
-            return usage.reserve(user, kind)
-        except db.UsageLimitReached as exc:
-            raise HTTPException(status_code=429, detail=usage.message(exc.kind, exc.scope),
-                                headers={"X-Citely-Limit": f"{exc.kind}-{exc.scope}"}) from exc
-
-    def _check_demo_document(user, raw: bytes, filename: str) -> None:
-        """Size and page limits for limited accounts, checked before any
-        parsing so an oversized document costs nothing."""
-        if not usage.is_limited(user):
-            return
-        if len(raw) > usage.max_upload_bytes():
-            raise HTTPException(status_code=413, detail=f"In the demo, files can be up to {usage.max_upload_bytes() // (1024 * 1024)} MB.")
-        try:
-            ooxml_guard.preflight(raw, filename)          # page_count opens the archive, so it is checked first
-        except ooxml_guard.UnsafeDocument as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        pages = usage.page_count(raw, filename)
-        if pages is not None and pages > usage.max_pages():
-            raise HTTPException(status_code=413, detail=f"In the demo, documents can have up to {usage.max_pages()} pages, slides or sheets. This one has {pages}.")
+    @app.get("/workspace/allowance", dependencies=[Depends(authorized('list_documents'))])
+    def workspace_allowance(current_user=Depends(get_current_user)) -> dict:
+        """The allowance of the workspace this request acts in (docs/EPIC3-3.2-API.md): percentages and held counts, never points."""
+        return allowance.snapshot(db._ws(current_user["id"]))
 
     @app.get("/me/usage")
     def my_usage(current_user=Depends(get_current_user)) -> dict:
@@ -773,58 +901,121 @@ def create_app() -> FastAPI:
                              client_upload_id=client_upload_id, source="upload", destination=(space_id, folder_id))
 
     def _queue_ingest(request: Request, current_user, spool_path: str, filename: str, *, client_upload_id: str | None = None,
-                      source: str = "upload", destination: tuple[str | None, str | None] = (None, None)) -> IngestJobStatus:
-        """Checks limits, counts the upload, and queues the ingest of a file
-        already spooled to local disk. Takes ownership of spool_path."""
+                      source: str = "upload", destination: tuple[str | None, str | None] = (None, None)) -> IngestJobStatus | JSONResponse:
+        """Checks limits, counts the upload, reserves its storage and queues the ingest of a file
+        already spooled to local disk. Takes ownership of spool_path. The person who uploads (`owner_id`) and the workspace that
+        owns the document (`workspace`, the one authorized() bound for this request) are kept apart."""
         service = get_service(request)
         owner_id = current_user["id"]
-        limited = usage.is_limited(current_user)
+        workspace = db._ws(owner_id)
         country = activity.country_of(ac.client_ip(request))
+        reservation_id = upload_manager = None
+        job_id = str(uuid4())                       # keys the upload's ledger entry and its embedding lines
         try:
-            if limited:
-                with open(spool_path, "rb") as fh:
-                    _check_demo_document(current_user, fh.read(), filename)
-            day = _reserve_or_429(current_user, usage.UPLOAD)
-        except BaseException:
-            os.unlink(spool_path)
+            earlier = job_store.live_with_key(owner_id, client_upload_id) if client_upload_id else None
+            if earlier is not None:
+                os.unlink(spool_path)
+                return IngestJobStatus(**earlier.to_dict())
+            values = entitlements.effective(workspace)
+            admit = _workspace_upload_gate(workspace, spool_path, filename, values)
+            if originals.ORIGINALS_ENABLED:
+                # Before the 202, so a full storage is a real 413 and not a job that fails later.
+                cap = values["storage_mb"] * 1024 * 1024
+                try:
+                    reservation_id = db.reserve_storage(workspace, "", os.path.getsize(spool_path), cap)
+                except db.StorageQuotaExceeded as exc:
+                    raise gateway.Refused("storage", str(exc), limit=cap) from exc
+            manager = gateway.call(gateway.Context(workspace, owner_id, job_id), "upload", units=1, points=0,
+                                   ttl_seconds=jobs.JOB_STALE_SECONDS, site_limited=usage.is_limited(current_user))
+            upload_call = manager.__enter__()
+            upload_manager = manager
+            job, created = job_store.create_once(owner_id, filename, client_upload_id, destination=destination,
+                                                 reservation_id=reservation_id, job_id=job_id, admit=admit)
+            if not created:
+                # A retry of an upload that already arrived: report that job, ingest nothing, and don't count it twice.
+                if reservation_id:
+                    db.release_reservation(reservation_id)
+                    reservation_id = None
+                _end_upload(upload_manager, RuntimeError("the upload already has a job"))
+                os.unlink(spool_path)
+                return IngestJobStatus(**job.to_dict())
+        except BaseException as exc:
+            try:
+                if reservation_id:
+                    db.release_reservation(reservation_id)
+            finally:
+                try:
+                    _end_upload(upload_manager, exc)
+                finally:
+                    os.unlink(spool_path)
+            if isinstance(exc, gateway.Refused):
+                status, body, headers = _refusal_parts(exc, workspace)
+                return JSONResponse(status_code=status, content=body, headers=headers)
             raise
-        job, created = job_store.create_once(owner_id, filename, client_upload_id, usage_day=day, destination=destination)
-        if not created:
-            # A retry of an upload that already arrived: report that job, ingest
-            # nothing, and don't count it twice.
-            usage.release(current_user, usage.UPLOAD, day)
-            os.unlink(spool_path)
-            return IngestJobStatus(**job.to_dict())
 
         def _run() -> None:
-            # A pool thread starts with no tenant: this job is for one user and sees only their rows.
-            with db.as_personal(owner_id):
+            # A pool thread starts with no tenant: this job is for one workspace, run as the person who uploaded.
+            with db.as_tenant(workspace, owner_id):
                 _ingest(job)
+
+        def _close_upload(error: BaseException | None) -> None:
+            """Settles or releases the upload's ledger entry. A failure to do so is logged, never raised: the entry's own expiry
+            (db.ledger_expire) settles it if paid work started and releases it otherwise."""
+            try:
+                _end_upload(upload_manager, error)
+            except Exception:  # noqa: BLE001 — see above
+                logger.exception("upload_ledger_entry_not_closed", job_id=job.id)
+
+        seq = [0]                                    # the embedding lines of this job: call_seq 1, 2, ... (0 is the upload entry's)
+
+        def _record_embedding(tokens: int, measured: bool) -> None:
+            """One embedding call's real billed tokens, in the ledger under this job, charged nothing."""
+            seq[0] += 1
+            with gateway.call(gateway.Context(workspace, owner_id, job.id, seq[0]), "embedding", units=0, points=0) as line:
+                line.settle(input_tokens=tokens, charged_points=0, measured=measured)
+
+        def _record_ocr(pages: int, micro_usd: int) -> None:
+            """One paid OCR read's real pages and estimated cost, in the ledger under this job, charged nothing. The upload entry
+            already covers the paid mark; this line is the cost's own record."""
+            seq[0] += 1
+            with gateway.call(gateway.Context(workspace, owner_id, job.id, seq[0]), "ocr", units=pages, points=0) as line:
+                line.settle(charged_points=0, micro_usd=micro_usd, measured=True)
 
         def _ingest(job) -> None:
             if not job_store.mark(job.id, jobs.RUNNING):
-                # Already failed before a worker got to it (and its upload given back): nothing to do.
+                # Already failed before a worker got to it (and its upload and storage given back): nothing to do.
                 os.unlink(spool_path)
+                _close_upload(RuntimeError("the job failed before it started"))
                 return
-            work = usage.track()
+            # The upload's ledger entry is marked paid just before the first paid call: the parse that reaches paid OCR, or the
+            # first embedding request. Failing before that releases it.
+            mark_paid = upload_call.paid
+            usage.track(on_paid=mark_paid, on_ocr=_record_ocr)
             try:
                 with open(spool_path, "rb") as fh:
                     payload = fh.read()
-                result = service.ingest(
-                    owner_id=owner_id,
-                    filename=filename,
-                    raw_bytes=payload,
-                    chunk_size=INGEST_CHUNK_SIZE,
-                    chunk_overlap=INGEST_CHUNK_OVERLAP,
-                    quality_threshold=INGEST_QUALITY_THRESHOLD,
-                    max_pages=usage.max_pages() if limited else None,
-                    destination=(job.space_id, job.folder_id),        # from the job, so a retried upload keeps its first destination
-                )
+                with embedding_meter.watch(on_start=mark_paid, on_call=_record_embedding):
+                    result = service.ingest(
+                        owner_id=owner_id,
+                        workspace_id=workspace,
+                        reservation_id=reservation_id,
+                        filename=filename,
+                        raw_bytes=payload,
+                        chunk_size=INGEST_CHUNK_SIZE,
+                        chunk_overlap=INGEST_CHUNK_OVERLAP,
+                        quality_threshold=INGEST_QUALITY_THRESHOLD,
+                        max_pages=values["max_pages_per_document"],
+                        max_pages_held=values["pages_held"],
+                        destination=(job.space_id, job.folder_id),        # from the job, so a retried upload keeps its first destination
+                    )
+                _close_upload(None)
                 if not job_store.mark(job.id, jobs.SUCCEEDED, result=result.model_dump()):
                     logger.warning("ingest_finished_after_its_job_failed", job_id=job.id)
             except Exception as exc:  # noqa: BLE001 — surfaced via job.error
                 logger.exception("ingest_job_failed", job_id=job.id)
-                usage.release(current_user, usage.UPLOAD, day, work)   # given back only if no paid work had started
+                if reservation_id:
+                    db.release_reservation(reservation_id)             # a no-op when ingest already gave it back
+                _close_upload(exc)
                 job_store.mark(job.id, jobs.FAILED, error=str(exc))
             else:
                 # Recorded after the job is marked done, and never able to fail it.
@@ -873,7 +1064,8 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=404, detail="Job not found")
         return IngestJobStatus(**job.to_dict())
 
-    async def _finish_answer(request: Request, payload: QueryRequest, current_user, day, response: QueryResponse) -> QueryResponse:
+    async def _finish_answer(request: Request, payload: QueryRequest, current_user, response: QueryResponse,
+                             workspace: str, request_key: str, opened_at: datetime) -> QueryResponse:
         """What happens after every answer, streamed or not: an answer the
         system couldn't give is not counted (up to a daily cap), and each
         question is recorded for the admin console."""
@@ -884,10 +1076,9 @@ def create_app() -> FastAPI:
             # the question is given back and the attempt recorded for the
             # admin console. Capped per account per day, so asking things the
             # document can't answer is not a way to ask without limit.
-            # The cap is kept by the counter itself, on the day the question was charged (usage.today()).
             kind = "question.unverified" if response.answer == UNVERIFIED_ANSWER else "question.unanswered"
-            refunded = day is not None and await asyncio.to_thread(
-                db.refund_usage, current_user["id"], usage.QUESTION, day=day, cap=FREE_UNANSWERED_PER_DAY)
+            refunded = await asyncio.to_thread(db.ledger_refund, workspace, request_key, reason=kind.split(".", 1)[1],
+                                               day_start=allowance.windows(opened_at)["day_start"], cap=allowance.MAX_UNANSWERED_REFUNDS)
             await asyncio.to_thread(activity.record, kind, request=request, user=current_user,
                                     detail={"documents": documents, "refunded": refunded})
         else:
@@ -939,17 +1130,16 @@ def create_app() -> FastAPI:
         if payload.client_question_id is not None:
             db.finish_question(current_user["id"], payload.client_question_id, response.model_dump_json())
 
-    async def _start_question(payload: QueryRequest, current_user):
-        """Claims the question, then reserves its use. Returns (kept answer, None) for a retry, or
-        (None, day) for a new question; a refused reservation frees the claim."""
-        replay = await asyncio.to_thread(_claim_question, payload, current_user)
-        if replay is not None:
-            return replay, None
-        try:
-            return None, await asyncio.to_thread(_reserve_or_429, current_user, usage.QUESTION)
-        except BaseException:
-            await asyncio.to_thread(_forget_question, payload, current_user)
-            raise
+    async def _refusal_response(refused: gateway.Refused, workspace: str) -> JSONResponse:
+        status, body, headers = await asyncio.to_thread(_refusal_parts, refused, workspace)
+        return JSONResponse(status_code=status, content=body, headers=headers)
+
+    def _question_key(user_id: str, payload: QueryRequest) -> str:
+        """One actor's billing identity for a named question. Unnamed questions each get their own server key."""
+        if payload.client_question_id is None:
+            return f"question:{uuid4().hex}"
+        actor_and_question = f"{user_id}:{payload.client_question_id}".encode()
+        return "question:" + hashlib.sha256(actor_and_question).hexdigest()
 
     @app.post("/query", response_model=QueryResponse, dependencies=[Depends(authorized('ask'))])
     @limiter.shared_limit(lambda: QUERY_RATE_LIMIT, scope="query")
@@ -961,22 +1151,28 @@ def create_app() -> FastAPI:
     ) -> QueryResponse:
         service = get_service(request)
         await asyncio.to_thread(_require_owned_documents, payload, current_user)
-        # A question counts only once it is answered: the use is taken up front
-        # (so parallel requests can't exceed the limit) and given back on failure.
-        replay, day = await _start_question(payload, current_user)
+        replay = await asyncio.to_thread(_claim_question, payload, current_user)
         if replay is not None:
             return replay.model_copy(update={"request_id": getattr(request.state, "request_id", replay.request_id)})
-        work = usage.track()
+        workspace, request_key = db._ws(current_user["id"]), _question_key(current_user["id"], payload)   # the workspace authorized('ask') bound
         try:
-            response = await asyncio.to_thread(service.answer, current_user["id"], payload, x_openai_api_key)
-        except BaseException as exc:
-            await asyncio.to_thread(usage.release, current_user, usage.QUESTION, day, work)
+            manager, call = await asyncio.to_thread(_open_question, workspace, current_user["id"], request_key,
+                                                   {payload.document_id, *payload.document_ids}, usage.is_limited(current_user))
+        except gateway.Refused as refused:
             await asyncio.to_thread(_forget_question, payload, current_user)
+            return await _refusal_response(refused, workspace)
+        try:
+            response = await asyncio.to_thread(_answer_metered, manager, call, service.answer, current_user["id"], payload,
+                                               x_openai_api_key, byo=bool(x_openai_api_key))
+        except BaseException as exc:
+            await asyncio.to_thread(_forget_question, payload, current_user)
+            if isinstance(exc, gateway.Refused):
+                return await _refusal_response(exc, workspace)
             mapped = _answer_error(exc)
             if mapped is not None:
                 raise mapped from exc
             raise
-        final = await _finish_answer(request, payload, current_user, day, response)
+        final = await _finish_answer(request, payload, current_user, response, workspace, request_key, call.entry["created_at"])
         await asyncio.to_thread(_remember_answer, payload, current_user, final)
         return final
 
@@ -997,13 +1193,19 @@ def create_app() -> FastAPI:
         "limit reached" is still an ordinary 429."""
         service = get_service(request)
         await asyncio.to_thread(_require_owned_documents, payload, current_user)
-        replay, day = await _start_question(payload, current_user)
+        replay = await asyncio.to_thread(_claim_question, payload, current_user)
         if replay is not None:                  # a retry: the kept answer, as the one final event
             kept = replay.model_copy(update={"request_id": getattr(request.state, "request_id", replay.request_id)})
             line = json.dumps({"type": "done", "response": kept.model_dump(mode="json")}, ensure_ascii=False) + "\n"
             return StreamingResponse(iter([line]), media_type="application/x-ndjson",
                                      headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"})
-        work = usage.track()
+        workspace, request_key = db._ws(current_user["id"]), _question_key(current_user["id"], payload)   # the workspace authorized('ask') bound
+        try:
+            manager, call = await asyncio.to_thread(_open_question, workspace, current_user["id"], request_key,
+                                                   {payload.document_id, *payload.document_ids}, usage.is_limited(current_user))
+        except gateway.Refused as refused:              # before the stream starts: an ordinary HTTP refusal
+            await asyncio.to_thread(_forget_question, payload, current_user)
+            return await _refusal_response(refused, workspace)
         loop = asyncio.get_running_loop()
         events: asyncio.Queue = asyncio.Queue()
 
@@ -1012,17 +1214,22 @@ def create_app() -> FastAPI:
 
         async def run() -> None:
             try:
-                response = await asyncio.to_thread(service.answer, current_user["id"], payload, x_openai_api_key, on_event)
+                response = await asyncio.to_thread(_answer_metered, manager, call, service.answer, current_user["id"], payload,
+                                                   x_openai_api_key, on_event, byo=bool(x_openai_api_key))
             except BaseException as exc:  # noqa: BLE001 — reported in the stream, never swallowed
-                await asyncio.to_thread(usage.release, current_user, usage.QUESTION, day, work)
                 await asyncio.to_thread(_forget_question, payload, current_user)
+                if isinstance(exc, gateway.Refused):    # after the stream started: one error line in the contract's shape
+                    status, body, _ = await asyncio.to_thread(_refusal_parts, exc, workspace)
+                    await events.put({"type": "error", "status": status,
+                                      **{k: body[k] for k in ("detail", "limit_key", "retry_after_seconds", "resets_at")}})
+                    return
                 mapped = _answer_error(exc)
                 if mapped is None:
                     logger.exception("query_stream_failed")
                 await events.put({"type": "error", "status": mapped.status_code if mapped else 500,
                                   "detail": mapped.detail if mapped else "Internal server error"})
                 return
-            final = await _finish_answer(request, payload, current_user, day, response)
+            final = await _finish_answer(request, payload, current_user, response, workspace, request_key, call.entry["created_at"])
             await asyncio.to_thread(_remember_answer, payload, current_user, final)
             await events.put({"type": "done", "response": final.model_dump(mode="json")})
 

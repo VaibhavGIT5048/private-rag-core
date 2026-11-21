@@ -22,6 +22,7 @@ from APP.rag import cache as doc_cache
 from APP.rag import originals
 from APP.rag.chunking import build_page_texts, chunk_documents, finalize_native_chunks, extraction_version
 from APP.rag.generator import SYSTEM_PROMPT
+from APP.ai import embedding_meter, gateway, meter
 from APP.rag import answer_style
 from APP.rag.streaming import StreamGate
 from APP.rag.evidence import (selected_evidence, source_for, bounded_absence, checked_quotes, verified_excerpt_answer, near_quote,
@@ -213,7 +214,25 @@ class RAGService:
         return [vectors[text] for text in texts]
 
     def ingest(self, owner_id: str, filename: str, raw_bytes: bytes, chunk_size: int, chunk_overlap: int, quality_threshold: float,
-               max_pages: int | None = None, destination: tuple[str | None, str | None] | None = None) -> IngestResponse:
+               max_pages: int | None = None, destination: tuple[str | None, str | None] | None = None,
+               workspace_id: str | None = None, reservation_id: str | None = None,
+               max_pages_held: int | None = None) -> IngestResponse:
+        """`owner_id` is the person who uploads (the document's creator); `workspace_id` is the workspace that owns it and is the
+        key its files, index and storage are filed under (the creator's own personal workspace when not given).
+        `reservation_id` is storage the caller already reserved before queueing the job: ingest commits it when the document
+        is ready and releases it on any failure; without one, ingest checks and reserves the storage itself."""
+        try:
+            return self._ingest(owner_id, workspace_id or owner_id, filename, raw_bytes, chunk_size, chunk_overlap, quality_threshold,
+                                max_pages, destination, reservation_id, max_pages_held)
+        except BaseException:
+            if reservation_id:
+                db.release_reservation(reservation_id)       # a no-op when the failure already released it
+            raise
+
+    def _ingest(self, creator_id: str, owner_id: str, filename: str, raw_bytes: bytes, chunk_size: int, chunk_overlap: int,
+                quality_threshold: float, max_pages: int | None, destination: tuple[str | None, str | None] | None,
+                reservation_id: str | None, max_pages_held: int | None) -> IngestResponse:
+        # From here `owner_id` is the WORKSPACE: the key everything is filed under. `creator_id` is the person.
         # Per-stage timings, same rationale as answer()'s query_timings: "large
         # files are slow" isn't actionable on its own — OCR-bound and
         # embedding-bound documents need completely different fixes, and
@@ -230,12 +249,12 @@ class RAGService:
 
         # Fail fast, before paying for parsing and embedding, when the original
         # clearly cannot be stored. The binding check is the reservation below.
-        if originals.ORIGINALS_ENABLED:
+        if originals.ORIGINALS_ENABLED and reservation_id is None:
+            storage_cap = usage.storage_limit_bytes(owner_id)
             committed, reserved = db.storage_usage(owner_id)
-            if committed + reserved + len(raw_bytes) > usage.storage_limit_bytes():
+            if committed + reserved + len(raw_bytes) > storage_cap:
                 raise db.StorageQuotaExceeded(
-                    f"Storing this file would exceed your "
-                    f"{usage.storage_limit_bytes() // (1024 * 1024)} MB storage limit."
+                    f"Storing this file would exceed your {storage_cap // (1024 * 1024)} MB storage limit."
                 )
 
         ooxml_guard.preflight(raw_bytes, filename)       # before any parser or inspection opens an archive
@@ -266,7 +285,8 @@ class RAGService:
         # Compute every chunk's embedding once, up front — feeds both the
         # quality-gate overlap check and indexing below, collapsing what
         # used to be three separate embedding passes into one.
-        vectors = self._embed_all([c.page_content for c in chunks])
+        with embedding_meter.watch() as embedded:
+            vectors = self._embed_all([c.page_content for c in chunks])
         _mark("embed_ms")
 
         processed_chunks = apply_quality_gate(chunks, threshold_score=quality_threshold, vectors=vectors)
@@ -297,18 +317,16 @@ class RAGService:
             final_version = extraction_version(page_texts)
             for chunk in retrieval_chunks:
                 chunk.metadata["extraction_version"] = final_version
-        document_id = db.create_document(owner_id, filename, pages=len(page_texts), status="ingesting")
-        reservation_id: str | None = None
+        document_id = db.create_document(creator_id, filename, pages=len(page_texts), status="ingesting", tenant_id=owner_id)
         original: dict[str, Any] = {"original_path": None, "original_bytes": None,
                                     "original_sha256": None, "original_extraction_version": None}
         try:
             if inventory is not None:
                 from APP.extraction.inventory import persist
-                persist(owner_id, document_id, raw_bytes, filename, inventory, retrieval_chunks)
+                persist(owner_id, document_id, raw_bytes, filename, inventory, retrieval_chunks, creator=creator_id)
             if originals.ORIGINALS_ENABLED:
-                reservation_id = db.reserve_storage(
-                    owner_id, document_id, len(raw_bytes), usage.storage_limit_bytes()
-                )
+                if reservation_id is None:
+                    reservation_id = db.reserve_storage(owner_id, document_id, len(raw_bytes), storage_cap)
                 path = originals.write_atomic(
                     document_index_dir(owner_id, document_id), originals.extension_of(filename), raw_bytes
                 )
@@ -329,15 +347,17 @@ class RAGService:
             # id — re-indexing under a cached key is exactly how a cache starts
             # answering from content the document no longer contains.
             doc_cache.invalidate(owner_id, document_id)
-            db.update_document_counts(document_id, chunks=len(retrieval_chunks), indexed_chunks=len(retrieval_chunks))
-            if not db.finish_ingest(document_id, owner_id, reservation_id=reservation_id, destination=destination, **original):
+            db.update_document_counts(document_id, chunks=len(retrieval_chunks), indexed_chunks=len(retrieval_chunks),
+                                      embedded_tokens=embedded.billed if embedded.calls else None)    # None: the provider reports none
+            if not db.finish_ingest(document_id, owner_id, reservation_id=reservation_id, destination=destination,
+                                    max_pages_held=max_pages_held, **original):
                 raise RuntimeError("This document was deleted while it was being processed.")
         except BaseException:
             self._discard_failed_ingest(document_id, owner_id, reservation_id)
             raise
 
         # After the document is saved, so a tagging problem can never cost the upload.
-        tag = self.categorize_document(owner_id, document_id, filename, page_texts)
+        tag = self.categorize_document(creator_id, document_id, filename, page_texts)
         _mark("categorize_ms")
 
         logger.info(
@@ -379,6 +399,30 @@ class RAGService:
         from APP import categorize
         if not categorize.enabled() or not db.claim_category_attempt(document_id, owner_id):
             return None
+        # Billed to the document's workspace (never the creator's personal one), as feature "categorize" at 0 points, with the real
+        # tokens the classifier used (0 when TypeSafe answered: it reports none). Each attempt is its own line.
+        workspace = db.resource_tenant("document", document_id) or owner_id
+        request_id = f"categorize:{document_id}"
+        try:
+            with gateway.call(gateway.Context(workspace, owner_id, request_id, db.ledger_attempts(workspace, request_id)),
+                              "categorize", points=0) as call:
+                used = meter.start()
+                tag, outcome = self._classify(owner_id, document_id, filename, page_texts)
+                spent = used.totals(("categorize",))
+                call.settle(input_tokens=spent.prompt_tokens, output_tokens=spent.completion_tokens, charged_points=0,
+                            measured=spent.measured)
+        except gateway.Refused as refused:
+            # Not an outage: no classifier was asked. The attempt is given back and the document waits for the refusal's reset.
+            wait = refused.retry_after_seconds or db.CATEGORY_DEFER_SECONDS
+            db.defer_category_attempt(document_id, owner_id, wait)
+            logger.warning("document_categorize_deferred", document_id=document_id, reason=refused.key, wait_seconds=wait)
+            return None
+        db.record_category_result(document_id, owner_id, tag, unassignable=outcome == "unassignable")
+        return tag
+
+    def _classify(self, owner_id: str, document_id: str, filename: str, page_texts: dict[int, str] | None):
+        """Asks the classifiers. Returns (tag or None, outcome); never raises."""
+        from APP import categorize
         tag, outcome = None, "outage"
         try:
             if page_texts is None:
@@ -398,8 +442,7 @@ class RAGService:
                         confidence=tag.confidence if tag else None, outcome="tagged" if tag else outcome)
         except Exception:  # noqa: BLE001 — logged; counted as an outage so a later pass retries it, a limited number of times
             logger.exception("document_categorize_failed", document_id=document_id)
-        db.record_category_result(document_id, owner_id, tag, unassignable=outcome == "unassignable")
-        return tag
+        return tag, outcome
 
     def backfill_evidence(self, owner_id: str, document_id: str, creator: str | None = None) -> bool:
         """Records an existing document's pages as native evidence (see
@@ -575,7 +618,7 @@ class RAGService:
         prompt = build_rewrite_payload(question, turns_text)
         usage.paid()
         try:
-            rewritten = chat_provider.complete(prompt, max_tokens=100, temperature=0).strip()
+            rewritten = chat_provider.complete(prompt, max_tokens=100, temperature=0, purpose="rewrite").strip()
             return rewritten or question
         except Exception:
             # Retrieval on the raw question is strictly better than failing
@@ -844,7 +887,8 @@ class RAGService:
                 if on_event is not None:
                     on_event("reset", None)
                 try:
-                    raw_answer = chat_provider.complete_messages(messages, max_tokens=self._answer_tokens(clean_question, overview), temperature=0)
+                    raw_answer = chat_provider.complete_messages(messages, max_tokens=self._answer_tokens(clean_question, overview), temperature=0,
+                                                              purpose="repair")
                     continue
                 except Exception as exc:
                     logger.warning('answer_repair_failed', error_type=type(exc).__name__)
@@ -1266,14 +1310,15 @@ class RAGService:
         normal question. If Azure rejects the grounded request, return the
         already-retrieved, cited source excerpts instead.
         """
-        usage.paid()          # the model call: a failure from here keeps the question used
         if not kept:
             return "I couldn't find enough information in the retrieved passages to answer that.", False
+        usage.paid()
         try:
             return chat_provider.complete_messages(
                 self._build_compact_messages(question, context_blob, overview),
                 max_tokens=self._answer_tokens(question, overview),
                 temperature=0,
+                purpose="answer",
                 **({"on_delta": on_delta} if on_delta else {}),
             ), True
         except ContentFilterError:

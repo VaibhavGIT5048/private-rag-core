@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import io
 import os
-import math
 import re
 import threading
 import time
@@ -120,19 +119,10 @@ def max_upload_bytes() -> int:
     return int(settings()["max_upload_mb"]) * 1024 * 1024
 
 
-def storage_limit_bytes() -> int:
-    """Retained-source cap per account, independent of daily usage quotas."""
-    from APP.rag import originals
-    value = settings().get("storage_mb")
-    return originals.ORIGINALS_MAX_BYTES_PER_OWNER if value is None else int(value) * 1024 * 1024
+def storage_limit_bytes(workspace_id: str) -> int:
+    from APP.accounts import entitlements
 
-
-def storage_snapshot(user) -> dict:
-    from APP.rag import originals
-    used, reserved = db.storage_usage(user["id"])
-    cap = storage_limit_bytes()
-    return {"used_bytes": used, "reserved_bytes": reserved, "limit_bytes": cap,
-            "remaining_bytes": max(0, cap - used - reserved), "enabled": originals.ORIGINALS_ENABLED}
+    return entitlements.effective(workspace_id)["storage_mb"] * 1024 * 1024
 
 
 def max_pages() -> int:
@@ -193,20 +183,9 @@ def day_share(kind: str) -> int | None:
     return None if daily < MIN_DAILY_TO_SHARE else max(1, daily * ACCOUNT_DAY_SHARE_PERCENT // 100)
 
 
-def reserve(user, kind: str) -> str | None:
-    """Counts one use for a limited account and returns the day it was
-    counted against (needed to give it back); None if not limited. Raises
-    db.UsageLimitReached when a limit is reached."""
-    if not is_limited(user):
-        return None
-    day = today()
-    lim = limits()[kind]
-    used_today = db.reserve_usage(user["id"], kind, per_account=lim["account"], daily=lim["daily"], day=day,
-                                  account_resets_daily=period() == "daily", account_day_share=day_share(kind))
-    if used_today == math.ceil(lim["daily"] * BUDGET_WARNING_PERCENT / 100):
-        logger.warning("daily_budget_warning", kind=kind, used=used_today, limit=lim["daily"], percent=BUDGET_WARNING_PERCENT)
-        metrics.incr("budget.warning", kind=kind)
-    return day
+def report_budget_warning(kind: str, used: int, limit: int) -> None:
+    logger.warning("daily_budget_warning", kind=kind, used=used, limit=limit, percent=BUDGET_WARNING_PERCENT)
+    metrics.incr("budget.warning", kind=kind)
 
 
 # A use is reserved up front and given back when the work fails, but not once paid work has
@@ -215,28 +194,46 @@ track = paid_work.track
 paid = paid_work.mark
 
 
-def release(user, kind: str, day: str | None, box: dict | None = None) -> None:
-    """Gives back a reserved use, unless `box` says paid work had started."""
-    if day is not None and not (box and box["paid"]):
-        db.release_usage(user["id"], kind, day=day)
-
-
 def snapshot(user) -> dict:
-    """What the workspace shows: remaining uses, or unlimited."""
-    if not is_limited(user):
-        return {"limited": False, "storage": storage_snapshot(user)}
-    day = today()
-    counts = db.usage_counts(user["id"], day)
-    lim = limits()
-    daily_account = period() == "daily"
-    out = {"storage": storage_snapshot(user), "limited": True, "period": period(), "max_upload_mb": max_upload_bytes() // (1024 * 1024), "max_pages": max_pages()}
-    for kind in (UPLOAD, QUESTION):
-        used = (counts["account_today"] if daily_account else counts["account"]).get(kind, 0)
-        daily_used = counts["daily"].get(kind, 0)
-        out[kind + "s"] = {"used": used, "limit": lim[kind]["account"],
-                           "remaining": max(0, min(lim[kind]["account"] - used, lim[kind]["daily"] - daily_used)),
-                           "daily_exhausted": daily_used >= lim[kind]["daily"]}
-    return out
+    """Compatibility reply for older tabs, using today's plan and ledger."""
+    from APP.accounts import allowance, entitlements
+    from APP.ai import credits
+    from APP.rag import originals
+
+    workspace = user["id"]
+    values = entitlements.effective(workspace)
+    used, reserved = db.storage_usage(workspace)
+    cap = values["storage_mb"] * 1024 * 1024
+    storage = {"used_bytes": used, "reserved_bytes": reserved, "limit_bytes": cap,
+               "remaining_bytes": max(0, cap - used - reserved), "enabled": originals.ORIGINALS_ENABLED}
+    if values["credits_per_day"] == entitlements.KEYS["credits_per_day"].max:
+        return {"limited": False, "storage": storage}
+    windows = allowance.windows()
+    day = db.ledger_balance(workspace, windows["day_start"])
+    week = db.ledger_balance(workspace, windows["week_start"])
+    held = db.workspace_holdings(workspace)["documents"]
+    uploads = db.ledger_balance(workspace, windows["day_start"], feature=UPLOAD)["units"]
+    available = min(values["credits_per_day"] - day["credits"], values["credits_per_week"] - week["credits"])
+    upload_left = min(values["uploads"] - held, values["uploads_per_day"] - uploads)
+    shared_questions = shared_uploads = False
+    if is_limited(user):
+        today_pool = db.ledger_pool_usage(windows["day_start"], user_id=workspace)
+        question_limit, question_share = allowance.pool_limits(QUESTION)
+        upload_limit, upload_share = allowance.pool_limits(UPLOAD)
+        question_room = min(question_limit - today_pool["site"][QUESTION], question_share - today_pool["account"][QUESTION])
+        upload_room = min(upload_limit - today_pool["site"][UPLOAD], upload_share - today_pool["account"][UPLOAD])
+        available = min(available, question_room)
+        upload_left = min(upload_left, upload_room)
+        shared_questions, shared_uploads = question_room < credits.FLOOR, upload_room < 1
+    average = allowance.LEGACY_QUESTION_POINTS
+    return {
+        "limited": True, "period": "daily", "storage": storage,
+        "max_upload_mb": values["max_upload_mb"], "max_pages": values["max_pages_per_document"],
+        "questions": {"used": max(0, -(-day["credits"] // average)), "limit": max(1, values["credits_per_day"] // average),
+                      "remaining": max(1, available // average) if available >= credits.FLOOR else 0,
+                      "daily_exhausted": shared_questions},
+        "uploads": {"used": held, "limit": values["uploads"], "remaining": max(0, upload_left), "daily_exhausted": shared_uploads},
+    }
 
 
 def page_count(raw: bytes, filename: str) -> int | None:

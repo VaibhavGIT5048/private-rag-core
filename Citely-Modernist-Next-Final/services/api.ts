@@ -19,20 +19,36 @@ import type {
   QueryResponse,
 } from '@/types/api'
 
+/** The body every limit refusal carries (docs/EPIC3-3.2-API.md). Only present when the server named a `limit_key`. */
+export interface Refusal { limitKey: string; retryAfterSeconds: number | null; resetsAt: string | null; plan: string | null }
+export function refusalFrom(body: unknown): Refusal | null {
+  const b = (body ?? {}) as Record<string, unknown>
+  if (typeof b.limit_key !== 'string' || !b.limit_key) return null
+  return {
+    limitKey: b.limit_key,
+    retryAfterSeconds: typeof b.retry_after_seconds === 'number' ? b.retry_after_seconds : null,
+    resetsAt: typeof b.resets_at === 'string' ? b.resets_at : null,
+    plan: typeof b.plan === 'string' ? b.plan : null,
+  }
+}
+
 export class ApiError extends Error {
   readonly status: number | null
   readonly detail: string
   readonly requestId: string | null
   /** Which demo limit refused this request ("question-account", "upload-daily", …), if any. */
   readonly limit: string | null
+  /** The refusal body of story 3.2: which limit (`limit_key`), how long to wait, when it resets. Null when the server sent none. */
+  readonly refusal: Refusal | null
 
-  constructor(status: number | null, detail: string, requestId: string | null, limit: string | null = null) {
+  constructor(status: number | null, detail: string, requestId: string | null, limit: string | null = null, refusal: Refusal | null = null) {
     super(detail)
     this.name = 'ApiError'
     this.status = status
     this.detail = detail
     this.requestId = requestId
     this.limit = limit
+    this.refusal = refusal
   }
 
   /** 404 from /query means the document has no index yet — an empty state, not an error. */
@@ -229,7 +245,7 @@ function failFrom(response: Response, payload: unknown, opts: { skipAuthRedirect
     typeof bodyRecord.detail === 'string'
       ? bodyRecord.detail
       : `HTTP ${response.status} ${response.statusText}`.trim()
-  throw new ApiError(response.status, detail, bodyRequestId ?? headerRequestId, response.headers.get('X-Citely-Limit'))
+  throw new ApiError(response.status, detail, bodyRequestId ?? headerRequestId, response.headers.get('X-Citely-Limit'), refusalFrom(payload))
 }
 
 /** Bearer token on every authenticated route. Replaces the old X-Api-Key
@@ -292,6 +308,26 @@ export function authHeaders(extra?: Record<string, string>): Record<string, stri
   try { token = localStorage.getItem(STORAGE_KEYS.jwt) } catch { /* private browsing */ }
   return { ...(token ? { Authorization: 'Bearer ' + token } : {}), ...extra }
 }
+
+/** The workspace a request acts in. `undefined` is the one the page is in right now; `null` the personal one; an id names a
+ *  team workspace. A request fixes it when it is sent: switching workspace never changes a request already on its way. */
+export type Workspace = string | null | undefined
+let workspaceNow: () => string | null = () => null
+/** The page tells this module, once, where to read the team workspace it is working in (null for the personal one). */
+export function useWorkspace(source: () => string | null) { workspaceNow = source }
+/** The header that names the workspace, or nothing for the personal one. Only workspace-scoped calls add it: never sign-in,
+ *  /me, /me/usage, presence, admin, privacy or the folder catalog. */
+export function workspaceHeader(workspace?: Workspace): Record<string, string> {
+  const id = workspace === undefined ? workspaceNow() : workspace
+  return id ? { 'X-Citely-Workspace': id } : {}
+}
+/** The page tells this module, once, how to find the workspace that holds a document (null for the personal one, also for a
+ *  document it does not know). A request about one document acts there, not in the workspace the page is in: the server answers 404
+ *  when the header names a different workspace than the document's owner. Until told, a document is in the page's workspace. */
+let workspaceOfDocument: (documentId: string) => string | null = () => workspaceNow()
+export function useDocumentWorkspace(source: (documentId: string) => string | null) { workspaceOfDocument = source }
+export const documentWorkspace = (documentId: string): Workspace => workspaceOfDocument(documentId)
+const workspaceHeaders = (workspace?: Workspace, extra?: Record<string, string>) => authHeaders({ ...workspaceHeader(workspace), ...extra })
 
 const jsonHeaders = { 'Content-Type': 'application/json' }
 const signInHeaders = () => BEARER_SESSION ? { ...jsonHeaders, 'X-Session-Transport': 'bearer' } : jsonHeaders
@@ -478,7 +514,7 @@ export async function fetchOriginal(documentId: string, signal?: AbortSignal): P
   signal?.addEventListener('abort', onAbort)
   try {
     const response = await fetch(`${API_BASE_URL}/documents/${encodeURIComponent(documentId)}/file`, {
-      headers: withDevKey(authHeaders()), credentials: BEARER_SESSION ? 'omit' : 'include', signal: controller.signal,
+      headers: withDevKey(workspaceHeaders(documentWorkspace(documentId))), credentials: BEARER_SESSION ? 'omit' : 'include', signal: controller.signal,
     })
     if (!response.ok) {
       if (response.status === 401) clearSession()
@@ -495,9 +531,10 @@ export async function fetchOriginal(documentId: string, signal?: AbortSignal): P
   }
 }
 
-export function listDocuments(signal?: AbortSignal) {
+/** The documents of one workspace: `workspace` names it (null is the personal one); left out it is the one the page is in. */
+export function listDocuments(signal?: AbortSignal, workspace?: Workspace) {
   return request<DocumentSummary[]>(ROUTES.documents, {
-    headers: authHeaders(),
+    headers: workspaceHeaders(workspace),
     timeout: TIMEOUTS.health,
     signal,
   })
@@ -505,7 +542,7 @@ export function listDocuments(signal?: AbortSignal) {
 
 export function getChatHistory(documentId: string, signal?: AbortSignal) {
   return request<ChatTurnSummary[]>(ROUTES.documentHistory(documentId), {
-    headers: authHeaders(),
+    headers: workspaceHeaders(documentWorkspace(documentId)),
     timeout: TIMEOUTS.health,
     signal,
   })
@@ -514,7 +551,7 @@ export function getChatHistory(documentId: string, signal?: AbortSignal) {
 export function deleteDocument(documentId: string) {
   return request<DeleteDocumentResponse>(ROUTES.document(documentId), {
     method: 'DELETE',
-    headers: authHeaders(),
+    headers: workspaceHeaders(documentWorkspace(documentId)),
     timeout: TIMEOUTS.health,
   })
 }
@@ -541,18 +578,18 @@ export function ingest(params: IngestParams) {
   return request<IngestResponse>(ROUTES.ingest, {
     method: 'POST',
     body: ingestForm(params),
-    headers: authHeaders(),
+    headers: workspaceHeaders(),
     timeout: TIMEOUTS.ingest,
   })
 }
 
 /** Returns a job id immediately. Preferred for large files: a synchronous
  *  ingest is bounded by the hosting platform's request timeout, this isn't. */
-export function ingestAsync(params: IngestParams, signal?: AbortSignal) {
+export function ingestAsync(params: IngestParams, signal?: AbortSignal, workspace?: Workspace) {
   return request<IngestJobStatus>(ROUTES.ingestAsync, {
     method: 'POST',
     body: ingestForm(params),
-    headers: authHeaders(),
+    headers: workspaceHeaders(workspace),
     timeout: TIMEOUTS.upload,
     signal,
   })
@@ -567,11 +604,11 @@ export function listSamples(signal?: AbortSignal) {
 
 /** Adds a sample to the account like an upload (same job, limits and
  *  retry-safe client upload id); only the file comes from the server. */
-export function useSample(sampleId: string, clientUploadId?: string, signal?: AbortSignal) {
+export function useSample(sampleId: string, clientUploadId?: string, signal?: AbortSignal, workspace?: Workspace) {
   const query = clientUploadId ? '?client_upload_id=' + encodeURIComponent(clientUploadId) : ''
   return request<IngestJobStatus>(`/samples/${encodeURIComponent(sampleId)}/use${query}`, {
     method: 'POST',
-    headers: authHeaders(),
+    headers: workspaceHeaders(workspace),
     timeout: TIMEOUTS.upload,
     signal,
   })
@@ -590,21 +627,42 @@ export function getUsage(signal?: AbortSignal) {
   return request<UsageSnapshot>('/me/usage', { headers: authHeaders(), timeout: TIMEOUTS.health, signal })
 }
 
-export function getIngestJob(jobId: string, signal?: AbortSignal) {
+/** What a workspace allows and how much of it is used (story 3.2; docs/EPIC3-3.2-API.md). A limit that is null means no limit. */
+export interface AllowanceSnapshot {
+  workspace: { id: string; name: string; kind: string }
+  plan: { id: string; name: string }
+  questions: { day: { used_percent: number; resets_at: string | null } | null; week: { used_percent: number; resets_at: string | null } | null }
+  documents: { used: number; limit: number | null }
+  pages: { used: number; limit: number | null }
+  storage: { used_mb: number; limit_mb: number | null }
+  questions_per_document: { limit: number | null }
+  members: { limit: number | null }
+  upgrade: { payments: boolean; interest_form: boolean }
+}
+
+/** The allowance of the workspace the request acts in: `workspaceId` names a team workspace, none means the personal one.
+ *  An older backend answers 404: the caller falls back to getUsage(). */
+export function getAllowance(workspaceId?: string | null, signal?: AbortSignal) {
+  return request<AllowanceSnapshot>('/workspace/allowance', {
+    headers: workspaceHeaders(workspaceId ?? null), timeout: TIMEOUTS.health, signal })
+}
+
+/** A job is read in the workspace that started it, which is not always the one the page is in now. */
+export function getIngestJob(jobId: string, signal?: AbortSignal, workspace?: Workspace) {
   return request<IngestJobStatus>(ROUTES.ingestJob(jobId), {
-    headers: authHeaders(),
+    headers: workspaceHeaders(workspace),
     timeout: TIMEOUTS.health,
     signal,
   })
 }
 
-export function query(documentId: string, question: string, topK: number, byoOpenAiKey?: string, documentIds: string[] = []) {
+export function query(documentId: string, question: string, topK: number, byoOpenAiKey?: string, documentIds: string[] = [], workspace?: Workspace) {
   const extra: Record<string, string> = { ...jsonHeaders }
   if (byoOpenAiKey) extra[BYO_OPENAI_KEY_HEADER] = byoOpenAiKey
 
   return request<QueryResponse>(ROUTES.query, {
     method: 'POST',
-    headers: authHeaders(extra),
+    headers: workspaceHeaders(workspace, extra),
     body: JSON.stringify({ document_id: documentId, question, top_k: topK, document_ids: documentIds }),
     timeout: TIMEOUTS.query,
   })
@@ -627,6 +685,7 @@ export interface AnswerProgress {
 /** The same answer as query(), shown while it is written. Falls back to
  *  query() against a server without the streaming route. */
 export async function queryStream(documentId: string, question: string, topK: number, documentIds: string[] = [], progress: AnswerProgress = {}): Promise<QueryResponse> {
+  const workspace = workspaceNow()   // fixed now: the ordinary-route fallback below acts in the same workspace
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), TIMEOUTS.query)
   const stop = () => controller.abort()
@@ -638,7 +697,7 @@ export async function queryStream(documentId: string, question: string, topK: nu
     try {
       response = await fetch(`${API_BASE_URL}${ROUTES.query}/stream`, {
         method: 'POST',
-        headers: withDevKey(authHeaders({ ...jsonHeaders })),
+        headers: withDevKey(workspaceHeaders(workspace, { ...jsonHeaders })),
         credentials: BEARER_SESSION ? 'omit' : 'include',
         body: JSON.stringify({ document_id: documentId, question, top_k: topK, document_ids: documentIds,
           ...(progress.questionId ? { client_question_id: progress.questionId } : {}),
@@ -657,7 +716,7 @@ export async function queryStream(documentId: string, question: string, topK: nu
       // An older server without the streaming route: ask the ordinary way.
       if ((response.status === 404 || response.status === 405) && (payload as any)?.detail === (response.status === 404 ? 'Not Found' : 'Method Not Allowed')) {
         clearTimeout(timer)
-        return query(documentId, question, topK, undefined, documentIds)
+        return query(documentId, question, topK, undefined, documentIds, workspace)
       }
       failFrom(response, payload, {})
     }
@@ -682,7 +741,7 @@ export async function queryStream(documentId: string, question: string, topK: nu
         if (event.type === 'delta') progress.onDelta?.(event.text)
         else if (event.type === 'reset') progress.onReset?.()
         else if (event.type === 'done') return event.response as QueryResponse
-        else if (event.type === 'error') throw new ApiError(event.status ?? null, event.detail || 'The question could not be answered.', response.headers.get('X-Request-ID'))
+        else if (event.type === 'error') throw new ApiError(event.status ?? null, event.detail || 'The question could not be answered.', response.headers.get('X-Request-ID'), event.limit_key ?? null, refusalFrom(event))
       }
     }
     throw new ApiError(null, 'The answer was interrupted. Please ask again.', response.headers.get('X-Request-ID'))

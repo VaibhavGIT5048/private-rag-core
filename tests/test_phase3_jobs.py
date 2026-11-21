@@ -140,13 +140,14 @@ class EveryJobHasAnExit(DbCase):
         self.user = db.get_user_by_id(db.create_user("judge@example.org", email_verified=True))
 
     def used_uploads(self):
-        with db._connect() as conn:
-            row = conn.execute("SELECT used FROM usage_totals WHERE owner_id = ? AND kind = 'upload'", (self.user["id"],)).fetchone()
-        return row["used"] if row else 0
+        from APP.accounts import allowance
+
+        return db.ledger_balance(self.user["id"], allowance.windows()["day_start"], feature="upload")["units"]
 
     def test_jobs_left_by_the_previous_process_fail_and_give_the_upload_back(self):
-        db.reserve_usage(self.user["id"], "upload", per_account=3, daily=100, day=DAY)
-        left, _ = self.store.create_once(self.user["id"], "a.pdf", None, usage_day=DAY)
+        user = self.user["id"]
+        left = self.store.create(user, "a.pdf")
+        db.ledger_reserve(user, user, "upload", left.id, 0, 1, 0, jobs.JOB_STALE_SECONDS)
         self.store.mark(left.id, jobs.RUNNING)
         self.assertEqual(self.used_uploads(), 1)
         self.age(left.id, 5)

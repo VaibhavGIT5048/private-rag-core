@@ -10,13 +10,15 @@ import CitelyLoader from "./CitelyLoader";
 import { asset } from "@/lib/config";
 import { AdminError, FRESH_MS, adminEnvs, api, cached, emailFor, enterCode, googleCallback, googleEnabled, googleUrl, load, remember, resendCode,
   signIn, logoutOf, hasSession, onSignedOut, sharedNote, type AdminEnv } from "@/lib/admin";
-import { envTransition, eventForFailure, initialEnvState, rebaseForm } from "@/lib/admin-console.mjs";
+import { envTransition, eventForFailure, initialEnvState } from "@/lib/admin-console.mjs";
 import { whilePresent } from "@/lib/presence.mjs";
 import { capacityGuide, formatMb } from "@/lib/capacity.mjs";
+import { Loading, Problem, useLoad, when, type View } from "./admin-kit";
+import { LedgerViewer, Plans, WorkspacePlan, ledgerView, planView } from "./AdminPlans";
 
-type Section = "overview" | "traffic" | "limits" | "pending" | "users" | "activity" | "requests" | "samples" | "database" | "server";
+type Section = "overview" | "traffic" | "limits" | "plans" | "ledger" | "pending" | "users" | "activity" | "requests" | "samples" | "database" | "server";
 const SECTIONS: [Section, string][] = [["overview", "Overview"], ["pending", "Pending review"], ["requests", "Demo requests"], ["users", "Users"], ["activity", "Activity"],
-  ["traffic", "Traffic"], ["limits", "Limits"], ["samples", "Samples"], ["database", "Database"], ["server", "Server"]];
+  ["traffic", "Traffic"], ["limits", "Limits"], ["plans", "Plans"], ["ledger", "Ledger"], ["samples", "Samples"], ["database", "Database"], ["server", "Server"]];
 
 // ---- formatting ---------------------------------------------------------------
 
@@ -38,7 +40,6 @@ function Presence({ u }: { u: any }) {
   if (u.presence === "away") return <span className="adm-away" title={when(u.last_seen_at)}>Away · {ago(u.last_seen_at)}</span>;
   return <span title={u.last_seen_at ? when(u.last_seen_at) : undefined}>{u.last_seen_at ? "Last seen " + ago(u.last_seen_at) : "Never seen"}</span>;
 }
-const when = (iso?: string | null) => (iso ? new Date(iso).toLocaleString([], { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : "—");
 const bytes = (n?: number | null) => {
   if (n == null) return "—";
   if (n < 1024) return n + " B";
@@ -64,9 +65,10 @@ const EVENT_LABELS: Record<string, string> = {
   "admin.limits_changed": "Limits changed", "admin.usage_reset": "Account limits reset", "admin.daily_reset": "Today's shared count cleared", "question.unanswered": "Not enough information (not counted)", "question.unverified": "Answer not verified (not counted)", "admin.uptime_check": "Uptime checked",
   "security.denial_burst": "Burst of refused requests",
   "admin.notified": "Admin notification", "admin.notification_test": "Test notification requested",
+  "plan.changed": "Plan changed", "entitlement.override_set": "Limit override set", "entitlement.override_cleared": "Limit override cleared", "allowance.adjusted": "Allowance adjusted",
 };
 const eventLabel = (t: string) => EVENT_LABELS[t] || t;
-const detailText = (d: any) => (d ? Object.entries(d).map(([k, v]) => `${k.replace(/_/g, " ")}: ${v}`).join(" · ") : "");
+const detailText = (d: any) => (d ? Object.entries(d).map(([k, v]) => `${k.replace(/_/g, " ")}: ${v !== null && typeof v === "object" ? JSON.stringify(v) : v}`).join(" · ") : "");
 
 // ---- small pieces ---------------------------------------------------------------
 
@@ -75,12 +77,6 @@ function Status({ value }: { value: string }) {
 }
 function Tile({ label, value, note }: { label: string; value: ReactNode; note?: ReactNode }) {
   return <div className="adm-tile"><span className="adm-label">{label}</span><strong>{value}</strong>{note ? <small>{note}</small> : null}</div>;
-}
-function Problem({ error, retry }: { error: string; retry?: () => void }) {
-  return <div className="adm-problem" role="alert"><p>{error}</p>{retry && <button className="adm-btn" onClick={retry}>Try again</button>}</div>;
-}
-function Loading() {
-  return <p className="adm-muted" role="status">Loading…</p>;
 }
 
 /** One series of daily counts as thin bars, with a hover readout and a table
@@ -209,15 +205,9 @@ function SignInPanel({ env, onDone, initial = null }: { env: AdminEnv; onDone: (
 
 // ---- data hook ---------------------------------------------------------------
 
-/** One view's data: its key in the shared store (environment first, so
- *  signing out of one forgets only its views) and how to load it. Sections
- *  and the background prefetch build views the same way, so a prefetched
- *  answer is the one the section looks for. */
-type View<T = any> = { key: string; load: () => Promise<T> };
 const view = {
   overview: (env: AdminEnv): View => ({ key: `${env.id}:overview`, load: () => api.overview(env) }),
   traffic: (env: AdminEnv, days: number): View => ({ key: `${env.id}:traffic:${days}`, load: () => api.traffic(env, days) }),
-  limits: (env: AdminEnv): View => ({ key: `${env.id}:limits`, load: () => api.limits(env) }),
   users: (env: AdminEnv, query: string, status: string): View<{ total: number; items: any[] }> =>
     ({ key: `${env.id}:users:${status}:${query}`, load: () => api.users(env, { query, status }) }),
   user: (env: AdminEnv, id: string): View => ({ key: `${env.id}:user:${id}`, load: () => api.user(env, id) }),
@@ -235,33 +225,12 @@ const view = {
 /** What each section shows first, for prefetching it in the other environments. */
 const SECTION_VIEWS: Record<Section, (env: AdminEnv) => View[]> = {
   overview: (e) => [view.overview(e), view.notifications(e)], traffic: (e) => [view.traffic(e, 14)],
-  limits: (e) => [view.limits(e), ...(e.id === "prod" ? [view.overview(e), view.database(e)] : [])],
+  limits: (e) => [planView(e), ...(e.id === "prod" ? [view.overview(e), view.database(e)] : [])],
+  plans: (e) => [planView(e)], ledger: (e) => [ledgerView(e, {})],
   pending: (e) => [view.users(e, "", "pending"), view.notifications(e)], users: (e) => [view.users(e, "", "members")], activity: (e) => [view.events(e, "")],
   requests: (e) => [view.requests(e)], samples: (e) => [view.samples(e)], database: (e) => [view.database(e)],
   server: (e) => [view.server(e), view.uptime(e), view.notifications(e)],
 };
-
-/** Loads a view: its last answer (prefetched, or from an earlier visit) shows
- *  at once; it is refreshed unless it is only seconds old; an identical
- *  request already in flight is shared. reload() always asks the server. */
-function useLoad<T>(v: View<T>, deps: unknown[]) {
-  const key = v.key;
-  const [data, setDataState] = useState<T | null>(() => cached<T>(key)?.data ?? null);
-  const [error, setError] = useState(""), [busy, setBusy] = useState(true);
-  const seq = useRef(0);
-  const setData = useCallback((d: T) => { remember(key, d); setDataState(d); }, [key]);
-  const run = useCallback(async (force: boolean) => {
-    const n = ++seq.current; setBusy(true); setError("");
-    setDataState(cached<T>(key)?.data ?? null);
-    try { const d = await load(key, v.load, { maxAgeMs: FRESH_MS, force }); if (n === seq.current) setDataState(d); }
-    catch (e) { if (n === seq.current) setError((e as Error).message); }
-    finally { if (n === seq.current) setBusy(false); }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [...deps, key]);
-  const reload = useCallback(() => run(true), [run]);
-  useEffect(() => { void run(false); }, [run]);
-  return { data, error, busy, reload, setData };
-}
 
 /** Which rows have a request on its way, each on its own: one row finishing never re-enables another,
  *  and a row already busy refuses a second click (it can't send the same change twice). */
@@ -516,83 +485,17 @@ function Traffic({ env }: { env: AdminEnv }) {
   );
 }
 
-/** The usage limits, editable. Saved limits apply straight away. */
 function Limits({ env }: { env: AdminEnv }) {
-  const { data, error, reload, setData } = useLoad(view.limits(env), [env.id]);
-  const [form, setForm] = useState<any>(null), [saving, setSaving] = useState(false), [note, setNote] = useState("");
-  // A refresh never replaces what the admin has edited and not saved: fields left alone follow the server.
-  const base = useRef<any>(null);
-  useEffect(() => {
-    if (!data) return;
-    const from = base.current;
-    base.current = data.limits;
-    setForm((f: any) => rebaseForm(f, from, data.limits));
-  }, [data]);
-  if (error) return <Problem error={error} retry={reload} />;
-  if (!data || !form) return <Loading />;
-  const changed = JSON.stringify(form) !== JSON.stringify(data.limits);
-  const num = (key: string, label: string, hint: string, max?: number) => (
-    <div className="adm-field">
-      <label htmlFor={`limit-${key}`}>{label}</label>
-      <input id={`limit-${key}`} type="number" min={key.startsWith("max") ? 1 : 0} max={max} required value={form[key] ?? (key === "storage_mb" ? data.storage_default_mb ?? 1024 : "")} aria-describedby={`limit-${key}-hint`}
-        onChange={(e) => setForm({ ...form, [key]: e.target.value === "" ? "" : Number(e.target.value) })} />
-      <small id={`limit-${key}-hint`} className="adm-muted">{hint}</small>
-    </div>
-  );
-  const save = async (e: FormEvent) => {
-    e.preventDefault(); setSaving(true); setNote("");
-    const sent = form;
-    try {
-      const r = await api.saveLimits(env, sent);
-      // What the server saved replaces what was sent; anything typed while saving stays.
-      setForm((f: any) => rebaseForm(f, sent, r.limits));
-      base.current = r.limits;
-      setData(r); setNote("Saved. The new limits apply straight away.");
-    }
-    catch (err) { setNote((err as Error).message); } finally { setSaving(false); }
-  };
-  const daily = form.period === "daily";
   return (
-    <form className="adm-stack adm-limits" onSubmit={save}>
-      <section className="adm-card">
-        <label className="adm-check"><input type="checkbox" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} /> Limits are on <small className="adm-muted">(the admin account is exempt from upload and question limits)</small></label>
-      </section>
-      <section className="adm-card">
-        <span className="adm-label">EACH ACCOUNT</span>
-        <div className="adm-seg" role="group" aria-label="Account limit period">
-          <button type="button" className={!daily ? "on" : ""} aria-pressed={!daily} onClick={() => setForm({ ...form, period: "total" })}>One time (in total)</button>
-          <button type="button" className={daily ? "on" : ""} aria-pressed={daily} onClick={() => setForm({ ...form, period: "daily" })}>Every day</button>
-        </div>
-        <div className="adm-form-grid">
-          {num("uploads", "Uploads", daily ? "Per account, each day." : "Per account, ever.")}
-          {num("questions", "Questions", daily ? "Per account, each day." : "Per account, ever.")}
-          {num("max_upload_mb", "Largest file (MB)", `Up to ${data.max_upload_mb_cap} MB.`, data.max_upload_mb_cap)}
-          {num("max_pages", "Most pages per file", "Pages, slides or sheets.")}
-        </div>
-      </section>
-      <section className="adm-card">
-        <span className="adm-label">STORAGE PER ACCOUNT</span>
-        <p className="adm-muted">Stored source files, including uploads in progress. This cap applies to every account independently of the daily limits. Lowering it keeps existing files and blocks uploads until there is room.</p>
-        {num("storage_mb", "Storage allowance (MB)", "Set 0 to block new stored files. Deleting a source frees its storage.", 1048576)}
-      </section>
-      <section className="adm-card">
-        <span className="adm-label">EVERYONE TOGETHER, PER DAY</span>
-        <p className="adm-muted">A safety cap on the whole site, so a burst of sign-ups can't run up costs. When it's reached, everyone waits until tomorrow.</p>
-        <div className="adm-form-grid">
-          {num("daily_uploads", "Uploads per day", "Across all accounts.")}
-          {num("daily_questions", "Questions per day", "Across all accounts.")}
-        </div>
-      </section>
-      <div className="adm-row">
-        <button className="adm-btn primary" disabled={saving || !changed}>{saving ? "Saving…" : "Save limits"}</button>
-        {changed && <button type="button" className="adm-link" onClick={() => setForm(data.limits)}>Undo changes</button>}
-        {!data.saved && <small className="adm-muted">Using the defaults from the server's settings until you save.</small>}
-      </div>
-      {note && <p className="adm-note" role="status">{note}</p>}
+    <Plans env={env} planId="free" footer={(plan) => <>
       <ResetOneAccount env={env} />
-      {env.id === "prod" && <CapacityGuide env={env} limitMb={data.limits.storage_mb ?? data.storage_default_mb ?? null} largestFileMb={data.limits.max_upload_mb} />}
-    </form>
+      {env.id === "prod" && <CapacityGuide env={env} limitMb={plan.values.storage_mb ?? null} largestFileMb={plan.values.max_upload_mb} />}
+    </>} />
   );
+}
+
+function resetReason(action: string) {
+  return window.prompt(action + "\n\nEnter a reason for the activity log.")?.trim();
 }
 
 /** Gives one account its uploads and questions back, by email. */
@@ -606,8 +509,9 @@ function ResetOneAccount({ env }: { env: AdminEnv }) {
       const found = (await api.users(env, { query: wanted, status: "" })).items.find((u: any) => u.email.toLowerCase() === wanted);
       if (!found) { setNote(`No account with the address ${wanted}.`); return; }
       if (found.is_admin) { setNote("The admin account has no limits to reset."); return; }
-      if (!confirm(`Give ${found.email} their uploads and questions back?\n\nEverything they have used is cleared (in total and today).`)) return;
-      const r = await api.resetUsage(env, found.id);
+      const reason = resetReason(`Reset the allowance for ${found.email}?`);
+      if (!reason) return;
+      const r = await api.resetUsage(env, found.id, reason);
       const n = (k: string) => r.cleared.total?.[k] ?? 0;
       setNote(`Reset for ${r.email}: ${n("upload")} upload${n("upload") === 1 ? "" : "s"} and ${n("question")} question${n("question") === 1 ? "" : "s"} given back.` + sharedNote(r.shared));
       setEmail("");
@@ -632,17 +536,18 @@ function ResetOneAccount({ env }: { env: AdminEnv }) {
 function ClearSharedToday({ env }: { env: AdminEnv }) {
   const [busy, setBusy] = useState(false), [note, setNote] = useState("");
   const run = async () => {
-    if (!confirm("Clear today's shared count?\n\nThe live demo's daily limit starts again from zero for everyone. Each account's own limit is unchanged.")) return;
+    const reason = resetReason("Clear today's shared count? Each workspace keeps its own plan usage.");
+    if (!reason) return;
     setBusy(true); setNote("");
     try {
-      const r = await api.resetToday(env);
-      setNote(`Today's shared count is cleared (it was ${r.cleared.question ?? 0} question${r.cleared.question === 1 ? "" : "s"} and ${r.cleared.upload ?? 0} upload${r.cleared.upload === 1 ? "" : "s"}). Everyone can use their own allowance again today.`);
+      const r = await api.resetToday(env, reason);
+      setNote(`Today's shared count is cleared (it was ${r.cleared.question ?? 0} question points and ${r.cleared.upload ?? 0} upload${r.cleared.upload === 1 ? "" : "s"}). Workspace limits still apply.`);
     } catch (e) { setNote((e as Error).message); } finally { setBusy(false); }
   };
   return (
     <div className="adm-subsection">
       <span className="adm-label">TODAY&rsquo;S SHARED COUNT</span>
-      <p className="adm-muted">The daily limit is shared by everyone. When it is nearly used, people see fewer than their own allowance (&ldquo;3 of 5 left&rdquo;) even after a reset. Clearing it starts today&rsquo;s count again from zero.</p>
+      <p className="adm-muted">The daily limit is shared by everyone. When it is nearly used, it can hold back a workspace that still has allowance. Clearing it starts today&rsquo;s count again from zero.</p>
       <button type="button" className="adm-btn" disabled={busy} onClick={run}>{busy ? "Working…" : "Clear today's shared count"}</button>
       {note && <p className="adm-note" role="status">{note}</p>}
     </div>
@@ -732,7 +637,8 @@ function UserDetail({ env, id, onClose, onChanged }: { env: AdminEnv; id: string
           {u.status === "approved" && <button className="adm-btn" disabled={busy} onClick={() => { const reason = prompt("Reason for suspending (shown to you only):"); if (reason !== null) act(() => api.setStatus(env, id, "suspend", reason || undefined), "Suspended. They're signed out everywhere."); }}>Suspend</button>}
           {u.status === "suspended" && <button className="adm-btn" disabled={busy} onClick={() => act(() => api.setStatus(env, id, "unsuspend"), "Unsuspended.")}>Unsuspend</button>}
           {u.status === "approved" && u.has_password && <button className="adm-btn" disabled={busy} onClick={() => { if (confirm(`Email ${u.email} a link to choose a new password?`)) act(() => api.passwordReset(env, id), `Reset link sent to ${u.email}.`); }}>Send password reset link</button>}
-          {(u.status === "approved" || u.status === "suspended") && <button className="adm-btn" disabled={busy} onClick={() => { if (confirm(`Give ${u.email} their uploads and questions back?\n\nEverything they have used is cleared (in total and today).`)) act(() => api.resetUsage(env, id), (r) => "Limits reset: their uploads and questions are back." + sharedNote(r?.shared)); }}>Reset limits</button>}
+          {(u.status === "approved" || u.status === "suspended") && <button className="adm-btn" disabled={busy} onClick={() => { const reason = resetReason(`Reset the allowance for ${u.email}?`);
+            if (reason) act(() => api.resetUsage(env, id, reason), (r) => "Limits reset: their uploads and questions are back." + sharedNote(r?.shared)); }}>Reset limits</button>}
           {u.status === "approved" && data.trusted_browsers?.length > 0 && <button className="adm-btn" disabled={busy} onClick={() => act(() => api.revokeBrowsers(env, id), "Trusted browsers revoked.")}>Revoke trusted browsers</button>}
           <button className="adm-btn danger" disabled={busy} onClick={() => { const typed = prompt(`This permanently deletes ${u.email} and all their documents, chats, notes and highlights.\n\nType their email to confirm:`); if (typed) remove(typed); }}>Delete account</button>
         </div>
@@ -748,11 +654,14 @@ function UserDetail({ env, id, onClose, onChanged }: { env: AdminEnv; id: string
         <dt>Questions</dt><dd>{data.questions}</dd>
         <dt>Highlights · notes</dt><dd>{data.highlights} · {data.notes}</dd>
         <dt>Storage</dt><dd>{bytes(data.storage_bytes)}</dd>
-        <dt>Uploads used</dt><dd>{data.usage?.total?.upload ?? 0} in total · {data.usage?.today?.upload ?? 0} today</dd>
-        <dt>Questions used</dt><dd>{data.usage?.total?.question ?? 0} in total · {data.usage?.today?.question ?? 0} today</dd>
+        <dt>Uploads used</dt><dd>{data.usage?.total?.upload ?? 0} this week · {data.usage?.today?.upload ?? 0} today</dd>
+        <dt>Questions used</dt><dd>{data.usage?.total?.question ?? 0} this week · {data.usage?.today?.question ?? 0} today</dd>
       </dl>
       {data.documents.length > 0 && (<><span className="adm-label">DOCUMENTS</span>
         <ul className="adm-list">{data.documents.map((d: any) => <li key={d.id}><span>{d.filename}</span><small>{d.pages ?? "?"} pages · {when(d.ingested_at)}</small></li>)}</ul></>)}
+      <span className="adm-label">PLAN AND LIMITS</span>
+      <WorkspacePlan env={env} workspaceId={id} />
+      <SpendInDrawer env={env} workspaceId={id} />
       <span className="adm-label">TRUSTED BROWSERS</span>
       {data.trusted_browsers?.length
         ? <ul className="adm-list">{data.trusted_browsers.map((b: any) => <li key={b.id}><span>{b.label || "Browser"}</span><small>until {when(b.expires_at)}</small></li>)}</ul>
@@ -761,6 +670,15 @@ function UserDetail({ env, id, onClose, onChanged }: { env: AdminEnv; id: string
       <ul className="adm-feed">{data.events.slice(0, 30).map((e: any) => <EventRow key={e.id} e={e} />)}</ul>
     </aside>
   );
+}
+
+/** The workspace's spend, opened on request (it is a separate request). */
+function SpendInDrawer({ env, workspaceId }: { env: AdminEnv; workspaceId: string }) {
+  const [open, setOpen] = useState(false);
+  return (<>
+    <span className="adm-label">SPEND</span>
+    {open ? <LedgerViewer env={env} workspaceId={workspaceId} /> : <div><button className="adm-btn small" onClick={() => setOpen(true)}>Show spend</button></div>}
+  </>);
 }
 
 function EventRow({ e }: { e: any }) {
@@ -829,7 +747,7 @@ function Users({ env, pendingOnly = false, onNotices }: { env: AdminEnv; pending
 }
 
 const ACTIVITY_FILTERS: [string, string][] = [["", "All"], ["auth.login,auth.login_failed,auth.login_blocked", "Sign-ins"], ["auth.signup", "Sign-ups"],
-  ["upload", "Uploads"], ["question", "Questions"], ["session.start", "Visits"], ["demo.request", "Demo requests"], ["admin.", "Admin"], ["auth.signup_refused,demo.request_refused", "Refused"], ["admin.notified", "Notifications"], ["email.failed", "Email problems"], ["server.start", "Server"], ["security.", "Security"]];
+  ["upload", "Uploads"], ["question", "Questions"], ["session.start", "Visits"], ["demo.request", "Demo requests"], ["admin.", "Admin"], ["auth.signup_refused,demo.request_refused", "Refused"], ["admin.notified", "Notifications"], ["email.failed", "Email problems"], ["server.start", "Server"], ["security.", "Security"], ["plan.,entitlement.,allowance.", "Plans and limits"]];
 
 /** The filter is kept by the console, so a banner can open Activity on Notifications. */
 function Activity({ env, type, setType }: { env: AdminEnv; type: string; setType: (t: string) => void }) {
@@ -1401,6 +1319,8 @@ function Console({ onSettled }: { onSettled: () => void }) {
               {section === "overview" && <Overview env={env} onNotices={showNotices} onOpen={setSection} />}
               {section === "traffic" && <Traffic env={env} />}
               {section === "limits" && <Limits env={env} />}
+              {section === "plans" && <Plans env={env} />}
+              {section === "ledger" && <LedgerViewer env={env} />}
               {section === "pending" && <Users env={env} pendingOnly onNotices={showNotices} />}
               {section === "users" && <Users env={env} />}
               {section === "activity" && <Activity env={env} type={activityType} setType={setActivityType} />}

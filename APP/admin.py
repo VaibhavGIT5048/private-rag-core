@@ -20,14 +20,16 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import JSONResponse
 from typing import Literal
+from uuid import UUID, uuid4
 
 from pydantic import BaseModel, Field
 
 from APP.accounts import access_control as ac
 from APP import db
 from APP.ops import activity, traffic, uptime
-from APP.accounts import presence, usage
+from APP.accounts import allowance, entitlements, presence, usage
 from APP.ops.refreshing import Refreshing
 from APP.auth import generate_reset_token, get_current_user, hash_reset_token
 from APP.auth import email as mail
@@ -155,9 +157,12 @@ def user_detail(user_id: str) -> dict:
     user.update(presence.describe(user))
     events = [_event(e) for e in db.list_events(user_id=user_id, limit=100)]
     browsers = [dict(b) for b in db.list_trusted_browsers(user_id)]
-    counts = db.usage_counts(user_id, usage.today())
-    return {"user": user, **detail, "trusted_browsers": browsers, "events": events,
-            "usage": {"total": counts["account"], "today": counts["account_today"]}}
+    windows = allowance.windows()
+    usage_counts = {
+        period: {kind: db.ledger_balance(user_id, windows[start], feature=kind)["units"] for kind in ("upload", "question")}
+        for period, start in (("total", "week_start"), ("today", "day_start"))
+    }
+    return {"user": user, **detail, "trusted_browsers": browsers, "events": events, "usage": usage_counts}
 
 
 class StatusChange(BaseModel):
@@ -217,31 +222,36 @@ def send_password_reset(user_id: str, request: Request, admin=Depends(require_ad
     return {"id": user_id, "sent_to": user["email"]}
 
 
+class AllowanceReset(BaseModel):
+    reason: str = Field(min_length=1, max_length=entitlements.REASON_MAX)
+    operation_id: UUID | None = None
+
+
+def _reason(body: AllowanceReset) -> str:
+    reason = body.reason.strip()
+    if not reason:
+        raise HTTPException(status_code=422, detail="A reason is required.")
+    return reason
+
+
 @router.post("/users/{user_id}/reset-usage")
-def reset_usage(user_id: str, request: Request, admin=Depends(require_admin)) -> dict:
-    """Gives one account its uploads and questions back (everything it has
-    used, in total and today), without touching anyone else's."""
+def reset_usage(user_id: str, body: AllowanceReset, admin=Depends(require_admin)) -> dict:
     user = db.get_user_by_id(user_id)
     if user is None:
         raise HTTPException(status_code=404, detail="User not found.")
-    cleared = db.reset_user_usage(user_id, usage.today())
-    activity.record("admin.usage_reset", request=request, user=admin, detail={"target": user["email"], **{f"{k}_{kind}": n for k, d in cleared.items() for kind, n in d.items()}})
+    cleared = db.ledger_reset_allowance(user_id, actor=admin["id"], reason=_reason(body), key=str(body.operation_id or uuid4()))
     return {"id": user_id, "email": user["email"], "cleared": cleared, "shared": _shared_today()}
 
 
 def _shared_today() -> dict:
-    """The site-wide daily limits as they stand: used and left today, per kind."""
-    lim, used = usage.limits(), db.usage_counts("", usage.today())["daily"]
-    return {kind: {"used": used.get(kind, 0), "limit": lim[kind]["daily"], "left": max(0, lim[kind]["daily"] - used.get(kind, 0))}
-            for kind in (usage.UPLOAD, usage.QUESTION)}
+    used = db.ledger_pool_usage(allowance.windows()["day_start"])["site"]
+    return {kind: {"used": used[kind], "limit": limit, "left": max(0, limit - used[kind])}
+            for kind, limit in allowance.SITE_DAILY_LIMITS.items()}
 
 
 @router.post("/limits/reset-today")
-def reset_today(request: Request, admin=Depends(require_admin)) -> dict:
-    """Clears today's site-wide count (shared by everyone), so the daily limit
-    starts again from zero. Accounts' own counts are untouched."""
-    before = db.reset_daily_usage(usage.today())
-    activity.record("admin.daily_reset", request=request, user=admin, detail={f"{k}_before": n for k, n in before.items()})
+def reset_today(body: AllowanceReset, admin=Depends(require_admin)) -> dict:
+    before = db.ledger_reset_allowance(admin["id"], actor=admin["id"], reason=_reason(body), key=str(body.operation_id or uuid4()), site=True)
     return {"cleared": before, "shared": _shared_today()}
 
 
@@ -393,7 +403,7 @@ def site_traffic(days: int = 14) -> dict:
 
 
 # --------------------------------------------------------------------------- #
-# Usage limits (editable; saved settings take precedence over the environment)
+# Deprecated settings API for older admin builds. The current console edits the Free plan.
 # --------------------------------------------------------------------------- #
 
 class Limits(BaseModel):
@@ -413,7 +423,7 @@ def get_limits() -> dict:
     saved = db.get_setting(usage.SETTING_KEY)
     return {"limits": usage.settings(), "defaults": usage.defaults(), "saved": saved is not None,
             "max_upload_mb_cap": MAX_SAMPLE_BYTES // (1024 * 1024),
-            "storage_default_mb": usage.storage_limit_bytes() / (1024 * 1024)}
+            "storage_default_mb": originals.ORIGINALS_MAX_BYTES_PER_OWNER / (1024 * 1024)}
 
 
 @router.put("/limits")
@@ -423,7 +433,123 @@ def put_limits(body: Limits, request: Request, admin=Depends(require_admin)) -> 
     changed = {k: [before.get(k), v] for k, v in after.items() if before.get(k) != v}
     activity.record("admin.limits_changed", request=request, user=admin, detail={k: f"{a} → {b}" for k, (a, b) in changed.items()} or None)
     return {"limits": after, "defaults": usage.defaults(), "saved": True, "max_upload_mb_cap": MAX_SAMPLE_BYTES // (1024 * 1024),
-            "storage_default_mb": usage.storage_limit_bytes() / (1024 * 1024)}
+            "storage_default_mb": originals.ORIGINALS_MAX_BYTES_PER_OWNER / (1024 * 1024)}
+
+
+# --------------------------------------------------------------------------- #
+# Plans, per-workspace entitlements and the ledger viewer (T3.2.7; docs/EPIC3-3.2-API.md "Admin")
+# --------------------------------------------------------------------------- #
+# Every change goes through the one db.py function that owns it (update_plan, assign_plan, set_override, clear_override), which
+# writes the activity event in the same transaction. A refused value is 422 {"detail", "key"} (and "errors" for a plan edit, one
+# message per key), so the console can show it next to the right field; an unknown workspace or plan is 404.
+
+def _refused(error: entitlements.EntitlementError) -> JSONResponse:
+    # A JSONResponse, not an HTTPException: the app's HTTPException handler wraps `detail` as it is, and the console reads the
+    # message from `detail` (a string) and the field from `key`.
+    if isinstance(error, entitlements.NotFound):
+        return JSONResponse(status_code=404, content={"detail": f"{str(error).capitalize()}."})
+    return JSONResponse(status_code=422, content={"detail": str(error), "key": error.key})
+
+
+def _workspace(workspace_id: str) -> str:
+    if db.workspace_state(workspace_id) is None:
+        raise HTTPException(status_code=404, detail="Workspace not found.")
+    return workspace_id
+
+
+def _entitlements_view(workspace_id: str) -> dict:
+    return {"plan": db.workspace_plan_id(workspace_id), "effective": entitlements.effective(workspace_id),
+            "overrides": db.workspace_overrides(workspace_id)}
+
+
+class PlanEdit(BaseModel):
+    values: dict
+    reason: str = ""
+
+
+class OverrideSet(BaseModel):
+    value: object
+    reason: str = ""
+
+
+class PlanAssign(BaseModel):
+    plan_id: str = Field(max_length=64)
+    reason: str = ""
+
+
+@router.get("/plans")
+def plans() -> list:
+    return db.list_plans()
+
+
+@router.put("/plans/{plan_id}")
+def edit_plan(plan_id: str, body: PlanEdit, admin=Depends(require_admin)):
+    errors = {}
+    for key, value in body.values.items():
+        try:
+            entitlements.validate(key, value)
+        except entitlements.EntitlementError as e:
+            errors[key] = str(e)
+    if errors:
+        first = next(iter(errors))
+        return JSONResponse(status_code=422, content={"detail": errors[first], "key": first, "errors": errors})
+    try:
+        return db.update_plan(plan_id, body.values, admin["email"], body.reason)
+    except entitlements.EntitlementError as e:
+        return _refused(e)
+
+
+@router.get("/workspaces/{workspace_id}/entitlements")
+def workspace_entitlements(workspace_id: str) -> dict:
+    return _entitlements_view(_workspace(workspace_id))
+
+
+@router.put("/workspaces/{workspace_id}/overrides/{key}")
+def set_workspace_override(workspace_id: str, key: str, body: OverrideSet, admin=Depends(require_admin)):
+    try:
+        db.set_override(_workspace(workspace_id), key, body.value, admin["email"], body.reason)
+    except entitlements.EntitlementError as e:
+        return _refused(e)
+    return _entitlements_view(workspace_id)
+
+
+@router.delete("/workspaces/{workspace_id}/overrides/{key}")
+def clear_workspace_override(workspace_id: str, key: str, reason: str = "", admin=Depends(require_admin)):
+    try:
+        cleared = db.clear_override(_workspace(workspace_id), key, admin["email"], reason)
+    except entitlements.EntitlementError as e:
+        return _refused(e)
+    if not cleared:
+        raise HTTPException(status_code=404, detail="This workspace has no override for that setting.")
+    return _entitlements_view(workspace_id)
+
+
+@router.put("/workspaces/{workspace_id}/plan")
+def set_workspace_plan(workspace_id: str, body: PlanAssign, admin=Depends(require_admin)):
+    try:
+        db.assign_plan(_workspace(workspace_id), body.plan_id, admin["email"], body.reason)
+    except entitlements.EntitlementError as e:
+        return _refused(e)
+    return _entitlements_view(workspace_id)
+
+
+@router.get("/ledger")
+def ledger(workspace_id: str | None = None, feature: str | None = None, day: str | None = None):
+    """What was spent, summed per day and feature (never any document text or name), and today's and this month's totals."""
+    if feature is not None and feature not in db.LEDGER_FEATURES:
+        return JSONResponse(status_code=422, content={"detail": "Unknown feature.", "key": "feature"})
+    if day is not None:
+        try:
+            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+                raise ValueError
+            datetime.strptime(day, "%Y-%m-%d")
+        except ValueError:
+            return JSONResponse(status_code=422, content={"detail": "The day must look like 2026-11-21.", "key": "day"})
+    if workspace_id is not None:
+        _workspace(workspace_id)
+    zone = allowance.zone()
+    today = datetime.now(zone).date()
+    return db.admin_ledger(workspace_id, feature, day, zone=zone.key, today=today.isoformat(), month_start=today.replace(day=1).isoformat())
 
 
 # --------------------------------------------------------------------------- #

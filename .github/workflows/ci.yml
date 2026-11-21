@@ -130,7 +130,8 @@ jobs:
       always() && (github.event_name != 'push' || needs.changes.result != 'success'
       || (needs.changes.outputs.backend == 'true' && needs.changes.outputs.verified != 'true'))
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # The backend and defensive suites run sequentially after service startup.
+    timeout-minutes: 25
     env:
       RUN: ${{ needs.changes.outputs.backend == 'true' && needs.changes.outputs.verified != 'true' }}
     services:
@@ -145,6 +146,8 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U postgres -d citely_test"
           --health-interval 5s --health-timeout 5s --health-retries 12
+          --shm-size=1g
+      # Docker's default 64 MB /dev/shm makes Postgres fail to resize shared memory and crash mid-run.
       # Shared rate limits and cooldowns (APP/ops/throttle.py) run on Redis in every deployed
       # environment, so the PostgreSQL run below uses one too, and tests/test_throttle.py checks it.
       redis:
@@ -192,7 +195,8 @@ jobs:
           CITELY_TEST_DOCKER: '1'
           REDIS_STATE_URL: redis://localhost:6379/0   # rate limits and cooldowns on Redis, as deployed
           CITELY_TEST_REDIS_URL: redis://localhost:6379/1
-        run: python -m unittest discover -s tests
+        # The second pass runs the pen tests (tests/pentest_*.py), which the default pattern test*.py leaves out.
+        run: python -m unittest discover -s tests && python -m unittest discover -s tests -p "pentest_*.py"
 
       - name: Verify every module imports
         if: env.RUN == 'true'

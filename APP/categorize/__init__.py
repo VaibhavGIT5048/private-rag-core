@@ -131,8 +131,8 @@ def ask_chat_model(filename: str, text: str, chat_provider) -> str:
     effort = getattr(chat_provider, "reasoning_effort", None)
     if effort:
         kwargs["reasoning_effort"] = effort
-    response = chat_provider.client.chat.completions.create(**kwargs)
-    subcategory = json.loads(response.choices[0].message.content or "{}").get("subcategory")
+    from APP.providers.chat import structured_completion
+    subcategory = json.loads(structured_completion(chat_provider, kwargs, "categorize") or "{}").get("subcategory")
     if subcategory not in PARENT:
         raise Unassignable(f"The chat model answered with an unknown option: {subcategory!r}")
     return subcategory

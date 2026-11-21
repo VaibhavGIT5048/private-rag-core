@@ -83,7 +83,8 @@ export const emailFor = (env: string) => read(key(env, 'email'))
 // ---- requests ---------------------------------------------------------------
 
 export class AdminError extends Error {
-  constructor(public status: number | null, message: string) { super(message) }
+  // `key` and `errors` come from a 422 on a plan, override or ledger request: which setting (or "reason") was refused, and every refused key's message.
+  constructor(public status: number | null, message: string, public key?: string, public errors?: Record<string, string>) { super(message) }
 }
 
 async function call<T>(env: AdminEnv, path: string, init: { method?: string; body?: unknown; form?: FormData; auth?: boolean; timeout?: number; signal?: AbortSignal } = {}): Promise<T> {
@@ -112,7 +113,8 @@ async function call<T>(env: AdminEnv, path: string, init: { method?: string; bod
     // The session this request was sent with has ended: sign out here too (only if no newer sign-in replaced it).
     if (response.status === 401 && init.auth !== false && sessionEpoch(env.id) === epoch) signOutOf(env.id)
     const detail = typeof data?.detail === 'string' ? data.detail : `HTTP ${response.status}`
-    throw new AdminError(response.status, detail)
+    throw new AdminError(response.status, detail, typeof data?.key === 'string' ? data.key : undefined,
+      data?.errors && typeof data.errors === 'object' ? data.errors : undefined)
   }
   // A change (approve, save limits, delete…) can alter any of this
   // environment's views: keep showing them, but load each afresh on its next view.
@@ -233,14 +235,19 @@ export async function googleCallback(params: URLSearchParams): Promise<{ env: Ad
 /** The site-wide daily limits as they stand today, per kind (upload, question). */
 export type SharedToday = Record<string, { used: number; limit: number; left: number }>
 
-/** A sentence for the admin when the shared daily limit, not the account, is what holds someone back. */
-export function sharedNote(shared?: SharedToday, accountLimits?: { uploads?: number; questions?: number }): string {
+export function sharedNote(shared?: SharedToday): string {
   if (!shared) return ''
-  const parts = [['question', 'questions', accountLimits?.questions], ['upload', 'uploads', accountLimits?.uploads]]
-    .filter(([k, , own]) => shared[k as string]?.used > 0 && (own === undefined || shared[k as string].left < (own as number)))
-    .map(([k, noun]) => `${shared[k as string].left} ${noun}`)
-  return parts.length ? ` Today the live demo's shared daily limit only leaves ${parts.join(' and ')} for everyone, so that is all they can use until midnight (India time), unless you clear today's shared count or raise the daily limit.` : ''
+  const parts = []
+  if (shared.question?.used > 0) parts.push(`${shared.question.left} question points`)
+  if (shared.upload?.used > 0) parts.push(`${shared.upload.left} uploads`)
+  return parts.length ? ` Today's shared pool has ${parts.join(' and ')} left.` : ''
 }
+
+export type PlanRow = { id: string; name: string; visible: boolean; sort_order: number; values: Record<string, any> }
+export type WorkspaceEntitlements = { plan: string | null; effective: Record<string, any>; overrides: Record<string, { value: any; reason: string; set_by: string; set_at: string }> }
+export type LedgerRow = { day: string; feature: string; entries: number; credits: number; input_tokens: number; output_tokens: number; estimated_micro_usd: number }
+export type Ledger = { rows: LedgerRow[]; today: { credits: number; estimated_micro_usd: number }; month: { credits: number; estimated_micro_usd: number } }
+const enc = encodeURIComponent
 
 export const api = {
   // A sleeping server takes ~30 s to answer; pass a longer timeout to wait for it.
@@ -255,10 +262,8 @@ export const api = {
   deleteUser: (env: AdminEnv, id: string, confirm: string) =>
     call<any>(env, `/admin/users/${encodeURIComponent(id)}/delete`, { method: 'POST', body: { confirm } }),
   passwordReset: (env: AdminEnv, id: string) => call<any>(env, `/admin/users/${encodeURIComponent(id)}/password-reset`, { method: 'POST' }),
-  limits: (env: AdminEnv) => call<any>(env, '/admin/limits'),
-  resetUsage: (env: AdminEnv, id: string) => call<{ id: string; email: string; cleared: any; shared?: SharedToday }>(env, `/admin/users/${encodeURIComponent(id)}/reset-usage`, { method: 'POST' }),
-  resetToday: (env: AdminEnv) => call<{ cleared: Record<string, number>; shared: SharedToday }>(env, '/admin/limits/reset-today', { method: 'POST' }),
-  saveLimits: (env: AdminEnv, limits: any) => call<any>(env, '/admin/limits', { method: 'PUT', body: limits }),
+  resetUsage: (env: AdminEnv, id: string, reason: string) => call<{ id: string; email: string; cleared: any; shared?: SharedToday }>(env, `/admin/users/${encodeURIComponent(id)}/reset-usage`, { method: 'POST', body: { reason, operation_id: crypto.randomUUID() } }),
+  resetToday: (env: AdminEnv, reason: string) => call<{ cleared: Record<string, number>; shared: SharedToday }>(env, '/admin/limits/reset-today', { method: 'POST', body: { reason, operation_id: crypto.randomUUID() } }),
   revokeBrowsers: (env: AdminEnv, id: string) => call<any>(env, `/admin/users/${encodeURIComponent(id)}/revoke-browsers`, { method: 'POST' }),
   demoRequests: (env: AdminEnv) => call<{ items: any[] }>(env, '/admin/demo-requests'),
   approveRequest: (env: AdminEnv, id: string) => call<any>(env, `/admin/demo-requests/${encodeURIComponent(id)}/approve`, { method: 'POST' }),
@@ -276,6 +281,19 @@ export const api = {
   uptime: (env: AdminEnv) => call<any>(env, '/admin/uptime', { timeout: 40_000 }),
   uptimeCheck: (env: AdminEnv) => call<any>(env, '/admin/uptime/check', { method: 'POST', timeout: 40_000 }),
   traffic: (env: AdminEnv, days: number) => call<any>(env, '/admin/traffic?days=' + days, { timeout: 40_000 }),
+  // Plans, per-workspace entitlements and the ledger (docs/EPIC3-3.2-API.md "Admin"). Every change carries the admin's reason.
+  plans: (env: AdminEnv) => call<PlanRow[]>(env, '/admin/plans'),
+  savePlan: (env: AdminEnv, id: string, values: Record<string, any>, reason: string) =>
+    call<PlanRow>(env, `/admin/plans/${enc(id)}`, { method: 'PUT', body: { values, reason } }),
+  workspaceEntitlements: (env: AdminEnv, id: string) => call<WorkspaceEntitlements>(env, `/admin/workspaces/${enc(id)}/entitlements`),
+  setOverride: (env: AdminEnv, id: string, key: string, value: any, reason: string) =>
+    call<WorkspaceEntitlements>(env, `/admin/workspaces/${enc(id)}/overrides/${enc(key)}`, { method: 'PUT', body: { value, reason } }),
+  clearOverride: (env: AdminEnv, id: string, key: string, reason: string) =>
+    call<WorkspaceEntitlements>(env, `/admin/workspaces/${enc(id)}/overrides/${enc(key)}?reason=${enc(reason)}`, { method: 'DELETE' }),
+  setWorkspacePlan: (env: AdminEnv, id: string, planId: string, reason: string) =>
+    call<WorkspaceEntitlements>(env, `/admin/workspaces/${enc(id)}/plan`, { method: 'PUT', body: { plan_id: planId, reason } }),
+  ledger: (env: AdminEnv, q: { workspace_id?: string; feature?: string; day?: string }) =>
+    call<Ledger>(env, '/admin/ledger?' + new URLSearchParams(Object.entries(q).filter(([, v]) => v) as [string, string][])),
   samples: (env: AdminEnv) => call<{ items: any[] }>(env, '/admin/samples'),
   addSample: (env: AdminEnv, file: File) => { const f = new FormData(); f.append('file', file); return call<any>(env, '/admin/samples', { method: 'POST', form: f, timeout: 180_000 }) },
   renameSample: (env: AdminEnv, id: string, name: string) => call<any>(env, `/admin/samples/${encodeURIComponent(id)}/rename`, { method: 'POST', body: { name } }),
