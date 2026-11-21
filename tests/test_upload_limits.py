@@ -209,11 +209,18 @@ class ThePagesHeld(LimitBase):
         self.hold(1, pages=1, embedded_tokens=3000)                            # 3 page-equivalents though it has 1 page
         self.refused(self.up(self.cm, "scan.png"), 429, "pages_held")
 
-    def test_a_file_whose_pages_fit_is_accepted_and_one_with_unknown_pages_counts_for_none(self):
+    def test_measured_pages_are_checked_before_an_admitted_upload_becomes_ready(self):
         db.set_override(TEAM, "pages_held", 3, "test", "a small limit")
         self.hold(1, pages=2)
-        self.assertEqual(self.finish(self.cm, self.up(self.cm, "scan.png"))["status"], "succeeded")     # 2 + 1 <= 3
-        self.assertEqual(self.finish(self.cm, self.up(self.cm, "notes.txt"))["status"], "succeeded")    # held now 3 + 3 tokens-worth; unknown adds none
+        self.assertEqual(self.finish(self.cm, self.up(self.cm, "scan.png"))["status"], "succeeded")
+        accepted = self.up(self.cm, "notes.txt")
+        self.assertEqual(accepted.status_code, 202, accepted.text)
+        job = self.finish(self.cm, accepted)
+        self.assertEqual(job["status"], "failed")
+        self.assertIn("over your 3 pages", job["error"])
+        self.assertEqual(db.workspace_holdings(TEAM), {"documents": 2, "pages": 3})
+        self.assertEqual(self.reservations(TEAM), [])
+        self.assertEqual([row["state"] for row in self.entries("upload")], ["settled", "settled"])
 
     def test_deleting_a_document_frees_its_pages(self):
         db.set_override(TEAM, "pages_held", 3, "test", "a small limit")

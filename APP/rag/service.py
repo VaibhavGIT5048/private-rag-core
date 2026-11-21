@@ -215,14 +215,15 @@ class RAGService:
 
     def ingest(self, owner_id: str, filename: str, raw_bytes: bytes, chunk_size: int, chunk_overlap: int, quality_threshold: float,
                max_pages: int | None = None, destination: tuple[str | None, str | None] | None = None,
-               workspace_id: str | None = None, reservation_id: str | None = None) -> IngestResponse:
+               workspace_id: str | None = None, reservation_id: str | None = None,
+               max_pages_held: int | None = None) -> IngestResponse:
         """`owner_id` is the person who uploads (the document's creator); `workspace_id` is the workspace that owns it and is the
         key its files, index and storage are filed under (the creator's own personal workspace when not given).
         `reservation_id` is storage the caller already reserved before queueing the job: ingest commits it when the document
         is ready and releases it on any failure; without one, ingest checks and reserves the storage itself."""
         try:
             return self._ingest(owner_id, workspace_id or owner_id, filename, raw_bytes, chunk_size, chunk_overlap, quality_threshold,
-                                max_pages, destination, reservation_id)
+                                max_pages, destination, reservation_id, max_pages_held)
         except BaseException:
             if reservation_id:
                 db.release_reservation(reservation_id)       # a no-op when the failure already released it
@@ -230,7 +231,7 @@ class RAGService:
 
     def _ingest(self, creator_id: str, owner_id: str, filename: str, raw_bytes: bytes, chunk_size: int, chunk_overlap: int,
                 quality_threshold: float, max_pages: int | None, destination: tuple[str | None, str | None] | None,
-                reservation_id: str | None) -> IngestResponse:
+                reservation_id: str | None, max_pages_held: int | None) -> IngestResponse:
         # From here `owner_id` is the WORKSPACE: the key everything is filed under. `creator_id` is the person.
         # Per-stage timings, same rationale as answer()'s query_timings: "large
         # files are slow" isn't actionable on its own — OCR-bound and
@@ -348,7 +349,8 @@ class RAGService:
             doc_cache.invalidate(owner_id, document_id)
             db.update_document_counts(document_id, chunks=len(retrieval_chunks), indexed_chunks=len(retrieval_chunks),
                                       embedded_tokens=embedded.billed if embedded.calls else None)    # None: the provider reports none
-            if not db.finish_ingest(document_id, owner_id, reservation_id=reservation_id, destination=destination, **original):
+            if not db.finish_ingest(document_id, owner_id, reservation_id=reservation_id, destination=destination,
+                                    max_pages_held=max_pages_held, **original):
                 raise RuntimeError("This document was deleted while it was being processed.")
         except BaseException:
             self._discard_failed_ingest(document_id, owner_id, reservation_id)

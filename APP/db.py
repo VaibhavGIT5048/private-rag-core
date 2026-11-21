@@ -1300,6 +1300,15 @@ def update_document_counts(document_id: str, *, chunks: int, indexed_chunks: int
         )
 
 
+def _ready_document_holdings(conn: pg.Conn, workspace_id: str) -> tuple[int, int]:
+    documents, pages = conn.execute(
+        "SELECT COUNT(*), CAST(COALESCE(SUM(CASE WHEN embedded_tokens IS NULL THEN COALESCE(pages, 0) "
+        "ELSE (CAST(embedded_tokens AS bigint) + 999) / 1000 END), 0) AS bigint) "
+        "FROM documents WHERE tenant_id = ? AND status = 'ready'",
+        (workspace_id,)).fetchone()
+    return int(documents), int(pages)
+
+
 def workspace_holdings(workspace_id: str) -> dict:
     """What a workspace holds against its limits: {"documents": finished documents plus uploads queued or running, "pages": the
     page-equivalents of its finished documents}. A document's page-equivalents are ceil(embedded_tokens / 1000), or its pages when
@@ -1308,13 +1317,10 @@ def workspace_holdings(workspace_id: str) -> dict:
     member's; the workspace is named in every statement and only two numbers come out."""
     with _connect() as conn:
         _service_in(conn)
-        documents, pages = conn.execute(
-            "SELECT COUNT(*), CAST(COALESCE(SUM(CASE WHEN embedded_tokens IS NULL THEN COALESCE(pages, 0) "
-            "ELSE (embedded_tokens + 999) / 1000 END), 0) AS bigint) FROM documents WHERE tenant_id = ? AND status = 'ready'",
-            (workspace_id,)).fetchone()
+        documents, pages = _ready_document_holdings(conn, workspace_id)
         live = conn.execute("SELECT COUNT(*) FROM ingest_jobs WHERE tenant_id = ? AND status IN ('queued', 'running')",
                             (workspace_id,)).fetchone()[0]
-    return {"documents": int(documents) + int(live), "pages": int(pages)}
+    return {"documents": documents + int(live), "pages": pages}
 
 
 def lock_workspace_holdings(conn, workspace_id: str) -> None:
@@ -2169,14 +2175,18 @@ def finish_ingest(
     original_sha256: str | None,
     original_extraction_version: str | None,
     destination: tuple[str | None, str | None] | None = None,
+    max_pages_held: int | None = None,
 ) -> bool:
     """Atomically marks an ingesting document ready, records its original and
-    turns the reservation into committed usage. Returns False — changing
+    turns the reservation into committed usage. An over-limit total of measured
+    pages rolls back the transition before storage is committed. Returns False — changing
     nothing — if the row is no longer ingesting (it was deleted meanwhile).
     `destination` (space, folder) places the document in the folder catalog in the same transaction. A destination that does not
     exist (a folder deleted meanwhile) or a workspace with no catalog yet places nothing: the document is at the root of the
     default space, where nothing is lost."""
     with _immediate() as conn:
+        if max_pages_held is not None:
+            lock_workspace_holdings(conn, tenant_id)
         cur = conn.execute(
             "UPDATE documents SET status = 'ready', original_path = ?, original_bytes = ?, original_sha256 = ?, "
             "original_extraction_version = ? WHERE id = ? AND tenant_id = ? AND status = 'ingesting'",
@@ -2184,6 +2194,10 @@ def finish_ingest(
         )
         if cur.rowcount == 0:
             return False
+        if max_pages_held is not None:
+            _, pages = _ready_document_holdings(conn, tenant_id)
+            if pages > max_pages_held:
+                raise RuntimeError(f"This file would take you over your {max_pages_held} pages. Delete a document to add another.")
         if reservation_id is not None:
             _commit_reservation(conn, reservation_id)
         if destination and destination[0]:

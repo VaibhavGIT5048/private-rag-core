@@ -1005,6 +1005,7 @@ def create_app() -> FastAPI:
                         chunk_overlap=INGEST_CHUNK_OVERLAP,
                         quality_threshold=INGEST_QUALITY_THRESHOLD,
                         max_pages=values["max_pages_per_document"],
+                        max_pages_held=values["pages_held"],
                         destination=(job.space_id, job.folder_id),        # from the job, so a retried upload keeps its first destination
                     )
                 _close_upload(None)
