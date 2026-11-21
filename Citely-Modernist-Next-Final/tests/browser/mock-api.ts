@@ -39,6 +39,16 @@ export type MockOptions = {
   jobFailsFor?: string[];
   /** POST /ingest/async answers 429 with this demo limit (X-Citely-Limit). */
   uploadLimit?: {header: string; message: string};
+  /** GET /workspace/allowance (story 3.2): the body, or a function of the X-Citely-Workspace header; 'error' answers 500 and
+   *  'missing' (the default) answers 404, as an older backend does. */
+  allowance?: any;
+  allowanceDelayMs?: Record<string, number>;   // slow answer, by X-Citely-Workspace value ('' = no header)
+  /** Every /query (and /query/stream) answers this refusal, for its first `times` calls (default every call). */
+  queryRefusal?: {status?: number; body: any; headers?: Record<string, string>; times?: number};
+  /** /query/stream starts an answer (the partial text), then ends it with this error line. */
+  streamRefusal?: {partial: string; line: any};
+  /** POST /ingest/async refuses these file names (by name) with this response. */
+  uploadRefusals?: Record<string, {status: number; body: any; headers?: Record<string, string>}>;
   /** Who GET /me says is signed in (the server's view; default u1, test@example.com, policy accepted). */
   me?: {id?: string; email?: string; acceptedVersion?: string | null};
 };
@@ -66,7 +76,10 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
     ['org:doc1', {content: 'Notes for ALPHA', revision: 1}],
     ['org:doc2', {content: 'Notes for BETA', revision: 1}],
   ]);
-  const log: {method: string; path: string; body?: any; t: number; status?: number; auth?: string}[] = [];
+  const log: {method: string; path: string; body?: any; t: number; status?: number; auth?: string; workspace?: string}[] = [];
+  let allowanceNow: any = opts.allowance, queryRefusals = 0;
+  const refusal = (r: {status?: number; body: any; headers?: Record<string, string>}) => ({status: r.status ?? 429, contentType: 'application/json',
+    headers: {'Access-Control-Expose-Headers': 'X-Citely-Limit, Retry-After', ...(r.body?.limit_key ? {'X-Citely-Limit': r.body.limit_key} : {}), ...(r.headers || {})}, body: JSON.stringify(r.body)});
   const failed = new Set<string>();
   let readyCalls = 0, loginCalls = 0, uploadCalls = 0, queryCalls = 0, chatSaves = 0;
   const jobs = new Map<string, {id: string; filename: string; doc: string; polls?: number}>();   // by client_upload_id
@@ -76,13 +89,15 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
   await page.route(/(127\.0\.0\.1:8000|rag-api-staging\.)/, async route => {
     const req = route.request(), path = decodeURIComponent(new URL(req.url()).pathname), method = req.method();
     let body: any; try { body = req.postDataJSON(); } catch { body = undefined; }
-    log.push({method, path, body, t: Date.now() - t0, auth: req.headers()['authorization']});
+    log.push({method, path, body, t: Date.now() - t0, auth: req.headers()['authorization'], workspace: req.headers()['x-citely-workspace']});
     const delay = Object.entries(opts.delayMs || {}).find(([p]) => path.startsWith(p))?.[1];
     if (delay) await new Promise(r => setTimeout(r, delay));
     const failPrefix = (opts.failOnce || []).find(p => path.startsWith(p) && !failed.has(p));
     if (failPrefix && method === 'GET') { failed.add(failPrefix); return route.fulfill({status: 503, json: {detail: 'Temporarily unavailable'}}); }
 
     if (path === '/ingest/async' && method === 'POST') {
+      const refused = opts.uploadRefusals?.[/filename="([^"]*)"/.exec(req.postData() || '')?.[1] || ''];
+      if (refused) return route.fulfill(refusal(refused));
       if (opts.uploadLimit) return route.fulfill({status: 429, contentType: 'application/json', headers: {'X-Citely-Limit': opts.uploadLimit.header, 'Access-Control-Expose-Headers': 'X-Citely-Limit'}, body: JSON.stringify({detail: opts.uploadLimit.message})});
       const form = req.postData() || '';
       const key = /name="client_upload_id"\r\n\r\n([^\r]*)/.exec(form)?.[1] || 'none-' + uploadCalls;
@@ -179,6 +194,10 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
     else if (opts.account?.blocked && (path.startsWith('/state/') || path === '/documents')) {
       status = 403; data = {detail: 'Blocked'}; headers['X-Citely-Account'] = opts.account.blocked;
     }
+    else if (/^\/documents\/[^/]+$/.test(path) && method === 'DELETE') {
+      const at = docs.findIndex(d => d.id === path.split('/')[2]);
+      if (at < 0) { status = 404; data = {detail: 'Document not found'}; } else { docs.splice(at, 1); data = {deleted: true}; }
+    }
     else if (path === '/documents') data = docs;
     else if (path.endsWith('/pages')) { const id = path.split('/')[2]; data = [{page: 1, text: `Page text of ${id}.`, extraction_version: 'v1'}]; }
     else if (path.endsWith('/history')) data = [];
@@ -210,9 +229,25 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
       else data = {conversation_id: conv, workspace_id: 'org', ...(notes.get(conv) || {content: '', revision: 0})};
     }
     else if (path === '/me/presence') { presence.push(req.postDataJSON()); return route.fulfill({status: 204, headers}); }
+    else if (path === '/workspace/allowance') {
+      const workspace = req.headers()['x-citely-workspace'] || '';
+      const wait = opts.allowanceDelayMs?.[workspace];
+      if (wait) await new Promise(r => setTimeout(r, wait));
+      const value = typeof allowanceNow === 'function' ? allowanceNow(workspace) : allowanceNow;
+      if (value === undefined || value === 'missing') { status = 404; data = {detail: 'Not Found'}; }
+      else if (value === 'error') { status = 500; data = {detail: 'Internal server error'}; }
+      else data = value;
+    }
     else if (path === '/me/usage') {
       if (opts.usage === 'error') { status = 500; data = {detail: 'Internal server error'}; }
       else data = opts.usage || {limited: false};
+    }
+    else if ((path === '/query' || path === '/query/stream') && opts.queryRefusal && ++queryRefusals <= (opts.queryRefusal.times ?? Infinity)) {
+      return route.fulfill(refusal(opts.queryRefusal));
+    }
+    else if (path === '/query/stream' && opts.streamRefusal) {
+      const lines = [{type: 'delta', text: opts.streamRefusal.partial}, opts.streamRefusal.line];
+      return route.fulfill({status: 200, contentType: 'application/x-ndjson', headers, body: lines.map(l => JSON.stringify(l)).join('\n') + '\n'});
     }
     else if ((path === '/query' || path === '/query/stream') && opts.queryLimit) {
       return route.fulfill({status: 429, contentType: 'application/json', headers: {'X-Citely-Limit': opts.queryLimit.header, 'Access-Control-Expose-Headers': 'X-Citely-Limit'}, body: JSON.stringify({detail: opts.queryLimit.message})});
@@ -250,7 +285,8 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
     return out;
   };
   const online = () => [...tabs().values()].some(t => t.state === 'active');
-  return {log, records, notes, turns, ingested, presence, tabs, online, account};
+  const setAllowance = (value: any) => { allowanceNow = value; };
+  return {log, records, notes, turns, ingested, presence, tabs, online, account, setAllowance};
 }
 
 export async function signedIn(page: Page) {

@@ -19,20 +19,36 @@ import type {
   QueryResponse,
 } from '@/types/api'
 
+/** The body every limit refusal carries (docs/EPIC3-3.2-API.md). Only present when the server named a `limit_key`. */
+export interface Refusal { limitKey: string; retryAfterSeconds: number | null; resetsAt: string | null; plan: string | null }
+export function refusalFrom(body: unknown): Refusal | null {
+  const b = (body ?? {}) as Record<string, unknown>
+  if (typeof b.limit_key !== 'string' || !b.limit_key) return null
+  return {
+    limitKey: b.limit_key,
+    retryAfterSeconds: typeof b.retry_after_seconds === 'number' ? b.retry_after_seconds : null,
+    resetsAt: typeof b.resets_at === 'string' ? b.resets_at : null,
+    plan: typeof b.plan === 'string' ? b.plan : null,
+  }
+}
+
 export class ApiError extends Error {
   readonly status: number | null
   readonly detail: string
   readonly requestId: string | null
   /** Which demo limit refused this request ("question-account", "upload-daily", …), if any. */
   readonly limit: string | null
+  /** The refusal body of story 3.2: which limit (`limit_key`), how long to wait, when it resets. Null when the server sent none. */
+  readonly refusal: Refusal | null
 
-  constructor(status: number | null, detail: string, requestId: string | null, limit: string | null = null) {
+  constructor(status: number | null, detail: string, requestId: string | null, limit: string | null = null, refusal: Refusal | null = null) {
     super(detail)
     this.name = 'ApiError'
     this.status = status
     this.detail = detail
     this.requestId = requestId
     this.limit = limit
+    this.refusal = refusal
   }
 
   /** 404 from /query means the document has no index yet — an empty state, not an error. */
@@ -229,7 +245,7 @@ function failFrom(response: Response, payload: unknown, opts: { skipAuthRedirect
     typeof bodyRecord.detail === 'string'
       ? bodyRecord.detail
       : `HTTP ${response.status} ${response.statusText}`.trim()
-  throw new ApiError(response.status, detail, bodyRequestId ?? headerRequestId, response.headers.get('X-Citely-Limit'))
+  throw new ApiError(response.status, detail, bodyRequestId ?? headerRequestId, response.headers.get('X-Citely-Limit'), refusalFrom(payload))
 }
 
 /** Bearer token on every authenticated route. Replaces the old X-Api-Key
@@ -590,6 +606,26 @@ export function getUsage(signal?: AbortSignal) {
   return request<UsageSnapshot>('/me/usage', { headers: authHeaders(), timeout: TIMEOUTS.health, signal })
 }
 
+/** What a workspace allows and how much of it is used (story 3.2; docs/EPIC3-3.2-API.md). A limit that is null means no limit. */
+export interface AllowanceSnapshot {
+  workspace: { id: string; name: string; kind: string }
+  plan: { id: string; name: string }
+  questions: { day: { used_percent: number; resets_at: string | null } | null; week: { used_percent: number; resets_at: string | null } | null }
+  documents: { used: number; limit: number | null }
+  pages: { used: number; limit: number | null }
+  storage: { used_mb: number; limit_mb: number | null }
+  questions_per_document: { limit: number | null }
+  members: { limit: number | null }
+  upgrade: { payments: boolean; interest_form: boolean }
+}
+
+/** The allowance of the workspace the request acts in: `workspaceId` names a team workspace, none means the personal one.
+ *  An older backend answers 404: the caller falls back to getUsage(). */
+export function getAllowance(workspaceId?: string | null, signal?: AbortSignal) {
+  return request<AllowanceSnapshot>('/workspace/allowance', {
+    headers: authHeaders(workspaceId ? { 'X-Citely-Workspace': workspaceId } : undefined), timeout: TIMEOUTS.health, signal })
+}
+
 export function getIngestJob(jobId: string, signal?: AbortSignal) {
   return request<IngestJobStatus>(ROUTES.ingestJob(jobId), {
     headers: authHeaders(),
@@ -682,7 +718,7 @@ export async function queryStream(documentId: string, question: string, topK: nu
         if (event.type === 'delta') progress.onDelta?.(event.text)
         else if (event.type === 'reset') progress.onReset?.()
         else if (event.type === 'done') return event.response as QueryResponse
-        else if (event.type === 'error') throw new ApiError(event.status ?? null, event.detail || 'The question could not be answered.', response.headers.get('X-Request-ID'))
+        else if (event.type === 'error') throw new ApiError(event.status ?? null, event.detail || 'The question could not be answered.', response.headers.get('X-Request-ID'), event.limit_key ?? null, refusalFrom(event))
       }
     }
     throw new ApiError(null, 'The answer was interrupted. Please ask again.', response.headers.get('X-Request-ID'))

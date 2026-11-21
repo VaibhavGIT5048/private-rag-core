@@ -207,3 +207,52 @@ body.library-files[data-theme=modernist][data-mode=dark]{--bg:#1d1e1b;--surface:
 @media(max-width:900px){.library-files .allowance-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.library-files .settings-layout{grid-template-columns:1fr}.library-files .settings-layout>nav{flex-direction:row;flex-wrap:wrap}.library-files .settings-layout>nav button{min-height:40px;padding:10px 12px}.library-files .settings-panel{padding:24px}}
 @media(max-width:760px){.library-files .lx-shell:not(.side-collapsed){--side-width:234px}.library-files .lx-shell>.lx-side-toggle{opacity:1;top:78px;left:224px}.library-files .side-collapsed>.lx-side-toggle{display:none}.library-files .lx-files .lx-toolbar{padding:8px 12px}.library-files .allowance-panel{padding:16px}.library-files .allowance-grid{gap:20px 16px}.library-files .lx-toolbar select{min-width:110px}.library-files .settings-option{font-size:13px}.library-files .settings-avatar{margin:24px 0 30px}}
 @media(prefers-reduced-motion:reduce){.library-files .lx-shell>.lx-side-toggle{transition:none}}
+/* Story 3.2: the allowance panel, a blocked Upload, the refused-files summary. Colours darkened where the app's own failed AA as text. */
+.library-files{--warn:#8a5a00;--warn-bar:#a86f00;--warn-tint:rgba(242,179,61,.2);--accent-text:#b3321f}
+body.library-files[data-mode=dark]{--warn:#F2B33D;--warn-bar:#F2B33D;--warn-tint:rgba(242,179,61,.14);--accent-text:#ff6247}
+.library-files .allow{border:1px solid var(--line);background:var(--surface);padding:18px 22px}
+.library-files .allow-head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px 24px;flex-wrap:wrap;margin-bottom:16px}
+.library-files .allow-head h2{margin:0 0 8px;font-size:15px;font-weight:600}
+.library-files .allow-meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;font-size:12px;color:var(--muted)}
+.library-files .allow-meta b{font-weight:600;color:var(--ink)}
+.library-files .plan-chip{display:inline-flex;border:1px solid var(--ink);border-radius:30px;padding:2px 10px;font-size:11px;font-weight:600;color:var(--ink)}
+.library-files .allow-rows{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(max(170px,calc((100% - (var(--cols,4) - 1) * 28px) / var(--cols,4))),1fr));gap:22px 28px}
+.library-files .allow-row,.library-files .allow-skel{display:flex;flex-direction:column;gap:7px;min-width:0;padding-top:12px;border-top:1px solid var(--line)}
+.library-files .allow-label{font-size:12px;color:var(--muted)}
+.library-files .allow-num{display:flex;align-items:baseline;gap:7px;flex-wrap:wrap;font-size:12px}
+.library-files .allow-num strong{font-size:24px;font-weight:500;line-height:1.1}
+.library-files .allow-bar{height:4px;background:var(--line);overflow:hidden;display:block}
+.library-files .allow-bar i{display:block;height:100%;background:var(--ink)}
+.library-files .allow-row small{font-size:11px;line-height:1.5;color:var(--muted)}
+.library-files .is-warn .allow-bar i{background:var(--warn-bar)}
+.library-files .is-full .allow-bar i{background:var(--accent)}
+.library-files .allow-hint{display:flex;gap:6px;align-items:flex-start;margin:0;font-size:12px;line-height:1.45;font-weight:500}
+.library-files .allow-hint svg{width:15px;height:15px;margin-top:1px;flex:none}
+.library-files .is-warn .allow-hint{color:var(--warn)}
+.library-files .is-full .allow-hint,.library-files .is-full .allow-num strong{color:var(--accent-text)}
+.library-files .allow-fine{margin:16px 0 0;font-size:11.5px;color:var(--muted)}
+.library-files .allow-banner{display:flex;gap:10px 14px;align-items:center;flex-wrap:wrap;padding:10px 12px;margin-bottom:16px;background:var(--warn-tint);border:1px solid var(--warn-bar);font-size:12.5px}
+.library-files .allow-banner svg{width:16px;height:16px;color:var(--warn);flex:none}
+.library-files .allow-banner .button{margin-left:auto;min-height:32px;padding:0 12px}
+.library-files .tag-last{font-size:10px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--warn)}
+.library-files .skel{display:block;height:10px;width:var(--sw,70%);background:linear-gradient(90deg,var(--line) 25%,var(--raised) 50%,var(--line) 75%) 0 0/200% 100%;animation:allow-shimmer 1.4s ease-in-out infinite}
+.library-files .skel.big{height:22px;width:var(--sw,40%)}
+@keyframes allow-shimmer{to{background-position:-200% 0}}
+.library-files .button[aria-disabled=true]{background:var(--raised);border-color:var(--line);color:var(--muted);cursor:not-allowed}
+.library-files .original-heading-actions .blocked-note{flex-basis:100%;margin:0;max-width:44ch;font-size:12.5px;line-height:1.45;font-weight:500;color:var(--accent-text);text-align:right}
+.library-files .blocked-note svg{display:inline-block;width:15px;height:15px;vertical-align:-3px;margin-right:5px}
+.library-files .upload-summary{display:flex;gap:10px;align-items:flex-start;padding:12px 18px;border-bottom:1px solid var(--line);background:var(--warn-tint);font-size:13px}
+.library-files .upload-summary>svg{width:16px;height:16px;margin-top:2px;flex:none}
+.library-files .upload-summary>div{flex:1;min-width:0}
+.library-files .upload-summary ul{margin:6px 0;padding-left:18px}
+.library-files .upload-summary p{margin:0;color:var(--muted);font-size:12px}
+.library-files .store-line{display:grid;gap:6px;font-size:13px;color:var(--muted)}
+.library-files .store-line .allow-bar{max-width:260px}
+.library-files .store-line.is-warn .allow-bar i{background:var(--warn-bar)}
+.library-files .plan-limits{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:0 24px;margin:0;width:100%}
+.library-files .plan-limits div{display:flex;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid var(--line);font-size:13px}
+.library-files .plan-limits dt{color:var(--muted)}
+.library-files .plan-limits dd{margin:0;font-weight:600}
+.library-files .inline-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.library-files .settings-panel .allow{width:100%;padding:0;border:0;background:none}
+.library-files .settings-panel h3{font-size:15px;font-weight:600;margin:6px 0 0}

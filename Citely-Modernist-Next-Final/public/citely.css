@@ -1642,3 +1642,12 @@ body[data-theme] .dx-shell .dx-notes>:not(.dx-resize){min-width:0}
 body[data-theme] .dx-shell .dx-chat{position:absolute;left:0;top:0;bottom:0;z-index:30;box-shadow:var(--dx-shadow);transform:translateX(-105%);transition:transform .25s;width:min(340px,100%)}
 body[data-theme] .dx-shell.dx-sc .dx-chat{transform:none}
 }
+/* Story 3.2: the composer's allowance note, an answer a limit cut short. */
+body[data-theme] .dx-shell .q-why{display:flex;gap:6px;align-items:flex-start;margin:8px 0 0;font-size:12px;line-height:1.45;color:var(--dx-muted)}
+body[data-theme] .dx-shell .q-why.exhausted{color:var(--dx-accent);font-weight:500}
+body[data-theme] .dx-shell .q-why svg{width:15px;height:15px;margin-top:1px;flex:none}
+body[data-theme] .dx-shell .q-why .sub{display:block;color:var(--dx-muted);font-weight:400}
+body[data-theme] .dx-shell .partial-tag{display:inline-block;margin-top:8px;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--dx-amber);background:var(--dx-amberT);padding:2px 6px}
+body[data-theme] .dx-shell .limit-line{display:flex;gap:8px;align-items:flex-start;border-left:2px solid var(--dx-accent);padding:6px 0 6px 10px;margin:10px 0;font-size:13px;line-height:1.5}
+body[data-theme] .dx-shell .limit-line svg{width:16px;height:16px;margin-top:2px;flex:none;color:var(--dx-accent)}
+body[data-theme] .dx-shell .limit-line strong{color:var(--dx-accent)}
