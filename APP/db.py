@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextvars
 import hashlib
 import json
+import math
 import os
 import threading
 import time
@@ -144,7 +145,7 @@ CREATE TABLE IF NOT EXISTS ledger_entries (
     id TEXT PRIMARY KEY,
     workspace_id TEXT NOT NULL,
     user_id TEXT,
-    feature TEXT NOT NULL CHECK (feature IN ('question', 'rewrite', 'repair', 'embedding', 'upload', 'ocr_image', 'categorize',
+    feature TEXT NOT NULL CHECK (feature IN ('question', 'rewrite', 'repair', 'embedding', 'upload', 'ocr', 'ocr_image', 'categorize',
                                               'diagram', 'system', 'adjustment')),
     model TEXT,
     state TEXT NOT NULL CHECK (state IN ('reserved', 'settled', 'released')),
@@ -779,7 +780,10 @@ _PLAN_TRIGGER = (
 # The tokens Cloudflare billed to embed a document's chunks (T3.2.6b1): its page-equivalents are ceil(tokens / 1000). NULL for a
 # document embedded before this, or by a provider that reports none: it counts by its pages.
 _EMBEDDED_TOKENS = ("ALTER TABLE documents ADD COLUMN embedded_tokens INTEGER",)
-_MIGRATIONS = _MIGRATIONS + _TENANT_MIGRATIONS + _TENANT_KEYS + _TENANT_TRIGGERS + _UPLOAD_DESTINATION + _PLAN_TRIGGER + _EMBEDDED_TOKENS
+# The documents a question names, so questions_per_document can count them (T3.2.5). Empty for every other entry and for entries the
+# previous image writes (it omits the column).
+_LEDGER_DOCUMENTS = ("ALTER TABLE ledger_entries ADD COLUMN document_ids TEXT[] NOT NULL DEFAULT '{}'",)
+_MIGRATIONS = _MIGRATIONS + _LEDGER_DOCUMENTS + _TENANT_MIGRATIONS + _TENANT_KEYS + _TENANT_TRIGGERS + _UPLOAD_DESTINATION + _PLAN_TRIGGER + _EMBEDDED_TOKENS
 
 
 # Constraints added to tables that already exist. Idempotent. NOT VALID: rows saved before this are not re-checked, every new
@@ -803,6 +807,16 @@ _PG_CONSTRAINTS = (
     # A document's owner_id is its creator, a plain "created by" with no foreign key (as for the catalog tables): removing a person
     # must not remove or block what a team keeps (T3.2.6). The previous image only inserts and reads it, so this cannot break it.
     "ALTER TABLE documents DROP CONSTRAINT IF EXISTS documents_owner_id_fkey",
+    # Upload OCR gets its own ledger feature, 'ocr' (T3.2.5): the check of an existing table is widened once (a superset: the previous
+    # image never writes 'ocr', so it keeps working). A table made by this version already has it, and nothing is done.
+    """DO $$ BEGIN
+         IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ledger_entries_feature_check'
+                        AND conrelid = 'ledger_entries'::regclass AND pg_get_constraintdef(oid) LIKE '%''ocr''%') THEN
+           ALTER TABLE ledger_entries DROP CONSTRAINT IF EXISTS ledger_entries_feature_check;
+           ALTER TABLE ledger_entries ADD CONSTRAINT ledger_entries_feature_check CHECK (feature IN ('question', 'rewrite', 'repair',
+             'embedding', 'upload', 'ocr', 'ocr_image', 'categorize', 'diagram', 'system', 'adjustment'));
+         END IF;
+       END $$""",
 )
 
 
@@ -2624,25 +2638,41 @@ def clear_override(workspace_id: str, key: str, by: str, reason: str) -> bool:
 #               existing key returns the entry without a second check. ledger_refund writes a negative adjustment under the same
 #               lock, once per request (key 'refund:<request>') and no more than `cap` a day.
 
+#   T3.2.5     Request caps, derived from the ledger (no state column, no counter): "in flight" is a question entry that is reserved
+#               and unexpired, counted per workspace and per user across all workspaces; questions per hour and per document are
+#               counts of non-released question entries in a window. All are checked inside ledger_reserve, under the locks. LOCK
+#               ORDER, everywhere: the user's lock (LEDGER_USER_LOCK_NS, taken only when a 'concurrent' limit is given), then the
+#               workspace's (LEDGER_LOCK_NS), never the other way round and never nested with _immediate(). A refusal raises before
+#               the INSERT, so it leaves nothing reserved. The exit of an in-flight question is its entry's: settle, release, or
+#               ledger_expire by age.
+
 class LedgerLimit(NamedTuple):
-    """One limit a reservation must fit under: `metric` ('credits' or 'units') summed over entries created since `since`
-    (optionally of one feature) plus the new amount must not exceed `limit`."""
+    """One limit a reservation must fit under. `metric` 'credits' or 'units': summed over entries created since `since` (optionally
+    of one feature) plus the new amount must not exceed `limit`. With `window_seconds` the window is a rolling one that starts
+    AFTER `since` (an entry exactly that old has left it) and a refusal says how long until its oldest entry leaves. With `documents`
+    (units only) the count is of non-released entries of the feature that name each document, one question being one. Metric
+    'concurrent' (T3.2.5): fewer than `limit` entries of the feature may be reserved and unexpired at `since` (the reserve's own
+    time), in this workspace and, across every workspace, for the asking user, under that user's lock (taken before the workspace's)."""
     key: str
     metric: str
     limit: int
     since: datetime
     feature: str | None = None
+    window_seconds: int | None = None
+    documents: tuple = ()
 
 
 class LedgerLimitReached(Exception):
-    """The reservation does not fit. `key` names the limit (credits_per_day, credits_per_week, uploads_per_day)."""
-    def __init__(self, key: str, used: int, limit: int):
+    """The reservation does not fit. `key` names the limit (credits_per_day, credits_per_week, uploads_per_day, questions_per_hour,
+    questions_per_document, concurrent). `retry_after_seconds` is set for a rolling window (0: the caller knows the wait)."""
+    def __init__(self, key: str, used: int, limit: int, retry_after_seconds: int = 0):
         super().__init__(f"{key}: {used} of {limit} used")
-        self.key, self.used, self.limit = key, used, limit
+        self.key, self.used, self.limit, self.retry_after_seconds = key, used, limit, retry_after_seconds
 
 
 LEDGER_LOCK_NS = 0x4C45                         # the first argument of the two-argument advisory lock: never 1
-LEDGER_FEATURES = ("question", "rewrite", "repair", "embedding", "upload", "ocr_image", "categorize", "diagram", "system", "adjustment")
+LEDGER_USER_LOCK_NS = 0x4C46                    # the per-user lock of the concurrency cap. ORDER everywhere: this one, then the workspace's
+LEDGER_FEATURES = ("question", "rewrite", "repair", "embedding", "upload", "ocr", "ocr_image", "categorize", "diagram", "system", "adjustment")
 LEDGER_MOVES = {("reserved", "settled"), ("reserved", "released")}
 _LEDGER_COLUMNS = ("id, workspace_id, user_id, feature, model, state, request_id, call_seq, reserved_units, reserved_credits, "
                    "charged_units, charged_credits, input_tokens, output_tokens, estimated_micro_usd, measured, paid_started_at, "
@@ -2681,7 +2711,7 @@ def _ledger_move(conn, entry_id: str, frm: str, to: str, set_sql: str, params: t
 
 def ledger_reserve(workspace_id: str, user_id: str | None, feature: str, request_id: str, call_seq: int, units: int, credits: int,
                    ttl_seconds: int, *, model: str | None = None, now=None, limits: list | None = None,
-                   min_credits: int | None = None) -> dict:
+                   min_credits: int | None = None, document_ids: tuple = ()) -> dict:
     """Reserves `units` and `credits` for a paid call and returns the entry. Idempotent: the same (workspace, request, call
     sequence) returns the entry that exists, whatever its state, and never a second reservation. With `limits` (LedgerLimit
     items) the new amount must also fit under each of them, summed from the ledger inside the same locked transaction, else
@@ -2690,7 +2720,9 @@ def ledger_reserve(workspace_id: str, user_id: str | None, feature: str, request
     credits limits shrinks to the room that is left (the smallest room across them) as long as that room is at least `min_credits`,
     else LedgerLimitReached names the limit with the least room; units limits are never shrunk. Bad input and an unknown workspace
     raise ValueError before anything is written. The returned dict has reserved_credits as actually reserved, and also "created":
-    True when THIS call inserted the row, False when it already existed (exact, from the INSERT)."""
+    True when THIS call inserted the row, False when it already existed (exact, from the INSERT). `document_ids` (the documents a
+    question names) are stored on a new entry so a per-document limit can count them. A 'concurrent' limit takes the user's lock
+    first, then the workspace's (see LedgerLimit)."""
     if feature not in LEDGER_FEATURES or feature == "adjustment":
         raise ValueError(f"unknown feature: {feature!r}")
     units, credits, call_seq = _ledger_count("units", units), _ledger_count("credits", credits), _ledger_count("call_seq", call_seq)
@@ -2701,7 +2733,7 @@ def ledger_reserve(workspace_id: str, user_id: str | None, feature: str, request
     if isinstance(ttl_seconds, bool) or not isinstance(ttl_seconds, (int, float)) or ttl_seconds <= 0:
         raise ValueError("ttl_seconds must be above 0")
     for item in limits or ():
-        if (not isinstance(item, LedgerLimit) or item.metric not in ("credits", "units") or isinstance(item.limit, bool)
+        if (not isinstance(item, LedgerLimit) or item.metric not in ("credits", "units", "concurrent") or isinstance(item.limit, bool)
                 or not isinstance(item.limit, int) or item.limit < 0 or not isinstance(item.since, datetime) or item.since.tzinfo is None):
             raise ValueError(f"not a usable limit: {item!r}")
     now = now or datetime.now(timezone.utc)
@@ -2709,20 +2741,46 @@ def ledger_reserve(workspace_id: str, user_id: str | None, feature: str, request
         ledger_expire(workspace_id, now=now)                       # its own short transaction; the guard makes it safe to race
     with _connect() as conn:
         _service_in(conn)
+        if user_id and any(item.metric == "concurrent" for item in limits or ()):
+            conn.execute("SELECT pg_advisory_xact_lock(?, hashtext(?))", (LEDGER_USER_LOCK_NS, user_id))   # BEFORE the workspace lock
         _ledger_lock(conn, workspace_id)
         existing = conn.execute("SELECT 1 FROM ledger_entries WHERE workspace_id = ? AND request_id = ? AND call_seq = ?",
                                 (workspace_id, request_id, call_seq)).fetchone()
         if existing is None:
             tightest = None                                                  # (room, limit item, used): the credits limit with the least room
             for item in limits or ():
+                if item.metric == "concurrent":
+                    in_flight = "feature = ? AND state = 'reserved' AND expires_at > ?"
+                    busy = max(int(conn.execute(f"SELECT COUNT(*) FROM ledger_entries WHERE workspace_id = ? AND {in_flight}",
+                                                (workspace_id, item.feature, item.since)).fetchone()[0]),
+                               int(conn.execute(f"SELECT COUNT(*) FROM ledger_entries WHERE user_id = ? AND {in_flight}",
+                                                (user_id, item.feature, item.since)).fetchone()[0]) if user_id else 0)
+                    if busy >= item.limit:
+                        raise LedgerLimitReached(item.key, busy, item.limit)
+                    continue
+                if item.documents:
+                    for document_id in item.documents:
+                        asked = int(conn.execute(
+                            "SELECT COUNT(*) FROM ledger_entries WHERE workspace_id = ? AND feature = ? AND created_at >= ? "
+                            "AND state <> 'released' AND adjust_reason IS NULL AND ? = ANY(document_ids)",
+                            (workspace_id, item.feature, item.since, document_id)).fetchone()[0])
+                        if asked + 1 > item.limit:
+                            raise LedgerLimitReached(item.key, asked, item.limit)
+                    continue
                 amount = credits if item.metric == "credits" else units
                 column = "reserved_credits" if item.metric == "credits" else "reserved_units"
                 charged = "charged_credits" if item.metric == "credits" else "charged_units"
                 scope, args = ("AND feature = ?", (item.feature,)) if item.feature else ("", ())
                 used = int(conn.execute(
                     f"SELECT CAST(COALESCE(SUM(CASE state WHEN 'reserved' THEN {column} WHEN 'settled' THEN {charged} ELSE 0 END), 0) AS bigint) "
-                    f"FROM ledger_entries WHERE workspace_id = ? AND created_at >= ? {scope}",
+                    f"FROM ledger_entries WHERE workspace_id = ? AND created_at {'>' if item.window_seconds else '>='} ? {scope}",
                     (workspace_id, item.since, *args)).fetchone()[0])
+                if item.window_seconds and used + amount > item.limit:
+                    oldest = conn.execute(f"SELECT MIN(created_at) FROM ledger_entries WHERE workspace_id = ? AND created_at > ? "
+                                          f"AND state <> 'released' AND adjust_reason IS NULL {scope}",
+                                          (workspace_id, item.since, *args)).fetchone()[0]
+                    wait = 1 if oldest is None else max(1, math.ceil((oldest + timedelta(seconds=item.window_seconds) - now).total_seconds()))
+                    raise LedgerLimitReached(item.key, used, item.limit, wait)
                 if item.metric == "credits" and min_credits is not None:
                     if tightest is None or item.limit - used < tightest[0]:
                         tightest = (item.limit - used, item, used)
@@ -2734,10 +2792,10 @@ def ledger_reserve(workspace_id: str, user_id: str | None, feature: str, request
                 credits = tightest[0]                                        # shrink to the room that is left
         inserted = conn.execute(
             "INSERT INTO ledger_entries (id, workspace_id, user_id, feature, model, state, request_id, call_seq, reserved_units, "
-            "reserved_credits, expires_at, created_at) VALUES (?, ?, ?, ?, ?, 'reserved', ?, ?, ?, ?, ?, ?) "
+            "reserved_credits, expires_at, created_at, document_ids) VALUES (?, ?, ?, ?, ?, 'reserved', ?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT (workspace_id, request_id, call_seq) DO NOTHING RETURNING id",
             (_new_id(), workspace_id, user_id, feature, model, request_id, call_seq, units, credits,
-             now + timedelta(seconds=ttl_seconds), now)).fetchone()
+             now + timedelta(seconds=ttl_seconds), now, list(document_ids))).fetchone()
         return {**_ledger_entry(conn, workspace_id, request_id, call_seq), "created": inserted is not None}
 
 
@@ -2756,7 +2814,8 @@ def ledger_refund(workspace_id: str, request_id: str, *, reason: str, day_start,
         _ledger_lock(conn, workspace_id)
         charged = conn.execute(
             "SELECT COUNT(*), CAST(COALESCE(SUM(charged_units), 0) AS bigint), CAST(COALESCE(SUM(charged_credits), 0) AS bigint), MIN(feature) "
-            "FROM ledger_entries WHERE workspace_id = ? AND request_id = ? AND state = 'settled' AND adjust_reason IS NULL",
+            "FROM ledger_entries WHERE workspace_id = ? AND request_id = ? AND state = 'settled' AND adjust_reason IS NULL "
+            "AND feature <> 'embedding'",       # a measurement line is not something the person was charged for
             (workspace_id, request_id)).fetchone()
         if charged[0] == 0 or conn.execute("SELECT 1 FROM ledger_entries WHERE workspace_id = ? AND request_id = ? AND call_seq = 0",
                                            (workspace_id, key)).fetchone() is not None:
@@ -2885,6 +2944,18 @@ def workspace_plan_id(workspace_id: str) -> str | None:
         _service_in(conn)
         row = conn.execute("SELECT plan_id FROM workspace_plans WHERE workspace_id = ?", (workspace_id,)).fetchone()
     return None if row is None else row["plan_id"]
+
+
+def workspace_summary(workspace_id: str) -> dict | None:
+    """{"workspace": {id, name, kind}, "plan": {id, name}} for the allowance page, or None if there is no such workspace (or no plan
+    row). Service mode: the caller has already authorized the request in this workspace; only these four fields come out."""
+    with _connect() as conn:
+        _service_in(conn)
+        row = conn.execute("SELECT w.id, w.name, w.kind, p.id AS plan_id, p.name AS plan_name FROM workspaces w "
+                           "JOIN workspace_plans wp ON wp.workspace_id = w.id JOIN plans p ON p.id = wp.plan_id WHERE w.id = ?",
+                           (workspace_id,)).fetchone()
+    return None if row is None else {"workspace": {"id": row["id"], "name": row["name"], "kind": row["kind"]},
+                                     "plan": {"id": row["plan_id"], "name": row["plan_name"]}}
 
 
 def ledger_attempts(workspace_id: str, request_id: str) -> int:

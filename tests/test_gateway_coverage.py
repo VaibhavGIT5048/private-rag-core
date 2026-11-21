@@ -26,9 +26,9 @@ ALLOWED = {
     ("the TypeSafe classifier", "APP/categorize/__init__.py"):
         (False, "the URL of the classifier; the call is made inside RAGService.categorize_document, which opens the gateway call (feature categorize, 0 points)"),
     ("Azure Document Intelligence", "APP/parsers/adapters.py"):
-        (False, "upload OCR runs in the parse child process; it marks the upload paid (APP/ops/paid.py), so the upload's gateway entry is settled, never released"),
+        (False, "upload OCR runs in the parse child process; it marks the upload paid (APP/ops/paid.py), so the upload's gateway entry is settled, never released, and it reports the pages read and the estimated cost back through the same pipe, which the request records as the upload's own `ocr` ledger line (0 points)"),
     ("Mistral OCR", "APP/parsers/adapters.py"):
-        (False, "upload OCR runs in the parse child process; it marks the upload paid (APP/ops/paid.py), so the upload's gateway entry is settled, never released"),
+        (False, "upload OCR runs in the parse child process; it marks the upload paid (APP/ops/paid.py), so the upload's gateway entry is settled, never released, and it reports the pages read and the estimated cost back through the same pipe, which the request records as the upload's own `ocr` ledger line (0 points)"),
     ("Azure Document Intelligence", "APP/extraction/worker.py"):
         (True, "picture OCR; every request is inside gateway.call(..., 'ocr_image') after the extraction caps reserve"),
 }

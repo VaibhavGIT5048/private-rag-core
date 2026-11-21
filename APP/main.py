@@ -398,7 +398,7 @@ def _refusal_parts(refused: "gateway.Refused", workspace_id: str, now: datetime 
     now = now or datetime.now(timezone.utc)
     windows = allowance.windows(now)
     wait = max(0, int(refused.retry_after_seconds or 0))
-    if refused.key in ("credits_per_day", "uploads_per_day"):
+    if refused.key in ("credits_per_day", "uploads_per_day", "questions_per_document"):
         resets = windows["day_reset"]
     elif refused.key == "credits_per_week":
         resets = windows["week_reset"]
@@ -410,6 +410,10 @@ def _refusal_parts(refused: "gateway.Refused", workspace_id: str, now: datetime 
     detail = {
         "credits_per_day": f"You've reached today's question limit. It resets at {local:%H:%M}." if local else "",
         "credits_per_week": f"You've reached this week's question limit. It resets on {local:%A} at {local:%H:%M}." if local else "",
+        "questions_per_hour": f"You've asked {refused.limit} questions per hour, the most your plan allows. Try again in {max(1, -(-wait // 60))} min.",
+        "questions_per_document": f"You've asked {refused.limit} questions about this document today, the most your plan allows. "
+                                  f"It resets at {local:%H:%M}." if local else "",
+        "concurrent": "Another question is still being answered. Wait a moment, then ask again.",
         "in_progress": "This question is still being answered. Wait a moment, then try again.",
         "workspace_suspended": "This workspace is suspended, so it cannot ask or upload right now.",
         "workspace_closed": "This workspace is closed.",
@@ -426,12 +430,14 @@ def _refusal_parts(refused: "gateway.Refused", workspace_id: str, now: datetime 
     return _REFUSAL_STATUS.get(refused.key, 429), body, headers
 
 
-def _open_question(workspace_id: str, user_id: str, request_key: str):
+def _open_question(workspace_id: str, user_id: str, request_key: str, document_ids: tuple = ()):
     """Reserves a question in the gateway (up to the ceiling, shrinking to what is left but not below the floor). Returns the
     entered context manager and its call; raises gateway.Refused before anything is reserved. A retry of the same request
     after a failure is its own attempt (the next call_seq): the question claim lets only one attempt run at a time."""
     attempt = db.ledger_attempts(workspace_id, request_key)
-    manager = gateway.call(gateway.Context(workspace_id, user_id, request_key, attempt), "question", points=credits.CEILING,
+    ctx = gateway.Context(workspace_id, user_id, request_key, attempt, enforce_caps=usage.enforces_entitlements(workspace_id, user_id),
+                          document_ids=tuple(sorted(document_ids)))
+    manager = gateway.call(ctx, "question", points=credits.CEILING,
                            min_points=credits.FLOOR, ttl_seconds=QUESTION_RESERVATION_SECONDS)
     return manager, manager.__enter__()
 
@@ -486,16 +492,35 @@ def _record_question(call: "gateway.Call", used: "meter.Meter") -> None:
                 measured=everything.measured)
 
 
+def _record_question_embedding(call: "gateway.Call", embedded: "embedding_meter.Meter") -> None:
+    """What the question's own embedding really billed: one 0-point `embedding` line under the question's request id, beside the
+    question's single reservation (it takes the next free sequence number, so a retry never collides). Nothing is recorded when the
+    answer came without embedding. A failure here is logged and never raised: it is a measurement, the answer is already made, and
+    the question's own entry is untouched."""
+    if not embedded.calls:
+        return
+    entry = call.entry
+    try:
+        seq = db.ledger_attempts(entry["workspace_id"], entry["request_id"])
+        with gateway.call(gateway.Context(entry["workspace_id"], entry["user_id"], entry["request_id"], seq), "embedding", units=0,
+                          points=0) as line:
+            line.settle(input_tokens=embedded.billed, charged_points=0, measured=embedded.measured)
+    except Exception:  # noqa: BLE001 — see above
+        logger.exception("question_embedding_not_recorded", request_id=entry["request_id"])
+
+
 def _answer_metered(manager, call, answer, *args, byo: bool = False):
     """Runs the answer with a usage meter, inside the question's reservation, and closes the reservation on every path."""
     used = meter.start()
     used.byo = byo
     try:
         call.paid()                                     # the guarded mark just before the provider is reached; refused: nothing goes out
-        try:
-            response = answer(*args)
-        finally:
-            _record_question(call, used)
+        with embedding_meter.watch() as embedded:       # the question's own embedding reports here, on this thread
+            try:
+                response = answer(*args)
+            finally:
+                _record_question(call, used)
+                _record_question_embedding(call, embedded)
     except BaseException as exc:
         manager.__exit__(type(exc), exc, exc.__traceback__)
         raise
@@ -773,6 +798,11 @@ def create_app() -> FastAPI:
         if pages is not None and pages > usage.max_pages():
             raise HTTPException(status_code=413, detail=f"In the demo, documents can have up to {usage.max_pages()} pages, slides or sheets. This one has {pages}.")
 
+    @app.get("/workspace/allowance", dependencies=[Depends(authorized('list_documents'))])
+    def workspace_allowance(current_user=Depends(get_current_user)) -> dict:
+        """The allowance of the workspace this request acts in (docs/EPIC3-3.2-API.md): percentages and held counts, never points."""
+        return allowance.snapshot(db._ws(current_user["id"]))
+
     @app.get("/me/usage")
     def my_usage(current_user=Depends(get_current_user)) -> dict:
         return usage.snapshot(current_user)
@@ -979,6 +1009,13 @@ def create_app() -> FastAPI:
             with gateway.call(gateway.Context(workspace, owner_id, job.id, seq[0]), "embedding", units=0, points=0) as line:
                 line.settle(input_tokens=tokens, charged_points=0, measured=measured)
 
+        def _record_ocr(pages: int, micro_usd: int) -> None:
+            """One paid OCR read's real pages and estimated cost, in the ledger under this job, charged nothing. The upload entry
+            already covers the paid mark; this line is the cost's own record."""
+            seq[0] += 1
+            with gateway.call(gateway.Context(workspace, owner_id, job.id, seq[0]), "ocr", units=pages, points=0) as line:
+                line.settle(charged_points=0, micro_usd=micro_usd, measured=True)
+
         def _ingest(job) -> None:
             if not job_store.mark(job.id, jobs.RUNNING):
                 # Already failed before a worker got to it (and its upload and storage given back): nothing to do.
@@ -988,7 +1025,7 @@ def create_app() -> FastAPI:
             # The upload's ledger entry is marked paid just before the first paid call: the parse that reaches paid OCR, or the
             # first embedding request. Failing before that releases it.
             mark_paid = upload_call.paid if upload_call else None
-            work = usage.track(on_paid=mark_paid)
+            work = usage.track(on_paid=mark_paid, on_ocr=_record_ocr)
             try:
                 with open(spool_path, "rb") as fh:
                     payload = fh.read()
@@ -1170,7 +1207,8 @@ def create_app() -> FastAPI:
         workspace, request_key = db._ws(current_user["id"]), _question_key(request, payload)   # the workspace authorized('ask') bound
         work = usage.track()
         try:
-            manager, call = await asyncio.to_thread(_open_question, workspace, current_user["id"], request_key)
+            manager, call = await asyncio.to_thread(_open_question, workspace, current_user["id"], request_key,
+                                                   {payload.document_id, *payload.document_ids})
         except gateway.Refused as refused:
             await asyncio.to_thread(usage.release, current_user, usage.QUESTION, day, work)
             await asyncio.to_thread(_forget_question, payload, current_user)
@@ -1217,7 +1255,8 @@ def create_app() -> FastAPI:
         workspace, request_key = db._ws(current_user["id"]), _question_key(request, payload)   # the workspace authorized('ask') bound
         work = usage.track()
         try:
-            manager, call = await asyncio.to_thread(_open_question, workspace, current_user["id"], request_key)
+            manager, call = await asyncio.to_thread(_open_question, workspace, current_user["id"], request_key,
+                                                   {payload.document_id, *payload.document_ids})
         except gateway.Refused as refused:              # before the stream starts: an ordinary HTTP refusal
             await asyncio.to_thread(usage.release, current_user, usage.QUESTION, day, work)
             await asyncio.to_thread(_forget_question, payload, current_user)

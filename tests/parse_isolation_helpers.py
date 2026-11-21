@@ -42,3 +42,17 @@ def pay_then_return():
     from APP.ops import paid
     paid.mark()
     return "done"
+
+
+def pay_read_pages_then_return(pages, micro_usd):
+    from APP.ops import paid
+    paid.mark()
+    paid.record_ocr(pages, micro_usd)
+    return "done"
+
+
+def read_pages_then_die(pages, micro_usd):
+    from APP.ops import paid
+    paid.mark()
+    paid.record_ocr(pages, micro_usd)
+    os.kill(os.getpid(), signal.SIGKILL)

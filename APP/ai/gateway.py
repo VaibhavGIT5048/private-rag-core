@@ -21,6 +21,7 @@ from APP.accounts import allowance
 from APP.ai.credits import charge_points
 
 log = logging.getLogger("citely.gateway")
+CONCURRENT_RETRY_SECONDS = 5                    # a question in flight usually ends within seconds: a short wait, not a reset time
 _WORKSPACE_REFUSALS = {"closed": "workspace_closed", "suspended": "workspace_suspended", "provisioning": "workspace_provisioning"}
 
 
@@ -32,6 +33,8 @@ class Context:
     user_id: str | None
     request_id: str
     call_seq: int = 0
+    enforce_caps: bool = False                  # the plan's request caps (T3.2.5) apply: a workspace whose entitlements are enforced
+    document_ids: tuple = ()                    # the documents a question names, recorded on its entry and counted per document
 
 
 class Refused(Exception):
@@ -89,11 +92,14 @@ def call(ctx: Context, feature: str, *, model: str | None = None, units: int = 1
         charged = charge_points(feature, points)
         entry = db.ledger_reserve(ctx.workspace_id, ctx.user_id, feature, ctx.request_id, ctx.call_seq, units,
                                   charged, ttl_seconds, model=model, now=now,
-                                  limits=allowance.limits_for(ctx.workspace_id, feature, now),
-                                  min_credits=None if min_points is None else (min_points if charged else 0))
+                                  limits=allowance.limits_for(ctx.workspace_id, feature, now, rates=ctx.enforce_caps,
+                                                              document_ids=ctx.document_ids),
+                                  min_credits=None if min_points is None else (min_points if charged else 0),
+                                  document_ids=ctx.document_ids)
     except db.LedgerLimitReached as full:
         reset = "week_reset" if full.key == "credits_per_week" else "day_reset"
-        wait = math.ceil((allowance.windows(now)[reset] - now).total_seconds())
+        wait = full.retry_after_seconds or (CONCURRENT_RETRY_SECONDS if full.key == "concurrent"
+                                            else math.ceil((allowance.windows(now)[reset] - now).total_seconds()))
         raise Refused(full.key, str(full), retry_after_seconds=wait, used=full.used, limit=full.limit) from full
 
     handle = Call(entry, replay=entry["state"] != "reserved", now=now, joined=not entry["created"])

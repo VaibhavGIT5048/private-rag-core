@@ -78,8 +78,8 @@ class TheTable(Ledger):
             with self.subTest(feature=feature), db.as_service(), db._connect() as conn:
                 conn.execute("INSERT INTO ledger_entries (id, workspace_id, feature, state, request_id, call_seq, created_at, expires_at) "
                              "VALUES (?, ?, ?, 'reserved', ?, 0, now(), now())", ("f-" + feature, self.a, feature, "f-" + feature))
-        self.assertEqual(set(db.LEDGER_FEATURES), {"question", "rewrite", "repair", "embedding", "upload", "ocr_image", "categorize",
-                                                   "diagram", "system", "adjustment"})
+        self.assertEqual(set(db.LEDGER_FEATURES), {"question", "rewrite", "repair", "embedding", "upload", "ocr", "ocr_image",
+                                                   "categorize", "diagram", "system", "adjustment"})
 
     def test_a_reserved_entry_must_have_an_expiry_so_every_one_has_an_exit(self):
         with self.assertRaises(Exception), db.as_service(), db._connect() as conn:
@@ -287,10 +287,12 @@ class Reserving(Ledger):
             self.assertFalse(done.wait(1.0), "the locked workspace must wait for its lock")
         self.assertTrue(done.wait(10))
 
-    def test_the_lock_is_the_only_two_argument_one_and_its_namespace_is_not_the_writer_lock(self):
+    def test_the_two_ledger_locks_are_the_only_two_argument_ones_and_their_namespaces_are_not_the_writer_lock(self):
         source = (ROOT / "APP" / "db.py").read_text()
-        self.assertEqual(len(re.findall(r"pg_advisory_xact_lock\(\?, ", source)), 1)       # the ledger's: the namespace is passed in
-        self.assertNotEqual(db.LEDGER_LOCK_NS, 1)                              # the one-writer lock in _pg_transaction
+        # the workspace lock and (T3.2.5) the per-user lock of the concurrency cap: each passes its own namespace
+        self.assertEqual(len(re.findall(r"pg_advisory_xact_lock\(\?, ", source)), 2)
+        self.assertNotIn(db.LEDGER_LOCK_NS, (1, db.LEDGER_USER_LOCK_NS))       # 1 is the one-writer lock in _pg_transaction
+        self.assertNotEqual(db.LEDGER_USER_LOCK_NS, 1)
 
 
 @needs_server

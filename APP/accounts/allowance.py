@@ -42,11 +42,62 @@ def windows(now: datetime | None = None) -> dict:
             "week_start": midnight(monday), "week_reset": midnight(monday + timedelta(days=7))}
 
 
-def limits_for(workspace_id: str, feature: str, now: datetime | None = None) -> list:
-    """The limits a new reservation of this feature must fit under, from the workspace's effective entitlements right now."""
+def limits_for(workspace_id: str, feature: str, now: datetime | None = None, *, rates: bool = False, document_ids: tuple = ()) -> list:
+    """The limits a new reservation of this feature must fit under, from the workspace's effective entitlements right now.
+    `rates` adds, for a question, the plan's request caps (T3.2.5): questions in flight (`max_concurrent_ai`), questions in the last
+    rolling hour, and questions per named document today. Callers pass it only for a workspace whose plan is enforced
+    (usage.enforces_entitlements); the credit and upload limits above apply to every workspace as before."""
+    now = now or datetime.now(UTC)
     values, w = entitlements.effective(workspace_id), windows(now)
     out = [db.LedgerLimit("credits_per_day", "credits", values["credits_per_day"], w["day_start"]),
            db.LedgerLimit("credits_per_week", "credits", values["credits_per_week"], w["week_start"])]
     if feature == "upload":
         out.append(db.LedgerLimit("uploads_per_day", "units", values["uploads_per_day"], w["day_start"], "upload"))
+    if rates and feature == "question":
+        out.append(db.LedgerLimit("concurrent", "concurrent", values["max_concurrent_ai"], now, "question"))
+        out.append(db.LedgerLimit("questions_per_hour", "units", values["questions_per_hour"], now - timedelta(hours=1), "question",
+                                  window_seconds=3600))
+        if document_ids:
+            # The entitlement does not name a window: per allowance day (docs/decisions.md, 2026-11-21, T3.2.5).
+            out.append(db.LedgerLimit("questions_per_document", "units", values["questions_per_document"], w["day_start"], "question",
+                                      documents=tuple(document_ids)))
     return out
+
+
+def _limit(values: dict, key: str):
+    """A limit as the page shows it: the number, or None when it is the key's registry maximum (no limit, so no meter)."""
+    return None if values[key] >= entitlements.KEYS[key].max else values[key]
+
+
+def _percent(used: int, limit) -> int | None:
+    return None if limit is None else max(0, min(100, 100 * used // limit if limit else 100))
+
+
+def _utc(when: datetime) -> str:
+    return when.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def snapshot(workspace_id: str, now: datetime | None = None) -> dict:
+    """What GET /workspace/allowance returns (docs/EPIC3-3.2-API.md): the workspace, its plan, the day and week question meters as
+    whole percentages (rounded down, 0 to 100; None when the plan has no limit), what it holds against its limits, and storage in
+    whole megabytes (rounded up). Read-only: derived from the ledger and entitlements on every call. Personal workspaces show their
+    entitlements too, though those are not enforced for them until the cut-over. Call inside the request's workspace binding."""
+    now = now or datetime.now(UTC)
+    summary = db.workspace_summary(workspace_id)
+    if summary is None:
+        raise LookupError("unknown workspace")
+    values, w, held = entitlements.effective(workspace_id), windows(now), db.workspace_holdings(workspace_id)
+    committed, reserved = db.storage_usage(workspace_id)
+
+    def meter(start: str, reset: str, key: str) -> dict:
+        return {"used_percent": _percent(db.ledger_balance(workspace_id, w[start])["credits"], _limit(values, key)), "resets_at": _utc(w[reset])}
+
+    storage_limit = _limit(values, "storage_mb")
+    return {**summary,
+            "questions": {"day": meter("day_start", "day_reset", "credits_per_day"), "week": meter("week_start", "week_reset", "credits_per_week")},
+            "documents": {"used": held["documents"], "limit": _limit(values, "uploads")},
+            "pages": {"used": held["pages"], "limit": _limit(values, "pages_held")},
+            "storage": {"used_mb": -(-(committed + reserved) // (1024 * 1024)), "limit_mb": storage_limit},
+            "questions_per_document": {"limit": _limit(values, "questions_per_document")},
+            "members": {"limit": _limit(values, "members")},
+            "upgrade": {"payments": False, "interest_form": True}}
