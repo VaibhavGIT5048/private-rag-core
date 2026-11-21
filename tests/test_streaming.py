@@ -157,20 +157,19 @@ class StreamEndpointTest(Base):
         self.assertIn("couldn't safely return that answer", events[-1]["response"]["answer"])
 
     def test_a_failure_arrives_as_an_error_event_and_the_question_is_not_counted(self):
-        from APP.accounts import usage
+        from APP.accounts import allowance
+
         self.model()
         self.service._load_document_artifacts = Mock(side_effect=FileNotFoundError("No index found for document x."))
-        with patch.object(usage, "is_limited", return_value=True), patch.object(usage, "limits", return_value={
-                "upload": {"account": 3, "daily": 10}, "question": {"account": 5, "daily": 10}}):
-            events = self.stream("anything at all?")
-            self.assertEqual(events, [{"type": "error", "status": 404, "detail": "No index found for document x."}])
-            self.assertEqual(db.usage_counts(self.owner, usage.today())["account"].get("question", 0), 0)
+        events = self.stream("anything at all?")
+        self.assertEqual(events, [{"type": "error", "status": 404, "detail": "No index found for document x."}])
+        self.assertEqual(db.ledger_balance(self.owner, allowance.windows()["day_start"], feature="question")["units"], 0)
 
     def test_a_limit_reached_is_an_ordinary_429_before_any_stream(self):
-        from APP.accounts import usage
-        with patch.object(usage, "reserve", side_effect=db.UsageLimitReached("question", "account")):
-            r = self.client.post("/query/stream", json={"document_id": self.document, "question": "hi"})
-        self.assertEqual(r.status_code, 429)
+        db.ledger_adjust(self.owner, feature="question", credits=400, units=4, reason="test setup")
+        response = self.client.post("/query/stream", json={"document_id": self.document, "question": "hi"})
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.headers["X-Citely-Limit"], "credits_per_day")
 
     def test_the_streamed_and_plain_answers_are_the_same(self):
         answer = reply("Tesseract is a popular open-source OCR engine [C1].", (1, "Tesseract is a popular open-source OCR engine"))

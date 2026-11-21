@@ -43,6 +43,8 @@ class Metering(Base):
 
     # ---- the fake chat provider ----
     def fake_answer(self, owner_id, payload, key=None, on_event=None):
+        if self.records:
+            usage.paid()
         self.keys.append(key)
         self.seen.append([e for e in self.entries(self.workspace(owner_id), feature="question") if e["adjust_reason"] is None])
         current = meter.current()
@@ -151,6 +153,7 @@ class TheQuestionIsMetered(Metering):
 
     def test_a_failed_answer_after_the_provider_was_called_is_charged_only_what_was_measured(self):
         def fail(owner_id, payload, key=None, on_event=None):
+            usage.paid()
             meter.current().add("answer", 3100, 350, True)
             raise RuntimeError("the answer broke after the provider answered")
         self.service.answer.side_effect = fail
@@ -163,7 +166,7 @@ class TheQuestionIsMetered(Metering):
         self.service.answer.side_effect = RuntimeError("no model was reached")
         self.assertEqual(self.ask().status_code, 422)
         (done,) = self.questions()
-        self.assertEqual((done["state"], done["charged_credits"], done["measured"]), ("settled", 0, False))
+        self.assertEqual((done["state"], done["charged_credits"], done["measured"]), ("released", 0, False))
 
     def test_a_failed_answer_can_be_asked_again_with_the_same_id_and_the_retry_is_billed_as_its_own_attempt(self):
         body = self.body()
@@ -171,7 +174,7 @@ class TheQuestionIsMetered(Metering):
         self.assertEqual(self.ask(body=body).status_code, 422)
         self.service.answer.side_effect = self.fake_answer
         self.assertEqual(self.ask(body=body).status_code, 200)
-        self.assertEqual([(e["state"], e["charged_credits"]) for e in self.questions()], [("settled", 0), ("settled", 87)])
+        self.assertEqual([(e["state"], e["charged_credits"]) for e in self.questions()], [("released", 0), ("settled", 87)])
 
 
 class TheReplayIsNotBilledAgain(Metering):
@@ -274,7 +277,7 @@ class TheAllowanceRefuses(Metering):
         (line,) = [json.loads(x) for x in s.text.splitlines() if x]
         self.assertEqual((line["type"], line["status"], line["limit_key"]), ("error", 409, "in_progress"))
         self.assertEqual(set(line), {"type", "status", "detail", "limit_key", "retry_after_seconds", "resets_at"})
-        self.assertEqual((self.service.answer.call_count, self.reserved(), self.charged()), (0, [], 0))
+        self.assertEqual((len(self.seen), self.reserved(), self.charged()), (0, [], 0))
         self.assertEqual({q["state"] for q in self.questions()}, {"released"})
 
 

@@ -1054,47 +1054,6 @@ def is_access_approved(email: str) -> bool:
 # Usage limits
 # --------------------------------------------------------------------------- #
 
-class UsageLimitReached(Exception):
-    """scope is "account" (this person's total) or "daily" (everyone, today)."""
-
-    def __init__(self, kind: str, scope: str):
-        super().__init__(f"{kind} limit reached ({scope})")
-        self.kind, self.scope = kind, scope
-
-
-def reserve_usage(owner_id: str, kind: str, *, per_account: int, daily: int, day: str, account_resets_daily: bool = False,
-                  account_day_share: int | None = None) -> int:
-    """Counts one use and returns today's running total for everyone, or raises
-    UsageLimitReached without counting. The check and the increment happen in one
-    write transaction, so simultaneous requests can never exceed any limit. The
-    account limit is a total, or per day when account_resets_daily. No one account
-    may use more than account_day_share of the day's shared budget, so one person
-    cannot use it all up for everyone else."""
-    with _immediate() as conn:
-        if account_resets_daily:
-            mine = conn.execute("SELECT used FROM usage_account_daily WHERE owner_id = ? AND day = ? AND kind = ?",
-                                (owner_id, day, kind)).fetchone()
-        else:
-            mine = conn.execute("SELECT used FROM usage_totals WHERE owner_id = ? AND kind = ?", (owner_id, kind)).fetchone()
-        today = conn.execute("SELECT used FROM usage_daily WHERE day = ? AND kind = ?", (day, kind)).fetchone()
-        if (mine["used"] if mine else 0) >= per_account:
-            raise UsageLimitReached(kind, "account")
-        if (today["used"] if today else 0) >= daily:
-            raise UsageLimitReached(kind, "daily")
-        if account_day_share is not None:
-            mine_today = conn.execute("SELECT used FROM usage_account_daily WHERE owner_id = ? AND day = ? AND kind = ?",
-                                      (owner_id, day, kind)).fetchone()
-            if (mine_today["used"] if mine_today else 0) >= account_day_share:
-                raise UsageLimitReached(kind, "share")
-        conn.execute("INSERT INTO usage_totals (owner_id, kind, used) VALUES (?, ?, 1) "
-                     "ON CONFLICT(owner_id, kind) DO UPDATE SET used = usage_totals.used + 1", (owner_id, kind))
-        conn.execute("INSERT INTO usage_account_daily (owner_id, day, kind, used) VALUES (?, ?, ?, 1) "
-                     "ON CONFLICT(owner_id, day, kind) DO UPDATE SET used = usage_account_daily.used + 1", (owner_id, day, kind))
-        conn.execute("INSERT INTO usage_daily (day, kind, used) VALUES (?, ?, 1) "
-                     "ON CONFLICT(day, kind) DO UPDATE SET used = usage_daily.used + 1", (day, kind))
-        return (today["used"] if today else 0) + 1
-
-
 def embedding_budget_used(day: str) -> int:
     """Cloudflare embedding tokens counted for this UTC day."""
     with _connect() as conn:
@@ -1113,14 +1072,6 @@ def embedding_budget_add(day: str, amount: int, *, cap: int) -> bool:
         conn.execute("INSERT INTO embedding_budget_daily (day, used) VALUES (?, MAX(?, 0)) "
                      "ON CONFLICT(day) DO UPDATE SET used = MAX(embedding_budget_daily.used + ?, 0)", (day, amount, amount))
         return True
-
-
-def release_usage(owner_id: str, kind: str, *, day: str) -> None:
-    """Gives back one use counted by reserve_usage (the work failed)."""
-    with _immediate() as conn:
-        conn.execute("UPDATE usage_totals SET used = MAX(used - 1, 0) WHERE owner_id = ? AND kind = ?", (owner_id, kind))
-        conn.execute("UPDATE usage_account_daily SET used = MAX(used - 1, 0) WHERE owner_id = ? AND day = ? AND kind = ?", (owner_id, day, kind))
-        conn.execute("UPDATE usage_daily SET used = MAX(used - 1, 0) WHERE day = ? AND kind = ?", (day, kind))
 
 
 # A claim older than this is a request that died (crash, restart) and may be taken over; well past the
@@ -1168,22 +1119,6 @@ def drop_question(owner_id: str, client_key: str) -> None:
     with _connect() as conn:
         conn.execute("DELETE FROM question_requests WHERE owner_id = ? AND client_key = ? AND state = 'asked'",
                      (owner_id, client_key))
-
-
-def refund_usage(owner_id: str, kind: str, *, day: str, cap: int) -> bool:
-    """Gives back one use charged on `day`, if fewer than `cap` were given back
-    that day; returns whether it was. The cap check and the give-back are one
-    guarded UPDATE of the row the use was charged to, so simultaneous refunds
-    can never pass the cap."""
-    with _immediate() as conn:
-        cur = conn.execute("UPDATE usage_account_daily SET used = used - 1, refunded = refunded + 1 "
-                           "WHERE owner_id = ? AND day = ? AND kind = ? AND used > 0 AND refunded < ?",
-                           (owner_id, day, kind, cap))
-        if cur.rowcount == 0:
-            return False
-        conn.execute("UPDATE usage_totals SET used = MAX(used - 1, 0) WHERE owner_id = ? AND kind = ?", (owner_id, kind))
-        conn.execute("UPDATE usage_daily SET used = MAX(used - 1, 0) WHERE day = ? AND kind = ?", (day, kind))
-    return True
 
 
 def usage_counts(owner_id: str, day: str) -> dict:
@@ -2866,7 +2801,7 @@ def ledger_reserve(workspace_id: str, user_id: str | None, feature: str, request
         _ledger_lock(conn, workspace_id)
         existing = conn.execute("SELECT 1 FROM ledger_entries WHERE workspace_id = ? AND request_id = ? AND call_seq = ?",
                                 (workspace_id, request_id, call_seq)).fetchone()
-        pool_amount = None
+        pool_amount = pool_warning = None
         if existing is None:
             pool_requested = credits if feature == "question" else units
             tightest = None                                                  # (room, limit item, used): the credits limit with the least room
@@ -2930,6 +2865,9 @@ def ledger_reserve(workspace_id: str, user_id: str | None, feature: str, request
                     used, cap = (site_used, site_cap) if scope == "daily" else (actor_used, actor_cap)
                     raise LedgerLimitReached(key, used, cap, pool_scope=scope)
                 pool_amount = min(pool_requested, room)
+                threshold = math.ceil(site_cap * 0.8)
+                if site_used < threshold <= site_used + pool_amount:
+                    pool_warning = (site_used + pool_amount, site_cap)
                 if feature == "question":
                     credits = min(credits, pool_amount)
                 reset_at = _pool_reset_time(conn, since)
@@ -2941,7 +2879,7 @@ def ledger_reserve(workspace_id: str, user_id: str | None, feature: str, request
             "ON CONFLICT (workspace_id, request_id, call_seq) DO NOTHING RETURNING id",
             (_new_id(), workspace_id, user_id, feature, model, request_id, call_seq, units, credits,
              now + timedelta(seconds=ttl_seconds), now, list(document_ids), pool_amount)).fetchone()
-        return {**_ledger_entry(conn, workspace_id, request_id, call_seq), "created": inserted is not None}
+        return {**_ledger_entry(conn, workspace_id, request_id, call_seq), "created": inserted is not None, "pool_warning": pool_warning}
 
 
 def ledger_refund(workspace_id: str, request_id: str, *, reason: str, day_start, cap: int, now=None) -> bool:
@@ -2953,26 +2891,29 @@ def ledger_refund(workspace_id: str, request_id: str, *, reason: str, day_start,
         raise ValueError("a refund needs a reason")
     if isinstance(cap, bool) or not isinstance(cap, int) or cap < 0:
         raise ValueError("cap must be a whole number of at least 0")
+    from APP.accounts import allowance
+
     now, key = now or datetime.now(timezone.utc), "refund:" + request_id
+    day_end = allowance.windows(day_start)["day_reset"]
     with _connect() as conn:
         _service_in(conn)
         _ledger_lock(conn, workspace_id)
         charged = conn.execute(
-            "SELECT COUNT(*), CAST(COALESCE(SUM(charged_units), 0) AS bigint), CAST(COALESCE(SUM(charged_credits), 0) AS bigint), MIN(feature) "
+            "SELECT COUNT(*), CAST(COALESCE(SUM(charged_units), 0) AS bigint), CAST(COALESCE(SUM(charged_credits), 0) AS bigint), MIN(created_at) "
             "FROM ledger_entries WHERE workspace_id = ? AND request_id = ? AND state = 'settled' AND adjust_reason IS NULL "
-            "AND feature <> 'embedding'",       # a measurement line is not something the person was charged for
-            (workspace_id, request_id)).fetchone()
+            "AND feature = 'question' AND created_at >= ? AND created_at < ?",
+            (workspace_id, request_id, day_start, day_end)).fetchone()
         if charged[0] == 0 or conn.execute("SELECT 1 FROM ledger_entries WHERE workspace_id = ? AND request_id = ? AND call_seq = 0",
                                            (workspace_id, key)).fetchone() is not None:
             return False
-        done = conn.execute("SELECT COUNT(*) FROM ledger_entries WHERE workspace_id = ? AND request_id LIKE 'refund:%' AND created_at >= ?",
-                            (workspace_id, day_start)).fetchone()[0]
+        done = conn.execute("SELECT COUNT(*) FROM ledger_entries WHERE workspace_id = ? AND request_id LIKE 'refund:%' AND created_at >= ? AND created_at < ?",
+                            (workspace_id, day_start, day_end)).fetchone()[0]
         if done >= cap:
             return False
         conn.execute(
             "INSERT INTO ledger_entries (id, workspace_id, user_id, feature, state, request_id, call_seq, reserved_units, reserved_credits, "
-            "charged_units, charged_credits, adjust_reason, created_at, settled_at) VALUES (?, ?, NULL, ?, 'settled', ?, 0, ?, ?, ?, ?, ?, ?, ?)",
-            (_new_id(), workspace_id, charged[3], key, -int(charged[1]), -int(charged[2]), -int(charged[1]), -int(charged[2]), reason, now, now))
+            "charged_units, charged_credits, adjust_reason, created_at, settled_at) VALUES (?, ?, NULL, 'question', 'settled', ?, 0, ?, ?, ?, ?, ?, ?, ?)",
+            (_new_id(), workspace_id, key, -int(charged[1]), -int(charged[2]), -int(charged[1]), -int(charged[2]), reason, charged[3], now))
         return True
 
 

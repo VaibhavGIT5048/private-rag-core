@@ -117,8 +117,11 @@ class TeamUploadBase(Base):
         return owner_rows(sql, args)
 
     def uploads_used(self, user):
-        rows = owner_rows("SELECT used FROM usage_totals WHERE owner_id = ? AND kind = 'upload'", (user["id"],))
-        return rows[0][0] if rows else 0
+        return int(owner_rows(
+            "SELECT COALESCE(SUM(CASE WHEN state = 'reserved' THEN reserved_units "
+            "WHEN state = 'settled' THEN charged_units ELSE 0 END), 0) "
+            "FROM ledger_entries WHERE user_id = ? AND feature = 'upload'", (user["id"],),
+        )[0][0])
 
 
 class UploadingIntoATeam(TeamUploadBase):

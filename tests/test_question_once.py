@@ -14,12 +14,10 @@ import json
 from unittest.mock import patch
 
 from APP import db
-from APP.accounts import usage
+from APP.accounts import allowance
 from APP.schemas import QueryResponse
 from tests.test_admin import Base
 
-LIMITS = {"enabled": True, "uploads": 3, "questions": 5, "period": "total", "daily_uploads": 100,
-          "daily_questions": 100, "max_upload_mb": 10, "max_pages": 200}
 KEY = "q-0123456789abcdef"
 
 
@@ -30,7 +28,6 @@ def answer(text="The price is 10 [1]"):
 class QuestionOnceTest(Base):
     def setUp(self):
         super().setUp()
-        usage.save_settings(LIMITS)
         self.member = self.user("member@example.org")
         self.body = {"document_id": db.create_document(self.member["id"], "a.pdf"), "question": "what is the price",
                      "client_question_id": KEY}
@@ -45,7 +42,7 @@ class QuestionOnceTest(Base):
         return question_fingerprint(QueryRequest(**self.body))
 
     def used(self):
-        return usage.snapshot(self.member)["questions"]["used"]
+        return db.ledger_balance(self.member["id"], allowance.windows()["day_start"], feature="question")["units"]
 
     def test_a_retry_gets_the_same_answer_without_a_second_charge_or_turn(self):
         first = self.ask()

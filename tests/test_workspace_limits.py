@@ -182,7 +182,7 @@ class QueryNamesOnlyOwnedDocumentsTest(Base):
         self.assertEqual(foreign.json()["detail"], unknown.json()["detail"])
 
     def test_nothing_is_reserved_when_the_document_is_refused(self):
-        with patch("APP.main.usage.reserve") as reserved:
+        with patch("APP.main.db.ledger_reserve") as reserved:
             self.ask(document_id=self.theirs)
         reserved.assert_not_called()
 

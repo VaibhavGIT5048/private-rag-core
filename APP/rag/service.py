@@ -1308,9 +1308,9 @@ class RAGService:
         normal question. If Azure rejects the grounded request, return the
         already-retrieved, cited source excerpts instead.
         """
-        usage.paid()          # the model call: a failure from here keeps the question used
         if not kept:
             return "I couldn't find enough information in the retrieved passages to answer that.", False
+        usage.paid()
         try:
             return chat_provider.complete_messages(
                 self._build_compact_messages(question, context_blob, overview),

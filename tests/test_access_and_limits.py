@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 import APP.rag  # noqa: F401 — import order the app uses
 from APP.accounts import access_control as ac
 from APP import db
-from APP.accounts import usage
+from APP.accounts import allowance, usage
 from APP.auth import get_current_user
 from APP.main import app, limiter
 from tests.auth_helpers import signed_in_headers
@@ -307,52 +307,79 @@ class UsageLimitsTest(Isolated):
         super().setUp()
         self.user = db.get_user_by_id(db.create_user("judge@example.org", email_verified=True))
 
-    def test_per_account_limit(self):
-        for _ in range(5):
-            usage.reserve(self.user, usage.QUESTION)
-        with self.assertRaises(db.UsageLimitReached) as caught:
-            usage.reserve(self.user, usage.QUESTION)
-        self.assertEqual(caught.exception.scope, "account")
+    def spend(self, user=None, feature="question", *, now=None):
+        from uuid import uuid4
+        from APP.ai import gateway
+
+        user = user or self.user
+        user_id = user["id"]
+        points = 100 if feature == "question" else 0
+        with gateway.call(gateway.Context(user_id, user_id, str(uuid4())), feature, points=points,
+                          now=now, site_limited=usage.is_limited(user)) as call:
+            call.settle(charged_points=points)
+
+    def test_the_personal_day_budget_refuses_the_next_question(self):
+        from APP.ai import gateway
+
+        # Case A replaced the five lifetime requests with 400 points daily.
+        for _ in range(4):
+            self.spend()
+        with self.assertRaises(gateway.Refused) as caught:
+            self.spend()
+        self.assertEqual(caught.exception.key, "credits_per_day")
 
     def test_daily_limit_across_everyone(self):
-        others = [db.get_user_by_id(db.create_user(f"p{i}@example.org", email_verified=True)) for i in range(5)]
+        from datetime import datetime, timedelta, timezone
+        from APP.ai import gateway
+
+        now = datetime.now(timezone.utc)
+        others = [db.get_user_by_id(db.create_user(f"p{i}@example.org", email_verified=True)) for i in range(10)]
         for user in others:
-            usage.reserve(user, usage.UPLOAD)
-        with self.assertRaises(db.UsageLimitReached) as caught:
-            usage.reserve(self.user, usage.UPLOAD)          # this person has used nothing, but today's 5 are gone
-        self.assertEqual(caught.exception.scope, "daily")
-        with patch("APP.accounts.usage.today", return_value="2999-01-01"):
-            usage.reserve(self.user, usage.UPLOAD)          # a new day, a new allowance
+            self.spend(user, "upload", now=now)
+        with self.assertRaises(gateway.Refused) as caught:
+            self.spend(feature="upload", now=now)
+        self.assertEqual(caught.exception.key, "uploads_per_day")
+        self.spend(feature="upload", now=now + timedelta(days=1))
 
     def test_simultaneous_requests_never_exceed_a_limit(self):
+        from APP.ai import gateway
+
+        db.set_override(self.user["id"], "max_concurrent_ai", 20, "tests", "isolate the points budget")
         granted = []
 
         def ask():
             try:
-                usage.reserve(self.user, usage.QUESTION)
+                self.spend()
                 granted.append(1)
-            except db.UsageLimitReached:
+            except gateway.Refused:
                 pass
         threads = [threading.Thread(target=ask) for _ in range(20)]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
-        self.assertEqual(len(granted), 5)
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(len(granted), 4)
 
     def test_released_uses_come_back(self):
-        day = usage.reserve(self.user, usage.QUESTION)
-        usage.release(self.user, usage.QUESTION, day)
-        self.assertEqual(usage.snapshot(self.user)["questions"]["used"], 0)
+        from APP.ai import gateway
 
-    def test_admin_and_disabled_limits_are_unlimited(self):
+        user_id = self.user["id"]
+        with self.assertRaisesRegex(RuntimeError, "before the call"), gateway.call(
+            gateway.Context(user_id, user_id, "no-call"), "question", points=100, site_limited=True
+        ):
+            raise RuntimeError("before the call")
+        self.assertEqual(db.ledger_balance(user_id, allowance.windows()["day_start"])["units"], 0)
+
+    def test_internal_is_unlimited_and_site_caps_can_be_disabled_independently(self):
         admin = db.get_user_by_id(db.create_user("citelyapp.tech@gmail.com", email_verified=True))
-        for _ in range(50):
-            self.assertIsNone(usage.reserve(admin, usage.QUESTION))
+        for _ in range(22):
+            self.spend(admin)
         self.assertFalse(usage.snapshot(admin)["limited"])
         self.assertEqual(usage.snapshot(admin)["storage"]["used_bytes"], 0)
         with patch.dict(os.environ, {"QUOTA_ENABLED": "false"}):
-            self.assertIsNone(usage.reserve(self.user, usage.UPLOAD))
+            self.spend(feature="upload")
+        self.assertEqual(db.ledger_pool_usage(allowance.windows()["day_start"])["site"]["upload"], 0)
+        self.assertTrue(usage.snapshot(self.user)["limited"])
 
     def test_page_counts_come_from_the_file_without_parsing(self):
         from io import BytesIO
@@ -377,7 +404,14 @@ class UsageApiTest(Isolated):
         self.user = db.get_user_by_id(db.create_user("judge@example.org", email_verified=True))
         from APP.schemas import QueryResponse
         self.service = Mock()
-        self.service.answer.return_value = QueryResponse(request_id="r", answer="ok", sources=[], model="m", collection_name="c")
+        def answer(*args):
+            from APP.ai import meter
+
+            usage.paid()
+            meter.current().add("answer", 4000, 350, True)
+            return QueryResponse(request_id="r", answer="ok", sources=[], model="m", collection_name="c")
+
+        self.service.answer.side_effect = answer
         p = patch.object(app.state, "rag_service", self.service, create=True)
         p.start()
         self.addCleanup(p.stop)
@@ -389,14 +423,14 @@ class UsageApiTest(Isolated):
     def ask(self):
         return self.client.post("/query", json={"document_id": self.document, "question": "What?"})
 
-    def test_five_questions_then_a_thank_you(self):
-        for _ in range(5):
+    def test_four_median_questions_then_the_daily_reset_message(self):
+        for _ in range(4):
             self.assertEqual(self.ask().status_code, 200)
-        r = self.ask()
-        self.assertEqual(r.status_code, 429)
-        self.assertEqual(r.json()["detail"], "You've used all 5 questions in this demo. Thank you for trying Citely!")
-        self.assertEqual(r.headers["X-Citely-Limit"], "question-account")
-        self.assertEqual(self.service.answer.call_count, 5)          # the 6th never reached the model
+        response = self.ask()
+        self.assertEqual(response.status_code, 429)
+        self.assertIn("today's question limit", response.json()["detail"])
+        self.assertEqual(response.headers["X-Citely-Limit"], "credits_per_day")
+        self.assertEqual(self.service.answer.call_count, 4)
 
     def test_a_question_that_fails_does_not_count(self):
         self.service.answer.side_effect = RuntimeError("model unavailable")
@@ -406,29 +440,30 @@ class UsageApiTest(Isolated):
     def test_usage_endpoint(self):
         self.ask()
         body = self.client.get("/me/usage").json()
-        self.assertEqual(body["questions"], {"used": 1, "limit": 5, "remaining": 4, "daily_exhausted": False})
-        self.assertEqual((body["uploads"]["remaining"], body["max_upload_mb"], body["max_pages"]), (3, 10, 30))
+        self.assertEqual(body["questions"], {"used": 1, "limit": 4, "remaining": 3, "daily_exhausted": False})
+        self.assertEqual((body["uploads"]["remaining"], body["max_upload_mb"], body["max_pages"]), (5, 10, 30))
 
     def test_uploads_count_once_and_failed_ones_come_back(self):
-        def ingest(**kw):
-            return SimpleNamespace(model_dump=lambda: {"document_id": "doc", "pages": 1})
-        self.service.ingest.side_effect = ingest
-        send = lambda key: self.client.post("/ingest/async", data={"client_upload_id": key}, files={"file": ("a.txt", b"hello world " * 20, "text/plain")})
-        self.assertEqual(send("row-1").status_code, 202)
-        self.assertEqual(send("row-1").status_code, 202)              # a resend of the same upload
-        for _ in range(50):
-            if self.client.get("/me/usage").json()["uploads"]["used"] == 1 and not self.service.ingest.call_count < 1:
-                break
-            time.sleep(0.02)
-        self.assertEqual(self.client.get("/me/usage").json()["uploads"]["used"], 1)
-        self.service.ingest.side_effect = RuntimeError("parse failed")
-        self.assertEqual(send("row-2").status_code, 202)
-        for _ in range(100):
-            if self.service.ingest.call_count >= 2:
-                break
-            time.sleep(0.02)
-        time.sleep(0.1)
-        self.assertEqual(self.client.get("/me/usage").json()["uploads"]["used"], 1)   # the failed one was given back
+        from APP import main as main_module
+
+        self.service.ingest.return_value = SimpleNamespace(
+            file_type="txt", pages=1, model_dump=lambda: {"document_id": "doc", "pages": 1}
+        )
+        workspace = self.user["id"]
+        def used():
+            return db.ledger_balance(workspace, allowance.windows()["day_start"], feature="upload")["units"]
+
+        def send(key):
+            return self.client.post("/ingest/async", data={"client_upload_id": key},
+                                    files={"file": ("a.txt", b"hello world " * 20, "text/plain")})
+
+        with patch.object(main_module._ingest_pool, "submit", side_effect=lambda run: run()):
+            self.assertEqual(send("row-1").status_code, 202)
+            self.assertEqual(send("row-1").status_code, 202)
+            self.assertEqual((used(), self.service.ingest.call_count), (1, 1))
+            self.service.ingest.side_effect = RuntimeError("parse failed")
+            self.assertEqual(send("row-2").status_code, 202)
+        self.assertEqual(used(), 1)
 
     def test_oversized_files_and_documents_are_refused_before_any_work(self):
         r = self.client.post("/ingest/async", files={"file": ("big.txt", b"x" * (11 * 1024 * 1024), "text/plain")})
@@ -445,7 +480,7 @@ class UsageApiTest(Isolated):
         self.assertEqual(r.status_code, 413)
         self.assertIn("up to 30 pages", r.json()["detail"])
         self.service.ingest.assert_not_called()
-        self.assertEqual(self.client.get("/me/usage").json()["uploads"]["used"], 0)
+        self.assertEqual(db.ledger_balance(self.user["id"], allowance.windows()["day_start"], feature="upload")["units"], 0)
 
     def test_the_admin_is_never_limited(self):
         self.user = db.get_user_by_id(db.create_user("citelyapp.tech@gmail.com", email_verified=True))

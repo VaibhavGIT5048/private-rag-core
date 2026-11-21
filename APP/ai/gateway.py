@@ -108,6 +108,10 @@ def call(ctx: Context, feature: str, *, model: str | None = None, units: int = 1
         raise Refused(full.key, str(full), retry_after_seconds=wait, used=full.used, limit=full.limit,
                       public_detail=public_detail) from full
 
+    if entry["pool_warning"]:
+        from APP.accounts.usage import report_budget_warning
+
+        report_budget_warning(feature, *entry["pool_warning"])
     handle = Call(entry, replay=entry["state"] != "reserved", now=now, joined=not entry["created"])
     if handle.replay:
         yield handle

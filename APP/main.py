@@ -510,12 +510,17 @@ def _answer_metered(manager, call, answer, *args, byo: bool = False):
     used = meter.start()
     used.byo = byo
     try:
-        call.paid()                                     # the guarded mark just before the provider is reached; refused: nothing goes out
+        usage.track(on_paid=call.paid)
         with embedding_meter.watch() as embedded:       # the question's own embedding reports here, on this thread
             try:
                 response = answer(*args)
-            finally:
+            except BaseException:
+                if used.records or used.byo:
+                    _record_question(call, used)
+                raise
+            else:
                 _record_question(call, used)
+            finally:
                 _record_question_embedding(call, embedded)
     except BaseException as exc:
         manager.__exit__(type(exc), exc, exc.__traceback__)
@@ -1059,7 +1064,7 @@ def create_app() -> FastAPI:
         return IngestJobStatus(**job.to_dict())
 
     async def _finish_answer(request: Request, payload: QueryRequest, current_user, response: QueryResponse,
-                             workspace: str, request_key: str) -> QueryResponse:
+                             workspace: str, request_key: str, opened_at: datetime) -> QueryResponse:
         """What happens after every answer, streamed or not: an answer the
         system couldn't give is not counted (up to a daily cap), and each
         question is recorded for the admin console."""
@@ -1072,7 +1077,7 @@ def create_app() -> FastAPI:
             # document can't answer is not a way to ask without limit.
             kind = "question.unverified" if response.answer == UNVERIFIED_ANSWER else "question.unanswered"
             refunded = await asyncio.to_thread(db.ledger_refund, workspace, request_key, reason=kind.split(".", 1)[1],
-                                               day_start=allowance.windows()["day_start"], cap=allowance.MAX_UNANSWERED_REFUNDS)
+                                               day_start=allowance.windows(opened_at)["day_start"], cap=allowance.MAX_UNANSWERED_REFUNDS)
             await asyncio.to_thread(activity.record, kind, request=request, user=current_user,
                                     detail={"documents": documents, "refunded": refunded})
         else:
@@ -1146,7 +1151,6 @@ def create_app() -> FastAPI:
         if replay is not None:
             return replay.model_copy(update={"request_id": getattr(request.state, "request_id", replay.request_id)})
         workspace, request_key = db._ws(current_user["id"]), _question_key(request, payload)   # the workspace authorized('ask') bound
-        usage.track()
         try:
             manager, call = await asyncio.to_thread(_open_question, workspace, current_user["id"], request_key,
                                                    {payload.document_id, *payload.document_ids}, usage.is_limited(current_user))
@@ -1164,7 +1168,7 @@ def create_app() -> FastAPI:
             if mapped is not None:
                 raise mapped from exc
             raise
-        final = await _finish_answer(request, payload, current_user, response, workspace, request_key)
+        final = await _finish_answer(request, payload, current_user, response, workspace, request_key, call.entry["created_at"])
         await asyncio.to_thread(_remember_answer, payload, current_user, final)
         return final
 
@@ -1192,7 +1196,6 @@ def create_app() -> FastAPI:
             return StreamingResponse(iter([line]), media_type="application/x-ndjson",
                                      headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"})
         workspace, request_key = db._ws(current_user["id"]), _question_key(request, payload)   # the workspace authorized('ask') bound
-        usage.track()
         try:
             manager, call = await asyncio.to_thread(_open_question, workspace, current_user["id"], request_key,
                                                    {payload.document_id, *payload.document_ids}, usage.is_limited(current_user))
@@ -1222,7 +1225,7 @@ def create_app() -> FastAPI:
                 await events.put({"type": "error", "status": mapped.status_code if mapped else 500,
                                   "detail": mapped.detail if mapped else "Internal server error"})
                 return
-            final = await _finish_answer(request, payload, current_user, response, workspace, request_key)
+            final = await _finish_answer(request, payload, current_user, response, workspace, request_key, call.entry["created_at"])
             await asyncio.to_thread(_remember_answer, payload, current_user, final)
             await events.put({"type": "done", "response": final.model_dump(mode="json")})
 

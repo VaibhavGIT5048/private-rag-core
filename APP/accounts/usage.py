@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import io
 import os
-import math
 import re
 import threading
 import time
@@ -184,32 +183,15 @@ def day_share(kind: str) -> int | None:
     return None if daily < MIN_DAILY_TO_SHARE else max(1, daily * ACCOUNT_DAY_SHARE_PERCENT // 100)
 
 
-def reserve(user, kind: str) -> str | None:
-    """Counts one use for a limited account and returns the day it was
-    counted against (needed to give it back); None if not limited. Raises
-    db.UsageLimitReached when a limit is reached."""
-    if not is_limited(user):
-        return None
-    day = today()
-    lim = limits()[kind]
-    used_today = db.reserve_usage(user["id"], kind, per_account=lim["account"], daily=lim["daily"], day=day,
-                                  account_resets_daily=period() == "daily", account_day_share=day_share(kind))
-    if used_today == math.ceil(lim["daily"] * BUDGET_WARNING_PERCENT / 100):
-        logger.warning("daily_budget_warning", kind=kind, used=used_today, limit=lim["daily"], percent=BUDGET_WARNING_PERCENT)
-        metrics.incr("budget.warning", kind=kind)
-    return day
+def report_budget_warning(kind: str, used: int, limit: int) -> None:
+    logger.warning("daily_budget_warning", kind=kind, used=used, limit=limit, percent=BUDGET_WARNING_PERCENT)
+    metrics.incr("budget.warning", kind=kind)
 
 
 # A use is reserved up front and given back when the work fails, but not once paid work has
 # started (APP/ops/paid.py). The names stay here because routes and the service already call them.
 track = paid_work.track
 paid = paid_work.mark
-
-
-def release(user, kind: str, day: str | None, box: dict | None = None) -> None:
-    """Gives back a reserved use, unless `box` says paid work had started."""
-    if day is not None and not (box and box["paid"]):
-        db.release_usage(user["id"], kind, day=day)
 
 
 def snapshot(user) -> dict:
