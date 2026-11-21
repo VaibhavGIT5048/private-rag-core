@@ -74,7 +74,7 @@ function allowReduce(s,ev){
  if(ev.type==='older')return {phase:'legacy',data:null};
  return s}
 let allowAbort=null,allowTimer=0;
-function setAllow(ev){const next=allowReduce(allow,ev);if(JSON.stringify(next)===JSON.stringify(allow))return;
+function setAllow(ev){if(ev.type==='switch')allowAbort?.abort();const next=allowReduce(allow,ev);if(JSON.stringify(next)===JSON.stringify(allow))return;
  const typing=document.activeElement?.id==='message-input'?document.activeElement.selectionStart:null;
  allow=next;scheduleAllowRead();render();if(typing!==null){const i=$('#message-input');if(i&&!i.disabled){i.focus();i.setSelectionRange(typing,typing)}}}
 // A meter at 100% lifts when its reset time passes: read again then, so the box never stays locked on an old answer.
@@ -368,7 +368,8 @@ function allowRows(d){const rows=[],q=d.questions||{};
 const allowRowHTML=r=>`<li class="allow-row is-${r.st}"><span class="allow-label">${esc(r.label)}</span><div class="allow-num">${r.num}</div><div class="allow-bar" aria-hidden="true"><i style="width:${r.pct}%"></i></div><small>${esc(r.sub)}</small>${r.hint?`<p class="allow-hint">${ico(r.st==='full'?'lock':'warn')}<span>${esc(r.hint)}</span></p>`:''}</li>`;
 function allowPanelHTML(embedded=false,id='allow'){const d=allow.data,ph=allow.phase,retry=`<button class="button" type="button" data-allow-retry>${ico('refresh')}Try again</button>`;
  const title=d&&d.workspace.kind!=='personal'?'Workspace allowance':'Your allowance';
- const meta=ph==='loading'?'<div class="allow-meta" aria-hidden="true"><span class="skel" style="--sw:70px"></span><span class="skel" style="--sw:120px"></span></div>':!d?'<div class="allow-meta"><span>Plan unknown</span></div>':embedded?'':`<div class="allow-meta"><span class="plan-chip">${esc(d.plan.name)} plan</span><span>Billed to <b>${esc(d.workspace.name)}</b></span></div>`;
+ const selectedName=catalog&&space()?.workspace_id?space().name:'Personal';
+ const meta=ph==='loading'?`<div class="allow-meta"><span class="skel" style="--sw:70px" aria-hidden="true"></span><span>Billed to <b>${esc(selectedName)}</b></span></div>`:!d?'<div class="allow-meta"><span>Plan unknown</span></div>':embedded?'':`<div class="allow-meta"><span class="plan-chip">${esc(d.plan.name)} plan</span><span>Billed to <b>${esc(d.workspace.name)}</b></span></div>`;
  const side=ph==='stale'?'<span class="tag-last">Last known numbers</span>':d&&!embedded&&d.upgrade?.interest_form?`<button class="button" type="button" data-upgrade="panel">Upgrade</button>`:'';
  const body=ph==='loading'?`<p class="sr-only" role="status">Loading your allowance…</p><ul class="allow-rows" aria-hidden="true">${[0,1,2,3,4].map(()=>'<li class="allow-skel"><span class="skel" style="--sw:60%"></span><span class="skel big"></span><span class="allow-bar"></span></li>').join('')}</ul>`
   :!d?`<div class="allow-banner" role="status">${ico('warn')}<span>${esc(USAGE_UNKNOWN)}</span>${retry}</div>`
@@ -1162,8 +1163,12 @@ async function listAllDocuments(personal){const teams=[...new Set(allSpaces().ma
 async function syncDocuments(pending){await resolvePendingUploads();const documents=await listAllDocuments(pending),owned=new Map(documents.map(d=>[d.id,d])),seen=new Set();for(const d of documents){originalInfo.set(d.id,{has:!!d.has_original,compatible:d.original_compatible!==false});categoryStates.set(d.id,d.category_state)}for(const w of catalog.orgs.flatMap(o=>o.spaces)){if(catalogMode!=='server')w.docs=w.docs.filter(d=>owned.has(d.id)||d.jobId);for(const d of w.docs){const real=owned.get(d.id);if(!real)continue;Object.assign(d,{name:real.filename,pages:real.pages||1,status:'Ready',ingestedAt:real.ingested_at});categoryStates.set(d.id,real.category_state);autoCategory(d,real.category_label);seen.add(d.id)}}const target=space();for(const d of documents){if(!seen.has(d.id)&&catalogMode!=='server'){const entry={id:d.id,name:d.filename,ingestedAt:d.ingested_at,pages:d.pages||1,size:'—',kind:'document',status:'Ready',folder:null,added:new Date(d.ingested_at).toLocaleDateString()};autoCategory(entry,d.category_label);target.docs.push(entry)}}await saveCatalog();}
 // The rows of the last multi-file pick: if a limit refused some of them, one line says which were added and which not, and why.
 let uploadBatch=null;
-function uploadSummaryHTML(){const no=(uploadBatch||[]).filter(d=>d.status==='Not added');if(!no.length)return '';const added=uploadBatch.length-no.length;
- return `<div class="upload-summary" data-key="upload-summary" role="status">${ico('info')}<div><strong>${added} ${added===1?'file':'files'} added. ${no.length} not added.</strong><ul>${no.map(d=>`<li><b>${esc(d.name)}</b>: ${esc(d.uploadError)}</li>`).join('')}</ul><p>Files that were not added do not count toward your allowance.</p></div><button class="icon-button" type="button" data-dismiss-summary aria-label="Dismiss this summary">${ico('close')}</button></div>`}
+function uploadSummaryHTML(){
+ if(!uploadBatch||uploadBatch.some(d=>['Queued','Processing'].includes(d.status)))return '';
+ const added=uploadBatch.filter(d=>d.status==='Ready');
+ const refused=uploadBatch.filter(d=>d.status==='Not added'||d.status==='Failed');
+ if(!refused.length)return '';
+ return `<div class="upload-summary" data-key="upload-summary" role="status">${ico('info')}<div><strong>${added.length} ${added.length===1?'file':'files'} added. ${refused.length} not added.</strong>${added.length?`<p>Added: ${added.map(d=>esc(d.name)).join(', ')}</p>`:''}<ul>${refused.map(d=>`<li><b>${esc(d.name)}</b>: ${esc(d.uploadError)}</li>`).join('')}</ul><p>Files refused by limits do not count toward your allowance.</p></div><button class="icon-button" type="button" data-dismiss-summary aria-label="Dismiss this summary">${ico('close')}</button></div>`}
 const uploadControllers=new Map();let uploadSpace=null,uploadsStopped=false;
 function stopUploadChecks(){uploadsStopped=true;for(const c of uploadControllers.values())c.abort();uploadControllers.clear()}
 window.addEventListener('pagehide',stopUploadChecks);window.addEventListener('rag:signed-out',stopUploadChecks);
@@ -1198,7 +1203,8 @@ async function processUpload(d,file,spaceId=currentSpace){
   if(!active())return;
   // Saving the job id only lets a reload find the job again: if that save fails, the upload goes on (the next save
   // carries the id) rather than stopping while the server keeps working on it.
-  d.jobId=job.job_id;try{await saveCatalog()}catch(saveError){d.uploadNote='Uploading. This list will be saved again shortly ('+saveError.message+').';patchUploadRow(d,spaceId)}
+  d.jobId=job.job_id;if(allow.phase!=='legacy')void refreshUsage();
+  try{await saveCatalog()}catch(saveError){d.uploadNote='Uploading. This list will be saved again shortly ('+saveError.message+').';patchUploadRow(d,spaceId)}
   const result=await window.CitelyAPI.pollUpload(job,{signal:controller.signal,workspace:teamId,
    onStatus:job=>{if(!active())return;d.status=job.status==='queued'?'Queued':job.status==='failed'?'Failed':job.status==='succeeded'?'Ready':'Processing';patchUploadRow(d,spaceId);},
    onError:message=>{if(active()){d.uploadError=message;patchUploadRow(d,spaceId);}}});

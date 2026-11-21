@@ -142,7 +142,7 @@ test.describe('the allowance panel', () => {
       allowance: (ws: string) => ws === 'w-team'
         ? allowance({workspace: {id: 'w-team', name: 'Acme Research', kind: 'team'}, plan: {id: 'team', name: 'Team'}, documents: {used: 41, limit: 100}})
         : allowance(),
-      allowanceDelayMs: {'': 1500},
+      allowanceDelayMs: {'': 1500, 'w-team': 1200},
     });
     const catalog = {orgs: [{id: 'personal', name: 'Personal', spaces: [
       {id: 'org', name: 'My workspace', folders: [], docs: []},
@@ -152,6 +152,8 @@ test.describe('the allowance panel', () => {
     await expect(page.locator('#file-search')).toBeVisible();
     await page.locator('[data-menu="ws"]').click();
     await page.locator('.lx-ws-menu [data-switch="sp2"]').click();
+    await expect(panel(page)).toHaveAttribute('aria-busy', 'true');
+    await expect(page.locator('section.allow[aria-busy=true] .allow-meta b')).toHaveText('Acme');
     await expect(panel(page).locator('.allow-meta')).toContainText('Billed to Acme Research');
     await expect(panel(page).locator('.plan-chip')).toHaveText('Team plan');
     await expect(rowOf(page, 'Documents')).toContainText('41');
@@ -207,6 +209,35 @@ test.describe('limits that stop a question', () => {
     await expect(page.locator('#q-why')).not.toContainText('Try again in');
     await page.locator('#message-input').press('Enter');
     await expect(page.locator('#messages')).toContainText('ANSWER FOR doc1');
+  });
+
+  test('a concurrent refusal uses the same countdown and reopens the composer', async ({page}) => {
+    await mockApi(page, {allowance: allowance(), queryRefusal: {times: 1, body: refusal('concurrent', 'Another request is still running.', {retry_after_seconds: 3})}});
+    await page.goto('studio.html?space=org');
+    await openDoc(page);
+    await ask(page);
+    await expect(page.locator('#message-input')).toBeDisabled();
+    await expect(page.locator('#q-why [role=timer]')).toHaveText(/^0:0[1-3]$/);
+    await expect(page.locator('#message-input')).toBeEnabled({timeout: 8000});
+  });
+
+  test('a refusal refreshes a plan that changed while the tab was open', async ({page}) => {
+    const api = await mockApi(page, {allowance: allowance(), queryRefusal: {times: 1,
+      body: refusal('questions_per_document', 'This document reached its question limit.')}});
+    await page.goto('studio.html?space=org');
+    await expect(panel(page).locator('.plan-chip')).toHaveText('Free plan');
+    const before = reads(api);
+    api.setAllowance(allowance({
+      plan: {id: 'plus', name: 'Plus'},
+      questions: {day: {used_percent: 18, resets_at: inHours(9)}, week: {used_percent: 12, resets_at: inHours(72)}},
+    }));
+    await openDoc(page);
+    await ask(page);
+    await expect(page.locator('#q-why')).toContainText('This document reached its question limit.');
+    await expect.poll(() => reads(api)).toBeGreaterThan(before);
+    await page.locator('[data-dx-home="overview"]').click();
+    await expect(panel(page).locator('.plan-chip')).toHaveText('Plus plan');
+    await expect(rowOf(page, 'Today')).toContainText('18%');
   });
 
   test("a daily limit refusal shows the server's words and locks the composer", async ({page}) => {
@@ -309,6 +340,33 @@ test.describe('limits that stop an upload', () => {
     await expect(rowOf(page, 'Documents')).toHaveClass(/is-full/);
   });
 
+  test('deleting a document re-enables uploads at a full document cap', async ({page}) => {
+    const api = await mockApi(page, {allowance: allowance({documents: {used: 10, limit: 10}})});
+    await page.goto('studio.html?space=org');
+    const upload = page.locator('.original-heading-actions [data-upload]');
+    await expect(upload).toHaveAttribute('aria-disabled', 'true');
+    api.setAllowance(allowance({documents: {used: 9, limit: 10}}));
+    await page.locator('[data-file-id="doc2"]').hover();
+    await page.getByRole('button', {name: 'Delete Beta report.txt'}).click();
+    await page.locator('#delete-confirm').click();
+    await expect(upload).not.toHaveAttribute('aria-disabled', 'true');
+  });
+
+  test('the storage meter shows a reservation and gives the space back when ingest fails', async ({page}) => {
+    const api = await mockApi(page, {allowance: allowance(), jobRunningPolls: 1, jobFailsFor: ['Unreadable.txt']});
+    await page.goto('studio.html?space=org');
+    const meter = rowOf(page, 'Storage');
+    await expect(meter).toContainText('18 MB');
+    api.setAllowance(allowance({storage: {used_mb: 23, limit_mb: 100}}));
+    await page.locator('[data-upload]').first().click();
+    await pick(page, ['Unreadable.txt']);
+    await expect(meter).toContainText('23 MB');
+    api.setAllowance(allowance());
+    const failed = page.locator('[data-file-id]').filter({hasText: 'Unreadable.txt'}).locator('.status');
+    await expect(failed).toContainText('No text could be extracted.');
+    await expect(meter).toContainText('18 MB');
+  });
+
   test('a storage 413 is shown on the file with its reason', async ({page}) => {
     await mockApi(page, {allowance: allowance(), uploadRefusals: {'Big scan.txt': {status: 413, body: refusal('storage', 'This file would take you over your 100 MB storage. Remove a document or ask your workspace owner.')}}});
     await page.goto('studio.html?space=org');
@@ -321,16 +379,20 @@ test.describe('limits that stop an upload', () => {
 
   test('a multi-file upload that hits a cap part-way lists what was added and what was not, each with its reason', async ({page}) => {
     await mockApi(page, {allowance: allowance({documents: {used: 7, limit: 10}}), uploadRefusals: {
-      'Appendix B.txt': {status: 413, body: refusal('max_pages_per_document', 'This file has 40 pages, and the Free plan allows 30 pages per document.')},
+      'Appendix B.txt': {status: 429, body: refusal('pages_held', 'This file would exceed the held page limit.')},
+      'Large scan.txt': {status: 413, body: refusal('max_upload_mb', 'Files can be up to 10 MB on your plan.')},
       'Field photos.txt': {status: 429, body: refusal('documents', 'You have reached the document limit.')}}});
     await page.goto('studio.html?space=org');
     await page.locator('[data-upload]').first().click();
-    await pick(page, ['Interview notes.txt', 'Appendix B.txt', 'Field photos.txt']);
+    await pick(page, ['Interview notes.txt', 'Appendix B.txt', 'Large scan.txt', 'Field photos.txt']);
     const summary = page.locator('.upload-summary');
     await expect(summary).toHaveAttribute('role', 'status');
-    await expect(summary).toContainText('1 file added. 2 not added.');
+    await expect(summary).toContainText('1 file added. 3 not added.');
+    await expect(summary).toContainText('Interview notes.txt');
     await expect(summary).toContainText('Appendix B.txt');
-    await expect(summary).toContainText('40 pages, and the Free plan allows 30 pages per document');
+    await expect(summary).toContainText('This file would exceed the held page limit.');
+    await expect(summary).toContainText('Large scan.txt');
+    await expect(summary).toContainText('Files can be up to 10 MB on your plan.');
     await expect(summary).toContainText('Field photos.txt');
     await expect(summary).toContainText('You have 10 documents. Delete one to add another, or see Plus (coming soon).');
     await expect(page.locator('[data-file-id]').filter({hasText: 'Field photos.txt'}).locator('.status')).toContainText('Not added');
