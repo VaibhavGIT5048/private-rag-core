@@ -161,7 +161,8 @@ class TheMoves(Ledger):
 
     def test_one_entry_is_read_by_id_and_an_unknown_id_is_none(self):
         e = self.reserve(now=T0)
-        self.assertEqual(db.ledger_entry(e["id"]), {k: v for k, v in e.items() if k != "created"})      # "created" is only a reserve answer
+        response_only = {"created", "pool_warning"}
+        self.assertEqual(db.ledger_entry(e["id"]), {k: v for k, v in e.items() if k not in response_only})
         self.assertIsNone(db.ledger_entry("nope"))
 
     def test_a_settled_entry_cannot_be_settled_again_or_released(self):
