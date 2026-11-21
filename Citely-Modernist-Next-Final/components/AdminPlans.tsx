@@ -84,7 +84,7 @@ function PlanCard({ env, plan, onSaved }: { env: AdminEnv; plan: PlanRow; onSave
   const keys = [...new Set([...KNOWN_KEYS, ...Object.keys(plan.values)])];
   const editing = state.phase !== "idle" && state.phase !== "saved";
   const parsed = changedValues(plan.values, draft) as { ok: boolean; values: Record<string, unknown>; errors: Record<string, string> }, count = Object.keys(parsed.values).length;
-  const startEdit = () => { setDraft(Object.fromEntries(keys.map((k) => [k, draftText(plan.values[k])]))); setReason(""); flow.move({ type: "edit" }); };
+  const startEdit = () => { setDraft({}); setReason(""); flow.move({ type: "edit" }); };
   const change = (key: string, text: string) => { setDraft((d) => ({ ...d, [key]: text })); flow.move({ type: "edit" }); };
   const lines = Object.entries(parsed.values).map(([k, v]) => `${keyLabel(k, plan.values[k])}: ${formatValue(k, plan.values[k])} → ${formatValue(k, v)}`);
   const confirm = () => flow.send(() => api.savePlan(env, plan.id, parsed.values, reason.trim()), (saved) => { onSaved(saved); setDraft({}); });
@@ -106,7 +106,7 @@ function PlanCard({ env, plan, onSaved }: { env: AdminEnv; plan: PlanRow; onSave
               return (
                 <div className="adm-field" key={k}>
                   <label htmlFor={id}>{label}</label>
-                  <input id={id} inputMode={kind === "int" ? "numeric" : "text"} value={draft[k] ?? ""} placeholder={plan.values[k] === undefined ? "Default" : ""}
+                  <input id={id} inputMode={kind === "int" ? "numeric" : "text"} value={draft[k] ?? draftText(plan.values[k])} placeholder={plan.values[k] === undefined ? "Default" : ""}
                     aria-invalid={!!error} aria-describedby={error ? id + "-error" : undefined} onChange={(e) => change(k, e.target.value)} />
                   <small className="adm-muted">{kind === "list" ? "Names, separated by commas." : plan.values[k] >= 1_000_000_000 ? "No limit today." : " "}</small>
                   {error && <small id={id + "-error"} className="adm-error" role="alert">{error}</small>}
@@ -131,16 +131,18 @@ function Fact({ label, value }: { label: string; value: ReactNode }) {
   return <><dt>{label}</dt><dd>{value}</dd></>;
 }
 
-export function Plans({ env }: { env: AdminEnv }) {
+export function Plans({ env, planId, footer }: { env: AdminEnv; planId?: string; footer?: (plan: PlanRow) => ReactNode }) {
   const { data, error, reload, setData } = useLoad(planView(env), [env.id]);
-  const phase = loadPhase({ data, error }, (d: PlanRow[]) => d.length === 0);
+  const displayed = data?.filter((plan) => !planId || plan.id === planId) ?? null;
+  const phase = loadPhase({ data: displayed, error }, (rows: PlanRow[]) => rows.length === 0);
   if (phase === "error") return <Problem error={error} retry={reload} />;
   if (phase === "loading") return <Loading />;
   if (phase === "empty") return <p className="adm-empty">No plans are set up on this server yet.</p>;
   return (
-    <div className="adm-stack">
+    <div className={planId ? "adm-stack adm-limits" : "adm-stack"}>
       <p className="adm-muted">What each plan allows. A change applies from the next request and is written to the activity log with your reason. Credits are points: 100 is one average question.</p>
-      {data!.map((p) => <PlanCard key={p.id} env={env} plan={p} onSaved={(saved) => setData(data!.map((x) => (x.id === saved.id ? saved : x)))} />)}
+      {displayed!.map((p) => <PlanCard key={p.id} env={env} plan={p} onSaved={(saved) => setData(data!.map((x) => (x.id === saved.id ? saved : x)))} />)}
+      {footer?.(displayed![0])}
     </div>
   );
 }

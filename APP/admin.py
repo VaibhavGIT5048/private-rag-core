@@ -403,7 +403,7 @@ def site_traffic(days: int = 14) -> dict:
 
 
 # --------------------------------------------------------------------------- #
-# Usage limits (editable; saved settings take precedence over the environment)
+# Deprecated settings API for older admin builds. The current console edits the Free plan.
 # --------------------------------------------------------------------------- #
 
 class Limits(BaseModel):

@@ -16,10 +16,10 @@ type Opts = {overviewStatus?: number; vectorsError?: boolean; vectorsEmpty?: boo
 };
 
 /** What a test changes while the page runs: the session ending on the server, slow or changed limits, failing pages. */
-type Control = {expired: boolean; usersDelayMs: number; limitsDelayMs: number; moreEventsDelayMs: number; moreEventsFail: boolean; setLimits: (patch: any) => void};
+type Control = {expired: boolean; usersDelayMs: number; limitsDelayMs: number; moreEventsDelayMs: number; moreEventsFail: boolean; setPlan: (patch: Record<string, number>) => void};
 
 async function adminApi(page: Page, opts: Opts = {}) {
-  const ctl: Control = {expired: false, usersDelayMs: 0, limitsDelayMs: 0, moreEventsDelayMs: 0, moreEventsFail: false, setLimits: patch => { limits = {...limits, ...patch}; }};
+  const ctl: Control = {expired: false, usersDelayMs: 0, limitsDelayMs: 0, moreEventsDelayMs: 0, moreEventsFail: false, setPlan: patch => { freeValues = {...freeValues, ...patch}; }};
   const users: any[] = [
     {id: 'u-admin', email: ADMIN, status: 'approved', created_at: '2026-09-01T10:00:00Z', last_seen_at: new Date().toISOString(), documents: 0, questions: 0, providers: [], has_password: true, is_admin: true, online: true, presence: 'online'},
     {id: 'u-pend', email: 'waiting@example.org', status: 'pending', created_at: '2026-10-09T10:00:00Z', last_seen_at: null, documents: 0, questions: 0, providers: ['google'], has_password: false, is_admin: false, online: false, presence: null},
@@ -29,6 +29,8 @@ async function adminApi(page: Page, opts: Opts = {}) {
   const log: {method: string; path: string; query: string; body?: any}[] = [];
   const LIMIT_DEFAULTS = {enabled: true, uploads: 3, questions: 5, period: 'total', daily_uploads: 3, daily_questions: 10, max_upload_mb: 10, max_pages: 200};
   let limits: any = LIMIT_DEFAULTS;
+  let freeValues = {uploads: 10, credits_per_day: 400, storage_mb: 100, max_upload_mb: 10};
+  const free = () => ({id: 'free', name: 'Free', visible: true, sort_order: 10, values: freeValues});
   let stuck: any[] = [{id: 'd1', category_state: 'failed', category_attempts: 5, owner_email: 'asha@example.org', ingested_at: '2026-11-01'}, {id: 'd2', category_state: 'uncategorized', category_attempts: 1, owner_email: 'ravi@example.org', ingested_at: '2026-11-02'}];
   const usageOf: Record<string, Record<string, number>> = {'u-mem': {upload: 2, question: 4}, 'u-pend': {}, 'u-admin': {}};
   const ago = (min: number) => new Date(Date.now() - min * 60000).toISOString();
@@ -62,6 +64,15 @@ async function adminApi(page: Page, opts: Opts = {}) {
     if (path === '/health') return opts.healthDown ? json(503, {detail: 'Service unavailable'}) : json(200, {status: 'ok'});
     if (!path.startsWith('/admin/')) return json(404, {detail: 'Not Found'});
     if (!signedIn) return json(401, {detail: 'Not authenticated'});
+    if (path === '/admin/plans') {
+      if (ctl.limitsDelayMs) await new Promise(resolve => setTimeout(resolve, ctl.limitsDelayMs));
+      return json(200, [free(), {id: 'plus', name: 'Plus', visible: true, sort_order: 20, values: {uploads: 50}}]);
+    }
+    if (path === '/admin/plans/free' && method === 'PUT') {
+      if (!body.reason?.trim()) return json(422, {detail: 'A reason is required.', key: 'reason'});
+      freeValues = {...freeValues, ...body.values};
+      return json(200, free());
+    }
     if (path === '/admin/limits') {
       if (method === 'GET' && ctl.limitsDelayMs) await new Promise(r => setTimeout(r, ctl.limitsDelayMs));
       if (method === 'PUT') { limits = body; return json(200, {limits, defaults: LIMIT_DEFAULTS, saved: true, max_upload_mb_cap: 50}); }
@@ -357,23 +368,27 @@ test('Overview: Online now refreshes every 30 s while the console is visible, an
   expect(overviews()).toBe(hidden);
 });
 
-test('limits: edit the numbers, one time or every day, and save', async ({page}) => {
+test('Limits opens the Free plan editor and applies just the changed values with a reason', async ({page}) => {
   const api = await adminApi(page);
   await signedIn(page);
   await page.goto('admin/#this/limits');
-  await expect(page.getByRole('heading', {name: 'Limits'})).toBeVisible();
-  const save = page.getByRole('button', {name: 'Save limits'});
-  await expect(save).toBeDisabled();                                                               // nothing changed yet
-  await page.getByLabel('Uploads', {exact: true}).fill('5');
-  await page.getByLabel('Questions', {exact: true}).fill('20');
-  await page.getByLabel('Storage allowance (MB)', {exact: true}).fill('256');
-  await page.getByRole('button', {name: 'Every day'}).click();
-  await expect(page.locator('.adm-limits')).toContainText('Per account, each day.');
-  await save.click();
-  await expect(page.locator('.adm-note')).toHaveText('Saved. The new limits apply straight away.');
-  expect(api.log.find(r => r.path === '/admin/limits' && r.method === 'PUT')!.body).toMatchObject({uploads: 5, questions: 20, period: 'daily', enabled: true, storage_mb: 256});
-  await sections(page).getByRole('button', {name: 'Overview'}).click();
-  await expect(page.locator('.adm-card').filter({hasText: 'LIMITS'})).toContainText('5 uploads and 20 questions a day');
+  await expect(page.getByRole('heading', {name: 'Limits', exact: true})).toBeVisible();
+  const free = page.getByRole('region', {name: 'Plan Free'});
+  await free.getByRole('button', {name: 'Edit Free'}).click();
+  await expect(free.getByRole('button', {name: 'Review changes'})).toBeDisabled();
+  await free.getByLabel('Documents held').fill('12');
+  await free.getByLabel('Credits per day').fill('500');
+  await free.getByLabel('Storage', {exact: true}).fill('256');
+  await free.getByRole('button', {name: 'Review 3 changes'}).click();
+  const confirm = page.getByRole('dialog');
+  await confirm.getByLabel(/Reason/).fill('Adjust the Free plan');
+  await confirm.getByRole('button', {name: 'Confirm and save'}).click();
+  await expect(free.getByRole('status')).toContainText('Saved. Free applies from the next request.');
+  expect(api.log.find(request => request.path === '/admin/plans/free' && request.method === 'PUT')?.body).toEqual({
+    values: {uploads: 12, credits_per_day: 500, storage_mb: 256}, reason: 'Adjust the Free plan',
+  });
+  await expect(page.getByRole('region', {name: 'Plan Plus'})).toHaveCount(0);
+  expect(api.log.filter(request => request.path === '/admin/limits')).toHaveLength(0);
 });
 
 test('switching back to a section shows what it last loaded at once, while it refreshes', async ({page}) => {
@@ -693,14 +708,14 @@ test("an account's panel shows what it has used, and Reset limits gives it back"
   await page.goto('admin/#this/users');
   await page.getByRole('button', {name: 'member@example.org'}).click();
   const drawer = page.getByRole('complementary', {name: 'Account member@example.org'});
-  await expect(drawer).toContainText('2 in total · 1 today');            // uploads
-  await expect(drawer).toContainText('4 in total · 2 today');            // questions
+  await expect(drawer).toContainText('2 this week · 1 today');            // uploads
+  await expect(drawer).toContainText('4 this week · 2 today');            // questions
   page.once('dialog', d => d.accept('Support review'));
   await drawer.getByRole('button', {name: 'Reset limits'}).click();
   await expect(drawer.locator('.adm-note')).toContainText('Limits reset: their uploads and questions are back.');
-  await expect(drawer.locator('.adm-note')).toContainText("shared daily limit only leaves 3 questions for everyone");
+  await expect(drawer.locator('.adm-note')).toContainText("3 question points");
   expect(api.log.find(r => r.path === '/admin/users/u-mem/reset-usage' && r.method === 'POST')?.body?.reason).toBe('Support review');
-  await expect(drawer).toContainText('0 in total');
+  await expect(drawer).toContainText('0 this week');
 });
 
 test('Limits: reset one account by email', async ({page}) => {
@@ -735,7 +750,7 @@ test("Limits: clear today's shared count", async ({page}) => {
   const card = page.getByRole('region', {name: 'Reset one account'});
   page.once('dialog', d => d.accept('Daily pool correction'));
   await card.getByRole('button', {name: "Clear today's shared count"}).click();
-  await expect(card.getByText("Today's shared count is cleared (it was 7 questions and 1 upload)")).toBeVisible();
+  await expect(card.getByText("Today's shared count is cleared (it was 7 question points and 1 upload)")).toBeVisible();
   expect(reasons).toEqual(['Daily pool correction']);
   void api;
 });
@@ -922,28 +937,32 @@ test('Activity: a Load more that fails says why, and can be tried again', async 
   await expect(page.locator('.adm-error[role=alert]')).toHaveCount(0);
 });
 
-test('Limits: a refresh that lands while the form is being edited keeps the edits, and takes the fields left alone', async ({page}) => {
+test('Limits keeps an edited field and rebases the others when the Free plan refresh arrives', async ({page}) => {
   await page.clock.install();
   const api = await adminApi(page);
   await signedIn(page);
   await page.goto('admin/#this/limits');
-  const uploads = page.getByLabel('Uploads', {exact: true}), questions = page.getByLabel('Questions', {exact: true});
-  await expect(uploads).toHaveValue('3');
+  const free = page.getByRole('region', {name: 'Plan Free'});
+  const edit = free.getByRole('button', {name: 'Edit Free'});
+  await expect(edit).toBeVisible();
   await sections(page).getByRole('button', {name: 'Overview'}).click();
   await expect(page.getByRole('heading', {name: 'Overview'})).toBeVisible();
-  // Some time later someone else changes the question limit, and this server answers slowly.
   await page.clock.fastForward(20_000);
-  api.ctl.setLimits({questions: 7});
+  api.ctl.setPlan({credits_per_day: 700});
   api.ctl.limitsDelayMs = 1500;
-  const reads = api.log.filter(r => r.path === '/admin/limits' && r.method === 'GET').length;
+  const reads = api.log.filter(request => request.path === '/admin/plans' && request.method === 'GET').length;
   await sections(page).getByRole('button', {name: 'Limits'}).click();
-  await expect(uploads).toHaveValue('3');                    // the last answer, at once
-  await uploads.fill('9');                                    // edited while the refresh is on its way
-  await expect.poll(() => api.log.filter(r => r.path === '/admin/limits' && r.method === 'GET').length).toBe(reads + 1);
-  await expect(questions).toHaveValue('7');                   // the refresh landed
-  await expect(uploads).toHaveValue('9');                     // and did not replace the edit
-  await page.getByRole('button', {name: 'Save limits'}).click();
-  await expect(page.locator('.adm-note')).toHaveText('Saved. The new limits apply straight away.');
-  expect(api.log.find(r => r.path === '/admin/limits' && r.method === 'PUT')!.body).toMatchObject({uploads: 9, questions: 7});
-  await expect(page.getByRole('button', {name: 'Save limits'})).toBeDisabled();
+  await edit.click();
+  const documents = free.getByLabel('Documents held'), credits = free.getByLabel('Credits per day');
+  await expect(documents).toHaveValue('10');
+  await documents.fill('9');
+  await expect.poll(() => api.log.filter(request => request.path === '/admin/plans' && request.method === 'GET').length).toBeGreaterThan(reads);
+  await expect(credits).toHaveValue('700');
+  await expect(documents).toHaveValue('9');
+  await free.getByRole('button', {name: 'Review 1 change'}).click();
+  const confirm = page.getByRole('dialog');
+  await confirm.getByLabel(/Reason/).fill('Adjust held documents');
+  await confirm.getByRole('button', {name: 'Confirm and save'}).click();
+  await expect(free.getByRole('status')).toContainText('Saved.');
+  expect(api.log.find(request => request.path === '/admin/plans/free' && request.method === 'PUT')?.body?.values).toEqual({uploads: 9});
 });

@@ -38,6 +38,8 @@ async function signedInConsole(page: Page) {
       storage: {areas: {originals: {bytes: 9_000_000, files: 3}}, disk: {total_bytes: 100e9, used_bytes: 1e9, free_bytes: 99e9}, measured_at: new Date().toISOString(), refresh_error: null},
       vectors: {collection: 'chunks', status: 'green', points: 420}});
     if (path === '/admin/notifications') return json({detail: 'Not Found'}, 404);       // an older server: the console shows nothing
+    if (path === '/admin/plans') return json([{id: 'free', name: 'Free', visible: true, sort_order: 10,
+      values: {uploads: 10, storage_mb: 100, credits_per_day: 400}}]);
     if (path === '/admin/limits') return json({limits: LIMITS, defaults: LIMITS, saved: false, max_upload_mb_cap: 50});
     if (path === '/admin/users') return json({total: 0, items: []});
     if (path === '/admin/events' || path === '/admin/demo-requests' || path === '/admin/samples') return json({items: []});
@@ -118,4 +120,25 @@ test('the sign-in page loads no third-party script (Google sign-in is a redirect
   expect(external).toEqual([]);
   expect(await violations(page)).toEqual([]);
   expect(errors).toEqual([]);
+});
+
+test('Limits on the dedicated admin console opens the Free plan and sends the shared reset reason', async ({page}) => {
+  await signedInConsole(page);
+  const sent: unknown[] = [];
+  await page.route('https://api.citelyapp.tech/admin/limits/reset-today', route => {
+    const origin = route.request().headers()['origin'];
+    const headers = {'access-control-allow-origin': origin, 'access-control-allow-credentials': 'true',
+      'access-control-allow-headers': 'content-type,x-citely-client'};
+    if (route.request().method() === 'OPTIONS') return route.fulfill({status: 204, headers});
+    sent.push(route.request().postDataJSON());
+    return route.fulfill({status: 200, headers, json: {cleared: {question: 100, upload: 0}, shared: {}}});
+  });
+  await page.goto('./#prod/overview');
+  await page.getByRole('navigation', {name: 'Sections'}).getByRole('button', {name: 'Limits'}).click();
+  const free = page.getByRole('region', {name: 'Plan Free'});
+  await free.getByRole('button', {name: 'Edit Free'}).click();
+  await expect(free.getByLabel('Credits per day')).toHaveValue('400');
+  page.once('dialog', dialog => dialog.accept('Correct today’s total'));
+  await page.getByRole('button', {name: "Clear today's shared count"}).click();
+  await expect.poll(() => sent).toEqual([expect.objectContaining({reason: 'Correct today’s total'})]);
 });

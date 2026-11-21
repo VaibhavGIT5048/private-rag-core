@@ -235,13 +235,12 @@ export async function googleCallback(params: URLSearchParams): Promise<{ env: Ad
 /** The site-wide daily limits as they stand today, per kind (upload, question). */
 export type SharedToday = Record<string, { used: number; limit: number; left: number }>
 
-/** A sentence for the admin when the shared daily limit, not the account, is what holds someone back. */
-export function sharedNote(shared?: SharedToday, accountLimits?: { uploads?: number; questions?: number }): string {
+export function sharedNote(shared?: SharedToday): string {
   if (!shared) return ''
-  const parts = [['question', 'questions', accountLimits?.questions], ['upload', 'uploads', accountLimits?.uploads]]
-    .filter(([k, , own]) => shared[k as string]?.used > 0 && (own === undefined || shared[k as string].left < (own as number)))
-    .map(([k, noun]) => `${shared[k as string].left} ${noun}`)
-  return parts.length ? ` Today the live demo's shared daily limit only leaves ${parts.join(' and ')} for everyone, so that is all they can use until midnight (India time), unless you clear today's shared count or raise the daily limit.` : ''
+  const parts = []
+  if (shared.question?.used > 0) parts.push(`${shared.question.left} question points`)
+  if (shared.upload?.used > 0) parts.push(`${shared.upload.left} uploads`)
+  return parts.length ? ` Today's shared pool has ${parts.join(' and ')} left.` : ''
 }
 
 export type PlanRow = { id: string; name: string; visible: boolean; sort_order: number; values: Record<string, any> }
@@ -263,10 +262,8 @@ export const api = {
   deleteUser: (env: AdminEnv, id: string, confirm: string) =>
     call<any>(env, `/admin/users/${encodeURIComponent(id)}/delete`, { method: 'POST', body: { confirm } }),
   passwordReset: (env: AdminEnv, id: string) => call<any>(env, `/admin/users/${encodeURIComponent(id)}/password-reset`, { method: 'POST' }),
-  limits: (env: AdminEnv) => call<any>(env, '/admin/limits'),
   resetUsage: (env: AdminEnv, id: string, reason: string) => call<{ id: string; email: string; cleared: any; shared?: SharedToday }>(env, `/admin/users/${encodeURIComponent(id)}/reset-usage`, { method: 'POST', body: { reason, operation_id: crypto.randomUUID() } }),
   resetToday: (env: AdminEnv, reason: string) => call<{ cleared: Record<string, number>; shared: SharedToday }>(env, '/admin/limits/reset-today', { method: 'POST', body: { reason, operation_id: crypto.randomUUID() } }),
-  saveLimits: (env: AdminEnv, limits: any) => call<any>(env, '/admin/limits', { method: 'PUT', body: limits }),
   revokeBrowsers: (env: AdminEnv, id: string) => call<any>(env, `/admin/users/${encodeURIComponent(id)}/revoke-browsers`, { method: 'POST' }),
   demoRequests: (env: AdminEnv) => call<{ items: any[] }>(env, '/admin/demo-requests'),
   approveRequest: (env: AdminEnv, id: string) => call<any>(env, `/admin/demo-requests/${encodeURIComponent(id)}/approve`, { method: 'POST' }),
