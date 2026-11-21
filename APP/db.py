@@ -90,6 +90,51 @@ CREATE TABLE IF NOT EXISTS memberships (
     PRIMARY KEY (workspace_id, user_id)
 );
 
+-- Plans and entitlements (docs/EPIC3-3.2-DESIGN.md, section 3.2): what a workspace is allowed. Not a state machine: each table
+-- holds the CURRENT row, changed by exactly one function (assign_plan, set_override, clear_override in this module) in the same
+-- transaction as its activity event (plan.changed, entitlement.override_set, entitlement.override_cleared), so the history is
+-- the event log. Class GATED in APP/rls.py: no request reads or writes them, the server does, in service mode. Nothing enforces
+-- the values yet. A workspace's plan is a row created with the workspace (trigger citely_default_plan, see _PLAN_TRIGGER).
+CREATE TABLE IF NOT EXISTS plans (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    visible BOOLEAN NOT NULL DEFAULT true
+);
+
+-- scope_kind 'plan': a plan's value for a key (scope_id is a plans id); 'workspace': that workspace's override (scope_id is a
+-- workspaces id, deleted with the account; no foreign key because the column holds either kind of id). The key and value are
+-- checked by APP/accounts/entitlements.py before any write: the registry of keys is code, so it can grow without a migration.
+CREATE TABLE IF NOT EXISTS entitlements (
+    scope_kind TEXT NOT NULL CHECK (scope_kind IN ('plan', 'workspace')),
+    scope_id TEXT NOT NULL,
+    key TEXT NOT NULL,
+    value TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    set_by TEXT NOT NULL,
+    set_at TEXT NOT NULL,
+    PRIMARY KEY (scope_kind, scope_id, key)
+);
+
+-- ON DELETE CASCADE: the previous image deletes workspaces (account deletion, the startup clean-up of unverified users) and
+-- knows nothing of this table; a row here must never make that fail.
+CREATE TABLE IF NOT EXISTS workspace_plans (
+    workspace_id TEXT PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE,
+    plan_id TEXT NOT NULL REFERENCES plans(id),
+    changed_at TEXT NOT NULL,
+    changed_by TEXT NOT NULL
+);
+
+-- What a unit of each paid action costs, as data. Empty until the credit rules need it.
+CREATE TABLE IF NOT EXISTS model_rates (
+    model TEXT NOT NULL,
+    basis TEXT NOT NULL CHECK (basis IN ('per_1k_input_tokens', 'per_1k_output_tokens', 'per_page', 'per_call')),
+    units INTEGER NOT NULL CHECK (units >= 0),
+    micro_usd INTEGER NOT NULL CHECK (micro_usd >= 0),
+    active_from TEXT NOT NULL,
+    PRIMARY KEY (model, basis, active_from)
+);
+
 -- Every request the permission service refused (APP/accounts/authz.py): who, what kind of thing, which action, why. Never the
 -- resource's id or any document text. Append-only; written on its own connection; deleted after DENIALS_KEEP_DAYS.
 CREATE TABLE IF NOT EXISTS denials (
@@ -670,7 +715,20 @@ _TENANT_TRIGGERS = (
     for statement in (f"DROP TRIGGER IF EXISTS tenant_fill ON {table}",
                       f"CREATE TRIGGER tenant_fill BEFORE INSERT ON {table} FOR EACH ROW EXECUTE FUNCTION citely_fill_tenant()")
 )
-_MIGRATIONS = _MIGRATIONS + _TENANT_MIGRATIONS + _TENANT_KEYS + _TENANT_TRIGGERS + _UPLOAD_DESTINATION
+# Every workspace has a plan row from the moment it exists, whatever path created it (a person's sign-up, a team or organization
+# later, the previous image): the row is written by the same statement's transaction. It is the Free plan; assign_plan changes it.
+_PLAN_TRIGGER = (
+    """CREATE OR REPLACE FUNCTION citely_default_plan() RETURNS trigger AS $$
+       BEGIN
+         INSERT INTO workspace_plans (workspace_id, plan_id, changed_at, changed_by)
+         VALUES (NEW.id, 'free', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"'), 'system:created')
+         ON CONFLICT (workspace_id) DO NOTHING;
+         RETURN NEW;
+       END $$ LANGUAGE plpgsql""",
+    "DROP TRIGGER IF EXISTS default_plan ON workspaces",
+    "CREATE TRIGGER default_plan AFTER INSERT ON workspaces FOR EACH ROW EXECUTE FUNCTION citely_default_plan()",
+)
+_MIGRATIONS = _MIGRATIONS + _TENANT_MIGRATIONS + _TENANT_KEYS + _TENANT_TRIGGERS + _UPLOAD_DESTINATION + _PLAN_TRIGGER
 
 
 # Constraints added to tables that already exist. Idempotent. NOT VALID: rows saved before this are not re-checked, every new
@@ -708,6 +766,7 @@ def init_db() -> None:
         for statement in (*catalog_store._DROP_CREATOR_KEYS, *catalog_store._MACHINE_COLUMNS):
             conn.execute(statement)
         rls.apply(conn)
+        _seed_plans(conn)             # before any workspace is inserted below: the plan trigger needs 'free' to exist
         from APP.accounts.access_control import canonical_email
         for row in conn.execute("SELECT id, email FROM users WHERE email_canonical IS NULL").fetchall():
             conn.execute("UPDATE users SET email_canonical = ? WHERE id = ?", (canonical_email(row["email"]), row["id"]))
@@ -717,9 +776,45 @@ def init_db() -> None:
         # Users that predate workspaces get their personal one. Idempotent, and access never depends on it (derived).
         conn.execute("INSERT INTO workspaces (id, kind, name, state, created_by, created_at) "
                      "SELECT id, 'personal', 'Personal', 'active', id, ? FROM users ON CONFLICT (id) DO NOTHING", (_now(),))
+        _backfill_workspace_plans(conn)
+        _sync_admin_plans(conn)
         _require_one_account_per_inbox(conn)
         conn.execute("DELETE FROM email_links WHERE expires_at < ?", (_now(),))
         conn.execute("DELETE FROM denials WHERE at < ?", ((datetime.now(timezone.utc) - timedelta(days=DENIALS_KEEP_DAYS)).isoformat(),))
+
+
+def _seed_plans(conn) -> None:
+    """The plans and their values (APP/accounts/entitlements.py PLANS), written once: a row that exists is never overwritten, so an
+    admin's later edit survives every restart."""
+    from APP.accounts import entitlements
+    for plan_id, name, sort_order, visible, values in entitlements.PLANS:
+        conn.execute("INSERT INTO plans (id, name, sort_order, visible) VALUES (?, ?, ?, ?) ON CONFLICT (id) DO NOTHING",
+                     (plan_id, name, sort_order, visible))
+        for key, value in values.items():
+            conn.execute("INSERT INTO entitlements (scope_kind, scope_id, key, value, reason, set_by, set_at) "
+                         "VALUES ('plan', ?, ?, ?, 'seed', 'system:seed', ?) ON CONFLICT DO NOTHING", (plan_id, key, json.dumps(value), _now()))
+
+
+def _backfill_workspace_plans(conn) -> None:
+    """Every workspace that has no plan row gets Free. Idempotent; a row that exists is never touched."""
+    conn.execute("INSERT INTO workspace_plans (workspace_id, plan_id, changed_at, changed_by) "
+                 "SELECT id, 'free', ?, 'system:backfill' FROM workspaces ON CONFLICT (workspace_id) DO NOTHING", (_now(),))
+
+
+def _sync_admin_plans(conn) -> None:
+    """Admins' workspaces are on the hidden Internal plan. Idempotent, and only a plan the system itself assigned is moved: a plan a
+    person chose with assign_plan is never taken back by a restart. Each move is recorded like any plan change."""
+    from APP.accounts.access_control import admin_emails
+    emails = sorted(admin_emails())
+    if not emails:
+        return
+    for row in conn.execute("SELECT w.workspace_id, w.plan_id FROM workspace_plans w JOIN users u ON u.id = w.workspace_id "
+                            "WHERE u.email_canonical = ANY(?) AND w.plan_id <> 'internal' AND w.changed_by LIKE 'system:%'", (emails,)).fetchall():
+        moved = conn.execute("UPDATE workspace_plans SET plan_id = 'internal', changed_at = ?, changed_by = 'system:admin-sync' "
+                             "WHERE workspace_id = ? AND plan_id = ?", (_now(), row["workspace_id"], row["plan_id"])).rowcount
+        if moved:
+            _record_event_in(conn, "plan.changed", user_id=row["workspace_id"], detail={
+                "workspace_id": row["workspace_id"], "from": row["plan_id"], "to": "internal", "by": "system:admin-sync", "reason": "admin account"})
 
 
 # --------------------------------------------------------------------------- #
@@ -833,7 +928,7 @@ def _alert_on_denial_burst(conn, actor_id: str) -> dict | None:
 def _insert_user(conn, email: str, *, password_hash: str | None, email_verified: bool, status: str) -> str:
     """The ONE place a user row is inserted, with its personal workspace, in the caller's transaction (sign-up, sign-up link,
     Google, GitHub: all come here). Personal membership is derived (the workspace id is the user's id), so no membership row."""
-    from APP.accounts.access_control import canonical_email
+    from APP.accounts.access_control import canonical_email, is_admin_email
     user_id = _new_id()
     conn.execute(
         "INSERT INTO users (id, email, email_verified, password_hash, created_at, email_canonical, status, status_changed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -841,7 +936,9 @@ def _insert_user(conn, email: str, *, password_hash: str | None, email_verified:
     )
     _service_in(conn)
     conn.execute("INSERT INTO workspaces (id, kind, name, state, created_by, created_at) VALUES (?, 'personal', 'Personal', 'active', ?, ?)",
-                 (user_id, user_id, _now()))
+                 (user_id, user_id, _now()))          # its plan row (Free) is written by the workspaces trigger, in this transaction
+    if is_admin_email(email):
+        conn.execute("UPDATE workspace_plans SET plan_id = 'internal' WHERE workspace_id = ?", (user_id,))
     return user_id
 
 
@@ -2069,6 +2166,13 @@ _PERSONAL_CATALOG_TABLES = ("catalog_collection_documents", "catalog_placements"
 _USER_TABLES = ("otp_codes", "password_reset_tokens", "auth_identities", "trusted_browsers", "revoked_sessions")
 
 
+def _delete_plan_rows(conn, workspace_id: str) -> None:
+    """A workspace's plan row and its overrides, before the workspace itself. (The plan row would also go by cascade; the
+    overrides carry no foreign key, so this is what removes them.) Caller is in service mode or is the table owner."""
+    conn.execute("DELETE FROM entitlements WHERE scope_kind = 'workspace' AND scope_id = ?", (workspace_id,))
+    conn.execute("DELETE FROM workspace_plans WHERE workspace_id = ?", (workspace_id,))
+
+
 def _delete_unverified_users(conn: pg.Conn) -> int:
     ids = [r["id"] for r in conn.execute(
         "SELECT id FROM users WHERE email_verified = 0 AND id NOT IN (SELECT owner_id FROM documents)").fetchall()]
@@ -2076,6 +2180,7 @@ def _delete_unverified_users(conn: pg.Conn) -> int:
         for table in _USER_TABLES:
             conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
         conn.execute("DELETE FROM memberships WHERE user_id = ?", (user_id,))     # init_db is the table owner: the rules do not apply
+        _delete_plan_rows(conn, user_id)
         conn.execute("DELETE FROM workspaces WHERE id = ?", (user_id,))
         conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
     return len(ids)
@@ -2245,6 +2350,7 @@ def delete_unverified_user(user_id: str) -> None:
             return                                          # it holds a document: it is not a ghost
         _service_in(conn)
         conn.execute("DELETE FROM memberships WHERE user_id = ?", (user_id,))
+        _delete_plan_rows(conn, user_id)
         conn.execute("DELETE FROM workspaces WHERE id = ?", (user_id,))
         conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
 
@@ -2266,6 +2372,92 @@ def _record_event_in(conn, type: str, *, user_id: str | None = None, email: str 
     conn.execute(
         "INSERT INTO events (at, type, user_id, email, country, timezone, detail) VALUES (?, ?, ?, ?, ?, ?, ?)",
         (_now(), type, user_id, email, country, timezone_name, json.dumps(detail) if detail else None))
+
+
+# ---- plans and entitlements (T3.2.1): service-mode functions, the only writers of these tables after the seeds -------------
+# Each change and its activity event are ONE transaction, and two changes to one workspace take turns (a per-workspace lock), so
+# the "from" in an event is always what the row held when this change ran.
+
+def entitlement_rows(workspace_id: str) -> list[tuple]:
+    """(scope_kind, key, value as JSON text) for this workspace: its own overrides and its plan's values, in one statement, so they
+    come from one snapshot. Read fresh on every call (APP/accounts/entitlements.py effective)."""
+    with _connect() as conn:
+        _service_in(conn)
+        return [tuple(r) for r in conn.execute(
+            "SELECT scope_kind, key, value FROM entitlements WHERE (scope_kind = 'workspace' AND scope_id = ?) "
+            "OR (scope_kind = 'plan' AND scope_id = (SELECT plan_id FROM workspace_plans WHERE workspace_id = ?))",
+            (workspace_id, workspace_id)).fetchall()]
+
+
+def _lock_workspace_entitlements(conn, workspace_id: str) -> str | None:
+    """Takes this workspace's entitlement lock for the transaction and returns the workspace's kind, or None if it does not exist."""
+    conn.execute("SELECT pg_advisory_xact_lock(hashtext(?))", ("entitlements:" + workspace_id,))
+    row = conn.execute("SELECT kind FROM workspaces WHERE id = ?", (workspace_id,)).fetchone()
+    return row["kind"] if row else None
+
+
+def _plan_event(conn, type: str, workspace_id: str, kind: str, detail: dict, by: str, reason: str) -> None:
+    # A personal workspace's id is its user's id, so the person's own activity feed shows it; a team's has no user.
+    _record_event_in(conn, type, user_id=workspace_id if kind == "personal" else None,
+                     detail={"workspace_id": workspace_id, **detail, "by": by, "reason": reason})
+
+
+def assign_plan(workspace_id: str, plan_id: str, by: str, reason: str) -> None:
+    """Moves a workspace onto a plan (its one row), with the plan.changed event, in one transaction. An unknown workspace or plan is
+    refused (EntitlementError) before anything is written."""
+    from APP.accounts import entitlements
+    entitlements.check_audit(by, reason)
+    with _connect() as conn:
+        _service_in(conn)
+        kind = _lock_workspace_entitlements(conn, workspace_id)
+        if kind is None:
+            raise entitlements.EntitlementError("unknown workspace")
+        if conn.execute("SELECT 1 FROM plans WHERE id = ?", (plan_id,)).fetchone() is None:
+            raise entitlements.EntitlementError("unknown plan")
+        old = conn.execute("SELECT plan_id FROM workspace_plans WHERE workspace_id = ?", (workspace_id,)).fetchone()
+        conn.execute("INSERT INTO workspace_plans (workspace_id, plan_id, changed_at, changed_by) VALUES (?, ?, ?, ?) "
+                     "ON CONFLICT (workspace_id) DO UPDATE SET plan_id = EXCLUDED.plan_id, changed_at = EXCLUDED.changed_at, "
+                     "changed_by = EXCLUDED.changed_by", (workspace_id, plan_id, _now(), by))
+        _plan_event(conn, "plan.changed", workspace_id, kind, {"from": old["plan_id"] if old else None, "to": plan_id}, by, reason)
+
+
+def set_override(workspace_id: str, key: str, value, by: str, reason: str) -> None:
+    """Sets one workspace's own value for a key (it beats the plan's), with the entitlement.override_set event, in one transaction.
+    An unknown key, a value outside the registry's range, or an unknown workspace is refused before anything is written."""
+    from APP.accounts import entitlements
+    entitlements.check_audit(by, reason)
+    value = entitlements.validate(key, value)
+    with _connect() as conn:
+        _service_in(conn)
+        kind = _lock_workspace_entitlements(conn, workspace_id)
+        if kind is None:
+            raise entitlements.EntitlementError("unknown workspace")
+        old = conn.execute("SELECT value FROM entitlements WHERE scope_kind = 'workspace' AND scope_id = ? AND key = ?", (workspace_id, key)).fetchone()
+        conn.execute("INSERT INTO entitlements (scope_kind, scope_id, key, value, reason, set_by, set_at) VALUES ('workspace', ?, ?, ?, ?, ?, ?) "
+                     "ON CONFLICT (scope_kind, scope_id, key) DO UPDATE SET value = EXCLUDED.value, reason = EXCLUDED.reason, "
+                     "set_by = EXCLUDED.set_by, set_at = EXCLUDED.set_at", (workspace_id, key, json.dumps(value), reason, by, _now()))
+        _plan_event(conn, "entitlement.override_set", workspace_id, kind,
+                    {"key": key, "from": json.loads(old["value"]) if old else None, "to": value}, by, reason)
+
+
+def clear_override(workspace_id: str, key: str, by: str, reason: str) -> bool:
+    """Removes one workspace's own value for a key, so its plan's applies again, with the entitlement.override_cleared event, in one
+    transaction. True if there was an override; False (and no event) if there was none. An unknown key or workspace is refused."""
+    from APP.accounts import entitlements
+    entitlements.check_audit(by, reason)
+    if key not in entitlements.KEYS:
+        raise entitlements.EntitlementError(f"unknown entitlement key: {key!r}")
+    with _connect() as conn:
+        _service_in(conn)
+        kind = _lock_workspace_entitlements(conn, workspace_id)
+        if kind is None:
+            raise entitlements.EntitlementError("unknown workspace")
+        old = conn.execute("DELETE FROM entitlements WHERE scope_kind = 'workspace' AND scope_id = ? AND key = ? RETURNING value",
+                           (workspace_id, key)).fetchone()
+        if old is None:
+            return False
+        _plan_event(conn, "entitlement.override_cleared", workspace_id, kind, {"key": key, "from": json.loads(old["value"]), "to": None}, by, reason)
+        return True
 
 
 def list_events(*, types: list[str] | None = None, user_id: str | None = None, since: str | None = None,
@@ -2522,6 +2714,7 @@ def delete_user_rows(user_id: str) -> None:
         _service_in(conn)
         conn.execute("DELETE FROM catalog_migration WHERE owner_id = ?", (user_id,))      # a gated table: written in service mode only
         conn.execute("DELETE FROM memberships WHERE user_id = ?", (user_id,))     # before the user (foreign key)
+        _delete_plan_rows(conn, user_id)                                          # its plan row and its overrides
         conn.execute("DELETE FROM workspaces WHERE id = ?", (user_id,))           # the personal workspace
         conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
 

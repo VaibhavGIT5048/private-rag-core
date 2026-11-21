@@ -39,6 +39,15 @@ GATED = {
     "memberships": f"user_id = {_ACTING}",
     "denials": "false",          # the security log: no request reads it; the server writes it in service mode
     "catalog_migration": f"owner_id = {_ACTING}",    # a person reads their own move; only the named service-mode functions in db.py write it
+    # Plans and entitlements (docs/EPIC3-3.2-DESIGN.md, section 3.2). There is no "reference" class, and none is added: these are
+    # platform data (what a workspace is allowed), not a person's content, so no request has any reason to read or write them.
+    # GATED with a read rule of "false" is the least privilege the existing classes give (the same as `denials`): a request sees
+    # no row, and the server reads and writes them only in service mode, through the named functions in db.py (entitlement_rows,
+    # assign_plan, set_override, clear_override and init_db's seeds). The allowance a person sees comes from such a function.
+    "plans": "false",
+    "entitlements": "false",
+    "workspace_plans": "false",
+    "model_rates": "false",
 }
 TABLES = (*OWNED, *CHILD, *GATED)
 # Named by user but read before anyone is logged in (sign-in, codes, resets) or by the admin pages, so they

@@ -54,6 +54,45 @@ class Policies(Rls):
         self.assertEqual(sorted(owned - set(rls.TABLES) - rls.IDENTITY), [], "protect it in APP/rls.py, or list it there with the reason")
 
 
+# EVERY table in the schema and its class, written out by hand. The test above only sees tables that have an owner_id or user_id
+# column, so a table such as `plans` (no owner at all) would otherwise ship with no policy and pass. Adding a table means adding
+# a line here, and the line says how the table is protected. "app" means no row-level policy: only the server's own checks guard it
+# (global settings, counters and the login table, none of which holds one workspace's content).
+EVERY_TABLE = {
+    **{t: "workspace" for t in ("documents", "evidence_files", "extraction_cache", "extraction_charges", "storage_ledger",
+                                "storage_reservations", "catalog_spaces", "catalog_folders", "catalog_collections",
+                                "catalog_collection_documents", "catalog_placements")},
+    **{t: "private" for t in ("answer_cache", "chat_turns", "annotations", "notes", "user_state", "ingest_jobs", "question_requests")},
+    **{t: "account" for t in ("usage_totals", "usage_account_daily", "person_profile")},
+    **{t: "child" for t in ("note_revisions", "evidence_inventoried", "evidence_regions", "evidence_records", "evidence_jobs")},
+    **{t: "gated" for t in ("workspaces", "memberships", "denials", "catalog_migration",
+                            "plans", "entitlements", "workspace_plans", "model_rates")},
+    **{t: "identity" for t in ("auth_identities", "otp_codes", "password_reset_tokens", "email_links", "trusted_browsers",
+                               "revoked_sessions", "events")},
+    **{t: "app" for t in ("users", "access_approvals", "api_requests_daily", "app_settings", "demo_requests", "sample_documents",
+                          "usage_daily")},
+}
+
+
+@needs_server
+class EveryTableIsClassified(Rls):
+    def test_every_table_in_the_schema_has_an_explicit_class_and_the_class_matches_apps_rls(self):
+        with db.as_service(), db._connect(owner=True) as conn:
+            actual = {r[0] for r in conn.execute("SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema()")}
+        self.assertEqual(sorted(actual - set(EVERY_TABLE)), [], "a new table: add it to EVERY_TABLE and protect it in APP/rls.py")
+        self.assertEqual(sorted(set(EVERY_TABLE) - actual), [], "a listed table that does not exist")
+        in_rls = {"workspace": set(rls.WORKSPACE), "private": set(rls.PRIVATE), "account": set(rls.ACCOUNT), "child": set(rls.CHILD),
+                  "gated": set(rls.GATED), "identity": set(rls.IDENTITY), "app": set()}
+        for table, kind in EVERY_TABLE.items():
+            with self.subTest(table=table):
+                self.assertIn(kind, in_rls)
+                if kind != "app":
+                    self.assertIn(table, in_rls[kind])
+                else:
+                    self.assertNotIn(table, rls.TABLES)
+                    self.assertNotIn(table, rls.IDENTITY)
+
+
 @needs_server
 class TwoTenants(Rls):
     def test_each_tenant_sees_only_its_own_rows_even_without_a_where_clause(self):
