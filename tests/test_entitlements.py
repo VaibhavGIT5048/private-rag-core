@@ -18,15 +18,17 @@ ROOT = Path(__file__).resolve().parent.parent
 
 # The owner's "Case A" numbers (docs/EPIC3-3.2-PLAN.md, section 3), written out independently of the code under test.
 CASE_A = {
-    "free": {"uploads": 10, "pages_held": 300, "max_upload_mb": 10, "max_pages_per_document": 30, "questions_per_period": 30,
-             "period": "monthly", "questions_per_document": 10, "questions_per_hour": 20, "uploads_per_day": 5, "storage_mb": 100,
-             "members": 1, "max_concurrent_ai": 1, "credits_per_month": 60},
-    "plus": {"uploads": 50, "pages_held": 3000, "max_upload_mb": 25, "max_pages_per_document": 100, "questions_per_period": 150,
-             "period": "monthly", "questions_per_document": 50, "questions_per_hour": 60, "uploads_per_day": 10, "storage_mb": 1024,
-             "members": 1, "max_concurrent_ai": 2, "credits_per_month": 250},
-    "team": {"uploads": 100, "pages_held": 5000, "max_upload_mb": 25, "max_pages_per_document": 100, "questions_per_period": 300,
-             "period": "monthly", "questions_per_document": 50, "questions_per_hour": 60, "uploads_per_day": 20, "storage_mb": 2048,
-             "members": 5, "max_concurrent_ai": 2, "credits_per_month": 500},
+    # Updated 2026-11-21 (plan section 9): questions are a daily and a weekly meter in credit points (100 = one average question),
+    # Free has no per-day upload limit (the held cap of 10 is the limit), Free storage is 100 MB.
+    "free": {"uploads": 10, "pages_held": 300, "max_upload_mb": 10, "max_pages_per_document": 30,
+             "questions_per_document": 10, "questions_per_hour": 20, "storage_mb": 100,
+             "members": 1, "max_concurrent_ai": 1, "credits_per_day": 400, "credits_per_week": 800},
+    "plus": {"uploads": 50, "pages_held": 3000, "max_upload_mb": 25, "max_pages_per_document": 100,
+             "questions_per_document": 50, "questions_per_hour": 60, "uploads_per_day": 10, "storage_mb": 1024,
+             "members": 1, "max_concurrent_ai": 2, "credits_per_day": 1000, "credits_per_week": 3500},
+    "team": {"uploads": 100, "pages_held": 5000, "max_upload_mb": 25, "max_pages_per_document": 100,
+             "questions_per_document": 50, "questions_per_hour": 60, "uploads_per_day": 20, "storage_mb": 2048,
+             "members": 5, "max_concurrent_ai": 2, "credits_per_day": 2000, "credits_per_week": 7000},
 }
 
 
@@ -42,9 +44,9 @@ def events():
 class TheRegistry(unittest.TestCase):
     def test_every_key_the_story_names_is_in_the_registry_and_nothing_else(self):
         self.assertEqual(set(entitlements.KEYS), {
-            "period", "uploads", "pages_held", "questions_per_period", "questions_per_document", "questions_per_hour",
+            "uploads", "pages_held", "questions_per_document", "questions_per_hour",
             "uploads_per_day", "max_upload_mb", "max_pages_per_document", "storage_mb", "members", "features",
-            "max_concurrent_ai", "credits_per_month", "models_allowed"})
+            "max_concurrent_ai", "credits_per_day", "credits_per_week", "models_allowed"})
 
     def test_an_unknown_key_is_refused(self):
         with self.assertRaises(entitlements.EntitlementError):
@@ -52,8 +54,8 @@ class TheRegistry(unittest.TestCase):
 
     def test_out_of_range_and_wrongly_typed_values_are_refused(self):
         for key, value in (("uploads", -1), ("uploads", entitlements.KEYS["uploads"].max + 1), ("uploads", 1.5), ("uploads", "3"),
-                           ("uploads", True), ("uploads", None), ("max_upload_mb", 0), ("members", 0), ("period", "weekly"),
-                           ("period", 3), ("features", "evidence_ocr"), ("features", [1]), ("features", [""]),
+                           ("uploads", True), ("uploads", None), ("max_upload_mb", 0), ("members", 0), ("credits_per_day", -1),
+                           ("credits_per_week", "800"), ("features", "evidence_ocr"), ("features", [1]), ("features", [""]),
                            ("features", ["x"] * 65), ("models_allowed", {"a": 1})):
             with self.subTest(key=key, value=value), self.assertRaises(entitlements.EntitlementError):
                 entitlements.validate(key, value)
@@ -62,7 +64,7 @@ class TheRegistry(unittest.TestCase):
         spec = entitlements.KEYS["uploads"]
         self.assertEqual(entitlements.validate("uploads", spec.min), spec.min)
         self.assertEqual(entitlements.validate("uploads", spec.max), spec.max)
-        self.assertEqual(entitlements.validate("period", "daily"), "daily")
+        self.assertEqual(entitlements.validate("credits_per_week", 3500), 3500)
         self.assertEqual(entitlements.validate("features", ["team_workspace"]), ["team_workspace"])
 
     def test_every_default_is_itself_valid(self):
@@ -77,8 +79,6 @@ class TheRegistry(unittest.TestCase):
             today = usage.defaults()
         default = {k: s.default for k, s in entitlements.KEYS.items()}
         self.assertEqual(default["uploads"], today["uploads"])
-        self.assertEqual(default["questions_per_period"], today["questions"])
-        self.assertEqual(default["period"], today["period"])
         self.assertEqual(default["max_upload_mb"], today["max_upload_mb"])
         self.assertEqual(default["max_pages_per_document"], today["max_pages"])
         from APP.rag import originals
@@ -196,7 +196,7 @@ class Effective(Rls):
             self.assertEqual(entitlements.effective(self.a)["uploads"], 10)       # warm every cache there might be
         db.assign_plan(self.a, "plus", by="admin-1", reason="paid")
         self.assertEqual(entitlements.effective(self.a)["uploads"], 50)
-        self.assertEqual(entitlements.effective(self.a)["questions_per_period"], 150)
+        self.assertEqual(entitlements.effective(self.a)["credits_per_week"], 3500)
         self.assertEqual(entitlements.effective(self.b)["uploads"], 10)           # nobody else moved
 
     def test_an_edit_to_a_plan_value_is_visible_on_the_very_next_call_too(self):
@@ -235,7 +235,7 @@ class Refusals(Rls):
 
     def test_an_unknown_key_or_bad_value_is_refused_and_nothing_is_written(self):
         before = events()
-        for key, value in (("ponies", 1), ("uploads", -5), ("uploads", entitlements.KEYS["uploads"].max + 1), ("period", "weekly")):
+        for key, value in (("ponies", 1), ("uploads", -5), ("uploads", entitlements.KEYS["uploads"].max + 1), ("credits_per_day", -1)):
             with self.subTest(key=key, value=value), self.assertRaises(entitlements.EntitlementError):
                 db.set_override(self.a, key, value, by="admin-1", reason="x")
         self.nothing_changed(before, 0)

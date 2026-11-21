@@ -39,10 +39,8 @@ class Key:
 
 
 KEYS: dict[str, Key] = {
-    "period": Key("enum", "total", choices=("daily", "monthly", "total")),   # what questions_per_period counts over
     "uploads": Key("int", 3),                                               # documents held in total (usage.py QUOTA_UPLOADS)
     "pages_held": Key("int", COUNT_MAX),                                    # pages across all documents (no limit today)
-    "questions_per_period": Key("int", 5),                                  # usage.py QUOTA_QUESTIONS
     "questions_per_document": Key("int", COUNT_MAX),
     "questions_per_hour": Key("int", 60),                                   # main.py QUERY_RATE_LIMIT, "60/hour"
     "uploads_per_day": Key("int", COUNT_MAX),
@@ -52,7 +50,10 @@ KEYS: dict[str, Key] = {
     "members": Key("int", 1, min=1, max=10_000),
     "features": Key("list", [], max=LIST_MAX),
     "max_concurrent_ai": Key("int", COUNT_MAX, min=1),
-    "credits_per_month": Key("int", COUNT_MAX),
+    # Questions are metered in credit points (100 = one average question) over a daily and a weekly window; either at its
+    # limit blocks new questions. Users see only percentages. No limit today, so the default is the maximum.
+    "credits_per_day": Key("int", COUNT_MAX),
+    "credits_per_week": Key("int", COUNT_MAX),
     "models_allowed": Key("list", [], max=LIST_MAX),                        # empty: the deployment's default model only
 }
 
@@ -92,20 +93,23 @@ def _unlimited() -> dict:
 
 # The plans and their values, seeded once (INSERT ... ON CONFLICT DO NOTHING in db.init_db: an admin's later edit is never
 # overwritten by a restart). (id, name, sort_order, visible, values). The numbers are the owner's "Case A" (plan, section 3);
-# a key a plan does not name (features, models_allowed) takes the registry default.
-_MONTHLY = {"period": "monthly"}
+# a key a plan does not name (features, models_allowed, Free's uploads_per_day) takes the registry default.
+# Updated 2026-11-21 (plan section 9): credit points per day and per week, Free held cap of 10 with no per-day upload limit.
 PLANS: tuple = (
-    ("free", "Free", 10, True, {**_MONTHLY, "uploads": 10, "pages_held": 300, "max_upload_mb": 10, "max_pages_per_document": 30,
-                                "questions_per_period": 30, "questions_per_document": 10, "questions_per_hour": 20,
-                                "uploads_per_day": 5, "storage_mb": 100, "members": 1, "max_concurrent_ai": 1, "credits_per_month": 60}),
-    ("plus", "Plus", 20, True, {**_MONTHLY, "uploads": 50, "pages_held": 3000, "max_upload_mb": 25, "max_pages_per_document": 100,
-                                "questions_per_period": 150, "questions_per_document": 50, "questions_per_hour": 60,
-                                "uploads_per_day": 10, "storage_mb": 1024, "members": 1, "max_concurrent_ai": 2, "credits_per_month": 250}),
-    ("team", "Team", 30, True, {**_MONTHLY, "uploads": 100, "pages_held": 5000, "max_upload_mb": 25, "max_pages_per_document": 100,
-                                "questions_per_period": 300, "questions_per_document": 50, "questions_per_hour": 60,
-                                "uploads_per_day": 20, "storage_mb": 2048, "members": 5, "max_concurrent_ai": 2, "credits_per_month": 500}),
+    ("free", "Free", 10, True, {"uploads": 10, "pages_held": 300, "max_upload_mb": 10, "max_pages_per_document": 30,
+                                "questions_per_document": 10, "questions_per_hour": 20,
+                                "storage_mb": 100, "members": 1, "max_concurrent_ai": 1,
+                                "credits_per_day": 400, "credits_per_week": 800}),
+    ("plus", "Plus", 20, True, {"uploads": 50, "pages_held": 3000, "max_upload_mb": 25, "max_pages_per_document": 100,
+                                "questions_per_document": 50, "questions_per_hour": 60,
+                                "uploads_per_day": 10, "storage_mb": 1024, "members": 1, "max_concurrent_ai": 2,
+                                "credits_per_day": 1000, "credits_per_week": 3500}),
+    ("team", "Team", 30, True, {"uploads": 100, "pages_held": 5000, "max_upload_mb": 25, "max_pages_per_document": 100,
+                                "questions_per_document": 50, "questions_per_hour": 60,
+                                "uploads_per_day": 20, "storage_mb": 2048, "members": 5, "max_concurrent_ai": 2,
+                                "credits_per_day": 2000, "credits_per_week": 7000}),
     # What admins' workspaces get: no limits (every number at its maximum), still recorded. Hidden from any plan picker.
-    ("internal", "Internal", 99, False, {**_MONTHLY, **_unlimited()}),
+    ("internal", "Internal", 99, False, _unlimited()),
 )
 DEFAULT_PLAN = "free"
 INTERNAL_PLAN = "internal"
