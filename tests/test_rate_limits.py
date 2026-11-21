@@ -347,9 +347,9 @@ class RouteBase(metering.Metering):
     def ask_team(self, path="/query", doc=None, user=None, **extra):
         return self.ask(path, user=user or self.frank, headers={"X-Citely-Workspace": TEAM}, document_id=doc or self.team_doc, **extra)
 
-    def filler(self, n, *, doc=None, workspace=TEAM, user=None, state="settled", minutes=1, ttl=3600):
-        """n questions already in the ledger (asked `minutes` ago), each naming `doc` when given."""
-        now = datetime.now(UTC) - timedelta(minutes=minutes)
+    def filler(self, n, *, doc=None, workspace=TEAM, user=None, state="settled", minutes=1, ttl=3600, at=None):
+        """Seed questions at `at` or `minutes` ago, each naming `doc` when given."""
+        now = at if at is not None else datetime.now(UTC) - timedelta(minutes=minutes)
         for i in range(n):
             self.counter += 1
             entry = db.ledger_reserve(workspace, user or self.frank["id"], "question", f"filler-{self.counter}", 0, 1, 1, ttl, now=now,
@@ -384,9 +384,16 @@ class TheRoutesRefuseInOneBody(RouteBase):
         self.assert_refusal(self.ask_team("/query/stream"), "questions_per_hour")
 
     def test_questions_per_document_on_a_team_workspace(self):
-        self.filler(10, doc=self.team_doc, minutes=90)
-        self.assert_refusal(self.ask_team(), "questions_per_document")
-        self.assertEqual(self.ask_team(doc=self.team_doc2).status_code, 200, "another document is still open")
+        day = allowance.windows(NOW)
+        now = day["day_start"] + timedelta(minutes=30)
+        with patch.object(gateway, "datetime", wraps=datetime) as gateway_clock, patch("APP.main.datetime", wraps=datetime) as route_clock:
+            gateway_clock.now.return_value = route_clock.now.return_value = now
+            self.filler(10, doc=self.team_doc, at=day["day_start"] - timedelta(hours=1))
+            self.assertEqual(self.ask_team().status_code, 200, "yesterday's questions have reset")
+            self.filler(9, doc=self.team_doc, at=day["day_start"])
+            body = self.assert_refusal(self.ask_team(), "questions_per_document")
+            self.assertEqual(body["resets_at"], day["day_reset"].strftime("%Y-%m-%dT%H:%M:%SZ"))
+            self.assertEqual(self.ask_team(doc=self.team_doc2).status_code, 200, "another document is still open")
 
     def test_concurrent_questions_on_a_team_workspace(self):
         self.filler(1, state="reserved")
