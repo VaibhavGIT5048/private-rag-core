@@ -398,12 +398,25 @@ class TeamIsolation(World):
         self.assertEqual(self.call_in(self.frank, self.TEAM, "get", "/documents").json(), [])
         self.assertEqual([d["id"] for d in self.call_in(self.erin, self.OTHER_TEAM, "get", "/documents").json()], [self.other_doc])
 
-    def test_uploading_to_a_shared_workspace_is_refused_in_the_open_until_its_limits_exist(self):
+    def wait_for_uploads(self):
+        """An upload job still running when the test ends would touch the next test's schema."""
+        import time
+        for _ in range(500):
+            with db._connect(owner=True) as conn:
+                if not conn.execute("SELECT 1 FROM ingest_jobs WHERE status IN ('queued', 'running')").fetchall():
+                    return
+            time.sleep(0.02)
+
+    def test_uploading_to_a_shared_workspace_is_accepted_and_the_team_owns_the_document_its_uploader_created(self):
+        # Was refused with a 403 until story 3.2 gave a shared workspace its own storage cap (tests/test_team_uploads.py).
         self.team_world()
-        refused = self.client.post("/ingest/async", headers={**self.headers(self.erin), "X-Citely-Workspace": self.TEAM},
-                                   files={"file": ("a.txt", b"hello", "text/plain")})
-        self.assertEqual(refused.status_code, 403)
-        self.assertIn("not available yet", refused.json()["detail"])
+        accepted = self.client.post("/ingest/async", headers={**self.headers(self.erin), "X-Citely-Workspace": self.TEAM},
+                                    files={"file": ("a.txt", b"hello world " * 20, "text/plain")})
+        self.assertEqual(accepted.status_code, 202, accepted.text)
+        self.wait_for_uploads()
+        with db._connect(owner=True) as conn:
+            rows = [tuple(r) for r in conn.execute("SELECT tenant_id, owner_id FROM documents WHERE filename = 'a.txt'").fetchall()]
+        self.assertEqual(rows, [(self.TEAM, self.erin)])
 
     OCR_TEXT = "TEAM-OCR-SECRET text read from a picture"
 
@@ -649,13 +662,14 @@ class TeamIsolation(World):
                 with self.subTest(role=role, action=action):
                     self.assertEqual(status != 404, allowed, f"{role} {action}: status {status}, table says {'allowed' if allowed else 'refused'}")
 
-    def test_uploading_is_checked_by_role_before_it_is_refused_for_shared_workspaces(self):
+    def test_uploading_is_checked_by_role_for_shared_workspaces(self):
         from APP.accounts import authz
         for role, user in self.everyone().items():
             status = self.client.post("/ingest/async", headers={**self.headers(user), "X-Citely-Workspace": self.TEAM},
-                                      files={"file": ("a.txt", b"hello", "text/plain")}).status_code
+                                      files={"file": ("a.txt", b"hello world " * 20, "text/plain")}).status_code
             with self.subTest(role=role):
-                self.assertEqual(status, 403 if "upload" in authz.CAPABILITIES.get(role, set()) else 404, role)
+                self.assertEqual(status, 202 if "upload" in authz.CAPABILITIES.get(role, set()) else 404, role)
+        self.wait_for_uploads()
 
     def test_every_action_a_route_declares_is_covered_by_the_matrix_so_a_new_one_cannot_slip_by(self):
         from tests.test_authz_routes import declared, every_route

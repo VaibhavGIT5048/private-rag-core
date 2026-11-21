@@ -413,6 +413,7 @@ def _refusal_parts(refused: "gateway.Refused", workspace_id: str, now: datetime 
         "in_progress": "This question is still being answered. Wait a moment, then try again.",
         "workspace_suspended": "This workspace is suspended, so it cannot ask or upload right now.",
         "workspace_closed": "This workspace is closed.",
+        "storage": f"This file would take you over your {refused.limit // (1024 * 1024)} MB storage. Remove a document or ask your workspace owner.",
     }.get(refused.key) or "This limit is reached for now. Try again later."
     body = {"detail": detail, "limit_key": refused.key, "retry_after_seconds": wait,
             "resets_at": resets.strftime("%Y-%m-%dT%H:%M:%SZ") if resets else None, "plan": db.workspace_plan_id(workspace_id) or "free"}
@@ -846,37 +847,62 @@ def create_app() -> FastAPI:
                              client_upload_id=client_upload_id, source="upload", destination=(space_id, folder_id))
 
     def _queue_ingest(request: Request, current_user, spool_path: str, filename: str, *, client_upload_id: str | None = None,
-                      source: str = "upload", destination: tuple[str | None, str | None] = (None, None)) -> IngestJobStatus:
-        """Checks limits, counts the upload, and queues the ingest of a file
-        already spooled to local disk. Takes ownership of spool_path."""
+                      source: str = "upload", destination: tuple[str | None, str | None] = (None, None)) -> IngestJobStatus | JSONResponse:
+        """Checks limits, counts the upload, reserves its storage and queues the ingest of a file
+        already spooled to local disk. Takes ownership of spool_path. The person who uploads (`owner_id`) and the workspace that
+        owns the document (`workspace`, the one authorized() bound for this request) are kept apart."""
         service = get_service(request)
         owner_id = current_user["id"]
+        workspace = db._ws(owner_id)
         limited = usage.is_limited(current_user)
         country = activity.country_of(ac.client_ip(request))
+        day = reservation_id = None
         try:
             if limited:
                 with open(spool_path, "rb") as fh:
                     _check_demo_document(current_user, fh.read(), filename)
             day = _reserve_or_429(current_user, usage.UPLOAD)
-        except BaseException:
-            os.unlink(spool_path)
+            if originals.ORIGINALS_ENABLED:
+                # Before the 202, so a full storage is a real 413 and not a job that fails later.
+                cap = usage.storage_limit_bytes(workspace, owner_id)
+                try:
+                    reservation_id = db.reserve_storage(workspace, "", os.path.getsize(spool_path), cap)
+                except db.StorageQuotaExceeded as exc:
+                    raise gateway.Refused("storage", str(exc), limit=cap) from exc
+            job, created = job_store.create_once(owner_id, filename, client_upload_id, usage_day=day, destination=destination,
+                                                 reservation_id=reservation_id)
+            if not created:
+                # A retry of an upload that already arrived: report that job, ingest nothing, and don't count it twice.
+                usage.release(current_user, usage.UPLOAD, day)
+                day = None
+                if reservation_id:
+                    db.release_reservation(reservation_id)
+                    reservation_id = None
+                os.unlink(spool_path)
+                return IngestJobStatus(**job.to_dict())
+        except BaseException as exc:
+            # Whatever stopped the request, nothing it took stays taken: the use, the reserved bytes, the spooled file.
+            try:
+                usage.release(current_user, usage.UPLOAD, day)
+            finally:
+                try:
+                    if reservation_id:
+                        db.release_reservation(reservation_id)
+                finally:
+                    os.unlink(spool_path)
+            if isinstance(exc, gateway.Refused):
+                status, body, headers = _refusal_parts(exc, workspace)
+                return JSONResponse(status_code=status, content=body, headers=headers)
             raise
-        job, created = job_store.create_once(owner_id, filename, client_upload_id, usage_day=day, destination=destination)
-        if not created:
-            # A retry of an upload that already arrived: report that job, ingest
-            # nothing, and don't count it twice.
-            usage.release(current_user, usage.UPLOAD, day)
-            os.unlink(spool_path)
-            return IngestJobStatus(**job.to_dict())
 
         def _run() -> None:
-            # A pool thread starts with no tenant: this job is for one user and sees only their rows.
-            with db.as_personal(owner_id):
+            # A pool thread starts with no tenant: this job is for one workspace, run as the person who uploaded.
+            with db.as_tenant(workspace, owner_id):
                 _ingest(job)
 
         def _ingest(job) -> None:
             if not job_store.mark(job.id, jobs.RUNNING):
-                # Already failed before a worker got to it (and its upload given back): nothing to do.
+                # Already failed before a worker got to it (and its upload and storage given back): nothing to do.
                 os.unlink(spool_path)
                 return
             work = usage.track()
@@ -885,6 +911,8 @@ def create_app() -> FastAPI:
                     payload = fh.read()
                 result = service.ingest(
                     owner_id=owner_id,
+                    workspace_id=workspace,
+                    reservation_id=reservation_id,
                     filename=filename,
                     raw_bytes=payload,
                     chunk_size=INGEST_CHUNK_SIZE,
@@ -898,6 +926,8 @@ def create_app() -> FastAPI:
             except Exception as exc:  # noqa: BLE001 — surfaced via job.error
                 logger.exception("ingest_job_failed", job_id=job.id)
                 usage.release(current_user, usage.UPLOAD, day, work)   # given back only if no paid work had started
+                if reservation_id:
+                    db.release_reservation(reservation_id)             # a no-op when ingest already gave it back
                 job_store.mark(job.id, jobs.FAILED, error=str(exc))
             else:
                 # Recorded after the job is marked done, and never able to fail it.

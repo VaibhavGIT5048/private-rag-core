@@ -717,7 +717,9 @@ TENANT_TABLES = ("documents", "answer_cache", "chat_turns", "annotations", "note
                  "storage_reservations", "evidence_files", "extraction_cache", "extraction_charges", "ingest_jobs",
                  "question_requests")
 # Where an upload is to land in the folder catalog, kept on the job so a reload cannot lose it (docs/EPIC3-3.1-DESIGN.md, section 16).
-_UPLOAD_DESTINATION = ("ALTER TABLE ingest_jobs ADD COLUMN space_id TEXT", "ALTER TABLE ingest_jobs ADD COLUMN folder_id TEXT")
+_UPLOAD_DESTINATION = ("ALTER TABLE ingest_jobs ADD COLUMN space_id TEXT", "ALTER TABLE ingest_jobs ADD COLUMN folder_id TEXT",
+                       # The storage reservation the upload holds, so every exit of the job can give it back (T3.2.6).
+                       "ALTER TABLE ingest_jobs ADD COLUMN reservation_id TEXT")
 _TENANT_MIGRATIONS = tuple(
     statement
     for table in TENANT_TABLES
@@ -795,6 +797,9 @@ _PG_CONSTRAINTS = (
     # ever inserts here with a plain INSERT, so dropping the old key cannot break it: uniqueness now comes from
     # idx_user_state_tenant_owner_key (tenant, owner, key).
     "ALTER TABLE user_state DROP CONSTRAINT IF EXISTS user_state_pkey",
+    # A document's owner_id is its creator, a plain "created by" with no foreign key (as for the catalog tables): removing a person
+    # must not remove or block what a team keeps (T3.2.6). The previous image only inserts and reads it, so this cannot break it.
+    "ALTER TABLE documents DROP CONSTRAINT IF EXISTS documents_owner_id_fkey",
 )
 
 
@@ -2059,10 +2064,30 @@ def delete_state(owner_id: str, key: str) -> bool:
 # --------------------------------------------------------------------------- #
 # Original files — storage ledger and lifecycle
 # --------------------------------------------------------------------------- #
+#
+# STATE DESIGN: a storage reservation (docs/EPIC3-3.2-DESIGN.md, 15.2 items 10 and 14)
+#   Owner:   the row in storage_reservations (bytes held for one upload) and the workspace's storage_ledger row, counted per
+#            WORKSPACE (tenant_id), never per uploader. A personal workspace's id is its user's id, so owner_id is filled with the
+#            workspace id and the previous image still reads the same row by owner_id.
+#   States:  reserved -> committed | released. Both end the reservation: its row is deleted in the same transaction that moves
+#            its bytes (reserved -> committed, or reserved -> gone); there is no row left to be in a third state.
+#   Moves:   reserve   = reserve_storage(): check committed + reserved + n <= cap and add the row, in one transaction under the
+#                        write lock (_immediate), so two uploads at once cannot both pass; the request calls it BEFORE the 202.
+#            commit    = _commit_reservation(), inside finish_ingest()'s transaction, together with the document turning ready.
+#            release   = release_reservation(): the failed ingest, a retried upload that found its job, the failed job.
+#   Guard:   the reservation row must exist (a second commit or release finds none and changes nothing); the cap check above.
+#   Exit if interrupted: the reservation is owned by its upload job (ingest_jobs.reservation_id). jobs.recover_interrupted and a
+#            job unfinished past JOB_STALE_SECONDS release it. One that has no job (the process died between reserving and
+#            creating the job) is released BY AGE: reserve_storage() first releases this workspace's reservations older than
+#            STORAGE_RESERVATION_TTL_SECONDS (longer than a job may live), through release_reservation().
+#   Retry key: the browser's client_upload_id names the job; a retry that finds its job releases the reservation it just took.
 
 class StorageQuotaExceeded(Exception):
     pass
 
+
+# A job lives at most jobs.JOB_STALE_SECONDS (2 h); a reservation older than this has no live owner.
+STORAGE_RESERVATION_TTL_SECONDS = 3 * 3600
 
 # Test seam: called between reading the ledger and writing the reservation,
 # so a test can widen that window and prove concurrent callers cannot both
@@ -2079,21 +2104,27 @@ def _immediate() -> Iterator[pg.Conn]:
         yield conn
 
 
-def storage_usage(owner_id: str) -> tuple[int, int]:
+def storage_usage(workspace_id: str) -> tuple[int, int]:
+    """(committed, reserved) bytes of one workspace (a person's id names their personal one)."""
     with _connect() as conn:
         row = conn.execute(
-            "SELECT committed, reserved FROM storage_ledger WHERE owner_id = ?", (owner_id,)
+            "SELECT committed, reserved FROM storage_ledger WHERE tenant_id = ?", (workspace_id,)
         ).fetchone()
     return (row["committed"], row["reserved"]) if row else (0, 0)
 
 
-def reserve_storage(owner_id: str, document_id: str, nbytes: int, cap: int) -> str:
-    """Reserve `nbytes` before writing anything. Raises StorageQuotaExceeded."""
+def reserve_storage(workspace_id: str, document_id: str, nbytes: int, cap: int) -> str:
+    """Reserve `nbytes` of the workspace's storage before writing anything. Raises StorageQuotaExceeded. `document_id` is ''
+    when the upload has no document yet (the request reserves before its job exists)."""
+    release_stale_reservations(workspace_id)
     reservation_id = _new_id()
     with _immediate() as conn:
-        conn.execute("INSERT OR IGNORE INTO storage_ledger (owner_id) VALUES (?)", (owner_id,))
+        # A team's row is made by no member (its owner_id is the team's id, not the acting user's): service mode, every statement
+        # below names the workspace.
+        _service_in(conn)
+        conn.execute("INSERT OR IGNORE INTO storage_ledger (owner_id, tenant_id) VALUES (?, ?)", (workspace_id, workspace_id))
         row = conn.execute(
-            "SELECT committed, reserved FROM storage_ledger WHERE owner_id = ?", (owner_id,)
+            "SELECT committed, reserved FROM storage_ledger WHERE tenant_id = ?", (workspace_id,)
         ).fetchone()
         if _reserve_window_hook is not None:
             _reserve_window_hook()
@@ -2101,10 +2132,10 @@ def reserve_storage(owner_id: str, document_id: str, nbytes: int, cap: int) -> s
             raise StorageQuotaExceeded(
                 f"Storing this file would exceed your {cap // (1024 * 1024)} MB storage limit."
             )
-        conn.execute("UPDATE storage_ledger SET reserved = reserved + ? WHERE owner_id = ?", (nbytes, owner_id))
+        conn.execute("UPDATE storage_ledger SET reserved = reserved + ? WHERE tenant_id = ?", (nbytes, workspace_id))
         conn.execute(
-            "INSERT INTO storage_reservations (id, owner_id, document_id, bytes, created_at) VALUES (?, ?, ?, ?, ?)",
-            (reservation_id, owner_id, document_id, nbytes, _now()),
+            "INSERT INTO storage_reservations (id, owner_id, tenant_id, document_id, bytes, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (reservation_id, workspace_id, workspace_id, document_id, nbytes, _now()),
         )
     return reservation_id
 
@@ -2112,15 +2143,25 @@ def reserve_storage(owner_id: str, document_id: str, nbytes: int, cap: int) -> s
 def release_reservation(reservation_id: str) -> None:
     with _immediate() as conn:
         row = conn.execute(
-            "SELECT owner_id, bytes FROM storage_reservations WHERE id = ?", (reservation_id,)
+            "SELECT tenant_id, bytes FROM storage_reservations WHERE id = ?", (reservation_id,)
         ).fetchone()
         if row is None:
             return
         conn.execute(
-            "UPDATE storage_ledger SET reserved = MAX(0, reserved - ?) WHERE owner_id = ?",
-            (row["bytes"], row["owner_id"]),
+            "UPDATE storage_ledger SET reserved = MAX(0, reserved - ?) WHERE tenant_id = ?",
+            (row["bytes"], row["tenant_id"]),
         )
         conn.execute("DELETE FROM storage_reservations WHERE id = ?", (reservation_id,))
+
+
+def release_stale_reservations(workspace_id: str) -> None:
+    """The age exit: releases this workspace's reservations older than STORAGE_RESERVATION_TTL_SECONDS, each through
+    release_reservation (the one release move)."""
+    with _connect() as conn:
+        stale = conn.execute("SELECT id FROM storage_reservations WHERE tenant_id = ? AND created_at < ?",
+                             (workspace_id, _later(-STORAGE_RESERVATION_TTL_SECONDS))).fetchall()
+    for row in stale:
+        release_reservation(row["id"])
 
 
 def finish_ingest(
@@ -2165,13 +2206,13 @@ def finish_ingest(
 
 def _commit_reservation(conn: pg.Conn, reservation_id: str) -> None:
     row = conn.execute(
-        "SELECT owner_id, bytes FROM storage_reservations WHERE id = ?", (reservation_id,)
+        "SELECT tenant_id, bytes FROM storage_reservations WHERE id = ?", (reservation_id,)
     ).fetchone()
     if row is None:
         return
     conn.execute(
-        "UPDATE storage_ledger SET reserved = MAX(0, reserved - ?), committed = committed + ? WHERE owner_id = ?",
-        (row["bytes"], row["bytes"], row["owner_id"]),
+        "UPDATE storage_ledger SET reserved = MAX(0, reserved - ?), committed = committed + ? WHERE tenant_id = ?",
+        (row["bytes"], row["bytes"], row["tenant_id"]),
     )
     conn.execute("DELETE FROM storage_reservations WHERE id = ?", (reservation_id,))
 
@@ -3083,7 +3124,9 @@ def delete_user_rows(user_id: str) -> None:
         for table in _PERSONAL_CATALOG_TABLES:
             conn.execute(f"DELETE FROM {table} WHERE tenant_id = ?", (user_id,))
         for table in _OWNER_TABLES:
-            conn.execute(f"DELETE FROM {table} WHERE owner_id = ?", (user_id,))
+            # Documents are deleted by WORKSPACE: a team's documents the person created stay with the team (a removed member's
+            # content stays); only their personal workspace's go.
+            conn.execute(f"DELETE FROM {table} WHERE {'tenant_id' if table == 'documents' else 'owner_id'} = ?", (user_id,))
         for table in _USER_TABLES:
             conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
         canonical = canonical_email(user["email"])

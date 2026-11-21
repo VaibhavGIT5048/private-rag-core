@@ -213,7 +213,24 @@ class RAGService:
         return [vectors[text] for text in texts]
 
     def ingest(self, owner_id: str, filename: str, raw_bytes: bytes, chunk_size: int, chunk_overlap: int, quality_threshold: float,
-               max_pages: int | None = None, destination: tuple[str | None, str | None] | None = None) -> IngestResponse:
+               max_pages: int | None = None, destination: tuple[str | None, str | None] | None = None,
+               workspace_id: str | None = None, reservation_id: str | None = None) -> IngestResponse:
+        """`owner_id` is the person who uploads (the document's creator); `workspace_id` is the workspace that owns it and is the
+        key its files, index and storage are filed under (the creator's own personal workspace when not given).
+        `reservation_id` is storage the caller already reserved before queueing the job: ingest commits it when the document
+        is ready and releases it on any failure; without one, ingest checks and reserves the storage itself."""
+        try:
+            return self._ingest(owner_id, workspace_id or owner_id, filename, raw_bytes, chunk_size, chunk_overlap, quality_threshold,
+                                max_pages, destination, reservation_id)
+        except BaseException:
+            if reservation_id:
+                db.release_reservation(reservation_id)       # a no-op when the failure already released it
+            raise
+
+    def _ingest(self, creator_id: str, owner_id: str, filename: str, raw_bytes: bytes, chunk_size: int, chunk_overlap: int,
+                quality_threshold: float, max_pages: int | None, destination: tuple[str | None, str | None] | None,
+                reservation_id: str | None) -> IngestResponse:
+        # From here `owner_id` is the WORKSPACE: the key everything is filed under. `creator_id` is the person.
         # Per-stage timings, same rationale as answer()'s query_timings: "large
         # files are slow" isn't actionable on its own — OCR-bound and
         # embedding-bound documents need completely different fixes, and
@@ -230,12 +247,12 @@ class RAGService:
 
         # Fail fast, before paying for parsing and embedding, when the original
         # clearly cannot be stored. The binding check is the reservation below.
-        if originals.ORIGINALS_ENABLED:
+        if originals.ORIGINALS_ENABLED and reservation_id is None:
+            storage_cap = usage.storage_limit_bytes(owner_id, creator_id)
             committed, reserved = db.storage_usage(owner_id)
-            if committed + reserved + len(raw_bytes) > usage.storage_limit_bytes():
+            if committed + reserved + len(raw_bytes) > storage_cap:
                 raise db.StorageQuotaExceeded(
-                    f"Storing this file would exceed your "
-                    f"{usage.storage_limit_bytes() // (1024 * 1024)} MB storage limit."
+                    f"Storing this file would exceed your {storage_cap // (1024 * 1024)} MB storage limit."
                 )
 
         ooxml_guard.preflight(raw_bytes, filename)       # before any parser or inspection opens an archive
@@ -297,18 +314,16 @@ class RAGService:
             final_version = extraction_version(page_texts)
             for chunk in retrieval_chunks:
                 chunk.metadata["extraction_version"] = final_version
-        document_id = db.create_document(owner_id, filename, pages=len(page_texts), status="ingesting")
-        reservation_id: str | None = None
+        document_id = db.create_document(creator_id, filename, pages=len(page_texts), status="ingesting", tenant_id=owner_id)
         original: dict[str, Any] = {"original_path": None, "original_bytes": None,
                                     "original_sha256": None, "original_extraction_version": None}
         try:
             if inventory is not None:
                 from APP.extraction.inventory import persist
-                persist(owner_id, document_id, raw_bytes, filename, inventory, retrieval_chunks)
+                persist(owner_id, document_id, raw_bytes, filename, inventory, retrieval_chunks, creator=creator_id)
             if originals.ORIGINALS_ENABLED:
-                reservation_id = db.reserve_storage(
-                    owner_id, document_id, len(raw_bytes), usage.storage_limit_bytes()
-                )
+                if reservation_id is None:
+                    reservation_id = db.reserve_storage(owner_id, document_id, len(raw_bytes), storage_cap)
                 path = originals.write_atomic(
                     document_index_dir(owner_id, document_id), originals.extension_of(filename), raw_bytes
                 )
@@ -337,7 +352,7 @@ class RAGService:
             raise
 
         # After the document is saved, so a tagging problem can never cost the upload.
-        tag = self.categorize_document(owner_id, document_id, filename, page_texts)
+        tag = self.categorize_document(creator_id, document_id, filename, page_texts)
         _mark("categorize_ms")
 
         logger.info(
