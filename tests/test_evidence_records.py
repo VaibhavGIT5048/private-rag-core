@@ -287,7 +287,7 @@ class FakeOcr:
         return {"text": "Revenue 10 12 14", "provenance": "ocr", "content_type": "text", "extractor": self.version, "confidence": None, "pages": 1}
 
 
-class WorkerTest(Base):
+class WorkerFixture(Base):
     def setUp(self):
         super().setUp()
         self.service.backfill_evidence(self.owner, self.document)
@@ -314,6 +314,8 @@ class WorkerTest(Base):
         with db._connect() as conn:
             return [dict(r) for r in conn.execute("SELECT state, reserved, actual FROM extraction_charges ORDER BY created")]
 
+
+class WorkerTest(WorkerFixture):
     def test_a_picture_is_read_charged_once_recorded_and_waits_to_be_published(self):
         self.queue()
         provider = FakeOcr()
@@ -361,7 +363,7 @@ class WorkerTest(Base):
         self.assertEqual(self.charges(), [])
 
 
-class PublishTest(Base):
+class PublishFixture(Base):
     def setUp(self):
         super().setUp()
         import pickle
@@ -392,6 +394,8 @@ class PublishTest(Base):
             self.service.publish_evidence(self.owner, self.document)
         return built
 
+
+class PublishTest(PublishFixture):
     def test_the_picture_text_is_indexed_beside_the_untouched_native_chunks_then_the_revision_is_published(self):
         before = dict(self.native.metadata)
         built = self.publish()
@@ -528,7 +532,7 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class RepeatedPictureTest(PublishTest):
+class RepeatedPictureTest(PublishFixture):
     def test_a_logo_on_every_slide_is_indexed_once_and_remembers_where_else_it_appears(self):
         for page in (2, 3, 4):
             region = store.add_region(self.document, "v", {"format": "pptx", "page": page, "slide_index": page - 1, "shape_id": 7, "box": [0, 0, 0.1, 0.1]},

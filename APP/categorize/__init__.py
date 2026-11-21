@@ -141,7 +141,9 @@ def ask_chat_model(filename: str, text: str, chat_provider) -> str:
 def categorize(filename: str, text: str, chat_provider=None):
     """A Categorization from Jev first, the chat model as fallback. None when no classifier could answer (outage,
     timeout, rate limit: retry later); UNASSIGNABLE when a classifier answered and none could name a category.
-    Never raises: every failure is logged with its reason."""
+    Propagates a policy refusal when there is no usable Jev result."""
+    from APP.ai import gateway
+
     api_key = os.getenv("TYPESAFE_API_KEY", "").strip()
     jev_guess: tuple[str, float] | None = None
     unassignable = outage = False
@@ -165,6 +167,9 @@ def categorize(filename: str, text: str, chat_provider=None):
         except Unassignable as exc:
             unassignable = True
             logger.warning("categorize_fallback_unassignable", extension=Path(filename).suffix.lower(), error=str(exc))
+        except gateway.Refused:
+            if jev_guess is None:
+                raise
         except Exception as exc:  # noqa: BLE001 — logged; the upload must still succeed
             outage = True
             logger.warning("categorize_fallback_failed", extension=Path(filename).suffix.lower(), error=str(exc))

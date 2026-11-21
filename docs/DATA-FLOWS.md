@@ -32,18 +32,28 @@ drift quietly. What the code cannot show (a provider's own retention) is marked 
 ## Question
 
 1. **Browser** sends the question, chosen document ids and selected workspace to `POST /query` or `/query/stream`.
-2. **API** authorizes the workspace and documents, claims the browser's question id when present and reserves points from the
-   workspace allowance. It looks in `answer_cache`, then embeds the question with Cloudflare Workers AI and searches Qdrant
+2. **API** authorizes the workspace and documents and claims the browser's question id. Redis can locate an exact grounded
+   repeat for the same actor, conversation and document revisions before paid admission. Redis keeps a turn reference and
+   PostgreSQL returns the saved answer and its sources. A hit saves a fresh turn without a
+   model call, embedding, or point charge. For a miss, the API reserves points from the workspace allowance. It looks in `answer_cache`, then embeds the question with Cloudflare Workers AI and searches Qdrant
    for that workspace's chunks. A named retry can return the saved answer from `question_requests`.
 3. **Chat model.** The question and the retrieved chunks go to Azure OpenAI (gpt-5-mini, UAE North) in prod and
    dev. If no Azure key is set the code falls back to OpenAI directly (`OPENAI_API_KEY`); neither environment
-   sets it.
+   sets it. With an Azure pilot configured, the gateway reserves estimated spend before each Azure dispatch and
+   settles against the provider's reported tokens. The Azure price profile keeps the source rates and the pilot has separate
+   daily and calendar-month monetary ceilings. The reports group provider spend with the question or classification that incurred it.
 4. The answer and its sources are stored in `chat_turns` (question, answer, sources) and `answer_cache`, and
    streamed back. The activity log (`events`) records the type of event, the user, country and timezone, never the
    question or the file name.
 5. The gateway settles the reservation using the measured chat tokens and records measured embedding usage separately. The
    workspace allowance endpoint returns the caller's own usage percentages and resource totals. The admin ledger endpoint
    returns aggregate units, token counts, points and estimated costs to the site admin.
+
+## Upgrade feedback
+
+The signed-in workspace sends the submission ID and feedback to the server. The server stores an Activity event once per
+actor and submission ID. The Admin Activity filter shows Upgrade feedback. The modal confirms after the server saves the
+submission.
 
 ## Deletion
 

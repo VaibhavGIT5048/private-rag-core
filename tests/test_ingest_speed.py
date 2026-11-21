@@ -82,7 +82,7 @@ class UploadTest(unittest.TestCase):
         self.assertEqual((client.attempts, sorted(client.uploaded)), (1, list(range(10))))
 
 
-class SetupOncePerProcessTest(unittest.TestCase):
+class CollectionFixture(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -99,6 +99,8 @@ class SetupOncePerProcessTest(unittest.TestCase):
         vector_store.build_hybrid_indices(chunks, document_id=document, owner_id="o", vectors=[[0.1, 0.2], [0.3, 0.4]],
                                           embeddings=Mock(), client=client)
 
+
+class SetupOncePerProcessTest(CollectionFixture):
     def test_the_collection_and_its_indexes_are_checked_on_the_first_upload_only(self):
         client = Mock()
         client.collection_exists.return_value = True
@@ -175,7 +177,7 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class CollectionRemovedWhileRunningTest(SetupOncePerProcessTest):
+class CollectionRemovedWhileRunningTest(CollectionFixture):
     def test_a_collection_that_vanished_after_being_confirmed_is_recreated_and_the_upload_succeeds(self):
         client = Mock()
         client.collection_exists.side_effect = [True, False]                    # confirmed once; gone by the time we look again

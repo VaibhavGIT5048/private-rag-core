@@ -1,7 +1,7 @@
 import {test, expect, Page} from '@playwright/test';
 import {mockApi, signedIn} from './mock-api';
 
-// Story 3.2, T3.2.7 (workspace page): the allowance panel, every limit refusal, the Upgrade placeholder.
+// Story 3.2, T3.2.7 (workspace page): the allowance panel, every limit refusal, the Upgrade feedback form.
 // The server side is GET /workspace/allowance and the refusal body of docs/EPIC3-3.2-API.md.
 
 const inHours = (h: number) => new Date(Date.now() + h * 3600_000 - 20_000).toISOString();   // 20 s short, so "9h" holds for a slow test
@@ -167,17 +167,17 @@ test.describe('the allowance panel', () => {
 test.describe('limits that stop a question', () => {
   test.beforeEach(async ({page}) => { await signedIn(page); });
 
-  test('100% of today disables the composer with the reason and nothing is sent', async ({page}) => {
+  test('100% of today still allows a repeat and explains the limit', async ({page}) => {
     const api = await mockApi(page, {allowance: allowance({questions: {day: {used_percent: 100, resets_at: inHours(9)}, week: {used_percent: 55, resets_at: inHours(72)}}})});
     await page.goto('studio.html?space=org');
     await expect(rowOf(page, 'Today')).toHaveClass(/is-full/);
     await openDoc(page);
-    await expect(page.locator('#message-input')).toBeDisabled();
-    await expect(page.locator('#message-input')).toHaveAttribute('placeholder', "You've reached today's question limit. It resets in 9h.");
+    await expect(page.locator('#message-input')).toBeEnabled();
     await expect(page.locator('#message-input')).toHaveAttribute('aria-describedby', 'q-why');
-    await expect(page.locator('#q-why')).toHaveText("You've reached today's question limit. It resets in 9h.");
-    await expect(page.locator('.dx-send')).toBeDisabled();
-    expect(api.log.filter(r => r.path.startsWith('/query'))).toHaveLength(0);
+    await expect(page.locator('#q-why')).toContainText("You've reached today's question limit.");
+    await expect(page.locator('#q-why')).toContainText('saved answer');
+    await ask(page, 'What is in this document?');
+    await expect.poll(() => api.log.filter(r => r.path.startsWith('/query')).length).toBe(1);
   });
 
   test('100% of this week says so', async ({page}) => {
@@ -185,7 +185,7 @@ test.describe('limits that stop a question', () => {
     await page.goto('studio.html?space=org');
     await openDoc(page);
     await expect(page.locator('#q-why')).toContainText("You've reached this week's question limit. It resets on");
-    await expect(page.locator('#message-input')).toBeDisabled();
+    await expect(page.locator('#message-input')).toBeEnabled();
   });
 
   test('a healthy composer shows the two percentages and nothing else', async ({page}) => {
@@ -240,14 +240,14 @@ test.describe('limits that stop a question', () => {
     await expect(rowOf(page, 'Today')).toContainText('18%');
   });
 
-  test("a daily limit refusal shows the server's words and locks the composer", async ({page}) => {
+  test("a daily limit refusal shows the server's words and keeps repeats available", async ({page}) => {
     await mockApi(page, {allowance: allowance(), queryRefusal: {body: refusal('credits_per_day', "You've reached today's question limit. It resets at 00:00.", {retry_after_seconds: 23400, resets_at: inHours(6.5)}), headers: {'Retry-After': '23400'}}});
     await page.goto('studio.html?space=org');
     await openDoc(page);
     await ask(page);
-    await expect(page.locator('#q-why')).toHaveText("You've reached today's question limit. It resets at 00:00.");
+    await expect(page.locator('#q-why')).toContainText("You've reached today's question limit. It resets at 00:00.");
     await expect(page.locator('#q-why')).toHaveAttribute('role', 'status');
-    await expect(page.locator('#message-input')).toBeDisabled();
+    await expect(page.locator('#message-input')).toBeEnabled();
     await expect(page.locator('#message-input')).toHaveValue('One more question');
   });
 
@@ -283,7 +283,7 @@ test.describe('limits that stop a question', () => {
     await expect(page.locator('#messages')).toContainText('The review expects demand to hold steady');
     await expect(page.locator('#messages .partial-tag')).toHaveText('Incomplete answer');
     await expect(page.locator('#messages')).toContainText('Ask anything about');   // the chat itself is still there
-    await expect(page.locator('#message-input')).toBeDisabled();
+    await expect(page.locator('#message-input')).toBeEnabled();
     await expect(page.locator('#message-input')).toHaveValue('Summarize the outlook.');
   });
 
@@ -303,8 +303,8 @@ test.describe('limits that stop a question', () => {
     await page.goto('studio.html?space=org');
     await openDoc(page);
     await ask(page);
-    await expect(page.locator('#q-why')).toHaveText("You've reached today's question limit. It resets at 00:00.");
-    await expect(page.locator('#message-input')).toBeDisabled();
+    await expect(page.locator('#q-why')).toContainText("You've reached today's question limit. It resets at 00:00.");
+    await expect(page.locator('#message-input')).toBeEnabled();
     await expect(page.locator('#message-input')).toBeEnabled({timeout: 8000});
     await expect(page.locator('#q-why')).not.toContainText('question limit');
     await expect(page.locator('#message-input')).toHaveValue('One more question');
@@ -400,26 +400,29 @@ test.describe('limits that stop an upload', () => {
   });
 });
 
-test.describe('Upgrade is a placeholder', () => {
+test.describe('Upgrade feedback', () => {
   test.beforeEach(async ({page}) => { await signedIn(page); });
 
-  test('the panel Upgrade opens a coming-soon dialog with no payment fields and no request, and focus comes back', async ({page}) => {
+  test('the panel captures feedback only on submit and returns focus on close', async ({page}) => {
     const api = await mockApi(page, {allowance: allowance()});
     await page.goto('studio.html?space=org');
     const button = panel(page).getByRole('button', {name: 'Upgrade'});
     await button.click();
     const dialog = page.locator('#modal');
-    await expect(dialog).toBeVisible();
     await expect(dialog.getByRole('heading', {name: 'Paid plans are coming soon'})).toBeVisible();
-    await expect(dialog.locator('input, select, textarea')).toHaveCount(0);
-    await expect(dialog).not.toContainText(/card number|cvv|\$|€|£/i);
-    await expect(dialog.getByRole('button', {name: 'Close'}).first()).toBeFocused();
-    const before = api.log.length;
-    await page.waitForTimeout(300);
-    expect(api.log.length).toBe(before);                                      // opening and looking sends nothing
+    const feedback = dialog.getByRole('textbox', {name: 'What would make a paid plan useful to you?'});
+    await expect(feedback).toBeFocused();
+    expect(api.log.filter(r => r.path === '/workspace/upgrade-feedback')).toHaveLength(0);
+    await feedback.fill('I would like a bigger project library.');
+    await dialog.getByRole('button', {name: 'Send feedback'}).click();
+    await expect(dialog.getByRole('status')).toHaveText('Thanks. Your feedback was saved.');
+    expect(api.log.filter(r => r.path === '/workspace/upgrade-feedback')).toMatchObject([{
+      method: 'POST',
+      body: {submission_id: expect.stringMatching(/^[a-f0-9-]{36}$/), feedback: 'I would like a bigger project library.'},
+    }]);
     await page.keyboard.press('Escape');
     await expect(dialog).not.toBeVisible();
-    await expect(panel(page).getByRole('button', {name: 'Upgrade'})).toBeFocused();
+    await expect(button).toBeFocused();
   });
 
   test('the Billing tab shows the plan, what it includes, the panel and the same Upgrade', async ({page}) => {
@@ -428,13 +431,13 @@ test.describe('Upgrade is a placeholder', () => {
     await page.locator('[data-view="settings"]').click();
     await page.locator('[data-settings-tab="Billing"]').click();
     const billing = page.locator('.settings-panel');
-    await expect(billing).toContainText('Paid plans are coming soon');
+    await expect(billing).toContainText('Paid plans · Coming soon');
     await expect(billing.locator('.plan-chip')).toHaveText('Free plan');
     await expect(billing.locator('dl.plan-limits')).toContainText('Documents');
     await expect(billing.locator('dl.plan-limits')).toContainText('300');
     await expect(billing.locator('section.allow')).toBeVisible();
     await billing.locator('#billing-upgrade').click();
     await expect(page.locator('#modal').getByRole('heading', {name: 'Paid plans are coming soon'})).toBeVisible();
-    await expect(page.locator('#modal').locator('input')).toHaveCount(0);
+    await expect(page.locator('#modal').getByRole('textbox', {name: 'What would make a paid plan useful to you?'})).toBeVisible();
   });
 });

@@ -239,7 +239,7 @@ class TheAllowanceRefuses(Metering):
         earlier = datetime.fromtimestamp(allowance.windows()["day_start"].timestamp() - 86400, tz=timezone.utc)
         if earlier < allowance.windows()["week_start"]:
             self.skipTest("today is the first day of the week: no earlier day to spend on")
-        db.ledger_adjust(self.member["id"], feature="question", units=1, credits=790, reason="test spend", key="week-spend", now=earlier)
+        db.ledger_adjust(self.member["id"], feature="question", units=1, credits=800, reason="test spend", key="week-spend", now=earlier)
         r = self.ask()
         self.assertEqual(r.status_code, 429)
         self.assertEqual((r.json()["limit_key"], r.headers["X-Citely-Limit"]), ("credits_per_week", "credits_per_week"))
@@ -256,10 +256,12 @@ class TheAllowanceRefuses(Metering):
         self.assertEqual((done[0]["reserved_credits"], done[0]["charged_credits"]), (60, 60))
         self.assertEqual(self.charged(), 400)
 
-    def test_with_less_than_the_floor_left_the_question_is_refused(self):
+    def test_a_final_answer_cannot_charge_more_than_the_remaining_points(self):
         self.spend(380)
+        self.assertEqual(self.ask().status_code, 200)
+        self.assertEqual(self.questions()[0]["charged_credits"], 20)
         self.assertEqual(self.ask().status_code, 429)
-        self.assertEqual(self.service.answer.call_count, 0)
+        self.assertEqual(self.service.answer.call_count, 1)
 
     def test_the_stream_route_refuses_with_an_http_429_before_streaming(self):
         self.spend(400)

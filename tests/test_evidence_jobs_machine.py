@@ -16,10 +16,10 @@ from unittest.mock import patch
 
 from APP import db
 from APP.extraction import store, worker
-from tests.test_evidence_records import FakeOcr, WorkerTest
+from tests.test_evidence_records import FakeOcr, WorkerFixture
 
 
-class EvidenceJobMachineTest(WorkerTest):
+class EvidenceJobMachineTest(WorkerFixture):
     def job(self):
         with db._connect() as conn:
             return dict(conn.execute("SELECT j.id, j.state, j.error, r.state AS region_state, j.updated FROM evidence_jobs j "

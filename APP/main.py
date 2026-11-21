@@ -38,10 +38,10 @@ from APP.accounts import email_policy, presence, usage
 from APP.ops.health import DependencyMonitor
 from APP import catalog_api
 from APP.accounts import allowance, authz, entitlements
-from APP.ai import credits, embedding_meter, gateway, meter
+from APP.ai import azure_cost, credits, embedding_meter, gateway, meter
 from APP.accounts.authz import authorized
 from APP.accounts.demo_access import DemoRequest, deliver_demo_request, notify_admin_of_pending_account
-from APP.rag import originals
+from APP.rag import answer_cache, originals
 from APP.rag.evidence import LIMITED_CONTEXT, UNVERIFIED_ANSWER
 import shutil
 import tempfile
@@ -64,6 +64,7 @@ from APP.schemas import (
     DocumentSummary,
     GoogleOAuthCallbackRequest,
     HealthStatus,
+    UpgradeFeedbackRequest,
     PresenceSignal,
     LoginCodeRequest,
     LoginCodeResendRequest,
@@ -395,7 +396,7 @@ def _refusal_parts(refused: "gateway.Refused", workspace_id: str, now: datetime 
     now = now or datetime.now(timezone.utc)
     windows = allowance.windows(now)
     wait = max(0, int(refused.retry_after_seconds or 0))
-    if refused.key in ("credits_per_day", "uploads_per_day", "questions_per_document"):
+    if refused.key in ("credits_per_day", "uploads_per_day", "questions_per_document", "azure_daily_budget"):
         resets = windows["day_reset"]
     elif refused.key == "credits_per_week":
         resets = windows["week_reset"]
@@ -421,6 +422,8 @@ def _refusal_parts(refused: "gateway.Refused", workspace_id: str, now: datetime 
         "max_upload_mb": f"Files can be up to {refused.limit} MB on your plan. This one is bigger.",
         "max_pages_per_document": f"Documents can have up to {refused.limit} pages on your plan. This one has {refused.used}.",
     }.get(refused.key) or "This limit is reached for now. Try again later."
+    if refused.key in azure_cost.BUDGET_KEYS:
+        detail = str(refused)
     body = {"detail": refused.public_detail or detail, "limit_key": refused.key, "retry_after_seconds": wait,
             "resets_at": resets.strftime("%Y-%m-%dT%H:%M:%SZ") if resets else None, "plan": db.workspace_plan_id(workspace_id) or "free"}
     headers = {"X-Citely-Limit": refused.key, **({"Retry-After": str(wait)} if wait else {})}
@@ -428,13 +431,13 @@ def _refusal_parts(refused: "gateway.Refused", workspace_id: str, now: datetime 
 
 
 def _open_question(workspace_id: str, user_id: str, request_key: str, document_ids: tuple, site_limited: bool):
-    """Reserves a question in the gateway (up to the ceiling, shrinking to what is left but not below the floor). Returns the
+    """Reserves a question in the gateway (up to the ceiling, shrinking to any positive balance). Returns the
     entered context manager and its call; raises gateway.Refused before anything is reserved. A retry of the same request
     after a failure is its own attempt (the next call_seq): the question claim lets only one attempt run at a time."""
     attempt = db.ledger_attempts(workspace_id, request_key)
     ctx = gateway.Context(workspace_id, user_id, request_key, attempt, document_ids=tuple(sorted(document_ids)))
     manager = gateway.call(ctx, "question", points=credits.CEILING,
-                           min_points=credits.FLOOR, ttl_seconds=QUESTION_RESERVATION_SECONDS, site_limited=site_limited)
+                           min_points=1, ttl_seconds=QUESTION_RESERVATION_SECONDS, site_limited=site_limited)
     return manager, manager.__enter__()
 
 
@@ -505,17 +508,21 @@ def _record_question_embedding(call: "gateway.Call", embedded: "embedding_meter.
         logger.exception("question_embedding_not_recorded", request_id=entry["request_id"])
 
 
-def _answer_metered(manager, call, answer, *args, byo: bool = False):
+def _answer_metered(manager, call, answer, *args, byo: bool = False, repeat=None):
     """Runs the answer with a usage meter, inside the question's reservation, and closes the reservation on every path."""
     used = meter.start()
     used.byo = byo
     try:
         usage.track(on_paid=call.paid)
-        with embedding_meter.watch() as embedded:       # the question's own embedding reports here, on this thread
+        with azure_cost.scope(call.entry['workspace_id'], call.entry['user_id'], 'question'), embedding_meter.watch() as embedded:       # the question's own embedding reports here, on this thread
             try:
                 response = answer(*args)
-            except BaseException:
-                if used.records or used.byo:
+            except BaseException as exc:
+                if isinstance(exc, gateway.Refused) and exc.key in azure_cost.BUDGET_KEYS:
+                    totals = used.totals(meter.PURPOSES)
+                    call.settle(input_tokens=totals.prompt_tokens, output_tokens=totals.completion_tokens,
+                                charged_points=0, measured=totals.measured)
+                elif used.records or used.byo:
                     _record_question(call, used)
                 raise
             else:
@@ -526,6 +533,8 @@ def _answer_metered(manager, call, answer, *args, byo: bool = False):
         manager.__exit__(type(exc), exc, exc.__traceback__)
         raise
     manager.__exit__(None, None, None)
+    if repeat is not None:
+        repeat.save(response)
     return response
 
 
@@ -781,6 +790,17 @@ def create_app() -> FastAPI:
     def workspace_allowance(current_user=Depends(get_current_user)) -> dict:
         """The allowance of the workspace this request acts in (docs/EPIC3-3.2-API.md): percentages and held counts, never points."""
         return allowance.snapshot(db._ws(current_user["id"]))
+
+    @app.post("/workspace/upgrade-feedback", dependencies=[Depends(authorized("list_documents"))])
+    @limiter.limit("8/hour")
+    def upgrade_feedback(request: Request, payload: UpgradeFeedbackRequest, current_user=Depends(get_current_user)) -> dict:
+        feedback = payload.feedback.strip()
+        if not feedback or "\0" in feedback:
+            raise HTTPException(status_code=422, detail="Enter feedback to send.")
+        user_id = current_user["id"]
+        if not db.save_upgrade_feedback(user_id, db._ws(user_id), str(payload.submission_id), feedback):
+            raise HTTPException(status_code=409, detail="This submission has already been saved.")
+        return {"saved": True}
 
     @app.get("/me/usage")
     def my_usage(current_user=Depends(get_current_user)) -> dict:
@@ -1130,6 +1150,28 @@ def create_app() -> FastAPI:
         if payload.client_question_id is not None:
             db.finish_question(current_user["id"], payload.client_question_id, response.model_dump_json())
 
+    def _repeat_answer(payload: QueryRequest, current_user, provider_key: str | None):
+        user_id = current_user["id"]
+        try:
+            repeat = answer_cache.Repeat(user_id, payload, enabled=not provider_key, timeout=QUESTION_RESERVATION_SECONDS)
+            if repeat.busy:
+                raise HTTPException(status_code=409, detail="This question is still being answered. Try again shortly.")
+            if repeat.answer is not None:
+                if not authz.authorize(user_id, "ask", tenant_id=db._ws(user_id)).allowed:
+                    raise HTTPException(status_code=404, detail="Not found")
+                _require_owned_documents(payload, current_user)
+                # A duplicate is its own turn. A retry returns the turn that already exists.
+                answer = repeat.answer
+                sources = json.dumps([source.model_dump() for source in answer.sources])
+                turn = db.create_chat_turn(payload.document_id, user_id, payload.question, answer.answer, sources,
+                                           conversation_id=payload.conversation_id, client_question_id=payload.client_question_id)
+                repeat.answer = answer.model_copy(update={"turn_id": turn})
+                _remember_answer(payload, current_user, repeat.answer)
+        except BaseException:
+            _forget_question(payload, current_user)
+            raise
+        return repeat
+
     async def _refusal_response(refused: gateway.Refused, workspace: str) -> JSONResponse:
         status, body, headers = await asyncio.to_thread(_refusal_parts, refused, workspace)
         return JSONResponse(status_code=status, content=body, headers=headers)
@@ -1152,18 +1194,25 @@ def create_app() -> FastAPI:
         service = get_service(request)
         await asyncio.to_thread(_require_owned_documents, payload, current_user)
         replay = await asyncio.to_thread(_claim_question, payload, current_user)
+        repeat = None
+        if replay is None:
+            repeat = await asyncio.to_thread(_repeat_answer, payload, current_user, x_openai_api_key)
+            replay = repeat.answer
         if replay is not None:
             return replay.model_copy(update={"request_id": getattr(request.state, "request_id", replay.request_id)})
         workspace, request_key = db._ws(current_user["id"]), _question_key(current_user["id"], payload)   # the workspace authorized('ask') bound
         try:
             manager, call = await asyncio.to_thread(_open_question, workspace, current_user["id"], request_key,
                                                    {payload.document_id, *payload.document_ids}, usage.is_limited(current_user))
-        except gateway.Refused as refused:
+        except BaseException as exc:
+            await asyncio.to_thread(repeat.close)
             await asyncio.to_thread(_forget_question, payload, current_user)
-            return await _refusal_response(refused, workspace)
+            if isinstance(exc, gateway.Refused):
+                return await _refusal_response(exc, workspace)
+            raise
         try:
             response = await asyncio.to_thread(_answer_metered, manager, call, service.answer, current_user["id"], payload,
-                                               x_openai_api_key, byo=bool(x_openai_api_key))
+                                               x_openai_api_key, byo=bool(x_openai_api_key), repeat=repeat)
         except BaseException as exc:
             await asyncio.to_thread(_forget_question, payload, current_user)
             if isinstance(exc, gateway.Refused):
@@ -1172,6 +1221,8 @@ def create_app() -> FastAPI:
             if mapped is not None:
                 raise mapped from exc
             raise
+        finally:
+            await asyncio.to_thread(repeat.close)
         final = await _finish_answer(request, payload, current_user, response, workspace, request_key, call.entry["created_at"])
         await asyncio.to_thread(_remember_answer, payload, current_user, final)
         return final
@@ -1194,7 +1245,11 @@ def create_app() -> FastAPI:
         service = get_service(request)
         await asyncio.to_thread(_require_owned_documents, payload, current_user)
         replay = await asyncio.to_thread(_claim_question, payload, current_user)
-        if replay is not None:                  # a retry: the kept answer, as the one final event
+        repeat = None
+        if replay is None:
+            repeat = await asyncio.to_thread(_repeat_answer, payload, current_user, x_openai_api_key)
+            replay = repeat.answer
+        if replay is not None:
             kept = replay.model_copy(update={"request_id": getattr(request.state, "request_id", replay.request_id)})
             line = json.dumps({"type": "done", "response": kept.model_dump(mode="json")}, ensure_ascii=False) + "\n"
             return StreamingResponse(iter([line]), media_type="application/x-ndjson",
@@ -1203,9 +1258,12 @@ def create_app() -> FastAPI:
         try:
             manager, call = await asyncio.to_thread(_open_question, workspace, current_user["id"], request_key,
                                                    {payload.document_id, *payload.document_ids}, usage.is_limited(current_user))
-        except gateway.Refused as refused:              # before the stream starts: an ordinary HTTP refusal
+        except BaseException as exc:
+            await asyncio.to_thread(repeat.close)
             await asyncio.to_thread(_forget_question, payload, current_user)
-            return await _refusal_response(refused, workspace)
+            if isinstance(exc, gateway.Refused):  # before the stream starts
+                return await _refusal_response(exc, workspace)
+            raise
         loop = asyncio.get_running_loop()
         events: asyncio.Queue = asyncio.Queue()
 
@@ -1215,7 +1273,7 @@ def create_app() -> FastAPI:
         async def run() -> None:
             try:
                 response = await asyncio.to_thread(_answer_metered, manager, call, service.answer, current_user["id"], payload,
-                                                   x_openai_api_key, on_event, byo=bool(x_openai_api_key))
+                                                   x_openai_api_key, on_event, byo=bool(x_openai_api_key), repeat=repeat)
             except BaseException as exc:  # noqa: BLE001 — reported in the stream, never swallowed
                 await asyncio.to_thread(_forget_question, payload, current_user)
                 if isinstance(exc, gateway.Refused):    # after the stream started: one error line in the contract's shape
@@ -1229,6 +1287,8 @@ def create_app() -> FastAPI:
                 await events.put({"type": "error", "status": mapped.status_code if mapped else 500,
                                   "detail": mapped.detail if mapped else "Internal server error"})
                 return
+            finally:
+                await asyncio.to_thread(repeat.close)
             final = await _finish_answer(request, payload, current_user, response, workspace, request_key, call.entry["created_at"])
             await asyncio.to_thread(_remember_answer, payload, current_user, final)
             await events.put({"type": "done", "response": final.model_dump(mode="json")})

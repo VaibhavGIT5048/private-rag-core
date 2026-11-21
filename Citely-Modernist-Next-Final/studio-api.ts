@@ -87,6 +87,7 @@ const bridge = {
  useDocumentWorkspace: api.useDocumentWorkspace,
  /** The workspace's allowance (story 3.2). Cancelled by `signal` when a newer read replaces it. */
  allowance: (workspaceId?: string | null, signal?: AbortSignal) => retryRead(() => api.getAllowance(workspaceId, signal), signal),
+ sendUpgradeFeedback: api.sendUpgradeFeedback,
  /** The signed-in user from this device's session, without asking the
   *  server — null when signed out or the privacy policy is not accepted. */
  async sessionUser() { const s = await adapter.session(); return s?.acceptedPrivacyVersion ? s.user : null; },

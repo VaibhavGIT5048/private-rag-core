@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import Annotated, Any, Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -98,6 +99,11 @@ class PresenceSignal(BaseModel):
 
 
 CONVERSATION_ID_PATTERN = r"^[A-Za-z0-9_-]{1,80}:[A-Za-z0-9_-]{1,80}$"   # "<space>:<desk>"
+
+
+class UpgradeFeedbackRequest(BaseModel):
+    submission_id: UUID
+    feedback: str = Field(min_length=1, max_length=600)
 
 
 class QueryRequest(BaseModel):
@@ -272,7 +278,7 @@ class DeleteDocumentResponse(BaseModel):
     deleted: bool
 
 
-DependencyStateName = Literal["starting", "unknown", "up", "down"]
+DependencyStateName = Literal["starting", "unknown", "up", "down", "paused"]
 
 
 class DependencyState(BaseModel):
