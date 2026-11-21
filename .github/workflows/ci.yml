@@ -130,7 +130,8 @@ jobs:
       always() && (github.event_name != 'push' || needs.changes.result != 'success'
       || (needs.changes.outputs.backend == 'true' && needs.changes.outputs.verified != 'true'))
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # The backend and defensive suites run sequentially after service startup.
+    timeout-minutes: 25
     env:
       RUN: ${{ needs.changes.outputs.backend == 'true' && needs.changes.outputs.verified != 'true' }}
     services:
