@@ -7,12 +7,14 @@ drift quietly. What the code cannot show (a provider's own retention) is marked 
 ## Upload
 
 1. **Browser** sends the file to `POST /ingest/async` on the API (`api.citelyapp.tech`, dev: `dev-api`) with the
-   user's login token. Once the API names are proxied (docs/CLOUDFLARE-FRONT.md), the request passes through Cloudflare's
+   user's login token and selected workspace. Once the API names are proxied (docs/CLOUDFLARE-FRONT.md), the request passes through Cloudflare's
    network first, which decrypts and re-encrypts it in transit: it sees the file bytes, questions, answers, sign-in
    details and the visitor's IP address, and caches no API response. Cloudflare Turnstile and the sign-in providers only see sign-in, never files.
-2. **API** (Oracle VM) checks type, size and the owner's storage allowance (`storage_ledger`,
-   `storage_reservations`), writes the original under `data/documents/<owner>/<document>/` and a row in
-   `documents` (file name, page and chunk counts). The file name is the only document detail kept in the database.
+2. **API** (Oracle VM) checks membership and upload permission, then applies the selected workspace's file, storage
+   and plan limits. It reserves storage bytes (`storage_reservations`) and an upload unit (`ledger_entries`) before
+   accepting the job. When processing succeeds, it commits storage (`storage_ledger`) and records the ready document.
+   The original is under `data/documents/<workspace>/<document>/` and the document row holds its name, page and chunk counts.
+   An interrupted job releases unused storage. The upload unit is released before any paid work or settled after work starts.
 3. **Parsing** picks a parser by extension (`APP/parsers/router.py`):
    - `.txt .md .json .log .csv` never leave the server.
    - `.pdf`, `.pptx`, `.xlsx` are read locally first; the whole file goes to Azure Document Intelligence, then
@@ -29,15 +31,19 @@ drift quietly. What the code cannot show (a provider's own retention) is marked 
 
 ## Question
 
-1. **Browser** sends the question and the chosen document ids to `POST /query` or `/query/stream`.
-2. **API** checks the login, looks in `answer_cache` (owner, documents, question), then embeds the question with
-   Cloudflare Workers AI and searches Qdrant for that owner's chunks.
+1. **Browser** sends the question, chosen document ids and selected workspace to `POST /query` or `/query/stream`.
+2. **API** authorizes the workspace and documents, claims the browser's question id when present and reserves points from the
+   workspace allowance. It looks in `answer_cache`, then embeds the question with Cloudflare Workers AI and searches Qdrant
+   for that workspace's chunks. A named retry can return the saved answer from `question_requests`.
 3. **Chat model.** The question and the retrieved chunks go to Azure OpenAI (gpt-5-mini, UAE North) in prod and
    dev. If no Azure key is set the code falls back to OpenAI directly (`OPENAI_API_KEY`); neither environment
    sets it.
 4. The answer and its sources are stored in `chat_turns` (question, answer, sources) and `answer_cache`, and
    streamed back. The activity log (`events`) records the type of event, the user, country and timezone, never the
    question or the file name.
+5. The gateway settles the reservation using the measured chat tokens and records measured embedding usage separately. The
+   workspace allowance endpoint returns the caller's own usage percentages and resource totals. The admin ledger endpoint
+   returns aggregate units, token counts, points and estimated costs to the site admin.
 
 ## Deletion
 
