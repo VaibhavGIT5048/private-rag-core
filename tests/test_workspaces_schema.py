@@ -289,7 +289,7 @@ class ServiceModeIsEnteredOnlyWhereAllowed(unittest.TestCase):
     ALLOWED = {"_insert_user", "delete_user_rows", "delete_unverified_user", "delete_document",
                "catalog_claim", "catalog_finish", "catalog_fail", "catalog_expire", "catalog_ensure", "catalog_move",     # the migration machine's moves
                "entitlement_rows", "assign_plan", "set_override", "clear_override",     # plans and entitlements (T3.2.1)
-               "ledger_reserve", "ledger_mark_paid", "ledger_settle", "ledger_release", "ledger_expire", "ledger_adjust",
+               "ledger_reserve", "ledger_mark_paid", "ledger_settle", "ledger_release", "ledger_expire", "ledger_adjust", "ledger_refund",
                "ledger_balance"}     # the ledger (T3.2.2); the one state mover, _ledger_move, runs inside their transactions
 
     def test_only_the_allow_listed_functions_enter_service_mode_inside_a_transaction(self):

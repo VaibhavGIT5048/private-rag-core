@@ -16,7 +16,7 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Iterator
+from typing import Iterator, NamedTuple
 
 from APP import pg, rls
 
@@ -2533,6 +2533,29 @@ def clear_override(workspace_id: str, key: str, by: str, reason: str) -> bool:
 #   Not yet     Nothing here enforces a limit or reads the old counters (T3.2.3 reserves under limits, T3.2.7 cuts over). ledger_reserve
 #               takes the workspace lock now so that T3.2.3 adds its check inside the same transaction.
 
+#   T3.2.3     ledger_reserve(limits=...) checks, INSIDE the same locked transaction, that the new amount fits under every limit given
+#               (credit points or units summed over a window, from the ledger); the first limit it does not fit raises
+#               LedgerLimitReached and writes nothing. It first expires that workspace's old entries by age, and a replay of an
+#               existing key returns the entry without a second check. ledger_refund writes a negative adjustment under the same
+#               lock, once per request (key 'refund:<request>') and no more than `cap` a day.
+
+class LedgerLimit(NamedTuple):
+    """One limit a reservation must fit under: `metric` ('credits' or 'units') summed over entries created since `since`
+    (optionally of one feature) plus the new amount must not exceed `limit`."""
+    key: str
+    metric: str
+    limit: int
+    since: datetime
+    feature: str | None = None
+
+
+class LedgerLimitReached(Exception):
+    """The reservation does not fit. `key` names the limit (credits_per_day, credits_per_week, uploads_per_day)."""
+    def __init__(self, key: str, used: int, limit: int):
+        super().__init__(f"{key}: {used} of {limit} used")
+        self.key, self.used, self.limit = key, used, limit
+
+
 LEDGER_LOCK_NS = 0x4C45                         # the first argument of the two-argument advisory lock: never 1
 LEDGER_FEATURES = ("question", "rewrite", "repair", "embedding", "upload", "ocr_image", "categorize", "diagram", "system", "adjustment")
 LEDGER_MOVES = {("reserved", "settled"), ("reserved", "released")}
@@ -2572,10 +2595,12 @@ def _ledger_move(conn, entry_id: str, frm: str, to: str, set_sql: str, params: t
 
 
 def ledger_reserve(workspace_id: str, user_id: str | None, feature: str, request_id: str, call_seq: int, units: int, credits: int,
-                   ttl_seconds: int, *, model: str | None = None, now=None) -> dict:
+                   ttl_seconds: int, *, model: str | None = None, now=None, limits: list | None = None) -> dict:
     """Reserves `units` and `credits` for a paid call and returns the entry. Idempotent: the same (workspace, request, call
-    sequence) returns the entry that exists, whatever its state, and never a second reservation. It does NOT check any limit
-    yet (T3.2.3). Bad input and an unknown workspace raise ValueError before anything is written."""
+    sequence) returns the entry that exists, whatever its state, and never a second reservation. With `limits` (LedgerLimit
+    items) the new amount must also fit under each of them, summed from the ledger inside the same locked transaction, else
+    LedgerLimitReached is raised and nothing is written; the workspace's old entries are expired by age first so a dead
+    reservation never holds points. Bad input and an unknown workspace raise ValueError before anything is written."""
     if feature not in LEDGER_FEATURES or feature == "adjustment":
         raise ValueError(f"unknown feature: {feature!r}")
     units, credits, call_seq = _ledger_count("units", units), _ledger_count("credits", credits), _ledger_count("call_seq", call_seq)
@@ -2583,10 +2608,30 @@ def ledger_reserve(workspace_id: str, user_id: str | None, feature: str, request
         raise ValueError("request_id is required")
     if isinstance(ttl_seconds, bool) or not isinstance(ttl_seconds, (int, float)) or ttl_seconds <= 0:
         raise ValueError("ttl_seconds must be above 0")
+    for item in limits or ():
+        if (not isinstance(item, LedgerLimit) or item.metric not in ("credits", "units") or isinstance(item.limit, bool)
+                or not isinstance(item.limit, int) or item.limit < 0 or not isinstance(item.since, datetime) or item.since.tzinfo is None):
+            raise ValueError(f"not a usable limit: {item!r}")
     now = now or datetime.now(timezone.utc)
+    if limits:
+        ledger_expire(workspace_id, now=now)                       # its own short transaction; the guard makes it safe to race
     with _connect() as conn:
         _service_in(conn)
         _ledger_lock(conn, workspace_id)
+        existing = conn.execute("SELECT 1 FROM ledger_entries WHERE workspace_id = ? AND request_id = ? AND call_seq = ?",
+                                (workspace_id, request_id, call_seq)).fetchone()
+        if existing is None:
+            for item in limits or ():
+                amount = credits if item.metric == "credits" else units
+                column = "reserved_credits" if item.metric == "credits" else "reserved_units"
+                charged = "charged_credits" if item.metric == "credits" else "charged_units"
+                scope, args = ("AND feature = ?", (item.feature,)) if item.feature else ("", ())
+                used = int(conn.execute(
+                    f"SELECT CAST(COALESCE(SUM(CASE state WHEN 'reserved' THEN {column} WHEN 'settled' THEN {charged} ELSE 0 END), 0) AS bigint) "
+                    f"FROM ledger_entries WHERE workspace_id = ? AND created_at >= ? {scope}",
+                    (workspace_id, item.since, *args)).fetchone()[0])
+                if used + amount > item.limit:
+                    raise LedgerLimitReached(item.key, used, item.limit)
         conn.execute(
             "INSERT INTO ledger_entries (id, workspace_id, user_id, feature, model, state, request_id, call_seq, reserved_units, "
             "reserved_credits, expires_at, created_at) VALUES (?, ?, ?, ?, ?, 'reserved', ?, ?, ?, ?, ?, ?) "
@@ -2594,6 +2639,37 @@ def ledger_reserve(workspace_id: str, user_id: str | None, feature: str, request
             (_new_id(), workspace_id, user_id, feature, model, request_id, call_seq, units, credits,
              now + timedelta(seconds=ttl_seconds), now))
         return _ledger_entry(conn, workspace_id, request_id, call_seq)
+
+
+def ledger_refund(workspace_id: str, request_id: str, *, reason: str, day_start, cap: int, now=None) -> bool:
+    """Gives back what a request was charged (a question that went unanswered or unverified): one negative adjustment keyed
+    'refund:<request>', so it happens once, and at most `cap` refunds in the workspace since `day_start`. Under the workspace
+    lock, so the count and the write cannot race. False when nothing was charged to this request in this workspace, it was
+    already refunded, or the cap is reached."""
+    if not isinstance(reason, str) or not reason.strip():
+        raise ValueError("a refund needs a reason")
+    if isinstance(cap, bool) or not isinstance(cap, int) or cap < 0:
+        raise ValueError("cap must be a whole number of at least 0")
+    now, key = now or datetime.now(timezone.utc), "refund:" + request_id
+    with _connect() as conn:
+        _service_in(conn)
+        _ledger_lock(conn, workspace_id)
+        charged = conn.execute(
+            "SELECT COUNT(*), CAST(COALESCE(SUM(charged_units), 0) AS bigint), CAST(COALESCE(SUM(charged_credits), 0) AS bigint), MIN(feature) "
+            "FROM ledger_entries WHERE workspace_id = ? AND request_id = ? AND state = 'settled' AND adjust_reason IS NULL",
+            (workspace_id, request_id)).fetchone()
+        if charged[0] == 0 or conn.execute("SELECT 1 FROM ledger_entries WHERE workspace_id = ? AND request_id = ? AND call_seq = 0",
+                                           (workspace_id, key)).fetchone() is not None:
+            return False
+        done = conn.execute("SELECT COUNT(*) FROM ledger_entries WHERE workspace_id = ? AND request_id LIKE 'refund:%' AND created_at >= ?",
+                            (workspace_id, day_start)).fetchone()[0]
+        if done >= cap:
+            return False
+        conn.execute(
+            "INSERT INTO ledger_entries (id, workspace_id, user_id, feature, state, request_id, call_seq, reserved_units, reserved_credits, "
+            "charged_units, charged_credits, adjust_reason, created_at, settled_at) VALUES (?, ?, NULL, ?, 'settled', ?, 0, ?, ?, ?, ?, ?, ?, ?)",
+            (_new_id(), workspace_id, charged[3], key, -int(charged[1]), -int(charged[2]), -int(charged[1]), -int(charged[2]), reason, now, now))
+        return True
 
 
 def ledger_mark_paid(entry_id: str, *, now=None) -> bool:
