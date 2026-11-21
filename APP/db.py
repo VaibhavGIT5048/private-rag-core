@@ -2558,9 +2558,9 @@ def assign_plan(workspace_id: str, plan_id: str, by: str, reason: str) -> None:
         _service_in(conn)
         kind = _lock_workspace_entitlements(conn, workspace_id)
         if kind is None:
-            raise entitlements.EntitlementError("unknown workspace")
+            raise entitlements.NotFound("unknown workspace")
         if conn.execute("SELECT 1 FROM plans WHERE id = ?", (plan_id,)).fetchone() is None:
-            raise entitlements.EntitlementError("unknown plan")
+            raise entitlements.NotFound("unknown plan")
         old = conn.execute("SELECT plan_id FROM workspace_plans WHERE workspace_id = ?", (workspace_id,)).fetchone()
         conn.execute("INSERT INTO workspace_plans (workspace_id, plan_id, changed_at, changed_by) VALUES (?, ?, ?, ?) "
                      "ON CONFLICT (workspace_id) DO UPDATE SET plan_id = EXCLUDED.plan_id, changed_at = EXCLUDED.changed_at, "
@@ -2578,7 +2578,7 @@ def set_override(workspace_id: str, key: str, value, by: str, reason: str) -> No
         _service_in(conn)
         kind = _lock_workspace_entitlements(conn, workspace_id)
         if kind is None:
-            raise entitlements.EntitlementError("unknown workspace")
+            raise entitlements.NotFound("unknown workspace")
         old = conn.execute("SELECT value FROM entitlements WHERE scope_kind = 'workspace' AND scope_id = ? AND key = ?", (workspace_id, key)).fetchone()
         conn.execute("INSERT INTO entitlements (scope_kind, scope_id, key, value, reason, set_by, set_at) VALUES ('workspace', ?, ?, ?, ?, ?, ?) "
                      "ON CONFLICT (scope_kind, scope_id, key) DO UPDATE SET value = EXCLUDED.value, reason = EXCLUDED.reason, "
@@ -2593,18 +2593,102 @@ def clear_override(workspace_id: str, key: str, by: str, reason: str) -> bool:
     from APP.accounts import entitlements
     entitlements.check_audit(by, reason)
     if key not in entitlements.KEYS:
-        raise entitlements.EntitlementError(f"unknown entitlement key: {key!r}")
+        raise entitlements.EntitlementError(f"unknown entitlement key: {key!r}", key)
     with _connect() as conn:
         _service_in(conn)
         kind = _lock_workspace_entitlements(conn, workspace_id)
         if kind is None:
-            raise entitlements.EntitlementError("unknown workspace")
+            raise entitlements.NotFound("unknown workspace")
         old = conn.execute("DELETE FROM entitlements WHERE scope_kind = 'workspace' AND scope_id = ? AND key = ? RETURNING value",
                            (workspace_id, key)).fetchone()
         if old is None:
             return False
         _plan_event(conn, "entitlement.override_cleared", workspace_id, kind, {"key": key, "from": json.loads(old["value"]), "to": None}, by, reason)
         return True
+
+
+# ---- the admin console's reads and the one plan edit (T3.2.7) ---------------------------------------------------------------
+# No new state: a plan's values are current rows in `entitlements` (scope 'plan'), changed ONLY by update_plan below (one writer),
+# audited by one plan.changed event written in the same transaction. Two edits of one plan take turns (a per-plan lock), so the
+# "from" in an event is what the rows held when that edit ran.
+
+def list_plans() -> list[dict]:
+    """Every plan (the hidden Internal one too) with its values, in display order."""
+    with _connect() as conn:
+        _service_in(conn)
+        plans = [dict(r) for r in conn.execute("SELECT id, name, visible, sort_order FROM plans ORDER BY sort_order, id").fetchall()]
+        values: dict = {}
+        for r in conn.execute("SELECT scope_id, key, value FROM entitlements WHERE scope_kind = 'plan'").fetchall():
+            values.setdefault(r["scope_id"], {})[r["key"]] = json.loads(r["value"])
+    from APP.accounts import entitlements
+    return [{**p, "visible": bool(p["visible"]), "values": {k: v for k, v in values.get(p["id"], {}).items() if k in entitlements.KEYS}} for p in plans]
+
+
+def update_plan(plan_id: str, values: dict, by: str, reason: str) -> dict:
+    """Changes some of a plan's values (the keys not named keep theirs), with ONE plan.changed event listing each [from, to], in one
+    transaction. A value equal to what is stored writes nothing, and if none differs there is no event. Every key and value is
+    checked first, so one bad value writes none. Unknown plan: NotFound. Returns the plan as list_plans() shows it."""
+    from APP.accounts import entitlements
+    entitlements.check_audit(by, reason)
+    if not isinstance(values, dict) or not values:
+        raise entitlements.EntitlementError("at least one value is required", "values")
+    values = {key: entitlements.validate(key, value) for key, value in values.items()}
+    with _connect() as conn:
+        _service_in(conn)
+        conn.execute("SELECT pg_advisory_xact_lock(hashtext(?))", ("plan:" + plan_id,))
+        if conn.execute("SELECT 1 FROM plans WHERE id = ?", (plan_id,)).fetchone() is None:
+            raise entitlements.NotFound("unknown plan")
+        stored = {r["key"]: json.loads(r["value"]) for r in conn.execute(
+            "SELECT key, value FROM entitlements WHERE scope_kind = 'plan' AND scope_id = ?", (plan_id,)).fetchall()}
+        changed = {key: [stored.get(key), value] for key, value in values.items() if stored.get(key) != value}
+        for key, (_, value) in changed.items():
+            conn.execute("INSERT INTO entitlements (scope_kind, scope_id, key, value, reason, set_by, set_at) VALUES ('plan', ?, ?, ?, ?, ?, ?) "
+                         "ON CONFLICT (scope_kind, scope_id, key) DO UPDATE SET value = EXCLUDED.value, reason = EXCLUDED.reason, "
+                         "set_by = EXCLUDED.set_by, set_at = EXCLUDED.set_at", (plan_id, key, json.dumps(value), reason, by, _now()))
+        if changed:
+            _record_event_in(conn, "plan.changed", detail={"plan_id": plan_id, "changed": changed, "by": by, "reason": reason})
+    return next(p for p in list_plans() if p["id"] == plan_id)
+
+
+def workspace_overrides(workspace_id: str) -> dict:
+    """This workspace's own values, {key: {value, reason, set_by, set_at}}, for the admin console. Read-only."""
+    with _connect() as conn:
+        _service_in(conn)
+        rows = conn.execute("SELECT key, value, reason, set_by, set_at FROM entitlements WHERE scope_kind = 'workspace' AND scope_id = ? "
+                            "ORDER BY key", (workspace_id,)).fetchall()
+    return {r["key"]: {"value": json.loads(r["value"]), "reason": r["reason"], "set_by": r["set_by"], "set_at": r["set_at"]} for r in rows}
+
+
+def admin_ledger(workspace_id: str | None, feature: str | None, day: str | None, *, zone: str, today: str, month_start: str,
+                 limit: int = 1000) -> dict:
+    """The admin's ledger viewer: SETTLED entries only (what was spent; reserved and released cost nothing yet or ever), summed per
+    local day and feature, newest day first, plus today's and this month's totals for the same workspace and feature (the day filter
+    does not narrow the totals). Sums and counts only: no entry id, request id, user, document or text ever leaves here. `zone` is
+    the one allowance timezone; `today` and `month_start` are local dates (YYYY-MM-DD) in it."""
+    where, args = ["state = 'settled'"], []
+    if workspace_id is not None:
+        where.append("workspace_id = ?")
+        args.append(workspace_id)
+    if feature is not None:
+        where.append("feature = ?")
+        args.append(feature)
+    local_day = "to_char(created_at AT TIME ZONE ?, 'YYYY-MM-DD')"
+    sums = ("CAST(COUNT(*) AS bigint), CAST(COALESCE(SUM(charged_credits), 0) AS bigint), CAST(COALESCE(SUM(input_tokens), 0) AS bigint), "
+            "CAST(COALESCE(SUM(output_tokens), 0) AS bigint), CAST(COALESCE(SUM(estimated_micro_usd), 0) AS bigint)")
+    with _connect() as conn:
+        _service_in(conn)
+        day_sql = f" AND {local_day} = ?" if day is not None else ""
+        rows = conn.execute(
+            f"SELECT {local_day} AS day, feature, {sums} FROM ledger_entries WHERE {' AND '.join(where)}{day_sql} "
+            f"GROUP BY 1, feature ORDER BY 1 DESC, feature LIMIT ?",
+            (zone, *args, *((zone, day) if day is not None else ()), limit)).fetchall()
+        totals = {}
+        for name, since in (("today", today), ("month", month_start)):
+            row = conn.execute(f"SELECT COALESCE(SUM(charged_credits), 0), COALESCE(SUM(estimated_micro_usd), 0) FROM ledger_entries "
+                               f"WHERE {' AND '.join(where)} AND {local_day} >= ?", (*args, zone, since)).fetchone()
+            totals[name] = {"credits": int(row[0]), "estimated_micro_usd": int(row[1])}
+    return {"rows": [{"day": r[0], "feature": r[1], "entries": int(r[2]), "credits": int(r[3]), "input_tokens": int(r[4]),
+                      "output_tokens": int(r[5]), "estimated_micro_usd": int(r[6])} for r in rows], **totals}
 
 
 # ---- the ledger (T3.2.2) ---------------------------------------------------------------------------------------------------

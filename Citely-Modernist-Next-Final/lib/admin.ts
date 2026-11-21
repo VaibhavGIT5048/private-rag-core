@@ -83,7 +83,8 @@ export const emailFor = (env: string) => read(key(env, 'email'))
 // ---- requests ---------------------------------------------------------------
 
 export class AdminError extends Error {
-  constructor(public status: number | null, message: string) { super(message) }
+  // `key` and `errors` come from a 422 on a plan, override or ledger request: which setting (or "reason") was refused, and every refused key's message.
+  constructor(public status: number | null, message: string, public key?: string, public errors?: Record<string, string>) { super(message) }
 }
 
 async function call<T>(env: AdminEnv, path: string, init: { method?: string; body?: unknown; form?: FormData; auth?: boolean; timeout?: number; signal?: AbortSignal } = {}): Promise<T> {
@@ -112,7 +113,8 @@ async function call<T>(env: AdminEnv, path: string, init: { method?: string; bod
     // The session this request was sent with has ended: sign out here too (only if no newer sign-in replaced it).
     if (response.status === 401 && init.auth !== false && sessionEpoch(env.id) === epoch) signOutOf(env.id)
     const detail = typeof data?.detail === 'string' ? data.detail : `HTTP ${response.status}`
-    throw new AdminError(response.status, detail)
+    throw new AdminError(response.status, detail, typeof data?.key === 'string' ? data.key : undefined,
+      data?.errors && typeof data.errors === 'object' ? data.errors : undefined)
   }
   // A change (approve, save limits, delete…) can alter any of this
   // environment's views: keep showing them, but load each afresh on its next view.
@@ -242,6 +244,12 @@ export function sharedNote(shared?: SharedToday, accountLimits?: { uploads?: num
   return parts.length ? ` Today the live demo's shared daily limit only leaves ${parts.join(' and ')} for everyone, so that is all they can use until midnight (India time), unless you clear today's shared count or raise the daily limit.` : ''
 }
 
+export type PlanRow = { id: string; name: string; visible: boolean; sort_order: number; values: Record<string, any> }
+export type WorkspaceEntitlements = { plan: string | null; effective: Record<string, any>; overrides: Record<string, { value: any; reason: string; set_by: string; set_at: string }> }
+export type LedgerRow = { day: string; feature: string; entries: number; credits: number; input_tokens: number; output_tokens: number; estimated_micro_usd: number }
+export type Ledger = { rows: LedgerRow[]; today: { credits: number; estimated_micro_usd: number }; month: { credits: number; estimated_micro_usd: number } }
+const enc = encodeURIComponent
+
 export const api = {
   // A sleeping server takes ~30 s to answer; pass a longer timeout to wait for it.
   health: (env: AdminEnv, timeout = 15_000) => call<any>(env, '/health', { auth: false, timeout }),
@@ -276,6 +284,19 @@ export const api = {
   uptime: (env: AdminEnv) => call<any>(env, '/admin/uptime', { timeout: 40_000 }),
   uptimeCheck: (env: AdminEnv) => call<any>(env, '/admin/uptime/check', { method: 'POST', timeout: 40_000 }),
   traffic: (env: AdminEnv, days: number) => call<any>(env, '/admin/traffic?days=' + days, { timeout: 40_000 }),
+  // Plans, per-workspace entitlements and the ledger (docs/EPIC3-3.2-API.md "Admin"). Every change carries the admin's reason.
+  plans: (env: AdminEnv) => call<PlanRow[]>(env, '/admin/plans'),
+  savePlan: (env: AdminEnv, id: string, values: Record<string, any>, reason: string) =>
+    call<PlanRow>(env, `/admin/plans/${enc(id)}`, { method: 'PUT', body: { values, reason } }),
+  workspaceEntitlements: (env: AdminEnv, id: string) => call<WorkspaceEntitlements>(env, `/admin/workspaces/${enc(id)}/entitlements`),
+  setOverride: (env: AdminEnv, id: string, key: string, value: any, reason: string) =>
+    call<WorkspaceEntitlements>(env, `/admin/workspaces/${enc(id)}/overrides/${enc(key)}`, { method: 'PUT', body: { value, reason } }),
+  clearOverride: (env: AdminEnv, id: string, key: string, reason: string) =>
+    call<WorkspaceEntitlements>(env, `/admin/workspaces/${enc(id)}/overrides/${enc(key)}?reason=${enc(reason)}`, { method: 'DELETE' }),
+  setWorkspacePlan: (env: AdminEnv, id: string, planId: string, reason: string) =>
+    call<WorkspaceEntitlements>(env, `/admin/workspaces/${enc(id)}/plan`, { method: 'PUT', body: { plan_id: planId, reason } }),
+  ledger: (env: AdminEnv, q: { workspace_id?: string; feature?: string; day?: string }) =>
+    call<Ledger>(env, '/admin/ledger?' + new URLSearchParams(Object.entries(q).filter(([, v]) => v) as [string, string][])),
   samples: (env: AdminEnv) => call<{ items: any[] }>(env, '/admin/samples'),
   addSample: (env: AdminEnv, file: File) => { const f = new FormData(); f.append('file', file); return call<any>(env, '/admin/samples', { method: 'POST', form: f, timeout: 180_000 }) },
   renameSample: (env: AdminEnv, id: string, name: string) => call<any>(env, `/admin/samples/${encodeURIComponent(id)}/rename`, { method: 'POST', body: { name } }),

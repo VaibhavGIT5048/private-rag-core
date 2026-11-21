@@ -289,6 +289,7 @@ class ServiceModeIsEnteredOnlyWhereAllowed(unittest.TestCase):
     ALLOWED = {"_insert_user", "delete_user_rows", "delete_unverified_user", "delete_document",
                "catalog_claim", "catalog_finish", "catalog_fail", "catalog_expire", "catalog_ensure", "catalog_move",     # the migration machine's moves
                "entitlement_rows", "assign_plan", "set_override", "clear_override",     # plans and entitlements (T3.2.1)
+               "list_plans", "update_plan", "workspace_overrides", "admin_ledger",     # the admin console (T3.2.7): plans, overrides and the ledger are gated tables nobody's request may read; update_plan is the one writer of a plan's values, the others are read-only
                "ledger_reserve", "ledger_mark_paid", "ledger_settle", "ledger_release", "ledger_expire", "ledger_adjust", "ledger_refund",
                "ledger_balance", "ledger_entry", "workspace_state", "workspace_plan_id", "ledger_attempts",
                "workspace_summary",     # T3.2.5: a read-only join of one workspace's id, name, kind and plan name for GET /workspace/allowance, after the route authorized the request in that workspace

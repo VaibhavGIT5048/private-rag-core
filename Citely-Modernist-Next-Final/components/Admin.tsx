@@ -13,10 +13,12 @@ import { AdminError, FRESH_MS, adminEnvs, api, cached, emailFor, enterCode, goog
 import { envTransition, eventForFailure, initialEnvState, rebaseForm } from "@/lib/admin-console.mjs";
 import { whilePresent } from "@/lib/presence.mjs";
 import { capacityGuide, formatMb } from "@/lib/capacity.mjs";
+import { Loading, Problem, useLoad, when, type View } from "./admin-kit";
+import { LedgerViewer, Plans, WorkspacePlan, ledgerView, planView } from "./AdminPlans";
 
-type Section = "overview" | "traffic" | "limits" | "pending" | "users" | "activity" | "requests" | "samples" | "database" | "server";
+type Section = "overview" | "traffic" | "limits" | "plans" | "ledger" | "pending" | "users" | "activity" | "requests" | "samples" | "database" | "server";
 const SECTIONS: [Section, string][] = [["overview", "Overview"], ["pending", "Pending review"], ["requests", "Demo requests"], ["users", "Users"], ["activity", "Activity"],
-  ["traffic", "Traffic"], ["limits", "Limits"], ["samples", "Samples"], ["database", "Database"], ["server", "Server"]];
+  ["traffic", "Traffic"], ["limits", "Limits"], ["plans", "Plans"], ["ledger", "Ledger"], ["samples", "Samples"], ["database", "Database"], ["server", "Server"]];
 
 // ---- formatting ---------------------------------------------------------------
 
@@ -38,7 +40,6 @@ function Presence({ u }: { u: any }) {
   if (u.presence === "away") return <span className="adm-away" title={when(u.last_seen_at)}>Away · {ago(u.last_seen_at)}</span>;
   return <span title={u.last_seen_at ? when(u.last_seen_at) : undefined}>{u.last_seen_at ? "Last seen " + ago(u.last_seen_at) : "Never seen"}</span>;
 }
-const when = (iso?: string | null) => (iso ? new Date(iso).toLocaleString([], { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : "—");
 const bytes = (n?: number | null) => {
   if (n == null) return "—";
   if (n < 1024) return n + " B";
@@ -64,9 +65,10 @@ const EVENT_LABELS: Record<string, string> = {
   "admin.limits_changed": "Limits changed", "admin.usage_reset": "Account limits reset", "admin.daily_reset": "Today's shared count cleared", "question.unanswered": "Not enough information (not counted)", "question.unverified": "Answer not verified (not counted)", "admin.uptime_check": "Uptime checked",
   "security.denial_burst": "Burst of refused requests",
   "admin.notified": "Admin notification", "admin.notification_test": "Test notification requested",
+  "plan.changed": "Plan changed", "entitlement.override_set": "Limit override set", "entitlement.override_cleared": "Limit override cleared", "allowance.adjusted": "Allowance adjusted",
 };
 const eventLabel = (t: string) => EVENT_LABELS[t] || t;
-const detailText = (d: any) => (d ? Object.entries(d).map(([k, v]) => `${k.replace(/_/g, " ")}: ${v}`).join(" · ") : "");
+const detailText = (d: any) => (d ? Object.entries(d).map(([k, v]) => `${k.replace(/_/g, " ")}: ${v !== null && typeof v === "object" ? JSON.stringify(v) : v}`).join(" · ") : "");
 
 // ---- small pieces ---------------------------------------------------------------
 
@@ -75,12 +77,6 @@ function Status({ value }: { value: string }) {
 }
 function Tile({ label, value, note }: { label: string; value: ReactNode; note?: ReactNode }) {
   return <div className="adm-tile"><span className="adm-label">{label}</span><strong>{value}</strong>{note ? <small>{note}</small> : null}</div>;
-}
-function Problem({ error, retry }: { error: string; retry?: () => void }) {
-  return <div className="adm-problem" role="alert"><p>{error}</p>{retry && <button className="adm-btn" onClick={retry}>Try again</button>}</div>;
-}
-function Loading() {
-  return <p className="adm-muted" role="status">Loading…</p>;
 }
 
 /** One series of daily counts as thin bars, with a hover readout and a table
@@ -209,11 +205,6 @@ function SignInPanel({ env, onDone, initial = null }: { env: AdminEnv; onDone: (
 
 // ---- data hook ---------------------------------------------------------------
 
-/** One view's data: its key in the shared store (environment first, so
- *  signing out of one forgets only its views) and how to load it. Sections
- *  and the background prefetch build views the same way, so a prefetched
- *  answer is the one the section looks for. */
-type View<T = any> = { key: string; load: () => Promise<T> };
 const view = {
   overview: (env: AdminEnv): View => ({ key: `${env.id}:overview`, load: () => api.overview(env) }),
   traffic: (env: AdminEnv, days: number): View => ({ key: `${env.id}:traffic:${days}`, load: () => api.traffic(env, days) }),
@@ -236,32 +227,11 @@ const view = {
 const SECTION_VIEWS: Record<Section, (env: AdminEnv) => View[]> = {
   overview: (e) => [view.overview(e), view.notifications(e)], traffic: (e) => [view.traffic(e, 14)],
   limits: (e) => [view.limits(e), ...(e.id === "prod" ? [view.overview(e), view.database(e)] : [])],
+  plans: (e) => [planView(e)], ledger: (e) => [ledgerView(e, {})],
   pending: (e) => [view.users(e, "", "pending"), view.notifications(e)], users: (e) => [view.users(e, "", "members")], activity: (e) => [view.events(e, "")],
   requests: (e) => [view.requests(e)], samples: (e) => [view.samples(e)], database: (e) => [view.database(e)],
   server: (e) => [view.server(e), view.uptime(e), view.notifications(e)],
 };
-
-/** Loads a view: its last answer (prefetched, or from an earlier visit) shows
- *  at once; it is refreshed unless it is only seconds old; an identical
- *  request already in flight is shared. reload() always asks the server. */
-function useLoad<T>(v: View<T>, deps: unknown[]) {
-  const key = v.key;
-  const [data, setDataState] = useState<T | null>(() => cached<T>(key)?.data ?? null);
-  const [error, setError] = useState(""), [busy, setBusy] = useState(true);
-  const seq = useRef(0);
-  const setData = useCallback((d: T) => { remember(key, d); setDataState(d); }, [key]);
-  const run = useCallback(async (force: boolean) => {
-    const n = ++seq.current; setBusy(true); setError("");
-    setDataState(cached<T>(key)?.data ?? null);
-    try { const d = await load(key, v.load, { maxAgeMs: FRESH_MS, force }); if (n === seq.current) setDataState(d); }
-    catch (e) { if (n === seq.current) setError((e as Error).message); }
-    finally { if (n === seq.current) setBusy(false); }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [...deps, key]);
-  const reload = useCallback(() => run(true), [run]);
-  useEffect(() => { void run(false); }, [run]);
-  return { data, error, busy, reload, setData };
-}
 
 /** Which rows have a request on its way, each on its own: one row finishing never re-enables another,
  *  and a row already busy refuses a second click (it can't send the same change twice). */
@@ -753,6 +723,9 @@ function UserDetail({ env, id, onClose, onChanged }: { env: AdminEnv; id: string
       </dl>
       {data.documents.length > 0 && (<><span className="adm-label">DOCUMENTS</span>
         <ul className="adm-list">{data.documents.map((d: any) => <li key={d.id}><span>{d.filename}</span><small>{d.pages ?? "?"} pages · {when(d.ingested_at)}</small></li>)}</ul></>)}
+      <span className="adm-label">PLAN AND LIMITS</span>
+      <WorkspacePlan env={env} workspaceId={id} />
+      <SpendInDrawer env={env} workspaceId={id} />
       <span className="adm-label">TRUSTED BROWSERS</span>
       {data.trusted_browsers?.length
         ? <ul className="adm-list">{data.trusted_browsers.map((b: any) => <li key={b.id}><span>{b.label || "Browser"}</span><small>until {when(b.expires_at)}</small></li>)}</ul>
@@ -761,6 +734,15 @@ function UserDetail({ env, id, onClose, onChanged }: { env: AdminEnv; id: string
       <ul className="adm-feed">{data.events.slice(0, 30).map((e: any) => <EventRow key={e.id} e={e} />)}</ul>
     </aside>
   );
+}
+
+/** The workspace's spend, opened on request (it is a separate request). */
+function SpendInDrawer({ env, workspaceId }: { env: AdminEnv; workspaceId: string }) {
+  const [open, setOpen] = useState(false);
+  return (<>
+    <span className="adm-label">SPEND</span>
+    {open ? <LedgerViewer env={env} workspaceId={workspaceId} /> : <div><button className="adm-btn small" onClick={() => setOpen(true)}>Show spend</button></div>}
+  </>);
 }
 
 function EventRow({ e }: { e: any }) {
@@ -829,7 +811,7 @@ function Users({ env, pendingOnly = false, onNotices }: { env: AdminEnv; pending
 }
 
 const ACTIVITY_FILTERS: [string, string][] = [["", "All"], ["auth.login,auth.login_failed,auth.login_blocked", "Sign-ins"], ["auth.signup", "Sign-ups"],
-  ["upload", "Uploads"], ["question", "Questions"], ["session.start", "Visits"], ["demo.request", "Demo requests"], ["admin.", "Admin"], ["auth.signup_refused,demo.request_refused", "Refused"], ["admin.notified", "Notifications"], ["email.failed", "Email problems"], ["server.start", "Server"], ["security.", "Security"]];
+  ["upload", "Uploads"], ["question", "Questions"], ["session.start", "Visits"], ["demo.request", "Demo requests"], ["admin.", "Admin"], ["auth.signup_refused,demo.request_refused", "Refused"], ["admin.notified", "Notifications"], ["email.failed", "Email problems"], ["server.start", "Server"], ["security.", "Security"], ["plan.,entitlement.,allowance.", "Plans and limits"]];
 
 /** The filter is kept by the console, so a banner can open Activity on Notifications. */
 function Activity({ env, type, setType }: { env: AdminEnv; type: string; setType: (t: string) => void }) {
@@ -1401,6 +1383,8 @@ function Console({ onSettled }: { onSettled: () => void }) {
               {section === "overview" && <Overview env={env} onNotices={showNotices} onOpen={setSection} />}
               {section === "traffic" && <Traffic env={env} />}
               {section === "limits" && <Limits env={env} />}
+              {section === "plans" && <Plans env={env} />}
+              {section === "ledger" && <LedgerViewer env={env} />}
               {section === "pending" && <Users env={env} pendingOnly onNotices={showNotices} />}
               {section === "users" && <Users env={env} />}
               {section === "activity" && <Activity env={env} type={activityType} setType={setActivityType} />}

@@ -19,7 +19,16 @@ from APP import db
 
 
 class EntitlementError(ValueError):
-    """An unknown key, a value the registry refuses, or an unknown workspace or plan. Raised before anything is written."""
+    """An unknown key, a value the registry refuses, or a missing reason. Raised before anything is written. `key` names what was
+    refused (an entitlement key, or "reason"), so the admin console can show the message next to the right field."""
+
+    def __init__(self, message: str, key: str | None = None):
+        super().__init__(message)
+        self.key = key
+
+
+class NotFound(EntitlementError):
+    """The workspace or plan a change names does not exist (the admin API answers 404, not 422)."""
 
 
 # "No limit": the registry maximum of the key, not a special value. The same range check covers it, no caller has to treat it
@@ -62,17 +71,17 @@ def validate(key: str, value: Any) -> Any:
     """The value, if the registry accepts it for this key; EntitlementError otherwise."""
     spec = KEYS.get(key)
     if spec is None:
-        raise EntitlementError(f"unknown entitlement key: {key!r}")
+        raise EntitlementError(f"unknown entitlement key: {key!r}", key)
     if spec.type == "int":
         if isinstance(value, bool) or not isinstance(value, int) or not spec.min <= value <= spec.max:
-            raise EntitlementError(f"{key} must be a whole number from {spec.min} to {spec.max}")
+            raise EntitlementError(f"{key} must be a whole number from {spec.min} to {spec.max}", key)
     elif spec.type == "enum":
         if value not in spec.choices:
-            raise EntitlementError(f"{key} must be one of {', '.join(spec.choices)}")
+            raise EntitlementError(f"{key} must be one of {', '.join(spec.choices)}", key)
     else:
         if (not isinstance(value, list) or not spec.min <= len(value) <= spec.max
                 or not all(isinstance(v, str) and 0 < len(v) <= ITEM_MAX for v in value)):
-            raise EntitlementError(f"{key} must be a list of at most {spec.max} short names")
+            raise EntitlementError(f"{key} must be a list of at most {spec.max} short names", key)
     return value
 
 
@@ -84,7 +93,7 @@ def check_audit(by: Any, reason: Any) -> None:
     if not isinstance(by, str) or not by.strip():
         raise EntitlementError("who made this change is required")
     if not isinstance(reason, str) or not reason.strip() or len(reason) > REASON_MAX:
-        raise EntitlementError(f"a reason of 1 to {REASON_MAX} characters is required")
+        raise EntitlementError(f"a reason of 1 to {REASON_MAX} characters is required", "reason")
 
 
 def _unlimited() -> dict:
