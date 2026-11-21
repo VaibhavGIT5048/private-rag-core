@@ -4,8 +4,11 @@ import threading
 import unittest
 from types import SimpleNamespace as NS
 
+import httpx
+from openai import BadRequestError
+
 from APP.ai import meter
-from APP.providers.chat import OpenAIChatProvider
+from APP.providers.chat import ContentFilterError, OpenAIChatProvider
 
 MESSAGES = [{"role": "system", "content": "s" * 40}, {"role": "user", "content": "u" * 60}]       # 100 characters
 
@@ -151,6 +154,95 @@ class TheChatProviderRecordsUsage(unittest.TestCase):
 
     def test_the_text_returned_is_unchanged_when_the_reply_is_empty(self):
         self.assertEqual(provider(response(None, usage(5, 0))).complete_messages(MESSAGES), "")
+
+
+def rejection(param, code="unsupported_value"):
+    """What the API sends for a parameter the model does not accept: a 400 whose body names it."""
+    request = httpx.Request("POST", "http://api.invalid/chat/completions")
+    return BadRequestError(f"{param} is not supported", response=httpx.Response(400, request=request),
+                           body={"param": param, "code": code, "message": f"{param} is not supported"})
+
+
+class RejectingClient(FakeClient):
+    """Refuses every request that still carries one of `refused`, like a reasoning model refusing temperature."""
+
+    def __init__(self, reply, refused):
+        super().__init__(reply)
+        self.refused = refused
+
+    def create(self, **kwargs):
+        for name in self.refused:
+            if name in kwargs:
+                self.calls.append(kwargs)
+                raise rejection(name)
+        return super().create(**kwargs)
+
+
+class TheProviderRemembersARejectedParameter(unittest.TestCase):
+    def setUp(self):
+        self.addCleanup(meter._current.set, None)
+        self.m = meter.start()
+
+    def rejecting(self, reply, *refused):
+        p = OpenAIChatProvider("key", "m")
+        p._client = RejectingClient(reply, refused)
+        return p
+
+    def test_only_the_first_call_pays_the_rejected_round_trip(self):
+        p = self.rejecting(response("ok", usage(10, 2)), "temperature")
+        self.assertEqual(p.complete_messages(MESSAGES, temperature=0, purpose="answer"), "ok")
+        self.assertEqual(len(p.client.calls), 2)
+        self.assertIn("temperature", p.client.calls[0])
+        self.assertNotIn("temperature", p.client.calls[1])
+        self.assertEqual(p.complete_messages(MESSAGES, temperature=0, purpose="answer"), "ok")
+        self.assertEqual(len(p.client.calls), 3, "the second call is one request")
+        self.assertNotIn("temperature", p.client.calls[2])
+        self.assertEqual(tuple(self.m.totals(("answer",))), (20, 4, True))
+
+    def test_the_memory_is_the_providers_own_not_shared_with_another_provider(self):
+        first, second = self.rejecting(response("ok", usage(1, 1)), "temperature"), self.rejecting(response("ok", usage(1, 1)), "temperature")
+        first.complete_messages(MESSAGES, temperature=0)
+        second.complete_messages(MESSAGES, temperature=0)
+        self.assertEqual((len(first.client.calls), len(second.client.calls)), (2, 2))
+
+    def test_several_rejected_parameters_are_all_remembered(self):
+        p = self.rejecting(response("ok", usage(1, 1)), "temperature", "reasoning_effort")
+        p.reasoning_effort = "minimal"
+        p.complete_messages(MESSAGES, temperature=0)
+        self.assertEqual(len(p.client.calls), 3)
+        p.complete_messages(MESSAGES, temperature=0)
+        self.assertEqual(len(p.client.calls), 4)
+        self.assertTrue({"temperature", "reasoning_effort"}.isdisjoint(p.client.calls[3]))
+
+    def test_a_streaming_call_does_not_put_a_rejected_stream_option_back(self):
+        p = self.rejecting([chunk("hi"), chunk(finish="stop")], "stream_options")
+        self.assertEqual(p.complete_messages(MESSAGES, on_delta=lambda t: None, purpose="answer"), "hi")
+        self.assertEqual(len(p.client.calls), 2)
+        self.assertEqual(p.complete_messages(MESSAGES, on_delta=lambda t: None, purpose="answer"), "hi")
+        self.assertEqual(len(p.client.calls), 3)
+        self.assertNotIn("stream_options", p.client.calls[2])
+
+    def test_a_rejected_required_parameter_is_never_remembered(self):
+        p = self.rejecting(response("ok", usage(1, 1)), "max_completion_tokens")
+        self.assertEqual(p.complete_messages(MESSAGES), "ok")             # stripped for that one call, as before
+        self.assertEqual(len(p.client.calls), 2)
+        p._client = FakeClient(response("ok", usage(1, 1)))
+        p.complete_messages(MESSAGES, max_tokens=77)
+        self.assertEqual(p.client.calls[0]["max_completion_tokens"], 77, "a value the API once refused must not lose the cap for ever")
+
+    def test_a_content_filter_is_still_a_content_filter_and_nothing_is_remembered(self):
+        blocked = BadRequestError("filtered", response=httpx.Response(400, request=httpx.Request("POST", "http://api.invalid")),
+                                  body={"param": "messages", "code": "content_filter"})
+        def blocking(**kwargs):
+            raise blocked
+        p = provider(response("ok", usage(1, 1)))
+        p.client.chat.completions.create = blocking
+        with self.assertRaises(ContentFilterError):
+            p.complete_messages(MESSAGES, temperature=0)
+        p._client = FakeClient(response("ok", usage(1, 1)))
+        self.assertEqual(p.complete_messages(MESSAGES, temperature=0), "ok")
+        self.assertIn("messages", p.client.calls[0], "a content filter strips nothing and remembers nothing")
+        self.assertIn("temperature", p.client.calls[0])
 
 
 if __name__ == "__main__":

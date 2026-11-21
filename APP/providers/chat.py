@@ -25,6 +25,11 @@ class ContentFilterError(Exception):
     """
 
 
+# Parameters that carry the request itself or its cost cap: stripped for the one call the API refused them in (as before), never
+# remembered, so a refusal can never make every later call lose its message, its model or its answer-length cap.
+_NEVER_REMEMBERED = frozenset({"messages", "model", "max_completion_tokens", "max_tokens", "stream"})
+
+
 class ChatProvider:
     chat_model: str
     # Reasoning-family models (gpt-5-mini included) burn part of their
@@ -72,6 +77,9 @@ class ChatProvider:
         """
         if on_delta is not None:
             kwargs.setdefault("stream_options", {"include_usage": True})     # part of kwargs so a model that rejects it has it stripped
+        rejected = self.__dict__.setdefault("_rejected_params", set())
+        for name in tuple(rejected):          # a copy: another thread may add to it
+            kwargs.pop(name, None)            # the model already refused it once in this process: do not pay that round trip again
         for _ in range(len(kwargs)):
             try:
                 if on_delta is None:
@@ -106,6 +114,8 @@ class ChatProvider:
                 bad_param = body.get("param") if isinstance(body, dict) else None
                 if bad_param and bad_param in kwargs:
                     kwargs.pop(bad_param)
+                    if bad_param not in _NEVER_REMEMBERED:
+                        rejected.add(bad_param)
                     continue
                 raise
         return ""

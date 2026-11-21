@@ -36,7 +36,7 @@ class Typing:
         self.calls = []
         self.chat_model = "fixture"
 
-    def complete_messages(self, messages, *, max_tokens=512, temperature=0, on_delta=None):
+    def complete_messages(self, messages, *, max_tokens=512, temperature=0, on_delta=None, purpose="other"):    # the provider's interface
         self.calls.append({"messages": messages, "streamed": on_delta is not None})
         reply = self.replies.pop(0)
         if on_delta:

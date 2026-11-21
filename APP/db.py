@@ -2795,6 +2795,23 @@ def ledger_balance(workspace_id: str, since, *, until=None, feature: str | None 
     return {"units": int(units), "credits": int(credits)}
 
 
+def workspace_plan_id(workspace_id: str) -> str | None:
+    """The plan a workspace is on ('free', 'plus', 'team', 'internal'), or None if it has no plan row."""
+    with _connect() as conn:
+        _service_in(conn)
+        row = conn.execute("SELECT plan_id FROM workspace_plans WHERE workspace_id = ?", (workspace_id,)).fetchone()
+    return None if row is None else row["plan_id"]
+
+
+def ledger_attempts(workspace_id: str, request_id: str) -> int:
+    """How many ledger entries (any state, adjustments excluded) a request already has in a workspace: the next attempt's call_seq.
+    Safe without a lock for a question, because the question claim lets one attempt of a request run at a time."""
+    with _connect() as conn:
+        _service_in(conn)
+        return int(conn.execute("SELECT COUNT(*) FROM ledger_entries WHERE workspace_id = ? AND request_id = ? AND adjust_reason IS NULL",
+                                (workspace_id, request_id)).fetchone()[0])
+
+
 def workspace_state(workspace_id: str) -> str | None:
     """The workspace's state ('provisioning', 'active', 'suspended' or 'closed'), or None if there is no such workspace."""
     with _connect() as conn:

@@ -16,7 +16,8 @@ from APP.accounts import entitlements
 UTC = timezone.utc
 
 
-def _zone() -> ZoneInfo:
+def zone() -> ZoneInfo:
+    """The one timezone every allowance window (and the time a refusal names) is computed in."""
     try:
         return ZoneInfo(os.getenv("QUOTA_TIMEZONE", "Asia/Kolkata"))
     except Exception:  # noqa: BLE001 — an unknown zone name falls back to UTC, as usage.today() does
@@ -29,13 +30,13 @@ def windows(now: datetime | None = None) -> dict:
     now = now or datetime.now(UTC)
     if now.tzinfo is None:
         raise ValueError("now must be timezone-aware")
-    zone = _zone()
-    local = now.astimezone(zone)
+    tz = zone()
+    local = now.astimezone(tz)
     day = local.date()
     monday = day - timedelta(days=day.weekday())
 
     def midnight(d) -> datetime:                       # local midnight of a calendar date, as a UTC instant (daylight saving safe)
-        return datetime(d.year, d.month, d.day, tzinfo=zone).astimezone(UTC)
+        return datetime(d.year, d.month, d.day, tzinfo=tz).astimezone(UTC)
 
     return {"day_start": midnight(day), "day_reset": midnight(day + timedelta(days=1)),
             "week_start": midnight(monday), "week_reset": midnight(monday + timedelta(days=7))}

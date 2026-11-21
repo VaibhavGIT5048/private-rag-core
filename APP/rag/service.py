@@ -575,7 +575,7 @@ class RAGService:
         prompt = build_rewrite_payload(question, turns_text)
         usage.paid()
         try:
-            rewritten = chat_provider.complete(prompt, max_tokens=100, temperature=0).strip()
+            rewritten = chat_provider.complete(prompt, max_tokens=100, temperature=0, purpose="rewrite").strip()
             return rewritten or question
         except Exception:
             # Retrieval on the raw question is strictly better than failing
@@ -844,7 +844,8 @@ class RAGService:
                 if on_event is not None:
                     on_event("reset", None)
                 try:
-                    raw_answer = chat_provider.complete_messages(messages, max_tokens=self._answer_tokens(clean_question, overview), temperature=0)
+                    raw_answer = chat_provider.complete_messages(messages, max_tokens=self._answer_tokens(clean_question, overview), temperature=0,
+                                                              purpose="repair")
                     continue
                 except Exception as exc:
                     logger.warning('answer_repair_failed', error_type=type(exc).__name__)
@@ -1274,6 +1275,7 @@ class RAGService:
                 self._build_compact_messages(question, context_blob, overview),
                 max_tokens=self._answer_tokens(question, overview),
                 temperature=0,
+                purpose="answer",
                 **({"on_delta": on_delta} if on_delta else {}),
             ), True
         except ContentFilterError:

@@ -28,21 +28,22 @@ class TheCreditPoints(unittest.TestCase):
         self.assertEqual(credits.question_points(0, 0), 40)
 
     def test_a_question_is_its_weighted_size_on_the_scale(self):
-        # 3100 input + 8 * 350 output = 5900 weighted; 100 * 5900 / 8500 = 69.4, rounds to 69, above the floor
-        self.assertEqual(credits.question_points(3100, 350), 69)
+        # 3100 input + 8 * 350 output = 5900 weighted; 100 * 5900 / 6800 = 86.8, rounds to 87, above the floor
+        self.assertEqual(credits.question_points(3100, 350), 87)
 
     def test_the_reference_size_is_exactly_one_hundred_points(self):
-        self.assertEqual(credits.question_points(8500, 0), 100)
+        self.assertEqual(credits.W_REF, 6800)
+        self.assertEqual(credits.question_points(6800, 0), 100)
 
     def test_output_weighs_eight_times_input(self):
-        self.assertEqual(credits.question_points(0, 1063), 100)                 # 8 * 1063 = 8504, about the reference size
+        self.assertEqual(credits.question_points(0, 850), 100)                  # 8 * 850 = 6800, exactly the reference size
 
     def test_a_huge_question_stops_at_the_ceiling(self):
         self.assertEqual(credits.question_points(10**6, 10**6), 250)
 
     def test_the_estimate_assumes_a_typical_completion(self):
         self.assertEqual(credits.estimate_question_points(3100), credits.question_points(3100, credits.TYPICAL_COMPLETION))
-        self.assertEqual(credits.estimate_question_points(3100), 69)
+        self.assertEqual(credits.estimate_question_points(3100), 87)
 
     def test_embedding_points_are_one_point_one_per_thousand_tokens_rounded(self):
         self.assertEqual(credits.embedding_points(0), 0)
@@ -158,6 +159,23 @@ class TheGateway(Rls):
                 raise RuntimeError("the provider broke")
         self.assertEqual(self.entry("e1"), {"state": "settled", "reserved_credits": 100, "charged_credits": 100, "charged_units": 1,
                                             "input_tokens": 0, "output_tokens": 0, "measured": False, "release_reason": None})
+
+    def test_an_exception_after_settle_settles_at_the_figures_the_caller_recorded_not_the_reservation(self):
+        with self.assertRaises(RuntimeError):
+            with gateway.call(self.ctx("e2"), "question", points=200, now=NOW) as c:
+                c.paid(now=NOW)
+                c.settle(input_tokens=700, output_tokens=90, charged_points=55, measured=True, micro_usd=3)
+                raise RuntimeError("the answer failed after the provider was called")
+        self.assertEqual(self.entry("e2"), {"state": "settled", "reserved_credits": 200, "charged_credits": 55, "charged_units": 1,
+                                            "input_tokens": 700, "output_tokens": 90, "measured": True, "release_reason": None})
+
+    def test_an_exception_after_settle_with_zero_points_charges_zero(self):
+        with self.assertRaises(RuntimeError):
+            with gateway.call(self.ctx("e3"), "question", points=200, now=NOW) as c:
+                c.paid(now=NOW)
+                c.settle(input_tokens=5, output_tokens=0, charged_points=0, measured=True)
+                raise RuntimeError("boom")
+        self.assertEqual(self.entry("e3")["charged_credits"], 0)
 
     def test_paid_after_the_entry_expired_refuses_and_the_provider_call_does_not_go_out(self):
         provider_calls = []

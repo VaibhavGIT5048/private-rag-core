@@ -53,6 +53,7 @@ class Call:
         self.entry, self.replay, self.joined = entry, replay, joined
         self._now, self._paid = now, False
         self._settled = dict(input_tokens=0, output_tokens=0, charged_points=None, measured=False, micro_usd=0)
+        self._recorded = False                          # settle() was called: what the call really cost is known
 
     def paid(self, *, now: datetime | None = None) -> None:
         if self._paid:
@@ -69,6 +70,7 @@ class Call:
 
     def settle(self, input_tokens: int = 0, output_tokens: int = 0, charged_points: int | None = None, measured: bool = False,
                micro_usd: int = 0) -> None:
+        self._recorded = True
         self._settled = dict(input_tokens=input_tokens, output_tokens=output_tokens, charged_points=charged_points,
                              measured=measured, micro_usd=micro_usd)
 
@@ -101,7 +103,13 @@ def call(ctx: Context, feature: str, *, model: str | None = None, units: int = 1
     try:
         yield handle
     except BaseException:
-        if handle._paid:
+        if handle._paid and handle._recorded:
+            # The caller measured what the call really used before it failed: charge that (never above the reservation).
+            figures = handle._settled
+            charged = entry["reserved_credits"] if figures["charged_points"] is None else figures["charged_points"]
+            _moved(db.ledger_settle(entry["id"], units, charged, figures["input_tokens"], figures["output_tokens"],
+                                    figures["micro_usd"], figures["measured"]), entry, feature, "settle")
+        elif handle._paid:
             _moved(db.ledger_settle(entry["id"], entry["reserved_units"], entry["reserved_credits"], 0, 0, 0, False),
                    entry, feature, "settle")
         elif not handle.joined and not _paid_by_another(entry):

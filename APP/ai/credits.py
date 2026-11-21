@@ -1,7 +1,8 @@
 """What a paid call costs, in credit points (100 = one average question). Pure functions, no database (Epic 03, story 3.2, T3.2.4).
 Every function refuses a negative or non-integer count with ValueError (a bool is not an integer here)."""
 
-W_REF = 8500                 # the weighted size (input tokens + 8 x output tokens) that costs exactly 100 points
+W_REF = 6800                 # the weighted size (input tokens + 8 x output tokens) that costs exactly 100 points: the real
+                             # median over 20 questions on the dev VM, 2026-11-21 (docs/MEASUREMENTS-3.2.md)
 FLOOR = 40                   # the least a question can cost
 CEILING = 250                # the most a question can cost
 OUTPUT_WEIGHT = 8
