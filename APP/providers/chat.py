@@ -8,10 +8,11 @@ so RAGService calls either one identically. The only difference is which
 from __future__ import annotations
 
 import os
+from contextlib import nullcontext
 
 from openai import BadRequestError, OpenAI
 
-from APP.ai import meter
+from APP.ai import azure_cost, gateway, meter
 from APP.ops import metrics
 
 
@@ -84,7 +85,7 @@ class ChatProvider:
         for _ in range(len(kwargs)):
             try:
                 if on_delta is None:
-                    response = self.client.chat.completions.create(**kwargs)
+                    response = self._completion(kwargs)
                     text = response.choices[0].message.content or ""
                     self._record_usage(purpose, kwargs.get("messages"), text, getattr(response, "usage", None))
                     return text
@@ -121,24 +122,39 @@ class ChatProvider:
                 raise
         return ""
 
+    def _reservation(self, kwargs):
+        if isinstance(self, AzureOpenAIChatProvider):
+            return azure_cost.reserve(kwargs.get("model", self.chat_model), kwargs)
+        return nullcontext()
+
+    def _completion(self, kwargs):
+        with ChatProvider._reservation(self, kwargs) as charge:
+            response = self.client.chat.completions.create(**kwargs)
+            if charge is not None:
+                charge.record(getattr(response, "usage", None))
+            return response
+
     def _stream(self, on_delta, *, purpose: str = "other", **kwargs) -> str:
         """The same completion, delivered as it is written: on_delta gets the
         whole text so far after each piece. Returns the full text. A filter
         that stops the answer part-way raises ContentFilterError, like a
         refused request; anything on_delta raises is the caller's own."""
         text, reported = [], None
-        for chunk in self.client.chat.completions.create(stream=True, **kwargs):
-            # Azure sends a first chunk with no choices (prompt filter results); with include_usage the last one has none
-            # either and carries the usage.
-            reported = getattr(chunk, "usage", None) or reported
-            for choice in chunk.choices or ():
-                piece = getattr(choice.delta, "content", None)
-                if piece:
-                    text.append(piece)
-                    on_delta("".join(text))
-                if choice.finish_reason == "content_filter":
-                    self._record_usage(purpose, kwargs.get("messages"), "".join(text), reported)    # the provider did the work
-                    raise ContentFilterError("This question could not be answered: Azure's safety filter flagged the answer.")
+        with ChatProvider._reservation(self, kwargs) as charge:
+            for chunk in self.client.chat.completions.create(stream=True, **kwargs):
+                # Azure sends a first chunk with no choices (prompt filter results); with include_usage the last one has none
+                # either and carries the usage.
+                reported = getattr(chunk, "usage", None) or reported
+                if charge is not None and reported is not None:
+                    charge.record(reported)
+                for choice in chunk.choices or ():
+                    piece = getattr(choice.delta, "content", None)
+                    if piece:
+                        text.append(piece)
+                        on_delta("".join(text))
+                    if choice.finish_reason == "content_filter":
+                        self._record_usage(purpose, kwargs.get("messages"), "".join(text), reported)    # the provider did the work
+                        raise ContentFilterError("This question could not be answered: Azure's safety filter flagged the answer.")
         self._record_usage(purpose, kwargs.get("messages"), "".join(text), reported)
         return "".join(text)
 
@@ -198,6 +214,10 @@ class ChatProvider:
         try:
             self._create(**kwargs)
             return True  # no exception raised — reachable and functioning
+        except gateway.Refused as refused:
+            if refused.key in azure_cost.BUDGET_KEYS:
+                raise
+            return False
         except Exception:
             return False
 
@@ -206,7 +226,9 @@ def structured_completion(chat_provider, kwargs: dict, purpose: str) -> str:
     """One chat completion with a caller-built request (a JSON schema answer), through the provider's own client and recorded in
     the request's usage meter under `purpose` like every other completion (APP/ai/meter.py). Returns the message text. The
     categorizer uses it so no module outside this folder calls the chat client itself."""
-    response = chat_provider.client.chat.completions.create(**kwargs)
+    if isinstance(chat_provider, AzureOpenAIChatProvider) and azure_cost.configured():
+        kwargs = {"max_completion_tokens": 512, **kwargs}
+    response = ChatProvider._completion(chat_provider, kwargs)
     text = response.choices[0].message.content or ""
     ChatProvider._record_usage(purpose, kwargs.get("messages"), text, getattr(response, "usage", None))
     return text
@@ -223,7 +245,7 @@ class AzureOpenAIChatProvider(ChatProvider):
         self._client: OpenAI | None = None
 
     def _build_client(self) -> OpenAI:
-        return OpenAI(api_key=self._api_key, base_url=self._base_url)
+        return OpenAI(api_key=self._api_key, base_url=self._base_url, **({'max_retries': 0} if azure_cost.configured() else {}))
 
 
 class OpenAIChatProvider(ChatProvider):
@@ -265,6 +287,8 @@ def build_default_chat_provider() -> ChatProvider:
     reasoning_effort = os.getenv("AZURE_OPENAI_REASONING_EFFORT", "minimal") or None
     if azure_key and azure_endpoint:
         return AzureOpenAIChatProvider(azure_key, azure_endpoint, azure_model, reasoning_effort)
+    if azure_cost.configured():
+        raise ValueError("The Azure spend pilot requires Azure OpenAI credentials")
     # No Azure creds configured — fall back to plain OpenAI (may still have
     # no key at all; that's fine, nothing touches the client until a request
     # actually needs it, matching the lazy-construction pattern throughout).

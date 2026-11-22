@@ -150,6 +150,11 @@ class EventLoopIsNotBlockedTests(unittest.IsolatedAsyncioTestCase):
         self._saved = {k: getattr(app.state, k, None) for k in ("rag_service", "dependency_monitor")}
         app.state.rag_service = _Service()
         app.state.dependency_monitor = DependencyMonitor(60)
+        from APP.accounts import authz
+
+        permission = mock.patch.object(authz, "authorize", return_value=authz.Decision(True, tenant_id="owner-1"))
+        permission.start()
+        self.addCleanup(permission.stop)
         app.dependency_overrides[get_current_user] = lambda: {"id": "owner-1"}
 
     async def asyncTearDown(self):
@@ -173,8 +178,13 @@ class EventLoopIsNotBlockedTests(unittest.IsolatedAsyncioTestCase):
                 # only honest clock is one that started before the block.
                 t0 = time.monotonic()
                 slow = asyncio.create_task(client.get("/state/catalog"))
-                while not entered.is_set():           # slow handler is now running
+                while not entered.is_set() and not slow.done() and time.monotonic() - t0 < 2:
                     await asyncio.sleep(0.005)
+                if slow.done():
+                    self.fail(f"The slow handler did not start: {(await slow).status_code}")
+                if not entered.is_set():
+                    slow.cancel()
+                    self.fail("The slow handler did not start within two seconds")
                 fast = await client.get("/health")
                 fast_elapsed = time.monotonic() - t0
                 slow_response = await slow

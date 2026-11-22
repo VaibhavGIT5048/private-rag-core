@@ -819,6 +819,8 @@ _PG_CONSTRAINTS = (
          END IF;
        END $$""",
     "CREATE INDEX IF NOT EXISTS idx_ledger_pool ON ledger_entries (feature, created_at) WHERE pool_amount IS NOT NULL",
+    "ALTER TABLE ledger_entries ADD COLUMN azure_feature TEXT",
+    "CREATE INDEX IF NOT EXISTS idx_ledger_azure ON ledger_entries (created_at) WHERE azure_feature IS NOT NULL",
 )
 
 
@@ -836,7 +838,8 @@ def init_db() -> None:
         for statement in (*catalog_store._DROP_CREATOR_KEYS, *catalog_store._MACHINE_COLUMNS):
             conn.execute(statement)
         rls.apply(conn)
-        _seed_plans(conn)             # before any workspace is inserted below: the plan trigger needs 'free' to exist
+        _seed_plans(conn)
+        _seed_pilot_limits(conn)      # before any workspace is inserted below: the plan trigger needs 'free' to exist
         from APP.accounts.access_control import canonical_email
         for row in conn.execute("SELECT id, email FROM users WHERE email_canonical IS NULL").fetchall():
             conn.execute("UPDATE users SET email_canonical = ? WHERE id = ?", (canonical_email(row["email"]), row["id"]))
@@ -864,6 +867,19 @@ def _seed_plans(conn) -> None:
         for key, value in values.items():
             conn.execute("INSERT INTO entitlements (scope_kind, scope_id, key, value, reason, set_by, set_at) "
                          "VALUES ('plan', ?, ?, ?, 'seed', 'system:seed', ?) ON CONFLICT DO NOTHING", (plan_id, key, json.dumps(value), _now()))
+
+
+def _seed_pilot_limits(conn) -> None:
+    from APP.ai import azure_cost
+
+    policy = azure_cost.configured()
+    for key, base, pilot in (("credits_per_day", 400, 800), ("credits_per_week", 800, 2400)):
+        value = pilot if policy else base
+        marker = "system:azure-pilot" if policy else "system:seed"
+        conn.execute("UPDATE entitlements SET value = ?, set_by = ?, set_at = ? "
+                     "WHERE scope_kind = 'plan' AND scope_id = 'free' AND key = ? "
+                     "AND set_by IN ('system:seed', 'system:azure-pilot') AND value <> ?",
+                     (json.dumps(value), marker, _now(), key, json.dumps(value)))
 
 
 def _backfill_workspace_plans(conn) -> None:
@@ -1707,6 +1723,16 @@ def create_chat_turn(document_id: str, owner_id: str, question: str, answer: str
     return turn_id
 
 
+def get_repeat_chat_turn(turn_id: str, owner_id: str, document_id: str, conversation_id: str | None) -> Row | None:
+    """Read a cached turn under the requesting user's workspace binding."""
+    with _connect() as conn:
+        return conn.execute(
+            "SELECT question, answer, sources_json FROM chat_turns WHERE id = ? AND owner_id = ? "
+            "AND tenant_id = citely_ws(owner_id) AND document_id = ? AND conversation_id IS NOT DISTINCT FROM ?",
+            (turn_id, owner_id, document_id, conversation_id),
+        ).fetchone()
+
+
 def list_conversation_turns(owner_id: str, conversation_id: str) -> list[Row]:
     """A conversation's turns, oldest first."""
     with _connect() as conn:
@@ -2473,6 +2499,22 @@ def _record_event_in(conn, type: str, *, user_id: str | None = None, email: str 
         (_now(), type, user_id, email, country, timezone_name, json.dumps(detail) if detail else None))
 
 
+def save_upgrade_feedback(user_id: str, workspace_id: str, submission_id: str, feedback: str) -> bool:
+    """Serialize retries for one actor and submission and keep the first saved content."""
+    with _connect() as conn:
+        conn.execute("SELECT pg_advisory_xact_lock(hashtext(?))", (f"upgrade:{user_id}:{submission_id}",))
+        previous = conn.execute(
+            "SELECT detail FROM events WHERE type = 'plan.upgrade_feedback' AND user_id = ? "
+            "AND json_extract(detail, '$.submission_id') = ?",
+            (user_id, submission_id),
+        ).fetchone()
+        detail = {"workspace_id": workspace_id, "submission_id": submission_id, "feedback": feedback}
+        if previous is not None:
+            return json.loads(previous["detail"]) == detail
+        _record_event_in(conn, "plan.upgrade_feedback", user_id=user_id, detail=detail)
+        return True
+
+
 # ---- plans and entitlements (T3.2.1): service-mode functions, the only writers of these tables after the seeds -------------
 # Each change and its activity event are ONE transaction, and two changes to one workspace take turns (a per-workspace lock), so
 # the "from" in an event is always what the row held when this change ran.
@@ -2622,17 +2664,17 @@ def admin_ledger(workspace_id: str | None, feature: str | None, day: str | None,
         where.append("workspace_id = ?")
         args.append(workspace_id)
     if feature is not None:
-        where.append("feature = ?")
+        where.append("COALESCE(azure_feature, feature) = ?")
         args.append(feature)
     local_day = "to_char(created_at AT TIME ZONE ?, 'YYYY-MM-DD')"
-    sums = ("CAST(COUNT(*) AS bigint), CAST(COALESCE(SUM(charged_credits), 0) AS bigint), CAST(COALESCE(SUM(input_tokens), 0) AS bigint), "
+    sums = ("CAST(COUNT(*) FILTER (WHERE azure_feature IS NULL OR azure_feature = 'system') AS bigint), CAST(COALESCE(SUM(charged_credits), 0) AS bigint), CAST(COALESCE(SUM(input_tokens), 0) AS bigint), "
             "CAST(COALESCE(SUM(output_tokens), 0) AS bigint), CAST(COALESCE(SUM(estimated_micro_usd), 0) AS bigint)")
     with _connect() as conn:
         _service_in(conn)
         day_sql = f" AND {local_day} = ?" if day is not None else ""
         rows = conn.execute(
-            f"SELECT {local_day} AS day, feature, {sums} FROM ledger_entries WHERE {' AND '.join(where)}{day_sql} "
-            f"GROUP BY 1, feature ORDER BY 1 DESC, feature LIMIT ?",
+            f"SELECT {local_day} AS day, COALESCE(azure_feature, feature) AS report_feature, {sums} FROM ledger_entries WHERE {' AND '.join(where)}{day_sql} "
+            f"GROUP BY 1, 2 ORDER BY 1 DESC, 2 LIMIT ?",
             (zone, *args, *((zone, day) if day is not None else ()), limit)).fetchall()
         totals = {}
         for name, since in (("today", today), ("month", month_start)):
@@ -2966,6 +3008,41 @@ def ledger_settle(entry_id: str, charged_units: int, charged_credits: int, input
                             "pool_amount = CASE WHEN pool_amount IS NULL THEN NULL "
                             "WHEN feature = 'question' THEN LEAST(pool_amount, ?) ELSE LEAST(pool_amount, ?) END",
                             (*figures, bool(measured), charged_credits if measured_pool else None, charged_units))
+
+
+def ledger_reserve_azure(workspace: str, user: str | None, feature: str, model: str, maximum: int, *,
+                         now: datetime, day_start: datetime, daily: int, month_start: datetime, monthly: int) -> str:
+    """One monetary hold for each dispatch, under the same lock for all workspaces."""
+    with _connect() as conn:
+        _service_in(conn)
+        conn.execute("SELECT pg_advisory_xact_lock(hashtext('citely:azure-pilot-spend'))")
+        spent_day, spent_month = conn.execute(
+            "SELECT COALESCE(SUM(estimated_micro_usd) FILTER (WHERE created_at >= ?), 0), "
+            "COALESCE(SUM(estimated_micro_usd), 0) FROM ledger_entries "
+            "WHERE azure_feature IS NOT NULL AND state IN ('reserved', 'settled') AND created_at >= ?",
+            (day_start, month_start),
+        ).fetchone()
+        if spent_month + maximum > monthly:
+            raise LedgerLimitReached("azure_monthly_budget", int(spent_month), monthly)
+        if spent_day + maximum > daily:
+            raise LedgerLimitReached("azure_daily_budget", int(spent_day), daily)
+        entry = _new_id()
+        # At this boundary the call may be billed. If the process dies, the standard
+        # ledger reaper settles the full reserved estimate without returning money.
+        conn.execute(
+            "INSERT INTO ledger_entries (id, workspace_id, user_id, feature, model, state, request_id, "
+            "created_at, expires_at, paid_started_at, estimated_micro_usd, azure_feature) "
+            "VALUES (?, ?, ?, 'system', ?, 'reserved', ?, ?, ?, ?, ?, ?)",
+            (entry, workspace, user, model, f"azure:{entry}", now, now + timedelta(minutes=10), now, maximum, feature),
+        )
+        return entry
+
+
+def ledger_settle_azure(entry: str, cost: int, measured: bool) -> bool:
+    with _connect() as conn:
+        _service_in(conn)
+        return _ledger_move(conn, entry, "reserved", "settled", "estimated_micro_usd = ?, measured = ?",
+                            (cost, measured), guard="AND azure_feature IS NOT NULL")
 
 
 def ledger_release(entry_id: str, reason: str) -> bool:

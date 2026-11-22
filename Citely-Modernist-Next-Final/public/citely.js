@@ -99,7 +99,8 @@ window.addEventListener('focus',()=>void refreshUsage());
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)void refreshUsage()});
 // Why a new question can't be sent right now, from the server's last refusal. One state, one function that moves it:
 //   open    nothing is holding the box          cooldown  a rate limit: counts down from Retry-After, re-opens at zero
-//   locked  a limit with a reset time (or none: suspended): re-opens when that time passes
+//   quota   paid questions are unavailable, saved answers can still be requested
+//   locked  the workspace is unavailable
 let gate={state:'open'},gateTimer=0,notice='',stopped=null,lastDraft='';
 function setGate(g){gate=g;clearInterval(gateTimer);gateTimer=0;if(g.until)gateTimer=setInterval(tickGate,g.state==='cooldown'?250:1000)}
 function tickGate(){const left=Math.ceil((gate.until-Date.now())/1000);if(left>0){const el=$('#cd');if(el)el.textContent=clockText(left);return}
@@ -113,7 +114,10 @@ const docsFull=d=>`You have ${d.documents.limit} documents. Delete one to add an
 function questionBlock(){
  if(gate.state==='cooldown')return {text:(WAIT_TEXT[gate.key]||'Too many requests.')+' Try again soon.'};
  if(gate.state==='locked')return {text:gate.text};
- for(const k of ['day','week']){const r=allow.data?.questions?.[k];if(r&&r.used_percent>=100)return {text:questionFull(k,r)}}
+ return null}
+function paidQuestionLimit(){
+ if(gate.state==='quota')return gate.text;
+ for(const k of ['day','week']){const r=allow.data?.questions?.[k];if(r&&r.used_percent>=100)return questionFull(k,r)}
  return null}
 function uploadBlock(){const d=allow.data;if(!d)return null;const full=a=>a&&a.limit!=null&&a.used>=a.limit;
  if(full(d.documents))return {text:docsFull(d)};
@@ -124,7 +128,8 @@ const blockOf=kind=>kind==='questions'?questionBlock():uploadBlock();
 // One handler for what a limit refusal does to a question (the box and the words), for every limit_key of docs/EPIC3-3.2-API.md.
 function refuseQuestion(e,where,partial){const r=e.refusal,key=r.limitKey,wait=r.retryAfterSeconds,at=r.resetsAt?Date.parse(r.resetsAt):wait>0?Date.now()+wait*1000:NaN;notice='';
  if((key==='questions_per_hour'||key==='concurrent')&&wait>0)setGate({state:'cooldown',key,until:Date.now()+wait*1000});
- else if(['credits_per_day','credits_per_week','workspace_suspended','workspace_closed'].includes(key))setGate({state:'locked',text:e.detail,until:isNaN(at)?null:at});
+ else if(['credits_per_day','credits_per_week','azure_daily_budget','azure_monthly_budget','azure_unavailable'].includes(key))setGate({state:'quota',text:e.detail,until:isNaN(at)?null:at});
+ else if(['workspace_suspended','workspace_closed'].includes(key))setGate({state:'locked',text:e.detail,until:isNaN(at)?null:at});
  else notice=key==='in_progress'?'This question is still being answered. Wait for the answer, then ask again.':e.detail;   // questions_per_document and any key the page does not know yet
  stopped=partial?{where,text:partial,detail:e.detail}:null}
 // What a refused upload says on its row: the page's own words for the document cap, the server's for the rest.
@@ -140,7 +145,7 @@ function limitText(kind){const b=blockOf(kind);if(b)return b.text;const a=allowa
 const heldBack=a=>Math.max(0,a.limit-Math.min(a.used,a.limit)-a.remaining);
 const heldNote=a=>heldBack(a)?` · ${heldBack(a)} held back by the live demo's shared daily limit`:'';
 function usageNote(kind){if(usageInfo.unknown)return USAGE_UNKNOWN;const a=allowance(kind);if(!a)return '';return a.remaining>0?`${a.remaining} of ${a.limit} demo ${kind} left${dailyAllowance()?' today':''}${heldNote(a)}`:limitText(kind)}
-const outOf=kind=>{if(blockOf(kind))return true;const a=allowance(kind);return !!a&&a.remaining<=0};
+const outOf=kind=>{if(blockOf(kind))return true;if(kind==='questions'&&(allow.data||gate.state==='quota'))return false;const a=allowance(kind);return !!a&&a.remaining<=0};
 // The upload allowance as a meter, shown in the Upload dialog: a bar of the
 // account's uploads plus the per-file limits, or the note once they're used up.
 function allowUploadMeter(){const d=allow.data;if(!d)return allow.phase==='unknown'?`<div class="usage-meter" role="status">${esc(USAGE_UNKNOWN)}</div>`:'';
@@ -377,10 +382,39 @@ function allowPanelHTML(embedded=false,id='allow'){const d=allow.data,ph=allow.p
  return `<section class="allow" aria-labelledby="${id}-h"${ph==='loading'?' aria-busy="true"':''}><header class="allow-head"><div><h2 id="${id}-h">${title}</h2>${meta}</div>${side}</header>${body}</section>`}
 function billingHTML(){const d=allow.data,lim=v=>v==null?'No limit':nf(v);
  const items=d?[['Questions','A daily and a weekly limit'],['Documents',lim(d.documents.limit)],['Pages held',lim(d.pages.limit)],['Storage',d.storage.limit_mb==null?'No limit':mbText(d.storage.limit_mb)],['Questions per document',lim(d.questions_per_document?.limit)],['Members',lim(d.members?.limit)]]:[];
- return `<h2>Plan and allowance</h2>${d?`<div class="allow-meta"><span class="plan-chip">${esc(d.plan.name)} plan</span><span>Billed to <b>${esc(d.workspace.name)}</b></span></div>`:''}<p>Paid plans are coming soon. For now you can see your plan, its limits and what you have used. There is nothing to buy here yet: Upgrade only tells us you are interested.</p><div class="inline-row"><span class="original-badge">Paid plans · Coming soon</span><button class="button primary" type="button" id="billing-upgrade" data-upgrade="billing">Upgrade</button></div>${d?`<h3>What your plan includes</h3><dl class="plan-limits">${items.map(([k,v])=>`<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>`:''}${allowPanelHTML(true,'allow-bill')}`}
-// Paid plans are story 3.8: until then Upgrade only says so. No form, no payment fields, no request.
-function upgradeModal(origin){modal('Paid plans are coming soon',`<p class="modal-description">We aren't taking payments yet, so there is nothing to buy or enter here. Your ${esc(allow.data?.plan.name||'current')} plan keeps working as it does today.</p><div class="inline-actions"><button class="button primary" type="button" data-close-upgrade>Close</button></div>`,'UPGRADE');
- const m=$('#modal');$('[data-close-upgrade]').onclick=()=>m.close();m.addEventListener('close',()=>$(`[data-upgrade="${origin}"]`)?.focus(),{once:true})}
+ return `<h2>Plan and allowance</h2>${d?`<div class="allow-meta"><span class="plan-chip">${esc(d.plan.name)} plan</span><span>Billed to <b>${esc(d.workspace.name)}</b></span></div>`:''}<p>See your plan and usage. Tell us what you would want from a paid plan.</p><div class="inline-row"><span class="original-badge">Paid plans · Coming soon</span><button class="button primary" type="button" id="billing-upgrade" data-upgrade="billing">Upgrade</button></div>${d?`<h3>What your plan includes</h3><dl class="plan-limits">${items.map(([k,v])=>`<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>`:''}${allowPanelHTML(true,'allow-bill')}`}
+function upgradeModal(origin){
+ modal('Paid plans are coming soon',
+  '<form id="upgrade-feedback"><label class="field">What would make a paid plan useful to you?' +
+  '<textarea name="feedback" rows="4" maxlength="600" required aria-describedby="upgrade-feedback-error"></textarea></label>' +
+  '<p class="form-error" id="upgrade-feedback-error" role="alert"></p>' +
+  '<div class="inline-actions"><button class="button primary" type="submit">Send feedback</button></div></form>',
+  'UPGRADE');
+ const dialog=$('#modal'),form=$('#upgrade-feedback'),field=form.elements.feedback,button=form.querySelector('button'),error=$('#upgrade-feedback-error');
+ const controller=new AbortController(),workspace=workspaceHeader();
+ let phase='editing',previous='',submissionId='';
+ dialog.addEventListener('close',()=>{controller.abort();$('[data-upgrade="'+origin+'"]')?.focus()},{once:true});
+ form.onsubmit=async e=>{
+  e.preventDefault();if(phase!=='editing')return;
+  const feedback=field.value.trim();
+  if(!feedback){error.textContent='Enter feedback to send.';field.focus();return}
+  if(feedback!==previous){previous=feedback;submissionId=crypto.randomUUID()}
+  phase='saving';field.readOnly=true;button.disabled=true;button.textContent='Sending…';error.textContent='';
+  try{
+   const result=await window.CitelyAPI.sendUpgradeFeedback(submissionId,feedback,workspace,controller.signal);
+   if(!dialog.open||!form.isConnected||controller.signal.aborted)return;
+   if(!result?.saved)throw Error('Feedback could not be saved. Please try again.');
+   phase='saved';
+   form.outerHTML='<p class="modal-description" id="upgrade-feedback-saved" role="status" tabindex="-1">Thanks. Your feedback was saved.</p>';
+   $('#upgrade-feedback-saved')?.focus();
+  }catch(err){
+   if(!dialog.open||!form.isConnected||controller.signal.aborted)return;
+   phase='editing';field.readOnly=false;button.disabled=false;button.textContent='Send feedback';
+   error.textContent=err?.message||'Feedback could not be saved. Please try again.';
+  }
+ };
+ field.focus();
+}
 function allowancePanelHTML(){if(allow.phase!=='legacy')return allowPanelHTML();const storage=usageInfo.storage;
  const meter=(a,noun)=>a?`<div class="ov-meter"><span>${noun[0].toUpperCase()+noun.slice(1)}</span><div><strong>${a.remaining}</strong><span>of ${a.limit} ${noun} left</span></div><small>${a.used??(a.limit-a.remaining)} used${dailyAllowance()?' today':''}</small>${heldBack(a)?`<small class="ov-held">${heldBack(a)} held back by the live demo's shared daily limit (it resets at midnight, India time)</small>`:''}</div>`:'';
  return `<section class="allowance-panel"><h2>${usageInfo.limited?'Demo allowance':'Workspace usage'}</h2>${usageInfo.unknown?`<p class="usage-note" role="status">${esc(USAGE_UNKNOWN)}</p>`:''}<div class="allowance-grid">${meter(allowance('uploads'),'uploads')}${meter(allowance('questions'),'questions')}<div class="ov-meter"><span>Storage</span><div><strong>${storage?sizeText(storage.used_bytes):'—'}</strong><span>${storage?'of '+sizeText(storage.limit_bytes):'Usage unavailable'}</span></div>${storage?`<small>${sizeText(storage.remaining_bytes)} available${storage.reserved_bytes?' · '+sizeText(storage.reserved_bytes)+' uploading':''}</small><progress max="${Math.max(1,storage.limit_bytes)}" value="${Math.min(storage.limit_bytes,storage.used_bytes+storage.reserved_bytes)}" aria-label="Storage used"></progress><small>Stored source files${storage.enabled===false?' · file retention is off':''}</small>`:''}</div><div class="ov-meter"><span>Library</span><div><strong>${space().docs.length}</strong><span>sources</span></div><small>${space().folders.length} folders · ${collections().length} collections</small>${usageInfo.max_upload_mb?`<small>Up to ${usageInfo.max_upload_mb} MB / ${usageInfo.max_pages} pages per file</small>`:''}</div></div></section>`}
@@ -634,6 +668,7 @@ function dxNotesHTML(){
 function qWhyHTML(){const wrap=(c,i,t)=>`<p class="q-why${c?' exhausted':''}" id="q-why" role="status">${i?ico(i):''}<span>${t}</span></p>`;
  if(gate.state==='cooldown')return wrap(1,'clock',`${esc(WAIT_TEXT[gate.key]||'Too many requests.')} Try again in <b role="timer" id="cd">${clockText(Math.max(1,Math.ceil((gate.until-Date.now())/1000)))}</b>.<span class="sub">Your question stays in the box.</span>`);
  const b=questionBlock();if(b)return wrap(1,'lock',esc(b.text));
+ const quota=paidQuestionLimit();if(quota)return wrap(1,'lock',esc(quota)+' Repeat a question to check for a saved answer.');
  if(notice)return wrap(0,'info',esc(notice));
  const d=allow.data,q=d?.questions;
  if(d)return wrap(0,'',[q?.day&&`Today ${q.day.used_percent}% used`,q?.week&&`This week ${q.week.used_percent}% used`].filter(Boolean).map(esc).join(' · '));

@@ -65,7 +65,7 @@ const EVENT_LABELS: Record<string, string> = {
   "admin.limits_changed": "Limits changed", "admin.usage_reset": "Account limits reset", "admin.daily_reset": "Today's shared count cleared", "question.unanswered": "Not enough information (not counted)", "question.unverified": "Answer not verified (not counted)", "admin.uptime_check": "Uptime checked",
   "security.denial_burst": "Burst of refused requests",
   "admin.notified": "Admin notification", "admin.notification_test": "Test notification requested",
-  "plan.changed": "Plan changed", "entitlement.override_set": "Limit override set", "entitlement.override_cleared": "Limit override cleared", "allowance.adjusted": "Allowance adjusted",
+  "plan.upgrade_feedback": "Upgrade feedback", "plan.changed": "Plan changed", "entitlement.override_set": "Limit override set", "entitlement.override_cleared": "Limit override cleared", "allowance.adjusted": "Allowance adjusted",
 };
 const eventLabel = (t: string) => EVENT_LABELS[t] || t;
 const detailText = (d: any) => (d ? Object.entries(d).map(([k, v]) => `${k.replace(/_/g, " ")}: ${v !== null && typeof v === "object" ? JSON.stringify(v) : v}`).join(" · ") : "");
@@ -747,7 +747,7 @@ function Users({ env, pendingOnly = false, onNotices }: { env: AdminEnv; pending
 }
 
 const ACTIVITY_FILTERS: [string, string][] = [["", "All"], ["auth.login,auth.login_failed,auth.login_blocked", "Sign-ins"], ["auth.signup", "Sign-ups"],
-  ["upload", "Uploads"], ["question", "Questions"], ["session.start", "Visits"], ["demo.request", "Demo requests"], ["admin.", "Admin"], ["auth.signup_refused,demo.request_refused", "Refused"], ["admin.notified", "Notifications"], ["email.failed", "Email problems"], ["server.start", "Server"], ["security.", "Security"], ["plan.,entitlement.,allowance.", "Plans and limits"]];
+  ["upload", "Uploads"], ["question", "Questions"], ["session.start", "Visits"], ["demo.request", "Demo requests"], ["admin.", "Admin"], ["auth.signup_refused,demo.request_refused", "Refused"], ["admin.notified", "Notifications"], ["email.failed", "Email problems"], ["server.start", "Server"], ["security.", "Security"], ["plan.,entitlement.,allowance.", "Plans and limits"], ["plan.upgrade_feedback", "Upgrade feedback"]];
 
 /** The filter is kept by the console, so a banner can open Activity on Notifications. */
 function Activity({ env, type, setType }: { env: AdminEnv; type: string; setType: (t: string) => void }) {

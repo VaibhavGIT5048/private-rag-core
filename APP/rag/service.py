@@ -19,6 +19,8 @@ from qdrant_client import models as qdrant_models
 from APP import db
 from APP.accounts import usage
 from APP.rag import cache as doc_cache
+from APP.ai import azure_cost
+from APP.rag import answer_cache
 from APP.rag import originals
 from APP.rag.chunking import build_page_texts, chunk_documents, finalize_native_chunks, extraction_version
 from APP.rag.generator import SYSTEM_PROMPT
@@ -407,7 +409,8 @@ class RAGService:
             with gateway.call(gateway.Context(workspace, owner_id, request_id, db.ledger_attempts(workspace, request_id)),
                               "categorize", points=0) as call:
                 used = meter.start()
-                tag, outcome = self._classify(owner_id, document_id, filename, page_texts)
+                with azure_cost.scope(workspace, owner_id, 'categorize'):
+                    tag, outcome = self._classify(owner_id, document_id, filename, page_texts)
                 spent = used.totals(("categorize",))
                 call.settle(input_tokens=spent.prompt_tokens, output_tokens=spent.completion_tokens, charged_points=0,
                             measured=spent.measured)
@@ -421,7 +424,7 @@ class RAGService:
         return tag
 
     def _classify(self, owner_id: str, document_id: str, filename: str, page_texts: dict[int, str] | None):
-        """Asks the classifiers. Returns (tag or None, outcome); never raises."""
+        """Asks the classifiers. A policy refusal reschedules the attempt."""
         from APP import categorize
         tag, outcome = None, "outage"
         try:
@@ -440,6 +443,8 @@ class RAGService:
             logger.info("document_categorized", document_id=document_id,
                         label=tag.label if tag else None, source=tag.source if tag else None,
                         confidence=tag.confidence if tag else None, outcome="tagged" if tag else outcome)
+        except gateway.Refused:
+            raise
         except Exception:  # noqa: BLE001 — logged; counted as an outage so a later pass retries it, a limited number of times
             logger.exception("document_categorize_failed", document_id=document_id)
         return tag, outcome
@@ -604,7 +609,7 @@ class RAGService:
         """
         # Self-contained questions must not be rewritten using a stale or
         # incorrect earlier answer. Resolve only explicitly anaphoric turns.
-        if not history or not re.search(r'\b(it|its|they|them|their|that|those|these|former|latter)\b|^\s*(?:what|how) about\b', question, re.I):
+        if not history or not answer_cache.can_rewrite(question):
             return question
 
         # If the question looks like an injection attempt, skip the rewrite
@@ -803,7 +808,7 @@ class RAGService:
             )
 
         history = [dict(t) for t in db.context_turns(request.document_id, owner_id, request.conversation_id)]
-        question = self._rewrite_query_if_needed(clean_question, history, chat_provider)
+        question = self._rewrite_query_if_needed(clean_question, answer_cache.earlier_context(history, clean_question), chat_provider)
         _mark("rewrite_ms")
 
         top_n = getattr(request, "top_k", None) or 5

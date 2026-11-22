@@ -25,14 +25,15 @@ import threading
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as ProbeTimeout
 from datetime import datetime, timezone
 from time import monotonic
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
+from APP.ai import azure_cost, gateway
 from APP.ops import metrics, throttle
 
 logger = logging.getLogger("rag_api.health")
 
 # The readiness answer is derived on every read from the dependencies' states, never stored: starting (some not yet
-# known, none down), ready (all up), degraded (any down).
+# known, none down), ready (up or paused by policy), degraded (any down).
 READINESS = ("starting", "ready", "degraded")
 
 STALE_FACTOR = 2.0
@@ -43,7 +44,7 @@ PROBE_TIMEOUT_SECONDS = 10.0
 
 
 def readiness_of(states: list[str]) -> str:
-    if all(s == "up" for s in states):
+    if all(s in ("up", "paused") for s in states):
         return "ready"
     return "degraded" if any(s == "down" for s in states) else "starting"
 
@@ -53,8 +54,13 @@ def _probe_qdrant(service: Any) -> bool:
     return True
 
 
-def _probe_openai(service: Any) -> bool:
-    return bool(service.chat_provider.is_healthy())
+def _probe_openai(service: Any) -> bool | Literal["paused"]:
+    try:
+        return bool(service.chat_provider.is_healthy())
+    except gateway.Refused as refused:
+        if refused.key in azure_cost.BUDGET_KEYS:
+            return "paused"
+        raise
 
 
 def _probe_limits_store(service: Any) -> bool:
@@ -63,11 +69,11 @@ def _probe_limits_store(service: Any) -> bool:
     return throttle.healthy()
 
 
-_PROBES: dict[str, Callable[[Any], bool]] = {"qdrant": _probe_qdrant, "openai": _probe_openai, "limits_store": _probe_limits_store}
+_PROBES: dict[str, Callable[[Any], bool | Literal["paused"]]] = {"qdrant": _probe_qdrant, "openai": _probe_openai, "limits_store": _probe_limits_store}
 
 
 class DependencyMonitor:
-    def __init__(self, interval_seconds: float, probes: dict[str, Callable[[Any], bool]] | None = None,
+    def __init__(self, interval_seconds: float, probes: dict[str, Callable[[Any], bool | Literal["paused"]]] | None = None,
                  probe_timeout: float = PROBE_TIMEOUT_SECONDS):
         self.interval = max(1.0, float(interval_seconds))
         self.probe_timeout = probe_timeout
@@ -83,7 +89,8 @@ class DependencyMonitor:
     def check_once(self, service: Any) -> None:
         for name, probe in self._probes.items():
             try:
-                state = "up" if self._pool.submit(probe, service).result(timeout=self.probe_timeout) else "down"
+                result = self._pool.submit(probe, service).result(timeout=self.probe_timeout)
+                state = "paused" if result == "paused" else "up" if result else "down"
             except ProbeTimeout:
                 logger.warning("dependency_probe_timed_out", extra={"dependency": name})
                 state = "down"

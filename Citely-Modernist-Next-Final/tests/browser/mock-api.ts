@@ -236,6 +236,7 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
       else data = {conversation_id: conv, workspace_id: 'org', ...(notes.get(conv) || {content: '', revision: 0})};
     }
     else if (path === '/me/presence') { presence.push(req.postDataJSON()); return route.fulfill({status: 204, headers}); }
+    else if (path === '/workspace/upgrade-feedback') { data = {saved: true}; }
     else if (path === '/workspace/allowance') {
       const workspace = req.headers()['x-citely-workspace'] || '';
       const wait = opts.allowanceDelayMs?.[workspace];

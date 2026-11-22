@@ -647,6 +647,13 @@ export function getAllowance(workspaceId?: string | null, signal?: AbortSignal) 
     headers: workspaceHeaders(workspaceId ?? null), timeout: TIMEOUTS.health, signal })
 }
 
+export function sendUpgradeFeedback(submissionId: string, feedback: string, workspaceId: string | null, signal: AbortSignal) {
+  return request<{saved: boolean}>('/workspace/upgrade-feedback', {
+    method: 'POST', headers: { ...jsonHeaders, ...workspaceHeaders(workspaceId) },
+    body: JSON.stringify({ submission_id: submissionId, feedback }), timeout: TIMEOUTS.health, signal,
+  })
+}
+
 /** A job is read in the workspace that started it, which is not always the one the page is in now. */
 export function getIngestJob(jobId: string, signal?: AbortSignal, workspace?: Workspace) {
   return request<IngestJobStatus>(ROUTES.ingestJob(jobId), {

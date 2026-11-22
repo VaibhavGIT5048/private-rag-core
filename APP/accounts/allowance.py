@@ -22,6 +22,11 @@ SITE_DAILY_LIMITS = {"question": 1000, "upload": 10}
 def pool_limits(feature: str) -> tuple[int, int] | None:
     from APP.accounts.usage import ACCOUNT_DAY_SHARE_PERCENT
 
+    if feature == "question":
+        from APP.ai import azure_cost
+
+        if azure_cost.configured() is not None:
+            return 4000, 800
     limit = SITE_DAILY_LIMITS.get(feature)
     return None if limit is None else (limit, max(1, limit * ACCOUNT_DAY_SHARE_PERCENT // 100))
 
