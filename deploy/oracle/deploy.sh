@@ -252,8 +252,10 @@ pg_owner() {   # pg_owner <command...>: runs it in a one-shot container on this 
   (umask 077; printf 'DATABASE_ADMIN_URL=postgresql://postgres:%s@postgres:5432/citely?%s\nDATABASE_URL=postgresql://postgres:%s@postgres:5432/citely?%s\nAPP_ROLE_PASSWORD=%s\n' \
     "$(cat "$CONFIG_ROOT/pg/password")" "$TLS" "$(cat "$CONFIG_ROOT/pg/password")" "$TLS" "$(cat "$CONFIG_ROOT/pg/app-password")" > "$CONFIG_ROOT/pg/admin.env")
   local status=0
+  # CITELY_ADMIN_EMAILS (inherited, never on the command line) is for init_db's admin sync: the API skips init_db when the deploy
+  # manages the schema, so this container is the only place that moves an admin's workspace to the Internal plan.
   docker run --rm --pull=never --network "${PROJECT}_internal" --env-file "$CONFIG_ROOT/pg/admin.env" \
-    --env-file "$HERE/settings/$TARGET.env" -v "$CONFIG_ROOT/pg-public:/run/citely-pg:ro" "$IMAGE" "$@" || status=$?
+    --env-file "$HERE/settings/$TARGET.env" -e CITELY_ADMIN_EMAILS -v "$CONFIG_ROOT/pg-public:/run/citely-pg:ro" "$IMAGE" "$@" || status=$?
   rm -f "$CONFIG_ROOT/pg/admin.env"
   return $status
 }
