@@ -377,6 +377,40 @@ test.describe('limits that stop an upload', () => {
     await expect(row.locator('.status small')).toContainText('over your 100 MB storage');
   });
 
+  test('a kill switch on a question says the feature is paused, offers no Upgrade and does not lock the box', async ({page}) => {
+    await mockApi(page, {allowance: allowance(), queryRefusal: {body: refusal('policy', 'This feature is paused for now.')}});
+    await page.goto('studio.html?space=org');
+    await openDoc(page);
+    await ask(page, 'Is anything wrong?');
+    await expect(page.locator('#q-why')).toContainText('This feature is paused for now.');
+    await expect(page.locator('#q-why [role=timer]')).toHaveCount(0);
+    await expect(page.locator('#q-why').getByText('Upgrade')).toHaveCount(0);
+    await expect(page.locator('#message-input')).toBeEnabled();
+    await expect(page.locator('#message-input')).toHaveValue('Is anything wrong?');
+  });
+
+  test('the free-usage budget pause on a question shows the server words as a quota gate', async ({page}) => {
+    await mockApi(page, {allowance: allowance(), queryRefusal: {status: 429, body: refusal('azure_daily_budget',
+      'Free answers are paused to protect the budget. They resume at midnight.', {retry_after_seconds: 3600, resets_at: inHours(1)})}});
+    await page.goto('studio.html?space=org');
+    await openDoc(page);
+    await ask(page);
+    await expect(page.locator('#q-why')).toContainText('Free answers are paused to protect the budget.');
+    await expect(page.locator('#q-why').getByText('Upgrade')).toHaveCount(0);
+    await expect(page.locator('#message-input')).toBeEnabled();                   // like the daily limit: the question is kept for later
+    await expect(page.locator('#message-input')).toHaveValue('One more question');
+  });
+
+  test('a kill switch on an upload is shown on the file with its reason', async ({page}) => {
+    await mockApi(page, {allowance: allowance(), uploadRefusals: {'Paused scan.txt': {status: 429, body: refusal('policy', 'This feature is paused for now.')}}});
+    await page.goto('studio.html?space=org');
+    await page.locator('[data-upload]').first().click();
+    await pick(page, ['Paused scan.txt']);
+    const row = page.locator('[data-file-id]').filter({hasText: 'Paused scan.txt'});
+    await expect(row.locator('.status')).toContainText('Not added');
+    await expect(row.locator('.status small')).toContainText('This feature is paused for now.');
+  });
+
   test('a multi-file upload that hits a cap part-way lists what was added and what was not, each with its reason', async ({page}) => {
     await mockApi(page, {allowance: allowance({documents: {used: 7, limit: 10}}), uploadRefusals: {
       'Appendix B.txt': {status: 429, body: refusal('pages_held', 'This file would exceed the held page limit.')},

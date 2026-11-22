@@ -91,8 +91,8 @@ def settings() -> dict:
     return {**defaults(), **_saved_settings()}
 
 
-def save_settings(values: dict) -> dict:
-    db.set_setting(SETTING_KEY, values)
+def save_settings(values: dict, audit: dict | None = None) -> dict:
+    db.set_setting(SETTING_KEY, values, audit)
     with _cache_lock:
         _saved.pop(str(db.DB_PATH), None)
     return settings()

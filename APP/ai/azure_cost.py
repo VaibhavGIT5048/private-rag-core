@@ -144,3 +144,6 @@ def reserve(model: str, kwargs: dict):
     finally:
         # After dispatch, missing usage or a transport error can still be billable.
         db.ledger_settle_azure(charge.id, charge.actual if charge.actual is not None else charge.maximum, charge.actual is not None)
+        from APP.ai import budget          # budget imports this module: imported when needed
+
+        budget.safe_evaluate("settle")      # the budget state follows the spend; a failure is logged and counted, never raised into the answer

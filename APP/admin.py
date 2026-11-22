@@ -16,19 +16,20 @@ import re
 import resource
 import shutil
 import tempfile
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import JSONResponse
 from typing import Literal
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 
 from APP.accounts import access_control as ac
 from APP import db
-from APP.ops import activity, traffic, uptime
+from APP.ai import budget, switches
+from APP.ops import activity, keys, traffic, uptime
 from APP.accounts import allowance, entitlements, presence, usage
 from APP.ops.refreshing import Refreshing
 from APP.auth import generate_reset_token, get_current_user, hash_reset_token
@@ -66,6 +67,19 @@ def _event(row) -> dict:
     out = dict(row)
     out["detail"] = json.loads(out["detail"]) if out.get("detail") else None
     return out
+
+
+def _audit(type: str, admin, request: Request, reason: str | None, **detail) -> dict:
+    """The event for an admin action that changes state: who (the admin), which action, the reason when one was given, and what only
+    the change knows. The db.py function that makes the change writes it in the SAME transaction, so a change never exists without its
+    event and an event that cannot be written stops the change (the request fails visibly). Story 3.3, T3.3.4."""
+    reason = (reason or "").strip()
+    return {"type": type, "user_id": admin["id"], "email": admin["email"], "country": activity.country_of(ac.client_ip(request)),
+            "detail": {**detail, **({"reason": reason} if reason else {})}}
+
+
+# The reason an admin gives for an action that has no reason field of its own: optional (the console does not send one yet), kept on the event.
+Reason = Query(default=None, max_length=300)
 
 
 def _user_summary(row) -> dict:
@@ -199,26 +213,24 @@ def change_status(user_id: str, change: StatusChange, request: Request, admin=De
 
 
 @router.post("/users/{user_id}/revoke-browsers")
-def revoke_browsers(user_id: str, request: Request, admin=Depends(require_admin)) -> dict:
+def revoke_browsers(user_id: str, request: Request, reason: str | None = Reason, admin=Depends(require_admin)) -> dict:
     user = db.get_user_by_id(user_id)
     if user is None:
         raise HTTPException(status_code=404, detail="User not found.")
-    removed = db.forget_trusted_browsers(user_id)
-    activity.record("admin.revoke_browsers", request=request, user=admin, detail={"target": user["email"], "removed": removed})
+    removed = db.forget_trusted_browsers(user_id, audit=_audit("admin.revoke_browsers", admin, request, reason, target=user["email"]))
     return {"id": user_id, "removed": removed}
 
 
 @router.post("/users/{user_id}/password-reset")
-def send_password_reset(user_id: str, request: Request, admin=Depends(require_admin)) -> dict:
+def send_password_reset(user_id: str, request: Request, reason: str | None = Reason, admin=Depends(require_admin)) -> dict:
     """Emails the account a one-time link to choose a new password. Work
     accounts can only reset this way; the admin never sees the password."""
     user = _target(user_id, admin)
     if not user["password_hash"]:
         raise HTTPException(status_code=400, detail="This account signs in with Google or GitHub, so it has no password to reset.")
     token = generate_reset_token()
-    db.create_password_reset_token(user_id, hash_reset_token(token))
+    db.create_password_reset_token(user_id, hash_reset_token(token), audit=_audit("admin.password_reset", admin, request, reason, target=user["email"]))
     mail.send_password_reset_email(user["email"], token, from_admin=True)
-    activity.record("admin.password_reset", request=request, user=admin, detail={"target": user["email"]})
     return {"id": user_id, "sent_to": user["email"]}
 
 
@@ -260,7 +272,7 @@ class DeleteAccount(BaseModel):
 
 
 @router.post("/users/{user_id}/delete")
-def delete_account(user_id: str, body: DeleteAccount, request: Request, admin=Depends(require_admin)) -> dict:
+def delete_account(user_id: str, body: DeleteAccount, request: Request, reason: str | None = Reason, admin=Depends(require_admin)) -> dict:
     """Removes the account and everything in it: documents (rows, vectors,
     original files), chats, notes, highlights, workspace state, usage. The
     activity log keeps its history. Confirmed by typing the account's email."""
@@ -275,9 +287,8 @@ def delete_account(user_id: str, body: DeleteAccount, request: Request, admin=De
     owner_dir = document_index_dir(user_id, "x").parent
     if owner_dir.exists():
         originals.remove_tree(owner_dir)
-    db.delete_user_rows(user_id)
+    db.delete_user_rows(user_id, audit=_audit("admin.delete", admin, request, reason, target=user["email"], documents=removed))
     presence.forget(user_id)
-    activity.record("admin.delete", request=request, user=admin, detail={"target": user["email"], "documents": removed})
     return {"id": user_id, "deleted": True, "documents": removed}
 
 
@@ -292,16 +303,16 @@ def demo_requests(status: str | None = None) -> dict:
 
 
 @router.post("/demo-requests/{request_id}/approve")
-def approve_demo_request(request_id: str, request: Request, admin=Depends(require_admin)) -> dict:
+def approve_demo_request(request_id: str, request: Request, reason: str | None = Reason, admin=Depends(require_admin)) -> dict:
     row = db.get_demo_request(request_id)
     if row is None:
         raise HTTPException(status_code=404, detail="Request not found.")
     try:
-        result = approve_email(row["email"], actor=admin, country=activity.country_of(ac.client_ip(request)))
+        result = approve_email(row["email"], actor=admin, country=activity.country_of(ac.client_ip(request)),
+                               audit=_audit("admin.approve_request", admin, request, reason, target=row["email"]))
     except db.TransitionRefused as refused:
         raise HTTPException(status_code=409, detail=f"This person's account is {refused.current}, so the request "
                                                     "can't be approved. Change the account first.") from refused
-    activity.record("admin.approve_request", request=request, user=admin, detail={"target": row["email"]})
     return {"email": row["email"], "approved": True, **result}
 
 
@@ -320,14 +331,12 @@ def categorization() -> dict:
 
 
 @router.post("/categorization/retry")
-def categorization_retry(body: CategorizationRetry, request: Request, admin=Depends(require_admin)) -> dict:
+def categorization_retry(body: CategorizationRetry, request: Request, reason: str | None = Reason, admin=Depends(require_admin)) -> dict:
     """The authorized retry: moves failed and uncategorized documents (the named ones, or all) back to todo in one
     guarded update (a second click queues nothing), audits it, and makes sure one worker is running."""
     from APP.categorize import backlog
-    moved = db.requeue_categorization(body.document_ids)
+    moved = db.requeue_categorization(body.document_ids, audit=_audit("admin.categorize_retry", admin, request, reason))
     if moved:
-        activity.record("admin.categorize_retry", request=request, user=admin,
-                        detail={"documents": len(moved), "named": body.document_ids is not None})
         service = getattr(request.app.state, "rag_service", None)
         if service is not None:
             backlog.ensure_running(service)
@@ -340,9 +349,10 @@ def categorization_retry(body: CategorizationRetry, request: Request, admin=Depe
 
 @router.get("/events")
 def events(type: str | None = None, user_id: str | None = None, since: str | None = None,
-           before_id: int | None = None, limit: int = 100) -> dict:
+           before_id: int | None = None, limit: int = 100, group: Literal["audit"] | None = None) -> dict:
+    """`group=audit` is the console's Audit filter: only the events that record a decision or an admin's change (db.AUDIT_TYPES)."""
     types = [t.strip() for t in type.split(",") if t.strip()] if type else None
-    rows = db.list_events(types=types, user_id=user_id, since=since, before_id=before_id, limit=limit)
+    rows = db.list_events(types=types, user_id=user_id, since=since, before_id=before_id, limit=limit, audit=group == "audit")
     return {"items": [_event(r) for r in rows]}
 
 
@@ -373,6 +383,18 @@ def notifications(test_id: str | None = None) -> dict:
         found = [_event(e) for e in db.list_events(types=["admin.notified"], since=_iso(now - timedelta(days=1)), limit=200)]
         out["test"] = next((e for e in found if (e["detail"] or {}).get("test_id") == test_id), None)
     return out
+
+
+@router.post("/notifications/test-alert", status_code=202)
+def test_alert(request: Request, admin=Depends(require_admin)) -> dict:
+    """Sends a sample safety alert to the configured address, in the real alert layout. Same answer and polling as the test
+    notification: 202 once the email service accepted it; poll GET /admin/notifications?test_id=... for sent or failed."""
+    result = demo_access.send_test_alert()
+    activity.record("admin.alert_test", request=request, user=admin, detail={"test_id": result["test_id"]})
+    if result["failed"]:
+        raise HTTPException(status_code=502, detail=result["failed"])
+    recipient = demo_access.admin_recipient()
+    return {"test_id": result["test_id"], "state": "accepted", "recipient": mask_email(recipient) if recipient else None}
 
 
 @router.post("/notifications/test", status_code=202)
@@ -427,11 +449,12 @@ def get_limits() -> dict:
 
 
 @router.put("/limits")
-def put_limits(body: Limits, request: Request, admin=Depends(require_admin)) -> dict:
+def put_limits(body: Limits, request: Request, reason: str | None = Reason, admin=Depends(require_admin)) -> dict:
     before = usage.settings()
-    after = usage.save_settings({**before, **body.model_dump(exclude_unset=True)})
-    changed = {k: [before.get(k), v] for k, v in after.items() if before.get(k) != v}
-    activity.record("admin.limits_changed", request=request, user=admin, detail={k: f"{a} → {b}" for k, (a, b) in changed.items()} or None)
+    wanted = {**before, **body.model_dump(exclude_unset=True)}
+    changed = {k: [before.get(k), v] for k, v in wanted.items() if before.get(k) != v}
+    after = usage.save_settings(wanted, audit=_audit("admin.limits_changed", admin, request, reason,
+                                                     **{k: f"{a} → {b}" for k, (a, b) in changed.items()}))
     return {"limits": after, "defaults": usage.defaults(), "saved": True, "max_upload_mb_cap": MAX_SAMPLE_BYTES // (1024 * 1024),
             "storage_default_mb": originals.ORIGINALS_MAX_BYTES_PER_OWNER / (1024 * 1024)}
 
@@ -550,6 +573,74 @@ def ledger(workspace_id: str | None = None, feature: str | None = None, day: str
     zone = allowance.zone()
     today = datetime.now(zone).date()
     return db.admin_ledger(workspace_id, feature, day, zone=zone.key, today=today.isoformat(), month_start=today.replace(day=1).isoformat())
+
+
+# --------------------------------------------------------------------------- #
+# Platform safety (story 3.3; docs/EPIC3-3.3-DESIGN.md section 6): the budget state, the kill switches and the key register
+# --------------------------------------------------------------------------- #
+# GET answers the whole page; each PUT changes one thing through the one function that owns it (switches.set, keys.record), which writes
+# the audit event in the same transaction, and answers the same page. A wrong value is 422 {"detail"}; a plan, feature, user or key that
+# does not exist is 404 {"detail"}. The state of the budget has no route: it follows the spend (APP/ai/budget.py).
+
+def _safety_view() -> dict:
+    return {"budget": budget.status(), "switches": switches.listing(), "keys": keys.listing(),
+            "features": [{"id": feature, "label": label} for feature, label in switches.FEATURES],
+            "plans": [{"id": p["id"], "label": p["name"]} for p in db.list_plans()]}
+
+
+class SwitchChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    scope_kind: Literal["all_free", "plan", "feature", "user"]
+    scope_id: StrictStr | None = Field(default=None, max_length=128)
+    email: StrictStr | None = Field(default=None, max_length=254)
+    on: StrictBool
+    reason: StrictStr = Field(min_length=3, max_length=300)
+    operation_id: UUID | None = None
+
+
+class KeyRotation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: StrictStr = Field(min_length=1, max_length=64)
+    rotated_on: StrictStr = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    reason: StrictStr = Field(min_length=3, max_length=300)
+    operation_id: UUID | None = None
+
+
+def _safety_refused(error: Exception) -> JSONResponse:
+    return JSONResponse(status_code=404 if isinstance(error, LookupError) else 422, content={"detail": str(error)})
+
+
+@router.get("/safety")
+def safety() -> dict:
+    return _safety_view()
+
+
+@router.put("/safety/switch")
+def put_safety_switch(body: SwitchChange, admin=Depends(require_admin)):
+    scope_id = body.scope_id or ""
+    if body.scope_kind == "user" and body.email:
+        person = db.get_user_by_canonical_email(ac.canonical_email(body.email))
+        if person is None:
+            return JSONResponse(status_code=404, content={"detail": "Unknown user."})
+        scope_id = person["id"]
+    try:
+        switches.set(body.scope_kind, scope_id, body.on, body.reason, admin["email"], body.operation_id)
+    except (switches.Invalid, switches.NotFound) as error:
+        return _safety_refused(error)
+    return _safety_view()
+
+
+@router.put("/safety/key")
+def put_safety_key(body: KeyRotation, admin=Depends(require_admin)):
+    try:
+        rotated_on = date.fromisoformat(body.rotated_on)
+    except ValueError:
+        return JSONResponse(status_code=422, content={"detail": "rotated_on must be a real date like 2026-11-21."})
+    try:
+        keys.record(body.name, rotated_on, body.reason, admin["email"], body.operation_id)
+    except (switches.Invalid, switches.NotFound) as error:
+        return _safety_refused(error)
+    return _safety_view()
 
 
 # --------------------------------------------------------------------------- #
@@ -698,7 +789,7 @@ def admin_samples() -> dict:
 
 @router.post("/samples", status_code=201)
 def add_sample(request: Request, file: UploadFile = File(...), name: str | None = Form(None, max_length=120),
-               admin=Depends(require_admin)) -> dict:
+               reason: str | None = Reason, admin=Depends(require_admin)) -> dict:
     filename = Path(file.filename or "").name
     kind = sample_kind(filename)
     if not kind:
@@ -725,8 +816,8 @@ def add_sample(request: Request, file: UploadFile = File(...), name: str | None 
         shutil.rmtree(folder, ignore_errors=True)
         raise
     display = (name or Path(filename).stem).strip()[:120] or Path(filename).stem
-    db.create_sample(display, safe, kind, size, digest.hexdigest(), str(target), sample_id=sample_id)
-    activity.record("admin.sample_added", request=request, user=admin, detail={"kind": kind, "bytes": size})
+    db.create_sample(display, safe, kind, size, digest.hexdigest(), str(target), sample_id=sample_id,
+                     audit=_audit("admin.sample_added", admin, request, reason, kind=kind, bytes=size))
     return _sample_out(db.get_sample(sample_id))
 
 
@@ -735,19 +826,18 @@ class SampleRename(BaseModel):
 
 
 @router.post("/samples/{sample_id}/rename")
-def rename_sample(sample_id: str, body: SampleRename) -> dict:
-    if not db.rename_sample(sample_id, body.name.strip()):
+def rename_sample(sample_id: str, body: SampleRename, request: Request, reason: str | None = Reason, admin=Depends(require_admin)) -> dict:
+    if not db.rename_sample(sample_id, body.name.strip(), audit=_audit("admin.sample_renamed", admin, request, reason)):
         raise HTTPException(status_code=404, detail="Sample not found.")
     return _sample_out(db.get_sample(sample_id))
 
 
 @router.post("/samples/{sample_id}/delete")
-def delete_sample(sample_id: str, request: Request, admin=Depends(require_admin)) -> dict:
-    row = db.delete_sample(sample_id)
+def delete_sample(sample_id: str, request: Request, reason: str | None = Reason, admin=Depends(require_admin)) -> dict:
+    row = db.delete_sample(sample_id, audit=_audit("admin.sample_deleted", admin, request, reason))
     if row is None:
         raise HTTPException(status_code=404, detail="Sample not found.")
     shutil.rmtree(Path(row["path"]).parent, ignore_errors=True)
-    activity.record("admin.sample_deleted", request=request, user=admin, detail={"kind": row["kind"]})
     return {"id": sample_id, "deleted": True}
 
 

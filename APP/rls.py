@@ -54,6 +54,13 @@ GATED = {
     # The admin email about one Plus-form submission (no feedback text in it): the server alone moves it, in service mode, through
     # save_upgrade_feedback, claim_feedback_notice and finish_feedback_notice in db.py.
     "feedback_notices": "false",
+    # Platform safety (story 3.3, docs/STATE-REGISTER-3.3.md): the budget decision, the kill switches that are on, the dates the owner
+    # recorded for provider keys, and the claims of alert emails. Platform data, no person's content: no request reads or writes them;
+    # the named service-mode functions in db.py do (budget_move, safety_gate, switch_set, key_record, alert_mark and their readers).
+    "platform_budget": "false",
+    "platform_switches": "false",
+    "key_rotations": "false",
+    "alert_marks": "false",
 }
 TABLES = (*OWNED, *CHILD, *GATED)
 # Named by user but read before anyone is logged in (sign-in, codes, resets) or by the admin pages, so they

@@ -322,3 +322,18 @@ html[data-theme="dark"] .adm {
 .adm-plan .adm-facts { grid-template-columns: minmax(160px, max-content) 1fr; }
 .adm-entitlements .adm-table.compact td .adm-link + .adm-link { margin-left: 10px; }
 .adm-paper .adm-dialog, .adm-paper .adm-field textarea, .adm-paper .adm-field select { border-radius: 0; }
+
+/* platform safety (story 3.3) */
+.adm-banner.calm { background: var(--a-amberT); border-color: color-mix(in srgb, var(--a-amber) 40%, transparent); }
+.adm-meters { display: grid; gap: 12px; }
+.adm-meter-row { display: grid; grid-template-columns: 96px minmax(0, 1fr) 56px; align-items: center; gap: 12px; }
+.adm-meter-row strong { text-align: right; font-variant-numeric: tabular-nums; }
+.adm-meter { position: relative; height: 10px; border-radius: 999px; background: var(--a-hover); border: 1px solid var(--a-rule); }
+.adm-meter i { position: absolute; inset: 0 auto 0 0; border-radius: 999px; background: var(--a-blue); }
+.adm-meter i.warn { background: var(--a-amber); }
+.adm-meter i.pause { background: var(--a-accent); }
+.adm-meter b { position: absolute; top: -4px; bottom: -4px; width: 2px; background: var(--a-text); opacity: .55; }
+.adm-paper .adm-meter, .adm-paper .adm-meter i { border-radius: 0; }
+.adm-list li > span { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 760px) { .adm-meter-row { grid-template-columns: 1fr 48px; } .adm-meter-row .adm-meter { grid-column: 1 / -1; grid-row: 2; } }
+.adm-sub-form { padding-top: 14px; border-top: 1px solid var(--a-rule); }

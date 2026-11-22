@@ -465,6 +465,77 @@ def upgrade_feedback_html(*, email: str, workspace_id: str, pay: list[str], noti
 
 
 # ---------------------------------------------------------------------------
+# Safety alerts (to the admin): the budget moved, or spend, sign-ups or one address's requests crossed their line (story 3.3)
+# ---------------------------------------------------------------------------
+
+# Fixed, one per kind: figures and names stay in the body, escaped, and never reach the subject line.
+SAFETY_ALERT_SUBJECTS = {
+    "budget_warning": "Citely alert: budget warning",
+    "budget_paused": "Citely alert: budget paused for free users",
+    "spend_spike": "Citely alert: spend spike",
+    "user_spend_spike": "Citely alert: user spend spike",
+    "signup_spike": "Citely alert: sign-up spike",
+    "ip_calls": "Citely alert: one address, many requests",
+    "test": "Test: Citely alert",
+}
+_SAFETY_ALERT_WORDS = {
+    "budget_warning": ("Budget warning", "AI spend has reached the warning line.", "Free users are still answered. Nothing is switched off."),
+    "budget_paused": ("Free answers paused", "AI spend has reached the free-pause line.",
+                      "Free workspaces are refused new AI answers until the day or month rolls over. Paid and organization workspaces are not affected."),
+    "spend_spike": ("Spend spike", "More was spent this hour than the alert line.", "Open Safety to see the budget, or switch a feature off."),
+    "user_spend_spike": ("One person's spend", "One person spent more this hour than the alert line.", "Open Safety to switch this person's paid features off."),
+    "signup_spike": ("Sign-up spike", "More accounts were created this hour than the alert line.", "Open Pending review to look at them."),
+    "ip_calls": ("One address, many requests", "One address asked for paid work more often this hour than the alert line.",
+                 "The address itself is never stored. The existing limits are still refusing what is over them."),
+    "test": ("Test alert", "This is a test from the admin console. Nothing is wrong and nobody is affected.",
+             "A real alert looks like this, with the figures that crossed the line. Open Safety to see the budget and the switches."),
+}
+_ALERT_REASON = "You're receiving this because you're the Citely admin. At most one email is sent for each kind of alert in an hour."
+
+
+def _one_line(value: object) -> str:
+    """One line with no direction-changing characters: a value can neither add a line nor reorder the text around it."""
+    return _BIDI.sub("", " ".join(str(value).split()))
+
+
+def safety_alert_plaintext(kind: str, facts: list[tuple[str, str]], *, admin_url: str) -> str:
+    headline, what, next_step = _SAFETY_ALERT_WORDS[kind]
+    lines = "\n".join(f"{_one_line(label)}: {_one_line(value)}" for label, value in facts)
+    return f"{headline}\n\n{what}\n\n{lines}\n\n{next_step}\nOpen it in the admin console:\n{_one_line(admin_url)}\n" + _plain_footer(_ALERT_REASON)
+
+
+def safety_alert_html(kind: str, facts: list[tuple[str, str]], *, admin_url: str) -> str:
+    headline, what, next_step = _SAFETY_ALERT_WORDS[kind]
+
+    def row(label: str, value: str) -> str:
+        return f"""
+    <tr>
+      <td class="c-line c-muted" width="140" valign="top" style="border-top:1px solid {LINE}; padding:12px 12px 12px 0; font-family:{FONT}; font-size:12px; font-weight:800; letter-spacing:1.4px; text-transform:uppercase; color:{MUTED};">{_e(_one_line(label))}</td>
+      <td class="c-line c-ink" valign="top" style="border-top:1px solid {LINE}; padding:12px 0; font-family:{FONT}; font-size:15px; font-weight:700; color:{INK}; word-break:break-word;">{_e(_one_line(value))}</td>
+    </tr>"""
+
+    body = f"""
+<tr><td>
+  {_eyebrow("Safety alert")}
+  {_h1(_e(headline))}
+</td></tr>
+<tr><td style="padding:0 0 18px;">
+  {_p(_e(what), size=16)}
+</td></tr>
+<tr><td style="padding:6px 0 24px;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">{"".join(row(label, value) for label, value in facts)}
+  </table>
+</td></tr>
+<tr><td style="padding:0 0 4px;">
+  {_button(admin_url, "Open Safety")}
+</td></tr>
+<tr><td style="padding:14px 0 30px;">
+  {_p(_e(next_step), size=13)}
+</td></tr>"""
+    return _layout(title=SAFETY_ALERT_SUBJECTS[kind], preheader=what, section="Safety alert", body=body, reason=_ALERT_REASON)
+
+
+# ---------------------------------------------------------------------------
 # Access approved (to the person)
 # ---------------------------------------------------------------------------
 

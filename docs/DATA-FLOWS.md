@@ -134,6 +134,10 @@ PostgreSQL, one database per environment on the VM. Every row below is keyed by 
 | `app_settings` | Admin-set limits and switches (not keyed by user) |
 | `events` | Activity: type, user, email, country, timezone |
 | `feedback_notices` | The admin email about one Plus-form submission: its state (pending, claimed, sent, failed, skipped) and attempts; no feedback text |
+| `platform_budget` | One row: whether AI spend is `open`, at its `warning` line or `paused_free` (free workspaces refused), the day or month window that was decided for, since when and why. Figures about the platform's own spend only; no person, no text. Written only by the server |
+| `platform_switches` | The kill switches that are on: which scope (all free usage, a plan, a feature, or one person's id), the admin's reason (never a document or a secret), who set it and when. A person's switch is deleted with the person. Written only by the server |
+| `key_rotations` | The date the owner recorded for the last rotation of each provider key, by the key's setting name (for example `AZURE_OPENAI_API_KEY`), and who recorded it. Never a key, never part of one. Written only by the server |
+| `alert_marks` | One row per alert email already claimed (the kind, such as `spend_spike`, and the clock hour or budget window), so one email is sent per kind per hour; deleted after 7 days. No person, no address, no text. Written only by the server |
 | `evidence_files` | One row per document with page images |
 | `evidence_regions` | Page regions and their saved image paths |
 | `evidence_inventoried` | Which documents had their pictures inventoried (a marker, no content) |
@@ -142,7 +146,7 @@ PostgreSQL, one database per environment on the VM. Every row below is keyed by 
 | `extraction_charges` | OCR spend ledger |
 | `extraction_cache` | OCR results keyed by image hash |
 
-Other stores: Qdrant (chunk text and vectors, per owner), Redis (a cache of parsed documents, no persistence), a second Redis for rate limits and cooldowns (counters only, saved to disk, each key expiring with its window; keys hold a keyed hash, never an email address or IP),
+Other stores: Qdrant (chunk text and vectors, per owner), Redis (a cache of parsed documents, no persistence), a second Redis for rate limits and cooldowns and for the hourly count of paid-call attempts per address that raises the safety alert (counters only, the address counter expires two hours after its first use, saved to disk, each key expiring with its window; keys hold a keyed hash, never an email address or IP),
 the originals folder `data/documents/`, and container and Caddy logs on the VM.
 
 ## Gaps found while tracing

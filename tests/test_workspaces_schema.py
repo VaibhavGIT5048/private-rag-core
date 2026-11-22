@@ -297,6 +297,10 @@ class ServiceModeIsEnteredOnlyWhereAllowed(unittest.TestCase):
                "ledger_reset_allowance",  # the admin-only audited adjustment of plan allowances or the global pool
                "finish_interrupted_upload",  # the owning upload job finishes its own ledger entry in the same transaction
                "save_upgrade_feedback", "claim_feedback_notice", "finish_feedback_notice",     # the admin email about one Plus-form submission: a gated table, moved only by these (db.py "feedback notices")
+               "budget_row", "safety_gate", "azure_spend", "budget_move",     # platform safety (3.3): the one budget row and the one-query read every paid call makes; budget_move is the only writer of platform_budget
+               "spend_since",     # the hourly spend alerts: sums over the gated ledger, and the one person who spent most
+               "switch_set", "switch_rows",     # the kill switches: switch_set is the only writer of platform_switches
+               "key_record", "key_rotation_rows", "alert_mark",     # the key rotation dates (the only writer is key_record), and the claim of an hourly alert (the only writer of alert_marks besides budget_move)
                "workspace_summary",     # T3.2.5: a read-only join of one workspace's id, name, kind and plan name for GET /workspace/allowance, after the route authorized the request in that workspace
                "reserve_storage",
                "workspace_holdings"}  # workspace_holdings (T3.2.6b1): a read-only count of a workspace's documents, pages and live upload jobs; the jobs are private to each member, so the count needs service mode; two numbers come out. reserve_storage (T3.2.6): creates a team's storage row, which no member's own id names; the other storage moves run under the workspace rules. The ledger (T3.2.2); the one state mover, _ledger_move, runs inside their transactions; workspace_state reads workspaces.state (T3.2.4)
@@ -320,7 +324,7 @@ class ServiceModeIsEnteredOnlyWhereAllowed(unittest.TestCase):
             if path.name == "db.py":
                 continue
             text = path.read_text()
-            self.assertNotRegex(text, r"(INSERT INTO|UPDATE|DELETE FROM)\s+(workspaces|memberships|plans|entitlements|workspace_plans|model_rates|ledger_entries)\b", str(path))
+            self.assertNotRegex(text, r"(INSERT INTO|UPDATE|DELETE FROM)\s+(workspaces|memberships|plans|entitlements|workspace_plans|model_rates|ledger_entries|platform_budget|platform_switches|key_rotations|alert_marks)\b", str(path))
 
 
 if __name__ == "__main__":

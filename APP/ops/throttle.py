@@ -49,6 +49,13 @@ def take(rule: str, *key: str) -> bool:
     return _window.hit(parse(rule), _NAMESPACE, *key)
 
 
+def count(name: str, key: str, expiry: int) -> int:
+    """Adds one to the counter `name`/`key` (it starts at zero and is forgotten `expiry` seconds after its first use) and returns the
+    new value. A single INCR in the shared store: callers decide on the returned value, never by reading first. For counting that
+    raises an alert, not for a limit: `key` must already be a hash (private()) when it stands for a person or an address."""
+    return _storage.incr(f"{_NAMESPACE}:{name}:{key}", expiry)
+
+
 def allowed(rule: str, *key: str) -> bool:
     """Whether `take` would succeed now, without using anything."""
     return _window.test(parse(rule), _NAMESPACE, *key)

@@ -15,7 +15,7 @@ import threading
 import time
 import uuid
 from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterator, NamedTuple
 
@@ -189,6 +189,41 @@ CREATE TABLE IF NOT EXISTS feedback_notices (
     PRIMARY KEY (user_id, submission_id)
 );
 CREATE INDEX IF NOT EXISTS idx_feedback_notices_user_day ON feedback_notices(user_id, updated_at);
+
+-- Platform safety, story 3.3 (state design: docs/STATE-REGISTER-3.3.md; the moves are in this module under "platform safety").
+-- All four are class GATED in APP/rls.py: no request reads or writes them, the server does, in service mode, through the named
+-- functions below. platform_budget has exactly one row, 'site': the decision (state, the window it was decided for, since when, why);
+-- the numbers it compares stay in ledger_entries. platform_switches has a row WHILE a switch is on (the row is the state, no second
+-- flag); a user switch carries no foreign key, delete_user_rows removes it. key_rotations holds the date the owner says a provider
+-- key was last rotated (never a key). alert_marks is the claim of one alert email per (kind, bucket).
+CREATE TABLE IF NOT EXISTS platform_budget (
+    id TEXT PRIMARY KEY CHECK (id = 'site'),
+    state TEXT NOT NULL CHECK (state IN ('open', 'warning', 'paused_free')),
+    budget_window TEXT NOT NULL DEFAULT '',
+    state_since TIMESTAMPTZ,
+    reason TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS platform_switches (
+    scope_kind TEXT NOT NULL CHECK (scope_kind IN ('all_free', 'plan', 'feature', 'user')),
+    scope_id TEXT NOT NULL DEFAULT '',
+    reason TEXT NOT NULL CHECK (char_length(reason) BETWEEN 3 AND 300),
+    changed_by TEXT NOT NULL,
+    changed_at TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (scope_kind, scope_id),
+    CHECK ((scope_kind = 'all_free') = (scope_id = ''))
+);
+CREATE TABLE IF NOT EXISTS key_rotations (
+    name TEXT PRIMARY KEY,
+    rotated_on DATE NOT NULL,
+    noted_by TEXT NOT NULL,
+    noted_at TIMESTAMPTZ NOT NULL
+);
+CREATE TABLE IF NOT EXISTS alert_marks (
+    kind TEXT NOT NULL,
+    bucket TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (kind, bucket)
+);
 
 -- Today's Cloudflare embedding tokens, one row per UTC day, read and written by APP/providers/embedding.py. It used to be a row
 -- of usage_daily, which the admin "reset today" deleted: a reset must never clear a spend guard for a free allowance. A global
@@ -855,6 +890,7 @@ def init_db() -> None:
             conn.execute(statement)
         rls.apply(conn)
         _seed_plans(conn)
+        conn.execute("INSERT INTO platform_budget (id, state) VALUES ('site', 'open') ON CONFLICT (id) DO NOTHING")     # the one budget row
         _seed_pilot_limits(conn)      # before any workspace is inserted below: the plan trigger needs 'free' to exist
         from APP.accounts.access_control import canonical_email
         for row in conn.execute("SELECT id, email FROM users WHERE email_canonical IS NULL").fetchall():
@@ -1061,16 +1097,19 @@ def get_user_by_canonical_email(canonical: str) -> Row | None:
 # Access approvals
 # --------------------------------------------------------------------------- #
 
-def approve_access(email: str) -> bool:
-    """Records an approval; False if that inbox was already approved."""
+def approve_access(email: str, audit: dict | None = None) -> bool:
+    """Records an approval; False if that inbox was already approved. With `audit` (an admin's approval) the event is written in the
+    same transaction, when the approval or a pending request changed."""
     from APP.accounts.access_control import canonical_email, normalize_email
     with _connect() as conn:
         cursor = conn.execute(
             "INSERT OR IGNORE INTO access_approvals (email_canonical, email, approved_at) VALUES (?, ?, ?)",
             (canonical_email(email), normalize_email(email), _now()),
         )
-        conn.execute("UPDATE demo_requests SET status = 'approved', decided_at = ? WHERE email_canonical = ? AND status = 'pending'",
-                     (_now(), canonical_email(email)))
+        requests = conn.execute("UPDATE demo_requests SET status = 'approved', decided_at = ? WHERE email_canonical = ? AND status = 'pending'",
+                                (_now(), canonical_email(email))).rowcount
+        if cursor.rowcount == 1 or requests:
+            _audit_in(conn, audit)
         return cursor.rowcount == 1
 
 
@@ -1169,11 +1208,12 @@ def get_setting(key: str) -> dict | None:
     return json.loads(row["value"]) if row else None
 
 
-def set_setting(key: str, value: dict) -> None:
+def set_setting(key: str, value: dict, audit: dict | None = None) -> None:
     with _connect() as conn:
         conn.execute("INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?) "
                      "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
                      (key, json.dumps(value), _now()))
+        _audit_in(conn, audit)
 
 
 # --------------------------------------------------------------------------- #
@@ -1243,13 +1283,14 @@ def consume_otp(otp_id: str) -> None:
 # Password reset tokens
 # --------------------------------------------------------------------------- #
 
-def create_password_reset_token(user_id: str, token_hash: str, *, ttl_minutes: int = 10) -> None:
+def create_password_reset_token(user_id: str, token_hash: str, *, ttl_minutes: int = 10, audit: dict | None = None) -> None:
     expires_at = (datetime.now(timezone.utc) + timedelta(minutes=ttl_minutes)).isoformat()
     with _connect() as conn:
         conn.execute(
             "INSERT INTO password_reset_tokens (id, user_id, token_hash, expires_at, consumed_at) VALUES (?, ?, ?, ?, NULL)",
             (_new_id(), user_id, token_hash, expires_at),
         )
+        _audit_in(conn, audit)
 
 
 def reset_token_is_live(user_id: str, token_hash: str) -> bool:
@@ -1454,9 +1495,10 @@ def record_category_result(document_id: str, owner_id: str, tag=None, *, unassig
         return cur.rowcount == 1
 
 
-def requeue_categorization(document_ids: list[str] | None = None) -> list[Row]:
+def requeue_categorization(document_ids: list[str] | None = None, audit: dict | None = None) -> list[Row]:
     """The admin's retry: failed and uncategorized documents (only those named, or all) go back to todo with their
-    attempts cleared, in one guarded update, so a second click finds nothing to move. Returns the ones moved."""
+    attempts cleared, in one guarded update, so a second click finds nothing to move. Returns the ones moved. With `audit`, the event
+    (with the count) is written in the same transaction when something moved."""
     with _connect() as conn:
         where = "status = 'ready' AND category_state IN ('failed', 'uncategorized')"
         params: list = []
@@ -1465,9 +1507,12 @@ def requeue_categorization(document_ids: list[str] | None = None) -> list[Row]:
                 return []
             where += " AND id IN (" + ",".join("?" * len(document_ids)) + ")"
             params = list(document_ids)
-        return conn.execute(
+        moved = conn.execute(
             "UPDATE documents SET category_state = 'todo', category_attempts = 0, category_retry_at = NULL"
             f" WHERE {where} RETURNING id, owner_id, category_state", params).fetchall()
+        if moved:
+            _audit_in(conn, audit, documents=len(moved), named=document_ids is not None)
+        return moved
 
 
 def documents_to_categorize(limit: int = 50) -> list[Row]:
@@ -2515,6 +2560,14 @@ def _record_event_in(conn, type: str, *, user_id: str | None = None, email: str 
         (_now(), type, user_id, email, country, timezone_name, json.dumps(detail) if detail else None))
 
 
+def _audit_in(conn, audit: dict | None, **detail) -> None:
+    """An admin action's event, written in the action's own transaction. `audit` is {"type", "user_id", "email", "country", "detail"}
+    (APP/admin.py _audit); None writes nothing (a caller that is not an admin action). `detail` adds what only the change knows."""
+    if audit is not None:
+        _record_event_in(conn, audit["type"], user_id=audit.get("user_id"), email=audit.get("email"), country=audit.get("country"),
+                         detail={**(audit.get("detail") or {}), **detail} or None)
+
+
 # ---- feedback notices: the admin email about one Plus-form submission --------------------------------------------------------
 #   owner   feedback_notices (one row per user + submission), made in the same transaction as the saved feedback event
 #   states  pending -> claimed (a lease) -> sent | failed ;  pending -> skipped (the person's daily mail cap)
@@ -2591,6 +2644,197 @@ def finish_feedback_notice(user_id: str, submission_id: str, sent: bool) -> bool
         return conn.execute(
             "UPDATE feedback_notices SET state = ?, updated_at = ? WHERE user_id = ? AND submission_id = ? AND state = 'claimed'",
             ("sent" if sent else "failed", datetime.now(timezone.utc), user_id, submission_id)).rowcount == 1
+
+
+# ---- platform safety (story 3.3): the budget state, the kill switches, the key register, the alert claims ---------------------
+# State design: docs/STATE-REGISTER-3.3.md. Every function here runs in service mode; each change and its audit event is ONE transaction.
+#
+# budget  owner   platform_budget, one row (id 'site'): state, the window it was decided for, since when, why
+#         states  open | warning | paused_free
+#         moves   any state to any other, only through budget_move (called by APP/ai/budget.py move, which evaluate() uses)
+#         guard   UPDATE ... WHERE id = 'site' AND state = <from>: of two evaluators crossing the line, one changes the row
+#         effects the budget.moved event and, for a move to warning or paused_free, the alert mark (bucket = the window), same transaction
+#         exit    evaluate runs after every Azure settle, on every free call while the state is not open, and on the minute tick
+#         retry   the window is the alert mark's bucket, so one crossing sends one email however often it is evaluated
+# switch  owner   platform_switches: a row exists while the switch is ON (no row = OFF), key (scope_kind, scope_id)
+#         moves   off -> on is INSERT ... ON CONFLICT DO NOTHING, on -> off is DELETE; only through switch_set
+#         guard   the primary key: of two admins at once exactly one statement changes a row, the other writes nothing and no event
+#         effects the switch.changed event, same transaction
+#         exit    nothing in memory: every paid call reads the table (safety_gate), a switch holds across restarts
+#         retry   an optional operation id is kept in the event; the same id again changes nothing
+# alert   owner   alert_marks (kind, bucket); a mark is never changed, marks older than 7 days are deleted by the next claim
+#         moves   absent -> marked, INSERT ... ON CONFLICT DO NOTHING: the caller whose insert lands owns the email
+#         exit    a crash between the mark and the mail loses that bucket's email; the next hour has a new bucket and alerts again
+BUDGET_STATES = ("open", "warning", "paused_free")
+ALERT_MARKS_KEPT_DAYS = 7
+
+
+def budget_row() -> dict:
+    """The one budget row: {"state", "window", "since" (a datetime or None), "reason"}. A missing row reads as open."""
+    with _connect() as conn:
+        _service_in(conn)
+        row = conn.execute("SELECT state, budget_window, state_since, reason FROM platform_budget WHERE id = 'site'").fetchone()
+    return {"state": "open", "window": "", "since": None, "reason": ""} if row is None else {
+        "state": row["state"], "window": row["budget_window"], "since": row["state_since"], "reason": row["reason"]}
+
+
+def safety_gate(workspace_id: str, user_id: str | None, feature: str) -> dict:
+    """What gateway.policy_check needs, in ONE statement per paid call: the workspace's plan, the budget row's state and window, and
+    `blocked`, the kind of the switch that is on for this call ('user' first, else all_free, plan or feature), or None. All three are
+    primary-key lookups; a workspace with no plan row has plan None (only a user or feature switch can match it)."""
+    with _connect() as conn:
+        _service_in(conn)
+        row = conn.execute(
+            "SELECT wp.plan_id AS plan, b.state AS budget, b.budget_window AS budget_window, "
+            "(SELECT s.scope_kind FROM platform_switches s WHERE (s.scope_kind = 'all_free' AND wp.plan_id = 'free') "
+            "OR (s.scope_kind = 'plan' AND s.scope_id = wp.plan_id) OR (s.scope_kind = 'feature' AND s.scope_id = ?) "
+            "OR (s.scope_kind = 'user' AND s.scope_id = ?) ORDER BY CASE s.scope_kind WHEN 'user' THEN 0 ELSE 1 END LIMIT 1) AS blocked "
+            "FROM (SELECT 1) x LEFT JOIN workspace_plans wp ON wp.workspace_id = ? LEFT JOIN platform_budget b ON b.id = 'site'",
+            (feature, user_id or "", workspace_id)).fetchone()
+    return {"plan": row["plan"], "budget": row["budget"] or "open", "window": row["budget_window"] or "", "blocked": row["blocked"]}
+
+
+def azure_spend(day_start: datetime, month_start: datetime) -> tuple[int, int]:
+    """Micro-USD of Azure calls held or settled since `day_start` and since `month_start`: what the budget compares with the caps.
+    Read-only, no lock (ledger_reserve_azure takes the lock when it reserves)."""
+    with _connect() as conn:
+        _service_in(conn)
+        day, month = conn.execute(
+            "SELECT CAST(COALESCE(SUM(estimated_micro_usd) FILTER (WHERE created_at >= ?), 0) AS bigint), "
+            "CAST(COALESCE(SUM(estimated_micro_usd), 0) AS bigint) FROM ledger_entries "
+            "WHERE azure_feature IS NOT NULL AND state IN ('reserved', 'settled') AND created_at >= ?", (day_start, month_start)).fetchone()
+    return int(day), int(month)
+
+
+def spend_since(start: datetime, end: datetime) -> tuple[int, dict | None]:
+    """Micro-USD held or settled in ledger lines created in [start, end), and the one person who spent most in it ({"id", "email",
+    "micro_usd"}, or None). Sums only: for the hourly spend alerts. Lines with no person (an account since deleted) are in the total."""
+    with _connect() as conn:
+        _service_in(conn)
+        total = conn.execute("SELECT CAST(COALESCE(SUM(estimated_micro_usd), 0) AS bigint) FROM ledger_entries "
+                             "WHERE state IN ('reserved', 'settled') AND created_at >= ? AND created_at < ?", (start, end)).fetchone()[0]
+        top = conn.execute("SELECT l.user_id AS id, u.email AS email, CAST(SUM(l.estimated_micro_usd) AS bigint) AS micro_usd "
+                           "FROM ledger_entries l JOIN users u ON u.id = l.user_id "
+                           "WHERE l.state IN ('reserved', 'settled') AND l.created_at >= ? AND l.created_at < ? "
+                           "GROUP BY l.user_id, u.email ORDER BY micro_usd DESC LIMIT 1", (start, end)).fetchone()
+    return int(total), None if top is None else dict(top)
+
+
+def signups_since(start: str) -> int:
+    """Accounts created at or after `start` (an ISO time): for the sign-up alert."""
+    with _connect() as conn:
+        return conn.execute("SELECT COUNT(*) FROM users WHERE created_at >= ?", (start,)).fetchone()[0]
+
+
+def _alert_mark_in(conn, kind: str, bucket: str) -> bool:
+    """Claims (kind, bucket) in the caller's transaction: True for the one caller whose insert lands. Also forgets old marks."""
+    now = datetime.now(timezone.utc)
+    conn.execute("DELETE FROM alert_marks WHERE created_at < ?", (now - timedelta(days=ALERT_MARKS_KEPT_DAYS),))
+    return conn.execute("INSERT INTO alert_marks (kind, bucket, created_at) VALUES (?, ?, ?) ON CONFLICT (kind, bucket) DO NOTHING",
+                        (kind, bucket, now)).rowcount == 1
+
+
+def alert_mark(kind: str, bucket: str) -> bool:
+    """True when the caller may now send this alert (nobody has claimed (kind, bucket)); False when it was already claimed."""
+    with _connect() as conn:
+        _service_in(conn)
+        return _alert_mark_in(conn, kind, bucket)
+
+
+def budget_move(frm: str, to: str, window: str, reason: str, *, alert_kind: str | None) -> tuple[bool, bool]:
+    """The ONE move of the budget state. Returns (moved, alerted): moved is False (and nothing is written) when the row is no longer
+    in `frm`; alerted is True when this call also made the alert mark for `alert_kind` in `window`, so its caller sends the email.
+    ValueError for an unknown state or a move to the state it is in."""
+    if frm not in BUDGET_STATES or to not in BUDGET_STATES or frm == to:
+        raise ValueError(f"not a budget move: {frm!r} -> {to!r}")
+    with _connect() as conn:
+        _service_in(conn)
+        if conn.execute("UPDATE platform_budget SET state = ?, budget_window = ?, state_since = ?, reason = ? WHERE id = 'site' AND state = ?",
+                        (to, window, datetime.now(timezone.utc), reason, frm)).rowcount != 1:
+            return False, False
+        _record_event_in(conn, "budget.moved", detail={"from": frm, "to": to, "window": window, "reason": reason, "by": "system:budget"})
+        return True, alert_kind is not None and _alert_mark_in(conn, alert_kind, window)
+
+
+def _seen_operation(conn, type: str, operation_id: str | None) -> bool:
+    """Takes this operation id's lock for the transaction and says whether an event of `type` already carries it (a retry)."""
+    if operation_id is None:
+        return False
+    conn.execute("SELECT pg_advisory_xact_lock(hashtext(?))", ("operation:" + operation_id,))
+    return conn.execute("SELECT 1 FROM events WHERE type = ? AND json_extract(detail, '$.operation_id') = ? LIMIT 1",
+                        (type, operation_id)).fetchone() is not None
+
+
+def switch_set(kind: str, scope_id: str, on: bool, reason: str, by: str, operation_id: str | None = None) -> bool:
+    """The ONE move of a switch: on inserts its row, off deletes it, with the switch.changed event, in one transaction. True when this
+    call changed something; False (nothing written, no event) when the switch was already in that state or this operation id was
+    already applied. LookupError for an unknown plan or user (the caller has checked kind and feature). A user switch takes a shared
+    lock on the user's row, so a deletion that runs now waits for this commit and then removes the switch (delete_user_rows)."""
+    with _connect() as conn:
+        _service_in(conn)
+        if _seen_operation(conn, "switch.changed", operation_id):
+            return False
+        target = None
+        if kind == "plan":
+            found = conn.execute("SELECT name FROM plans WHERE id = ?", (scope_id,)).fetchone()
+        elif kind == "user":
+            found = conn.execute("SELECT email FROM users WHERE id = ? FOR SHARE", (scope_id,)).fetchone()
+        else:
+            found = (scope_id,)
+        if found is None:
+            raise LookupError(f"unknown {kind}")
+        if kind == "user":
+            target = found["email"]
+        if on:
+            changed = conn.execute("INSERT INTO platform_switches (scope_kind, scope_id, reason, changed_by, changed_at) VALUES (?, ?, ?, ?, ?) "
+                                   "ON CONFLICT (scope_kind, scope_id) DO NOTHING", (kind, scope_id, reason, by, datetime.now(timezone.utc))).rowcount == 1
+        else:
+            changed = conn.execute("DELETE FROM platform_switches WHERE scope_kind = ? AND scope_id = ?", (kind, scope_id)).rowcount == 1
+        if changed:
+            _record_event_in(conn, "switch.changed", detail={"scope_kind": kind, "scope_id": scope_id, **({"target": target} if target else {}),
+                                                             "on": on, "reason": reason, "by": by,
+                                                             **({"operation_id": operation_id} if operation_id else {})})
+        return changed
+
+
+def switch_rows() -> list[dict]:
+    """Every switch that is on, oldest first, with the name to show for it (a plan's name, a user's email; None for the others)."""
+    with _connect() as conn:
+        _service_in(conn)
+        rows = conn.execute(
+            "SELECT s.scope_kind, s.scope_id, s.reason, s.changed_by, s.changed_at, "
+            "CASE s.scope_kind WHEN 'plan' THEN (SELECT p.name FROM plans p WHERE p.id = s.scope_id) "
+            "WHEN 'user' THEN (SELECT u.email FROM users u WHERE u.id = s.scope_id) END AS name "
+            "FROM platform_switches s ORDER BY s.changed_at, s.scope_kind, s.scope_id").fetchall()
+    return [dict(r) for r in rows]
+
+
+def key_rotation_rows() -> dict[str, date]:
+    """{key name: the date its last rotation was recorded}. Names and dates only: the app never sees a key."""
+    with _connect() as conn:
+        _service_in(conn)
+        return {r["name"]: r["rotated_on"] for r in conn.execute("SELECT name, rotated_on FROM key_rotations").fetchall()}
+
+
+def key_record(name: str, rotated_on: date, reason: str, by: str, operation_id: str | None = None) -> bool:
+    """Records that the key `name` was rotated on `rotated_on`, with the key.rotated event, in one transaction. Two records of one key
+    take turns (a per-key lock), so the event's "from" is what the row held. False (nothing written) when the row already holds this
+    date or this operation id was already applied."""
+    with _connect() as conn:
+        _service_in(conn)
+        if _seen_operation(conn, "key.rotated", operation_id):
+            return False
+        conn.execute("SELECT pg_advisory_xact_lock(hashtext(?))", ("key:" + name,))
+        old = conn.execute("SELECT rotated_on FROM key_rotations WHERE name = ?", (name,)).fetchone()
+        if old is not None and old["rotated_on"] == rotated_on:
+            return False
+        conn.execute("INSERT INTO key_rotations (name, rotated_on, noted_by, noted_at) VALUES (?, ?, ?, ?) "
+                     "ON CONFLICT (name) DO UPDATE SET rotated_on = EXCLUDED.rotated_on, noted_by = EXCLUDED.noted_by, noted_at = EXCLUDED.noted_at",
+                     (name, rotated_on, by, datetime.now(timezone.utc)))
+        _record_event_in(conn, "key.rotated", detail={"name": name, "from": old["rotated_on"].isoformat() if old else None,
+                                                      "to": rotated_on.isoformat(), "reason": reason, "by": by,
+                                                      **({"operation_id": operation_id} if operation_id else {})})
+        return True
 
 
 # ---- plans and entitlements (T3.2.1): service-mode functions, the only writers of these tables after the seeds -------------
@@ -3280,9 +3524,19 @@ def _detach_ledger(conn, user_id: str) -> None:
     conn.execute("UPDATE ledger_entries SET user_id = NULL WHERE user_id = ?", (user_id,))
 
 
+# The Admin "Audit" view (story 3.3, T3.3.4): every event that records an owner's decision or an admin's change. admin.* covers the
+# account moves and the admin actions; admin.notified (a mail's delivery record) and plan.upgrade_feedback (a person's words) are not
+# decisions, so they are left out.
+AUDIT_TYPES = ("switch.", "budget.", "key.", "plan.", "entitlement.", "allowance.", "admin.")
+AUDIT_LEFT_OUT = ("admin.notified", "plan.upgrade_feedback")
+
+
 def list_events(*, types: list[str] | None = None, user_id: str | None = None, since: str | None = None,
-                before_id: int | None = None, limit: int = 100) -> list[Row]:
+                before_id: int | None = None, limit: int = 100, audit: bool = False) -> list[Row]:
     where, args = [], []
+    if audit:
+        where.append("(" + " OR ".join("type LIKE ?" for _ in AUDIT_TYPES) + ") AND type NOT IN (" + ", ".join("?" for _ in AUDIT_LEFT_OUT) + ")")
+        args += [t + "%" for t in AUDIT_TYPES] + list(AUDIT_LEFT_OUT)
     if types:
         where.append("(" + " OR ".join("type = ? OR type LIKE ?" for _ in types) + ")")
         for t in types:
@@ -3550,9 +3804,10 @@ def admin_user_detail(user_id: str) -> dict | None:
         }
 
 
-def delete_user_rows(user_id: str) -> None:
+def delete_user_rows(user_id: str, audit: dict | None = None) -> None:
     """Every row belonging to an account, then the account. Files and vectors
-    are removed by the caller first (they live outside this database)."""
+    are removed by the caller first (they live outside this database). With `audit` (the admin's deletion) the event is written in
+    the same transaction."""
     from APP.accounts.access_control import canonical_email
     with _connect() as conn:
         user = conn.execute("SELECT email FROM users WHERE id = ?", (user_id,)).fetchone()
@@ -3581,6 +3836,10 @@ def delete_user_rows(user_id: str) -> None:
         _detach_ledger(conn, user_id)                                             # the spend rows stay, with no person on them
         conn.execute("DELETE FROM workspaces WHERE id = ?", (user_id,))           # the personal workspace
         conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
+        # After the user: a switch being set for this person (switch_set holds a shared lock on the user's row) has committed by now,
+        # and this statement sees it, so no switch row outlives the person.
+        conn.execute("DELETE FROM platform_switches WHERE scope_kind = 'user' AND scope_id = ?", (user_id,))
+        _audit_in(conn, audit)
 
 
 def database_info() -> dict:
@@ -3601,11 +3860,13 @@ def table_counts() -> dict[str, int]:
 # Sample documents
 # --------------------------------------------------------------------------- #
 
-def create_sample(name: str, filename: str, kind: str, nbytes: int, sha256: str, path: str, sample_id: str | None = None) -> str:
+def create_sample(name: str, filename: str, kind: str, nbytes: int, sha256: str, path: str, sample_id: str | None = None,
+                  audit: dict | None = None) -> str:
     sample_id = sample_id or _new_id()
     with _connect() as conn:
         conn.execute("INSERT INTO sample_documents (id, name, filename, kind, bytes, sha256, path, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                      (sample_id, name, filename, kind, nbytes, sha256, path, _now()))
+        _audit_in(conn, audit)
     return sample_id
 
 
@@ -3619,16 +3880,20 @@ def get_sample(sample_id: str) -> Row | None:
         return conn.execute("SELECT * FROM sample_documents WHERE id = ?", (sample_id,)).fetchone()
 
 
-def rename_sample(sample_id: str, name: str) -> bool:
+def rename_sample(sample_id: str, name: str, audit: dict | None = None) -> bool:
     with _connect() as conn:
-        return conn.execute("UPDATE sample_documents SET name = ? WHERE id = ?", (name, sample_id)).rowcount == 1
+        renamed = conn.execute("UPDATE sample_documents SET name = ? WHERE id = ?", (name, sample_id)).rowcount == 1
+        if renamed:
+            _audit_in(conn, audit)
+        return renamed
 
 
-def delete_sample(sample_id: str) -> Row | None:
+def delete_sample(sample_id: str, audit: dict | None = None) -> Row | None:
     with _connect() as conn:
         row = conn.execute("SELECT * FROM sample_documents WHERE id = ?", (sample_id,)).fetchone()
         if row is not None:
             conn.execute("DELETE FROM sample_documents WHERE id = ?", (sample_id,))
+            _audit_in(conn, audit, kind=row["kind"])
         return row
 
 
@@ -3710,9 +3975,11 @@ def remove_trusted_browser(user_id: str, browser_id: str) -> bool:
         return conn.execute("DELETE FROM trusted_browsers WHERE id = ? AND user_id = ?", (browser_id, user_id)).rowcount == 1
 
 
-def forget_trusted_browsers(user_id: str) -> int:
+def forget_trusted_browsers(user_id: str, audit: dict | None = None) -> int:
     with _connect() as conn:
-        return conn.execute("DELETE FROM trusted_browsers WHERE user_id = ?", (user_id,)).rowcount
+        removed = conn.execute("DELETE FROM trusted_browsers WHERE user_id = ?", (user_id,)).rowcount
+        _audit_in(conn, audit, removed=removed)
+        return removed
 
 
 def revoke_session(user_id: str, token_hash: str, expires_at: str) -> None:

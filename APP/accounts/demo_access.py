@@ -76,12 +76,14 @@ def send_access_approved_email(email_address: str) -> None:
         structlog.get_logger("rag_api").warning("approval_email_failed")
 
 
-def approve_email(email_address: str, *, actor=None, country: str | None = None) -> dict:
+def approve_email(email_address: str, *, actor=None, country: str | None = None, audit: dict | None = None) -> dict:
     """Approves an address. A pending or declined account for it is approved
     through the account machine and told so; an approved one only has its
     requests marked approved; a suspended one is left exactly as it is and
     db.TransitionRefused is raised. Without an account the person is invited
-    to sign up. Returns {"newly": bool, "account": bool}."""
+    to sign up. `audit` is the admin's event for an approval that does not move an account (an inbox with no account, or an account
+    already approved), written in the same transaction as the approval; a move through the account machine writes its own.
+    Returns {"newly": bool, "account": bool}."""
     from APP.accounts.access_control import canonical_email
     user = db.get_user_by_canonical_email(canonical_email(email_address))
     if user is not None:
@@ -90,11 +92,11 @@ def approve_email(email_address: str, *, actor=None, country: str | None = None)
         except db.TransitionRefused as refused:
             if refused.current != "approved":
                 raise
-            db.approve_access(user["email"])
+            db.approve_access(user["email"], audit)
             return {"newly": False, "account": True}
         _send(mail.send_account_approved_email, user["email"])
         return {"newly": True, "account": True}
-    newly = db.approve_access(email_address)
+    newly = db.approve_access(email_address, audit)
     if newly:
         send_access_approved_email(email_address)
     return {"newly": newly, "account": False}
@@ -108,6 +110,7 @@ def approve_email(email_address: str, *, actor=None, country: str | None = None)
 # --------------------------------------------------------------------------- #
 
 NEW_ACCOUNT, DEMO_REQUEST, UPGRADE_FEEDBACK, TEST = "new account", "demo request", "upgrade feedback", "test"
+SAFETY_ALERT = "safety alert"          # APP/ops/alerts.py: budget, spend, sign-up and address alerts
 
 
 def admin_recipient() -> str | None:
@@ -194,6 +197,21 @@ def send_test_notification() -> dict:
     test_id = uuid.uuid4().hex[:12]
     failed = notify_admin(TEST, None, lambda recipient, on_outcome: mail.send_new_account_review_email(
         recipient, "sample.person@example.com", "email", admin_console_link("pending"), test=True, on_outcome=on_outcome), test_id=test_id)
+    return {"test_id": test_id, "failed": failed}
+
+
+def send_test_alert() -> dict:
+    """The Safety page's "Send test alert": one sample alert in the real alert layout to the configured address. It claims no alert
+    mark, so it never uses up a real alert of the hour. Returns its test id, to look up the outcome by, and why it failed if the
+    email service refused it (same shape as send_test_notification)."""
+    import uuid
+    from APP.auth import email_templates as t
+    test_id = uuid.uuid4().hex[:12]
+    facts, link = [("Sent", "from the admin console, on request")], admin_console_link("safety")
+    failed = notify_admin(TEST, None, lambda recipient, on_outcome: mail.send_message(
+        recipient, t.SAFETY_ALERT_SUBJECTS["test"], t.safety_alert_plaintext("test", facts, admin_url=link),
+        t.safety_alert_html("test", facts, admin_url=link), wait=False, kind="test alert (to admin)", on_outcome=on_outcome, admin_notice=True),
+        test_id=test_id)
     return {"test_id": test_id, "failed": failed}
 
 

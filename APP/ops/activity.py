@@ -161,7 +161,9 @@ class RequestCounter:
                     if e:
                         self._errors[k] += e
 
-    def start(self, every_seconds: float = 60) -> None:
+    def start(self, every_seconds: float = 60, on_tick=None) -> None:
+        """Flushes every `every_seconds`, and runs `on_tick` (the safety evaluation, APP/ops/alerts.py tick) after each flush. A failing
+        tick is logged and never stops the thread."""
         if self._thread is not None:
             return
         self._stop.clear()
@@ -169,6 +171,11 @@ class RequestCounter:
         def _loop() -> None:
             while not self._stop.wait(every_seconds):
                 self.flush()
+                if on_tick is not None:
+                    try:
+                        on_tick()
+                    except Exception:  # noqa: BLE001 — the thread must live; the tick reports its own failures, this is the last net
+                        logger.exception("request_counter_tick_failed")
 
         self._thread = threading.Thread(target=_loop, name="request-counter", daemon=True)
         self._thread.start()
