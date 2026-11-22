@@ -162,28 +162,23 @@ def notify_admin_of_pending_account(email_address: str, method: str) -> str | No
         recipient, email_address, method, admin_console_link("pending"), on_outcome=on_outcome))
 
 
-_BIDI = re.compile("[\u200e\u200f\u202a-\u202e\u2066-\u2069]")
-
-
 def notify_upgrade_feedback(user_id: str, email_address: str, workspace_id: str, submission_id: str, feedback: str, pay: list[str],
                             notify: bool) -> str | None:
     """Mails one claimed Plus-form submission to the admin address (db.claim_feedback_notice made the caller its owner) and ends the
     notice: sent or failed, once the email service answers. The feedback is already saved, so this never fails the request; a
     refused or unaddressed send is recorded as an "admin.notified" event naming the submission (shown in the admin activity) and
-    returned. Plain text with a fixed subject, so nothing typed can reach a header; their words come last, each line quoted with
-    "> ", with direction-changing characters removed, so they cannot pass for a line of ours. The address is not the reply-to."""
+    returned. The subject is fixed, so nothing typed can reach a header; the mail is built in email_templates (their words escaped,
+    direction-changing characters removed, each plain-text line quoted). The address is not the reply-to."""
+    from APP.auth import email_templates as t
     from APP.schemas import UPGRADE_CHOICES
-    quoted = "\n".join("> " + _BIDI.sub("", line) for line in feedback.strip().splitlines()) or "> (nothing written)"
-    text = (f"New Plus feedback\n\nFrom: {email_address}\nWorkspace: {workspace_id}\n"
-            f"What they would pay for: {', '.join(UPGRADE_CHOICES[k] for k in pay) or '(nothing picked)'}\n"
-            f"Email them when Plus is ready: {'Yes' if notify else 'No'}\n\n"
-            f"What they found useful, in their words:\n{quoted}\n")
+    fields = dict(email=email_address, workspace_id=workspace_id, pay=[UPGRADE_CHOICES[k] for k in pay], notify=notify, feedback=feedback)
 
     def send(recipient, record):
         def outcome(sent, reason, message_id):
             record(sent, reason, message_id)
             db.finish_feedback_notice(user_id, submission_id, bool(sent))
-        mail.send_message(recipient, "Plus feedback", text, wait=False, kind="upgrade feedback (to admin)", on_outcome=outcome, admin_notice=True)
+        mail.send_message(recipient, t.UPGRADE_FEEDBACK_SUBJECT, t.upgrade_feedback_plaintext(**fields),
+                          t.upgrade_feedback_html(**fields, admin_url=admin_console_link("activity")), wait=False, kind="upgrade feedback (to admin)", on_outcome=outcome, admin_notice=True)
 
     reason = notify_admin(UPGRADE_FEEDBACK, email_address, send, submission_id=submission_id)
     if reason is not None:                       # refused at once, or no address: no answer will come later

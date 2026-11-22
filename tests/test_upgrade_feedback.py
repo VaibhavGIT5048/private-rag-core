@@ -283,3 +283,53 @@ class UpgradeFeedbackAttackTest(test_admin.Base):
         with patch("APP.auth.email.send_message"):
             r = self.send(feedback="private words", pay=["files"], notify=True)
         self.assertEqual(r.json(), {"saved": True})
+
+
+class UpgradeFeedbackEmailDesignTest(test_admin.Base):
+    """The mail to the admin uses the Citely layout (same frame, footer and colours as the other admin notices), shows each part of
+    the submission in its own place, and cannot be changed by what the person typed."""
+
+    def setUp(self):
+        super().setUp()
+        self.member = self.user("maya@example.org")
+        self.user(test_admin.ADMIN)
+
+    def mail(self, **body):
+        body = {"submission_id": str(uuid4()), **body}
+        with patch("APP.auth.email.send_message") as send:
+            r = self.client.post("/workspace/upgrade-feedback", headers=self.headers(self.member), json=body)
+        self.assertEqual(r.status_code, 200, r.text)
+        return send.call_args
+
+    def html(self, **body):
+        call = self.mail(**body)
+        self.assertGreater(len(call.args), 3, "the mail has no HTML part")
+        return call.args[3]
+
+    def test_the_mail_has_the_citely_layout_and_every_part_of_the_submission(self):
+        html = self.html(feedback="I use it for my thesis.", pay=["files", "team"], notify=True)
+        for expected in ("Dwarka, New Delhi, India", "#E52B15", "Plus feedback", "maya@example.org", "I use it for my thesis.",
+                         "Bigger files", "A shared team workspace", "Open in admin", '/activity"'):
+            self.assertIn(expected, html)
+        self.assertNotIn("More documents and pages", html)             # only what they picked
+        self.assertIn("will be emailed", html)
+
+    def test_no_choice_and_no_email_wish_are_said_plainly(self):
+        html = self.html(feedback="Just words", pay=[], notify=False)
+        self.assertIn("Nothing picked", html)
+        self.assertIn("did not ask to be emailed", html)
+
+    def test_only_choices_still_makes_a_mail_that_says_nothing_was_written(self):
+        self.assertIn("Nothing written", self.html(pay=["documents"]))
+
+    def test_what_they_typed_is_escaped_and_kept_in_lines(self):
+        html = self.html(feedback="<img src=x onerror=alert(1)>\nsecond <b>line</b> \u202eevil", pay=["files"])
+        self.assertNotIn("<img src=x", html)
+        self.assertNotIn("<b>line", html)
+        self.assertIn("&lt;img src=x onerror=alert(1)&gt;<br>second &lt;b&gt;line&lt;/b&gt; evil", html)
+        self.assertNotIn("\u202e", html)
+
+    def test_the_plain_text_part_and_the_subject_are_unchanged_by_the_design(self):
+        call = self.mail(feedback="Words", pay=["files"], notify=True)
+        self.assertEqual(call.args[1], "Plus feedback")
+        self.assertIn("> Words", call.args[2])
