@@ -402,27 +402,160 @@ test.describe('limits that stop an upload', () => {
 
 test.describe('Upgrade feedback', () => {
   test.beforeEach(async ({page}) => { await signedIn(page); });
+  const SENT = (api: {log: {path: string; body?: any}[]}) => api.log.filter(r => r.path === '/workspace/upgrade-feedback');
+  const open = async (page: Page) => {
+    await panel(page).getByRole('button', {name: 'Upgrade'}).click();
+    const dialog = page.locator('#modal');
+    await expect(dialog.getByRole('heading', {name: 'Paid plans are coming soon'})).toBeVisible();
+    return dialog;
+  };
+  const useful = (d: any) => d.getByRole('textbox', {name: 'What have you found useful in Citely?'});
 
-  test('the panel captures feedback only on submit and returns focus on close', async ({page}) => {
+  test('the form is the approved design: what Plus will include, what they found useful, what they would pay for, the email wish', async ({page}) => {
+    const api = await mockApi(page, {allowance: allowance()});
+    await page.goto('studio.html?space=org');
+    const dialog = await open(page);
+    await expect(dialog.locator('.modal-eyebrow')).toHaveText('PLUS · COMING SOON');
+    await expect(dialog).toContainText("We aren't taking payments yet.");
+    const plus = dialog.locator('.int-plus');
+    await expect(plus).toContainText('Plus is planned to include');
+    await expect(plus).toContainText('50 documents and 3,000 pages held');
+    await expect(plus).toContainText('1 GB storage, files up to 25 MB and 100 pages');
+    await expect(plus).toContainText('Higher daily and weekly question limits');
+    await expect(useful(dialog)).toBeFocused();
+    const pay = dialog.getByRole('group', {name: 'What would you pay for?'});
+    for (const label of ['More documents and pages', 'Higher question limits', 'Bigger files', 'A shared team workspace']) {
+      await expect(pay.getByRole('checkbox', {name: label})).not.toBeChecked();
+    }
+    await expect(dialog.getByRole('checkbox', {name: /^Email me at .+@.+ when Plus is ready$/})).not.toBeChecked();
+    await expect(dialog.getByRole('button', {name: 'Not now'})).toBeVisible();
+    await expect(dialog.getByRole('button', {name: 'Send', exact: true})).toBeVisible();
+    expect(SENT(api)).toHaveLength(0);
+  });
+
+  test('sending nothing says so and sends nothing; Not now closes without sending and returns focus', async ({page}) => {
     const api = await mockApi(page, {allowance: allowance()});
     await page.goto('studio.html?space=org');
     const button = panel(page).getByRole('button', {name: 'Upgrade'});
-    await button.click();
-    const dialog = page.locator('#modal');
-    await expect(dialog.getByRole('heading', {name: 'Paid plans are coming soon'})).toBeVisible();
-    const feedback = dialog.getByRole('textbox', {name: 'What would make a paid plan useful to you?'});
-    await expect(feedback).toBeFocused();
-    expect(api.log.filter(r => r.path === '/workspace/upgrade-feedback')).toHaveLength(0);
-    await feedback.fill('I would like a bigger project library.');
-    await dialog.getByRole('button', {name: 'Send feedback'}).click();
-    await expect(dialog.getByRole('status')).toHaveText('Thanks. Your feedback was saved.');
-    expect(api.log.filter(r => r.path === '/workspace/upgrade-feedback')).toMatchObject([{
-      method: 'POST',
-      body: {submission_id: expect.stringMatching(/^[a-f0-9-]{36}$/), feedback: 'I would like a bigger project library.'},
-    }]);
-    await page.keyboard.press('Escape');
+    const dialog = await open(page);
+    await dialog.getByRole('button', {name: 'Send', exact: true}).click();
+    await expect(dialog.getByRole('alert')).toHaveText('Tell us at least one thing, or choose Not now.');
+    await expect(useful(dialog)).toBeFocused();
+    expect(SENT(api)).toHaveLength(0);
+    await dialog.getByRole('button', {name: 'Not now'}).click();
     await expect(dialog).not.toBeVisible();
     await expect(button).toBeFocused();
+    expect(SENT(api)).toHaveLength(0);
+  });
+
+  test('the words, the choices and the email wish are sent once and the thanks names the address', async ({page}) => {
+    const api = await mockApi(page, {allowance: allowance()});
+    await page.goto('studio.html?space=org');
+    const dialog = await open(page);
+    await useful(dialog).fill('I use it for my thesis.');
+    await dialog.getByRole('checkbox', {name: 'Bigger files'}).check();
+    await dialog.getByRole('checkbox', {name: 'A shared team workspace'}).check();
+    await dialog.getByRole('checkbox', {name: /^Email me at/}).check();
+    await dialog.getByRole('button', {name: 'Send', exact: true}).dblclick();
+    await expect(dialog.getByRole('status')).toContainText("Thank you. We'll use this to shape Plus.");
+    await expect(dialog.getByRole('status')).toContainText(/We'll email .+@.+ when it's ready\./);
+    expect(SENT(api)).toMatchObject([{method: 'POST', body: {
+      submission_id: expect.stringMatching(/^[a-f0-9-]{36}$/), feedback: 'I use it for my thesis.', pay: ['files', 'team'], notify: true}}]);
+    await dialog.getByRole('button', {name: 'Close'}).first().click();
+    await expect(dialog).not.toBeVisible();
+  });
+
+  test('choices alone are enough, and without the email box the thanks does not promise an email', async ({page}) => {
+    const api = await mockApi(page, {allowance: allowance()});
+    await page.goto('studio.html?space=org');
+    const dialog = await open(page);
+    await dialog.getByRole('checkbox', {name: 'More documents and pages'}).check();
+    await dialog.getByRole('button', {name: 'Send', exact: true}).click();
+    await expect(dialog.getByRole('status')).toHaveText("Thank you. We'll use this to shape Plus.");
+    expect(SENT(api)).toMatchObject([{body: {feedback: '', pay: ['documents'], notify: false}}]);
+  });
+
+  test('a failed save keeps everything; the retry is the same submission and an edit is a new one', async ({page}) => {
+    const api = await mockApi(page, {allowance: allowance(), upgradeFeedback: 'fail-twice'});
+    await page.goto('studio.html?space=org');
+    const dialog = await open(page);
+    await useful(dialog).fill('First words');
+    await dialog.getByRole('checkbox', {name: 'Higher question limits'}).check();
+    await dialog.getByRole('button', {name: 'Send', exact: true}).click();
+    await expect(dialog.getByRole('alert')).toContainText(/could not be saved|try again/i);
+    await expect(useful(dialog)).toHaveValue('First words');
+    await expect(dialog.getByRole('checkbox', {name: 'Higher question limits'})).toBeChecked();
+    await dialog.getByRole('button', {name: 'Send', exact: true}).click();
+    await expect.poll(() => SENT(api).length).toBe(2);
+    expect(SENT(api)[1].body.submission_id).toBe(SENT(api)[0].body.submission_id);
+    await useful(dialog).fill('Second words');
+    await dialog.getByRole('button', {name: 'Send', exact: true}).click();
+    await expect(dialog.getByRole('status')).toContainText("Thank you.");
+    expect(SENT(api)).toHaveLength(3);
+    expect(SENT(api)[2].body.submission_id).not.toBe(SENT(api)[0].body.submission_id);
+  });
+
+  test('a change to only a choice after a failure is a new submission; the same words and choices are the same one', async ({page}) => {
+    const api = await mockApi(page, {allowance: allowance(), upgradeFeedback: 'fail-twice'});
+    await page.goto('studio.html?space=org');
+    const dialog = await open(page);
+    await dialog.getByRole('checkbox', {name: 'Bigger files'}).check();
+    const send = dialog.getByRole('button', {name: 'Send', exact: true});
+    await send.click();
+    await expect(dialog.getByRole('alert')).not.toBeEmpty();
+    await send.click();
+    await expect.poll(() => SENT(api).length).toBe(2);
+    expect(SENT(api)[1].body.submission_id).toBe(SENT(api)[0].body.submission_id);
+    await dialog.getByRole('checkbox', {name: 'Bigger files'}).uncheck();
+    await dialog.getByRole('checkbox', {name: 'A shared team workspace'}).check();
+    await send.click();
+    await expect(dialog.getByRole('status')).toContainText('Thank you.');
+    expect(SENT(api)[2].body.submission_id).not.toBe(SENT(api)[0].body.submission_id);
+    expect(SENT(api)[2].body.pay).toEqual(['team']);
+  });
+
+  test('too much feedback recently says so, instead of asking to try again right away', async ({page}) => {
+    await mockApi(page, {allowance: allowance(), upgradeFeedback: 'rate-limited'});
+    await page.goto('studio.html?space=org');
+    const dialog = await open(page);
+    await useful(dialog).fill('Again');
+    await dialog.getByRole('button', {name: 'Send', exact: true}).click();
+    await expect(dialog.getByRole('alert')).toHaveText("You've sent a lot of feedback recently. Please try again later.");
+    await expect(useful(dialog)).toHaveValue('Again');
+  });
+
+  test('a refusal of the content says to check it, not to retry the same thing', async ({page}) => {
+    await mockApi(page, {allowance: allowance(), upgradeFeedback: 'rejected'});
+    await page.goto('studio.html?space=org');
+    const dialog = await open(page);
+    await useful(dialog).fill('\u001c');
+    await dialog.getByRole('button', {name: 'Send', exact: true}).click();
+    await expect(dialog.getByRole('alert')).toHaveText('That could not be accepted. Check what you wrote and try again.');
+  });
+
+  test('while it is sending, the words, every choice and the email box are locked and open again if it fails', async ({page}) => {
+    await mockApi(page, {allowance: allowance(), upgradeFeedback: 'slow'});
+    await page.goto('studio.html?space=org');
+    const dialog = await open(page);
+    await dialog.getByRole('checkbox', {name: 'Bigger files'}).check();
+    await dialog.getByRole('button', {name: 'Send', exact: true}).click();
+    await expect(dialog.getByRole('button', {name: 'Sending…'})).toBeDisabled();
+    for (const label of ['More documents and pages', 'Higher question limits', 'Bigger files', 'A shared team workspace', /^Email me at/]) {
+      await expect(dialog.getByRole('checkbox', {name: label})).toBeDisabled();
+    }
+    await expect(useful(dialog)).toBeDisabled();
+    await expect(dialog.getByRole('status')).toContainText('Thank you.');
+  });
+
+  test('the thanks is announced: it is the focused element, and Close is next', async ({page}) => {
+    await mockApi(page, {allowance: allowance()});
+    await page.goto('studio.html?space=org');
+    const dialog = await open(page);
+    await dialog.getByRole('checkbox', {name: 'Bigger files'}).check();
+    await dialog.getByRole('button', {name: 'Send', exact: true}).click();
+    await expect(dialog.locator('#upgrade-feedback-saved')).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(dialog.getByRole('button', {name: 'Close', exact: true}).last()).toBeFocused();
   });
 
   test('the Billing tab shows the plan, what it includes, the panel and the same Upgrade', async ({page}) => {
@@ -438,6 +571,6 @@ test.describe('Upgrade feedback', () => {
     await expect(billing.locator('section.allow')).toBeVisible();
     await billing.locator('#billing-upgrade').click();
     await expect(page.locator('#modal').getByRole('heading', {name: 'Paid plans are coming soon'})).toBeVisible();
-    await expect(page.locator('#modal').getByRole('textbox', {name: 'What would make a paid plan useful to you?'})).toBeVisible();
+    await expect(useful(page.locator('#modal'))).toBeVisible();
   });
 });

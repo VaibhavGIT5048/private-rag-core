@@ -191,3 +191,87 @@ class PersonalAllowance(Metering):
         self.assertEqual(db.ledger_balance(workspace, windows["day_start"])["credits"], 200)
         self.assertEqual(db.ledger_balance(workspace, windows["week_start"])["credits"], 300)
         self.assertEqual(first, self.entries(workspace, "question"))
+
+
+class TheResetsAndTheMeterTheAccountSees(PersonalAllowance):
+    """What the Limits page does, checked on the meter the person sees (GET /workspace/allowance): the one-account reset brings
+    Today and This week back to 0%; the shared-count clear leaves an account's own meter alone."""
+
+    def percent(self, points, per="day"):
+        from APP.accounts import entitlements
+        return points * 100 // entitlements.effective(self.member["id"])["credits_per_" + per]
+
+    def meter(self):
+        r = self.client.get("/workspace/allowance", headers=self.headers(self.member))
+        self.assertEqual(r.status_code, 200, r.text)
+        q = r.json()["questions"]
+        return q["day"]["used_percent"], q["week"]["used_percent"]
+
+    def reset_one(self, reason="start of test"):
+        self.admin_user = getattr(self, "admin_user", None) or self.user("citelyapp.tech@gmail.com")
+        admin = self.admin_user
+        r = self.client.post(f"/admin/users/{self.member['id']}/reset-usage", headers=self.headers(admin),
+                             json={"reason": reason, "operation_id": str(__import__("uuid").uuid4())})
+        self.assertEqual(r.status_code, 200, r.text)
+        return r
+
+    def test_the_one_account_reset_brings_today_and_this_week_back_to_zero_and_it_can_be_used_again(self):
+        self.spend(388)
+        self.assertEqual(self.meter(), (self.percent(388), self.percent(388, "week")))
+        self.reset_one()
+        self.assertEqual(self.meter(), (0, 0))
+        self.spend(100)
+        self.assertEqual(self.meter(), (self.percent(100), self.percent(100, "week")))      # it counts again from zero
+        self.reset_one()
+        self.assertEqual(self.meter(), (0, 0))
+
+    def test_clearing_the_shared_count_does_not_move_an_accounts_own_meter(self):
+        self.spend(388)
+        admin = self.user("citelyapp.tech@gmail.com")
+        r = self.client.post("/admin/limits/reset-today", headers=self.headers(admin),
+                             json={"reason": "test", "operation_id": str(__import__("uuid").uuid4())})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(self.meter(), (self.percent(388), self.percent(388, "week")))
+
+    def test_a_reset_reaches_questions_from_earlier_this_week_too(self):
+        yesterday = allowance.windows()["day_start"] - timedelta(hours=3)
+        db.ledger_adjust(self.member["id"], feature="question", units=1, credits=300, reason="earlier this week", key="older:1", now=yesterday)
+        self.spend(100)
+        day, week = self.meter()
+        self.assertEqual((day, week), (self.percent(100), self.percent(400, "week")))
+        self.reset_one()
+        self.assertEqual(self.meter(), (0, 0))
+
+    def test_a_reset_of_one_account_leaves_another_accounts_meter_alone(self):
+        other = self.user("vwork@example.org")
+        self.spend(200)
+        self.spend(300, workspace=other["id"], key="other")
+        self.reset_one()
+        r = self.client.get("/workspace/allowance", headers=self.headers(other))
+        self.assertEqual(r.json()["questions"]["day"]["used_percent"], self.percent(300))
+
+    def test_the_admin_account_is_told_it_has_nothing_to_reset_by_the_limits_page_not_here(self):
+        admin = self.user("citelyapp.tech@gmail.com")
+        users = self.client.get("/admin/users?query=citelyapp", headers=self.headers(admin)).json()["items"]
+        self.assertTrue(next(u for u in users if u["email"] == "citelyapp.tech@gmail.com")["is_admin"])
+
+
+class TheAdminAccountCanBeUnrestricted(PersonalAllowance):
+    """You keep the admin account unrestricted by moving its workspace to the hidden Internal plan in the console."""
+
+    def test_an_admin_account_moved_to_internal_has_no_limit_even_after_a_huge_day(self):
+        admin = self.user("citelyapp.tech@gmail.com")
+        db.assign_plan(admin["id"], "free", "someone", "the walkthrough")            # a person chose Free: a restart never undoes it
+        db.init_db()
+        self.assertEqual(db.workspace_plan_id(admin["id"]), "free")
+        r = self.client.put(f"/admin/workspaces/{admin['id']}/plan", headers=self.headers(admin),
+                            json={"plan_id": "internal", "reason": "the admin account is unrestricted"})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(db.workspace_plan_id(admin["id"]), "internal")
+        meter = self.client.get("/workspace/allowance", headers=self.headers(admin)).json()["questions"]
+        self.assertEqual((meter["day"]["used_percent"], meter["week"]["used_percent"]), (None, None))
+        self.spend(5000, workspace=admin["id"], key="admin-big")           # far past Free's day and week
+        meter = self.client.get("/workspace/allowance", headers=self.headers(admin)).json()["questions"]
+        self.assertEqual((meter["day"]["used_percent"], meter["week"]["used_percent"]), (None, None))
+        from APP.accounts import entitlements
+        self.assertGreater(entitlements.effective(admin["id"])["credits_per_day"], 5000)

@@ -16,10 +16,11 @@ type Control = {
   save: 'ok' | 'key-422' | 'reason-422' | 'fail' | 'fail-once'; saveDelayMs: number;
   entitlements: 'ok' | 'error-once' | 'not-found';
   ledger: 'ok' | 'empty' | 'error-once';
+  admin: boolean;               // the one account in the list is an admin account
 };
 
 async function adminApi(page: Page, init: Partial<Control> = {}) {
-  const ctl: Control = {plans: 'ok', plansDelayMs: 0, save: 'ok', saveDelayMs: 0, entitlements: 'ok', ledger: 'ok', ...init};
+  const ctl: Control = {plans: 'ok', plansDelayMs: 0, save: 'ok', saveDelayMs: 0, entitlements: 'ok', ledger: 'ok', admin: false, ...init};
   const plans: Plan[] = [
     {id: 'free', name: 'Free', visible: true, sort_order: 10, values: {uploads: 10, pages_held: 300, max_upload_mb: 10, max_pages_per_document: 30, questions_per_document: 10, questions_per_hour: 20, storage_mb: 100, members: 1, max_concurrent_ai: 1, credits_per_day: 400, credits_per_week: 800}},
     {id: 'plus', name: 'Plus', visible: true, sort_order: 20, values: {uploads: 50, max_upload_mb: 25, credits_per_day: 1000, credits_per_week: 3500, uploads_per_day: 10}},
@@ -45,8 +46,8 @@ async function adminApi(page: Page, init: Partial<Control> = {}) {
     if (!(req.headers()['authorization'] || '').startsWith('Bearer ')) return json(401, {detail: 'Not authenticated'});
     if (path === '/admin/overview') return json(200, {environment: {name: 'local'}, users: {total: 2, members: 2, by_status: {approved: 2, pending: 0, declined: 0, suspended: 0}, new_24h: 0, new_7d: 0, online_now: 0, active_24h: 0, documents: 0, questions: 0, demo_requests_pending: 0, demo_requests_total: 0},
       per_day: [], limits: {enabled: true, period: 'total', uploads_per_account: 3, questions_per_account: 5, uploads_per_day: 200, questions_per_day: 1000, max_upload_mb: 50, max_pages: 300}, usage_today: {upload: 0, question: 0}});
-    if (path === '/admin/users') return json(200, {total: 1, items: [{id: 'u-mem', email: 'member@example.org', status: 'approved', created_at: '2026-09-20T10:00:00Z', last_seen_at: null, documents: 0, questions: 0, providers: [], has_password: true, is_admin: false, online: false, presence: 'offline'}]});
-    if (path === '/admin/users/u-mem') return json(200, {user: {id: 'u-mem', email: 'member@example.org', status: 'approved', created_at: '2026-09-20T10:00:00Z', last_seen_at: null, has_password: true, is_admin: false, status_reason: null, presence: 'offline'},
+    if (path === '/admin/users') return json(200, {total: 1, items: [{id: 'u-mem', email: 'member@example.org', status: 'approved', created_at: '2026-09-20T10:00:00Z', last_seen_at: null, documents: 0, questions: 0, providers: [], has_password: true, is_admin: ctl.admin, online: false, presence: 'offline'}]});
+    if (path === '/admin/users/u-mem') return json(200, {user: {id: 'u-mem', email: 'member@example.org', status: 'approved', created_at: '2026-09-20T10:00:00Z', last_seen_at: null, has_password: true, is_admin: ctl.admin, status_reason: null, presence: 'offline'},
       providers: [], documents: [], questions: 0, highlights: 0, notes: 0, storage_bytes: 0, usage: {total: {}, today: {}}, trusted_browsers: [], events: []});
     if (path === '/admin/events') return json(200, {items: [
       {id: 4, at: new Date().toISOString(), type: 'allowance.adjusted', email: null, country: null, timezone: null, detail: {workspace_id: 'u-mem', credits: -100, reason: 'refund'}},
@@ -268,8 +269,22 @@ test.describe('One workspace: plan and overrides in the user drawer', () => {
     await expect(table.getByRole('row', {name: /Credits per day/})).toContainText('plan');
     await expect(drawer.getByRole('combobox', {name: 'Plan', exact: true})).toHaveValue('free');
     expect(api.log.find(r => r.path === '/admin/workspaces/u-mem/entitlements')).toBeTruthy();
-    // Internal is hidden from the picker unless the workspace is on it.
+    // Internal is hidden from the picker unless the workspace is on it ...
     await expect(drawer.getByRole('combobox', {name: 'Plan', exact: true}).locator('option')).toHaveText(['Free', 'Plus']);
+  });
+
+  test('an admin account can be moved to the hidden Internal plan, which has no limits', async ({page}) => {
+    const api = await adminApi(page, {admin: true});
+    await signedIn(page);
+    const drawer = await open(page);
+    const picker = drawer.getByRole('combobox', {name: 'Plan', exact: true});
+    await expect(picker.locator('option')).toHaveText(['Free', 'Plus', 'Internal']);
+    await picker.selectOption('internal');
+    await drawer.getByRole('button', {name: 'Change plan'}).click();
+    await dialog(page).getByLabel(/Reason/).fill('the admin account is unrestricted');
+    await dialog(page).getByRole('button', {name: 'Confirm and save'}).click();
+    await expect(drawer.getByRole('status').filter({hasText: 'Plan changed.'})).toBeVisible();
+    expect(api.log.find(r => r.method === 'PUT' && r.path === '/admin/workspaces/u-mem/plan')?.body).toMatchObject({plan_id: 'internal'});
   });
 
   test('sets an override with a confirmation and a reason, then clears it with one', async ({page}) => {

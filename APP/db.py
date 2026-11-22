@@ -174,6 +174,22 @@ CREATE TABLE IF NOT EXISTS ledger_entries (
 CREATE INDEX IF NOT EXISTS idx_ledger_workspace_created ON ledger_entries(workspace_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_ledger_reserved_expiry ON ledger_entries(expires_at) WHERE state = 'reserved';
 
+-- The admin email about one Plus-form submission (docs: the state design in db.py, "feedback notices"). One row per (user,
+-- submission), made in the same transaction as the saved feedback. state moves only through claim_feedback_notice and
+-- finish_feedback_notice. Class GATED in APP/rls.py: no request reads or writes it, the server does, in service mode. No foreign
+-- key on purpose: account deletion removes the rows by user_id (delete_user_rows). It holds no feedback text.
+CREATE TABLE IF NOT EXISTS feedback_notices (
+    user_id TEXT NOT NULL,
+    submission_id TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('pending', 'claimed', 'sent', 'failed', 'skipped')),
+    attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    claimed_until TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (user_id, submission_id)
+);
+CREATE INDEX IF NOT EXISTS idx_feedback_notices_user_day ON feedback_notices(user_id, updated_at);
+
 -- Today's Cloudflare embedding tokens, one row per UTC day, read and written by APP/providers/embedding.py. It used to be a row
 -- of usage_daily, which the admin "reset today" deleted: a reset must never clear a spend guard for a free allowance. A global
 -- counter with no person in it, like usage_daily, so it has no row-level policy (the server's own guard is the cap check).
@@ -2499,20 +2515,82 @@ def _record_event_in(conn, type: str, *, user_id: str | None = None, email: str 
         (_now(), type, user_id, email, country, timezone_name, json.dumps(detail) if detail else None))
 
 
-def save_upgrade_feedback(user_id: str, workspace_id: str, submission_id: str, feedback: str) -> bool:
-    """Serialize retries for one actor and submission and keep the first saved content."""
+# ---- feedback notices: the admin email about one Plus-form submission --------------------------------------------------------
+#   owner   feedback_notices (one row per user + submission), made in the same transaction as the saved feedback event
+#   states  pending -> claimed (a lease) -> sent | failed ;  pending -> skipped (the person's daily mail cap)
+#   moves   claim_feedback_notice: pending, failed or a claimed row whose lease ran out -> claimed (attempts + 1) while attempts < 3,
+#           or -> skipped when the person's mails today reached the cap;  finish_feedback_notice: claimed -> sent | failed
+#   guard   both run in one transaction under the same advisory lock as the save, and finish is a guarded UPDATE on state = claimed
+#   exit    a crash leaves `claimed`; once the lease ends a retry of the same submission claims it again (at-least-once, at most 3
+#           attempts); `failed` is retried the same way; the saved feedback is in the admin console whatever happens to the mail
+#   retry   the submission id (the person's browser keeps it until the words change)
+FEEDBACK_NOTICE_LEASE_SECONDS = 120      # how long one attempt to mail owns the notice
+FEEDBACK_NOTICE_MAX_ATTEMPTS = 3
+FEEDBACK_MAILS_PER_DAY = 3               # mails one person can cause a day (the rest are saved and shown in the admin console)
+
+
+def _feedback_lock(conn, user_id: str, submission_id: str) -> None:
+    conn.execute("SELECT pg_advisory_xact_lock(hashtext(?))", (f"upgrade:{user_id}:{submission_id}",))
+
+
+def save_upgrade_feedback(user_id: str, workspace_id: str, submission_id: str, feedback: str, pay: list[str] | None = None,
+                          notify: bool = False) -> str:
+    """Serialize retries for one actor and submission and keep the first saved content. Returns "new" when this call saved it,
+    "repeat" for a retry with the same content, "conflict" for the same submission id with other content. A new submission also
+    gets its notice row (state pending) in the same transaction, so a crash right after the save still leaves a mail to send."""
     with _connect() as conn:
-        conn.execute("SELECT pg_advisory_xact_lock(hashtext(?))", (f"upgrade:{user_id}:{submission_id}",))
+        _service_in(conn)
+        _feedback_lock(conn, user_id, submission_id)
         previous = conn.execute(
             "SELECT detail FROM events WHERE type = 'plan.upgrade_feedback' AND user_id = ? "
             "AND json_extract(detail, '$.submission_id') = ?",
             (user_id, submission_id),
         ).fetchone()
-        detail = {"workspace_id": workspace_id, "submission_id": submission_id, "feedback": feedback}
+        detail = {"workspace_id": workspace_id, "submission_id": submission_id, "feedback": feedback,
+                  "pay": list(pay or []), "notify": bool(notify)}
         if previous is not None:
-            return json.loads(previous["detail"]) == detail
+            return "repeat" if json.loads(previous["detail"]) == detail else "conflict"
         _record_event_in(conn, "plan.upgrade_feedback", user_id=user_id, detail=detail)
-        return True
+        now = datetime.now(timezone.utc)
+        conn.execute("INSERT INTO feedback_notices (user_id, submission_id, state, created_at, updated_at) VALUES (?, ?, 'pending', ?, ?)",
+                     (user_id, submission_id, now, now))
+        return "new"
+
+
+def claim_feedback_notice(user_id: str, submission_id: str, *, day_start) -> bool:
+    """True when the caller may now send the admin email for this submission (and owns it for the lease); False when it must not:
+    already sent or skipped, another attempt holds the lease, the attempts are used up, or the person has already caused
+    FEEDBACK_MAILS_PER_DAY mails since `day_start` (the notice is then marked skipped for good)."""
+    with _connect() as conn:
+        _service_in(conn)
+        _feedback_lock(conn, user_id, submission_id)
+        row = conn.execute("SELECT state, attempts, claimed_until FROM feedback_notices WHERE user_id = ? AND submission_id = ?",
+                           (user_id, submission_id)).fetchone()
+        now = datetime.now(timezone.utc)
+        if row is None or row["state"] in ("sent", "skipped") or row["attempts"] >= FEEDBACK_NOTICE_MAX_ATTEMPTS:
+            return False
+        if row["state"] == "claimed" and row["claimed_until"] > now:
+            return False
+        if row["attempts"] == 0:
+            mailed = conn.execute("SELECT COUNT(*) FROM feedback_notices WHERE user_id = ? AND submission_id <> ? AND attempts > 0 "
+                                  "AND updated_at >= ? AND state IN ('claimed', 'sent')", (user_id, submission_id, day_start)).fetchone()[0]
+            if mailed >= FEEDBACK_MAILS_PER_DAY:
+                conn.execute("UPDATE feedback_notices SET state = 'skipped', updated_at = ? WHERE user_id = ? AND submission_id = ? "
+                             "AND state = 'pending'", (now, user_id, submission_id))
+                return False
+        return conn.execute(
+            "UPDATE feedback_notices SET state = 'claimed', attempts = attempts + 1, claimed_until = ?, updated_at = ? "
+            "WHERE user_id = ? AND submission_id = ? AND state IN ('pending', 'claimed', 'failed')",
+            (now + timedelta(seconds=FEEDBACK_NOTICE_LEASE_SECONDS), now, user_id, submission_id)).rowcount == 1
+
+
+def finish_feedback_notice(user_id: str, submission_id: str, sent: bool) -> bool:
+    """The email service's answer for a claimed notice: sent, or failed (which a retry may try again)."""
+    with _connect() as conn:
+        _service_in(conn)
+        return conn.execute(
+            "UPDATE feedback_notices SET state = ?, updated_at = ? WHERE user_id = ? AND submission_id = ? AND state = 'claimed'",
+            ("sent" if sent else "failed", datetime.now(timezone.utc), user_id, submission_id)).rowcount == 1
 
 
 # ---- plans and entitlements (T3.2.1): service-mode functions, the only writers of these tables after the seeds -------------
@@ -3497,6 +3575,7 @@ def delete_user_rows(user_id: str) -> None:
         conn.execute("DELETE FROM email_links WHERE email_canonical = ?", (canonical,))
         _service_in(conn)
         conn.execute("DELETE FROM catalog_migration WHERE owner_id = ?", (user_id,))      # a gated table: written in service mode only
+        conn.execute("DELETE FROM feedback_notices WHERE user_id = ?", (user_id,))     # a gated table, no feedback text in it
         conn.execute("DELETE FROM memberships WHERE user_id = ?", (user_id,))     # before the user (foreign key)
         _delete_plan_rows(conn, user_id)                                          # its plan row and its overrides
         _detach_ledger(conn, user_id)                                             # the spend rows stay, with no person on them

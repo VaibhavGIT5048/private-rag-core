@@ -133,6 +133,7 @@ PostgreSQL, one database per environment on the VM. Every row below is keyed by 
 | `api_requests_daily` | Request counts per bucket (no user data) |
 | `app_settings` | Admin-set limits and switches (not keyed by user) |
 | `events` | Activity: type, user, email, country, timezone |
+| `feedback_notices` | The admin email about one Plus-form submission: its state (pending, claimed, sent, failed, skipped) and attempts; no feedback text |
 | `evidence_files` | One row per document with page images |
 | `evidence_regions` | Page regions and their saved image paths |
 | `evidence_inventoried` | Which documents had their pictures inventoried (a marker, no content) |

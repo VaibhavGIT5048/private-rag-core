@@ -311,6 +311,14 @@ dialog>header h2{font-size:1.375rem}
 .field textarea{min-height:100px;resize:vertical}
 .field[hidden]{display:none}
 .form-error{color:#c44c36;font-size:0.875rem;line-height:1.6;margin:12px 0}
+.int-plus{border-left:3px solid var(--accent,#EF4D38);padding:8px 12px;background:color-mix(in srgb,currentColor 5%,transparent);font-size:13px;margin:0 0 4px}
+.int-plus ul{margin:6px 0 0;padding-left:18px}
+.int-pay{border:0;margin:19px 0 8px;padding:0;min-width:0;font-size:0.875rem}
+.int-pay legend{padding:0;margin-bottom:6px}
+.int-check{display:flex;gap:10px;align-items:flex-start;font-size:13.5px;padding:3px 0}
+.int-check input{width:17px;height:17px;accent-color:var(--accent,#EF4D38);margin:1px 0 0;flex:none}
+.int-thanks{display:flex;gap:8px;align-items:flex-start;font-size:14px;line-height:1.55;margin:10px 0 20px}
+.int-thanks svg{width:16px;height:16px;flex:none;margin-top:3px}
 .workspace-list section{margin:15px 0 22px}
 .workspace-list section>header{display:flex;justify-content:space-between;align-items:center;font-size:0.875rem;margin-bottom:8px}
 .workspace-option{display:flex;align-items:center;justify-content:space-between;gap:15px;width:100%;padding:12px;border-radius:6px;font-size:0.875rem;text-align:left}

@@ -383,34 +383,46 @@ function allowPanelHTML(embedded=false,id='allow'){const d=allow.data,ph=allow.p
 function billingHTML(){const d=allow.data,lim=v=>v==null?'No limit':nf(v);
  const items=d?[['Questions','A daily and a weekly limit'],['Documents',lim(d.documents.limit)],['Pages held',lim(d.pages.limit)],['Storage',d.storage.limit_mb==null?'No limit':mbText(d.storage.limit_mb)],['Questions per document',lim(d.questions_per_document?.limit)],['Members',lim(d.members?.limit)]]:[];
  return `<h2>Plan and allowance</h2>${d?`<div class="allow-meta"><span class="plan-chip">${esc(d.plan.name)} plan</span><span>Billed to <b>${esc(d.workspace.name)}</b></span></div>`:''}<p>See your plan and usage. Tell us what you would want from a paid plan.</p><div class="inline-row"><span class="original-badge">Paid plans · Coming soon</span><button class="button primary" type="button" id="billing-upgrade" data-upgrade="billing">Upgrade</button></div>${d?`<h3>What your plan includes</h3><dl class="plan-limits">${items.map(([k,v])=>`<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>`:''}${allowPanelHTML(true,'allow-bill')}`}
+// The Plus interest form (docs/previews/3.2-ui-preview.html): what they found useful, what they would pay for, and whether to email them.
+// The server mails each new submission to the admin address once; here a retry of the same words keeps the same submission id.
+const UPGRADE_CHOICES=[['documents','More documents and pages'],['questions','Higher question limits'],['files','Bigger files'],['team','A shared team workspace']];
 function upgradeModal(origin){
+ const email=directory[0]?.email||'';
  modal('Paid plans are coming soon',
-  '<form id="upgrade-feedback"><label class="field">What would make a paid plan useful to you?' +
-  '<textarea name="feedback" rows="4" maxlength="600" required aria-describedby="upgrade-feedback-error"></textarea></label>' +
+  '<p class="modal-description">We aren\'t taking payments yet. Tell us what would make a paid plan worth it, and we\'ll use your answers to shape Plus.</p>' +
+  '<div class="int-plus"><strong>Plus is planned to include</strong><ul><li>50 documents and 3,000 pages held</li><li>1 GB storage, files up to 25 MB and 100 pages</li><li>Higher daily and weekly question limits</li></ul></div>' +
+  '<form id="upgrade-feedback" novalidate><label class="field">What have you found useful in Citely?' +
+  '<textarea name="feedback" rows="3" maxlength="1000" aria-describedby="upgrade-feedback-error"></textarea></label>' +
+  '<fieldset class="int-pay"><legend>What would you pay for?</legend>'+UPGRADE_CHOICES.map(([k,t])=>`<label class="int-check"><input type="checkbox" name="pay" value="${k}">${esc(t)}</label>`).join('')+'</fieldset>' +
+  (email?`<label class="int-check"><input type="checkbox" name="notify">Email me at ${esc(email)} when Plus is ready</label>`:'') +
   '<p class="form-error" id="upgrade-feedback-error" role="alert"></p>' +
-  '<div class="inline-actions"><button class="button primary" type="submit">Send feedback</button></div></form>',
-  'UPGRADE');
- const dialog=$('#modal'),form=$('#upgrade-feedback'),field=form.elements.feedback,button=form.querySelector('button'),error=$('#upgrade-feedback-error');
+  '<div class="inline-actions"><button class="button" type="button" id="upgrade-not-now">Not now</button><button class="button primary" type="submit">Send</button></div></form>',
+  'PLUS · COMING SOON');
+ const dialog=$('#modal'),form=$('#upgrade-feedback'),field=form.elements.feedback,send=form.querySelector('[type=submit]'),error=$('#upgrade-feedback-error');
  const controller=new AbortController(),workspace=workspaceHeader();
  let phase='editing',previous='',submissionId='';
+ // While one send is in flight nothing in the form can change, so a retry after a failure is the same words, choices and answer.
+ const lock=on=>{form.querySelectorAll('textarea,input,[type=submit]').forEach(el=>{el.disabled=on})};
  dialog.addEventListener('close',()=>{controller.abort();$('[data-upgrade="'+origin+'"]')?.focus()},{once:true});
+ $('#upgrade-not-now').onclick=()=>dialog.close();
  form.onsubmit=async e=>{
   e.preventDefault();if(phase!=='editing')return;
-  const feedback=field.value.trim();
-  if(!feedback){error.textContent='Enter feedback to send.';field.focus();return}
-  if(feedback!==previous){previous=feedback;submissionId=crypto.randomUUID()}
-  phase='saving';field.readOnly=true;button.disabled=true;button.textContent='Sending…';error.textContent='';
+  const feedback=field.value.trim(),pay=UPGRADE_CHOICES.map(c=>c[0]).filter(k=>form.querySelector(`[name=pay][value=${k}]`).checked),notify=!!form.elements.notify?.checked;
+  if(!feedback&&!pay.length){error.textContent='Tell us at least one thing, or choose Not now.';field.focus();return}
+  const key=JSON.stringify([feedback,pay,notify]);
+  if(key!==previous){previous=key;submissionId=crypto.randomUUID()}
+  phase='saving';lock(true);send.textContent='Sending…';error.textContent='';
   try{
-   const result=await window.CitelyAPI.sendUpgradeFeedback(submissionId,feedback,workspace,controller.signal);
+   const result=await window.CitelyAPI.sendUpgradeFeedback(submissionId,{feedback,pay,notify},workspace,controller.signal);
    if(!dialog.open||!form.isConnected||controller.signal.aborted)return;
-   if(!result?.saved)throw Error('Feedback could not be saved. Please try again.');
+   if(!result?.saved)throw Error('not saved');
    phase='saved';
-   form.outerHTML='<p class="modal-description" id="upgrade-feedback-saved" role="status" tabindex="-1">Thanks. Your feedback was saved.</p>';
-   $('#upgrade-feedback-saved')?.focus();
+   form.outerHTML=`<p class="int-thanks" id="upgrade-feedback-saved" role="status" tabindex="-1">${ico('check')}<span>Thank you. We'll use this to shape Plus.${notify&&email?` We'll email ${esc(email)} when it's ready.`:''}</span></p><div class="inline-actions"><button class="button primary" type="button" id="upgrade-close">Close</button></div>`;
+   $('#upgrade-close').onclick=()=>dialog.close();$('#upgrade-feedback-saved').focus();
   }catch(err){
    if(!dialog.open||!form.isConnected||controller.signal.aborted)return;
-   phase='editing';field.readOnly=false;button.disabled=false;button.textContent='Send feedback';
-   error.textContent=err?.message||'Feedback could not be saved. Please try again.';
+   phase='editing';lock(false);send.textContent='Send';
+   error.textContent=err?.status===429?"You've sent a lot of feedback recently. Please try again later.":err?.status>=400&&err.status<500&&err.status!==401?'That could not be accepted. Check what you wrote and try again.':'Your feedback could not be sent. Please try again.';
   }
  };
  field.focus();

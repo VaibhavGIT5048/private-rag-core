@@ -508,7 +508,7 @@ function ResetOneAccount({ env }: { env: AdminEnv }) {
     try {
       const found = (await api.users(env, { query: wanted, status: "" })).items.find((u: any) => u.email.toLowerCase() === wanted);
       if (!found) { setNote(`No account with the address ${wanted}.`); return; }
-      if (found.is_admin) { setNote("The admin account has no limits to reset."); return; }
+      if (found.is_admin) { setNote("The admin account is not reset here. To remove its limits, open it under Users and set its plan to Internal."); return; }
       const reason = resetReason(`Reset the allowance for ${found.email}?`);
       if (!reason) return;
       const r = await api.resetUsage(env, found.id, reason);
@@ -541,13 +541,13 @@ function ClearSharedToday({ env }: { env: AdminEnv }) {
     setBusy(true); setNote("");
     try {
       const r = await api.resetToday(env, reason);
-      setNote(`Today's shared count is cleared (it was ${r.cleared.question ?? 0} question points and ${r.cleared.upload ?? 0} upload${r.cleared.upload === 1 ? "" : "s"}). Workspace limits still apply.`);
+      setNote(`Today's shared count is cleared (it was ${r.cleared.question ?? 0} question points and ${r.cleared.upload ?? 0} upload${r.cleared.upload === 1 ? "" : "s"}). Each account's own Today and This week meters are unchanged: use Reset their limits to start one account again from 0%.`);
     } catch (e) { setNote((e as Error).message); } finally { setBusy(false); }
   };
   return (
     <div className="adm-subsection">
       <span className="adm-label">TODAY&rsquo;S SHARED COUNT</span>
-      <p className="adm-muted">The daily limit is shared by everyone. When it is nearly used, it can hold back a workspace that still has allowance. Clearing it starts today&rsquo;s count again from zero.</p>
+      <p className="adm-muted">The daily limit is shared by everyone. When it is nearly used, it can hold back a workspace that still has allowance. Clearing it starts today&rsquo;s count again from zero. It does not change any account&rsquo;s own Today and This week meters: use Reset their limits (above) for that.</p>
       <button type="button" className="adm-btn" disabled={busy} onClick={run}>{busy ? "Working…" : "Clear today's shared count"}</button>
       {note && <p className="adm-note" role="status">{note}</p>}
     </div>
@@ -660,7 +660,7 @@ function UserDetail({ env, id, onClose, onChanged }: { env: AdminEnv; id: string
       {data.documents.length > 0 && (<><span className="adm-label">DOCUMENTS</span>
         <ul className="adm-list">{data.documents.map((d: any) => <li key={d.id}><span>{d.filename}</span><small>{d.pages ?? "?"} pages · {when(d.ingested_at)}</small></li>)}</ul></>)}
       <span className="adm-label">PLAN AND LIMITS</span>
-      <WorkspacePlan env={env} workspaceId={id} />
+      <WorkspacePlan env={env} workspaceId={id} isAdmin={isAdmin} />
       <SpendInDrawer env={env} workspaceId={id} />
       <span className="adm-label">TRUSTED BROWSERS</span>
       {data.trusted_browsers?.length

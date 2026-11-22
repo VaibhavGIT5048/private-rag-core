@@ -40,7 +40,7 @@ from APP import catalog_api
 from APP.accounts import allowance, authz, entitlements
 from APP.ai import azure_cost, credits, embedding_meter, gateway, meter
 from APP.accounts.authz import authorized
-from APP.accounts.demo_access import DemoRequest, deliver_demo_request, notify_admin_of_pending_account
+from APP.accounts.demo_access import DemoRequest, deliver_demo_request, notify_admin_of_pending_account, notify_upgrade_feedback
 from APP.rag import answer_cache, originals
 from APP.rag.evidence import LIMITED_CONTEXT, UNVERIFIED_ANSWER
 import shutil
@@ -794,12 +794,15 @@ def create_app() -> FastAPI:
     @app.post("/workspace/upgrade-feedback", dependencies=[Depends(authorized("list_documents"))])
     @limiter.limit("8/hour")
     def upgrade_feedback(request: Request, payload: UpgradeFeedbackRequest, current_user=Depends(get_current_user)) -> dict:
+        user_id, workspace = current_user["id"], db._ws(current_user["id"])
         feedback = payload.feedback.strip()
-        if not feedback or "\0" in feedback:
-            raise HTTPException(status_code=422, detail="Enter feedback to send.")
-        user_id = current_user["id"]
-        if not db.save_upgrade_feedback(user_id, db._ws(user_id), str(payload.submission_id), feedback):
+        saved = db.save_upgrade_feedback(user_id, workspace, str(payload.submission_id), feedback, payload.pay, payload.notify)
+        if saved == "conflict":
             raise HTTPException(status_code=409, detail="This submission has already been saved.")
+        # The claim says whether this call may mail: not while another attempt holds it, not once it was sent, and not past the
+        # person's daily mail cap. A retry after a crash or a failed mail claims it again (db "feedback notices").
+        if db.claim_feedback_notice(user_id, str(payload.submission_id), day_start=allowance.windows()["day_start"]):
+            notify_upgrade_feedback(user_id, current_user["email"], workspace, str(payload.submission_id), feedback, payload.pay, payload.notify)
         return {"saved": True}
 
     @app.get("/me/usage")

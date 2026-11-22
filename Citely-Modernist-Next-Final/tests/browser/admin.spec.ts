@@ -728,7 +728,7 @@ test('Limits: reset one account by email', async ({page}) => {
   await expect(card.locator('.adm-note').first()).toHaveText('No account with the address nobody@example.org.');
   await card.getByLabel('Email address of the account to reset').fill(ADMIN);
   await card.getByRole('button', {name: 'Reset their limits'}).click();
-  await expect(card.locator('.adm-note').first()).toHaveText('The admin account has no limits to reset.');
+  await expect(card.locator('.adm-note').first()).toHaveText('The admin account is not reset here. To remove its limits, open it under Users and set its plan to Internal.');
   expect(api.log.filter(r => r.path.endsWith('/reset-usage'))).toHaveLength(0);
   page.once('dialog', d => d.accept('Account correction'));
   await card.getByLabel('Email address of the account to reset').fill('Member@Example.org');
@@ -751,6 +751,8 @@ test("Limits: clear today's shared count", async ({page}) => {
   page.once('dialog', d => d.accept('Daily pool correction'));
   await card.getByRole('button', {name: "Clear today's shared count"}).click();
   await expect(card.getByText("Today's shared count is cleared (it was 7 question points and 1 upload)")).toBeVisible();
+  await expect(card.getByText("Each account's own Today and This week meters are unchanged")).toBeVisible();
+  await expect(card.getByText(/It does not change any account.s own Today and This week meters/)).toBeVisible();
   expect(reasons).toEqual(['Daily pool correction']);
   void api;
 });
