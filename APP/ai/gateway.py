@@ -63,6 +63,13 @@ def policy_check(ctx: Context, feature: str, model) -> None:
         budget.refuse_if_paused(gate)
 
 
+def before_paid(ctx: Context, feature: str) -> None:
+    """The check that can stop a paid call BEFORE it goes out (an embedding request, say): the same switches and budget pause as
+    `call`, raising Refused("policy" or a budget key). Nothing is reserved or written. Its caller then asks for the call's own line
+    with `record_only` once the provider has answered."""
+    policy_check(ctx, feature, None)
+
+
 class Call:
     def __init__(self, entry: dict, *, replay: bool, now: datetime | None, joined: bool = False):
         self.entry, self.replay, self.joined = entry, replay, joined
@@ -92,16 +99,22 @@ class Call:
 
 @contextmanager
 def call(ctx: Context, feature: str, *, model: str | None = None, units: int = 1, points: int, min_points: int | None = None,
-         ttl_seconds: int = 600, now: datetime | None = None, site_limited: bool = False):
+         ttl_seconds: int = 600, now: datetime | None = None, site_limited: bool = False, record_only: bool = False):
     """`min_points` lets the reservation shrink to the room left in the plan's windows, never below it (db.ledger_reserve
-    min_credits); a feature charged zero always has a minimum of 0."""
+    min_credits); a feature charged zero always has a minimum of 0.
+
+    `record_only` is for the line of a paid call that ALREADY went out (an embedding or an OCR read the provider billed): it skips
+    the policy and workspace-state checks, because a switch or a suspension must never erase the record of money already spent
+    (it would be invisible to the budget, the hourly alerts and the Ledger page). The check that can stop such a call is
+    `before_paid`, made before it goes out."""
     fixed_now = now
     now = now or datetime.now(timezone.utc)
-    alerts.count_ip_call()                          # every attempt from an address counts, the refused ones too (the address alert)
-    policy_check(ctx, feature, model)
-    state = db.workspace_state(ctx.workspace_id)
-    if state != "active":
-        raise Refused(_WORKSPACE_REFUSALS.get(state, "workspace_unknown"), f"workspace is {state or 'unknown'}")
+    if not record_only:
+        alerts.count_ip_call()                      # every attempt from an address counts, the refused ones too (the address alert)
+        policy_check(ctx, feature, model)
+        state = db.workspace_state(ctx.workspace_id)
+        if state != "active":
+            raise Refused(_WORKSPACE_REFUSALS.get(state, "workspace_unknown"), f"workspace is {state or 'unknown'}")
     try:
         charged = charge_points(feature, points)
         entry = db.ledger_reserve(ctx.workspace_id, ctx.user_id, feature, ctx.request_id, ctx.call_seq, units,

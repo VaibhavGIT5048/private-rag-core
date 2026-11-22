@@ -610,6 +610,10 @@ def _safety_refused(error: Exception) -> JSONResponse:
     return JSONResponse(status_code=404 if isinstance(error, LookupError) else 422, content={"detail": str(error)})
 
 
+def _operation_reused() -> JSONResponse:
+    return JSONResponse(status_code=409, content={"detail": "That request id was already used for a different change. Reload the page and try again."})
+
+
 @router.get("/safety")
 def safety() -> dict:
     return _safety_view()
@@ -627,6 +631,8 @@ def put_safety_switch(body: SwitchChange, admin=Depends(require_admin)):
         switches.set(body.scope_kind, scope_id, body.on, body.reason, admin["email"], body.operation_id)
     except (switches.Invalid, switches.NotFound) as error:
         return _safety_refused(error)
+    except db.OperationReused:
+        return _operation_reused()
     return _safety_view()
 
 
@@ -640,6 +646,8 @@ def put_safety_key(body: KeyRotation, admin=Depends(require_admin)):
         keys.record(body.name, rotated_on, body.reason, admin["email"], body.operation_id)
     except (switches.Invalid, switches.NotFound) as error:
         return _safety_refused(error)
+    except db.OperationReused:
+        return _operation_reused()
     return _safety_view()
 
 

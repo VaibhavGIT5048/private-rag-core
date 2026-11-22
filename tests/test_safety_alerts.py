@@ -242,10 +242,11 @@ class TheAlertEmail(SafetyBase):
 
     def test_every_alert_has_a_fixed_subject_a_plain_and_an_html_part(self):
         self.assertEqual(sorted(t.SAFETY_ALERT_SUBJECTS), ["budget_paused", "budget_warning", "ip_calls", "signup_spike", "spend_spike",
-                                                          "user_spend_spike"])
+                                                          "test", "user_spend_spike"])
         self.assertEqual(sorted(t.SAFETY_ALERT_SUBJECTS.values()), sorted([
             "Citely alert: budget warning", "Citely alert: budget paused for free users", "Citely alert: spend spike",
-            "Citely alert: user spend spike", "Citely alert: sign-up spike", "Citely alert: one address, many requests"]))
+            "Citely alert: user spend spike", "Citely alert: sign-up spike", "Citely alert: one address, many requests",
+            "Test: Citely alert"]))
         for kind in t.SAFETY_ALERT_SUBJECTS:
             plain = t.safety_alert_plaintext(kind, self.FACTS, admin_url="https://admin.citelyapp.tech/#dev/safety")
             html = t.safety_alert_html(kind, self.FACTS, admin_url="https://admin.citelyapp.tech/#dev/safety")

@@ -64,7 +64,7 @@ class TheSafetyPage(AdminSafetyBase):
             self.assertEqual(set(entry), KEY_KEYS)
             self.assertEqual((entry["rotated_on"], entry["age_days"], entry["overdue"]), (None, None, True))
             self.assertTrue(entry["label"])
-        self.assertEqual([f["id"] for f in body["features"]], ["question", "upload", "ocr", "ocr_image", "embedding", "categorize", "diagram", "rewrite", "repair"])
+        self.assertEqual([f["id"] for f in body["features"]], ["question", "upload", "ocr", "ocr_image", "embedding", "categorize"])
         self.assertTrue(all(set(f) == {"id", "label"} and f["label"] for f in body["features"]))
         self.assertEqual({p["id"] for p in body["plans"]}, {"free", "plus", "team", "internal"})
         self.assertTrue(all(set(p) == {"id", "label"} for p in body["plans"]))

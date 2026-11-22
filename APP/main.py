@@ -493,6 +493,16 @@ def _record_question(call: "gateway.Call", used: "meter.Meter") -> None:
                 measured=everything.measured)
 
 
+def _embedding_gate(workspace_id: str, user_id: str | None, request_id: str, then=None):
+    """The `on_start` of an embedding watch: runs before every embedding request goes out, so a kill switch or the budget pause stops
+    the next paid call even inside a running upload (gateway.before_paid raises Refused), then `then()` (the upload's paid mark)."""
+    def gate() -> None:
+        gateway.before_paid(gateway.Context(workspace_id, user_id, request_id), "embedding")
+        if then is not None:
+            then()
+    return gate
+
+
 def _record_question_embedding(call: "gateway.Call", embedded: "embedding_meter.Meter") -> None:
     """What the question's own embedding really billed: one 0-point `embedding` line under the question's request id, beside the
     question's single reservation (it takes the next free sequence number, so a retry never collides). Nothing is recorded when the
@@ -504,7 +514,7 @@ def _record_question_embedding(call: "gateway.Call", embedded: "embedding_meter.
     try:
         seq = db.ledger_attempts(entry["workspace_id"], entry["request_id"])
         with gateway.call(gateway.Context(entry["workspace_id"], entry["user_id"], entry["request_id"], seq), "embedding", units=0,
-                          points=0) as line:
+                          points=0, record_only=True) as line:
             line.settle(input_tokens=embedded.billed, charged_points=0, measured=embedded.measured)
     except Exception:  # noqa: BLE001 — see above
         logger.exception("question_embedding_not_recorded", request_id=entry["request_id"])
@@ -516,7 +526,7 @@ def _answer_metered(manager, call, answer, *args, byo: bool = False, repeat=None
     used.byo = byo
     try:
         usage.track(on_paid=call.paid)
-        with azure_cost.scope(call.entry['workspace_id'], call.entry['user_id'], 'question'), embedding_meter.watch() as embedded:       # the question's own embedding reports here, on this thread
+        with azure_cost.scope(call.entry['workspace_id'], call.entry['user_id'], 'question'), embedding_meter.watch(on_start=_embedding_gate(call.entry['workspace_id'], call.entry['user_id'], call.entry['request_id'])) as embedded:       # the question's own embedding reports here, on this thread
             try:
                 response = answer(*args)
             except BaseException as exc:
@@ -1014,15 +1024,24 @@ def create_app() -> FastAPI:
         def _record_embedding(tokens: int, measured: bool) -> None:
             """One embedding call's real billed tokens, in the ledger under this job, charged nothing."""
             seq[0] += 1
-            with gateway.call(gateway.Context(workspace, owner_id, job.id, seq[0]), "embedding", units=0, points=0) as line:
+            with gateway.call(gateway.Context(workspace, owner_id, job.id, seq[0]), "embedding", units=0, points=0, record_only=True) as line:
                 line.settle(input_tokens=tokens, charged_points=0, measured=measured)
 
         def _record_ocr(pages: int, micro_usd: int) -> None:
             """One paid OCR read's real pages and estimated cost, in the ledger under this job, charged nothing. The upload entry
             already covers the paid mark; this line is the cost's own record."""
             seq[0] += 1
-            with gateway.call(gateway.Context(workspace, owner_id, job.id, seq[0]), "ocr", units=pages, points=0) as line:
+            with gateway.call(gateway.Context(workspace, owner_id, job.id, seq[0]), "ocr", units=pages, points=0, record_only=True) as line:
                 line.settle(charged_points=0, micro_usd=micro_usd, measured=True)
+
+        def _ocr_gate() -> str | None:
+            """None, or the pause message, when a kill switch or the budget pause refuses paid OCR for this upload (asked before a
+            parse child starts and carried into it: APP/ops/paid.py)."""
+            try:
+                gateway.before_paid(gateway.Context(workspace, owner_id, job.id), "ocr")
+            except gateway.Refused as refused:
+                return refused.public_detail or str(refused)
+            return None
 
         def _ingest(job) -> None:
             if not job_store.mark(job.id, jobs.RUNNING):
@@ -1033,11 +1052,11 @@ def create_app() -> FastAPI:
             # The upload's ledger entry is marked paid just before the first paid call: the parse that reaches paid OCR, or the
             # first embedding request. Failing before that releases it.
             mark_paid = upload_call.paid
-            usage.track(on_paid=mark_paid, on_ocr=_record_ocr)
+            usage.track(on_paid=mark_paid, on_ocr=_record_ocr, before_ocr=_ocr_gate)
             try:
                 with open(spool_path, "rb") as fh:
                     payload = fh.read()
-                with embedding_meter.watch(on_start=mark_paid, on_call=_record_embedding):
+                with embedding_meter.watch(on_start=_embedding_gate(workspace, owner_id, job.id, then=mark_paid), on_call=_record_embedding):
                     result = service.ingest(
                         owner_id=owner_id,
                         workspace_id=workspace,
@@ -1059,7 +1078,7 @@ def create_app() -> FastAPI:
                 if reservation_id:
                     db.release_reservation(reservation_id)             # a no-op when ingest already gave it back
                 _close_upload(exc)
-                job_store.mark(job.id, jobs.FAILED, error=str(exc))
+                job_store.mark(job.id, jobs.FAILED, error=exc.public_detail if isinstance(exc, gateway.Refused) and exc.public_detail else str(exc))
             else:
                 # Recorded after the job is marked done, and never able to fail it.
                 activity.record("upload", user=current_user, country=country,

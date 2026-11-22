@@ -19,18 +19,33 @@ import os
 
 _box = contextvars.ContextVar("citely_paid_work", default=None)
 CHILD_FD = "CITELY_PAID_FD"
+CHILD_OCR_REFUSED = "CITELY_OCR_REFUSED"        # set in a parse child's environment to the pause message when OCR may not start
 
 
-def track(on_paid=None, on_ocr=None) -> dict:
+def track(on_paid=None, on_ocr=None, before_ocr=None) -> dict:
     """Starts watching one request. Call in the thread or task that will do the work. `on_paid()` runs once, when the first
-    paid call is marked (it may raise to stop the call). `on_ocr(pages, micro_usd)` runs for each OCR read the work reports."""
-    box = {"paid": False, "on_paid": on_paid, "on_ocr": on_ocr}
+    paid call is marked (it may raise to stop the call). `on_ocr(pages, micro_usd)` runs for each OCR read the work reports.
+    `before_ocr()` returns None, or the message of a refusal (a kill switch is on for paid OCR); see `ocr_refusal`."""
+    box = {"paid": False, "on_paid": on_paid, "on_ocr": on_ocr, "before_ocr": before_ocr}
     _box.set(box)
     return box
 
 
-def mark() -> None:
-    """A paid call is about to be made."""
+def ocr_refusal() -> str | None:
+    """Whether paid OCR may start for this request: None, or the message it is refused with. Asked before a parse child starts
+    (the parent only hears of a child's paid call after the child has exited, so the parent cannot stop it then) and carried into
+    the child, where mark("ocr") refuses."""
+    box = _box.get()
+    return box["before_ocr"]() if box is not None and box.get("before_ocr") else None
+
+
+def mark(kind: str | None = None) -> None:
+    """A paid call is about to be made. `kind="ocr"` is an OCR read: refused (RuntimeError with the pause message) when OCR was
+    refused for this request, in a parse child (its environment carries the message) or in the request's own process."""
+    if kind == "ocr":
+        message = os.environ.get(CHILD_OCR_REFUSED) or ocr_refusal()
+        if message:
+            raise RuntimeError(message)
     box = _box.get()
     if box is not None:
         first = not box["paid"]

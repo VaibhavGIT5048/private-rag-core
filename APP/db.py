@@ -2756,13 +2756,21 @@ def budget_move(frm: str, to: str, window: str, reason: str, *, alert_kind: str 
         return True, alert_kind is not None and _alert_mark_in(conn, alert_kind, window)
 
 
-def _seen_operation(conn, type: str, operation_id: str | None) -> bool:
-    """Takes this operation id's lock for the transaction and says whether an event of `type` already carries it (a retry)."""
+class OperationReused(Exception):
+    """An operation id that was already used for a different change: refused, never taken for a retry."""
+
+
+def _seen_operation(conn, type: str, operation_id: str | None) -> dict | None:
+    """Takes this operation id's lock for the transaction and returns the detail of the event that already carries it (a retry), or
+    None when it is new. The caller compares that detail with what it was asked now: the same id for another change is
+    OperationReused, never a quiet repeat."""
     if operation_id is None:
-        return False
+        return None
+    import json
     conn.execute("SELECT pg_advisory_xact_lock(hashtext(?))", ("operation:" + operation_id,))
-    return conn.execute("SELECT 1 FROM events WHERE type = ? AND json_extract(detail, '$.operation_id') = ? LIMIT 1",
-                        (type, operation_id)).fetchone() is not None
+    row = conn.execute("SELECT detail FROM events WHERE type = ? AND json_extract(detail, '$.operation_id') = ? LIMIT 1",
+                       (type, operation_id)).fetchone()
+    return None if row is None else json.loads(row[0])
 
 
 def switch_set(kind: str, scope_id: str, on: bool, reason: str, by: str, operation_id: str | None = None) -> bool:
@@ -2772,7 +2780,10 @@ def switch_set(kind: str, scope_id: str, on: bool, reason: str, by: str, operati
     lock on the user's row, so a deletion that runs now waits for this commit and then removes the switch (delete_user_rows)."""
     with _connect() as conn:
         _service_in(conn)
-        if _seen_operation(conn, "switch.changed", operation_id):
+        earlier = _seen_operation(conn, "switch.changed", operation_id)
+        if earlier is not None:
+            if (earlier.get("scope_kind"), earlier.get("scope_id"), earlier.get("on")) != (kind, scope_id, on):
+                raise OperationReused(operation_id)
             return False
         target = None
         if kind == "plan":
@@ -2822,7 +2833,10 @@ def key_record(name: str, rotated_on: date, reason: str, by: str, operation_id: 
     date or this operation id was already applied."""
     with _connect() as conn:
         _service_in(conn)
-        if _seen_operation(conn, "key.rotated", operation_id):
+        earlier = _seen_operation(conn, "key.rotated", operation_id)
+        if earlier is not None:
+            if (earlier.get("name"), earlier.get("to")) != (name, rotated_on.isoformat()):
+                raise OperationReused(operation_id)
             return False
         conn.execute("SELECT pg_advisory_xact_lock(hashtext(?))", ("key:" + name,))
         old = conn.execute("SELECT rotated_on FROM key_rotations WHERE name = ?", (name,)).fetchone()

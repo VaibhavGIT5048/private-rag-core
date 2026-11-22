@@ -252,3 +252,46 @@ class TheRaceForTheLastAllowance(SwitchBase):
             return True
         except gateway.Refused:
             return False
+
+
+class TheQuestionEmbeddingIsStoppedByItsSwitchOnBothRoutes(__import__("tests.test_query_metering", fromlist=["Metering"]).Metering):
+    """Pen-test finding F1, question path: the question's own embedding goes out inside answer(), so the check has to run there. The
+    refusal raised inside answer() must reach the caller as the contract's body, not a 500, and the question must not be charged."""
+
+    def setUp(self):
+        super().setUp()
+        from APP.ai import embedding_meter
+        self.reached = []
+
+        def answer_that_embeds(owner_id, payload, key=None, on_event=None):
+            embedding_meter.starting()                  # what the embedding provider does just before its paid request
+            self.reached.append("provider call made")
+            embedding_meter.report(50, True)
+            return self.fake_answer(owner_id, payload, key, on_event)
+
+        self.service.answer.side_effect = answer_that_embeds
+        db.switch_set("feature", "embedding", True, "drill", "admin@citelyapp.tech")
+
+    def check(self, r, status_line=None):
+        body = r.json() if status_line is None else status_line
+        self.assertEqual(body["limit_key"], "policy")
+        self.assertEqual(body["detail"], "This feature is paused for now.")
+        self.assertEqual(self.reached, [], "the embedding request went out while its switch was on")
+        self.assertEqual((self.reserved(), self.charged()), ([], 0))
+        self.assertEqual({q["state"] for q in self.questions()}, {"released"})
+
+    def test_query(self):
+        r = self.ask()
+        self.assertEqual(r.status_code, 429, r.text)
+        self.check(r)
+
+    def test_query_stream(self):
+        r = self.ask("/query/stream")
+        lines = [json.loads(x) for x in r.text.splitlines() if x]
+        self.assertTrue(r.status_code == 429 or lines[-1]["type"] == "error", r.text)
+        self.check(r, None if r.status_code == 429 else lines[-1])
+
+    def test_switched_back_on_the_same_question_goes_through(self):
+        db.switch_set("feature", "embedding", False, "drill over", "admin@citelyapp.tech")
+        self.assertEqual(self.ask().status_code, 200)
+        self.assertEqual(self.reached, ["provider call made"])

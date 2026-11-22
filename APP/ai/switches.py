@@ -14,8 +14,9 @@ from APP import db
 
 KINDS = ("all_free", "plan", "feature", "user")
 FEATURES = (("question", "Questions"), ("upload", "Uploads"), ("ocr", "Page reading (OCR)"), ("ocr_image", "Picture reading (OCR)"),
-            ("embedding", "Embeddings"), ("categorize", "Automatic tagging"), ("diagram", "Diagrams"), ("rewrite", "Question rewriting"),
-            ("repair", "Answer repair"))
+            ("embedding", "Embeddings"), ("categorize", "Automatic tagging"))
+# Only features some paid path asks the gateway about (tests/pentest_safety.py EverySwitchTheConsoleOffersStopsSomething). Question
+# rewriting and answer repair happen inside a question, so the Questions switch covers them; there is no paid diagram path yet.
 REASON_MIN, REASON_MAX = 3, 300
 PAUSED = "This feature is paused for now."
 USER_PAUSED = "Paid features are paused for your account. Contact support."
