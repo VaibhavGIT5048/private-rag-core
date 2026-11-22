@@ -51,6 +51,9 @@ GATED = {
     # The ledger of paid calls (T3.2.2): one row per reservation. Same reasoning as the four above: no request reads or writes it;
     # the ledger_* functions in db.py do, in service mode. user_id has no foreign key so an account can be deleted from it.
     "ledger_entries": "false",
+    # The admin email about one Plus-form submission (no feedback text in it): the server alone moves it, in service mode, through
+    # save_upgrade_feedback, claim_feedback_notice and finish_feedback_notice in db.py.
+    "feedback_notices": "false",
 }
 TABLES = (*OWNED, *CHILD, *GATED)
 # Named by user but read before anyone is logged in (sign-in, codes, resets) or by the admin pages, so they

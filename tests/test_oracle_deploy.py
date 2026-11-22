@@ -174,6 +174,12 @@ class OracleRlsDeployTests(unittest.TestCase):
         self.assertIn("admin.env", self.script)
         self.assertRegex(self.script, r"rm -f \"\$CONFIG_ROOT/pg/admin\.env\"")
 
+    def test_the_schema_step_knows_who_the_admins_are_so_their_workspaces_move_to_the_internal_plan(self):
+        """init_db's admin sync (db._sync_admin_plans) reads CITELY_ADMIN_EMAILS. The API skips init_db when the deploy manages the
+        schema, so this one-shot container is the only place it runs: without the variable it moved nobody, on every deploy."""
+        owner = self.script.split("pg_owner() {", 1)[1].split("\n}\n", 1)[0]
+        self.assertRegex(owner, r"-e CITELY_ADMIN_EMAILS(?![=\w])")        # inherited from the deploy's environment, never written on the command line
+
     def test_the_api_does_not_change_the_schema_when_the_deploy_manages_it(self):
         self.assertIn("DATABASE_SCHEMA_MANAGED=1", self.script)
 

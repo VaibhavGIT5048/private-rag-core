@@ -151,7 +151,7 @@ export function Plans({ env, planId, footer }: { env: AdminEnv; planId?: string;
 
 type OverrideDraft = { key: string; kind: "set" | "clear"; text: string };
 
-export function WorkspacePlan({ env, workspaceId }: { env: AdminEnv; workspaceId: string }) {
+export function WorkspacePlan({ env, workspaceId, isAdmin = false }: { env: AdminEnv; workspaceId: string; isAdmin?: boolean }) {
   const entitlements = useLoad(entitlementView(env, workspaceId), [env.id, workspaceId]);
   const plans = useLoad(planView(env), [env.id]);
   const planFlow = useChange(), overrideFlow = useChange();
@@ -161,7 +161,7 @@ export function WorkspacePlan({ env, workspaceId }: { env: AdminEnv; workspaceId
   if (phase === "error") return <Problem error={entitlements.error} retry={entitlements.reload} />;
   if (phase === "loading") return <Loading />;
   const data = entitlements.data!, planList = plans.data ?? [];
-  const choice = planChoice ?? data.plan ?? "", options = planList.filter((p) => p.visible || p.id === data.plan);
+  const choice = planChoice ?? data.plan ?? "", options = planList.filter((p) => p.visible || p.id === data.plan || isAdmin);   // the hidden Internal plan is for admin accounts
   const planName = (id: string | null) => planList.find((p) => p.id === id)?.name ?? id ?? "none";
   const keys = Object.keys(data.effective).sort((a, b) => KNOWN_KEYS.indexOf(a) - KNOWN_KEYS.indexOf(b));
 

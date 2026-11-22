@@ -53,6 +53,9 @@ export type MockOptions = {
    *  GET /documents lists only the documents of the workspace the X-Citely-Workspace header names (none = personal), and a
    *  request about one document that names a different workspace than its owner's is a 404. */
   documentOwners?: Record<string, string>;
+  /** POST /workspace/upgrade-feedback: 'fail-twice' answers the first two posts with a 500, then saves; 'rate-limited' answers 429,
+   *  'rejected' answers 422, and 'slow' saves after 700 ms (so the form can be looked at while it is sending). */
+  upgradeFeedback?: 'fail-twice' | 'rate-limited' | 'rejected' | 'slow';
   /** Who GET /me says is signed in (the server's view; default u1, test@example.com, policy accepted). */
   me?: {id?: string; email?: string; acceptedVersion?: string | null};
 };
@@ -81,7 +84,7 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
     ['org:doc2', {content: 'Notes for BETA', revision: 1}],
   ]);
   const log: {method: string; path: string; body?: any; t: number; status?: number; auth?: string; workspace?: string}[] = [];
-  let allowanceNow: any = opts.allowance, queryRefusals = 0;
+  let allowanceNow: any = opts.allowance, queryRefusals = 0, feedbackPosts = 0;
   const refusal = (r: {status?: number; body: any; headers?: Record<string, string>}) => ({status: r.status ?? 429, contentType: 'application/json',
     headers: {'Access-Control-Expose-Headers': 'X-Citely-Limit, Retry-After', ...(r.body?.limit_key ? {'X-Citely-Limit': r.body.limit_key} : {}), ...(r.headers || {})}, body: JSON.stringify(r.body)});
   const failed = new Set<string>();
@@ -236,7 +239,13 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
       else data = {conversation_id: conv, workspace_id: 'org', ...(notes.get(conv) || {content: '', revision: 0})};
     }
     else if (path === '/me/presence') { presence.push(req.postDataJSON()); return route.fulfill({status: 204, headers}); }
-    else if (path === '/workspace/upgrade-feedback') { data = {saved: true}; }
+    else if (path === '/workspace/upgrade-feedback') {
+      if (opts.upgradeFeedback === 'slow') await new Promise(r => setTimeout(r, 700));
+      if (opts.upgradeFeedback === 'fail-twice' && ++feedbackPosts <= 2) { status = 500; data = {detail: 'Internal server error'}; }
+      else if (opts.upgradeFeedback === 'rate-limited') { status = 429; data = {detail: 'Rate limit exceeded: 8 per 1 hour'}; }
+      else if (opts.upgradeFeedback === 'rejected') { status = 422; data = {detail: [{msg: 'Value error, Tell us at least one thing.'}]}; }
+      else data = {saved: true};
+    }
     else if (path === '/workspace/allowance') {
       const workspace = req.headers()['x-citely-workspace'] || '';
       const wait = opts.allowanceDelayMs?.[workspace];

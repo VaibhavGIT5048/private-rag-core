@@ -647,10 +647,11 @@ export function getAllowance(workspaceId?: string | null, signal?: AbortSignal) 
     headers: workspaceHeaders(workspaceId ?? null), timeout: TIMEOUTS.health, signal })
 }
 
-export function sendUpgradeFeedback(submissionId: string, feedback: string, workspaceId: string | null, signal: AbortSignal) {
+export type UpgradeFeedback = { feedback: string; pay: string[]; notify: boolean }
+export function sendUpgradeFeedback(submissionId: string, form: UpgradeFeedback, workspaceId: string | null, signal: AbortSignal) {
   return request<{saved: boolean}>('/workspace/upgrade-feedback', {
     method: 'POST', headers: { ...jsonHeaders, ...workspaceHeaders(workspaceId) },
-    body: JSON.stringify({ submission_id: submissionId, feedback }), timeout: TIMEOUTS.health, signal,
+    body: JSON.stringify({ submission_id: submissionId, ...form }), timeout: TIMEOUTS.health, signal,
   })
 }
 

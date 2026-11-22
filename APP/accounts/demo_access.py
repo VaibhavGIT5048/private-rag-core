@@ -107,7 +107,7 @@ def approve_email(email_address: str, *, actor=None, country: str | None = None)
 # never went out shows in the admin console instead of passing unnoticed.
 # --------------------------------------------------------------------------- #
 
-NEW_ACCOUNT, DEMO_REQUEST, TEST = "new account", "demo request", "test"
+NEW_ACCOUNT, DEMO_REQUEST, UPGRADE_FEEDBACK, TEST = "new account", "demo request", "upgrade feedback", "test"
 
 
 def admin_recipient() -> str | None:
@@ -117,7 +117,7 @@ def admin_recipient() -> str | None:
 
 
 def _record_notice(kind: str, about: str | None, sent: bool, reason: str | None = None, message_id: str | None = None,
-                   test_id: str | None = None) -> None:
+                   test_id: str | None = None, submission_id: str | None = None) -> None:
     from APP.ops import activity
     detail = {"kind": kind, "outcome": "sent" if sent else "failed"}
     if reason:
@@ -126,10 +126,12 @@ def _record_notice(kind: str, about: str | None, sent: bool, reason: str | None 
         detail["message_id"] = message_id
     if test_id:
         detail["test_id"] = test_id
+    if submission_id:
+        detail["submission_id"] = submission_id          # which Plus-form submission a failed notice was about
     activity.record("admin.notified", email=about, detail=detail)
 
 
-def notify_admin(kind: str, about: str | None, send, *, test_id: str | None = None) -> str | None:
+def notify_admin(kind: str, about: str | None, send, *, test_id: str | None = None, submission_id: str | None = None) -> str | None:
     """Sends one admin notification with send(recipient, on_outcome). Returns
     why it failed (also logged and recorded) when there is no recipient or
     the email service refuses the send, or None once the service accepted it;
@@ -140,14 +142,14 @@ def notify_admin(kind: str, about: str | None, send, *, test_id: str | None = No
     if recipient is None:
         reason = "No admin notification address is set (CITELY_DEMO_RECIPIENT)."
         log.error("admin_notification_failed", kind=kind, error=reason)
-        _record_notice(kind, about, False, reason, test_id=test_id)
+        _record_notice(kind, about, False, reason, test_id=test_id, submission_id=submission_id)
         return reason
     try:
-        send(recipient, lambda sent, reason, message_id: _record_notice(kind, about, sent, reason, message_id, test_id))
+        send(recipient, lambda sent, reason, message_id: _record_notice(kind, about, sent, reason, message_id, test_id, submission_id))
     except Exception as exc:  # noqa: BLE001 — recorded and logged; the caller decides what the visitor sees
         reason = f"Refused by the email service: {type(exc).__name__}: {exc}"[:300]
         log.error("admin_notification_failed", kind=kind, error=reason)
-        _record_notice(kind, about, False, reason, test_id=test_id)
+        _record_notice(kind, about, False, reason, test_id=test_id, submission_id=submission_id)
         return reason
     return None
 
@@ -158,6 +160,35 @@ def notify_admin_of_pending_account(email_address: str, method: str) -> str | No
     exists and Pending review lists it); a failure is recorded instead."""
     return notify_admin(NEW_ACCOUNT, email_address, lambda recipient, on_outcome: mail.send_new_account_review_email(
         recipient, email_address, method, admin_console_link("pending"), on_outcome=on_outcome))
+
+
+_BIDI = re.compile("[\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+
+
+def notify_upgrade_feedback(user_id: str, email_address: str, workspace_id: str, submission_id: str, feedback: str, pay: list[str],
+                            notify: bool) -> str | None:
+    """Mails one claimed Plus-form submission to the admin address (db.claim_feedback_notice made the caller its owner) and ends the
+    notice: sent or failed, once the email service answers. The feedback is already saved, so this never fails the request; a
+    refused or unaddressed send is recorded as an "admin.notified" event naming the submission (shown in the admin activity) and
+    returned. Plain text with a fixed subject, so nothing typed can reach a header; their words come last, each line quoted with
+    "> ", with direction-changing characters removed, so they cannot pass for a line of ours. The address is not the reply-to."""
+    from APP.schemas import UPGRADE_CHOICES
+    quoted = "\n".join("> " + _BIDI.sub("", line) for line in feedback.strip().splitlines()) or "> (nothing written)"
+    text = (f"New Plus feedback\n\nFrom: {email_address}\nWorkspace: {workspace_id}\n"
+            f"What they would pay for: {', '.join(UPGRADE_CHOICES[k] for k in pay) or '(nothing picked)'}\n"
+            f"Email them when Plus is ready: {'Yes' if notify else 'No'}\n\n"
+            f"What they found useful, in their words:\n{quoted}\n")
+
+    def send(recipient, record):
+        def outcome(sent, reason, message_id):
+            record(sent, reason, message_id)
+            db.finish_feedback_notice(user_id, submission_id, bool(sent))
+        mail.send_message(recipient, "Plus feedback", text, wait=False, kind="upgrade feedback (to admin)", on_outcome=outcome, admin_notice=True)
+
+    reason = notify_admin(UPGRADE_FEEDBACK, email_address, send, submission_id=submission_id)
+    if reason is not None:                       # refused at once, or no address: no answer will come later
+        db.finish_feedback_notice(user_id, submission_id, False)
+    return reason
 
 
 def send_test_notification() -> dict:

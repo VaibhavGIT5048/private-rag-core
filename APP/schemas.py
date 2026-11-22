@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr, model_validator
 
 
 class SourceChunk(BaseModel):
@@ -101,9 +101,29 @@ class PresenceSignal(BaseModel):
 CONVERSATION_ID_PATTERN = r"^[A-Za-z0-9_-]{1,80}:[A-Za-z0-9_-]{1,80}$"   # "<space>:<desk>"
 
 
+# What a person says they would pay for on the Plus interest form: the keys the server accepts, in the order the form shows them.
+UPGRADE_CHOICES = {"documents": "More documents and pages", "questions": "Higher question limits",
+                   "files": "Bigger files", "team": "A shared team workspace"}
+
+
 class UpgradeFeedbackRequest(BaseModel):
+    """The Plus interest form: what they found useful, what they would pay for, and whether to email them. One of the first two is
+    required. `pay` keeps the order given and refuses an unknown or repeated choice."""
+    model_config = ConfigDict(extra="forbid")
     submission_id: UUID
-    feedback: str = Field(min_length=1, max_length=600)
+    feedback: StrictStr = Field(default="", max_length=1000)
+    pay: list[Literal["documents", "questions", "files", "team"]] = Field(default_factory=list, max_length=4)
+    notify: StrictBool = False
+
+    @model_validator(mode="after")
+    def something_was_said(self):
+        if len(set(self.pay)) != len(self.pay):
+            raise ValueError("Each choice can be picked once.")
+        if "\0" in self.feedback:
+            raise ValueError("The text has a character that is not allowed.")
+        if not self.feedback.strip() and not self.pay:
+            raise ValueError("Tell us at least one thing.")
+        return self
 
 
 class QueryRequest(BaseModel):
