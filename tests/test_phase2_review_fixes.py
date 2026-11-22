@@ -182,7 +182,7 @@ class PaidMarkCrossesTheChildTest(unittest.TestCase):
         import inspect
         from APP.parsers import adapters
         for cls in (adapters.AzureDocumentIntelligenceParser, adapters.MistralOcrParser):
-            self.assertIn("paid.mark()", inspect.getsource(cls.parse), cls.__name__)
+            self.assertIn('paid.mark("ocr")', inspect.getsource(cls.parse), cls.__name__)     # an OCR read, so a kill switch can refuse it
 
     def test_a_local_format_is_never_marked_by_its_name(self):
         from APP.rag import service as service_module

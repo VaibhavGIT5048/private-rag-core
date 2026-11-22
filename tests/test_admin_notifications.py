@@ -241,5 +241,57 @@ class TestNotificationTest(Base):
         self.assertEqual(self.messages(), [])
 
 
+class TestAlertTest(Base):
+    """The Safety page's "Send test alert": one sample alert in the real alert layout, so the owner can see what an alert looks like and
+    that it reaches the inbox. It claims no alert mark (a test must never use up the real alert of the hour) and is recorded as a test."""
+
+    def test_the_admin_sends_a_test_alert_and_sees_it_accepted_then_sent(self):
+        h = self.admin_headers()
+        r = self.client.post("/admin/notifications/test-alert", headers=h)
+        self.assertEqual(r.status_code, 202, r.text)
+        test = r.json()
+        self.assertEqual((test["state"], test["recipient"]), ("accepted", "c••••@gmail.com"))
+        message = self.messages()[-1]
+        self.assertEqual(message["recipients"]["to"], [{"address": ADMIN}])
+        self.assertEqual(message["content"]["subject"], "Test: Citely alert")
+        self.assertIn("This is a test", message["content"]["plainText"])
+        self.assertIn("Dwarka, New Delhi, India", message["content"]["html"])             # the Citely layout
+        self.assertIn("Open Safety", message["content"]["html"])
+        self.notices()
+        result = self.client.get("/admin/notifications", params={"test_id": test["test_id"]}, headers=h).json()
+        self.assertEqual(result["test"]["detail"]["outcome"], "sent")
+        self.assertEqual(result["last_sent"]["detail"]["kind"], "test")
+
+    def test_a_test_alert_never_uses_up_a_real_alert(self):
+        self.client.post("/admin/notifications/test-alert", headers=self.admin_headers())
+        self.assertEqual(db.alert_mark("budget_warning", "2026-11-22/day"), True)          # nothing was claimed by the test
+        self.assertEqual(db.alert_mark("spend_spike", "2026-11-22T10"), True)
+
+    def test_the_test_is_recorded_as_an_admin_action(self):
+        self.client.post("/admin/notifications/test-alert", headers=self.admin_headers())
+        types = [e["type"] for e in db.list_events(types=["admin.alert_test"], limit=5)]
+        self.assertEqual(types, ["admin.alert_test"])
+
+    def test_a_test_the_service_refuses_says_why(self):
+        self.service.begin_send.side_effect = RuntimeError("DomainNotLinked")
+        r = self.client.post("/admin/notifications/test-alert", headers=self.admin_headers())
+        self.assertEqual(r.status_code, 502)
+        self.assertIn("DomainNotLinked", r.json()["detail"])
+        self.assertEqual(self.notices()[0]["detail"]["kind"], "test")
+
+    def test_a_missing_address_is_a_recorded_failure(self):
+        with patch.dict(os.environ, {"CITELY_DEMO_RECIPIENT": ""}):
+            r = self.client.post("/admin/notifications/test-alert", headers=self.admin_headers())
+        self.assertEqual(r.status_code, 502)
+        self.assertIn("CITELY_DEMO_RECIPIENT", r.json()["detail"])
+
+    def test_only_the_admin_and_nothing_is_sent_to_anyone_else(self):
+        member = db.get_user_by_id(db.create_user("member@work.example", password_hash=auth.hash_password(STRONG), email_verified=True, status="approved"))
+        h = {"Authorization": "Bearer " + auth.create_access_token(member["id"], member["token_version"])}
+        self.assertEqual(self.client.post("/admin/notifications/test-alert", headers=h).status_code, 403)
+        self.assertEqual(self.client.post("/admin/notifications/test-alert").status_code, 401)
+        self.assertEqual(self.messages(), [])
+
+
 if __name__ == "__main__":
     unittest.main()

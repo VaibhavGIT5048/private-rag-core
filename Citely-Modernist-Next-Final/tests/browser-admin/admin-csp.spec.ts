@@ -5,7 +5,7 @@ import {test, expect, Page} from '@playwright/test';
 // (https://api.citelyapp.tech and https://dev-api.citelyapp.tech), answered here by the test, so no real server is touched.
 
 const ADMIN = 'citelyapp.tech@gmail.com';
-const SECTIONS = ['Overview', 'Pending review', 'Demo requests', 'Users', 'Activity', 'Traffic', 'Limits', 'Samples', 'Database', 'Server'];
+const SECTIONS = ['Overview', 'Pending review', 'Demo requests', 'Users', 'Activity', 'Traffic', 'Limits', 'Safety', 'Samples', 'Database', 'Server'];
 const LIMITS = {enabled: true, uploads: 3, questions: 5, period: 'total', daily_uploads: 3, daily_questions: 10, max_upload_mb: 10, max_pages: 200};
 const day = (back: number) => new Date(Date.now() - back * 86400000).toISOString().slice(0, 10);
 
@@ -41,6 +41,9 @@ async function signedInConsole(page: Page) {
     if (path === '/admin/plans') return json([{id: 'free', name: 'Free', visible: true, sort_order: 10,
       values: {uploads: 10, storage_mb: 100, credits_per_day: 400}}]);
     if (path === '/admin/limits') return json({limits: LIMITS, defaults: LIMITS, saved: false, max_upload_mb_cap: 50});
+    if (path === '/admin/safety') return json({budget: {configured: true, state: 'warning', since: new Date().toISOString(), warning_percent: 80, pause_percent: 95, day_percent: 84, month_percent: 30},
+      switches: [{scope_kind: 'all_free', scope_id: '', label: 'Free', reason: 'spike', changed_by: 'citelyapp.tech@gmail.com', changed_at: new Date().toISOString()}],
+      keys: [{name: 'azure_openai', label: 'Azure OpenAI key', rotated_on: null, age_days: null, overdue: true}], features: [], plans: []});
     if (path === '/admin/users') return json({total: 0, items: []});
     if (path === '/admin/events' || path === '/admin/demo-requests' || path === '/admin/samples') return json({items: []});
     if (path === '/admin/server') return json({status: 'up', readiness: 'ready', dependencies: {qdrant: {state: 'up'}}, started_at: new Date().toISOString(), uptime_seconds: 3700,

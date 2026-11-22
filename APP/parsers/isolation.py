@@ -69,11 +69,13 @@ def run(target: str, *args, timeout: int | None = None):
     anything else, and any crash or timeout, is ParseFailed."""
     limit = timeout or PARSE_TIMEOUT_SECONDS
     signal_in, signal_out = os.pipe()          # the child writes a byte when it is about to make a paid call
+    refused = paid_work.ocr_refusal()          # asked here: the parent hears of the child's paid call only after the child has exited
     try:
         with tempfile.TemporaryFile() as errors:
             child = subprocess.Popen([sys.executable, "-m", "APP.parsers.isolation", str(PARSE_MEMORY_MB)],
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors, cwd=_ROOT,
-                                     pass_fds=(signal_out,), env={**os.environ, paid_work.CHILD_FD: str(signal_out)})
+                                     pass_fds=(signal_out,), env={**os.environ, paid_work.CHILD_FD: str(signal_out),
+                                                          **({paid_work.CHILD_OCR_REFUSED: refused} if refused else {})})
             os.close(signal_out)
             signal_out = -1
             try:

@@ -4,7 +4,7 @@
 // phases (lib/admin-plans.mjs: idle, editing, confirming, saving, saved, refused, failed), asks for a reason in a confirmation
 // dialog, and sends once however often the button is clicked.
 
-import { useCallback, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { AdminError, api, type AdminEnv, type Ledger, type PlanRow, type WorkspaceEntitlements } from "@/lib/admin";
 import { KNOWN_KEYS, changedValues, costText, describeKey, flowTransition, formatValue, loadPhase, parseValue, showsDialog } from "@/lib/admin-plans.mjs";
 import { Loading, Problem, useLoad, when, type View } from "./admin-kit";
@@ -19,12 +19,12 @@ export const ledgerView = (env: AdminEnv, q: LedgerQuery): View<Ledger> =>
 
 // ---- one change as one flow --------------------------------------------------------------------------------------------
 
-type FlowState = { phase: string; message?: string; errors?: Record<string, string> };
+export type FlowState = { phase: string; message?: string; errors?: Record<string, string> };
 type FlowEvent = { type: string; message?: string; errors?: Record<string, string> };
 
 /** The state of one change. `move` applies the transition at once to a ref, so two clicks in the same frame see each other's move:
  *  only the first `confirm` is allowed, and the request is sent only when `move` says it was. */
-function useChange() {
+export function useChange() {
   const [state, setState] = useState<FlowState>({ phase: "idle" });
   const latest = useRef(state);
   const move = useCallback((event: FlowEvent) => {
@@ -46,27 +46,41 @@ function useChange() {
   return { state, move, send };
 }
 
-/** The confirmation: what will change, and the reason that goes into the activity log. Open as a function of the flow's phase. */
-function ChangeDialog({ title, lines, state, reason, setReason, onConfirm, onCancel }: {
-  title: string; lines: string[]; state: FlowState; reason: string; setReason: (r: string) => void; onConfirm: () => void; onCancel: () => void;
+/** The confirmation: what will change, and (unless `setReason` is left out, when the reason was asked elsewhere) the reason that goes into
+ *  the activity log. Open as a function of the flow's phase. Keyboard: Tab stays inside, Escape cancels, and focus goes back to what opened it. */
+export function ChangeDialog({ title, lines, state, reason = "", setReason, minReason = 1, confirmLabel = "Confirm and save", onConfirm, onCancel }: {
+  title: string; lines: string[]; state: FlowState; reason?: string; setReason?: (r: string) => void; minReason?: number; confirmLabel?: string; onConfirm: () => void; onCancel: () => void;
 }) {
   const saving = state.phase === "saving", reasonError = state.errors?.reason;
   const failed = state.phase === "failed" ? state.message : state.phase === "refused" && !reasonError ? state.message : "";
+  const box = useRef<HTMLDivElement>(null);
+  const [opener] = useState(() => (typeof document === "undefined" ? null : document.activeElement));
+  useEffect(() => () => { if (opener instanceof HTMLElement && opener.isConnected) opener.focus(); }, [opener]);
+  // The button that had focus is disabled while saving, which would drop focus out of the dialog: keep it on the dialog itself.
+  useEffect(() => { if (saving && !box.current?.contains(document.activeElement)) box.current?.focus(); }, [saving]);
+  const keys = (e: React.KeyboardEvent) => {
+    if (e.key === "Escape") { e.stopPropagation(); if (!saving) onCancel(); return; }
+    if (e.key !== "Tab") return;
+    const inside = Array.from(box.current?.querySelectorAll<HTMLElement>("button, textarea, input, select") ?? []).filter((el) => !(el as HTMLButtonElement).disabled);
+    if (inside.length === 0) { e.preventDefault(); return; }
+    const first = inside[0], last = inside[inside.length - 1], active = document.activeElement;
+    if (e.shiftKey && (active === first || !box.current?.contains(active))) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && (active === last || !box.current?.contains(active))) { e.preventDefault(); first.focus(); }
+  };
   return (
     <div className="adm-dialog-backdrop">
-      <div className="adm-dialog" role="dialog" aria-modal="true" aria-labelledby="adm-dialog-title"
-        onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); if (!saving) onCancel(); } }}>
+      <div className="adm-dialog" ref={box} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="adm-dialog-title" onKeyDown={keys}>
         <h3 id="adm-dialog-title">{title}</h3>
         <ul className="adm-dialog-lines">{lines.map((l) => <li key={l}>{l}</li>)}</ul>
-        <label className="adm-field"><span>Reason (required; it is written to the activity log)</span>
+        {setReason && <label className="adm-field"><span>Reason (required; it is written to the activity log)</span>
           <textarea autoFocus rows={3} maxLength={500} value={reason} disabled={saving} aria-invalid={!!reasonError} aria-describedby={reasonError ? "adm-reason-error" : undefined}
-            onChange={(e) => setReason(e.target.value)} /></label>
+            onChange={(e) => setReason(e.target.value)} /></label>}
         {reasonError && <p id="adm-reason-error" className="adm-error" role="alert">{reasonError}</p>}
         {failed && <p className="adm-error" role="alert">{failed}</p>}
         <div className="adm-row">
-          <button type="button" className="adm-btn" disabled={saving} onClick={onCancel}>Cancel</button>
-          <button type="button" className="adm-btn primary" disabled={saving || !reason.trim()} onClick={onConfirm}>
-            {saving ? "Saving…" : state.phase === "failed" ? "Try again" : "Confirm and save"}</button>
+          <button type="button" className="adm-btn" autoFocus={!setReason} disabled={saving} onClick={onCancel}>Cancel</button>
+          <button type="button" className="adm-btn primary" disabled={saving || (!!setReason && reason.trim().length < minReason)} onClick={onConfirm}>
+            {saving ? "Saving…" : state.phase === "failed" ? "Try again" : confirmLabel}</button>
         </div>
       </div>
     </div>

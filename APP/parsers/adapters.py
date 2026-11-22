@@ -146,7 +146,7 @@ class AzureDocumentIntelligenceParser(DocumentParser):
         from azure.core.credentials import AzureKeyCredential
 
         client = DocumentIntelligenceClient(self.endpoint, AzureKeyCredential(self.key))
-        paid.mark()          # from here Azure is paid: a failure no longer gives the upload back
+        paid.mark("ocr")     # from here Azure is paid: a failure no longer gives the upload back
         poller = client.begin_analyze_document(
             "prebuilt-layout",
             body=raw_bytes,
@@ -210,7 +210,7 @@ class MistralOcrParser(DocumentParser):
         encoded = base64.b64encode(raw_bytes).decode()
 
         doc_key = "document_url" if suffix == "pdf" else "image_url"
-        paid.mark()          # from here Mistral is paid: a failure no longer gives the upload back
+        paid.mark("ocr")     # from here Mistral is paid: a failure no longer gives the upload back
         with httpx.Client(timeout=180) as client:
             response = client.post(
                 "https://api.mistral.ai/v1/ocr",

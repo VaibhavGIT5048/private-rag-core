@@ -21,6 +21,7 @@ Email-client rules this file follows on purpose:
 from __future__ import annotations
 
 import html
+import re
 import os
 from urllib.parse import quote
 
@@ -391,6 +392,147 @@ def access_request_html(*, name: str, email: str, phone: str, reason: str, revie
 {_note("Not expecting this?", f"Ignore it and nothing happens. To answer {_e(name)}, write to the address above.")}"""
     return _layout(title=access_request_subject(), preheader=f"{name} asked for access to Citely.",
                    section="Access request", body=body, reason=_ADMIN_REASON)
+
+
+# ---------------------------------------------------------------------------
+# Plus feedback (to the admin)
+# ---------------------------------------------------------------------------
+
+# Fixed: what the person typed stays in the body, escaped, and never reaches the subject line.
+UPGRADE_FEEDBACK_SUBJECT = "Plus feedback"
+_BIDI = re.compile("[\u200e\u200f\u202a-\u202e\u2066-\u2069]")      # direction-changing characters: removed, they could reorder the text
+
+
+def _feedback_lines(feedback: str) -> list[str]:
+    return [_BIDI.sub("", line) for line in feedback.strip().splitlines()]
+
+
+def upgrade_feedback_plaintext(*, email: str, workspace_id: str, pay: list[str], notify: bool, feedback: str) -> str:
+    """Their words come last, every line quoted with "> ", so no line they type can pass for one of ours."""
+    quoted = "\n".join("> " + line for line in _feedback_lines(feedback)) or "> (nothing written)"
+    return (f"New Plus feedback\n\nFrom: {email}\nWorkspace: {workspace_id}\n"
+            f"What they would pay for: {', '.join(pay) or '(nothing picked)'}\n"
+            f"Email them when Plus is ready: {'Yes' if notify else 'No'}\n\n"
+            f"What they found useful, in their words:\n{quoted}\n")
+
+
+def upgrade_feedback_html(*, email: str, workspace_id: str, pay: list[str], notify: bool, feedback: str, admin_url: str) -> str:
+    def label(text: str) -> str:
+        return (f'<p class="c-muted" style="margin:0 0 8px; font-family:{FONT}; font-size:12px; font-weight:800; letter-spacing:1.4px; '
+                f'text-transform:uppercase; color:{MUTED};">{text}</p>')
+
+    def choice(text: str) -> str:
+        return (f'<tr><td class="c-ink" style="padding:0 0 6px; font-family:{FONT}; font-size:15px; font-weight:700; color:{INK};">'
+                f'<span class="c-red" style="color:{RED};">&#9632;</span>&nbsp;&nbsp;{_e(text)}</td></tr>')
+
+    words = "<br>".join(_e(line) for line in _feedback_lines(feedback)) or '<em>Nothing written.</em>'
+    picked = "".join(choice(c) for c in pay) or f'<tr><td class="c-muted" style="font-family:{FONT}; font-size:15px; color:{MUTED};">Nothing picked.</td></tr>'
+    wish = ("They <strong class='c-ink' style='color:%s;'>will be emailed</strong> when Plus is ready." % INK if notify
+            else "They did not ask to be emailed when Plus is ready.")
+    body = f"""
+<tr><td>
+  {_eyebrow("Plus feedback")}
+  {_h1("New Plus feedback.")}
+</td></tr>
+<tr><td style="padding:6px 0 26px;">
+  <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
+    <td class="c-tint" bgcolor="{TINT}" style="background-color:{TINT}; border-left:6px solid {RED}; padding:14px 20px;">
+      <p class="c-muted" style="margin:0 0 2px; font-family:{FONT}; font-size:11px; font-weight:800; letter-spacing:1.6px; text-transform:uppercase; color:{MUTED};">From</p>
+      <p class="c-ink" style="margin:0; font-family:{FONT}; font-size:17px; font-weight:800; color:{INK}; word-break:break-all;">{_e(email)}</p>
+    </td>
+  </tr></table>
+</td></tr>
+<tr><td style="padding:0 0 26px;">
+  {label("What they found useful")}
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
+    <td class="c-tint c-ink" bgcolor="{TINT}" style="background-color:{TINT}; border-left:4px solid {RED}; padding:16px 20px; font-family:{FONT}; font-size:15px; line-height:1.6; color:{INK};">{words}</td>
+  </tr></table>
+</td></tr>
+<tr><td style="padding:0 0 26px;">
+  {label("What they would pay for")}
+  <table role="presentation" cellpadding="0" cellspacing="0" border="0">{picked}</table>
+</td></tr>
+<tr><td style="padding:0 0 30px;">
+  {_p(wish, size=14)}
+  <p class="c-muted" style="margin:6px 0 0; font-family:{FONT}; font-size:12px; line-height:1.55; color:{MUTED};">Workspace {_e(workspace_id)}</p>
+</td></tr>
+<tr><td style="padding:0 0 30px;">
+  {_button(admin_url, "Open in admin")}
+  <p class="c-muted" style="margin:14px 0 0; font-family:{FONT}; font-size:13px; line-height:1.6; color:{MUTED};">Opens Activity in the admin console. Every submission is kept there, even when this email is not sent.</p>
+</td></tr>"""
+    return _layout(title=UPGRADE_FEEDBACK_SUBJECT, preheader=f"{email} sent feedback on Plus.",
+                   section="Plus feedback", body=body, reason=_ADMIN_REASON)
+
+
+# ---------------------------------------------------------------------------
+# Safety alerts (to the admin): the budget moved, or spend, sign-ups or one address's requests crossed their line (story 3.3)
+# ---------------------------------------------------------------------------
+
+# Fixed, one per kind: figures and names stay in the body, escaped, and never reach the subject line.
+SAFETY_ALERT_SUBJECTS = {
+    "budget_warning": "Citely alert: budget warning",
+    "budget_paused": "Citely alert: budget paused for free users",
+    "spend_spike": "Citely alert: spend spike",
+    "user_spend_spike": "Citely alert: user spend spike",
+    "signup_spike": "Citely alert: sign-up spike",
+    "ip_calls": "Citely alert: one address, many requests",
+    "test": "Test: Citely alert",
+}
+_SAFETY_ALERT_WORDS = {
+    "budget_warning": ("Budget warning", "AI spend has reached the warning line.", "Free users are still answered. Nothing is switched off."),
+    "budget_paused": ("Free answers paused", "AI spend has reached the free-pause line.",
+                      "Free workspaces are refused new AI answers until the day or month rolls over. Paid and organization workspaces are not affected."),
+    "spend_spike": ("Spend spike", "More was spent this hour than the alert line.", "Open Safety to see the budget, or switch a feature off."),
+    "user_spend_spike": ("One person's spend", "One person spent more this hour than the alert line.", "Open Safety to switch this person's paid features off."),
+    "signup_spike": ("Sign-up spike", "More accounts were created this hour than the alert line.", "Open Pending review to look at them."),
+    "ip_calls": ("One address, many requests", "One address asked for paid work more often this hour than the alert line.",
+                 "The address itself is never stored. The existing limits are still refusing what is over them."),
+    "test": ("Test alert", "This is a test from the admin console. Nothing is wrong and nobody is affected.",
+             "A real alert looks like this, with the figures that crossed the line. Open Safety to see the budget and the switches."),
+}
+_ALERT_REASON = "You're receiving this because you're the Citely admin. At most one email is sent for each kind of alert in an hour."
+
+
+def _one_line(value: object) -> str:
+    """One line with no direction-changing characters: a value can neither add a line nor reorder the text around it."""
+    return _BIDI.sub("", " ".join(str(value).split()))
+
+
+def safety_alert_plaintext(kind: str, facts: list[tuple[str, str]], *, admin_url: str) -> str:
+    headline, what, next_step = _SAFETY_ALERT_WORDS[kind]
+    lines = "\n".join(f"{_one_line(label)}: {_one_line(value)}" for label, value in facts)
+    return f"{headline}\n\n{what}\n\n{lines}\n\n{next_step}\nOpen it in the admin console:\n{_one_line(admin_url)}\n" + _plain_footer(_ALERT_REASON)
+
+
+def safety_alert_html(kind: str, facts: list[tuple[str, str]], *, admin_url: str) -> str:
+    headline, what, next_step = _SAFETY_ALERT_WORDS[kind]
+
+    def row(label: str, value: str) -> str:
+        return f"""
+    <tr>
+      <td class="c-line c-muted" width="140" valign="top" style="border-top:1px solid {LINE}; padding:12px 12px 12px 0; font-family:{FONT}; font-size:12px; font-weight:800; letter-spacing:1.4px; text-transform:uppercase; color:{MUTED};">{_e(_one_line(label))}</td>
+      <td class="c-line c-ink" valign="top" style="border-top:1px solid {LINE}; padding:12px 0; font-family:{FONT}; font-size:15px; font-weight:700; color:{INK}; word-break:break-word;">{_e(_one_line(value))}</td>
+    </tr>"""
+
+    body = f"""
+<tr><td>
+  {_eyebrow("Safety alert")}
+  {_h1(_e(headline))}
+</td></tr>
+<tr><td style="padding:0 0 18px;">
+  {_p(_e(what), size=16)}
+</td></tr>
+<tr><td style="padding:6px 0 24px;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">{"".join(row(label, value) for label, value in facts)}
+  </table>
+</td></tr>
+<tr><td style="padding:0 0 4px;">
+  {_button(admin_url, "Open Safety")}
+</td></tr>
+<tr><td style="padding:14px 0 30px;">
+  {_p(_e(next_step), size=13)}
+</td></tr>"""
+    return _layout(title=SAFETY_ALERT_SUBJECTS[kind], preheader=what, section="Safety alert", body=body, reason=_ALERT_REASON)
 
 
 # ---------------------------------------------------------------------------

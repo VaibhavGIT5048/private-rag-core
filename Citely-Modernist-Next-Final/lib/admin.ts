@@ -247,6 +247,12 @@ export type PlanRow = { id: string; name: string; visible: boolean; sort_order: 
 export type WorkspaceEntitlements = { plan: string | null; effective: Record<string, any>; overrides: Record<string, { value: any; reason: string; set_by: string; set_at: string }> }
 export type LedgerRow = { day: string; feature: string; entries: number; credits: number; input_tokens: number; output_tokens: number; estimated_micro_usd: number }
 export type Ledger = { rows: LedgerRow[]; today: { credits: number; estimated_micro_usd: number }; month: { credits: number; estimated_micro_usd: number } }
+export type SafetySwitch = { scope_kind: string; scope_id: string; label: string; reason: string; changed_by: string; changed_at: string }
+export type SafetyKey = { name: string; label: string; rotated_on: string | null; age_days: number | null; overdue: boolean }
+export type Safety = {
+  budget: { configured: boolean; state: string; since: string | null; warning_percent: number; pause_percent: number; day_percent: number; month_percent: number }
+  switches: SafetySwitch[]; keys: SafetyKey[]; features: { id: string; label: string }[]; plans: { id: string; label: string }[]
+}
 const enc = encodeURIComponent
 
 export const api = {
@@ -269,7 +275,7 @@ export const api = {
   approveRequest: (env: AdminEnv, id: string) => call<any>(env, `/admin/demo-requests/${encodeURIComponent(id)}/approve`, { method: 'POST' }),
   events: (env: AdminEnv, q: { type?: string; user_id?: string; before_id?: number }, signal?: AbortSignal) =>
     call<{ items: any[] }>(env, '/admin/events?' + new URLSearchParams(
-      Object.entries({ type: q.type || '', user_id: q.user_id || '', before_id: q.before_id ? String(q.before_id) : '', limit: '50' }).filter(([, v]) => v !== '') as [string, string][]), { signal }),
+      Object.entries({ type: q.type === 'group:audit' ? '' : q.type || '', group: q.type === 'group:audit' ? 'audit' : '', user_id: q.user_id || '', before_id: q.before_id ? String(q.before_id) : '', limit: '50' }).filter(([, v]) => v !== '') as [string, string][]), { signal }),
   database: (env: AdminEnv) => call<any>(env, '/admin/database'),
   // Documents the classifiers could not tag (failed = outages used up the retries; uncategorized = nothing fit), and the admin's retry.
   categorization: (env: AdminEnv) => call<{ counts: Record<string, number>; items: any[] }>(env, '/admin/categorization'),
@@ -277,6 +283,7 @@ export const api = {
   // Admin notifications: the address (masked), recent outcomes, failures; with testId, how that test went.
   notifications: (env: AdminEnv, testId?: string) => call<any>(env, '/admin/notifications' + (testId ? '?test_id=' + encodeURIComponent(testId) : '')),
   testNotification: (env: AdminEnv) => call<{ test_id: string; state: string; recipient: string | null }>(env, '/admin/notifications/test', { method: 'POST' }),
+  testAlert: (env: AdminEnv) => call<{ test_id: string; state: string; recipient: string | null }>(env, '/admin/notifications/test-alert', { method: 'POST' }),
   server: (env: AdminEnv) => call<any>(env, '/admin/server'),
   uptime: (env: AdminEnv) => call<any>(env, '/admin/uptime', { timeout: 40_000 }),
   uptimeCheck: (env: AdminEnv) => call<any>(env, '/admin/uptime/check', { method: 'POST', timeout: 40_000 }),
@@ -294,6 +301,10 @@ export const api = {
     call<WorkspaceEntitlements>(env, `/admin/workspaces/${enc(id)}/plan`, { method: 'PUT', body: { plan_id: planId, reason } }),
   ledger: (env: AdminEnv, q: { workspace_id?: string; feature?: string; day?: string }) =>
     call<Ledger>(env, '/admin/ledger?' + new URLSearchParams(Object.entries(q).filter(([, v]) => v) as [string, string][])),
+  // Platform safety (story 3.3): the budget state, the kill switches that are on, the key rotation dates. A change answers with the new whole view.
+  safety: (env: AdminEnv) => call<Safety>(env, '/admin/safety'),
+  setSwitch: (env: AdminEnv, body: Record<string, unknown>) => call<Safety>(env, '/admin/safety/switch', { method: 'PUT', body }),
+  recordKey: (env: AdminEnv, body: Record<string, unknown>) => call<Safety>(env, '/admin/safety/key', { method: 'PUT', body }),
   samples: (env: AdminEnv) => call<{ items: any[] }>(env, '/admin/samples'),
   addSample: (env: AdminEnv, file: File) => { const f = new FormData(); f.append('file', file); return call<any>(env, '/admin/samples', { method: 'POST', form: f, timeout: 180_000 }) },
   renameSample: (env: AdminEnv, id: string, name: string) => call<any>(env, `/admin/samples/${encodeURIComponent(id)}/rename`, { method: 'POST', body: { name } }),

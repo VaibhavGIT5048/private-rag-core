@@ -18,7 +18,9 @@ from datetime import datetime, timezone
 
 from APP import db
 from APP.accounts import allowance
+from APP.ai import switches
 from APP.ai.credits import charge_points
+from APP.ops import alerts
 
 log = logging.getLogger("citely.gateway")
 CONCURRENT_RETRY_SECONDS = 5                    # a question in flight usually ends within seconds: a short wait, not a reset time
@@ -47,8 +49,25 @@ class Refused(Exception):
 
 
 def policy_check(ctx: Context, feature: str, model) -> None:
-    """Hook for story 3.3: raises Refused("policy") to deny a call. Allows every call for now."""
-    return None
+    """Story 3.3: raises Refused to deny a call before anything is reserved. ONE database read per call (db.safety_gate): a switch that
+    is on for this call, whatever it names, answers Refused("policy") with a plain message that never says which switch; a budget
+    paused_free refuses a workspace on the Free plan only (APP/ai/budget.py). A database error is not caught: a call whose switches
+    could not be read is not admitted."""
+    gate = db.safety_gate(ctx.workspace_id, ctx.user_id, feature)
+    if gate["blocked"] is not None:
+        raise Refused("policy", "a switch is on for this call",
+                      public_detail=switches.USER_PAUSED if gate["blocked"] == "user" else switches.PAUSED)
+    if gate["plan"] == "free" and gate["budget"] != "open":
+        from APP.ai import budget          # budget imports this module: imported when needed
+
+        budget.refuse_if_paused(gate)
+
+
+def before_paid(ctx: Context, feature: str) -> None:
+    """The check that can stop a paid call BEFORE it goes out (an embedding request, say): the same switches and budget pause as
+    `call`, raising Refused("policy" or a budget key). Nothing is reserved or written. Its caller then asks for the call's own line
+    with `record_only` once the provider has answered."""
+    policy_check(ctx, feature, None)
 
 
 class Call:
@@ -80,15 +99,22 @@ class Call:
 
 @contextmanager
 def call(ctx: Context, feature: str, *, model: str | None = None, units: int = 1, points: int, min_points: int | None = None,
-         ttl_seconds: int = 600, now: datetime | None = None, site_limited: bool = False):
+         ttl_seconds: int = 600, now: datetime | None = None, site_limited: bool = False, record_only: bool = False):
     """`min_points` lets the reservation shrink to the room left in the plan's windows, never below it (db.ledger_reserve
-    min_credits); a feature charged zero always has a minimum of 0."""
+    min_credits); a feature charged zero always has a minimum of 0.
+
+    `record_only` is for the line of a paid call that ALREADY went out (an embedding or an OCR read the provider billed): it skips
+    the policy and workspace-state checks, because a switch or a suspension must never erase the record of money already spent
+    (it would be invisible to the budget, the hourly alerts and the Ledger page). The check that can stop such a call is
+    `before_paid`, made before it goes out."""
     fixed_now = now
     now = now or datetime.now(timezone.utc)
-    policy_check(ctx, feature, model)
-    state = db.workspace_state(ctx.workspace_id)
-    if state != "active":
-        raise Refused(_WORKSPACE_REFUSALS.get(state, "workspace_unknown"), f"workspace is {state or 'unknown'}")
+    if not record_only:
+        alerts.count_ip_call()                      # every attempt from an address counts, the refused ones too (the address alert)
+        policy_check(ctx, feature, model)
+        state = db.workspace_state(ctx.workspace_id)
+        if state != "active":
+            raise Refused(_WORKSPACE_REFUSALS.get(state, "workspace_unknown"), f"workspace is {state or 'unknown'}")
     try:
         charged = charge_points(feature, points)
         entry = db.ledger_reserve(ctx.workspace_id, ctx.user_id, feature, ctx.request_id, ctx.call_seq, units,

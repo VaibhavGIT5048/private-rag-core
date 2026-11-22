@@ -23,6 +23,8 @@ import uvicorn
 from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi import Path as PathParam
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
@@ -31,7 +33,7 @@ from slowapi.errors import RateLimitExceeded
 from APP.accounts import access_control as ac
 from APP.accounts import account_access as access
 from APP import auth, db
-from APP.ops import activity, jobs, metrics, request_guard, throttle
+from APP.ops import activity, alerts, jobs, metrics, request_guard, throttle
 from APP.security import environment as environment_guard
 from APP.parsers import ooxml_guard
 from APP.accounts import email_policy, presence, usage
@@ -362,7 +364,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         collection_name=service.settings.qdrant_collection,
         collection_exists=app.state.collection_exists,
     )
-    activity.requests_counter.start()
+    activity.requests_counter.start(on_tick=alerts.tick)       # the once-a-minute budget and alert evaluation (APP/ops/alerts.py)
     # Tags documents uploaded before automatic tagging, once, in the background.
     from APP.categorize import backlog as categorize_backlog
     app.state.categorize_backlog = categorize_backlog.start(service)
@@ -491,6 +493,16 @@ def _record_question(call: "gateway.Call", used: "meter.Meter") -> None:
                 measured=everything.measured)
 
 
+def _embedding_gate(workspace_id: str, user_id: str | None, request_id: str, then=None):
+    """The `on_start` of an embedding watch: runs before every embedding request goes out, so a kill switch or the budget pause stops
+    the next paid call even inside a running upload (gateway.before_paid raises Refused), then `then()` (the upload's paid mark)."""
+    def gate() -> None:
+        gateway.before_paid(gateway.Context(workspace_id, user_id, request_id), "embedding")
+        if then is not None:
+            then()
+    return gate
+
+
 def _record_question_embedding(call: "gateway.Call", embedded: "embedding_meter.Meter") -> None:
     """What the question's own embedding really billed: one 0-point `embedding` line under the question's request id, beside the
     question's single reservation (it takes the next free sequence number, so a retry never collides). Nothing is recorded when the
@@ -502,7 +514,7 @@ def _record_question_embedding(call: "gateway.Call", embedded: "embedding_meter.
     try:
         seq = db.ledger_attempts(entry["workspace_id"], entry["request_id"])
         with gateway.call(gateway.Context(entry["workspace_id"], entry["user_id"], entry["request_id"], seq), "embedding", units=0,
-                          points=0) as line:
+                          points=0, record_only=True) as line:
             line.settle(input_tokens=embedded.billed, charged_points=0, measured=embedded.measured)
     except Exception:  # noqa: BLE001 — see above
         logger.exception("question_embedding_not_recorded", request_id=entry["request_id"])
@@ -514,7 +526,7 @@ def _answer_metered(manager, call, answer, *args, byo: bool = False, repeat=None
     used.byo = byo
     try:
         usage.track(on_paid=call.paid)
-        with azure_cost.scope(call.entry['workspace_id'], call.entry['user_id'], 'question'), embedding_meter.watch() as embedded:       # the question's own embedding reports here, on this thread
+        with azure_cost.scope(call.entry['workspace_id'], call.entry['user_id'], 'question'), embedding_meter.watch(on_start=_embedding_gate(call.entry['workspace_id'], call.entry['user_id'], call.entry['request_id'])) as embedded:       # the question's own embedding reports here, on this thread
             try:
                 response = answer(*args)
             except BaseException as exc:
@@ -565,7 +577,7 @@ def create_app() -> FastAPI:
     # Outside BodyLimit: a cookie-authenticated change from a foreign origin is refused before any body is read.
     app.add_middleware(request_guard.CookieCsrf, origins=lambda: allowed_origins,
                        by_cookie=lambda scope: auth.bearer_token(Request(scope).headers) is None
-                       and auth.SESSION_COOKIE in Request(scope).cookies)
+                       and any(name in Request(scope).cookies for name in (auth.SESSION_COOKIE, auth.ADMIN_SESSION_COOKIE)))
     app.add_middleware(request_guard.DefaultLimit, rule=lambda: DEFAULT_RATE_LIMIT,
                        key=lambda scope: _rate_limit_key(Request(scope)))
     _changes = ("POST", "PUT", "PATCH", "DELETE")
@@ -584,6 +596,8 @@ def create_app() -> FastAPI:
         request_id = request.headers.get("X-Request-ID", str(uuid4()))
         start = time.perf_counter()
         request.state.request_id = request_id
+        # Who is asking, as a keyed hash (never the address): gateway.call counts the paid-call attempts of one address (the address alert).
+        alerts.CLIENT.set(throttle.private(ac.client_ip(request)))
         response = None
         try:
             response = await call_next(request)
@@ -669,6 +683,22 @@ def create_app() -> FastAPI:
             content={"detail": exc.detail, "request_id": request_id},
             headers=getattr(exc, "headers", None),   # e.g. Retry-After, X-Citely-Limit
         )
+
+    def _printable(value):
+        """The same data with any lone surrogate (what a malformed JSON string can decode to) replaced, so it can be written as UTF-8."""
+        if isinstance(value, str):
+            return value.encode("utf-8", "replace").decode("utf-8")
+        if isinstance(value, list):
+            return [_printable(item) for item in value]
+        if isinstance(value, dict):
+            return {key: _printable(item) for key, item in value.items()}
+        return value
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_exception_handler(request: Request, exc: RequestValidationError):
+        # FastAPI's own answer (422 with the list of errors, each echoing its input), except that input holding a lone surrogate
+        # (malformed JSON text) is made printable: the default handler failed to encode it and the caller got a 500.
+        return JSONResponse(status_code=422, content={"detail": _printable(jsonable_encoder(exc.errors()))})
 
     @app.exception_handler(EmbeddingCapacityError)
     async def embedding_capacity_handler(request: Request, exc: EmbeddingCapacityError):
@@ -994,15 +1024,24 @@ def create_app() -> FastAPI:
         def _record_embedding(tokens: int, measured: bool) -> None:
             """One embedding call's real billed tokens, in the ledger under this job, charged nothing."""
             seq[0] += 1
-            with gateway.call(gateway.Context(workspace, owner_id, job.id, seq[0]), "embedding", units=0, points=0) as line:
+            with gateway.call(gateway.Context(workspace, owner_id, job.id, seq[0]), "embedding", units=0, points=0, record_only=True) as line:
                 line.settle(input_tokens=tokens, charged_points=0, measured=measured)
 
         def _record_ocr(pages: int, micro_usd: int) -> None:
             """One paid OCR read's real pages and estimated cost, in the ledger under this job, charged nothing. The upload entry
             already covers the paid mark; this line is the cost's own record."""
             seq[0] += 1
-            with gateway.call(gateway.Context(workspace, owner_id, job.id, seq[0]), "ocr", units=pages, points=0) as line:
+            with gateway.call(gateway.Context(workspace, owner_id, job.id, seq[0]), "ocr", units=pages, points=0, record_only=True) as line:
                 line.settle(charged_points=0, micro_usd=micro_usd, measured=True)
+
+        def _ocr_gate() -> str | None:
+            """None, or the pause message, when a kill switch or the budget pause refuses paid OCR for this upload (asked before a
+            parse child starts and carried into it: APP/ops/paid.py)."""
+            try:
+                gateway.before_paid(gateway.Context(workspace, owner_id, job.id), "ocr")
+            except gateway.Refused as refused:
+                return refused.public_detail or str(refused)
+            return None
 
         def _ingest(job) -> None:
             if not job_store.mark(job.id, jobs.RUNNING):
@@ -1013,11 +1052,11 @@ def create_app() -> FastAPI:
             # The upload's ledger entry is marked paid just before the first paid call: the parse that reaches paid OCR, or the
             # first embedding request. Failing before that releases it.
             mark_paid = upload_call.paid
-            usage.track(on_paid=mark_paid, on_ocr=_record_ocr)
+            usage.track(on_paid=mark_paid, on_ocr=_record_ocr, before_ocr=_ocr_gate)
             try:
                 with open(spool_path, "rb") as fh:
                     payload = fh.read()
-                with embedding_meter.watch(on_start=mark_paid, on_call=_record_embedding):
+                with embedding_meter.watch(on_start=_embedding_gate(workspace, owner_id, job.id, then=mark_paid), on_call=_record_embedding):
                     result = service.ingest(
                         owner_id=owner_id,
                         workspace_id=workspace,
@@ -1039,7 +1078,7 @@ def create_app() -> FastAPI:
                 if reservation_id:
                     db.release_reservation(reservation_id)             # a no-op when ingest already gave it back
                 _close_upload(exc)
-                job_store.mark(job.id, jobs.FAILED, error=str(exc))
+                job_store.mark(job.id, jobs.FAILED, error=exc.public_detail if isinstance(exc, gateway.Refused) and exc.public_detail else str(exc))
             else:
                 # Recorded after the job is marked done, and never able to fail it.
                 activity.record("upload", user=current_user, country=country,
@@ -1577,6 +1616,7 @@ def create_app() -> FastAPI:
 
     def _account_created(request: Request, user, method: str) -> None:
         activity.record("auth.signup", request=request, user=user, detail={"method": method.lower(), "status": user["status"]})
+        alerts.after_signup()
         if user["status"] == "pending":
             notify_admin_of_pending_account(user["email"], method)
 
