@@ -320,7 +320,7 @@ let workspaceNow: () => string | null = () => null
 /** The page tells this module, once, where to read the team workspace it is working in (null for the personal one). */
 export function useWorkspace(source: () => string | null) { workspaceNow = source }
 /** The header that names the workspace, or nothing for the personal one. Only workspace-scoped calls add it: never sign-in,
- *  /me, /me/usage, presence, admin, privacy or the folder catalog. */
+ *  /me, /me/usage, presence, admin, privacy or the legacy personal catalog record. */
 export function workspaceHeader(workspace?: Workspace): Record<string, string> {
   const id = workspace === undefined ? workspaceNow() : workspace
   return id ? { 'X-Citely-Workspace': id } : {}
@@ -511,14 +511,14 @@ export function acceptPrivacyPolicy(version: string) {
 
 /** The retained original file's bytes (owner only). 404 when the document
  *  has no original, so callers fall back to the extracted text. */
-export async function fetchOriginal(documentId: string, signal?: AbortSignal): Promise<ArrayBuffer> {
+export async function fetchOriginal(documentId: string, signal?: AbortSignal, workspace = documentWorkspace(documentId)): Promise<ArrayBuffer> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), TIMEOUTS.query)
   const onAbort = () => controller.abort()
   signal?.addEventListener('abort', onAbort)
   try {
     const response = await fetch(`${API_BASE_URL}/documents/${encodeURIComponent(documentId)}/file`, {
-      headers: withDevKey(workspaceHeaders(documentWorkspace(documentId))), credentials: BEARER_SESSION ? 'omit' : 'include', signal: controller.signal,
+      headers: withDevKey(workspaceHeaders(workspace)), credentials: BEARER_SESSION ? 'omit' : 'include', signal: controller.signal,
     })
     if (!response.ok) {
       if (response.status === 401) clearSession()
@@ -552,10 +552,10 @@ export function getChatHistory(documentId: string, signal?: AbortSignal) {
   })
 }
 
-export function deleteDocument(documentId: string) {
+export function deleteDocument(documentId: string, workspace = documentWorkspace(documentId)) {
   return request<DeleteDocumentResponse>(ROUTES.document(documentId), {
     method: 'DELETE',
-    headers: workspaceHeaders(documentWorkspace(documentId)),
+    headers: workspaceHeaders(workspace),
     timeout: TIMEOUTS.health,
   })
 }

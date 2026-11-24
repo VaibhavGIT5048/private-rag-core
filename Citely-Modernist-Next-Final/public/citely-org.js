@@ -2,8 +2,8 @@
 // The server owns every fact: roles, the actions map with its reasons, seats, invitations. This file draws what the API answers,
 // sends one request per deliberate action, and re-reads after every change. It loads before citely.js and shares its global scope
 // (esc, $, $$, toast, modal, ico, logo, render, menu...); everything here runs only after citely.js has started.
-const ORG={active:false,id:null,list:[],invites:[],failed:false,tab:'library',view:'general',reading:null,readText:null,
-  lib:null,libState:'idle',members:null,memState:'idle',allow:null,uploads:[],inviteMsg:null,busy:new Set()};
+const ORG={active:false,id:null,list:[],invites:[],failed:false,view:'general',reading:null,readText:null,
+  ui:null,catalog:null,lib:null,libState:'idle',members:null,memState:'idle',allow:null,uploads:new Map(),inviteMsg:null,busy:new Set()};
 const orgApi=()=>window.CitelyAPI.orgs, orgKit=()=>window.CitelyAPI.orgKit;
 const curOrg=()=>ORG.list.find(o=>o.id===ORG.id);
 const orgCan=a=>curOrg()?.actions?.[a]||{allowed:false,reason:null};
@@ -16,7 +16,7 @@ const orgApplyName=r=>{directory[0].hasName=!!r.name;directory[0].name=r.name||d
 const orgWho=(name,email)=>orgKit().personLabel(name,email);
 const orgPersonHTML=(name,email,extra='')=>{const w=orgWho(name,email);return `<strong>${esc(w.title)}${extra}</strong>${w.sub?`<small>${esc(w.sub)}</small>`:''}`};
 // A read is tried up to three times when the server answers 5xx or nothing; a 4xx is an answer and is never repeated.
-async function orgRead(fn){let last;for(let i=0;i<3;i++){try{return await fn()}catch(e){last=e;if(e?.status&&e.status<500)throw e;if(i<2)await orgWait(250*(i+1))}}throw last}
+async function orgRead(fn,signal){let last;for(let i=0;i<3;i++){signal?.throwIfAborted();try{return await fn()}catch(e){last=e;if(signal?.aborted||e?.status&&e.status<500)throw e;if(i<2)await orgWait(250*(i+1))}}throw last}
 // One action at a time per key: a double click or a second tab of the same flow is ignored while the first is on its way.
 async function orgOnce(key,fn){if(ORG.busy.has(key))return;ORG.busy.add(key);try{return await fn()}finally{ORG.busy.delete(key)}}
 function orgSetUrl(id){try{const u=new URL(location.href);id?u.searchParams.set('org',id):u.searchParams.delete('org');history.replaceState(history.state,'',u)}catch{}}
@@ -27,12 +27,56 @@ async function orgLoad(){
   try{const r=await orgRead(()=>orgApi().workspaces());ORG.list=(r.workspaces||[]).filter(w=>w.kind==='org');ORG.invites=r.invitations||[];ORG.failed=false}
   catch(e){ORG.list=[];ORG.invites=[];ORG.failed=e?.status!==404}
 }
-async function orgLoadLibrary(){
-  ORG.libState='loading';
-  try{const r=await orgRead(()=>orgApi().library(ORG.id));ORG.lib=r.documents||[];ORG.libState='ready'}
-  catch(e){if(await orgGone(e))return;ORG.libState='failed'}
+function orgUploads(id=ORG.id){
+  if(!ORG.uploads.has(id))ORG.uploads.set(id,[]);
+  return ORG.uploads.get(id);
 }
-async function orgLoadAllow(){try{ORG.allow=await window.CitelyAPI.allowance(ORG.id)}catch{ORG.allow=null}}
+const emptyOrgSpace={id:'org',name:'',docs:[],folders:[],collections:[]};
+function orgSpace(){
+  const w=ORG.catalog?.orgs[0]?.spaces[0]||emptyOrgSpace;
+  return {...w,name:curOrg()?.name||'',docs:[...w.docs,...orgUploads()]};
+}
+function orgLoadLibrary(options){
+  const id=ORG.id,ui=ORG.ui;
+  if(!ui)return Promise.resolve(false);
+  const previous=ui.catalogReads||Promise.resolve();
+  const next=previous.then(()=>ORG.ui===ui&&orgFetchLibrary(id,ui,options));
+  ui.catalogReads=next;
+  return next;
+}
+async function orgFetchLibrary(id,ui,{loading=true}={}){
+  const {signal}=ui.controller;
+  if(loading)ORG.libState='loading';
+  try{
+    const [r,reply,details]=await orgRead(()=>Promise.all([
+      orgApi().library(id,signal),window.CitelyAPI.catalog(id,signal),window.CitelyAPI.documents(id,signal)
+    ]),signal);
+    if(ORG.ui!==ui)return false;
+    if(reply.mode!=='server')throw Error('The organization catalog could not be read.');
+    const docs=new Map((r.documents||[]).map(d=>[d.id,d]));
+    const metadata=new Map(details.map(d=>[d.id,d]));
+    for(const w of reply.catalog.orgs.flatMap(o=>o.spaces)){
+      w.docs=w.docs.filter(d=>docs.has(d.id)).map(d=>{
+        const info=metadata.get(d.id)||{};
+        originalInfo.set(d.id,{has:!!info.has_original,compatible:info.original_compatible!==false});
+        categoryStates.set(d.id,info.category_state);
+        return {...d,orgId:id,activity:docs.get(d.id)};
+      });
+    }
+    ORG.catalog=reply.catalog;ORG.lib=r.documents||[];ORG.libState='ready';
+    return true;
+  }catch(e){
+    if(ORG.ui!==ui)return false;
+    if(await orgGone(e))return false;
+    ORG.libState='failed';
+    return false;
+  }
+}
+async function orgLoadAllow(){
+  const id=ORG.id,ui=ORG.ui;
+  try{const allowance=await window.CitelyAPI.allowance(id,ui?.controller.signal);if(ORG.ui===ui)ORG.allow=allowance}
+  catch{if(ORG.ui===ui)ORG.allow=null}
+}
 async function orgLoadMembers(){
   ORG.memState='loading';
   try{ORG.members=await orgRead(()=>orgApi().members(ORG.id));ORG.memState='ready'}
@@ -44,9 +88,11 @@ async function orgGone(e){
   const name=curOrg()?.name||'That organization';
   orgLeaveView();await orgLoad();render();toast(`${name} is no longer available to you.`);return true;
 }
-function orgLeaveView(){ORG.active=false;ORG.id=null;ORG.reading=null;ORG.lib=null;ORG.members=null;ORG.allow=null;ORG.uploads=[];orgSetUrl(null);menu=null}
+function orgLeaveView(){ORG.ui?.controller.abort();ORG.active=false;ORG.id=null;ORG.reading=null;ORG.ui=null;ORG.catalog=null;ORG.lib=null;ORG.members=null;ORG.allow=null;orgSetUrl(null);menu=null}
 async function orgEnter(id){
-  Object.assign(ORG,{active:true,id,tab:'library',view:'general',reading:null,readText:null,lib:null,members:null,allow:null,uploads:[],inviteMsg:null,libState:'loading',memState:'idle'});
+  ORG.ui?.controller.abort();
+  Object.assign(ORG,{active:true,id,view:'general',reading:null,readText:null,ui:{...makeLibraryUI(),view:'home',controller:new AbortController()},catalog:null,lib:null,members:null,allow:null,inviteMsg:null,libState:'loading',memState:'idle'});
+  if(matchMedia('(max-width:760px)').matches)sideCollapsed=true;
   orgSetUrl(id);
   if(orgSuspended())return;     // a suspended organization answers nothing but Leave
   await Promise.all([orgLoadLibrary(),orgLoadAllow()]);
@@ -77,35 +123,29 @@ function orgMenuHTML(){
 }
 
 // ---- the page ----
-function orgShellHTML(){
-  const me={...directory[0],name:displayName()},o=curOrg()||{name:'Organization',role:'reader'};
-  const nav=[['library','Library','file'],['settings','Settings','settings']];
-  const orgNav=`<nav class="lx-tabs org-tabs" aria-label="Sections">${nav.map(([v,n,i])=>`<button data-org-tab="${v}" class="lx-tab ${ORG.tab===v?'active':''}" ${ORG.tab===v?'aria-current="page"':''}>${originalIcon(i)}<span>${n}</span>${v==='library'&&ORG.lib?`<small>${ORG.lib.length}</small>`:''}</button>`).join('')}</nav>`;
-  return `<div class="lx-shell org-mode${menu?' menu-open':''}${sideCollapsed?' side-collapsed':''}"><aside class="lx-side" data-key="side" aria-label="Organization">
- <div class="original-brand-row"><a class="brand lx-brand" href="${window.CitelyAPI.asset('/')}" aria-label="Citely website">${logo()}</a></div>
- <div class="lx-ws"><button class="lx-ws-btn" data-menu="ws" aria-haspopup="true" aria-expanded="${menu==='ws'}"><span class="lx-ws-avatar">${esc(initials(o.name))}</span><span class="lx-ws-text"><strong>${esc(o.name)}</strong><small>Organization · ${esc(orgKit().roleWord(o.role))}</small></span>${chevron}</button>${menu==='ws'?wsMenuHTML():''}</div>
- ${sideCollapsed||orgSuspended()?'':orgNav}
- <div class="lx-side-foot"><a href="${window.CitelyAPI.asset('/documentation/')}" class="lx-place">${ico('file')}<span>Field guide ↗</span></a><div class="lx-account"><button class="lx-avatar-btn" data-menu="avatar" aria-haspopup="true" aria-expanded="${menu==='avatar'}" aria-label="Account and appearance"><span class="lx-avatar">${esc(initials(me.name))}</span><span><strong>${esc(me.name)}</strong><small>${esc(me.email)}</small></span></button>${menu==='avatar'?avatarMenuHTML().replace(/<button class="lx-mi" role="menuitem" data-manage>.*?<\/button>/,''):''}</div></div></aside>
- <button class="icon-button lx-side-toggle" data-toggle-side aria-label="${sideCollapsed?'Show':'Hide'} the sidebar" aria-expanded="${!sideCollapsed}">${lxIcon('panel')}</button><div class="original-main-shell"><header class="lx-top" data-key="top"><button class="icon-button original-mobile-toggle" data-toggle-side aria-label="${sideCollapsed?'Show':'Hide'} the sidebar">${lxIcon('panel')}</button><a class="brand original-compact-brand" href="${window.CitelyAPI.asset('/')}" aria-label="Citely website">${logo()}</a><span class="original-breadcrumb">Citely Original+ <span class="muted">/ ${ORG.reading?'File':ORG.tab==='settings'?'Settings':'Library'}</span></span><span class="original-top-status"><i></i>Billed to ${esc(o.name)}</span>${modeButton()}</header><main class="lx-main" data-key="org-${ORG.tab}-${ORG.view}-${ORG.reading||''}">${sideCollapsed&&!orgSuspended()?orgNav:''}${orgMainHTML()}</main></div></div>`;
-}
 function orgSuspendedHTML(){
   const o=curOrg();
   return `<section class="org-page org-suspended" data-org-page="suspended"><header class="original-workspace-heading"><div><span class="eyebrow">ORGANIZATION</span><h1>${esc(o.name)} is suspended</h1><p class="ws-lede">Citely has suspended this organization, so its files cannot be opened for now. You can leave it, or wait for the suspension to be lifted. Questions? Write to <a href="mailto:hello@citelyapp.tech">hello@citelyapp.tech</a>.</p></div></header>${orgCan('leave_organization').allowed&&!orgIsOwner()?'<div class="org-leave"><button class="button danger" data-org-leave>Leave organization</button></div>':''}</section>`;
 }
 function orgMainHTML(){
+  const {view}=ORG.ui;
   if(orgSuspended())return orgSuspendedHTML();
   if(ORG.reading)return orgReaderHTML();
-  if(ORG.tab==='settings')return orgSettingsHTML();
+  if(view==='settings')return orgSettingsHTML();
+  if(view==='citations'||view==='team')return comingSoonHTML(view);
   if(ORG.libState==='failed')return `<section class="org-page" data-org-page="library"><div class="org-failed" role="alert"><p>The library could not be loaded.</p><button class="button" data-org-retry>Try again</button></div></section>`;
-  return orgLibraryHTML();
+  if(ORG.libState==='loading')return '<p class="org-muted" role="status">Loading library…</p>';
+  const page=view==='home'?'library':view;
+  const content=view==='overview'?overviewHTML():view==='folders'?foldersHTML():view==='collections'?collectionsHTML():filesHTML();
+  return `<section class="org-page org-library-page" data-org-page="${page}">${content}</section>`;
 }
 const orgDate=iso=>{const t=Date.parse(iso);return Number.isNaN(t)?'':new Date(t).toLocaleDateString([],{day:'numeric',month:'short',year:'numeric'})};
 function orgAvatar(by){const k=orgKit();return `<span class="org-av" style="--c:${k.colourOf(by?.id)}" aria-hidden="true">${by&&!by.former&&(by.name||by.email)?esc(k.initialsOf(by.name||by.email)):'–'}</span>`}
 function orgLimit(key){return ORG.allow?.[key]?.limit}
 function orgUploadBlock(){
   const up=orgCan('upload');if(!up.allowed)return up.reason||'Only editors and the owner can upload.';
-  const lim=orgLimit('documents');if(lim&&(ORG.lib||[]).length+ORG.uploads.filter(u=>u.state==='reading').length>=lim)return `This organization holds ${lim} documents. Delete one to add another.`;
-  return null;
+  const lim=orgLimit('documents');if(lim&&(ORG.lib||[]).length+orgUploads().filter(u=>u.status==='Queued'||u.status==='Reading').length>=lim)return `This organization holds ${lim} documents. Delete one to add another.`;
+  return uploadBlock(ORG.allow)?.text||null;
 }
 function orgUploadHTML(){
   const why=orgUploadBlock();
@@ -116,20 +156,42 @@ function orgDeleteLock(d){return orgKit().deleteLock(orgCan('delete_document'),d
 function orgRowsHTML(withViewed){
   const k=orgKit(),owner=orgIsOwner(),viewed=withViewed&&owner;
   const head=`<div class="org-row org-head" role="row"><span>File</span><span>Uploaded by</span><span>Added</span><span>Status</span>${viewed?'<span>Last viewed (only you see this)</span>':''}<span></span></div>`;
-  const up=ORG.uploads.map(u=>`<div class="org-row uploading${u.state==='failed'?' failed':''}" style="--i:0"><span class="org-file"><span class="org-name">${esc(u.name)}</span></span><span class="org-by">You</span><span></span><span class="status">${u.state==='failed'?esc(u.error||'Failed'):'Reading'}</span>${viewed?'<span></span>':''}<span></span></div>`).join('');
+  const up=orgUploads().map(u=>`<div class="org-row uploading${u.status==='Failed'?' failed':''}" style="--i:0"><span class="org-file"><span class="org-name">${esc(u.name)}</span></span><span class="org-by">You</span><span></span><span class="status">${u.status==='Failed'?esc(u.uploadError||'Failed'):'Reading'}</span>${viewed?'<span></span>':''}<span></span></div>`).join('');
   const rows=(ORG.lib||[]).map((d,i)=>{
     const lock=orgDeleteLock(d),by=d.uploaded_by||{};
     return `<div class="org-row" data-doc-id="${esc(d.id)}" style="--i:${i+1}"><span class="org-file">${orgAvatar(by)}<button class="text-button org-name" data-org-open="${esc(d.id)}">${esc(d.filename)}</button></span><span class="org-by">${by.former||!by.email?'Former member':orgPersonHTML(by.name,by.email)}</span><span class="org-date">${esc(orgDate(d.ingested_at))}</span><span class="status">Ready</span>${viewed?`<span class="org-viewed">${esc(k.viewedText(d.last_viewed_at,d.last_viewer_name||d.last_viewer))}</span>`:''}<span class="org-act">${lock.allowed?`<button class="text-button danger" data-org-delete="${esc(d.id)}" aria-label="Delete ${esc(d.filename)}">${ico('trash')}Delete</button>`:`<span class="row-lock">${ico('lock')}<span>${esc(lock.reason)}</span></span>`}</span></div>`}).join('');
   return head+up+rows;
 }
-function orgLibraryHTML(){
+function orgArrangeAttrs(){
+  return ORG.active&&!orgCan('organize').allowed?'disabled aria-describedby="org-organize-why"':'';
+}
+function orgArrangeNote(){
+  return orgArrangeAttrs()?`<p class="blocked-note" id="org-organize-why" role="status">${ico('lock')}<span>${esc(orgCan('organize').reason)}</span></p>`:'';
+}
+function orgBulkDeleteAttrs(selection){
+  if(!ORG.active)return '';
+  const blocked=orgSpace().docs.filter(d=>selection.has(d.id)).map(d=>orgDeleteLock(d.activity||{}));
+  return blocked.length&&blocked.every(d=>!d.allowed)?`disabled title="${esc(blocked[0].reason)}"`:'';
+}
+function orgColumnsHTML(d){
+  const owner=orgCan('view_activity').allowed;
+  if(!d)return `<span>Uploaded by</span>${owner?'<span>Last viewed (only you see this)</span>':''}`;
+  const a=d.activity,by=a?.uploaded_by;
+  return `<span class="org-by">${by?orgAvatar(by):''}<span>${by?(by.former||!by.email?'Former member':orgPersonHTML(by.name,by.email)):'—'}</span></span>${owner?`<span class="org-viewed">${esc(a?orgKit().viewedText(a.last_viewed_at,a.last_viewer_name||a.last_viewer):'—')}</span>`:''}`;
+}
+function orgRowDeleteHTML(d){
+  if(d.status!=='Ready')return '';
+  const lock=orgDeleteLock(d.activity||{});
+  return lock.allowed?`<button class="icon-button row-delete" data-org-delete="${esc(d.id)}" aria-label="Delete ${esc(d.name)}" title="Delete ${esc(d.name)}">${ico('trash')}</button>`:`<span class="row-lock">${ico('lock')}<span>${esc(lock.reason)}</span></span>`;
+}
+function orgLibraryHeading(title){
   const o=curOrg(),del=orgCan('delete_document'),n=(ORG.lib||[]).length,lim=orgLimit('documents');
   const note=del.allowed?(del.reason||'You can delete any file.'):(del.reason||'');
-  const empty=!n&&!ORG.uploads.length;
-  const body=empty?`<div class="org-empty"><h2>No documents yet</h2><p>${orgCan('upload').allowed?'Upload the first file to share it with everyone here.':'Nothing has been uploaded yet.'}</p>${orgCan('upload').allowed&&!orgUploadBlock()?`<button class="button primary" data-org-upload>${ico('upload')}Upload files</button>`:''}</div>`:`<div class="org-table" data-cols="${orgIsOwner()?6:5}" role="table">${orgRowsHTML(true)}</div>`;
-  return `<section class="org-page" data-org-page="library"><header class="original-workspace-heading"><div><span class="eyebrow">ORGANIZATION</span><h1>${esc(o.name)} library</h1><p class="ws-lede">Everyone here can read these files. ${esc(note)} Asking and the group chat come next.</p></div><div class="original-heading-actions">${orgUploadHTML()}</div></header>
- <div class="org-chips"><span class="org-chip">${lim?`${n} of ${lim} documents`:`${n} ${n===1?'document':'documents'}`}</span>${orgIsOwner()?'<span class="org-chip owner">You are the owner</span>':`<span class="org-chip">${esc(orgKit().roleWord(o.role))}</span>`}</div>
- <div class="org-panel">${body}</div><input type="file" id="org-upload-input" hidden multiple accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.csv,.txt,.md"></section>`;
+  return workspaceHeading(title||o.name+' library','ORGANIZATION',`Everyone here can read these files. ${esc(note)} Asking and the group chat come next.`)+
+  `<div class="org-chips"><span class="org-chip">${lim?`${n} of ${lim} documents`:`${n} ${n===1?'document':'documents'}`}</span>${orgIsOwner()?'<span class="org-chip owner">You are the owner</span>':`<span class="org-chip">${esc(orgKit().roleWord(o.role))}</span>`}</div>`;
+}
+function orgEmptyHTML(){
+  return `<div class="empty lx-empty org-empty">${emptyMark()}<h3>No documents yet</h3><p>${orgCan('upload').allowed?'Upload the first file to share it with everyone here.':'Nothing has been uploaded yet.'}</p>${orgUploadBlock()?'':'<button class="button primary" data-org-upload>Upload files</button>'}</div>`;
 }
 function orgReaderHTML(){
   const d=(ORG.lib||[]).find(x=>x.id===ORG.reading);
@@ -182,11 +244,15 @@ function orgMembersHTML(){
 }
 
 // ---- actions ----
+function orgModal(title,body){
+  modal(title,body);
+  $('#modal').classList.add('org-dialog');
+}
 function orgFail(e){toast(e?.message||'That did not work. Try again.')}
 async function orgRefreshMembers(){await orgLoadMembers();render()}
 function orgCreateModal(keep={}){
   const m=$('#modal');
-  modal('Create an organization',`<form id="org-create-form" novalidate><p class="modal-description">An organization is a shared library for you and up to 5 people you invite. You will be its owner.</p><label class="field" for="org-name-input">Name</label><input id="org-name-input" maxlength="40" autocomplete="off" required value="${esc(keep.name||'')}" ${keep.error?'aria-invalid="true" aria-describedby="org-create-error"':''}><p class="form-error" id="org-create-error" role="alert">${esc(keep.error||'')}</p>${keep.upgrade?'<button type="button" class="text-button" data-upgrade="organization">See Plus</button>':''}<button class="button primary" type="submit">Create organization</button></form>`);
+  orgModal('Create an organization',`<form id="org-create-form" novalidate><p class="modal-description">An organization is a shared library for you and up to 5 people you invite. You will be its owner.</p><label class="field" for="org-name-input">Name</label><input id="org-name-input" maxlength="40" autocomplete="off" required value="${esc(keep.name||'')}" ${keep.error?'aria-invalid="true" aria-describedby="org-create-error"':''}><p class="form-error" id="org-create-error" role="alert">${esc(keep.error||'')}</p>${keep.upgrade?'<button type="button" class="text-button" data-upgrade="organization">See Plus</button>':''}<button class="button primary" type="submit">Create organization</button></form>`);
   m.addEventListener('close',()=>$('[data-menu="ws"]')?.focus(),{once:true});
   $('#org-name-input').focus();
   $('#org-create-form').onsubmit=async e=>{e.preventDefault();
@@ -215,7 +281,7 @@ async function orgAccept(id){
     }catch(e){
       loader?.cancel();menu=null;
       const o=orgKit().invitationOutcome(e?.code,e?.message);
-      modal(o.title,`<p class="modal-description">${esc(o.text)}</p>`);
+      orgModal(o.title,`<p class="modal-description">${esc(o.text)}</p>`);
       await orgLoad();render();
     }});
 }
@@ -226,45 +292,95 @@ async function orgDecline(id){
     catch(e){orgFail(e)}});
 }
 async function orgOpen(id){
-  ORG.reading=id;ORG.readText=null;render();
-  try{const pages=await window.CitelyAPI.loadPages(id);if(ORG.reading===id){ORG.readText={pages};render()}}
-  catch(e){if(await orgGone(e))return;if(ORG.reading===id){ORG.readText={failed:e?.message||'This file could not be opened.'};render()}}
-}
-async function orgUpload(files){
-  const orgId=ORG.id;
-  for(const file of files){
-    const u={id:uid(),name:file.name,state:'reading'};ORG.uploads.push(u);render();
-    try{
-      const ctl=new AbortController();
-      const job=await window.CitelyAPI.startUpload(file,ctl.signal,u.id,undefined,undefined,orgId);
-      await window.CitelyAPI.pollUpload(job,{signal:ctl.signal,workspace:orgId,interval:1000});
-      if(ORG.id!==orgId)return;
-      ORG.uploads=ORG.uploads.filter(x=>x!==u);await orgLoadLibrary();await orgLoadAllow();render();toast(`${file.name} is ready.`);
-    }catch(e){
-      if(ORG.id!==orgId)return;
-      if(await orgGone(e))return;
-      u.state='failed';u.error=e?.message||'Failed';render();toast(u.error);
-      setTimeout(()=>{ORG.uploads=ORG.uploads.filter(x=>x!==u);if(ORG.id===orgId)render()},6000);
-    }
+  if(!ORG.lib?.some(d=>d.id===id))return;
+  const ui=ORG.ui,view={id};
+  noteOpened(id);ORG.reading=id;ORG.readText=null;ORG.readerRequest=view;render();
+  try{
+    const pages=await window.CitelyAPI.loadPages(id,undefined,ORG.id);
+    if(ORG.ui===ui&&ORG.readerRequest===view&&ORG.reading===id){ORG.readText={pages};render()}
+  }catch(e){
+    if(ORG.ui!==ui||ORG.readerRequest!==view||ORG.reading!==id)return;
+    if(await orgGone(e))return;
+    ORG.readText={failed:e?.message||'This file could not be opened.'};render();
   }
 }
-function orgDeleteDocModal(id){
-  const d=(ORG.lib||[]).find(x=>x.id===id);if(!d)return;
-  modal('Delete this file?',`<p class="modal-description">${esc(d.filename)} will be removed for everyone in ${esc(curOrg().name)}. This cannot be undone.</p><button class="button danger" id="org-doc-delete-confirm">Delete file</button>`);
-  $('#org-doc-delete-confirm').onclick=()=>orgOnce('delete-'+id,async()=>{
-    try{await window.CitelyAPI.deleteDocument(id);$('#modal').close();await orgLoadLibrary();await orgLoadAllow();render();toast('File deleted.')}
-    catch(e){$('#modal').close();if(await orgGone(e))return;orgFail(e);await orgLoadLibrary();render()}});
+async function orgUpload(files){
+  const blocked=orgUploadBlock();
+  if(blocked){toast(blocked);return}
+  const {folderId:folder,collectionId:collection}=ORG.ui;
+  const workspace=ORG.id,spaceId=orgSpace().id,uploads=orgUploads(workspace);
+  const queued=files.map(file=>({id:uid(),name:file.name,status:'Queued',file,folder,collection,spaceId,orgId:workspace,job:null,uploadError:null}));
+  uploads.push(...queued);render();
+  for(const upload of queued)await orgRunUpload(upload);
+}
+async function orgRunUpload(upload){
+  const workspace=upload.orgId,active=()=>ORG.id===workspace;
+  return orgOnce('upload-'+upload.id,async()=>{
+    upload.status='Reading';upload.uploadError=null;if(active())render();
+    try{
+      const signal=new AbortController().signal;
+      if(!upload.job){
+        upload.job=upload.file.sampleId
+          ?await window.CitelyAPI.startSample(upload.file.sampleId,signal,upload.id,undefined,workspace)
+          :await window.CitelyAPI.startUpload(upload.file,signal,upload.id,undefined,{spaceId:upload.spaceId,folderId:upload.folder},workspace);
+      }
+      const result=await window.CitelyAPI.pollUpload(upload.job,{signal,workspace,interval:1000,
+        onStatus:job=>{if(job.status==='failed')upload.job=null}});
+      if(upload.file.sampleId&&upload.folder)await window.CitelyAPI.moveDocuments(upload.spaceId,upload.folder,[result.document_id],workspace);
+      if(upload.collection)await window.CitelyAPI.addToCollection(upload.collection,[result.document_id],workspace);
+      const uploads=orgUploads(workspace);
+      uploads.splice(uploads.indexOf(upload),1);
+      if(active()){
+        await Promise.all([orgLoadLibrary({loading:false}),orgLoadAllow()]);
+        if(active()){render();toast(`${upload.name} is ready.`)}
+      }
+    }catch(e){
+      upload.status='Failed';upload.uploadError=e?.message||'Upload failed. Try again.';
+      if(!active())return;
+      if(e?.status===404){await orgLoadLibrary({loading:false});if(!active())return}
+      render();toast(upload.uploadError);
+    }
+  });
+}
+function orgRetryUpload(id){
+  const upload=orgUploads().find(u=>u.id===id);
+  if(upload)void orgRunUpload(upload);
+}
+function orgDeleteDocsModal(ids){
+  const docs=(ORG.lib||[]).filter(d=>ids.includes(d.id)),allowed=docs.filter(d=>orgDeleteLock(d).allowed);
+  if(!allowed.length)return;
+  const id=ORG.id,ui=ORG.ui,single=allowed.length===1;
+  const locked=docs.filter(d=>!orgDeleteLock(d).allowed);
+  modal(single?'Delete this file?':`Delete ${allowed.length} files?`,`<p class="modal-description">${single?esc(allowed[0].filename):'These files'} will be removed for everyone in ${esc(curOrg().name)}. This cannot be undone.</p>${single?'':`<ul class="delete-list">${allowed.map(d=>`<li>${esc(d.filename)}</li>`).join('')}</ul>`}${locked.length?`<p class="row-lock">${ico('lock')}<span>${locked.length} selected ${locked.length===1?'file stays':'files stay'}. ${esc(orgDeleteLock(locked[0]).reason)}</span></p>`:''}<p class="form-error" id="org-doc-delete-error" role="alert"></p><div class="inline-actions"><button class="button" type="button" data-org-delete-cancel>Cancel</button><button class="button danger" id="org-doc-delete-confirm">${single?'Delete file':'Delete files'}</button></div>`);
+  const confirm=$('#org-doc-delete-confirm'),error=$('#org-doc-delete-error');
+  $('[data-org-delete-cancel]').onclick=()=>$('#modal').close();
+  confirm.onclick=()=>orgOnce('delete-docs:'+id,async()=>{
+    confirm.disabled=true;
+    const failed=[];let removed=0;
+    for(const d of allowed){
+      try{await window.CitelyAPI.deleteDocument(d.id,id);ui.selection.delete(d.id);removed++}
+      catch(e){failed.push(`${d.filename}: ${e?.message||'Could not be deleted'}`)}
+    }
+    if(ORG.ui!==ui)return;
+    await Promise.all([orgLoadLibrary({loading:false}),orgLoadAllow()]);
+    if(ORG.ui!==ui){$('#modal').close();return}
+    if(!failed.length){$('#modal').close();render();toast(removed===1?'File deleted.':`${removed} files deleted.`);return}
+    confirm.disabled=false;error.textContent=failed.join(' · ');render();
+    const remaining=new Set((ORG.lib||[]).map(d=>d.id));
+    for(let i=allowed.length-1;i>=0;i--)if(!remaining.has(allowed[i].id))allowed.splice(i,1);
+    if(!allowed.length)confirm.disabled=true;
+  });
 }
 function orgRemoveModal(userId){
   const x=ORG.members?.members.find(m=>m.id===userId);if(!x)return;
-  modal('Remove this person?',`<p class="modal-description">${esc(x.email)} loses access to ${esc(curOrg().name)} at once. Their files stay in the library as “Former member”.</p><button class="button danger" id="org-remove-confirm">Remove</button>`);
+  orgModal('Remove this person?',`<p class="modal-description">${esc(x.email)} loses access to ${esc(curOrg().name)} at once. Their files stay in the library as “Former member”.</p><button class="button danger" id="org-remove-confirm">Remove</button>`);
   $('#org-remove-confirm').onclick=()=>orgOnce('remove-'+userId,async()=>{
     try{await orgApi().removeMember(ORG.id,userId);$('#modal').close();await orgLoadMembers();await orgLoadAllow();render();toast(`${x.email} was removed.`)}
     catch(e){$('#modal').close();if(await orgGone(e))return;orgFail(e);await orgRefreshMembers()}});
 }
 function orgLeaveModal(){
   const o=curOrg();
-  modal('Leave this organization?',`<p class="modal-description">You lose access to ${esc(o.name)} at once. The owner can invite you again.</p><p class="form-error" id="org-leave-error" role="alert"></p><button class="button danger" id="org-leave-confirm">Leave organization</button>`);
+  orgModal('Leave this organization?',`<p class="modal-description">You lose access to ${esc(o.name)} at once. The owner can invite you again.</p><p class="form-error" id="org-leave-error" role="alert"></p><button class="button danger" id="org-leave-confirm">Leave organization</button>`);
   $('#org-leave-confirm').onclick=()=>orgOnce('leave',async()=>{
     $('#modal').close();
     const loader=window.CitelyAPI.loader?.show?.('workspace');
@@ -277,7 +393,7 @@ function orgLeaveModalError(o,e){
 }
 function orgDeleteOrgModal(){
   const o=curOrg();
-  modal('Delete this organization?',`<p class="modal-description">This removes ${esc(o.name)}, every file in it and every membership. It cannot be undone. Type the name to confirm.</p><label class="field" for="org-delete-input">Organization name</label><input id="org-delete-input" autocomplete="off" placeholder="${esc(o.name)}"><p class="form-error" id="org-delete-error" role="alert"></p><button class="button danger" id="org-delete-confirm" disabled>Delete organization</button>`);
+  orgModal('Delete this organization?',`<p class="modal-description">This removes ${esc(o.name)}, every file in it and every membership. It cannot be undone. Type the name to confirm.</p><label class="field" for="org-delete-input">Organization name</label><input id="org-delete-input" autocomplete="off" placeholder="${esc(o.name)}"><p class="form-error" id="org-delete-error" role="alert"></p><button class="button danger" id="org-delete-confirm" disabled>Delete organization</button>`);
   const input=$('#org-delete-input'),go=$('#org-delete-confirm');
   input.oninput=()=>{go.disabled=input.value!==o.name};
   go.onclick=()=>orgOnce('delete-org',async()=>{
@@ -302,16 +418,14 @@ function bindOrg(){
   $$('[data-close-menus]').forEach(b=>b.onclick=()=>{menu=null;render()});
   $$('[data-theme-choice]').forEach(b=>b.onclick=()=>setThemeChoice(b.dataset.themeChoice));
   $$('[data-create-org]').forEach(b=>b.onclick=()=>{menu=null;render();orgCreateModal()});
-  $$('[data-switch]').forEach(b=>b.onclick=()=>void orgOnce('switch',()=>orgPageChange(async()=>{orgLeaveView();currentSpace=b.dataset.switch||currentSpace;collectionId=null;folderId=null;filePlace='all';selection.clear();query='';view='home'})));
-  $$('[data-org-tab]').forEach(b=>b.onclick=()=>{ORG.tab=b.dataset.orgTab;ORG.reading=null;if(ORG.tab==='settings'&&ORG.view==='members'&&!ORG.members)void orgLoadMembers().then(render);render()});
+  $$('[data-switch]').forEach(b=>b.onclick=()=>void orgOnce('switch',()=>orgPageChange(async()=>{orgLeaveView();currentSpace=b.dataset.switch||currentSpace;Object.assign(personalLibraryUI,{collectionId:null,folderId:null,filePlace:'all',query:'',view:'home'});personalLibraryUI.selection.clear()})));
   $$('[data-org-view]').forEach(b=>b.onclick=async()=>{ORG.view=b.dataset.orgView;render();if(ORG.view==='members'){await orgLoadMembers();render()}});
   $$('[data-org-retry]').forEach(b=>b.onclick=()=>void orgOnce('library',async()=>{ORG.libState='loading';await Promise.all([orgLoadLibrary(),orgLoadAllow()]);render()}));
   $$('[data-org-members-retry]').forEach(b=>b.onclick=()=>void orgRefreshMembers());
-  $$('[data-org-upload]').forEach(b=>b.onclick=()=>$('#org-upload-input')?.click());
-  const input=$('#org-upload-input');if(input)input.onchange=()=>{const files=[...input.files];input.value='';if(files.length)void orgUpload(files)};
+  $$('[data-org-upload]').forEach(b=>b.onclick=uploadModal);
   $$('[data-org-open]').forEach(b=>b.onclick=()=>void orgOpen(b.dataset.orgOpen));
-  $$('[data-org-back]').forEach(b=>b.onclick=()=>{ORG.reading=null;ORG.readText=null;render()});
-  $$('[data-org-delete]').forEach(b=>b.onclick=()=>orgDeleteDocModal(b.dataset.orgDelete));
+  $$('[data-org-back]').forEach(b=>b.onclick=()=>{ORG.reading=null;ORG.readText=null;render();void orgLoadLibrary({loading:false}).then(render)});
+  $$('[data-org-delete]').forEach(b=>b.onclick=()=>orgDeleteDocsModal([b.dataset.orgDelete]));
   $$('[data-remove-member]').forEach(b=>b.onclick=()=>orgRemoveModal(b.dataset.removeMember));
   $$('[data-org-leave]').forEach(b=>b.onclick=orgLeaveModal);
   $$('[data-org-delete-open]').forEach(b=>b.onclick=orgDeleteOrgModal);

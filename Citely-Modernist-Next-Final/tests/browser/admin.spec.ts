@@ -275,6 +275,23 @@ test('an invited member sits in Pending review with its own label, can be approv
   await expect(drawer.getByRole('button', {name: 'Suspend'})).toHaveCount(0);
 });
 
+for (const width of [1440, 390]) for (const mode of ['light', 'dark']) {
+  test(`the invited member label fits at ${width}px in ${mode} mode`, async ({page}) => {
+    await page.setViewportSize({width, height: 900});
+    await page.addInitScript(mode => localStorage.setItem('citely-modernist-mode', mode), mode);
+    await adminApi(page, {invitedMember: true});
+    await signedIn(page);
+    await page.goto('admin/#this/pending');
+    const status = page.getByRole('row').filter({hasText: 'invited@example.org'}).locator('.adm-status');
+    await expect(status).toHaveText('Invited member: approval needed');
+    const icon = (await status.locator('i').boundingBox())!;
+    const label = (await status.locator('span').boundingBox())!;
+    expect(icon.width).toBeGreaterThanOrEqual(6);
+    expect(Math.abs(icon.y + icon.height / 2 - label.y - label.height / 2)).toBeLessThanOrEqual(2);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  });
+}
+
 test('an approved account: revoke browsers, send a reset link, suspend with a reason, delete only with the email typed', async ({page}) => {
   const api = await adminApi(page);
   await signedIn(page);

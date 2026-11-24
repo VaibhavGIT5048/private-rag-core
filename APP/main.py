@@ -2136,7 +2136,8 @@ def create_app() -> FastAPI:
         return store.status(workspace,document_id)
 
     @app.get("/documents/{document_id}/pages", response_model=list[DocumentPage], dependencies=[Depends(authorized('read_document', 'document', 'document_id'))])
-    def document_pages(request: Request, document_id: str, current_user=Depends(get_current_user)) -> list[DocumentPage]:
+    def document_pages(request: Request, document_id: str, preview: bool = False,
+                       current_user=Depends(get_current_user)) -> list[DocumentPage]:
         """Real extracted text, grouped by page, for the workspace preview.
 
         Reconstructed from the chunks already stored for retrieval, so it needs
@@ -2146,6 +2147,8 @@ def create_app() -> FastAPI:
         pages = service.get_document_pages(document_id, current_user["id"])
         if pages is None:
             raise HTTPException(status_code=404, detail="Document not found")
+        if preview:
+            return [DocumentPage(**page) for page in pages[:1]]
         try:
             db.record_document_view(document_id, current_user["id"])       # an organization file: the owner's "last viewed"
         except Exception:  # noqa: BLE001 — reading never fails because a view could not be recorded; logged and counted
