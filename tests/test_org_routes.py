@@ -265,6 +265,45 @@ class OddIdsAreNeverACrash(RouteBase):
 
 
 class TheLibraryRoutes(RouteBase):
+    def test_thumbnail_returns_the_first_page_without_counting_as_an_open(self):
+        org_id = self.make_org()
+        reader = self.person(1)
+        self.join(org_id, reader, "reader")
+        doc = db.create_document(self.owner["id"], "report.txt", pages=2, tenant_id=org_id)
+        self.service.get_document_pages.return_value = [
+            {"page": 1, "text": "First page"},
+            {"page": 2, "text": "Second page"},
+        ]
+
+        thumbnail = self.get(f"/documents/{doc}/pages?preview=true", reader, org=org_id)
+        self.assertEqual(thumbnail.status_code, 200, thumbnail.text)
+        self.assertEqual(thumbnail.json(), [{"page": 1, "text": "First page", "extraction_version": ""}])
+        library = f"/orgs/{org_id}/library"
+        self.assertIsNone(self.get(library, self.owner).json()["documents"][0]["last_viewer"])
+
+        reader_open = self.get(f"/documents/{doc}/pages", reader, org=org_id)
+        self.assertEqual(len(reader_open.json()), 2)
+        self.assertEqual(self.get(library, self.owner).json()["documents"][0]["last_viewer"], reader["email"])
+
+    def test_catalog_is_shared_inside_the_organization_and_edits_require_an_editor(self):
+        org_id = self.make_org()
+        editor, reader, outsider = (self.person(i) for i in (1, 2, 3))
+        self.join(org_id, editor)
+        self.join(org_id, reader, "reader")
+        doc = db.create_document(self.owner["id"], "report.txt", pages=2, tenant_id=org_id)
+        folder = {"id": "reports", "space_id": "org", "name": "Reports", "document_ids": [doc]}
+
+        self.assertEqual(self.post("/catalog/folders", reader, folder, org=org_id).status_code, 404)
+        result = self.post("/catalog/folders", editor, folder, org=org_id)
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(self.get("/catalog", outsider, org=org_id).status_code, 404)
+        for member in (self.owner, editor, reader):
+            result = self.get("/catalog", member, org=org_id)
+            self.assertEqual(result.status_code, 200, result.text)
+            space = result.json()["catalog"]["orgs"][0]["spaces"][0]
+            self.assertEqual([(item["id"], item["name"]) for item in space["folders"]], [("reports", "Reports")])
+            self.assertEqual([(item["id"], item["folder"]) for item in space["docs"]], [(doc, "reports")])
+
     def test_the_owner_sees_last_viewed_and_nobody_else_does(self):
         org_id = self.make_org()
         editor, reader = self.person(1), self.person(2)
