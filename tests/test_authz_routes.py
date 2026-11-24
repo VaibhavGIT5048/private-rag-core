@@ -28,6 +28,7 @@ ACCOUNT = {
     ("PUT", "/me/profile"),               # the person's own settings, the same in every workspace
     ("POST", "/me/sign-out-everywhere"), ("GET", "/me/trusted-browsers"), ("DELETE", "/me/trusted-browsers/{browser_id}"),
     ("GET", "/me/usage"), ("GET", "/samples"),
+    ("POST", "/orgs"), ("GET", "/me/workspaces"), ("GET", "/me/invitations"), ("POST", "/invitations/accept"), ("POST", "/invitations/decline"),     # organizations: the caller's own account
 }
 # The sensitive ones, pinned by hand so a wiring slip (a download guarded as a mere read) is caught.
 EXPECTED = {
@@ -99,7 +100,7 @@ class RouteCoverage(unittest.TestCase):
             self.assertLessEqual(len(found), 1, f"{method} {path}")
             for action, kind, param in found:
                 self.assertIn(action, authz.ACTIONS, f"{method} {path}")
-                self.assertIn(kind, (None, "document", "annotation", "job"), f"{method} {path}")
+                self.assertIn(kind, (None, "document", "annotation", "job", "organization"), f"{method} {path}")
                 if kind:
                     self.assertIn("{" + param + "}", path, f"{method} {path} names a resource it has no parameter for")
 

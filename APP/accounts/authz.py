@@ -99,6 +99,18 @@ def authorize(user_id: str, action: str, *, resource: Resource | None = None, te
     return Decision(True, tenant_id=tenant_id)
 
 
+def authorized_org(action: str, param: str = "org_id"):
+    """A route dependency for a route that names an organization in its path: the caller needs `action` there, else 404 (the same
+    answer for an organization that does not exist and one they are not in). It binds nothing: these routes read through named
+    functions in db.py. It carries what it declares so the route-coverage test can read it."""
+    async def dependency(request: Request, current_user=Depends(get_current_user)):
+        decision = await run_in_threadpool(authorize, current_user["id"], action, tenant_id=request.path_params[param])
+        if not decision.allowed:
+            raise HTTPException(status_code=404, detail="Not found")
+    dependency.__authz__ = (action, "organization", param)
+    return dependency
+
+
 def authorized(action: str, kind: str | None = None, param: str | None = None):
     """A route dependency: the route needs `action` in the workspace that owns the `kind` named by path parameter `param`,
     or, when it names no resource, in the workspace the request names with the X-Citely-Workspace header (the caller's own

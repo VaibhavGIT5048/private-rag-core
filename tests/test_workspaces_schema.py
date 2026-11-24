@@ -304,6 +304,7 @@ class ServiceModeIsEnteredOnlyWhereAllowed(unittest.TestCase):
                "create_org", "rename_org", "transition_org", "org_seats",     # personal organizations (Story A): the organization's state and memberships are gated tables, moved only by these
                "membership_join", "_membership_end", "membership_set_role",
                "resource_uploader", "issue_invitation", "accept_invitation", "revoke_invitation", "decline_invitation", "resend_invitation", "org_invitations", "my_invitations",     # invitations: a gated table
+               "record_document_view", "org_library", "my_workspaces", "org_members", "org_name", "orgs_due_for_purge", "purge_org", "purge_owned_orgs",     # the library, last viewed, and the purge (Story A)
                "workspace_summary",     # T3.2.5: a read-only join of one workspace's id, name, kind and plan name for GET /workspace/allowance, after the route authorized the request in that workspace
                "reserve_storage",
                "workspace_holdings"}  # workspace_holdings (T3.2.6b1): a read-only count of a workspace's documents, pages and live upload jobs; the jobs are private to each member, so the count needs service mode; two numbers come out. reserve_storage (T3.2.6): creates a team's storage row, which no member's own id names; the other storage moves run under the workspace rules. The ledger (T3.2.2); the one state mover, _ledger_move, runs inside their transactions; workspace_state reads workspaces.state (T3.2.4)
@@ -327,7 +328,7 @@ class ServiceModeIsEnteredOnlyWhereAllowed(unittest.TestCase):
             if path.name == "db.py":
                 continue
             text = path.read_text()
-            self.assertNotRegex(text, r"(INSERT INTO|UPDATE|DELETE FROM)\s+(workspaces|memberships|plans|entitlements|workspace_plans|model_rates|ledger_entries|platform_budget|platform_switches|key_rotations|alert_marks|org_invitations)\b", str(path))
+            self.assertNotRegex(text, r"(INSERT INTO|UPDATE|DELETE FROM)\s+(workspaces|memberships|plans|entitlements|workspace_plans|model_rates|ledger_entries|platform_budget|platform_switches|key_rotations|alert_marks|org_invitations|document_views)\b", str(path))
 
 
 if __name__ == "__main__":

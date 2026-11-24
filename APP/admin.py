@@ -280,6 +280,8 @@ def delete_account(user_id: str, body: DeleteAccount, request: Request, reason: 
     if body.confirm.strip().lower() != user["email"].lower():
         raise HTTPException(status_code=400, detail="Type the account's email address to confirm.")
     service = request.app.state.rag_service
+    from APP.accounts import orgs as org_jobs
+    org_jobs.purge_owned(user_id, service, actor=admin["id"])         # an organization this account owns goes first (its members lose it)
     removed = 0
     for doc in db.list_documents(user_id):
         if service.remove_document(doc["id"], user_id):

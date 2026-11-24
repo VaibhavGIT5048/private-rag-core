@@ -1,0 +1,73 @@
+"""Story A, step 7: the shared library (uploader on each file, last viewed for the owner only) and the guard against an upload that
+finishes after the organization was closed."""
+from datetime import datetime, timedelta, timezone
+
+from APP import db
+from tests.safety_helpers import owner_rows
+from tests.test_orgs import OrgBase
+
+
+class LibraryBase(OrgBase):
+    def setUp(self):
+        super().setUp()
+        self.org_id = self.org()
+        self.editor, self.reader = self.person(1), self.person(2)
+        db.membership_join(self.org_id, self.editor["id"], "editor", actor=self.owner["id"])
+        db.membership_join(self.org_id, self.reader["id"], "reader", actor=self.owner["id"])
+        self.doc = db.create_document(self.editor["id"], "report.pdf", pages=3, tenant_id=self.org_id)
+
+
+class TheLibrary(LibraryBase):
+    def test_each_file_names_who_uploaded_it_and_nothing_about_other_workspaces(self):
+        db.create_document(self.owner["id"], "personal.pdf", pages=1)                            # the owner's own workspace
+        rows = db.org_library(self.org_id)
+        self.assertEqual([r["filename"] for r in rows], ["report.pdf"])
+        self.assertEqual(rows[0]["uploaded_by"], {"id": self.editor["id"], "email": self.editor["email"], "former": False})
+        self.assertNotIn("last_viewed_at", rows[0])                                                # members never get view times
+
+    def test_the_owners_view_adds_when_and_by_whom_it_was_last_opened(self):
+        db.record_document_view(self.doc, self.reader["id"])
+        [row] = db.org_library(self.org_id, with_activity=True)
+        self.assertEqual(row["last_viewer"], self.reader["email"])
+        self.assertIsNotNone(row["last_viewed_at"])
+        self.assertEqual(db.org_library(self.org_id, with_activity=True)[0]["last_viewer"], self.reader["email"])
+
+    def test_a_file_never_opened_has_no_view(self):
+        [row] = db.org_library(self.org_id, with_activity=True)
+        self.assertEqual((row["last_viewed_at"], row["last_viewer"]), (None, None))
+
+    def test_views_are_recorded_for_organizations_only_and_a_burst_writes_once(self):
+        personal = db.create_document(self.owner["id"], "mine.pdf", pages=1)
+        db.record_document_view(personal, self.owner["id"])
+        self.assertEqual(owner_rows("SELECT COUNT(*) FROM document_views WHERE document_id = ?", (personal,)), [(0,)])
+        db.record_document_view(self.doc, self.reader["id"])
+        first = owner_rows("SELECT viewed_at FROM document_views WHERE document_id = ?", (self.doc,))[0][0]
+        db.record_document_view(self.doc, self.reader["id"])                                      # inside a minute: the row is not rewritten
+        self.assertEqual(owner_rows("SELECT viewed_at FROM document_views WHERE document_id = ?", (self.doc,))[0][0], first)
+        with db._connect(owner=True) as conn:
+            conn.execute("UPDATE document_views SET viewed_at = ? WHERE document_id = ?", (datetime.now(timezone.utc) - timedelta(minutes=5), self.doc))
+        db.record_document_view(self.doc, self.reader["id"])
+        self.assertGreater(owner_rows("SELECT viewed_at FROM document_views WHERE document_id = ?", (self.doc,))[0][0], first - timedelta(minutes=1))
+
+    def test_a_person_who_is_not_a_member_leaves_no_view(self):
+        db.record_document_view(self.doc, self.person(3)["id"])
+        self.assertEqual(owner_rows("SELECT COUNT(*) FROM document_views"), [(0,)])
+
+    def test_a_file_uploaded_after_the_organization_closed_is_refused_at_the_write(self):
+        db.transition_org(self.org_id, "close", actor=self.owner["id"])
+        with self.assertRaises(db.OrgError) as caught:
+            db.create_document(self.editor["id"], "late.pdf", pages=1, tenant_id=self.org_id)
+        self.assertEqual(caught.exception.code, "closed")
+        self.assertEqual(owner_rows("SELECT COUNT(*) FROM documents WHERE filename = 'late.pdf'"), [(0,)])
+        self.assertTrue(db.create_document(self.editor["id"], "mine.pdf", pages=1))             # a personal workspace is never affected
+
+
+class AMemberWhoseAccountIsDeleted(LibraryBase):
+    def test_their_uploads_stay_with_the_organization_as_a_former_members(self):
+        db.delete_user_rows(self.editor["id"])
+        [row] = db.org_library(self.org_id)
+        self.assertEqual(row["filename"], "report.pdf")
+        self.assertEqual(row["uploaded_by"], {"id": None, "email": None, "former": True})
+        self.assertEqual(owner_rows("SELECT owner_id FROM documents WHERE id = ?", (self.doc,)), [(self.owner["id"],)])     # the owner holds them now
+        self.assertIsNone(self.role_of(self.org_id, self.editor))
+        self.assertEqual(db.org_seats(self.org_id)["members"], 2)

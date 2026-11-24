@@ -38,7 +38,7 @@ from APP.security import environment as environment_guard
 from APP.parsers import ooxml_guard
 from APP.accounts import email_policy, presence, usage
 from APP.ops.health import DependencyMonitor
-from APP import catalog_api
+from APP import catalog_api, orgs_api
 from APP.accounts import allowance, authz, entitlements
 from APP.ai import azure_cost, credits, embedding_meter, gateway, meter
 from APP.accounts.authz import authorized
@@ -364,6 +364,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         collection_name=service.settings.qdrant_collection,
         collection_exists=app.state.collection_exists,
     )
+    from APP.accounts import orgs as org_jobs
+    org_jobs.REMOVER = service.purge_document_artifacts          # the purge of deleted organizations removes files and vectors through it
     activity.requests_counter.start(on_tick=alerts.tick)       # the once-a-minute budget and alert evaluation (APP/ops/alerts.py)
     # Tags documents uploaded before automatic tagging, once, in the background.
     from APP.categorize import backlog as categorize_backlog
@@ -2144,10 +2146,16 @@ def create_app() -> FastAPI:
         pages = service.get_document_pages(document_id, current_user["id"])
         if pages is None:
             raise HTTPException(status_code=404, detail="Document not found")
+        try:
+            db.record_document_view(document_id, current_user["id"])       # an organization file: the owner's "last viewed"
+        except Exception:  # noqa: BLE001 — reading never fails because a view could not be recorded; logged and counted
+            logger.exception("document_view_not_recorded", document_id=document_id)
+            metrics.incr("safety.evaluate_failed", where="document_view")
         return [DocumentPage(**p) for p in pages]
 
     app.include_router(admin_api.router)
     app.include_router(catalog_api.router)
+    app.include_router(orgs_api.router)
     return app
 
 

@@ -147,8 +147,10 @@ def tick(now: datetime | None = None) -> None:
     """The once-a-minute evaluation: the budget state and the three hourly alerts. One failing never stops the others."""
     from APP.ai import budget
     now = now or datetime.now(timezone.utc)
+    from APP.accounts import orgs
     for where, evaluate in (("budget", lambda: budget.evaluate(now)), ("site_spend", lambda: check_site_spend(now)),
-                            ("user_spend", lambda: check_user_spend(now)), ("signups", lambda: check_signups(now))):
+                            ("user_spend", lambda: check_user_spend(now)), ("signups", lambda: check_signups(now)),
+                            ("org_purge", orgs.purge_due)):
         try:
             evaluate()
         except Exception:  # noqa: BLE001 — see _failed

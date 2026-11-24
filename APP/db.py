@@ -226,6 +226,17 @@ CREATE TABLE IF NOT EXISTS alert_marks (
     PRIMARY KEY (kind, bucket)
 );
 
+-- Who opened which organization file and when (Story A): the owner's "last viewed". One row per (document, person), moved forward by
+-- record_document_view; gated like the other platform tables: members are never sent each other's view times.
+CREATE TABLE IF NOT EXISTS document_views (
+    workspace_id TEXT NOT NULL,
+    document_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    viewed_at TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (document_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_document_views_workspace ON document_views (workspace_id);
+
 -- Organization invitations (Story A): for ONE verified email, no token. The person finds it under their own invitations and accepts
 -- it by id. Gated (class GATED in APP/rls.py): only the named service-mode functions in db.py read or write it.
 CREATE TABLE IF NOT EXISTS org_invitations (
@@ -699,6 +710,8 @@ def _connect(owner: bool = False) -> Iterator[pg.Conn]:
 # one needs its own ALTER TABLE here. Failing with "duplicate column" is the
 # expected outcome once a database has already picked a migration up.
 _MIGRATIONS = (
+    "ALTER TABLE workspaces ADD COLUMN state_changed_at TIMESTAMPTZ",       # when an organization last moved: the purge waits an hour after closing
+    "ALTER TABLE documents ADD COLUMN uploader_label TEXT",                  # 'Former member' once the uploader's account is deleted (the row then belongs to the owner)
     # The pair a composite foreign key can point at (see _PG_CONSTRAINTS).
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_documents_id_owner ON documents(id, owner_id)",
     "ALTER TABLE users ADD COLUMN privacy_policy_version TEXT",
@@ -1119,8 +1132,8 @@ def create_org(user_id: str, name) -> str:
         if conn.execute("SELECT 1 FROM workspaces WHERE kind = 'org' AND created_by = ? AND state <> 'closed'", (user_id,)).fetchone():
             raise OrgError("already_owner", "You already own an organization.")
         org_id, now = _new_id(), _now()
-        conn.execute("INSERT INTO workspaces (id, kind, name, state, created_by, created_at) VALUES (?, 'org', ?, 'active', ?, ?)",
-                     (org_id, name, user_id, now))      # the default_plan trigger gives it Free in this transaction; replaced just below
+        conn.execute("INSERT INTO workspaces (id, kind, name, state, created_by, created_at, state_changed_at) VALUES (?, 'org', ?, 'active', ?, ?, ?)",
+                     (org_id, name, user_id, now, datetime.now(timezone.utc)))      # the default_plan trigger gives it Free in this transaction; replaced just below
         conn.execute("UPDATE workspace_plans SET plan_id = 'organization', changed_at = ?, changed_by = ? WHERE workspace_id = ?",
                      (now, user_id, org_id))
         conn.execute("INSERT INTO memberships (workspace_id, user_id, role, state, invited_at, joined_at) VALUES (?, ?, 'owner', 'active', ?, ?)",
@@ -1152,7 +1165,8 @@ def transition_org(org_id: str, action: str, *, actor: str, reason: str | None =
         _service_in(conn)
         _org_row(conn, org_id)
         marks = ", ".join("?" for _ in starts)
-        moved = conn.execute(f"UPDATE workspaces SET state = ? WHERE id = ? AND kind = 'org' AND state IN ({marks})", (to, org_id, *starts)).rowcount == 1
+        moved = conn.execute(f"UPDATE workspaces SET state = ?, state_changed_at = ? WHERE id = ? AND kind = 'org' AND state IN ({marks})",
+                             (to, datetime.now(timezone.utc), org_id, *starts)).rowcount == 1
         if moved:
             if action == "close":          # nobody can accept an invitation to an organization that was deleted
                 conn.execute("UPDATE org_invitations SET state = 'revoked', decided_at = ?, decided_by = ? WHERE workspace_id = ? AND state = 'issued'",
@@ -1360,6 +1374,136 @@ def my_invitations(user_id: str) -> list[dict]:
             "LEFT JOIN users u ON u.id = i.invited_by "
             "WHERE i.email_canonical = me.email_canonical AND me.email_verified = 1 AND i.state = 'issued' AND i.expires_at > ? "
             "ORDER BY i.created_at", (user_id, datetime.now(timezone.utc))).fetchall()
+    return [dict(r) for r in rows]
+
+
+def record_document_view(document_id: str, user_id: str) -> None:
+    """The person opened this file: only for an organization's file and a member of that organization, and a burst writes once (the
+    row moves forward at most once a minute)."""
+    now = datetime.now(timezone.utc)
+    with _connect() as conn:
+        _service_in(conn)
+        conn.execute("INSERT INTO document_views (workspace_id, document_id, user_id, viewed_at) "
+                     "SELECT d.tenant_id, d.id, ?, ? FROM documents d JOIN workspaces w ON w.id = d.tenant_id AND w.kind = 'org' "
+                     "JOIN memberships m ON m.workspace_id = d.tenant_id AND m.user_id = ? AND m.state = 'active' WHERE d.id = ? "
+                     "ON CONFLICT (document_id, user_id) DO UPDATE SET viewed_at = EXCLUDED.viewed_at "
+                     "WHERE document_views.viewed_at < EXCLUDED.viewed_at - interval '60 seconds'", (user_id, now, user_id, document_id))
+
+
+def org_library(org_id: str, *, with_activity: bool = False) -> list[dict]:
+    """The files of an organization's library, newest first, each with who uploaded it ({"id", "email", "former"}; a deleted
+    uploader is {"id": None, "email": None, "former": True}). With `with_activity` (the owner's view only) also when it was last
+    opened and by whom. The caller has already been authorized for this workspace."""
+    with _connect() as conn:
+        _service_in(conn)
+        _org_row(conn, org_id)
+        rows = conn.execute(
+            "SELECT d.id, d.filename, d.ingested_at, d.pages, d.owner_id, d.uploader_label, u.email AS uploader_email, "
+            "lv.viewed_at AS last_viewed_at, lu.email AS last_viewer FROM documents d LEFT JOIN users u ON u.id = d.owner_id "
+            "LEFT JOIN LATERAL (SELECT v.user_id, v.viewed_at FROM document_views v WHERE v.document_id = d.id ORDER BY v.viewed_at DESC LIMIT 1) lv ON true "
+            "LEFT JOIN users lu ON lu.id = lv.user_id WHERE d.tenant_id = ? AND d.status = 'ready' ORDER BY d.ingested_at DESC", (org_id,)).fetchall()
+    out = []
+    for r in rows:
+        former = r["uploader_label"] is not None
+        item = {"id": r["id"], "filename": r["filename"], "ingested_at": r["ingested_at"], "pages": r["pages"],
+                "uploaded_by": {"id": None, "email": None, "former": True} if former else {"id": r["owner_id"], "email": r["uploader_email"], "former": False}}
+        if with_activity:
+            item.update(last_viewed_at=r["last_viewed_at"], last_viewer=r["last_viewer"])
+        out.append(item)
+    return out
+
+
+ORG_PURGE_AFTER_MINUTES = 60
+ORG_PURGE_LOCK_NS = 0x4F53
+_ORG_TENANT_TABLES = ("annotations", "chat_turns", "answer_cache", "notes", "user_state", "storage_reservations", "storage_ledger",
+                      "evidence_files", "extraction_cache", "extraction_charges", "ingest_jobs", "question_requests")
+
+
+def orgs_due_for_purge(limit: int = 3) -> list[str]:
+    """Closed organizations whose hour has passed, oldest first. Found by age, never by a sweep of "everything closed" at startup."""
+    with _connect() as conn:
+        _service_in(conn)
+        rows = conn.execute("SELECT id FROM workspaces WHERE kind = 'org' AND state = 'closed' AND state_changed_at < ? ORDER BY state_changed_at LIMIT ?",
+                            (datetime.now(timezone.utc) - timedelta(minutes=ORG_PURGE_AFTER_MINUTES), limit)).fetchall()
+    return [r["id"] for r in rows]
+
+
+def purge_org(org_id: str, remove_document) -> bool:
+    """Removes a closed organization and everything in it, keeping the spend history (ledger rows have no foreign key). First
+    `remove_document(document_id)` for each file (the caller's idempotent removal of its vectors and files, outside this database;
+    if it raises nothing has been deleted and the job runs again), then every row of the organization in ONE transaction under an
+    advisory lock, so two purges do the work once. True when this call purged it; False when it was already gone or another purge
+    is running. OrgError("not_closed") for an organization that is still open."""
+    with _connect() as conn:
+        _service_in(conn)
+        row = conn.execute("SELECT state FROM workspaces WHERE id = ? AND kind = 'org'", (org_id,)).fetchone()
+        if row is None:
+            return False
+        if row["state"] != "closed":
+            raise OrgError("not_closed", "Only a deleted organization is purged.")
+        doc_ids = [r["id"] for r in conn.execute("SELECT id FROM documents WHERE tenant_id = ?", (org_id,)).fetchall()]
+    for doc_id in doc_ids:
+        remove_document(doc_id)
+    with _connect() as conn:
+        _service_in(conn)
+        if not conn.execute("SELECT pg_try_advisory_xact_lock(?, hashtext(?))", (ORG_PURGE_LOCK_NS, org_id)).fetchone()[0]:
+            return False
+        if conn.execute("SELECT 1 FROM workspaces WHERE id = ? AND kind = 'org' AND state = 'closed'", (org_id,)).fetchone() is None:
+            return False
+        conn.execute("DELETE FROM note_revisions WHERE note_id IN (SELECT id FROM notes WHERE tenant_id = ?)", (org_id,))
+        for table in _PERSONAL_CATALOG_TABLES:
+            conn.execute(f"DELETE FROM {table} WHERE tenant_id = ?", (org_id,))
+        for table in _ORG_TENANT_TABLES:
+            conn.execute(f"DELETE FROM {table} WHERE tenant_id = ?", (org_id,))
+        conn.execute("DELETE FROM document_views WHERE workspace_id = ?", (org_id,))
+        conn.execute("DELETE FROM documents WHERE tenant_id = ?", (org_id,))
+        conn.execute("DELETE FROM org_invitations WHERE workspace_id = ?", (org_id,))
+        conn.execute("DELETE FROM memberships WHERE workspace_id = ?", (org_id,))
+        _delete_plan_rows(conn, org_id)
+        conn.execute("DELETE FROM workspaces WHERE id = ?", (org_id,))
+        _record_event_in(conn, "org.purged", detail={"org": org_id, "documents": len(doc_ids)})
+    return True
+
+
+def purge_owned_orgs(user_id: str, remove_document, *, actor: str) -> int:
+    """Before an account that owns an organization is deleted: closes each one it owns (if still open) and purges it at once,
+    ignoring the hour. Returns how many were purged."""
+    with _connect() as conn:
+        _service_in(conn)
+        owned = [r["id"] for r in conn.execute("SELECT id FROM workspaces WHERE kind = 'org' AND created_by = ?", (user_id,)).fetchall()]
+    purged = 0
+    for org_id in owned:
+        transition_org(org_id, "close", actor=actor, reason="the owner's account is being deleted")
+        purged += bool(purge_org(org_id, remove_document))
+    return purged
+
+
+def org_name(org_id: str) -> str | None:
+    """An organization's name, or None. Used for the invitation email."""
+    with _connect() as conn:
+        _service_in(conn)
+        row = conn.execute("SELECT name FROM workspaces WHERE id = ? AND kind = 'org'", (org_id,)).fetchone()
+    return row["name"] if row else None
+
+
+def my_workspaces(user_id: str) -> list[dict]:
+    """The organizations this person is an active member of (not closed), owner first: id, name, state, role. Their personal
+    workspace is not a row, so it is not listed here."""
+    with _connect() as conn:
+        _service_in(conn)
+        rows = conn.execute("SELECT w.id, w.name, w.state, m.role FROM memberships m JOIN workspaces w ON w.id = m.workspace_id AND w.kind = 'org' "
+                            "WHERE m.user_id = ? AND m.state = 'active' AND w.state <> 'closed' ORDER BY (m.role = 'owner') DESC, w.created_at",
+                            (user_id,)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def org_members(org_id: str) -> list[dict]:
+    """Everyone active in the organization: id, email, role and when they joined (the owner first). Members see each other by email."""
+    with _connect() as conn:
+        _service_in(conn)
+        _org_row(conn, org_id)
+        rows = conn.execute("SELECT u.id, u.email, m.role, m.joined_at FROM memberships m JOIN users u ON u.id = m.user_id "
+                            "WHERE m.workspace_id = ? AND m.state = 'active' ORDER BY (m.role = 'owner') DESC, m.joined_at", (org_id,)).fetchall()
     return [dict(r) for r in rows]
 
 
@@ -1736,13 +1880,19 @@ def reset_password_with_token(user_id: str, token_hash: str, new_password_hash: 
 
 def create_document(owner_id: str, filename: str, *, pages: int | None = None, status: str = "ready",
                     tenant_id: str | None = None) -> str:
-    """`owner_id` is the creator; the document belongs to `tenant_id`, else the bound workspace, else the creator's own."""
+    """`owner_id` is the creator; the document belongs to `tenant_id`, else the bound workspace, else the creator's own. Refused
+    (OrgError "closed") at the write itself when that workspace is an organization that is not active: an upload that finishes
+    after the organization was closed leaves nothing behind."""
     document_id = _new_id()
+    tenant = tenant_id or _ws(owner_id)
     with _connect() as conn:
-        conn.execute(
-            "INSERT INTO documents (id, owner_id, tenant_id, filename, ingested_at, pages, chunks, indexed_chunks, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (document_id, owner_id, tenant_id or _ws(owner_id), filename, _now(), pages, None, None, status),
-        )
+        inserted = conn.execute(
+            "INSERT INTO documents (id, owner_id, tenant_id, filename, ingested_at, pages, chunks, indexed_chunks, status) "
+            "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM workspaces w WHERE w.id = ? AND w.kind = 'org' AND w.state <> 'active')",
+            (document_id, owner_id, tenant, filename, _now(), pages, None, None, status, tenant),
+        ).rowcount
+    if inserted != 1:
+        raise OrgError("closed", "This organization was deleted.")
     return document_id
 
 
@@ -2122,6 +2272,7 @@ def delete_document(document_id: str, owner_id: str) -> bool:
         # Highlights anchor into this document's text; keeping them would leave
         # saved evidence pointing at a document that no longer exists.
         conn.execute("DELETE FROM annotations WHERE document_id = ? AND tenant_id = ?", (document_id, tenant))
+        conn.execute("DELETE FROM document_views WHERE document_id = ? AND workspace_id = ?", (document_id, tenant))     # no foreign key: removed with its file
         cur = conn.execute("DELETE FROM documents WHERE id = ? AND tenant_id = ?", (document_id, tenant))
         return cur.rowcount > 0
 
@@ -4238,6 +4389,14 @@ def delete_user_rows(user_id: str, audit: dict | None = None) -> None:
         conn.execute("DELETE FROM access_approvals WHERE email_canonical = ?", (canonical,))
         conn.execute("DELETE FROM email_links WHERE email_canonical = ?", (canonical,))
         _service_in(conn)
+        if conn.execute("SELECT 1 FROM workspaces WHERE kind = 'org' AND created_by = ?", (user_id,)).fetchone():
+            raise OrgError("owns_organization", "Delete or purge the organization this account owns first.")      # rolls the whole deletion back
+        # A member's uploads stay with the organization: the owner holds them, labelled as a former member's.
+        conn.execute("UPDATE documents SET uploader_label = 'Former member', owner_id = (SELECT w.created_by FROM workspaces w WHERE w.id = documents.tenant_id) "
+                     "WHERE owner_id = ? AND tenant_id IN (SELECT id FROM workspaces WHERE kind = 'org')", (user_id,))
+        conn.execute("DELETE FROM document_views WHERE user_id = ?", (user_id,))
+        conn.execute("UPDATE org_invitations SET state = 'revoked', decided_at = ?, decided_by = ? WHERE state = 'issued' "
+                     "AND email_canonical = (SELECT email_canonical FROM users WHERE id = ?)", (datetime.now(timezone.utc), user_id, user_id))
         conn.execute("DELETE FROM catalog_migration WHERE owner_id = ?", (user_id,))      # a gated table: written in service mode only
         conn.execute("DELETE FROM feedback_notices WHERE user_id = ?", (user_id,))     # a gated table, no feedback text in it
         conn.execute("DELETE FROM memberships WHERE user_id = ?", (user_id,))     # before the user (foreign key)
