@@ -138,6 +138,8 @@ PostgreSQL, one database per environment on the VM. Every row below is keyed by 
 | `platform_switches` | The kill switches that are on: which scope (all free usage, a plan, a feature, or one person's id), the admin's reason (never a document or a secret), who set it and when. A person's switch is deleted with the person. Written only by the server |
 | `key_rotations` | The date the owner recorded for the last rotation of each provider key, by the key's setting name (for example `AZURE_OPENAI_API_KEY`), and who recorded it. Never a key, never part of one. Written only by the server |
 | `alert_marks` | One row per alert email already claimed (the kind, such as `spend_spike`, and the clock hour or budget window), so one email is sent per kind per hour; deleted after 7 days. No person, no address, no text. Written only by the server |
+| `org_invitations` | One row per invitation to a personal organization: the organization, the invited email address (as typed and canonical), the role offered, who invited, its state (issued, accepted, expired, revoked) and times. No token: the invited person finds it by their own verified email. Nobody's request reads it; named functions in the server do. Deleted with the organization |
+| `document_views` | Who opened which file of a personal organization and when (one row per file and person, moved forward at most once a minute): the owner's "last viewed". No text. Only the owner is sent it. Deleted with the file or the organization |
 | `evidence_files` | One row per document with page images |
 | `evidence_regions` | Page regions and their saved image paths |
 | `evidence_inventoried` | Which documents had their pictures inventoried (a marker, no content) |

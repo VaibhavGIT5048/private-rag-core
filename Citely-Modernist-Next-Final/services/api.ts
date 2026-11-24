@@ -40,8 +40,10 @@ export class ApiError extends Error {
   readonly limit: string | null
   /** The refusal body of story 3.2: which limit (`limit_key`), how long to wait, when it resets. Null when the server sent none. */
   readonly refusal: Refusal | null
+  /** The stable `code` of a refused organization move ("already_owner", "org_full", …); null when the server sent none. */
+  readonly code: string | null
 
-  constructor(status: number | null, detail: string, requestId: string | null, limit: string | null = null, refusal: Refusal | null = null) {
+  constructor(status: number | null, detail: string, requestId: string | null, limit: string | null = null, refusal: Refusal | null = null, code: string | null = null) {
     super(detail)
     this.name = 'ApiError'
     this.status = status
@@ -49,6 +51,7 @@ export class ApiError extends Error {
     this.requestId = requestId
     this.limit = limit
     this.refusal = refusal
+    this.code = code
   }
 
   /** 404 from /query means the document has no index yet — an empty state, not an error. */
@@ -245,7 +248,8 @@ function failFrom(response: Response, payload: unknown, opts: { skipAuthRedirect
     typeof bodyRecord.detail === 'string'
       ? bodyRecord.detail
       : `HTTP ${response.status} ${response.statusText}`.trim()
-  throw new ApiError(response.status, detail, bodyRequestId ?? headerRequestId, response.headers.get('X-Citely-Limit'), refusalFrom(payload))
+  throw new ApiError(response.status, detail, bodyRequestId ?? headerRequestId, response.headers.get('X-Citely-Limit'), refusalFrom(payload),
+    typeof bodyRecord.code === 'string' ? bodyRecord.code : null)
 }
 
 /** Bearer token on every authenticated route. Replaces the old X-Api-Key
@@ -468,7 +472,7 @@ export function resendLoginCode(ticket: string) {
 
 /** Who this session is, as the server knows it now: the only source for identity, status and policy acceptance. */
 export function getMe() {
-  return request<{ id: string; email: string; status: AccountStatus; is_admin: boolean; privacy_policy_accepted: boolean;
+  return request<{ id: string; email: string; name: string | null; status: AccountStatus; is_admin: boolean; privacy_policy_accepted: boolean;
     privacy_policy_version: string; accepted_privacy_policy_version: string | null }>(ROUTES.me, {
     headers: authHeaders(),
     timeout: TIMEOUTS.auth,
@@ -758,3 +762,40 @@ export async function queryStream(documentId: string, question: string, topK: nu
     progress.signal?.removeEventListener('abort', stop)
   }
 }
+
+// ---------------------------------------------------------------------------
+// Organizations (Story A; docs/EPIC3-ORG-STORY-A-DESIGN.md, section 10). The path names the organization, so none of these send
+// X-Citely-Workspace. A refusal carries `code` (ApiError.code); a route the caller may not use answers 404.
+// ---------------------------------------------------------------------------
+
+export type OrgRole = 'owner' | 'editor' | 'reader'
+export type OrgAction = { allowed: boolean; reason: string | null }
+export type MyWorkspace = { id: string; name: string; kind: 'personal' | 'org'; role: OrgRole; state: string; actions: Record<string, OrgAction> }
+export type InvitationForMe = { id: string; org_name: string; invited_by: string | null; invited_by_name?: string | null; role: 'editor' | 'reader'; expires_at: string }
+export type OrgMember = { id: string; email: string; name: string | null; role: OrgRole; joined_at: string }
+export type OrgInvitation = { id: string; email: string; role: 'editor' | 'reader'; created_at: string; expires_at: string }
+export type OrgSeats = { members: number; invitations: number; used: number; limit: number }
+export type OrgDocument = { id: string; filename: string; ingested_at: string; pages: number; uploaded_by: { id: string | null; email: string | null; name: string | null; former: boolean }; last_viewed_at?: string | null; last_viewer?: string | null; last_viewer_name?: string | null }
+
+const orgCall = <T>(method: string, path: string, value?: unknown, signal?: AbortSignal) => request<T>(path, {
+  method, headers: authHeaders(value === undefined ? undefined : jsonHeaders), body: value === undefined ? undefined : JSON.stringify(value), timeout: TIMEOUTS.health, signal,
+})
+const org = (id: string) => '/orgs/' + encodeURIComponent(id)
+
+export const listMyWorkspaces = (signal?: AbortSignal) => orgCall<{ workspaces: MyWorkspace[]; invitations: InvitationForMe[] }>('GET', '/me/workspaces', undefined, signal)
+/** The person's own name (never the email). An empty name clears it. */
+export const setMyName = (name: string | null) => orgCall<{ name: string | null }>('PATCH', '/me/name', { name })
+export const listMyInvitations = (signal?: AbortSignal) => orgCall<{ invitations: InvitationForMe[] }>('GET', '/me/invitations', undefined, signal)
+export const createOrg = (name: string) => orgCall<{ id: string; name: string }>('POST', '/orgs', { name })
+export const acceptInvitation = (id: string) => orgCall<{ org_id: string }>('POST', '/invitations/accept', { id })
+export const declineInvitation = (id: string) => orgCall<{ declined: boolean }>('POST', '/invitations/decline', { id })
+export const renameOrg = (id: string, name: string) => orgCall<{ name: string }>('PATCH', org(id), { name })
+export const deleteOrg = (id: string, confirm: string) => orgCall<{ deleted: boolean }>('DELETE', org(id), { confirm })
+export const leaveOrg = (id: string) => orgCall<{ left: boolean }>('POST', org(id) + '/leave')
+export const orgMembers = (id: string, signal?: AbortSignal) => orgCall<{ members: OrgMember[]; invitations?: OrgInvitation[]; seats?: OrgSeats }>('GET', org(id) + '/members', undefined, signal)
+export const setMemberRole = (id: string, userId: string, role: 'editor' | 'reader') => orgCall<{ role: string }>('PATCH', org(id) + '/members/' + encodeURIComponent(userId), { role })
+export const removeMember = (id: string, userId: string) => orgCall<{ removed: boolean }>('DELETE', org(id) + '/members/' + encodeURIComponent(userId))
+export const inviteMember = (id: string, email: string, role: 'editor' | 'reader') => orgCall<{ id: string; email: string; role: string; expires_at: string; emailed: boolean }>('POST', org(id) + '/invitations', { email, role })
+export const resendInvitation = (id: string, invitationId: string) => orgCall<{ resent: boolean; emailed: boolean }>('POST', org(id) + '/invitations/' + encodeURIComponent(invitationId) + '/resend')
+export const revokeInvitation = (id: string, invitationId: string) => orgCall<{ revoked: boolean }>('DELETE', org(id) + '/invitations/' + encodeURIComponent(invitationId))
+export const orgLibrary = (id: string, signal?: AbortSignal) => orgCall<{ documents: OrgDocument[] }>('GET', org(id) + '/library', undefined, signal)

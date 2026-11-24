@@ -92,13 +92,15 @@ class ErrorsCarryTheKey(unittest.TestCase):
 class ListingPlans(AdminPlansBase):
     def test_every_plan_with_its_values_in_display_order(self):
         body = self.client.get("/admin/plans", headers=self.h).json()
-        self.assertEqual([p["id"] for p in body], ["free", "plus", "team", "internal"])
+        self.assertEqual([p["id"] for p in body], ["free", "plus", "organization", "team", "internal"])
         free = body[0]
         self.assertEqual({k: free[k] for k in ("id", "name", "visible", "sort_order")}, {"id": "free", "name": "Free", "visible": True, "sort_order": 10})
         self.assertEqual(free["values"]["credits_per_day"], 400)
         self.assertEqual(free["values"]["max_upload_mb"], 10)
-        self.assertFalse(body[3]["visible"])
-        self.assertEqual(body[3]["values"]["uploads"], entitlements.KEYS["uploads"].max)
+        internal = next(p for p in body if p["id"] == "internal")
+        self.assertFalse(internal["visible"])
+        self.assertEqual(internal["values"]["uploads"], entitlements.KEYS["uploads"].max)
+        self.assertFalse(next(p for p in body if p["id"] == "organization")["visible"])
 
 
 class EditingAPlan(AdminPlansBase):

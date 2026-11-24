@@ -117,6 +117,12 @@ PLANS: tuple = (
                                 "questions_per_document": 50, "questions_per_hour": 60,
                                 "uploads_per_day": 20, "storage_mb": 2048, "members": 5, "max_concurrent_ai": 2,
                                 "credits_per_day": 2000, "credits_per_week": 7000}),
+    # A personal organization (docs/EPIC3-ORG-STORY-A-DESIGN.md): the owner plus 5, 10 documents, Free's size and storage caps. Not for
+    # picking by hand (hidden); the question limits are Free's until the shared workspace gives each member their own.
+    ("organization", "Organization", 25, False, {"uploads": 10, "pages_held": 300, "max_upload_mb": 10, "max_pages_per_document": 30,
+                                                 "questions_per_document": 10, "questions_per_hour": 20,
+                                                 "storage_mb": 100, "members": 6, "max_concurrent_ai": 1,
+                                                 "credits_per_day": 400, "credits_per_week": 800}),
     # What admins' workspaces get: no limits (every number at its maximum), still recorded. Hidden from any plan picker.
     ("internal", "Internal", 99, False, _unlimited()),
 )

@@ -24,7 +24,7 @@ class CapabilityTable(unittest.TestCase):
             self.assertTrue(actions <= set(authz.ACTIONS), f"{role} has an undeclared action: {actions - set(authz.ACTIONS)}")
 
     def test_the_owner_can_do_everything_and_nobody_can_do_more_than_the_owner(self):
-        self.assertEqual(authz.CAPABILITIES["owner"], set(authz.ACTIONS))
+        self.assertEqual(authz.CAPABILITIES["owner"], set(authz.ACTIONS) - {"leave_organization"})        # leaving belongs to organizations
         for actions in authz.CAPABILITIES.values():
             self.assertTrue(actions <= authz.CAPABILITIES["owner"])
 
@@ -74,7 +74,7 @@ class Authorize(Rls):
         return authz.authorize(user, action, **kw).allowed
 
     def test_a_user_owns_their_personal_workspace_and_can_do_everything_there(self):
-        for action in authz.ACTIONS:
+        for action in set(authz.ACTIONS) - {"leave_organization"}:        # leaving belongs to organizations
             with self.subTest(action=action):
                 self.assertTrue(self.allowed(self.b, action, resource=authz.Resource("document", self.doc_b)))
                 self.assertTrue(self.allowed(self.b, action, tenant_id=self.b))

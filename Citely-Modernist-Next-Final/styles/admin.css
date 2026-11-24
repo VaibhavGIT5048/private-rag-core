@@ -106,7 +106,7 @@ html[data-theme="dark"] .adm {
   background: var(--a-hover); color: var(--a-muted); }
 .adm-status i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .adm-status.s-approved, .adm-status.s-ready, .adm-status.s-up, .adm-status.s-sent { background: var(--a-greenT); color: var(--a-green); }
-.adm-status.s-pending, .adm-status.s-starting, .adm-status.s-degraded, .adm-status.s-accepted, .adm-status.s-unconfirmed { background: var(--a-amberT); color: var(--a-amber); }
+.adm-status.s-pending, .adm-status.s-member_only, .adm-status.s-starting, .adm-status.s-degraded, .adm-status.s-accepted, .adm-status.s-unconfirmed { background: var(--a-amberT); color: var(--a-amber); }
 .adm-status.s-declined, .adm-status.s-suspended, .adm-status.s-down, .adm-status.s-error, .adm-status.s-failed { background: var(--a-tint); color: var(--a-accent); }
 .adm-tag { margin-left: 8px; padding: 1px 6px; border-radius: 5px; background: var(--a-tint); color: var(--a-accent); font-size: 11px; font-weight: 700; }
 .adm-online { color: var(--a-green); font-weight: 600; }

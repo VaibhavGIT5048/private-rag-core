@@ -66,7 +66,7 @@ class TheSafetyPage(AdminSafetyBase):
             self.assertTrue(entry["label"])
         self.assertEqual([f["id"] for f in body["features"]], ["question", "upload", "ocr", "ocr_image", "embedding", "categorize"])
         self.assertTrue(all(set(f) == {"id", "label"} and f["label"] for f in body["features"]))
-        self.assertEqual({p["id"] for p in body["plans"]}, {"free", "plus", "team", "internal"})
+        self.assertEqual({p["id"] for p in body["plans"]}, {"free", "plus", "organization", "team", "internal"})
         self.assertTrue(all(set(p) == {"id", "label"} for p in body["plans"]))
 
     def test_percentages_show_the_live_spend(self):

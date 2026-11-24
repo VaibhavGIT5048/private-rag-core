@@ -130,8 +130,10 @@ jobs:
       always() && (github.event_name != 'push' || needs.changes.result != 'success'
       || (needs.changes.outputs.backend == 'true' && needs.changes.outputs.verified != 'true'))
     runs-on: ubuntu-latest
-    # The backend and defensive suites run sequentially after service startup.
-    timeout-minutes: 25
+    # The backend and defensive suites run sequentially after service startup. Both suites together took about 21 minutes before
+    # personal organizations (Epic 3 Story A added about 300 tests and the run passed 25 minutes, so the unit step was cancelled
+    # by this limit, not by a failing test). 45 minutes leaves room to grow; the limit is only a backstop against a hung step.
+    timeout-minutes: 45
     env:
       RUN: ${{ needs.changes.outputs.backend == 'true' && needs.changes.outputs.verified != 'true' }}
     services:

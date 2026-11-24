@@ -63,18 +63,21 @@ def limits_for(workspace_id: str, feature: str, now: datetime | None = None, *, 
     rolling hour, and questions per named document today. The gateway always requests these caps."""
     now = now or datetime.now(UTC)
     values, w = entitlements.effective(workspace_id), windows(now)
-    out = [db.LedgerLimit("credits_per_day", "credits", values["credits_per_day"], w["day_start"]),
-           db.LedgerLimit("credits_per_week", "credits", values["credits_per_week"], w["week_start"])]
+    # In an organization every member has their own daily and hourly windows (the plan's numbers are per member), so one member
+    # cannot use up the group's day. A personal workspace has one person, so its limits are unchanged.
+    each = db.workspace_kind(workspace_id) == "org"
+    out = [db.LedgerLimit("credits_per_day", "credits", values["credits_per_day"], w["day_start"], per_member=each),
+           db.LedgerLimit("credits_per_week", "credits", values["credits_per_week"], w["week_start"], per_member=each)]
     if feature == "upload":
-        out.append(db.LedgerLimit("uploads_per_day", "units", values["uploads_per_day"], w["day_start"], "upload"))
+        out.append(db.LedgerLimit("uploads_per_day", "units", values["uploads_per_day"], w["day_start"], "upload", per_member=each))
     if rates and feature == "question":
         out.append(db.LedgerLimit("concurrent", "concurrent", values["max_concurrent_ai"], now, "question"))
         out.append(db.LedgerLimit("questions_per_hour", "units", values["questions_per_hour"], now - timedelta(hours=1), "question",
-                                  window_seconds=3600))
+                                  window_seconds=3600, per_member=each))
         if document_ids:
             # The entitlement does not name a window: per allowance day (docs/decisions.md, 2026-11-21, T3.2.5).
             out.append(db.LedgerLimit("questions_per_document", "units", values["questions_per_document"], w["day_start"], "question",
-                                      documents=tuple(document_ids)))
+                                      documents=tuple(document_ids), per_member=each))
     return out
 
 

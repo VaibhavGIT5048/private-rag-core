@@ -67,7 +67,7 @@ EVERY_TABLE = {
     **{t: "child" for t in ("note_revisions", "evidence_inventoried", "evidence_regions", "evidence_records", "evidence_jobs")},
     **{t: "gated" for t in ("workspaces", "memberships", "denials", "catalog_migration",
                             "plans", "entitlements", "workspace_plans", "model_rates", "ledger_entries", "feedback_notices",
-                            "platform_budget", "platform_switches", "key_rotations", "alert_marks")},
+                            "platform_budget", "platform_switches", "key_rotations", "alert_marks", "org_invitations", "document_views")},
     **{t: "identity" for t in ("auth_identities", "otp_codes", "password_reset_tokens", "email_links", "trusted_browsers",
                                "revoked_sessions", "events")},
     **{t: "app" for t in ("users", "access_approvals", "api_requests_daily", "app_settings", "demo_requests", "sample_documents",

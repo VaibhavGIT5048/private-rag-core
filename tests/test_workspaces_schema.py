@@ -292,7 +292,7 @@ class ServiceModeIsEnteredOnlyWhereAllowed(unittest.TestCase):
                "list_plans", "update_plan", "workspace_overrides", "admin_ledger",     # the admin console (T3.2.7): plans, overrides and the ledger are gated tables nobody's request may read; update_plan is the one writer of a plan's values, the others are read-only
                "ledger_reserve", "ledger_mark_paid", "ledger_settle", "ledger_release", "ledger_expire", "ledger_adjust", "ledger_refund",
                "ledger_reserve_azure", "ledger_settle_azure",  # service-only monetary holds and settlement
-               "ledger_balance", "ledger_entry", "workspace_state", "workspace_plan_id", "ledger_attempts",
+               "ledger_balance", "ledger_entry", "workspace_state", "workspace_kind", "set_display_name", "workspace_plan_id", "ledger_attempts",
                "ledger_pool_usage",       # aggregate the platform pool and, when supplied, one user's own share
                "ledger_reset_allowance",  # the admin-only audited adjustment of plan allowances or the global pool
                "finish_interrupted_upload",  # the owning upload job finishes its own ledger entry in the same transaction
@@ -301,6 +301,10 @@ class ServiceModeIsEnteredOnlyWhereAllowed(unittest.TestCase):
                "spend_since",     # the hourly spend alerts: sums over the gated ledger, and the one person who spent most
                "switch_set", "switch_rows",     # the kill switches: switch_set is the only writer of platform_switches
                "key_record", "key_rotation_rows", "alert_mark",     # the key rotation dates (the only writer is key_record), and the claim of an hourly alert (the only writer of alert_marks besides budget_move)
+               "create_org", "rename_org", "transition_org", "org_seats",     # personal organizations (Story A): the organization's state and memberships are gated tables, moved only by these
+               "membership_join", "_membership_end", "membership_set_role",
+               "resource_uploader", "issue_invitation", "accept_invitation", "revoke_invitation", "decline_invitation", "resend_invitation", "org_invitations", "my_invitations",     # invitations: a gated table
+               "record_document_view", "org_library", "my_workspaces", "org_members", "org_name", "orgs_due_for_purge", "purge_org", "purge_owned_orgs",     # the library, last viewed, and the purge (Story A)
                "workspace_summary",     # T3.2.5: a read-only join of one workspace's id, name, kind and plan name for GET /workspace/allowance, after the route authorized the request in that workspace
                "reserve_storage",
                "workspace_holdings"}  # workspace_holdings (T3.2.6b1): a read-only count of a workspace's documents, pages and live upload jobs; the jobs are private to each member, so the count needs service mode; two numbers come out. reserve_storage (T3.2.6): creates a team's storage row, which no member's own id names; the other storage moves run under the workspace rules. The ledger (T3.2.2); the one state mover, _ledger_move, runs inside their transactions; workspace_state reads workspaces.state (T3.2.4)
@@ -317,14 +321,14 @@ class ServiceModeIsEnteredOnlyWhereAllowed(unittest.TestCase):
         # denial log is written in service mode. These three and nothing else in db.py (the background workers do it elsewhere).
         source = (ROOT / "APP" / "db.py").read_text()
         found = {re.findall(r"^def (\w+)\(", source[:m.start()], re.M)[-1] for m in re.finditer(r"with as_service\(\)", source)}
-        self.assertEqual(found, {"resource_tenant", "membership_of", "record_denial"})
+        self.assertEqual(found, {"resource_tenant", "membership_info", "record_denial"})
 
     def test_no_other_module_writes_the_gated_tables(self):
         for path in (ROOT / "APP").rglob("*.py"):
             if path.name == "db.py":
                 continue
             text = path.read_text()
-            self.assertNotRegex(text, r"(INSERT INTO|UPDATE|DELETE FROM)\s+(workspaces|memberships|plans|entitlements|workspace_plans|model_rates|ledger_entries|platform_budget|platform_switches|key_rotations|alert_marks)\b", str(path))
+            self.assertNotRegex(text, r"(INSERT INTO|UPDATE|DELETE FROM)\s+(workspaces|memberships|plans|entitlements|workspace_plans|model_rates|ledger_entries|platform_budget|platform_switches|key_rotations|alert_marks|org_invitations|document_views)\b", str(path))
 
 
 if __name__ == "__main__":
