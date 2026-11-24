@@ -288,10 +288,11 @@ class Reserving(Ledger):
             self.assertFalse(done.wait(1.0), "the locked workspace must wait for its lock")
         self.assertTrue(done.wait(10))
 
-    def test_the_three_ledger_locks_are_the_only_two_argument_ones_and_their_namespaces_are_not_the_writer_lock(self):
+    def test_the_two_argument_locks_are_the_ledger_ones_and_the_organization_ones_and_no_namespace_is_shared_or_the_writer_lock(self):
         source = (ROOT / "APP" / "db.py").read_text()
-        self.assertEqual(len(re.findall(r"pg_advisory_xact_lock\(\?, ", source)), 3)
-        self.assertEqual(len({1, db.LEDGER_LOCK_NS, db.LEDGER_USER_LOCK_NS, db.LEDGER_POOL_LOCK_NS}), 4)
+        # three ledger locks, and the organizations' per-person lock (create, join, accept) and the per-inviter unlock-count lock
+        self.assertEqual(len(re.findall(r"pg_advisory_xact_lock\(\?, ", source)), 5)
+        self.assertEqual(len({1, db.LEDGER_LOCK_NS, db.LEDGER_USER_LOCK_NS, db.LEDGER_POOL_LOCK_NS, db.ORG_USER_LOCK_NS, db.ORG_PURGE_LOCK_NS}), 6)
 
 
 @needs_server
