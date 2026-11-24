@@ -105,6 +105,9 @@ html[data-theme="dark"] .adm {
 .adm-status { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px 2px 7px; border-radius: 999px; font-size: 12px; font-weight: 600; text-transform: capitalize;
   background: var(--a-hover); color: var(--a-muted); }
 .adm-status i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.adm-status.s-member_only { max-inline-size: 100%; text-transform: none; }
+.adm-status.s-member_only i { flex: none; }
+.adm-status.s-member_only span { min-width: 0; overflow-wrap: anywhere; }
 .adm-status.s-approved, .adm-status.s-ready, .adm-status.s-up, .adm-status.s-sent { background: var(--a-greenT); color: var(--a-green); }
 .adm-status.s-pending, .adm-status.s-member_only, .adm-status.s-starting, .adm-status.s-degraded, .adm-status.s-accepted, .adm-status.s-unconfirmed { background: var(--a-amberT); color: var(--a-amber); }
 .adm-status.s-declined, .adm-status.s-suspended, .adm-status.s-down, .adm-status.s-error, .adm-status.s-failed { background: var(--a-tint); color: var(--a-accent); }

@@ -27,6 +27,8 @@ export type OrgMockOptions = {
   delayMs?: Record<string, number>;
   /** Organization upload jobs answer 'running' this many times before they succeed. */
   jobRunningPolls?: number;
+  jobFails?: number;
+  samples?: {id: string; filename: string}[];
 };
 
 const STATUS: Record<string, number> = {name_invalid: 422, email_invalid: 422, not_approved: 403, already_owner: 409, already_member: 409, already_invited: 409,
@@ -75,11 +77,17 @@ export async function orgApi(page: Page, opts: OrgMockOptions = {}) {
   /** Every organization request the page made, in order. */
   const calls: {method: string; path: string; body: any; workspace?: string}[] = [];
   const counts = new Map<string, number>();
+  const catalogs = new Map<string, {
+    folders: {id: string; name: string}[];
+    collections: {id: string; name: string; documentIds: string[]}[];
+    placements: Map<string, string | null>;
+    categories: Map<string, string>;
+  }>();
   const jobs = new Map<string, {org: string; filename: string; polls: number; doc: string}>();
   const roleIn = (o: MockOrg) => o.members.find(m => m.id === ME.id)?.role;
   const mine = (id: string) => orgs.find(o => o.id === id && o.state !== 'closed' && roleIn(o));
   const seats = (o: MockOrg) => ({members: o.members.length, invitations: o.invitations!.length, used: o.members.length + o.invitations!.length, limit: o.limit!});
-  let nextId = 1;
+  let nextId = 1, jobFails = opts.jobFails ?? 0;
 
   await page.route(/127\.0\.0\.1:8000/, async route => {
     const req = route.request(), url = new URL(req.url()), path = decodeURIComponent(url.pathname), method = req.method();
@@ -104,6 +112,46 @@ export async function orgApi(page: Page, opts: OrgMockOptions = {}) {
     if (wsOrg && !isOrgJob) {
       if (!roleIn(wsOrg) || wsOrg.state === 'closed' || wsOrg.state === 'suspended') return answer(404, {detail: 'Workspace not available.'});
       const role = roleIn(wsOrg)!;
+      if (!catalogs.has(wsOrg.id)) catalogs.set(wsOrg.id, {folders: [], collections: [], placements: new Map(), categories: new Map()});
+      const catalog = catalogs.get(wsOrg.id)!;
+      if (path === '/catalog' && method === 'GET') {
+        const docs = wsOrg.docs!.map(d => ({
+          id: d.id, name: d.filename, pages: d.pages, status: 'Ready', ingestedAt: d.ingested_at, folder: catalog.placements.get(d.id) ?? null,
+          ...(catalog.categories.has(d.id) ? {category: catalog.categories.get(d.id), categorySource: 'user'} : {})
+        }));
+        return answer(200, {mode: 'server', catalog: {orgs: [{id: 'personal', spaces: [{id: 'org', name: 'My workspace',
+          docs, folders: catalog.folders, collections: catalog.collections}]}]}});
+      }
+      if (path.startsWith('/catalog/') || /^\/documents\/[^/]+\/category$/.test(path)) {
+        if (role === 'reader') return notFound();
+        const docIds: string[] = body?.document_ids || [];
+        if (docIds.some(id => !wsOrg.docs!.some(d => d.id === id))) return notFound();
+        if (path === '/catalog/folders' && method === 'POST') {
+          catalog.folders.push({id: body.id, name: body.name});
+          docIds.forEach(id => catalog.placements.set(id, body.id));
+        } else if ((m = /^\/catalog\/folders\/([^/]+)$/.exec(path)) && method === 'DELETE') {
+          const id = m[1];
+          catalog.folders = catalog.folders.filter(f => f.id !== id);
+          for (const [doc, folder] of catalog.placements) if (folder === id) catalog.placements.set(doc, null);
+        } else if (path === '/catalog/placements' && method === 'PUT') {
+          docIds.forEach(id => catalog.placements.set(id, body.folder_id));
+        } else if (path === '/catalog/collections' && method === 'POST') {
+          catalog.collections.push({id: body.id, name: body.name, documentIds: docIds});
+        } else if ((m = /^\/catalog\/collections\/([^/]+)(\/documents)?$/.exec(path))) {
+          const c = catalog.collections.find(c => c.id === m![1]);
+          if (!c) return notFound();
+          if (method === 'DELETE') catalog.collections = catalog.collections.filter(item => item !== c);
+          if (method === 'PUT') {
+            if (body.name !== undefined) c.name = body.name;
+            if (body.document_ids !== undefined) c.documentIds = docIds;
+          }
+          if (method === 'POST' && m[2]) c.documentIds = [...new Set([...c.documentIds, ...docIds])];
+        } else if ((m = /^\/documents\/([^/]+)\/category$/.exec(path)) && method === 'PATCH') {
+          if (!wsOrg.docs!.some(d => d.id === m![1])) return notFound();
+          catalog.categories.set(m[1], body.label);
+        } else return notFound();
+        return answer(200, {ok: true, deleted: true});
+      }
       if (path === '/documents' && method === 'GET') return answer(200, wsOrg.docs!.map(d => ({id: d.id, filename: d.filename, pages: d.pages, ingested_at: d.ingested_at})));
       if ((m = /^\/documents\/([^/]+)$/.exec(path)) && method === 'DELETE') {
         const d = wsOrg.docs!.find(x => x.id === m![1]);
@@ -112,18 +160,19 @@ export async function orgApi(page: Page, opts: OrgMockOptions = {}) {
       }
       if ((m = /^\/documents\/([^/]+)\/pages$/.exec(path))) {
         const d = wsOrg.docs!.find(x => x.id === m![1]); if (!d) return notFound();
-        d.last_viewed_at = new Date().toISOString(); d.last_viewer = ME.email;
+        if (url.searchParams.get('preview') !== 'true') { d.last_viewed_at = new Date().toISOString(); d.last_viewer = ME.email; }
         return answer(200, [{page: 1, text: `Page text of ${d.filename}.`, extraction_version: 'v1'}]);
       }
-      if (/^\/documents\/[^/]+\/original$/.test(path)) return notFound();
+      if (/^\/documents\/[^/]+\/(?:file|original)$/.test(path)) return notFound();
       if (path === '/workspace/allowance') return answer(200, {workspace: {id: wsOrg.id, name: wsOrg.name, kind: 'org'}, plan: {id: 'organization', name: 'Organization'},
         questions: {}, documents: {used: wsOrg.docs!.length, limit: wsOrg.docLimit}, pages: {used: 9, limit: 300}, storage: {used_mb: 4, limit_mb: 100},
         questions_per_document: {limit: 10}, members: {used: wsOrg.members.length, limit: wsOrg.limit}, upgrade: {payments: false, interest_form: true}});
-      if (path === '/ingest/async' && method === 'POST') {
+      const sample = opts.samples?.find(item => path === '/samples/' + item.id + '/use');
+      if ((path === '/ingest/async' || sample) && method === 'POST') {
         if (role === 'reader') return notFound();
         if (wsOrg.docs!.length >= wsOrg.docLimit!) return route.fulfill({status: 429, contentType: 'application/json', headers: {'X-Citely-Limit': 'documents', 'Access-Control-Expose-Headers': 'X-Citely-Limit'},
           body: JSON.stringify({detail: 'This workspace holds 10 documents.', limit_key: 'documents'})});
-        const form = req.postData() || '', filename = /filename="([^"]*)"/.exec(form)?.[1] || 'upload';
+        const form = req.postData() || '', filename = sample?.filename || /filename="([^"]*)"/.exec(form)?.[1] || 'upload';
         const id = 'ojob-' + nextId++; jobs.set(id, {org: wsOrg.id, filename, polls: 0, doc: 'odoc-' + id});
         return answer(202, {job_id: id, status: 'queued', filename, created_at: 0, updated_at: 0});
       }
@@ -132,6 +181,10 @@ export async function orgApi(page: Page, opts: OrgMockOptions = {}) {
     }
     if (isOrgJob) {
       const id = path.slice('/ingest/jobs/'.length), job = jobs.get(id)!, o = orgs.find(x => x.id === job.org)!;
+      if (!job.polls && jobFails > 0) {
+        jobFails--;
+        return answer(200, {job_id: id, status: 'failed', filename: job.filename, error: 'Processing failed.'});
+      }
       if (++job.polls <= (opts.jobRunningPolls ?? 1)) return answer(200, {job_id: id, status: 'running', filename: job.filename, created_at: 0, updated_at: 0});
       if (!o.docs!.some(d => d.id === job.doc)) o.docs!.unshift(doc(job.doc, job.filename, ME, {ingested_at: new Date().toISOString()}));
       return answer(200, {job_id: id, status: 'succeeded', filename: job.filename, result: {document_id: job.doc, pages: 1}, created_at: 0, updated_at: 0});

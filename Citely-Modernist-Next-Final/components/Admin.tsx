@@ -76,7 +76,7 @@ const detailText = (d: any) => (d ? Object.entries(d).map(([k, v]) => `${k.repla
 
 function Status({ value }: { value: string }) {
   // An invited member may use only the one organization until Citely approves the account.
-  return <span className={"adm-status s-" + value}><i aria-hidden="true" />{value === "member_only" ? "Invited member: approval needed" : value}</span>;
+  return <span className={"adm-status s-" + value}><i aria-hidden="true" />{value === "member_only" ? <span>Invited member: approval needed</span> : value}</span>;
 }
 function Tile({ label, value, note }: { label: string; value: ReactNode; note?: ReactNode }) {
   return <div className="adm-tile"><span className="adm-label">{label}</span><strong>{value}</strong>{note ? <small>{note}</small> : null}</div>;

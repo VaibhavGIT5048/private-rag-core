@@ -173,6 +173,191 @@ test.describe('organizations', () => {
     await expect(page.locator('.org-page .ws-lede')).toContainText('You can delete only the files you uploaded.');
   });
 
+  test('organization library shares the personal navigation, search, filters and view controls', async ({page}) => {
+    await inOrg(page, 'owner');
+    const nav = page.getByRole('navigation', {name: 'Sections'});
+    for (const name of ['Overview', 'Library', 'Folders', 'Collections', 'Citations', 'Team', 'Settings']) {
+      await expect(nav.getByRole('button', {name: new RegExp(name)})).toBeVisible();
+    }
+    const panel = orgPage(page, 'library').getByRole('region', {name: 'Sources'});
+    await expect(panel.getByRole('combobox', {name: 'File type'})).toBeVisible();
+    await expect(panel.getByRole('combobox', {name: 'Category'})).toBeVisible();
+    await expect(panel.getByRole('combobox', {name: 'Sort sources'})).toBeVisible();
+    await page.keyboard.press('Control+k');
+    const search = panel.getByRole('searchbox', {name: 'Search files'}).or(panel.getByRole('textbox', {name: 'Search files'}));
+    await expect(search).toBeFocused();
+    await search.fill('Thermodynamics');
+    await expect(panel.locator('[data-file-id]')).toHaveCount(1);
+    await expect(panel.locator('[data-file-id] [data-thumb]')).toBeVisible();
+    await panel.getByRole('button', {name: 'Grid view'}).click();
+    await expect(panel.getByRole('button', {name: 'Grid view'})).toHaveAttribute('aria-pressed', 'true');
+    await panel.getByRole('button', {name: 'Clear filters'}).click();
+    await expect(panel.locator('[data-file-id]')).toHaveCount(3);
+  });
+
+  test('a reader can search and select but arrange controls show the server reason', async ({page}) => {
+    await inOrg(page, 'reader');
+    const library = orgPage(page, 'library');
+    await expect(library.getByRole('button', {name: 'New folder', exact: true})).toBeDisabled();
+    await expect(library.getByText('Only editors and the owner can arrange files.').first()).toBeVisible();
+    await library.getByRole('checkbox', {name: /Select Chapter 4/}).check();
+    await expect(library.getByRole('button', {name: 'Move to folder'})).toBeDisabled();
+    await expect(library.getByRole('button', {name: 'Add to collection'})).toBeDisabled();
+    await expect(row(page, 'od1').getByRole('button', {name: /Set category/})).toBeDisabled();
+  });
+
+  for (const width of [1440, 390]) for (const mode of ['light', 'dark']) {
+    test(`organization settings controls and cards align at ${width}px in ${mode} mode`, async ({page}) => {
+      await page.setViewportSize({width, height: 900});
+      await page.addInitScript(mode => localStorage.setItem('citely-modernist-mode', mode), mode);
+      await inOrg(page, 'owner');
+      await settings(page, 'general');
+      const general = orgPage(page, 'general');
+      const input = (await general.locator('#org-rename-input').boundingBox())!;
+      const save = (await general.locator('[data-org-rename]').boundingBox())!;
+      expect(Math.abs(input.height - save.height)).toBeLessThanOrEqual(1);
+      expect(Math.abs(input.y + input.height / 2 - save.y - save.height / 2)).toBeLessThanOrEqual(1);
+      const limits = general.locator('.org-limit');
+      for (const limit of await limits.all()) {
+        const padding = await limit.evaluate(el => [getComputedStyle(el).paddingLeft, getComputedStyle(el).paddingRight]);
+        expect(Math.min(...padding.map(value => parseFloat(value)))).toBeGreaterThanOrEqual(12);
+      }
+      const boxes = await Promise.all((await limits.all()).map(limit => limit.boundingBox()));
+      for (let i = 1; i < boxes.length; i++) {
+        const previous = boxes[i - 1]!;
+        const current = boxes[i]!;
+        const gap = Math.abs(previous.y - current.y) <= 1
+          ? current.x - previous.x - previous.width
+          : current.y - previous.y - previous.height;
+        expect(gap).toBeGreaterThanOrEqual(8);
+      }
+      const remove = (await general.locator('[data-org-delete-open]').boundingBox())!;
+      expect(remove.width).toBeLessThan((await general.boundingBox())!.width);
+
+      const aligned = async (row: import('@playwright/test').Locator) => {
+        await expect(row).toBeVisible();
+        const controls = await row.locator('input, select, button').all();
+        const rects = await Promise.all(controls.map(control => control.boundingBox()));
+        expect(rects.length).toBeGreaterThanOrEqual(2);
+        for (const rect of rects.slice(1)) {
+          expect(Math.abs(rect!.height - rects[0]!.height)).toBeLessThanOrEqual(1);
+          expect(Math.abs(rect!.y + rect!.height / 2 - rects[0]!.y - rects[0]!.height / 2)).toBeLessThanOrEqual(1);
+        }
+      };
+      const noOverflow = () => page.evaluate(() =>
+        [...document.querySelectorAll('html, .lx-main, .org-page')].every(el => el.scrollWidth <= el.clientWidth + 1));
+      for (const view of ['profile', 'members', 'documents', 'limits']) {
+        await page.locator(`.set-nav [data-org-view="${view}"]`).click();
+        const current = orgPage(page, view);
+        await expect(current).toBeVisible();
+        expect(await noOverflow()).toBe(true);
+        if (view === 'profile' || view === 'members') await aligned(current.locator('.org-inline'));
+      }
+      await page.locator('[data-org-tab="library"]').click();
+      const nav = page.locator('[data-org-tab="library"]');
+      await expect(nav.locator('span')).toBeVisible();
+      const icon = (await nav.locator('svg').boundingBox())!;
+      const label = (await nav.locator('span').boundingBox())!;
+      expect(Math.abs(icon.y + icon.height / 2 - label.y - label.height / 2)).toBeLessThanOrEqual(2);
+      expect(await noOverflow()).toBe(true);
+
+      await inOrg(page, 'reader');
+      const lock = row(page, 'od1').locator('.row-lock');
+      const lockIcon = (await lock.locator('svg').boundingBox())!;
+      const lockText = (await lock.locator('span').boundingBox())!;
+      expect(Math.abs(lockIcon.y + lockIcon.height / 2 - lockText.y - lockText.height / 2)).toBeLessThanOrEqual(2);
+      await settings(page, 'members');
+      const leave = (await page.locator('[data-org-leave]').boundingBox())!;
+      expect(leave.width).toBeLessThan((await orgPage(page, 'members').boundingBox())!.width);
+      expect(await noOverflow()).toBe(true);
+    });
+  }
+
+  test('an editor organizes files with the shared catalog and every write names the organization', async ({page}) => {
+    const api = await inOrg(page, 'editor');
+    const chapter = row(page, 'od1');
+    await chapter.getByRole('checkbox').check();
+    await page.getByRole('button', {name: 'New folder with selection'}).click();
+    await page.locator('#folder-name').fill('Thermodynamics');
+    await page.getByRole('button', {name: 'Create folder', exact: true}).click();
+    await expect(toast(page)).toHaveText('Folder created.');
+    const folder = api.calls.find(c => c.method === 'POST' && c.path === '/catalog/folders')!;
+    expect(folder.workspace).toBe('org-sg');
+    expect(folder.body.document_ids).toEqual(['od1']);
+
+    await page.locator('[data-org-tab="folders"]').click();
+    await page.getByRole('button', {name: /Thermodynamics.*Open folder/}).click();
+    await expect(row(page, 'od1')).toBeVisible();
+    await expect(row(page, 'od2')).toHaveCount(0);
+    await page.getByRole('button', {name: 'Previous library view'}).click();
+    await expect(orgPage(page, 'folders')).toBeVisible();
+    await page.getByRole('button', {name: 'Next library view'}).click();
+    await expect(orgPage(page, 'library').getByRole('heading', {name: 'Thermodynamics'})).toBeVisible();
+
+    await chapter.getByRole('button', {name: /Set category/}).click();
+    await page.locator('#category-name').fill('Science');
+    await page.getByRole('button', {name: 'Save category'}).click();
+    await expect(chapter.locator('.cat-main')).toHaveText('Science');
+
+    await chapter.getByRole('checkbox').check();
+    await page.getByRole('button', {name: 'Add to collection'}).click();
+    await page.locator('#collection-name').fill('Exam prep');
+    await page.getByRole('button', {name: 'Create collection', exact: true}).click();
+    await expect(toast(page)).toHaveText('Collection created.');
+    await page.locator('[data-org-tab="collections"]').click();
+    await page.getByRole('button', {name: /Exam prep.*Explore collection/}).click();
+    await expect(row(page, 'od1')).toBeVisible();
+    await expect(row(page, 'od2')).toHaveCount(0);
+    await expect(row(page, 'od1').locator('.cat-main')).toHaveText('Science');
+
+    const writes = api.calls.filter(c => c.method !== 'GET' && (/\/catalog\//.test(c.path) || c.path.endsWith('/category')));
+    expect(writes).toHaveLength(3);
+    expect(writes.every(c => c.workspace === 'org-sg')).toBe(true);
+    await openMenu(page);
+    await menu(page).locator('[data-switch="org"]').click();
+    await expect(page.getByRole('heading', {name: 'Your library'})).toBeVisible();
+    await expect(page.locator('[data-file-id="od1"]')).toHaveCount(0);
+    await expect(page.locator('.lx-folders')).not.toContainText('Thermodynamics');
+  });
+
+  test('thumbnail requests leave Last viewed alone until the file is opened', async ({page}) => {
+    await inOrg(page, 'owner');
+    const file = row(page, 'od2');
+    await expect(file.locator('.has-thumb')).toBeVisible();
+    await expect(file.locator('.org-viewed')).toHaveText('Never opened');
+    await file.locator('[data-org-open]').click();
+    await expect(orgPage(page, 'file')).toBeVisible();
+    await expect(page.locator('#paper-viewport')).toContainText('Lab report draft');
+    await page.locator('[data-org-back]').click();
+    await expect(file.locator('.org-viewed')).toContainText(ME.email);
+  });
+
+  test('a sample from the upload dialog is added to the organization allowance and library', async ({page}) => {
+    const sample = {id: 'sample-notes', name: 'Sample notes', filename: 'Sample notes.pdf', kind: 'PDF', bytes: 512};
+    const api = await start(page, {orgs: [studyGroup('owner')], samples: [sample], jobRunningPolls: 0},
+      'studio.html?space=org&org=org-sg', {samples: [{kind: 'PDF', items: [sample]}]});
+    await page.locator('[data-org-upload]').first().click();
+    await expect(page.locator('#modal .usage-meter')).toContainText('3 of 10 documents');
+    await page.getByRole('button', {name: /Sample notes.*Sample notes.pdf/}).click();
+    await expect(page.locator('.org-row', {hasText: 'Sample notes.pdf'}).locator('.status')).toHaveText('Ready');
+    expect(api.calls.find(c => c.path === '/samples/sample-notes/use')?.workspace).toBe('org-sg');
+    await expect(page.locator('.org-chip').first()).toHaveText('4 of 10 documents');
+  });
+
+  test('a failed processing job can be retried in the same organization', async ({page}) => {
+    const api = await inOrg(page, 'owner', {}, {jobRunningPolls: 0, jobFails: 1});
+    await page.locator('[data-org-upload]').first().click();
+    await expect(page.locator('#modal .usage-meter')).toContainText('3 of 10 documents');
+    await page.locator('#org-upload-input').setInputFiles({name: 'Retry.pdf', mimeType: 'application/pdf', buffer: Buffer.from('Retry.')});
+    const file = page.locator('.org-row', {hasText: 'Retry.pdf'});
+    await expect(file.locator('.status')).toContainText('Failed');
+    await file.getByRole('button', {name: 'Retry upload'}).click();
+    await expect(file.locator('.status')).toHaveText('Ready');
+    const attempts = api.calls.filter(c => c.path === '/ingest/async');
+    expect(attempts).toHaveLength(2);
+    expect(attempts.every(c => c.workspace === 'org-sg')).toBe(true);
+  });
+
   test('a read-only member sees Upload and Delete locked with the server reasons', async ({page}) => {
     await inOrg(page, 'reader');
     await expect(page.locator('[data-org-upload]')).toHaveCount(0);
@@ -208,6 +393,21 @@ test.describe('organizations', () => {
     const sent = api.calls.find(c => c.path === '/ingest/async')!;
     expect(sent.workspace).toBe('org-sg');
     await expect(toast(page)).toHaveText('New notes.pdf is ready.');
+  });
+
+  test('bulk deletion confirms what an editor can delete and retains locked files', async ({page}) => {
+    const api = await inOrg(page, 'editor');
+    await row(page, 'od1').getByRole('checkbox').check();
+    await row(page, 'od2').getByRole('checkbox').check();
+    await page.getByRole('toolbar', {name: 'Selected files'}).getByRole('button', {name: 'Delete'}).click();
+    await expect(page.locator('#modal')).toContainText('Lab report draft v3.docx');
+    await expect(page.locator('#modal')).toContainText('1 selected file stays. You can delete only the files you uploaded.');
+    await page.locator('#org-doc-delete-confirm').click();
+    await expect(row(page, 'od1')).toBeVisible();
+    await expect(row(page, 'od1').getByRole('checkbox')).toBeChecked();
+    await expect(row(page, 'od2')).toHaveCount(0);
+    const deletes = api.calls.filter(c => c.method === 'DELETE' && c.path.startsWith('/documents/'));
+    expect(deletes.map(c => [c.path, c.workspace])).toEqual([['/documents/od2', 'org-sg']]);
   });
 
   test('deleting asks first, sends one request naming the organization, and the row leaves', async ({page}) => {
@@ -458,6 +658,22 @@ test.describe('organizations', () => {
     await openMenu(page);
     await expect(menu(page).locator('[data-org-switch="org-sg"]')).toBeVisible();
     expect(api.count('GET', '/me/workspaces')).toBeGreaterThanOrEqual(4);
+  });
+
+  test('on a phone the organization switcher clears the sidebar so the chosen page is usable', async ({page}) => {
+    await page.setViewportSize({width: 390, height: 844});
+    await start(page, {orgs: [
+      studyGroup('owner'),
+      studyGroup('reader', {id: 'org-paused', name: 'Paused workspace', state: 'suspended'}),
+    ]}, 'studio.html?space=org&org=org-sg');
+    await expect(orgPage(page, 'library')).toBeVisible();
+    await page.locator('.original-mobile-toggle').click();
+    await openMenu(page);
+    await menu(page).locator('[data-org-switch="org-paused"]').click();
+    await expect(orgPage(page, 'suspended')).toBeVisible();
+    await expect(page.locator('.lx-shell')).toHaveClass(/side-collapsed/);
+    await page.locator('[data-org-leave]').click();
+    await expect(page.locator('#org-leave-confirm')).toBeVisible();
   });
 
   test('switching from an organization back to Personal plays the loader and shows Personal', async ({page}) => {
