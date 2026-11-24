@@ -147,7 +147,7 @@ def overview(days: int = 14) -> dict:
 
 @router.get("/users")
 def users(query: str = "", status: str | None = None, limit: int = 50, offset: int = 0) -> dict:
-    if status and status != "members" and status not in db.ACCOUNT_STATUSES:
+    if status and status not in ("members", "review") and status not in db.ACCOUNT_STATUSES:
         raise HTTPException(status_code=400, detail="Unknown status.")
     rows, total = db.admin_user_list(query, status, limit, offset)
     items = []
