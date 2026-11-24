@@ -4290,6 +4290,8 @@ def admin_user_list(query: str = "", status: str | None = None, limit: int = 50,
         where.append("u.email LIKE ?"); args.append(f"%{query.strip().lower()}%")
     if status == "members":
         where.append("u.status IN ('approved', 'suspended', 'member_only')")
+    elif status == "review":          # Pending review: waiting for approval, including an invited person who may use only the one organization
+        where.append("u.status IN ('pending', 'member_only')")
     elif status:
         where.append("u.status = ?"); args.append(status)
     clause = (" WHERE " + " AND ".join(where)) if where else ""

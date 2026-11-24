@@ -65,6 +65,16 @@ class TheMemberOnlyAccount(InviteBase):
         db.transition_account(who["id"], "approve", actor=self.admin_user)
         self.assertTrue(db.create_org(who["id"], "Mine"))
 
+    def test_pending_review_lists_member_only_accounts_with_the_pending_ones_and_the_overview_counts_them(self):
+        who = self.invitee(status="pending")
+        db.accept_invitation(who["id"], self.invite(who["email"])["id"])
+        waiting = self.invitee(2, status="pending")
+        rows, total = db.admin_user_list(status="review")
+        self.assertEqual({(r["email"], r["status"]) for r in rows}, {(who["email"], "member_only"), (waiting["email"], "pending")})
+        self.assertEqual(total, 2)
+        self.assertIn("member_only", db.ACCOUNT_STATUSES)
+        self.assertEqual(db.admin_user_list(status="members")[1] >= 1, True)               # a member_only account counts as a member
+
     def test_a_member_only_account_is_not_blocked_from_using_citely(self):
         from APP.auth import service
         who = self.invitee(status="pending")
