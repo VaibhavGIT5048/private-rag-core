@@ -27,7 +27,7 @@ ACCOUNT = {
     ("POST", "/auth/accept-privacy-policy"), ("POST", "/auth/logout"), ("POST", "/auth/session"), ("GET", "/me"), ("POST", "/me/presence"),
     ("PUT", "/me/profile"),               # the person's own settings, the same in every workspace
     ("POST", "/me/sign-out-everywhere"), ("GET", "/me/trusted-browsers"), ("DELETE", "/me/trusted-browsers/{browser_id}"),
-    ("GET", "/me/usage"), ("GET", "/samples"),
+    ("GET", "/me/usage"), ("PATCH", "/me/name"), ("GET", "/samples"),
     ("POST", "/orgs"), ("GET", "/me/workspaces"), ("GET", "/me/invitations"), ("POST", "/invitations/accept"), ("POST", "/invitations/decline"),     # organizations: the caller's own account
 }
 # The sensitive ones, pinned by hand so a wiring slip (a download guarded as a mere read) is caught.

@@ -22,7 +22,7 @@ class TheLibrary(LibraryBase):
         db.create_document(self.owner["id"], "personal.pdf", pages=1)                            # the owner's own workspace
         rows = db.org_library(self.org_id)
         self.assertEqual([r["filename"] for r in rows], ["report.pdf"])
-        self.assertEqual(rows[0]["uploaded_by"], {"id": self.editor["id"], "email": self.editor["email"], "former": False})
+        self.assertEqual(rows[0]["uploaded_by"], {"id": self.editor["id"], "email": self.editor["email"], "name": None, "former": False})
         self.assertNotIn("last_viewed_at", rows[0])                                                # members never get view times
 
     def test_the_owners_view_adds_when_and_by_whom_it_was_last_opened(self):
@@ -67,7 +67,7 @@ class AMemberWhoseAccountIsDeleted(LibraryBase):
         db.delete_user_rows(self.editor["id"])
         [row] = db.org_library(self.org_id)
         self.assertEqual(row["filename"], "report.pdf")
-        self.assertEqual(row["uploaded_by"], {"id": None, "email": None, "former": True})
+        self.assertEqual(row["uploaded_by"], {"id": None, "email": None, "name": None, "former": True})
         self.assertEqual(owner_rows("SELECT owner_id FROM documents WHERE id = ?", (self.doc,)), [(self.owner["id"],)])     # the owner holds them now
         self.assertIsNone(self.role_of(self.org_id, self.editor))
         self.assertEqual(db.org_seats(self.org_id)["members"], 2)

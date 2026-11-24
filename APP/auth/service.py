@@ -95,7 +95,7 @@ def exchange_github_code(code: str) -> dict:
     if not email:
         raise OAuthError("GitHub account has no verified email available")
 
-    return {"provider_user_id": str(user["id"]), "email": email}
+    return {"provider_user_id": str(user["id"]), "email": email, "name": user.get("name") or user.get("login")}
 
 
 def exchange_google_code(code: str, redirect_uri: str) -> dict:
@@ -128,7 +128,7 @@ def exchange_google_code(code: str, redirect_uri: str) -> dict:
     if not userinfo.get("email") or not userinfo.get("email_verified"):
         raise OAuthError("Google account has no verified email")
 
-    return {"provider_user_id": userinfo["sub"], "email": userinfo["email"]}
+    return {"provider_user_id": userinfo["sub"], "email": userinfo["email"], "name": userinfo.get("name")}
 
 
 # --------------------------------------------------------------------------- #

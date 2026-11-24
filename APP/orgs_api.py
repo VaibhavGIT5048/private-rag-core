@@ -29,7 +29,7 @@ ROLE_LABEL = {"owner": "owner", "content_manager": "editor", "member": "reader"}
 LOCKS = ("list_documents", "upload", "delete_document", "organize", "manage_members", "manage_workspace", "view_activity", "ask", "leave_organization")
 OWNER_ONLY = {"manage_members": "Only the owner can do this.", "manage_workspace": "Only the owner can do this.",
               "view_activity": "Only the owner can see this."}
-RATES = {"create": "5/hour", "invite": "20/hour", "answer": "30/hour"}
+RATES = {"create": "5/hour", "invite": "20/hour", "answer": "30/hour", "name": "30/hour"}
 
 
 class Body(BaseModel):
@@ -38,6 +38,10 @@ class Body(BaseModel):
 
 class NameBody(Body):
     name: StrictStr
+
+
+class PersonNameBody(Body):
+    name: StrictStr | None
 
 
 class ConfirmBody(Body):
@@ -87,6 +91,17 @@ def actions_for(user_id: str, workspace_id: str, role: str) -> dict:
 
 def iso(value) -> str | None:
     return value.isoformat() if hasattr(value, "isoformat") else value
+
+
+@router.patch("/me/name")
+def set_my_name(body: PersonNameBody, current_user=Depends(get_current_user)):
+    """The person's own name (never the email: that belongs to the sign-in and is not editable here). An empty name clears it."""
+    if (slow := too_fast(RATES["name"], "person-name", current_user["id"])) is not None:
+        return slow
+    try:
+        return {"name": db.set_display_name(current_user["id"], body.name)}
+    except db.OrgError as error:
+        return refuse(error)
 
 
 @router.post("/orgs", status_code=201)
@@ -164,7 +179,7 @@ def leave_organization(org_id: str = OrgId, current_user=Depends(get_current_use
 
 @router.get("/orgs/{org_id}/members", dependencies=[Depends(authorized_org("list_documents"))])
 def organization_members(org_id: str = OrgId, current_user=Depends(get_current_user)) -> dict:
-    out = {"members": [{"id": m["id"], "email": m["email"], "role": ROLE_LABEL[m["role"]], "joined_at": iso(m["joined_at"])} for m in db.org_members(org_id)]}
+    out = {"members": [{"id": m["id"], "email": m["email"], "name": m["name"], "role": ROLE_LABEL[m["role"]], "joined_at": iso(m["joined_at"])} for m in db.org_members(org_id)]}
     if authz.authorize(current_user["id"], "manage_members", tenant_id=org_id, record=False).allowed:       # the owner's extras
         out["invitations"] = [{**i, "created_at": iso(i["created_at"]), "expires_at": iso(i["expires_at"])} for i in db.org_invitations(org_id)]
         out["seats"] = db.org_seats(org_id)

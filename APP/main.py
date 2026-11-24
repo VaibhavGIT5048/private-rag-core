@@ -845,7 +845,7 @@ def create_app() -> FastAPI:
     def me(current_user=Depends(get_current_user)) -> dict:
         """Who this session is, as the server knows it now: the frontend's only source for identity, status and
         whether the current privacy policy is accepted."""
-        return {"id": current_user["id"], "email": current_user["email"], "status": current_user["status"],
+        return {"id": current_user["id"], "email": current_user["email"], "name": current_user["display_name"], "status": current_user["status"],
                 "is_admin": ac.is_admin_email(current_user["email"]),
                 "privacy_policy_accepted": db.has_accepted_privacy_policy(current_user, PRIVACY_POLICY_VERSION),
                 "privacy_policy_version": PRIVACY_POLICY_VERSION,
@@ -1408,7 +1408,7 @@ def create_app() -> FastAPI:
             activity.record("auth.signup_refused", request=request, email=result["email"], detail={"method": "github", "reason": "disposable"})
             raise HTTPException(status_code=400, detail=email_policy.DISPOSABLE_MESSAGE)
         user_id = db.get_or_create_user_for_oauth(result["email"], "github", result["provider_user_id"],
-                                                  status=access.initial_status(result["email"]))
+                                                  status=access.initial_status(result["email"]), name=result.get("name"))
         user = db.get_user_by_id(user_id)
         if not existed:
             _account_created(request, user, "GitHub")
@@ -1429,7 +1429,7 @@ def create_app() -> FastAPI:
             activity.record("auth.signup_refused", request=request, email=result["email"], detail={"method": "google", "reason": "disposable"})
             raise HTTPException(status_code=400, detail=email_policy.DISPOSABLE_MESSAGE)
         user_id = db.get_or_create_user_for_oauth(result["email"], "google", result["provider_user_id"],
-                                                  status=access.initial_status(result["email"]))
+                                                  status=access.initial_status(result["email"]), name=result.get("name"))
         user = db.get_user_by_id(user_id)
         if not existed:
             _account_created(request, user, "Google")

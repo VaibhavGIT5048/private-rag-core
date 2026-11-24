@@ -715,6 +715,7 @@ _MIGRATIONS = (
     "ALTER TABLE documents ADD COLUMN uploader_label TEXT",                  # 'Former member' once the uploader's account is deleted (the row then belongs to the owner)
     # The pair a composite foreign key can point at (see _PG_CONSTRAINTS).
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_documents_id_owner ON documents(id, owner_id)",
+    "ALTER TABLE users ADD COLUMN display_name TEXT",                        # the one copy of a person's name (docs/EPIC3-ORG-STORY-A-DESIGN.md, section 12)
     "ALTER TABLE users ADD COLUMN privacy_policy_version TEXT",
     "ALTER TABLE users ADD COLUMN privacy_policy_accepted_at TEXT",
     "ALTER TABLE usage_account_daily ADD COLUMN refunded INTEGER NOT NULL DEFAULT 0",
@@ -1101,6 +1102,56 @@ def _org_name(name) -> str:
     return name
 
 
+PERSON_NAME_MAX = 60
+_NAME_LOOKS_LIKE = re.compile(r"[<>@]|https?:|www\.", re.IGNORECASE)
+
+
+def _mixes_scripts(word: str) -> bool:
+    """A word that mixes Latin with Cyrillic or Greek letters ("Сitely" with a Cyrillic С): the classic lookalike."""
+    scripts = set()
+    for c in word:
+        if c.isalpha():
+            scripts.add(unicodedata.name(c, "").split(" ", 1)[0])
+    return "LATIN" in scripts and bool(scripts & {"CYRILLIC", "GREEK"})
+
+
+def clean_person_name(name) -> str | None:
+    """A person's display name, or None for "no name". Untrusted text that Story B will put in a prompt and show beside other people,
+    so it is plain text only: at most PERSON_NAME_MAX characters, no control, format (zero-width, bidi, joiners) or line characters, no
+    address or link look-alike (an email or URL in a name could pass for someone else), and never the product's own name."""
+    if name is None:
+        return None
+    if not isinstance(name, str):
+        raise OrgError("name_invalid", "The name must be text.")
+    name = name.strip()
+    if not name:
+        return None
+    if (len(name) > PERSON_NAME_MAX or any(unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp") for c in name)
+            or _NAME_LOOKS_LIKE.search(name) or "citely" in name.casefold() or any(_mixes_scripts(w) for w in name.split())):
+        raise OrgError("name_invalid", f"The name must be up to {PERSON_NAME_MAX} characters of plain text, without links, addresses or the word Citely.")
+    return name
+
+
+def set_display_name(user_id: str, name) -> str | None:
+    """The person's own edit: the only write of `users.display_name` besides the first-sign-in seed. An empty name clears it."""
+    clean = clean_person_name(name)
+    with _connect() as conn:
+        _service_in(conn)
+        conn.execute("UPDATE users SET display_name = ? WHERE id = ?", (clean, user_id))
+    return clean
+
+
+def _seed_display_name(conn, user_id: str, name) -> None:
+    """The sign-in provider's name, only while the person has none. A name the person set is never overwritten, and a provider name
+    that fails the rules is not stored (it is not an error: the provider's text is simply not usable)."""
+    try:
+        clean = clean_person_name(name)
+    except OrgError:
+        return
+    if clean:
+        conn.execute("UPDATE users SET display_name = ? WHERE id = ? AND display_name IS NULL", (clean, user_id))
+
+
 def _org_user_lock(conn, user_id: str) -> None:
     conn.execute("SELECT pg_advisory_xact_lock(?, hashtext(?))", (ORG_USER_LOCK_NS, user_id))
 
@@ -1394,7 +1445,7 @@ def my_invitations(user_id: str) -> list[dict]:
     with _connect() as conn:
         _service_in(conn)
         rows = conn.execute(
-            "SELECT i.id, w.name AS org_name, u.email AS invited_by, i.role, i.expires_at FROM org_invitations i "
+            "SELECT i.id, w.name AS org_name, u.email AS invited_by, u.display_name AS invited_by_name, i.role, i.expires_at FROM org_invitations i "
             "JOIN workspaces w ON w.id = i.workspace_id AND w.state = 'active' JOIN users me ON me.id = ? "
             "LEFT JOIN users u ON u.id = i.invited_by "
             "WHERE i.email_canonical = me.email_canonical AND me.email_verified = 1 AND i.state = 'issued' AND i.expires_at > ? "
@@ -1423,17 +1474,17 @@ def org_library(org_id: str, *, with_activity: bool = False) -> list[dict]:
         _service_in(conn)
         _org_row(conn, org_id)
         rows = conn.execute(
-            "SELECT d.id, d.filename, d.ingested_at, d.pages, d.owner_id, d.uploader_label, u.email AS uploader_email, "
-            "lv.viewed_at AS last_viewed_at, lu.email AS last_viewer FROM documents d LEFT JOIN users u ON u.id = d.owner_id "
+            "SELECT d.id, d.filename, d.ingested_at, d.pages, d.owner_id, d.uploader_label, u.email AS uploader_email, u.display_name AS uploader_name, "
+            "lv.viewed_at AS last_viewed_at, lu.email AS last_viewer, lu.display_name AS last_viewer_name FROM documents d LEFT JOIN users u ON u.id = d.owner_id "
             "LEFT JOIN LATERAL (SELECT v.user_id, v.viewed_at FROM document_views v WHERE v.document_id = d.id ORDER BY v.viewed_at DESC LIMIT 1) lv ON true "
             "LEFT JOIN users lu ON lu.id = lv.user_id WHERE d.tenant_id = ? AND d.status = 'ready' ORDER BY d.ingested_at DESC", (org_id,)).fetchall()
     out = []
     for r in rows:
         former = r["uploader_label"] is not None
         item = {"id": r["id"], "filename": r["filename"], "ingested_at": r["ingested_at"], "pages": r["pages"],
-                "uploaded_by": {"id": None, "email": None, "former": True} if former else {"id": r["owner_id"], "email": r["uploader_email"], "former": False}}
+                "uploaded_by": {"id": None, "email": None, "name": None, "former": True} if former else {"id": r["owner_id"], "email": r["uploader_email"], "name": r["uploader_name"], "former": False}}
         if with_activity:
-            item.update(last_viewed_at=r["last_viewed_at"], last_viewer=r["last_viewer"])
+            item.update(last_viewed_at=r["last_viewed_at"], last_viewer=r["last_viewer"], last_viewer_name=r["last_viewer_name"])
         out.append(item)
     return out
 
@@ -1530,7 +1581,7 @@ def org_members(org_id: str) -> list[dict]:
     with _connect() as conn:
         _service_in(conn)
         _org_row(conn, org_id)
-        rows = conn.execute("SELECT u.id, u.email, m.role, m.joined_at FROM memberships m JOIN users u ON u.id = m.user_id "
+        rows = conn.execute("SELECT u.id, u.email, u.display_name AS name, m.role, m.joined_at FROM memberships m JOIN users u ON u.id = m.user_id "
                             "WHERE m.workspace_id = ? AND m.state = 'active' ORDER BY (m.role = 'owner') DESC, m.joined_at", (org_id,)).fetchall()
     return [dict(r) for r in rows]
 
@@ -1803,7 +1854,7 @@ def link_identity(user_id: str, provider: str, provider_user_id: str) -> None:
         )
 
 
-def get_or_create_user_for_oauth(email: str, provider: str, provider_user_id: str, *, status: str = "approved") -> str:
+def get_or_create_user_for_oauth(email: str, provider: str, provider_user_id: str, *, status: str = "approved", name=None) -> str:
     """Verified-email linking policy: an OAuth login whose verified email
     reaches the same inbox as an existing account ("+tag", Gmail dots, case)
     links to that account, with its status, instead of creating a second one.
@@ -1811,6 +1862,8 @@ def get_or_create_user_for_oauth(email: str, provider: str, provider_user_id: st
     from APP.accounts.access_control import canonical_email
     existing_by_identity = get_user_by_identity(provider, provider_user_id)
     if existing_by_identity is not None:
+        with _connect() as conn:
+            _seed_display_name(conn, existing_by_identity["id"], name)
         return existing_by_identity["id"]
 
     existing = get_user_by_canonical_email(canonical_email(email))
@@ -1820,6 +1873,8 @@ def get_or_create_user_for_oauth(email: str, provider: str, provider_user_id: st
         except IntegrityError:      # another sign-in for this inbox created it first
             existing = get_user_by_canonical_email(canonical_email(email))
     link_identity(existing["id"], provider, provider_user_id)
+    with _connect() as conn:
+        _seed_display_name(conn, existing["id"], name)
     return existing["id"]
 
 
@@ -3648,6 +3703,7 @@ class LedgerLimit(NamedTuple):
     feature: str | None = None
     window_seconds: int | None = None
     documents: tuple = ()
+    per_member: bool = False       # count only the reserving member's own entries (organizations: every member has their own window)
 
 
 class LedgerLimitReached(Exception):
@@ -3710,10 +3766,14 @@ def _pool_reset_time(conn, since: datetime):
     ).fetchone()[0]
 
 
-def _pool_usage(conn, since: datetime, now: datetime, user_id: str | None = None) -> dict:
-    """The allowance day for a person, or the current site accounting window after an audited reset."""
+def _pool_usage(conn, since: datetime, now: datetime, user_id: str | None = None, scope: str | None = None) -> dict:
+    """The allowance day for a person, or the current site accounting window after an audited reset. A person's share has two
+    buckets, `scope` "personal" (their own workspace) and "org" (organizations), so the two never use each other's room; the site
+    total (no user) counts both."""
     reset_at = _pool_reset_time(conn, since) if user_id is None else None
     who = "AND user_id = ?" if user_id is not None else ""
+    if user_id is not None and scope in ("personal", "org"):
+        who += f" AND workspace_id {'IN' if scope == 'org' else 'NOT IN'} (SELECT id FROM workspaces WHERE kind = 'org')"
     boundary = ">" if reset_at else ">="
     totals = conn.execute(
         f"SELECT feature, SUM(pool_amount) FROM ledger_entries WHERE created_at {boundary} ? AND pool_amount IS NOT NULL "
@@ -3723,12 +3783,12 @@ def _pool_usage(conn, since: datetime, now: datetime, user_id: str | None = None
     return {**dict.fromkeys(("question", "upload"), 0), **{row[0]: max(0, int(row[1])) for row in totals}}
 
 
-def ledger_pool_usage(since: datetime, *, user_id: str | None = None) -> dict:
+def ledger_pool_usage(since: datetime, *, user_id: str | None = None, scope: str | None = None) -> dict:
     now = datetime.now(timezone.utc)
     with _connect() as conn:
         _service_in(conn)
         return {"site": _pool_usage(conn, since, now),
-                "account": _pool_usage(conn, since, now, user_id) if user_id else {}}
+                "account": _pool_usage(conn, since, now, user_id, scope) if user_id else {}}
 
 
 def ledger_reserve(workspace_id: str, user_id: str | None, feature: str, request_id: str, call_seq: int, units: int, credits: int,
@@ -3766,6 +3826,8 @@ def ledger_reserve(workspace_id: str, user_id: str | None, feature: str, request
         if user_id and any(item.metric == "concurrent" for item in limits or ()):
             conn.execute("SELECT pg_advisory_xact_lock(?, hashtext(?))", (LEDGER_USER_LOCK_NS, user_id))   # BEFORE the workspace lock
         _ledger_lock(conn, workspace_id)
+        kind = conn.execute("SELECT kind FROM workspaces WHERE id = ?", (workspace_id,)).fetchone()
+        pool_scope = "org" if kind is not None and kind["kind"] == "org" else "personal"
         existing = conn.execute("SELECT 1 FROM ledger_entries WHERE workspace_id = ? AND request_id = ? AND call_seq = ?",
                                 (workspace_id, request_id, call_seq)).fetchone()
         pool_amount = pool_warning = None
@@ -3782,12 +3844,13 @@ def ledger_reserve(workspace_id: str, user_id: str | None, feature: str, request
                     if busy >= item.limit:
                         raise LedgerLimitReached(item.key, busy, item.limit)
                     continue
+                member_sql, member_args = ("AND user_id = ?", (user_id,)) if item.per_member and user_id else ("", ())
                 if item.documents:
                     for document_id in item.documents:
                         asked = int(conn.execute(
-                            "SELECT COUNT(*) FROM ledger_entries WHERE workspace_id = ? AND feature = ? AND created_at >= ? "
-                            "AND state <> 'released' AND adjust_reason IS NULL AND ? = ANY(document_ids)",
-                            (workspace_id, item.feature, item.since, document_id)).fetchone()[0])
+                            f"SELECT COUNT(*) FROM ledger_entries WHERE workspace_id = ? AND feature = ? AND created_at >= ? "
+                            f"AND state <> 'released' AND adjust_reason IS NULL AND ? = ANY(document_ids) {member_sql}",
+                            (workspace_id, item.feature, item.since, document_id, *member_args)).fetchone()[0])
                         if asked + 1 > item.limit:
                             raise LedgerLimitReached(item.key, asked, item.limit)
                     continue
@@ -3798,12 +3861,12 @@ def ledger_reserve(workspace_id: str, user_id: str | None, feature: str, request
                 actual_usage = "AND adjust_reason IS NULL" if item.window_seconds else ""
                 used = int(conn.execute(
                     f"SELECT CAST(COALESCE(SUM(CASE state WHEN 'reserved' THEN {column} WHEN 'settled' THEN {charged} ELSE 0 END), 0) AS bigint) "
-                    f"FROM ledger_entries WHERE workspace_id = ? AND created_at {'>' if item.window_seconds else '>='} ? {scope} {actual_usage}",
-                    (workspace_id, item.since, *args)).fetchone()[0])
+                    f"FROM ledger_entries WHERE workspace_id = ? AND created_at {'>' if item.window_seconds else '>='} ? {scope} {actual_usage} {member_sql}",
+                    (workspace_id, item.since, *args, *member_args)).fetchone()[0])
                 if item.window_seconds and used + amount > item.limit:
                     oldest = conn.execute(f"SELECT MIN(created_at) FROM ledger_entries WHERE workspace_id = ? AND created_at > ? "
-                                          f"AND state <> 'released' AND adjust_reason IS NULL {scope}",
-                                          (workspace_id, item.since, *args)).fetchone()[0]
+                                          f"AND state <> 'released' AND adjust_reason IS NULL {scope} {member_sql}",
+                                          (workspace_id, item.since, *args, *member_args)).fetchone()[0]
                     wait = 1 if oldest is None else max(1, math.ceil((oldest + timedelta(seconds=item.window_seconds) - now).total_seconds()))
                     raise LedgerLimitReached(item.key, used, item.limit, wait)
                 if item.metric == "credits" and min_credits is not None:
@@ -3821,7 +3884,7 @@ def ledger_reserve(workspace_id: str, user_id: str | None, feature: str, request
                 since = allowance.windows(now)["day_start"]
                 _pool_lock(conn, since)
                 site_used = _pool_usage(conn, since, now)[feature]
-                actor_used = _pool_usage(conn, since, now, user_id)[feature] if user_id else 0
+                actor_used = _pool_usage(conn, since, now, user_id, pool_scope)[feature] if user_id else 0
                 site_cap, actor_cap = pool_limits
                 site_room, actor_room = site_cap - site_used, actor_cap - actor_used
                 room = min(site_room, actor_room)
@@ -4072,6 +4135,14 @@ def ledger_attempts(workspace_id: str, request_id: str) -> int:
         _service_in(conn)
         return int(conn.execute("SELECT COUNT(*) FROM ledger_entries WHERE workspace_id = ? AND request_id = ? AND adjust_reason IS NULL",
                                 (workspace_id, request_id)).fetchone()[0])
+
+
+def workspace_kind(workspace_id: str) -> str | None:
+    """The workspace's kind ('personal', 'team' or 'org'), or None if there is no such workspace."""
+    with _connect() as conn:
+        _service_in(conn)
+        row = conn.execute("SELECT kind FROM workspaces WHERE id = ?", (workspace_id,)).fetchone()
+    return None if row is None else row["kind"]
 
 
 def workspace_state(workspace_id: str) -> str | None:
