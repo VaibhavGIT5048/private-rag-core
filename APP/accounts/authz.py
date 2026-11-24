@@ -24,7 +24,7 @@ from APP.auth import get_current_user
 
 ROLES = ("owner", "admin", "content_manager", "member")
 ACTIONS = ("list_documents", "read_document", "download_original", "read_citation_passage", "ask", "use_private_chat",
-           "upload", "delete_document", "organize", "export", "manage_members", "manage_workspace")
+           "upload", "delete_document", "organize", "export", "manage_members", "manage_workspace", "view_activity")
 
 # role -> what it may do. The one place that says so; the tests are driven by it.
 _MEMBER = {"list_documents", "ask", "read_citation_passage", "use_private_chat"}                      # chat-only by default
@@ -35,6 +35,18 @@ CAPABILITIES: dict[str, set[str]] = {
     "admin": _ADMIN,
     "content_manager": _CONTENT_MANAGER,
     "member": _MEMBER,
+}
+
+
+# A personal organization (docs/EPIC3-ORG-STORY-A-DESIGN.md) has its own table; the one above is the enterprise's and is untouched.
+# Reader: read only (the stored role is `member`). Editor (`content_manager`): the same plus upload and organize, and delete only their
+# own uploads (checked in authorize). Owner: everything but asking. Nobody asks or uses private chat in an organization until the shared
+# workspace (Story B): asking would write private chat rows inside the organization.
+_ORG_READER = {"list_documents", "read_document", "download_original", "read_citation_passage"}
+ORG_CAPABILITIES: dict[str, set[str]] = {
+    "owner": set(ACTIONS) - {"ask", "use_private_chat"},
+    "content_manager": _ORG_READER | {"upload", "organize", "delete_document"},
+    "member": _ORG_READER,
 }
 
 
@@ -72,14 +84,18 @@ def authorize(user_id: str, action: str, *, resource: Resource | None = None, te
             return _deny(user_id, action, kind, "not_found", record)
     elif tenant_id is None:
         tenant_id = user_id                              # no resource named: the caller's own personal workspace
-    membership = db.membership_of(user_id, tenant_id)
+    membership = db.membership_info(user_id, tenant_id)
     if membership is None:
         return _deny(user_id, action, kind, "not_a_member", record)
-    role, workspace_state = membership
+    role, workspace_state, workspace_kind = membership
     if workspace_state != "active":
         return _deny(user_id, action, kind, "workspace_unavailable", record)
-    if action not in CAPABILITIES.get(role, ()):
+    organization = workspace_kind == "org"
+    if action not in (ORG_CAPABILITIES if organization else CAPABILITIES).get(role, ()):
         return _deny(user_id, action, kind, "role_lacks_action", record)
+    if organization and role == "content_manager" and action == "delete_document" and resource is not None \
+            and db.resource_uploader(resource.kind, resource.id) != user_id:
+        return _deny(user_id, action, kind, "not_uploader", record)           # an editor deletes only what they uploaded
     return Decision(True, tenant_id=tenant_id)
 
 

@@ -316,7 +316,8 @@ _bearer_scheme = HTTPBearer(auto_error=False)
 # Not /me/presence: only an approved account can be in the workspace, so a
 # pending, declined or suspended one never reports presence.
 ACCOUNT_OPEN_PATHS = frozenset({"/me", "/me/usage", "/me/sign-out-everywhere", "/auth/logout", "/admin/session/logout",
-                                "/auth/accept-privacy-policy", "/auth/session"})
+                                "/auth/accept-privacy-policy", "/auth/session",
+                                "/me/invitations", "/invitations/accept", "/invitations/decline"})
 
 # The one route a suspended account may reach: ending its own session. Without it the session is never
 # revoked on the server, and comes back to life if the account is reinstated.

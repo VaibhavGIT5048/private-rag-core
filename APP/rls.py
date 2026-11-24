@@ -61,6 +61,8 @@ GATED = {
     "platform_switches": "false",
     "key_rotations": "false",
     "alert_marks": "false",
+    # Organization invitations (Story A): for one verified email, found by that person through a named function; no request reads the table.
+    "org_invitations": "false",
 }
 TABLES = (*OWNED, *CHILD, *GATED)
 # Named by user but read before anyone is logged in (sign-in, codes, resets) or by the admin pages, so they

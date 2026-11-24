@@ -1586,7 +1586,7 @@ def create_app() -> FastAPI:
             activity.record("auth.legacy_trust_used", detail={"method": method})
         if matched_trust:
             request.state.trusted_browser_cookie = matched_trust
-        if user["status"] == "approved" and access.login_code_required() and not matched_trust:
+        if user["status"] in ("approved", "member_only") and access.login_code_required() and not matched_trust:
             if not throttle.allowed(CODE_FAILURE_RULE, "code-fail", user["id"]):
                 raise HTTPException(status_code=423, detail=CODE_LOCKED_DETAIL)
             # Starts the resend cooldown. Signing in again always sends a fresh code.
