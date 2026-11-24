@@ -218,6 +218,17 @@ class MembersAndInvitations(RouteBase):
         self.assertEqual(len(db.org_invitations(org_id)), 1)
 
 
+class OddIdsAreNeverACrash(RouteBase):
+    def test_a_nul_in_any_id_is_a_clean_refusal(self):
+        org_id = self.make_org()
+        for method, path, body in (("PATCH", f"/orgs/{org_id}/members/%00", {"role": "editor"}), ("DELETE", f"/orgs/{org_id}/members/%00", None),
+                                   ("POST", f"/orgs/{org_id}/invitations/%00/resend", None), ("DELETE", f"/orgs/{org_id}/invitations/%00", None),
+                                   ("POST", "/invitations/accept", {"id": "\u0000"}), ("POST", "/invitations/decline", {"id": "a\u0000b"}),
+                                   ("POST", "/invitations/accept", {"id": "x" * 65})):
+            with self.subTest(route=f"{method} {path}"):
+                self.assertIn(self.request(method, path, self.owner, body).status_code, (404, 422))
+
+
 class TheLibraryRoutes(RouteBase):
     def test_the_owner_sees_last_viewed_and_nobody_else_does(self):
         org_id = self.make_org()

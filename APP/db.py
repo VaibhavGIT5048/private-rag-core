@@ -711,7 +711,6 @@ def _connect(owner: bool = False) -> Iterator[pg.Conn]:
 # one needs its own ALTER TABLE here. Failing with "duplicate column" is the
 # expected outcome once a database has already picked a migration up.
 _MIGRATIONS = (
-    "ALTER TABLE users ADD COLUMN status_before TEXT",                      # the status a suspended account had, so unsuspending returns it there
     "ALTER TABLE workspaces ADD COLUMN state_changed_at TIMESTAMPTZ",       # when an organization last moved: the purge waits an hour after closing
     "ALTER TABLE documents ADD COLUMN uploader_label TEXT",                  # 'Former member' once the uploader's account is deleted (the row then belongs to the owner)
     # The pair a composite foreign key can point at (see _PG_CONSTRAINTS).
@@ -1265,6 +1264,12 @@ def issue_invitation(org_id: str, email, role, *, actor: str) -> dict:
         members = conn.execute("SELECT COUNT(*) FROM memberships WHERE workspace_id = ? AND state = 'active'", (org_id,)).fetchone()[0]
         if members + _live_invitations(conn, org_id) >= limit:
             raise OrgError("org_full", "This organization has all its places in use.")
+        # The same bound the accept enforces, told now instead of after the person has signed up: an address with no approved or
+        # member_only account would be another unlock.
+        if conn.execute("SELECT COUNT(*) FROM events WHERE type = 'account.member_only' AND json_extract(detail, '$.unlocked_by') = ?",
+                        (actor,)).fetchone()[0] >= ORG_UNLOCKS_PER_INVITER and conn.execute(
+                            "SELECT 1 FROM users WHERE email_canonical = ? AND status IN ('approved', 'member_only')", (inbox,)).fetchone() is None:
+            raise OrgError("unlock_limit", "You have reached the limit of new accounts you can bring in. Citely must approve them first.")
         # Revoking and inviting again counts like resending: one address gets at most 1 + INVITATION_RESENDS_PER_HOUR mails an hour.
         recent = conn.execute("SELECT COUNT(*) FROM events WHERE type = 'org.invitation_sent' AND at >= ? AND json_extract(detail, '$.org') = ? "
                               "AND json_extract(detail, '$.to') = ?", ((now - timedelta(hours=1)).isoformat(), org_id, inbox)).fetchone()[0]
@@ -1466,9 +1471,12 @@ def purge_org(org_id: str, remove_document) -> bool:
         remove_document(doc_id)
     with _connect() as conn:
         _service_in(conn)
-        if not conn.execute("SELECT pg_try_advisory_xact_lock(?, hashtext(?))", (ORG_PURGE_LOCK_NS, org_id)).fetchone()[0]:
+        # Lock order, as everywhere: the organization's row first (accept_invitation and close take it first too), so the purge
+        # cannot deadlock with them; then the once-only lock.
+        row = conn.execute("SELECT state FROM workspaces WHERE id = ? AND kind = 'org' FOR UPDATE", (org_id,)).fetchone()
+        if row is None or row["state"] != "closed":
             return False
-        if conn.execute("SELECT 1 FROM workspaces WHERE id = ? AND kind = 'org' AND state = 'closed'", (org_id,)).fetchone() is None:
+        if not conn.execute("SELECT pg_try_advisory_xact_lock(?, hashtext(?))", (ORG_PURGE_LOCK_NS, org_id)).fetchone()[0]:
             return False
         conn.execute("DELETE FROM note_revisions WHERE note_id IN (SELECT id FROM notes WHERE tenant_id = ?)", (org_id,))
         for table in _PERSONAL_CATALOG_TABLES:
@@ -2942,8 +2950,8 @@ def _require_one_account_per_inbox(conn) -> None:
 # transition_account is the only code that changes users.status.
 ACCOUNT_TRANSITIONS = {
     "approve": (("pending", "declined", "member_only"), "approved"),
-    "decline": (("pending",), "declined"),
-    "suspend": (("approved", "member_only"), "suspended"),
+    "decline": (("pending", "member_only"), "declined"),         # the block for an invited member (suspend is for approved accounts: unsuspending always approves)
+    "suspend": (("approved",), "suspended"),
     "unsuspend": (("suspended",), "approved"),
     # An invited person's account, signed in at that moment: it may use Citely and the one organization, but not create an
     # organization or invite until the platform owner approves it. Neutral: no approval is recorded and no session is ended.
@@ -2984,13 +2992,11 @@ def _transition_account_in(conn, user_id: str, action: str, *, actor, reason: st
     before = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
     if before is None:
         raise LookupError(user_id)
-    if action == "unsuspend" and before["status_before"] == "member_only":
-        target = "member_only"          # unsuspending never approves: an invited member returns to member_only, with no approval recorded
     grants, neutral = target == "approved", target == "member_only"
     marks = ", ".join("?" for _ in sources)
     moved = conn.execute(
-        f"UPDATE users SET status = ?, status_reason = ?, status_changed_at = ?, status_before = ? WHERE id = ? AND status IN ({marks})",
-        (target, None if grants or neutral else reason, _now(), before["status"] if action == "suspend" else None, user_id, *sources)).rowcount
+        f"UPDATE users SET status = ?, status_reason = ?, status_changed_at = ? WHERE id = ? AND status IN ({marks})",
+        (target, None if grants or neutral else reason, _now(), user_id, *sources)).rowcount
     if moved != 1:
         current = conn.execute("SELECT status FROM users WHERE id = ?", (user_id,)).fetchone()
         raise TransitionRefused(action, current["status"] if current else "gone")

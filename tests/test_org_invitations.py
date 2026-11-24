@@ -45,16 +45,23 @@ class TheMemberOnlyAccount(InviteBase):
         self.assertEqual(owner_rows("SELECT token_version FROM users WHERE id = ?", (who["id"],)), before)
         self.assertEqual(owner_rows("SELECT COUNT(*) FROM access_approvals WHERE email_canonical = ?", (who["email"],)), [(0,)])
 
-    def test_the_platform_owner_approves_a_member_only_account_and_may_suspend_it(self):
+    def test_the_platform_owner_approves_or_declines_a_member_only_account_and_cannot_suspend_it(self):
         who = self.invitee(status="pending")
         db.accept_invitation(who["id"], self.invite(who["email"])["id"])
-        db.transition_account(who["id"], "suspend", actor=self.admin_user, reason="abuse")
-        self.assertEqual(self.status_of(who), "suspended")
-        db.transition_account(who["id"], "unsuspend", actor=self.admin_user)
+        with self.assertRaises(db.TransitionRefused):                          # unsuspending always approves, so suspend never starts here
+            db.transition_account(who["id"], "suspend", actor=self.admin_user, reason="abuse")
+        db.transition_account(who["id"], "decline", actor=self.admin_user)     # the block: ends its sessions, withdraws nothing it never had
+        self.assertEqual(self.status_of(who), "declined")
         other = self.invitee(2, status="pending")
         db.accept_invitation(other["id"], self.invite(other["email"])["id"])
         db.transition_account(other["id"], "approve", actor=self.admin_user)
         self.assertEqual(self.status_of(other), "approved")
+
+    def test_an_ordinary_suspended_account_is_still_approved_by_unsuspending(self):
+        who = self.invitee(status="approved")
+        db.transition_account(who["id"], "suspend", actor=self.admin_user, reason="abuse")
+        db.transition_account(who["id"], "unsuspend", actor=self.admin_user)
+        self.assertEqual(self.status_of(who), "approved")
 
     def test_a_member_only_account_cannot_create_an_organization_until_approved(self):
         who = self.invitee(status="pending")
@@ -98,6 +105,45 @@ class TheMemberOnlyAccount(InviteBase):
         self.assertIn("/invitations/decline", service.ACCOUNT_OPEN_PATHS)
         who = self.invitee(status="pending")
         self.assertIsNotNone(service.account_block(db.get_user_by_id(who["id"]), "/documents"))
+
+
+class TheUnlockBound(InviteBase):
+    """An approved person can bring in at most 5 unapproved accounts (ever, across organizations); the 6th is told at INVITING time,
+    not after they have signed up, unless the address already belongs to an approved or member_only account."""
+
+    def unlock_five(self):
+        for n in range(1, 6):
+            who = self.invitee(n, status="pending")
+            db.accept_invitation(who["id"], self.invite(who["email"])["id"])
+            db.membership_remove(self.org_id, who["id"], actor=self.owner["id"])           # leaving does not give the unlock back
+
+    def test_the_sixth_new_account_is_refused_when_inviting_and_when_accepting(self):
+        self.unlock_five()
+        with self.assertRaises(db.OrgError) as caught:
+            self.invite("brand-new@example.org")                                             # no account yet: it would be a sixth unlock
+        self.assertEqual(caught.exception.code, "unlock_limit")
+        late = self.invitee(6, status="pending")
+        with db._connect(owner=True) as conn:                                                # an invitation made before the limit was reached
+            conn.execute("INSERT INTO org_invitations (id, workspace_id, email, email_canonical, role, state, invited_by, created_at, expires_at) "
+                         "VALUES ('late-inv', ?, ?, ?, 'editor', 'issued', ?, now(), now() + interval '1 day')",
+                         (self.org_id, late["email"], late["email"], self.owner["id"]))
+        with self.assertRaises(db.OrgError) as caught:
+            db.accept_invitation(late["id"], "late-inv")
+        self.assertEqual(caught.exception.code, "unlock_limit")
+        self.assertEqual(self.status_of(late), "pending")
+
+    def test_inviting_an_address_that_already_has_an_approved_account_is_always_allowed(self):
+        self.unlock_five()
+        approved = self.invitee(7, status="approved")
+        self.assertTrue(self.invite(approved["email"])["id"])
+
+    def test_the_bound_follows_the_person_not_the_organization(self):
+        self.unlock_five()
+        db.transition_org(self.org_id, "close", actor=self.owner["id"])
+        second = db.create_org(self.owner["id"], "Second")
+        with self.assertRaises(db.OrgError) as caught:
+            db.issue_invitation(second, "another-new@example.org", "editor", actor=self.owner["id"])
+        self.assertEqual(caught.exception.code, "unlock_limit")
 
 
 class IssuingAnInvitation(InviteBase):

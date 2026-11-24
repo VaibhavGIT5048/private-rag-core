@@ -89,6 +89,25 @@ class ThePurge(PurgeBase):
         self.assertEqual(len(self.events("org.purged")), 1)
 
 
+class ThePurgeLockOrder(PurgeBase):
+    def test_the_purge_takes_the_organizations_row_before_any_invitation_row_so_it_cannot_deadlock_with_an_accept(self):
+        """accept_invitation locks the organization's row, then the invitation's; the purge must take them in the same order."""
+        from unittest import mock
+        from APP import pg
+        self.close()
+        seen = []
+        original = pg.Conn.execute
+
+        def spy(conn, sql, params=None):
+            seen.append(" ".join(str(sql).split()))
+            return original(conn, sql, params)
+        with mock.patch.object(pg.Conn, "execute", spy):
+            self.assertTrue(db.purge_org(self.org_id, self.remover))
+        lock = next(i for i, q in enumerate(seen) if "FROM workspaces WHERE id = ? AND kind = 'org' FOR UPDATE" in q)
+        delete = next(i for i, q in enumerate(seen) if q.startswith("DELETE FROM org_invitations"))
+        self.assertLess(lock, delete)
+
+
 class DeletingAnAccount(PurgeBase):
     def test_an_owner_cannot_be_deleted_while_their_organization_exists(self):
         with self.assertRaises(db.OrgError) as caught:

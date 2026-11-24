@@ -10,7 +10,7 @@ from typing import Literal
 import structlog
 from fastapi import APIRouter, Depends, Path
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, StrictStr
+from pydantic import BaseModel, ConfigDict, Field, StrictStr
 
 from APP import db
 from APP.accounts import authz
@@ -54,7 +54,7 @@ class InviteBody(Body):
 
 
 class RefBody(Body):
-    id: StrictStr
+    id: StrictStr = Field(max_length=64, pattern=r"^[^\x00]+$")
 
 
 def refuse(error: db.OrgError) -> JSONResponse:
@@ -172,7 +172,7 @@ def organization_members(org_id: str = OrgId, current_user=Depends(get_current_u
 
 
 @router.patch("/orgs/{org_id}/members/{user_id}", dependencies=[Depends(authorized_org("manage_members"))])
-def set_member_role(body: RoleBody, org_id: str = OrgId, user_id: str = Path(max_length=64), current_user=Depends(get_current_user)):
+def set_member_role(body: RoleBody, org_id: str = OrgId, user_id: str = Path(pattern=r"^[^\x00]{1,64}$"), current_user=Depends(get_current_user)):
     try:
         db.membership_set_role(org_id, user_id, body.role, actor=current_user["id"])
     except db.OrgError as error:
@@ -181,7 +181,7 @@ def set_member_role(body: RoleBody, org_id: str = OrgId, user_id: str = Path(max
 
 
 @router.delete("/orgs/{org_id}/members/{user_id}", dependencies=[Depends(authorized_org("manage_members"))])
-def remove_member(org_id: str = OrgId, user_id: str = Path(max_length=64), current_user=Depends(get_current_user)):
+def remove_member(org_id: str = OrgId, user_id: str = Path(pattern=r"^[^\x00]{1,64}$"), current_user=Depends(get_current_user)):
     try:
         removed = db.membership_remove(org_id, user_id, actor=current_user["id"])
     except db.OrgError as error:
@@ -228,7 +228,7 @@ def invite(body: InviteBody, org_id: str = OrgId, current_user=Depends(get_curre
 
 
 @router.post("/orgs/{org_id}/invitations/{invitation_id}/resend", dependencies=[Depends(authorized_org("manage_members"))])
-def resend(org_id: str = OrgId, invitation_id: str = Path(max_length=64), current_user=Depends(get_current_user)):
+def resend(org_id: str = OrgId, invitation_id: str = Path(pattern=r"^[^\x00]{1,64}$"), current_user=Depends(get_current_user)):
     try:
         moved = db.resend_invitation(org_id, invitation_id, actor=current_user["id"])
     except db.OrgError as error:
@@ -240,7 +240,7 @@ def resend(org_id: str = OrgId, invitation_id: str = Path(max_length=64), curren
 
 
 @router.delete("/orgs/{org_id}/invitations/{invitation_id}", dependencies=[Depends(authorized_org("manage_members"))])
-def revoke(org_id: str = OrgId, invitation_id: str = Path(max_length=64), current_user=Depends(get_current_user)):
+def revoke(org_id: str = OrgId, invitation_id: str = Path(pattern=r"^[^\x00]{1,64}$"), current_user=Depends(get_current_user)):
     if not db.revoke_invitation(org_id, invitation_id, actor=current_user["id"]):
         return JSONResponse(status_code=404, content={"detail": "Not found"})
     return {"revoked": True}
