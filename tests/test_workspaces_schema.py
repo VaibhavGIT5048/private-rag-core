@@ -292,7 +292,7 @@ class ServiceModeIsEnteredOnlyWhereAllowed(unittest.TestCase):
                "list_plans", "update_plan", "workspace_overrides", "admin_ledger",     # the admin console (T3.2.7): plans, overrides and the ledger are gated tables nobody's request may read; update_plan is the one writer of a plan's values, the others are read-only
                "ledger_reserve", "ledger_mark_paid", "ledger_settle", "ledger_release", "ledger_expire", "ledger_adjust", "ledger_refund",
                "ledger_reserve_azure", "ledger_settle_azure",  # service-only monetary holds and settlement
-               "ledger_balance", "ledger_entry", "workspace_state", "workspace_plan_id", "ledger_attempts",
+               "ledger_balance", "ledger_entry", "workspace_state", "workspace_kind", "set_display_name", "workspace_plan_id", "ledger_attempts",
                "ledger_pool_usage",       # aggregate the platform pool and, when supplied, one user's own share
                "ledger_reset_allowance",  # the admin-only audited adjustment of plan allowances or the global pool
                "finish_interrupted_upload",  # the owning upload job finishes its own ledger entry in the same transaction

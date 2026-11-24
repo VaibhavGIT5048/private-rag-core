@@ -151,7 +151,7 @@ const bridge = {
   presence.beat();
   // One owner for a person's name: the account's display name. An older name kept in the profile record is only a fallback until the
   // person saves one; it is never written again.
-  const [me, profile] = await Promise.all([api.getMe(), bridge.read('profile')]);
+  const [me, profile] = await Promise.all([retryRead(() => api.getMe()), bridge.read('profile')]);
   return {...session.user,name:me.name || profile.value?.name || session.user.email.split('@')[0],hasName:!!me.name};
  },
  async logout() { await adapter.signOut(); location.assign(asset('/signin/')); },
