@@ -45,9 +45,11 @@ export function actionsFor(role: Role) {
     delete_document: owner ? ok(true) : editor ? ok(true, REASONS.delete_editor) : ok(false, REASONS.delete_reader),
     organize: ok(owner || editor, owner || editor ? null : REASONS.organize),
     manage_members: ok(owner, owner ? null : REASONS.owner), manage_workspace: ok(owner, owner ? null : REASONS.owner),
-    view_activity: ok(owner, owner ? null : REASONS.activity), ask: ok(false, REASONS.ask),
+    view_activity: ok(owner, owner ? null : REASONS.activity), ask: ok(false, REASONS.ask), leave_organization: ok(true),
   };
 }
+/** A suspended organization is closed to everything but leaving it (the server's rule). */
+export const suspendedActions = (role: Role) => Object.fromEntries(Object.entries(actionsFor(role)).map(([k, v]) => [k, k === 'leave_organization' ? v : ok(false, 'This organization is suspended.')]));
 
 export const doc = (id: string, filename: string, by: {id: string | null; email: string | null}, extra: object = {}) =>
   ({id, filename, pages: 3, ingested_at: '2026-11-12T10:00:00Z', uploaded_by: {...by, former: !by.id}, last_viewed_at: null, last_viewer: null, ...extra});
@@ -100,7 +102,7 @@ export async function orgApi(page: Page, opts: OrgMockOptions = {}) {
 
     // ---- the documents of an organization (header-scoped, like the server) ----
     if (wsOrg && !isOrgJob) {
-      if (!roleIn(wsOrg) || wsOrg.state === 'closed') return answer(404, {detail: 'Workspace not available.'});
+      if (!roleIn(wsOrg) || wsOrg.state === 'closed' || wsOrg.state === 'suspended') return answer(404, {detail: 'Workspace not available.'});
       const role = roleIn(wsOrg)!;
       if (path === '/documents' && method === 'GET') return answer(200, wsOrg.docs!.map(d => ({id: d.id, filename: d.filename, pages: d.pages, ingested_at: d.ingested_at})));
       if ((m = /^\/documents\/([^/]+)$/.exec(path)) && method === 'DELETE') {
@@ -139,7 +141,7 @@ export async function orgApi(page: Page, opts: OrgMockOptions = {}) {
     if (path === '/me/workspaces' && method === 'GET') {
       return answer(200, {workspaces: [{id: ME.id, name: 'Personal', kind: 'personal', role: 'owner', state: 'active', actions: {...actionsFor('owner'), manage_members: ok(true), ask: ok(true)}},
         ...orgs.filter(o => o.state !== 'closed' && roleIn(o)).sort((a, b) => Number(roleIn(b) === 'owner') - Number(roleIn(a) === 'owner'))
-          .map(o => ({id: o.id, name: o.name, kind: 'org', role: roleIn(o), state: o.state, actions: actionsFor(roleIn(o)!)}))],
+          .map(o => ({id: o.id, name: o.name, kind: 'org', role: roleIn(o), state: o.state, actions: o.state === 'suspended' ? suspendedActions(roleIn(o)!) : actionsFor(roleIn(o)!)}))],
         invitations: invitations.map(({outcome, joins, ...i}) => i)});
     }
     if (path === '/me/invitations' && method === 'GET') return answer(200, {invitations: invitations.map(({outcome, joins, ...i}) => i)});
@@ -169,6 +171,7 @@ export async function orgApi(page: Page, opts: OrgMockOptions = {}) {
     const o = mine(m[1]), rest = m[2] || '';
     if (!o) return notFound();
     const role = roleIn(o)!, owner = role === 'owner';
+    if (o.state === 'suspended' && !(rest === '/leave' && method === 'POST')) return notFound();
     if (rest === '' && method === 'PATCH') {
       if (!owner) return notFound();
       const name = String(body?.name ?? '').trim();

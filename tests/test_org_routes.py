@@ -103,6 +103,41 @@ class RenamingDeletingAndLeaving(RouteBase):
         r = self.post(f"/orgs/{org_id}/leave", self.owner)
         self.assertEqual((r.status_code, r.json()["code"]), (409, "last_owner"))
 
+    def test_a_member_of_a_suspended_organization_can_only_leave_it(self):
+        org_id = self.make_org()
+        editor = self.person(1)
+        stranger = self.person(2)
+        self.join(org_id, editor)
+        db.transition_org(org_id, "suspend", actor=self.admin_user["id"])
+        # Everything else is refused (404), as before ...
+        self.assertEqual(self.get(f"/orgs/{org_id}/library", editor).status_code, 404)
+        self.assertEqual(self.get(f"/orgs/{org_id}/members", editor).status_code, 404)
+        # ... the list says leaving is the one thing they may do ...
+        mine = next(w for w in self.get("/me/workspaces", editor).json()["workspaces"] if w["id"] == org_id)
+        self.assertEqual(mine["state"], "suspended")
+        self.assertEqual({k for k, v in mine["actions"].items() if v["allowed"]}, {"leave_organization"})
+        # ... a stranger still gets nothing, and the owner is still told they cannot leave ...
+        self.assertEqual(self.post(f"/orgs/{org_id}/leave", stranger).status_code, 404)
+        r = self.post(f"/orgs/{org_id}/leave", self.owner)
+        self.assertEqual((r.status_code, r.json()["code"]), (409, "last_owner"))
+        # ... and the editor can leave, once.
+        self.assertEqual(self.post(f"/orgs/{org_id}/leave", editor).json(), {"left": True})
+        self.assertEqual(self.post(f"/orgs/{org_id}/leave", editor).status_code, 404)
+
+    def test_leaving_is_an_organization_action_the_personal_workspace_never_offers(self):
+        personal = next(w for w in self.get("/me/workspaces", self.owner).json()["workspaces"] if w["kind"] == "personal")
+        self.assertFalse(personal["actions"]["leave_organization"]["allowed"])
+        from APP.accounts import authz
+        for role, actions in authz.CAPABILITIES.items():
+            self.assertNotIn("leave_organization", actions, role)
+
+    def test_nobody_can_leave_a_closed_organization_because_it_is_gone(self):
+        org_id = self.make_org()
+        editor = self.person(1)
+        self.join(org_id, editor)
+        db.transition_org(org_id, "close", actor=self.owner["id"])
+        self.assertEqual(self.post(f"/orgs/{org_id}/leave", editor).status_code, 404)
+
 
 class MembersAndInvitations(RouteBase):
     def test_the_owner_invites_by_email_and_the_message_names_no_id_and_no_link_to_follow(self):

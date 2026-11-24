@@ -312,6 +312,21 @@ test.describe('organizations', () => {
     await expect(menu(page).locator('[data-org-switch]')).toHaveCount(0);
   });
 
+  test('a suspended organization shows a notice with Leave as the only way on, asks for no files, and Leave works', async ({page}) => {
+    const api = await start(page, {orgs: [studyGroup('editor', {state: 'suspended'})]}, 'studio.html?space=org&org=org-sg');
+    const notice = page.locator('.org-suspended');
+    await expect(notice).toContainText('Study Group is suspended');
+    await expect(notice).toContainText('You can leave it');
+    await expect(page.locator('.org-row')).toHaveCount(0);
+    await expect(page.locator('[data-org-upload], [data-org-tab]')).toHaveCount(0);
+    expect(api.count('GET', '/orgs/org-sg/library')).toBe(0);
+    await notice.locator('[data-org-leave]').click();
+    await page.locator('#org-leave-confirm').click();
+    await expect(page.locator('.org-page')).toHaveCount(0);
+    await expect(toast(page)).toHaveText('You left Study Group.');
+    expect(api.count('POST', '/orgs/org-sg/leave')).toBe(1);
+  });
+
   test('a refused leave (the last owner) is shown, nothing changes', async ({page}) => {
     await inOrg(page, 'editor', {}, {fail: {'POST /orgs/org-sg/leave': {status: 409, code: 'last_owner', detail: 'The owner cannot leave. Delete the organization instead.'}}});
     await settings(page, 'members');

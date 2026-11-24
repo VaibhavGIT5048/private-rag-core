@@ -26,7 +26,7 @@ STATUS = {"name_invalid": 422, "email_invalid": 422, "bad_role": 422, "bad_actio
           "not_found": 404, "too_many": 429, "used": 409, "revoked": 409, "expired": 410, "wrong_email": 403, "email_unverified": 403,
           "not_allowed": 403, "not_closed": 409, "owns_organization": 409, "unlock_limit": 403}
 ROLE_LABEL = {"owner": "owner", "content_manager": "editor", "member": "reader"}
-LOCKS = ("list_documents", "upload", "delete_document", "organize", "manage_members", "manage_workspace", "view_activity", "ask")
+LOCKS = ("list_documents", "upload", "delete_document", "organize", "manage_members", "manage_workspace", "view_activity", "ask", "leave_organization")
 OWNER_ONLY = {"manage_members": "Only the owner can do this.", "manage_workspace": "Only the owner can do this.",
               "view_activity": "Only the owner can see this."}
 RATES = {"create": "5/hour", "invite": "20/hour", "answer": "30/hour"}
@@ -154,7 +154,7 @@ def delete_organization(body: ConfirmBody, org_id: str = OrgId, current_user=Dep
     return {"deleted": True}
 
 
-@router.post("/orgs/{org_id}/leave", dependencies=[Depends(authorized_org("list_documents"))])
+@router.post("/orgs/{org_id}/leave", dependencies=[Depends(authorized_org("leave_organization"))])
 def leave_organization(org_id: str = OrgId, current_user=Depends(get_current_user)):
     try:
         return {"left": db.membership_leave(org_id, current_user["id"])}

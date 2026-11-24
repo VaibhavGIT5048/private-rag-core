@@ -8,6 +8,7 @@ const orgApi=()=>window.CitelyAPI.orgs, orgKit=()=>window.CitelyAPI.orgKit;
 const curOrg=()=>ORG.list.find(o=>o.id===ORG.id);
 const orgCan=a=>curOrg()?.actions?.[a]||{allowed:false,reason:null};
 const orgIsOwner=()=>curOrg()?.role==='owner';
+const orgSuspended=()=>curOrg()?.state==='suspended';
 const orgArticle=r=>r==='editor'?'an editor':r==='owner'?'the owner':'a read-only member';
 const orgWait=ms=>new Promise(r=>setTimeout(r,ms));
 // A read is tried up to three times when the server answers 5xx or nothing; a 4xx is an answer and is never repeated.
@@ -43,6 +44,7 @@ function orgLeaveView(){ORG.active=false;ORG.id=null;ORG.reading=null;ORG.lib=nu
 async function orgEnter(id){
   Object.assign(ORG,{active:true,id,tab:'library',view:'general',reading:null,readText:null,lib:null,members:null,allow:null,uploads:[],inviteMsg:null,libState:'loading',memState:'idle'});
   orgSetUrl(id);
+  if(orgSuspended())return;     // a suspended organization answers nothing but Leave
   await Promise.all([orgLoadLibrary(),orgLoadAllow()]);
 }
 // The workspace never waits for this list: it is read after the first draw, and the page is redrawn only if there is something to show.
@@ -78,11 +80,16 @@ function orgShellHTML(){
   return `<div class="lx-shell org-mode${menu?' menu-open':''}${sideCollapsed?' side-collapsed':''}"><aside class="lx-side" data-key="side" aria-label="Organization">
  <div class="original-brand-row"><a class="brand lx-brand" href="${window.CitelyAPI.asset('/')}" aria-label="Citely website">${logo()}</a></div>
  <div class="lx-ws"><button class="lx-ws-btn" data-menu="ws" aria-haspopup="true" aria-expanded="${menu==='ws'}"><span class="lx-ws-avatar">${esc(initials(o.name))}</span><span class="lx-ws-text"><strong>${esc(o.name)}</strong><small>Organization · ${esc(orgKit().roleWord(o.role))}</small></span>${chevron}</button>${menu==='ws'?wsMenuHTML():''}</div>
- ${sideCollapsed?'':orgNav}
+ ${sideCollapsed||orgSuspended()?'':orgNav}
  <div class="lx-side-foot"><a href="${window.CitelyAPI.asset('/documentation/')}" class="lx-place">${ico('file')}<span>Field guide ↗</span></a><div class="lx-account"><button class="lx-avatar-btn" data-menu="avatar" aria-haspopup="true" aria-expanded="${menu==='avatar'}" aria-label="Account and appearance"><span class="lx-avatar">${esc(initials(me.name))}</span><span><strong>${esc(me.name)}</strong><small>${esc(me.email)}</small></span></button>${menu==='avatar'?avatarMenuHTML().replace(/<button class="lx-mi" role="menuitem" data-manage>.*?<\/button>/,''):''}</div></div></aside>
- <button class="icon-button lx-side-toggle" data-toggle-side aria-label="${sideCollapsed?'Show':'Hide'} the sidebar" aria-expanded="${!sideCollapsed}">${lxIcon('panel')}</button><div class="original-main-shell"><header class="lx-top" data-key="top"><button class="icon-button original-mobile-toggle" data-toggle-side aria-label="${sideCollapsed?'Show':'Hide'} the sidebar">${lxIcon('panel')}</button><a class="brand original-compact-brand" href="${window.CitelyAPI.asset('/')}" aria-label="Citely website">${logo()}</a><span class="original-breadcrumb">Citely Original+ <span class="muted">/ ${ORG.reading?'File':ORG.tab==='settings'?'Settings':'Library'}</span></span><span class="original-top-status"><i></i>Billed to ${esc(o.name)}</span>${modeButton()}</header><main class="lx-main" data-key="org-${ORG.tab}-${ORG.view}-${ORG.reading||''}">${sideCollapsed?orgNav:''}${orgMainHTML()}</main></div></div>`;
+ <button class="icon-button lx-side-toggle" data-toggle-side aria-label="${sideCollapsed?'Show':'Hide'} the sidebar" aria-expanded="${!sideCollapsed}">${lxIcon('panel')}</button><div class="original-main-shell"><header class="lx-top" data-key="top"><button class="icon-button original-mobile-toggle" data-toggle-side aria-label="${sideCollapsed?'Show':'Hide'} the sidebar">${lxIcon('panel')}</button><a class="brand original-compact-brand" href="${window.CitelyAPI.asset('/')}" aria-label="Citely website">${logo()}</a><span class="original-breadcrumb">Citely Original+ <span class="muted">/ ${ORG.reading?'File':ORG.tab==='settings'?'Settings':'Library'}</span></span><span class="original-top-status"><i></i>Billed to ${esc(o.name)}</span>${modeButton()}</header><main class="lx-main" data-key="org-${ORG.tab}-${ORG.view}-${ORG.reading||''}">${sideCollapsed&&!orgSuspended()?orgNav:''}${orgMainHTML()}</main></div></div>`;
+}
+function orgSuspendedHTML(){
+  const o=curOrg();
+  return `<section class="org-page org-suspended" data-org-page="suspended"><header class="original-workspace-heading"><div><span class="eyebrow">ORGANIZATION</span><h1>${esc(o.name)} is suspended</h1><p class="ws-lede">Citely has suspended this organization, so its files cannot be opened for now. You can leave it, or wait for the suspension to be lifted. Questions? Write to <a href="mailto:hello@citelyapp.tech">hello@citelyapp.tech</a>.</p></div></header>${orgCan('leave_organization').allowed&&!orgIsOwner()?'<div class="org-leave"><button class="button danger" data-org-leave>Leave organization</button></div>':''}</section>`;
 }
 function orgMainHTML(){
+  if(orgSuspended())return orgSuspendedHTML();
   if(ORG.reading)return orgReaderHTML();
   if(ORG.tab==='settings')return orgSettingsHTML();
   if(ORG.libState==='failed')return `<section class="org-page" data-org-page="library"><div class="org-failed" role="alert"><p>The library could not be loaded.</p><button class="button" data-org-retry>Try again</button></div></section>`;

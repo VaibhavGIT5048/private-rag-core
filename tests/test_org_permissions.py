@@ -7,7 +7,8 @@ from APP import db
 from APP.accounts import authz
 from tests.test_orgs import OrgBase
 
-READER = {"list_documents", "read_document", "download_original", "read_citation_passage"}
+# Leaving is every member's: it is the one action that also works while the organization is suspended.
+READER = {"list_documents", "read_document", "download_original", "read_citation_passage", "leave_organization"}
 EDITOR = READER | {"upload", "organize", "delete_document"}
 
 
