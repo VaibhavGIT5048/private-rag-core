@@ -24,7 +24,7 @@ OrgId = Path(pattern=r"^[^\x00]{1,64}$")
 STATUS = {"name_invalid": 422, "email_invalid": 422, "bad_role": 422, "bad_action": 400, "not_approved": 403, "already_owner": 409,
           "already_member": 409, "already_invited": 409, "org_full": 409, "last_owner": 409, "closed": 404, "unavailable": 409,
           "not_found": 404, "too_many": 429, "used": 409, "revoked": 409, "expired": 410, "wrong_email": 403, "email_unverified": 403,
-          "not_allowed": 403, "not_closed": 409, "owns_organization": 409}
+          "not_allowed": 403, "not_closed": 409, "owns_organization": 409, "unlock_limit": 403}
 ROLE_LABEL = {"owner": "owner", "content_manager": "editor", "member": "reader"}
 LOCKS = ("list_documents", "upload", "delete_document", "organize", "manage_members", "manage_workspace", "view_activity", "ask")
 OWNER_ONLY = {"manage_members": "Only the owner can do this.", "manage_workspace": "Only the owner can do this.",
@@ -198,7 +198,7 @@ def send_invitation_email(org_id: str, invitation: dict, inviter_email: str) -> 
         mail.send_message(invitation["email"], templates.ORG_INVITATION_SUBJECT,
                           templates.org_invitation_plaintext(inviter=inviter_email, org_name=name, role=label, url=url),
                           templates.org_invitation_html(inviter=inviter_email, org_name=name, role=label, url=url),
-                          wait=False, kind="organization invitation", user_facing=True)
+                          wait=False, kind="organization invitation", user_facing=True, budget="invitation")
         return True
     except Exception:  # noqa: BLE001 — never undoes the invitation; logged at error level and counted, the owner can resend
         log.error("organization_invitation_email_failed", org=org_id, exc_info=True)
@@ -217,7 +217,7 @@ def list_invitations(org_id: str = OrgId) -> dict:
 
 @router.post("/orgs/{org_id}/invitations", status_code=201, dependencies=[Depends(authorized_org("manage_members"))])
 def invite(body: InviteBody, org_id: str = OrgId, current_user=Depends(get_current_user)):
-    if (slow := too_fast(RATES["invite"], "org-invite", org_id)) is not None:
+    if (slow := too_fast(RATES["invite"], "org-invite", current_user["id"])) is not None:       # per person: closing and re-creating cannot reset it
         return slow
     try:
         invitation = db.issue_invitation(org_id, body.email, body.role, actor=current_user["id"])

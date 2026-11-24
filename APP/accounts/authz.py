@@ -72,7 +72,8 @@ def _deny(user_id: str, action: str, kind: str, reason: str, record: bool = True
     return Decision(False, reason)
 
 
-def authorize(user_id: str, action: str, *, resource: Resource | None = None, tenant_id: str | None = None, record: bool = True) -> Decision:
+def authorize(user_id: str, action: str, *, resource: Resource | None = None, tenant_id: str | None = None, record: bool = True,
+              only_kind: str | None = None) -> Decision:
     """`record=False` is for asking what a person MAY do (to choose between two behaviours), never for guarding a route: a refusal
     that actually stops a request must be recorded, or probing leaves no trace."""
     kind = resource.kind if resource else "workspace"
@@ -84,12 +85,16 @@ def authorize(user_id: str, action: str, *, resource: Resource | None = None, te
             return _deny(user_id, action, kind, "not_found", record)
     elif tenant_id is None:
         tenant_id = user_id                              # no resource named: the caller's own personal workspace
+    if "\x00" in tenant_id:                             # a NUL cannot be stored: it names nothing
+        return _deny(user_id, action, kind, "not_found", record)
     membership = db.membership_info(user_id, tenant_id)
     if membership is None:
         return _deny(user_id, action, kind, "not_a_member", record)
     role, workspace_state, workspace_kind = membership
     if workspace_state != "active":
         return _deny(user_id, action, kind, "workspace_unavailable", record)
+    if only_kind is not None and workspace_kind != only_kind:
+        return _deny(user_id, action, kind, "not_a_member", record)       # a route for organizations never answers for a personal workspace
     organization = workspace_kind == "org"
     if action not in (ORG_CAPABILITIES if organization else CAPABILITIES).get(role, ()):
         return _deny(user_id, action, kind, "role_lacks_action", record)
@@ -104,7 +109,7 @@ def authorized_org(action: str, param: str = "org_id"):
     answer for an organization that does not exist and one they are not in). It binds nothing: these routes read through named
     functions in db.py. It carries what it declares so the route-coverage test can read it."""
     async def dependency(request: Request, current_user=Depends(get_current_user)):
-        decision = await run_in_threadpool(authorize, current_user["id"], action, tenant_id=request.path_params[param])
+        decision = await run_in_threadpool(authorize, current_user["id"], action, tenant_id=request.path_params[param], only_kind="org")
         if not decision.allowed:
             raise HTTPException(status_code=404, detail="Not found")
     dependency.__authz__ = (action, "organization", param)
