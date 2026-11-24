@@ -472,7 +472,7 @@ export function resendLoginCode(ticket: string) {
 
 /** Who this session is, as the server knows it now: the only source for identity, status and policy acceptance. */
 export function getMe() {
-  return request<{ id: string; email: string; status: AccountStatus; is_admin: boolean; privacy_policy_accepted: boolean;
+  return request<{ id: string; email: string; name: string | null; status: AccountStatus; is_admin: boolean; privacy_policy_accepted: boolean;
     privacy_policy_version: string; accepted_privacy_policy_version: string | null }>(ROUTES.me, {
     headers: authHeaders(),
     timeout: TIMEOUTS.auth,
@@ -771,11 +771,11 @@ export async function queryStream(documentId: string, question: string, topK: nu
 export type OrgRole = 'owner' | 'editor' | 'reader'
 export type OrgAction = { allowed: boolean; reason: string | null }
 export type MyWorkspace = { id: string; name: string; kind: 'personal' | 'org'; role: OrgRole; state: string; actions: Record<string, OrgAction> }
-export type InvitationForMe = { id: string; org_name: string; invited_by: string | null; role: 'editor' | 'reader'; expires_at: string }
-export type OrgMember = { id: string; email: string; role: OrgRole; joined_at: string }
+export type InvitationForMe = { id: string; org_name: string; invited_by: string | null; invited_by_name?: string | null; role: 'editor' | 'reader'; expires_at: string }
+export type OrgMember = { id: string; email: string; name: string | null; role: OrgRole; joined_at: string }
 export type OrgInvitation = { id: string; email: string; role: 'editor' | 'reader'; created_at: string; expires_at: string }
 export type OrgSeats = { members: number; invitations: number; used: number; limit: number }
-export type OrgDocument = { id: string; filename: string; ingested_at: string; pages: number; uploaded_by: { id: string | null; email: string | null; former: boolean }; last_viewed_at?: string | null; last_viewer?: string | null }
+export type OrgDocument = { id: string; filename: string; ingested_at: string; pages: number; uploaded_by: { id: string | null; email: string | null; name: string | null; former: boolean }; last_viewed_at?: string | null; last_viewer?: string | null; last_viewer_name?: string | null }
 
 const orgCall = <T>(method: string, path: string, value?: unknown, signal?: AbortSignal) => request<T>(path, {
   method, headers: authHeaders(value === undefined ? undefined : jsonHeaders), body: value === undefined ? undefined : JSON.stringify(value), timeout: TIMEOUTS.health, signal,
@@ -783,6 +783,8 @@ const orgCall = <T>(method: string, path: string, value?: unknown, signal?: Abor
 const org = (id: string) => '/orgs/' + encodeURIComponent(id)
 
 export const listMyWorkspaces = (signal?: AbortSignal) => orgCall<{ workspaces: MyWorkspace[]; invitations: InvitationForMe[] }>('GET', '/me/workspaces', undefined, signal)
+/** The person's own name (never the email). An empty name clears it. */
+export const setMyName = (name: string | null) => orgCall<{ name: string | null }>('PATCH', '/me/name', { name })
 export const listMyInvitations = (signal?: AbortSignal) => orgCall<{ invitations: InvitationForMe[] }>('GET', '/me/invitations', undefined, signal)
 export const createOrg = (name: string) => orgCall<{ id: string; name: string }>('POST', '/orgs', { name })
 export const acceptInvitation = (id: string) => orgCall<{ org_id: string }>('POST', '/invitations/accept', { id })

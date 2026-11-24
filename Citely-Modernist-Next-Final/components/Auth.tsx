@@ -797,7 +797,7 @@ export function ReviewStatus() {
         {invites.map((inv) => (
           <div className="org-review-invite" key={inv.id}>
             <strong>{inv.org_name}</strong>
-            <span>Invited by {inv.invited_by || "someone"} · {expiresText(inv.expires_at)}</span>
+            <span>Invited by {inv.invited_by_name || inv.invited_by || "someone"} · {expiresText(inv.expires_at)}</span>
             <button className="btn primary" disabled={accepting} onClick={() => void accept(inv)}>Accept</button>
           </div>
         ))}

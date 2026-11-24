@@ -9,12 +9,12 @@ export const ME = {id: 'u1', email: 'test@example.com'};
 export type Role = 'owner' | 'editor' | 'reader';
 export type MockOrg = {
   id: string; name: string; state?: string;
-  members: {id: string; email: string; role: Role; joined_at?: string}[];
+  members: {id: string; email: string; name?: string | null; role: Role; joined_at?: string}[];
   invitations?: {id: string; email: string; role: 'editor' | 'reader'; created_at?: string; expires_at?: string}[];
-  docs?: {id: string; filename: string; pages?: number; ingested_at?: string; uploaded_by: {id: string | null; email: string | null; former: boolean}; last_viewed_at?: string | null; last_viewer?: string | null}[];
+  docs?: {id: string; filename: string; pages?: number; ingested_at?: string; uploaded_by: {id: string | null; email: string | null; name?: string | null; former: boolean}; last_viewed_at?: string | null; last_viewer?: string | null; last_viewer_name?: string | null}[];
   limit?: number; docLimit?: number;
 };
-export type InvitationForMe = {id: string; org_name: string; invited_by: string | null; role: 'editor' | 'reader'; expires_at: string;
+export type InvitationForMe = {id: string; org_name: string; invited_by: string | null; invited_by_name?: string | null; role: 'editor' | 'reader'; expires_at: string;
   /** What Accept answers: the code of a refusal (status as the server maps it), or join this organization (default: a new one). */
   outcome?: string; joins?: MockOrg};
 export type Failure = {status: number; code?: string; detail: string; times?: number};
@@ -51,19 +51,19 @@ export function actionsFor(role: Role) {
 /** A suspended organization is closed to everything but leaving it (the server's rule). */
 export const suspendedActions = (role: Role) => Object.fromEntries(Object.entries(actionsFor(role)).map(([k, v]) => [k, k === 'leave_organization' ? v : ok(false, 'This organization is suspended.')]));
 
-export const doc = (id: string, filename: string, by: {id: string | null; email: string | null}, extra: object = {}) =>
+export const doc = (id: string, filename: string, by: {id: string | null; email: string | null; name?: string | null}, extra: object = {}) =>
   ({id, filename, pages: 3, ingested_at: '2026-11-12T10:00:00Z', uploaded_by: {...by, former: !by.id}, last_viewed_at: null, last_viewer: null, ...extra});
 
 /** A ready-made organization: the caller (ME) in `role`, the owner and two more people, three files. */
 export function studyGroup(role: Role = 'owner', over: Partial<MockOrg> = {}): MockOrg {
-  const owner = role === 'owner' ? ME : {id: 'u-asha', email: 'asha.rao@example.com'};
+  const owner = role === 'owner' ? ME : {id: 'u-asha', email: 'asha.rao@example.com', name: 'Asha Rao'};
   const members: MockOrg['members'] = [{...owner, role: 'owner', joined_at: '2026-11-12T10:00:00Z'},
-    {id: 'u-priya', email: 'priya.shah@example.com', role: 'editor', joined_at: '2026-11-12T11:00:00Z'},
+    {id: 'u-priya', email: 'priya.shah@example.com', name: 'Priya Shah', role: 'editor', joined_at: '2026-11-12T11:00:00Z'},
     {id: 'u-arjun', email: 'arjun@example.com', role: 'reader', joined_at: '2026-11-18T11:00:00Z'}];
   if (role !== 'owner') members.push({...ME, role, joined_at: '2026-11-20T11:00:00Z'});
   return {id: 'org-sg', name: 'Study Group', members,
     invitations: role === 'owner' ? [{id: 'inv-sam', email: 'sam@example.com', role: 'editor', created_at: '2026-11-22T10:00:00Z', expires_at: inDays(6)}] : [],
-    docs: [doc('od1', 'Chapter 4 - Thermodynamics.pdf', {id: 'u-priya', email: 'priya.shah@example.com'}, {last_viewed_at: new Date(Date.now() - 2 * 3600_000).toISOString(), last_viewer: 'arjun@example.com'}),
+    docs: [doc('od1', 'Chapter 4 - Thermodynamics.pdf', {id: 'u-priya', email: 'priya.shah@example.com', name: 'Priya Shah'}, {last_viewed_at: new Date(Date.now() - 2 * 3600_000).toISOString(), last_viewer: 'arjun@example.com'}),
       doc('od2', 'Lab report draft v3.docx', {id: ME.id, email: ME.email}),
       doc('od3', 'Old notes.pdf', {id: null, email: null})],
     ...over};
@@ -85,7 +85,7 @@ export async function orgApi(page: Page, opts: OrgMockOptions = {}) {
     const req = route.request(), url = new URL(req.url()), path = decodeURIComponent(url.pathname), method = req.method();
     const ws = req.headers()['x-citely-workspace'];
     const wsOrg = ws ? orgs.find(o => o.id === ws) : undefined;
-    const isOrgRoute = path === '/me/workspaces' || path === '/me/invitations' || path === '/orgs' || path.startsWith('/orgs/') || path.startsWith('/invitations/');
+    const isOrgRoute = path === '/me/workspaces' || path === '/me/name' || path === '/me/invitations' || path === '/orgs' || path.startsWith('/orgs/') || path.startsWith('/invitations/');
     const isOrgJob = path.startsWith('/ingest/jobs/') && jobs.has(path.slice('/ingest/jobs/'.length));
     if (!isOrgRoute && !wsOrg && !isOrgJob) return route.fallback();
     let body: any; try { body = req.postDataJSON(); } catch { body = undefined; }
@@ -137,6 +137,16 @@ export async function orgApi(page: Page, opts: OrgMockOptions = {}) {
       return answer(200, {job_id: id, status: 'succeeded', filename: job.filename, result: {document_id: job.doc, pages: 1}, created_at: 0, updated_at: 0});
     }
 
+    // The name itself is kept by mockApi (one copy); this mock only records the call, delays or refuses it first.
+    if (path === '/me/name') {
+      // The server keeps one name per account, so every place this person appears follows it.
+      const saved = String(body?.name ?? '').trim() || null;
+      for (const o of orgs) {
+        o.members.forEach(m => { if (m.id === ME.id) m.name = saved; });
+        o.docs!.forEach(d => { if (d.uploaded_by.id === ME.id) d.uploaded_by.name = saved; });
+      }
+      return route.fallback();
+    }
     // ---- the caller's own account ----
     if (path === '/me/workspaces' && method === 'GET') {
       return answer(200, {workspaces: [{id: ME.id, name: 'Personal', kind: 'personal', role: 'owner', state: 'active', actions: {...actionsFor('owner'), manage_members: ok(true), ask: ok(true)}},
@@ -188,10 +198,10 @@ export async function orgApi(page: Page, opts: OrgMockOptions = {}) {
       o.members = o.members.filter(x => x.id !== ME.id); return answer(200, {left: true});
     }
     if (rest === '/library' && method === 'GET') {
-      return answer(200, {documents: o.docs!.map(({last_viewed_at, last_viewer, ...d}) => owner ? {...d, last_viewed_at, last_viewer} : d)});
+      return answer(200, {documents: o.docs!.map(({last_viewed_at, last_viewer, last_viewer_name, ...d}) => owner ? {...d, last_viewed_at, last_viewer, last_viewer_name: last_viewer_name ?? null} : d)});
     }
     if (rest === '/members' && method === 'GET') {
-      const members = o.members.map(x => ({id: x.id, email: x.email, role: x.role, joined_at: x.joined_at || '2026-11-12T10:00:00Z'}));
+      const members = o.members.map(x => ({id: x.id, email: x.email, name: x.name ?? null, role: x.role, joined_at: x.joined_at || '2026-11-12T10:00:00Z'}));
       return answer(200, owner ? {members, invitations: o.invitations, seats: seats(o)} : {members});
     }
     if (!owner) return notFound();

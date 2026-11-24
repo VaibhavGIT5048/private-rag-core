@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { initialsOf, colourOf, deleteLock, seatCells, invitationOutcome, expiresText, roleWord, viewedText } from '../lib/org-people.mjs';
+import {personLabel,  initialsOf, colourOf, deleteLock, seatCells, invitationOutcome, expiresText, roleWord, viewedText } from '../lib/org-people.mjs';
 
 test('initials come from the email (no display name is stored)', () => {
   assert.equal(initialsOf('priya.shah@example.com'), 'PS');
@@ -67,4 +67,19 @@ test('expiry and last-viewed words', () => {
   assert.equal(roleWord('owner'), 'Owner');
   assert.equal(roleWord('editor'), 'Editor');
   assert.equal(roleWord('reader'), 'Read-only');
+});
+
+test('a person is shown by name with the email below, or by email alone when there is no name', () => {
+  assert.deepEqual(personLabel('Priya Shah', 'priya.shah@example.com'), { title: 'Priya Shah', sub: 'priya.shah@example.com' });
+  assert.deepEqual(personLabel(null, 'arjun@example.com'), { title: 'arjun@example.com', sub: '' });
+  assert.deepEqual(personLabel('  ', 'arjun@example.com'), { title: 'arjun@example.com', sub: '' });
+  assert.deepEqual(personLabel('Priya', null), { title: 'Priya', sub: '' });
+  assert.deepEqual(personLabel(null, null), { title: 'Former member', sub: '' });
+});
+
+test('initials come from the name when there is one, with spaces as separators', () => {
+  assert.equal(initialsOf('Priya Shah'), 'PS');
+  assert.equal(initialsOf('asha'), 'AS');
+  assert.equal(initialsOf('priya.shah@example.com'), 'PS');
+  assert.equal(initialsOf('Ravi Kumar Singh'), 'RK');
 });

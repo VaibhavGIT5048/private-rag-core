@@ -68,7 +68,7 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
   ];
   // POST /me/presence, in arrival order: {state, browser, tab, seq, first?, timezone?, path?}.
   const presence: any[] = [];
-  const account = {status: opts.account?.status || 'approved', trusted: [] as any[], trustedDevice: false, signedOutEverywhere: 0};
+  const account = {status: opts.account?.status || 'approved', trusted: [] as any[], trustedDevice: false, signedOutEverywhere: 0, name: (opts.me as any)?.name ?? null as string | null};
   const signedInAs = (email: string, extra: any = {}) => ({access_token: null, user_id: 'u1', email, privacy_policy_accepted: true, accepted_privacy_policy_version: '1.4', status: account.status, ...extra});
   const challengeOr = (email: string) => opts.account?.codeRequired && account.status === 'approved' && !account.trustedDevice
     ? {access_token: null, user_id: 'u1', email, privacy_policy_accepted: true, accepted_privacy_policy_version: '1.4', status: 'approved', code_required: true, ticket: 'ticket-1', sent_to: email[0] + '••••@' + email.split('@')[1]}
@@ -187,7 +187,12 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
       status = opts.logoutStatus || 200;
       data = status < 300 ? {signed_out: true} : {detail: 'Could not end the server session.'};
     }
-    else if (path === '/me') data = {id: opts.me?.id ?? 'u1', email: opts.me?.email ?? 'test@example.com', status: account.status, is_admin: false,
+    else if (path === '/me/name' && method === 'PATCH') {
+      const name = String(body?.name ?? '').trim();
+      if (/citely|@|<|>/i.test(name) || name.length > 60) { status = 422; data = {detail: 'The name must be up to 60 characters of plain text, without links, addresses or the word Citely.', code: 'name_invalid'}; }
+      else { account.name = name || null; data = {name: account.name}; }
+    }
+    else if (path === '/me') data = {id: opts.me?.id ?? 'u1', email: opts.me?.email ?? 'test@example.com', name: account.name, status: account.status, is_admin: false,
       privacy_policy_accepted: (opts.me?.acceptedVersion === undefined ? '1.4' : opts.me.acceptedVersion) === '1.4', privacy_policy_version: '1.4',
       accepted_privacy_policy_version: opts.me?.acceptedVersion === undefined ? '1.4' : opts.me.acceptedVersion};
     else if (path === '/auth/accept-privacy-policy' && method === 'POST') {

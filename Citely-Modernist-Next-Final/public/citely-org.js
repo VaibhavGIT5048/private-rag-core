@@ -11,6 +11,10 @@ const orgIsOwner=()=>curOrg()?.role==='owner';
 const orgSuspended=()=>curOrg()?.state==='suspended';
 const orgArticle=r=>r==='editor'?'an editor':r==='owner'?'the owner':'a read-only member';
 const orgWait=ms=>new Promise(r=>setTimeout(r,ms));
+// The account's name is saved once on the server; the page shows what it answered (a cleared name falls back to the email's first part).
+const orgApplyName=r=>{directory[0].hasName=!!r.name;directory[0].name=r.name||directory[0].email.split('@')[0]};
+const orgWho=(name,email)=>orgKit().personLabel(name,email);
+const orgPersonHTML=(name,email,extra='')=>{const w=orgWho(name,email);return `<strong>${esc(w.title)}${extra}</strong>${w.sub?`<small>${esc(w.sub)}</small>`:''}`};
 // A read is tried up to three times when the server answers 5xx or nothing; a 4xx is an answer and is never repeated.
 async function orgRead(fn){let last;for(let i=0;i<3;i++){try{return await fn()}catch(e){last=e;if(e?.status&&e.status<500)throw e;if(i<2)await orgWait(250*(i+1))}}throw last}
 // One action at a time per key: a double click or a second tab of the same flow is ignored while the first is on its way.
@@ -67,7 +71,7 @@ async function orgPageChange(work){
 function orgMenuHTML(){
   if(!window.CitelyAPI.orgs)return '';
   const rows=ORG.list.map(o=>`<button class="lx-mi" role="menuitem" data-org-switch="${esc(o.id)}"><span class="lx-ws-avatar small">${esc(initials(o.name))}</span><span class="lx-mi-text"><strong>${esc(o.name)}</strong><small>Organization · ${esc(orgKit().roleWord(o.role))}</small></span>${ORG.active&&ORG.id===o.id?`<span class="lx-current" aria-label="Current">${ico('check')}</span>`:''}</button>`).join('');
-  const invites=ORG.invites.map(i=>`<div class="org-invite"><span class="lx-ws-avatar small">${esc(initials(i.org_name))}</span><span class="lx-mi-text"><strong>${esc(i.org_name)}</strong><small>Invited by ${esc(i.invited_by||'someone')} · ${esc(orgKit().expiresText(i.expires_at))}</small></span><span class="org-invite-actions"><button class="button primary" data-inv-accept="${esc(i.id)}">Accept</button><button class="button" data-inv-decline="${esc(i.id)}">Decline</button></span></div>`).join('');
+  const invites=ORG.invites.map(i=>`<div class="org-invite"><span class="lx-ws-avatar small">${esc(initials(i.org_name))}</span><span class="lx-mi-text"><strong>${esc(i.org_name)}</strong><small>Invited by ${esc(i.invited_by_name||i.invited_by||'someone')} · ${esc(orgKit().expiresText(i.expires_at))}</small></span><span class="org-invite-actions"><button class="button primary" data-inv-accept="${esc(i.id)}">Accept</button><button class="button" data-inv-decline="${esc(i.id)}">Decline</button></span></div>`).join('');
   const failed=ORG.failed?`<div class="org-load-failed" role="alert"><span>Your organizations could not be loaded.</span><button class="text-button" data-orgs-retry>Try again</button></div>`:'';
   return `<div class="lx-menu-rule"></div><div class="lx-menu-group org-menu">${ORG.list.length||invites||ORG.failed?'<div class="lx-menu-label"><span>Organizations</span></div>':''}${rows}${invites}${failed}</div>`;
 }
@@ -96,7 +100,7 @@ function orgMainHTML(){
   return orgLibraryHTML();
 }
 const orgDate=iso=>{const t=Date.parse(iso);return Number.isNaN(t)?'':new Date(t).toLocaleDateString([],{day:'numeric',month:'short',year:'numeric'})};
-function orgAvatar(by){const k=orgKit();return `<span class="org-av" style="--c:${k.colourOf(by?.id)}" aria-hidden="true">${by&&!by.former&&by.email?esc(k.initialsOf(by.email)):'–'}</span>`}
+function orgAvatar(by){const k=orgKit();return `<span class="org-av" style="--c:${k.colourOf(by?.id)}" aria-hidden="true">${by&&!by.former&&(by.name||by.email)?esc(k.initialsOf(by.name||by.email)):'–'}</span>`}
 function orgLimit(key){return ORG.allow?.[key]?.limit}
 function orgUploadBlock(){
   const up=orgCan('upload');if(!up.allowed)return up.reason||'Only editors and the owner can upload.';
@@ -115,7 +119,7 @@ function orgRowsHTML(withViewed){
   const up=ORG.uploads.map(u=>`<div class="org-row uploading${u.state==='failed'?' failed':''}" style="--i:0"><span class="org-file"><span class="org-name">${esc(u.name)}</span></span><span class="org-by">You</span><span></span><span class="status">${u.state==='failed'?esc(u.error||'Failed'):'Reading'}</span>${viewed?'<span></span>':''}<span></span></div>`).join('');
   const rows=(ORG.lib||[]).map((d,i)=>{
     const lock=orgDeleteLock(d),by=d.uploaded_by||{};
-    return `<div class="org-row" data-doc-id="${esc(d.id)}" style="--i:${i+1}"><span class="org-file">${orgAvatar(by)}<button class="text-button org-name" data-org-open="${esc(d.id)}">${esc(d.filename)}</button></span><span class="org-by">${by.former||!by.email?'Former member':esc(by.email)}</span><span class="org-date">${esc(orgDate(d.ingested_at))}</span><span class="status">Ready</span>${viewed?`<span class="org-viewed">${esc(k.viewedText(d.last_viewed_at,d.last_viewer))}</span>`:''}<span class="org-act">${lock.allowed?`<button class="text-button danger" data-org-delete="${esc(d.id)}" aria-label="Delete ${esc(d.filename)}">${ico('trash')}Delete</button>`:`<span class="row-lock">${ico('lock')}<span>${esc(lock.reason)}</span></span>`}</span></div>`}).join('');
+    return `<div class="org-row" data-doc-id="${esc(d.id)}" style="--i:${i+1}"><span class="org-file">${orgAvatar(by)}<button class="text-button org-name" data-org-open="${esc(d.id)}">${esc(d.filename)}</button></span><span class="org-by">${by.former||!by.email?'Former member':orgPersonHTML(by.name,by.email)}</span><span class="org-date">${esc(orgDate(d.ingested_at))}</span><span class="status">Ready</span>${viewed?`<span class="org-viewed">${esc(k.viewedText(d.last_viewed_at,d.last_viewer_name||d.last_viewer))}</span>`:''}<span class="org-act">${lock.allowed?`<button class="text-button danger" data-org-delete="${esc(d.id)}" aria-label="Delete ${esc(d.filename)}">${ico('trash')}Delete</button>`:`<span class="row-lock">${ico('lock')}<span>${esc(lock.reason)}</span></span>`}</span></div>`}).join('');
   return head+up+rows;
 }
 function orgLibraryHTML(){
@@ -135,8 +139,8 @@ function orgReaderHTML(){
 
 // ---- settings ----
 function orgSettingsHTML(){
-  const views=[['general','General'],['members','Members'],['documents','Documents'],['limits','Limits']];
-  const page={general:orgGeneralHTML,members:orgMembersHTML,documents:orgDocumentsHTML,limits:orgLimitsHTML}[ORG.view]();
+  const views=[['general','General'],['profile','Profile'],['members','Members'],['documents','Documents'],['limits','Limits']];
+  const page={general:orgGeneralHTML,profile:orgProfileHTML,members:orgMembersHTML,documents:orgDocumentsHTML,limits:orgLimitsHTML}[ORG.view]();
   return `<div class="org-settings"><nav class="set-nav" aria-label="Organization settings">${views.map(([v,n])=>`<button data-org-view="${v}" class="${ORG.view===v?'active':''}" ${ORG.view===v?'aria-current="page"':''}>${n}</button>`).join('')}</nav><section class="org-page" data-org-page="${ORG.view}">${page}</section></div>`;
 }
 function orgLimitsListHTML(){
@@ -152,6 +156,10 @@ function orgGeneralHTML(){
  <h3>Limits</h3>${orgLimitsListHTML()}
  <h3>Delete this organization</h3>${owner?`<p class="org-muted">This removes the organization, every file in it and every membership. It cannot be undone.</p><button class="button danger" data-org-delete-open>Delete organization</button>`:lock}`;
 }
+function orgProfileHTML(){
+  const me=directory[0];
+  return `<h2>Profile</h2><form id="org-profile-form" class="org-form" novalidate><label class="field" for="org-profile-name">Your name</label><div class="org-inline"><input id="org-profile-name" maxlength="60" autocomplete="name" placeholder="Shown to the people in your organization" value="${esc(me.hasName?me.name:'')}"><button class="button primary" type="submit">Save name</button></div><label class="field" for="org-profile-email">Email</label><input id="org-profile-email" value="${esc(me.email)}" disabled aria-describedby="org-profile-email-why"><p class="org-members-lock" id="org-profile-email-why">${ico('lock')}<span>Your email comes from how you sign in and cannot be changed here.</span></p><p class="form-error" id="org-profile-error" role="alert"></p></form><p class="org-muted">Everyone in your organization sees your name with your email below it. It is the same name everywhere in Citely.</p>`;
+}
 function orgDocumentsHTML(){return `<h2>Documents</h2>${(ORG.lib||[]).length?`<div class="org-panel"><div class="org-table" data-cols="5" role="table">${orgRowsHTML(false)}</div></div>`:'<p class="org-muted">No documents yet.</p>'}`}
 function orgLimitsHTML(){return `<h2>Limits</h2>${orgLimitsListHTML()}<p class="org-muted">Questions inside an organization come with the shared workspace. Until then, asking happens in your own workspace, and files here cost nothing from your own allowance.</p>`}
 function orgMembersHTML(){
@@ -160,7 +168,7 @@ function orgMembersHTML(){
   if(!m)return `<h2>Members</h2><p class="org-reading">Loading…</p>`;
   const people=m.members.map(x=>{
     const you=x.id===me,role=x.role==='owner'?`<span class="org-chip">Owner</span>`:`<select data-role-of="${esc(x.id)}" aria-label="Role of ${esc(x.email)}" ${owner?'':'disabled'}><option value="editor" ${x.role==='editor'?'selected':''}>Editor</option><option value="reader" ${x.role!=='editor'?'selected':''}>Read-only</option></select>`;
-    return `<div class="mem-row" data-member="${esc(x.id)}"><span class="org-av" style="--c:${k.colourOf(x.id)}" aria-hidden="true">${esc(k.initialsOf(x.email))}</span><span class="mem-who"><strong>${esc(x.email)}${you?' (you)':''}</strong><small>Joined ${esc(orgDate(x.joined_at))}</small></span>${role}${owner&&x.role!=='owner'?`<button class="text-button danger" data-remove-member="${esc(x.id)}">Remove</button>`:'<span></span>'}</div>`}).join('');
+    return `<div class="mem-row" data-member="${esc(x.id)}"><span class="org-av" style="--c:${k.colourOf(x.id)}" aria-hidden="true">${esc(k.initialsOf(x.name||x.email))}</span><span class="mem-who">${orgPersonHTML(x.name,x.email,you?' (you)':'')}<small>Joined ${esc(orgDate(x.joined_at))}</small></span>${role}${owner&&x.role!=='owner'?`<button class="text-button danger" data-remove-member="${esc(x.id)}">Remove</button>`:'<span></span>'}</div>`}).join('');
   const invs=(m.invitations||[]).map(i=>`<div class="mem-row" data-invitation="${esc(i.id)}"><span class="org-av held" aria-hidden="true">…</span><span class="mem-who"><strong>${esc(i.email)}</strong><small>Invited as ${i.role==='editor'?'editor':'read-only'} · ${esc(k.expiresText(i.expires_at))}</small></span><span class="org-chip">Invited</span><span class="mem-act"><button class="text-button" data-resend="${esc(i.id)}">Send again</button><button class="text-button danger" data-revoke="${esc(i.id)}">Revoke</button></span></div>`).join('');
   let top='',form='';
   if(owner&&m.seats){
@@ -327,6 +335,13 @@ function bindOrg(){
     const name=$('#org-rename-input').value.trim(),err=$('#org-rename-error');err.textContent='';
     if(!name){err.textContent='Give your organization a name.';return}
     void orgOnce('rename',async()=>{try{await orgApi().rename(ORG.id,name);await orgLoad();render();toast('Name saved.')}catch(e){if(await orgGone(e))return;$('#org-rename-error').textContent=e?.message||'That did not work. Try again.'}});
+  };
+  const profile=$('#org-profile-form');
+  if(profile)profile.onsubmit=e=>{e.preventDefault();
+    const name=$('#org-profile-name').value;
+    void orgOnce('profile',async()=>{
+      try{orgApplyName(await orgApi().setMyName(name));await Promise.all([orgLoadLibrary(),ORG.members?orgLoadMembers():null]);render();toast('Name saved.')}
+      catch(err){$('#org-profile-error').textContent=err?.message||'That did not work. Try again.';$('#org-profile-name').setAttribute('aria-invalid','true')}});
   };
   const invite=$('#org-invite-form');
   if(invite)invite.onsubmit=e=>{e.preventDefault();

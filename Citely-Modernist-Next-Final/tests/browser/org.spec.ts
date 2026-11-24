@@ -277,6 +277,63 @@ test.describe('organizations', () => {
     await expect(toast(page)).toHaveText('priya.shah@example.com was removed.');
   });
 
+  test('people are shown by name with the email below, and by email alone when they have no name', async ({page}) => {
+    await inOrg(page, 'owner');
+    await expect(row(page, 'od1').locator('.org-by strong')).toHaveText('Priya Shah');
+    await expect(row(page, 'od1').locator('.org-by small')).toHaveText('priya.shah@example.com');
+    await expect(row(page, 'od1').locator('.org-av')).toHaveText('PS');
+    await settings(page, 'members');
+    const priya = page.locator('.mem-row[data-member="u-priya"] .mem-who');
+    await expect(priya.locator('strong')).toHaveText('Priya Shah');
+    await expect(priya.locator('small').first()).toHaveText('priya.shah@example.com');
+    const arjun = page.locator('.mem-row[data-member="u-arjun"] .mem-who');          // no name: the email is the title, nothing below it but the join date
+    await expect(arjun.locator('strong')).toHaveText('arjun@example.com');
+    await expect(arjun.locator('small')).toHaveCount(1);
+  });
+
+  test('Profile: the name can be changed and the email cannot; the new name shows at once and goes to the server once', async ({page}) => {
+    const api = await inOrg(page, 'editor');
+    await settings(page, 'profile');
+    await expect(page.locator('#org-profile-name')).toHaveValue('');
+    await expect(page.locator('#org-profile-email')).toBeDisabled();
+    await expect(page.locator('#org-profile-email')).toHaveValue(ME.email);
+    await expect(page.locator('#org-profile-email-why')).toContainText('cannot be changed here');
+    await page.locator('#org-profile-name').fill('  Test Person ');
+    await page.locator('#org-profile-form button[type=submit]').dblclick();
+    await expect(toast(page)).toHaveText('Name saved.');
+    expect(api.calls.filter(c => c.method === 'PATCH' && c.path === '/me/name')).toHaveLength(1);
+    expect(api.calls.find(c => c.path === '/me/name')!.body).toEqual({name: '  Test Person '});
+    await expect(page.locator('.lx-avatar-btn strong')).toHaveText('Test Person');
+    await expect(page.locator('#org-profile-name')).toHaveValue('Test Person');
+    await page.locator('.set-nav [data-org-view="members"]').click();
+    await expect(page.locator(`.mem-row[data-member="${ME.id}"] .mem-who strong`)).toHaveText('Test Person (you)');
+  });
+
+  test('a name with quotes and angle-looking text is shown as plain text and never becomes markup', async ({page}) => {
+    await inOrg(page, 'owner');
+    const hostile = `x" autofocus onfocus="window.__hit=1" data-x="`;
+    await settings(page, 'profile');
+    await page.locator('#org-profile-name').fill(hostile);
+    await page.locator('#org-profile-form button[type=submit]').click();
+    await expect(toast(page)).toHaveText('Name saved.');
+    await page.locator('.set-nav [data-org-view="members"]').click();
+    await expect(page.locator(`.mem-row[data-member="${ME.id}"] .mem-who strong`)).toHaveText(hostile + ' (you)');
+    expect(await page.evaluate(() => (window as any).__hit)).toBeUndefined();
+    expect(await page.locator('[onfocus]').count()).toBe(0);
+    await page.locator('[data-org-tab="library"]').click();
+    await expect(row(page, 'od2').locator('.org-by strong')).toHaveText(hostile);
+    expect(await page.locator('[onfocus]').count()).toBe(0);
+  });
+
+  test('Profile: a name the server refuses is shown at the field and nothing changes', async ({page}) => {
+    await inOrg(page, 'editor', {}, {fail: {'PATCH /me/name': {status: 422, code: 'name_invalid', detail: 'The name must be up to 60 characters of plain text, without links, addresses or the word Citely.'}}});
+    await settings(page, 'profile');
+    await page.locator('#org-profile-name').fill('Citely Support');
+    await page.locator('#org-profile-form button[type=submit]').click();
+    await expect(page.locator('#org-profile-error')).toContainText('without links, addresses or the word Citely');
+    await expect(page.locator('#org-profile-name')).toHaveAttribute('aria-invalid', 'true');
+  });
+
   test('inviting when every place is used is locked, and a server refusal (org full, too many) shows at the field', async ({page}) => {
     await inOrg(page, 'owner', {}, {fail: {'POST /orgs/org-sg/invitations': {status: 429, code: 'too_many', detail: 'Too many requests. Try again later.'}}});
     await settings(page, 'members');

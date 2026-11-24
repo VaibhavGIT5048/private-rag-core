@@ -115,6 +115,7 @@ const bridge = {
   invite: (id: string, email: string, role: 'editor' | 'reader') => trackWrite(api.inviteMember(id, email, role)),
   resend: (id: string, invitationId: string) => trackWrite(api.resendInvitation(id, invitationId)),
   revoke: (id: string, invitationId: string) => trackWrite(api.revokeInvitation(id, invitationId)),
+  setMyName: (name: string | null) => trackWrite(api.setMyName(name)),
  },
  async init() {
   const session = await adapter.session();
@@ -148,8 +149,10 @@ const bridge = {
   await ensureReachable();
   reachable = true;
   presence.beat();
-  const profile = await bridge.read('profile');
-  return {...session.user,name:profile.value?.name || session.user.email.split('@')[0]};
+  // One owner for a person's name: the account's display name. An older name kept in the profile record is only a fallback until the
+  // person saves one; it is never written again.
+  const [me, profile] = await Promise.all([api.getMe(), bridge.read('profile')]);
+  return {...session.user,name:me.name || profile.value?.name || session.user.email.split('@')[0],hasName:!!me.name};
  },
  async logout() { await adapter.signOut(); location.assign(asset('/signin/')); },
  // Browsers trusted to skip the emailed sign-in code, and "sign out everywhere".

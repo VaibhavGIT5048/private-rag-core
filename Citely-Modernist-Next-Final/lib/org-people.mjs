@@ -1,11 +1,11 @@
 // Organizations (Story A; docs/EPIC3-ORG-STORY-A-DESIGN.md, section 10): the words and small decisions the workspace page draws,
 // as pure functions. The server owns every fact (roles, the actions map with its reasons, seats, invitations); this module only
-// turns what it sent into what the screen shows. No display name is stored for anyone yet, so a person is shown by their email.
+// turns what it sent into what the screen shows. A person is shown by name with the email below; with no name, by the email alone.
 
-/** Up to two initials from the email's local part ("priya.shah@x" -> "PS"), whole characters only. */
+/** Up to two initials from a name ("Priya Shah" -> "PS") or an email's local part ("priya.shah@x" -> "PS"), whole characters only. */
 export function initialsOf(email) {
   const local = String(email || '').split('@')[0];
-  const parts = local.split(/[._\-+]+/).filter(Boolean);
+  const parts = local.split(/[\s._\-+]+/).filter(Boolean);
   const first = (s) => Array.from(s)[0] || '';
   const text = parts.length > 1 ? first(parts[0]) + first(parts[1]) : Array.from(local).slice(0, 2).join('');
   return text.toUpperCase() || '?';
@@ -77,3 +77,10 @@ export function viewedText(iso, who, now = Date.now()) {
 
 const ROLES = { owner: 'Owner', editor: 'Editor', reader: 'Read-only' };
 export const roleWord = (role) => ROLES[role] || role;
+
+/** How a person is written: the name as the title with the email below, or the email alone when they have no name. */
+export function personLabel(name, email) {
+  const n = typeof name === 'string' ? name.trim() : '';
+  if (n) return { title: n, sub: email || '' };
+  return { title: email || 'Former member', sub: '' };
+}
