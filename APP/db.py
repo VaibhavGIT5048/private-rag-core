@@ -1022,6 +1022,187 @@ def membership_of(user_id: str, tenant_id: str) -> tuple[str, str] | None:
         return (member["role"], workspace["state"])
 
 
+# ---- organizations (Story A: docs/EPIC3-ORG-STORY-A-DESIGN.md) ---------------------------------------------------------------
+# org      owner   workspaces.state (kind 'org'); one function moves it: transition_org, a guarded UPDATE, with its event
+#          states  active, suspended (the platform owner), closed; the end is the purge deleting the row (a later step)
+# member   owner   the memberships row; moved only by membership_join / leave / remove / set_role, each under the person's lock
+#          then the organization's row lock, so two people racing for the last place, or one person joining two organizations,
+#          have one winner. The seat count is derived (org_seats), never stored.
+# a person creates one organization and joins one (the owner of one may be a member of another)
+ORG_USER_LOCK_NS = 0x4F52               # the per-person lock of create and join. ORDER: this one, then the organization's row
+ORG_NAME_MAX = 40
+ORG_ROLES = {"editor": "content_manager", "reader": "member"}      # the labels people see, and the roles the permission table has
+ORG_TRANSITIONS = {"suspend": (("active",), "suspended"), "resume": (("suspended",), "active"), "close": (("active", "suspended"), "closed")}
+
+
+class OrgError(Exception):
+    """A refused organization move. `code` is stable (the routes map it to a status and a message); nothing was changed."""
+    def __init__(self, code: str, message: str = ""):
+        super().__init__(message or code)
+        self.code = code
+
+
+def _org_name(name) -> str:
+    if not isinstance(name, str):
+        raise OrgError("name_invalid", "Give the organization a name.")
+    name = name.strip()
+    if not 1 <= len(name) <= ORG_NAME_MAX or any(ord(c) < 32 or ord(c) == 127 or c in "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069" for c in name):
+        raise OrgError("name_invalid", f"The name must be 1 to {ORG_NAME_MAX} characters of plain text.")
+    return name
+
+
+def _org_user_lock(conn, user_id: str) -> None:
+    conn.execute("SELECT pg_advisory_xact_lock(?, hashtext(?))", (ORG_USER_LOCK_NS, user_id))
+
+
+def _org_row(conn, org_id: str, *, lock: bool = False):
+    """The organization's workspace row (kind 'org' only, never a personal workspace), or OrgError('not_found')."""
+    row = conn.execute("SELECT id, name, state, created_by FROM workspaces WHERE id = ? AND kind = 'org'" + (" FOR UPDATE" if lock else ""),
+                       (org_id,)).fetchone()
+    if row is None:
+        raise OrgError("not_found")
+    return row
+
+
+def _org_open(row) -> None:
+    if row["state"] == "closed":
+        raise OrgError("closed", "This organization was deleted.")
+    if row["state"] != "active":
+        raise OrgError("unavailable", "This organization is not available right now.")
+
+
+def create_org(user_id: str, name) -> str:
+    """A new active organization with its owner. The person must be approved and own no other organization that is not closed."""
+    name = _org_name(name)
+    with _connect() as conn:
+        _service_in(conn)
+        _org_user_lock(conn, user_id)
+        user = conn.execute("SELECT status FROM users WHERE id = ?", (user_id,)).fetchone()
+        if user is None or user["status"] != "approved":
+            raise OrgError("not_approved", "Creating an organization needs an approved account.")
+        if conn.execute("SELECT 1 FROM workspaces WHERE kind = 'org' AND created_by = ? AND state <> 'closed'", (user_id,)).fetchone():
+            raise OrgError("already_owner", "You already own an organization.")
+        org_id, now = _new_id(), _now()
+        conn.execute("INSERT INTO workspaces (id, kind, name, state, created_by, created_at) VALUES (?, 'org', ?, 'active', ?, ?)",
+                     (org_id, name, user_id, now))      # the default_plan trigger gives it Free in this transaction; replaced just below
+        conn.execute("UPDATE workspace_plans SET plan_id = 'organization', changed_at = ?, changed_by = ? WHERE workspace_id = ?",
+                     (now, user_id, org_id))
+        conn.execute("INSERT INTO memberships (workspace_id, user_id, role, state, invited_at, joined_at) VALUES (?, ?, 'owner', 'active', ?, ?)",
+                     (org_id, user_id, now, now))
+        _record_event_in(conn, "org.created", user_id=user_id, detail={"org": org_id, "name": name})
+    return org_id
+
+
+def rename_org(org_id: str, name, *, actor: str) -> bool:
+    name = _org_name(name)
+    with _connect() as conn:
+        _service_in(conn)
+        row = _org_row(conn, org_id, lock=True)
+        _org_open(row)
+        if row["name"] == name:
+            return False
+        conn.execute("UPDATE workspaces SET name = ? WHERE id = ?", (name, org_id))
+        _record_event_in(conn, "org.renamed", user_id=actor, detail={"org": org_id, "from": row["name"], "to": name})
+    return True
+
+
+def transition_org(org_id: str, action: str, *, actor: str, reason: str | None = None) -> bool:
+    """The ONE move of an organization's state. True when this call moved it; False when it was no longer in a state the action
+    starts from (nothing written). OrgError for an action that does not exist or a workspace that is not an organization."""
+    if action not in ORG_TRANSITIONS:
+        raise OrgError("bad_action")
+    starts, to = ORG_TRANSITIONS[action]
+    with _connect() as conn:
+        _service_in(conn)
+        _org_row(conn, org_id)
+        marks = ", ".join("?" for _ in starts)
+        moved = conn.execute(f"UPDATE workspaces SET state = ? WHERE id = ? AND kind = 'org' AND state IN ({marks})", (to, org_id, *starts)).rowcount == 1
+        if moved:
+            _record_event_in(conn, f"org.{action}", user_id=actor, detail={"org": org_id, "to": to, **({"reason": reason} if reason else {})})
+    return moved
+
+
+def org_seats(org_id: str) -> dict:
+    """{"members": active memberships (the owner included), "invitations": live invitations, "used", "limit"}: derived every time."""
+    from APP.accounts import entitlements
+    with _connect() as conn:
+        _service_in(conn)
+        _org_row(conn, org_id)
+        members = conn.execute("SELECT COUNT(*) FROM memberships WHERE workspace_id = ? AND state = 'active'", (org_id,)).fetchone()[0]
+    invitations = 0
+    return {"members": members, "invitations": invitations, "used": members + invitations, "limit": entitlements.effective(org_id)["members"]}
+
+
+def membership_join(org_id: str, user_id: str, role, *, actor: str) -> None:
+    """Adds a person (or brings back a removed one): the seat is checked under the organization's row lock, and a person is in at most
+    one organization they did not create."""
+    from APP.accounts import entitlements
+    dbrole = ORG_ROLES.get(role) if isinstance(role, str) else None
+    if dbrole is None:
+        raise OrgError("bad_role", "The role must be editor or read-only.")
+    limit = entitlements.effective(org_id)["members"]
+    with _connect() as conn:
+        _service_in(conn)
+        _org_user_lock(conn, user_id)
+        row = _org_row(conn, org_id, lock=True)
+        _org_open(row)
+        mine = conn.execute("SELECT state FROM memberships WHERE workspace_id = ? AND user_id = ?", (org_id, user_id)).fetchone()
+        if row["created_by"] == user_id or (mine is not None and mine["state"] == "active"):
+            raise OrgError("already_member", "That person is already in this organization.")
+        if conn.execute("SELECT 1 FROM memberships m JOIN workspaces w ON w.id = m.workspace_id WHERE m.user_id = ? AND m.state = 'active' "
+                        "AND m.role <> 'owner' AND w.kind = 'org' AND w.state <> 'closed'", (user_id,)).fetchone():
+            raise OrgError("already_member", "That person is already in an organization. They can be in one at a time.")
+        used = conn.execute("SELECT COUNT(*) FROM memberships WHERE workspace_id = ? AND state = 'active'", (org_id,)).fetchone()[0]
+        if used >= limit:
+            raise OrgError("org_full", "This organization has all its places in use.")
+        now = _now()
+        conn.execute("INSERT INTO memberships (workspace_id, user_id, role, state, invited_at, joined_at) VALUES (?, ?, ?, 'active', ?, ?) "
+                     "ON CONFLICT (workspace_id, user_id) DO UPDATE SET role = EXCLUDED.role, state = 'active', joined_at = EXCLUDED.joined_at, removed_at = NULL",
+                     (org_id, user_id, dbrole, now, now))
+        _record_event_in(conn, "org.member_joined", user_id=actor, detail={"org": org_id, "user": user_id, "role": role})
+
+
+def _membership_end(org_id: str, user_id: str, event: str, actor: str) -> bool:
+    with _connect() as conn:
+        _service_in(conn)
+        _org_row(conn, org_id, lock=True)
+        mine = conn.execute("SELECT role, state FROM memberships WHERE workspace_id = ? AND user_id = ?", (org_id, user_id)).fetchone()
+        if mine is None or mine["state"] != "active":
+            return False
+        if mine["role"] == "owner":
+            raise OrgError("last_owner", "The owner cannot leave or be removed. Delete the organization instead.")
+        conn.execute("UPDATE memberships SET state = 'removed', removed_at = ? WHERE workspace_id = ? AND user_id = ?", (_now(), org_id, user_id))
+        _record_event_in(conn, event, user_id=actor, detail={"org": org_id, "user": user_id})
+    return True
+
+
+def membership_leave(org_id: str, user_id: str) -> bool:
+    return _membership_end(org_id, user_id, "org.member_left", user_id)
+
+
+def membership_remove(org_id: str, user_id: str, *, actor: str) -> bool:
+    return _membership_end(org_id, user_id, "org.member_removed", actor)
+
+
+def membership_set_role(org_id: str, user_id: str, role, *, actor: str) -> bool:
+    dbrole = ORG_ROLES.get(role) if isinstance(role, str) else None
+    if dbrole is None:
+        raise OrgError("bad_role", "The role must be editor or read-only.")
+    with _connect() as conn:
+        _service_in(conn)
+        _org_row(conn, org_id, lock=True)
+        mine = conn.execute("SELECT role, state FROM memberships WHERE workspace_id = ? AND user_id = ?", (org_id, user_id)).fetchone()
+        if mine is None or mine["state"] != "active":
+            raise OrgError("not_found")
+        if mine["role"] == "owner":
+            raise OrgError("last_owner", "The owner's role cannot be changed.")
+        if mine["role"] == dbrole:
+            return False
+        conn.execute("UPDATE memberships SET role = ? WHERE workspace_id = ? AND user_id = ?", (dbrole, org_id, user_id))
+        _record_event_in(conn, "org.member_role", user_id=actor, detail={"org": org_id, "user": user_id, "role": role})
+    return True
+
+
 def record_denial(actor_id: str, resource_type: str, action: str, reason: str) -> bool:
     """Appends one refusal, on its own connection (so a rolled-back request cannot undo it), unless this actor already has
     DENIALS_PER_ACTOR_MINUTE in the last minute. True if written."""

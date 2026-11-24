@@ -154,7 +154,8 @@ class TheSeeds(Rls):
 
     def test_the_plans_and_their_order_and_visibility(self):
         self.assertEqual(rows("SELECT id, name, visible FROM plans ORDER BY sort_order"),
-                         [("free", "Free", True), ("plus", "Plus", True), ("team", "Team", True), ("internal", "Internal", False)])
+                         [("free", "Free", True), ("plus", "Plus", True), ("organization", "Organization", False), ("team", "Team", True),
+                          ("internal", "Internal", False)])
 
     def test_internal_has_no_limits_the_registry_maximum_of_every_number(self):
         got = {k: json.loads(v) for k, v in rows("SELECT key, value FROM entitlements WHERE scope_kind = 'plan' AND scope_id = 'internal'")}
