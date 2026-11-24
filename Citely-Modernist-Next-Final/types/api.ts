@@ -98,7 +98,7 @@ export type Activity = 'idle' | 'querying' | 'ingesting' | 'connected' | 'offlin
 // Auth + documents (Phase 1 backend, surfaced in Phase 4)
 // ---------------------------------------------------------------------------
 
-export type AccountStatus = 'approved' | 'pending' | 'declined' | 'suspended'
+export type AccountStatus = 'approved' | 'pending' | 'declined' | 'suspended' | 'member_only'
 
 export interface AuthTokenResponse {
   /** null while the sign-in still needs its emailed code (code_required). */

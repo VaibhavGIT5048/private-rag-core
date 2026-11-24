@@ -8,7 +8,7 @@ import { withDevKey } from '@/lib/dev-key.mjs'
 import { usesCookie, requestAuth, requireProductionAdminEnv, sessionEpoch, bumpSessionEpoch } from '@/lib/admin-session.mjs'
 
 export type AdminEnv = { id: string; name: string; site: string; api: string }
-export type AccountStatus = 'approved' | 'pending' | 'declined' | 'suspended'
+export type AccountStatus = 'approved' | 'pending' | 'declined' | 'suspended' | 'member_only'
 
 /** Set at build time for admin.citelyapp.tech (NEXT_PUBLIC_ADMIN_ENVS, JSON).
  *  Without it (tests, local runs) the console manages this site's own API. */

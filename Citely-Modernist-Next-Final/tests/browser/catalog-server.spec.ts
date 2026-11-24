@@ -207,11 +207,11 @@ test('create and rename a workspace: POST then PATCH /catalog/spaces', async ({p
   expect(server.legacy).toEqual([]);
 });
 
-test('create organization is not available in server mode: a plain notice, no call', async ({page}) => {
+test('create organization opens the organization dialog (Story A), not the folder-catalog workspace form, and sends nothing to the catalog', async ({page}) => {
   const {server} = await open(page);
   await page.locator('[data-menu="ws"]').click();
   await page.locator('[data-create-org]').click();
-  await expect(page.locator('#modal')).toContainText('Organizations are set up by Citely. This is coming soon.');
+  await expect(page.locator('#modal h2')).toHaveText('Create an organization');
   await expect(page.locator('#new-name')).toHaveCount(0);
   expect(server.calls).toEqual([]);
 });

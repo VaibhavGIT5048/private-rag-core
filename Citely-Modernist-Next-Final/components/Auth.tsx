@@ -4,7 +4,8 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import Editorial from "./Editorial";
 import { adapter, landingFor, needsCode, type CodeChallenge, type Session } from "@/lib/adapter";
-import { ApiError, getMe, SIGNIN_NOTICE_KEY } from "@/services/api";
+import { ApiError, getMe, SIGNIN_NOTICE_KEY, listMyInvitations, acceptInvitation, type InvitationForMe } from "@/services/api";
+import { invitationOutcome, expiresText } from "@/lib/org-people.mjs";
 import { OPEN_SIGNUP, asset } from "@/config";
 import { ensureReachable, markServerUnknown, ReachCancelledError } from "@/lib/reach";
 import CitelyLoader from "./CitelyLoader";
@@ -738,8 +739,20 @@ export function ReviewStatus() {
   const router = useRouter();
   const [state, setState] = useState<{ status: string; email: string } | null>(null),
     [error, setError] = useState(""),
-    [checking, setChecking] = useState(false);
+    [checking, setChecking] = useState(false),
+    [invites, setInvites] = useState<InvitationForMe[]>([]),
+    [inviteError, setInviteError] = useState(""),
+    [accepting, setAccepting] = useState(false),
+    [joined, setJoined] = useState<{ name: string; orgId: string } | null>(null);
   const waitForServer = useServer();
+  // One accept at a time: a double click sends one request.
+  const accept = async (inv: InvitationForMe) => {
+    if (accepting) return;
+    setAccepting(true); setInviteError("");
+    try { const r = await acceptInvitation(inv.id); setJoined({ name: inv.org_name, orgId: r.org_id }); }
+    catch (err) { setInviteError(invitationOutcome((err as ApiError).code, (err as Error).message).title); void check(); }
+    finally { setAccepting(false); }
+  };
   // The loader covers the first check; once it has gone, a later check
   // ("Check again") reports on the page itself.
   const [loaderGone, setLoaderGone] = useState(false);
@@ -749,7 +762,10 @@ export function ReviewStatus() {
     try {
       await waitForServer();
       const me = await getMe();
-      if (me.status === "approved") { router.replace("/home"); return; }
+      if (me.status === "approved" || me.status === "member_only") { router.replace("/home"); return; }
+      // A person invited to an organization can accept right here, before their own account is approved.
+      try { setInvites((await listMyInvitations()).invitations); }
+      catch (err) { setInviteError(isCancelled(err) ? "" : "Your invitations could not be checked right now."); }
       setState({ status: me.status, email: me.email });
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) { router.replace("/signin"); return; }
@@ -759,6 +775,14 @@ export function ReviewStatus() {
   useEffect(() => { void check(); }, [check]);
   const signOut = async () => { await adapter.signOut(); router.replace("/signin"); };
   const declined = state?.status === "declined";
+  if (joined) return (
+    <section className="account-simple review-page" aria-live="polite">
+      <span className="tiny-label form-eyebrow">YOU&rsquo;RE IN.</span>
+      <h1>Welcome to Citely</h1>
+      <p className="auth-subtitle">You joined <strong>{joined.name}</strong>. Your own workspace stays under review; the organization&rsquo;s library is open to you now.</p>
+      <a className="btn primary submit-button" href={`${asset("/studio.html")}?org=${encodeURIComponent(joined.orgId)}`}>Open {joined.name} <span>↗</span></a>
+    </section>
+  );
   return (
     <section className="account-simple review-page" aria-live="polite">
       {!loaderGone && <CitelyLoader kind="review" ready={!!state} error={error || undefined} onRetry={() => void check()} onDone={() => setLoaderGone(true)} />}
@@ -770,6 +794,14 @@ export function ReviewStatus() {
             ? <>Citely is in a limited preview, and we&rsquo;re opening it step by step. You can still explore the interactive demo. Think this was a mistake? Write to <a href="mailto:hello@citelyapp.tech">hello@citelyapp.tech</a>.</>
             : <>We&rsquo;ll email you at <strong>{state.email}</strong> as soon as it&rsquo;s approved. Until then, try the interactive demo with sample files.</>}
         </p>
+        {invites.map((inv) => (
+          <div className="org-review-invite" key={inv.id}>
+            <strong>{inv.org_name}</strong>
+            <span>Invited by {inv.invited_by || "someone"} · {expiresText(inv.expires_at)}</span>
+            <button className="btn primary" disabled={accepting} onClick={() => void accept(inv)}>Accept</button>
+          </div>
+        ))}
+        {inviteError && <div className="org-review-invite"><p role="alert">{inviteError}</p></div>}
         <a className="btn primary submit-button" href={asset("/demo.html")}>Try the demo <span>↗</span></a>
         <button className="switch-mode" onClick={check} disabled={checking}>{checking ? "Checking…" : "Check again"}</button>
         <button className="switch-mode" onClick={signOut}>Sign out</button>

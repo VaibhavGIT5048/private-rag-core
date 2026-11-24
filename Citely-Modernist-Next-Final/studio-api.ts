@@ -4,6 +4,7 @@ import { asset, INGEST_DEFAULTS, TIMEOUTS } from './config';
 const pendingFiles = new Map<string, File>();
 import type { DocumentPage, Annotation, AnnotationCreate, Note, NoteRevision, ChatTurnSummary } from './types/api';
 import * as ranges from './lib/ranges.mjs';
+import * as orgKit from './lib/org-people.mjs';
 import {pollUpload} from './lib/upload-poll.mjs';
 import {readCatalog} from './lib/catalog-reply.mjs';
 import {startUpload as startUploadSafely} from './lib/upload-start.mjs';
@@ -17,6 +18,8 @@ import { animateLoader, type LoaderMotion } from './lib/citely-loader-motion';
 function showLoader(kind: LoaderKind, graceMs = 0) {
   let motion: LoaderMotion | null = null;
   const mount = () => {
+    // One loader at a time: a page change started while the last loader is still lifting replaces it.
+    document.querySelectorAll('[data-citely-loader]').forEach((old) => old.remove());
     const box = document.createElement('div');
     box.innerHTML = loaderMarkup({ kind });
     const el = box.firstElementChild as HTMLElement;
@@ -91,7 +94,28 @@ const bridge = {
  /** The signed-in user from this device's session, without asking the
   *  server — null when signed out or the privacy policy is not accepted. */
  async sessionUser() { const s = await adapter.session(); return s?.acceptedPrivacyVersion ? s.user : null; },
- loader: { boot: bootLoader, open: (kind: LoaderKind) => showLoader(kind, 250) },
+ // `show`: a page change the person asked for (into or out of an organization): the loader at once, no grace.
+ loader: { boot: bootLoader, open: (kind: LoaderKind) => showLoader(kind, 250), show: (kind: LoaderKind) => showLoader(kind) },
+ /** Organizations (Story A). Reads are retried like every read; writes never are (each is one deliberate action, and the page
+  *  sends it once: a double click is ignored while it is on its way). The server decides every permission. */
+ orgKit,
+ orgs: {
+  workspaces: (signal?: AbortSignal) => retryRead(() => api.listMyWorkspaces(signal), signal),
+  invitations: (signal?: AbortSignal) => retryRead(() => api.listMyInvitations(signal), signal),
+  library: (id: string, signal?: AbortSignal) => retryRead(() => api.orgLibrary(id, signal), signal),
+  members: (id: string, signal?: AbortSignal) => retryRead(() => api.orgMembers(id, signal), signal),
+  create: (name: string) => trackWrite(api.createOrg(name)),
+  accept: (id: string) => trackWrite(api.acceptInvitation(id)),
+  decline: (id: string) => trackWrite(api.declineInvitation(id)),
+  rename: (id: string, name: string) => trackWrite(api.renameOrg(id, name)),
+  remove: (id: string, confirm: string) => trackWrite(api.deleteOrg(id, confirm)),
+  leave: (id: string) => trackWrite(api.leaveOrg(id)),
+  setRole: (id: string, userId: string, role: 'editor' | 'reader') => trackWrite(api.setMemberRole(id, userId, role)),
+  removeMember: (id: string, userId: string) => trackWrite(api.removeMember(id, userId)),
+  invite: (id: string, email: string, role: 'editor' | 'reader') => trackWrite(api.inviteMember(id, email, role)),
+  resend: (id: string, invitationId: string) => trackWrite(api.resendInvitation(id, invitationId)),
+  revoke: (id: string, invitationId: string) => trackWrite(api.revokeInvitation(id, invitationId)),
+ },
  async init() {
   const session = await adapter.session();
   if (!session) { location.replace(asset('/signin/')); throw Error('Please sign in to open your workspace.'); }
