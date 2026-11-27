@@ -38,7 +38,7 @@ from APP.security import environment as environment_guard
 from APP.parsers import ooxml_guard
 from APP.accounts import email_policy, presence, usage
 from APP.ops.health import DependencyMonitor
-from APP import catalog_api
+from APP import catalog_api, orgs_api
 from APP.accounts import allowance, authz, entitlements
 from APP.ai import azure_cost, credits, embedding_meter, gateway, meter
 from APP.accounts.authz import authorized
@@ -364,6 +364,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         collection_name=service.settings.qdrant_collection,
         collection_exists=app.state.collection_exists,
     )
+    from APP.accounts import orgs as org_jobs
+    org_jobs.REMOVER = service.purge_document_artifacts          # the purge of deleted organizations removes files and vectors through it
     activity.requests_counter.start(on_tick=alerts.tick)       # the once-a-minute budget and alert evaluation (APP/ops/alerts.py)
     # Tags documents uploaded before automatic tagging, once, in the background.
     from APP.categorize import backlog as categorize_backlog
@@ -843,7 +845,7 @@ def create_app() -> FastAPI:
     def me(current_user=Depends(get_current_user)) -> dict:
         """Who this session is, as the server knows it now: the frontend's only source for identity, status and
         whether the current privacy policy is accepted."""
-        return {"id": current_user["id"], "email": current_user["email"], "status": current_user["status"],
+        return {"id": current_user["id"], "email": current_user["email"], "name": current_user["display_name"], "status": current_user["status"],
                 "is_admin": ac.is_admin_email(current_user["email"]),
                 "privacy_policy_accepted": db.has_accepted_privacy_policy(current_user, PRIVACY_POLICY_VERSION),
                 "privacy_policy_version": PRIVACY_POLICY_VERSION,
@@ -1406,7 +1408,7 @@ def create_app() -> FastAPI:
             activity.record("auth.signup_refused", request=request, email=result["email"], detail={"method": "github", "reason": "disposable"})
             raise HTTPException(status_code=400, detail=email_policy.DISPOSABLE_MESSAGE)
         user_id = db.get_or_create_user_for_oauth(result["email"], "github", result["provider_user_id"],
-                                                  status=access.initial_status(result["email"]))
+                                                  status=access.initial_status(result["email"]), name=result.get("name"))
         user = db.get_user_by_id(user_id)
         if not existed:
             _account_created(request, user, "GitHub")
@@ -1427,7 +1429,7 @@ def create_app() -> FastAPI:
             activity.record("auth.signup_refused", request=request, email=result["email"], detail={"method": "google", "reason": "disposable"})
             raise HTTPException(status_code=400, detail=email_policy.DISPOSABLE_MESSAGE)
         user_id = db.get_or_create_user_for_oauth(result["email"], "google", result["provider_user_id"],
-                                                  status=access.initial_status(result["email"]))
+                                                  status=access.initial_status(result["email"]), name=result.get("name"))
         user = db.get_user_by_id(user_id)
         if not existed:
             _account_created(request, user, "Google")
@@ -1586,7 +1588,7 @@ def create_app() -> FastAPI:
             activity.record("auth.legacy_trust_used", detail={"method": method})
         if matched_trust:
             request.state.trusted_browser_cookie = matched_trust
-        if user["status"] == "approved" and access.login_code_required() and not matched_trust:
+        if user["status"] in ("approved", "member_only") and access.login_code_required() and not matched_trust:
             if not throttle.allowed(CODE_FAILURE_RULE, "code-fail", user["id"]):
                 raise HTTPException(status_code=423, detail=CODE_LOCKED_DETAIL)
             # Starts the resend cooldown. Signing in again always sends a fresh code.
@@ -2134,7 +2136,8 @@ def create_app() -> FastAPI:
         return store.status(workspace,document_id)
 
     @app.get("/documents/{document_id}/pages", response_model=list[DocumentPage], dependencies=[Depends(authorized('read_document', 'document', 'document_id'))])
-    def document_pages(request: Request, document_id: str, current_user=Depends(get_current_user)) -> list[DocumentPage]:
+    def document_pages(request: Request, document_id: str, preview: bool = False,
+                       current_user=Depends(get_current_user)) -> list[DocumentPage]:
         """Real extracted text, grouped by page, for the workspace preview.
 
         Reconstructed from the chunks already stored for retrieval, so it needs
@@ -2144,10 +2147,18 @@ def create_app() -> FastAPI:
         pages = service.get_document_pages(document_id, current_user["id"])
         if pages is None:
             raise HTTPException(status_code=404, detail="Document not found")
+        if preview:
+            return [DocumentPage(**page) for page in pages[:1]]
+        try:
+            db.record_document_view(document_id, current_user["id"])       # an organization file: the owner's "last viewed"
+        except Exception:  # noqa: BLE001 — reading never fails because a view could not be recorded; logged and counted
+            logger.exception("document_view_not_recorded", document_id=document_id)
+            metrics.incr("safety.evaluate_failed", where="document_view")
         return [DocumentPage(**p) for p in pages]
 
     app.include_router(admin_api.router)
     app.include_router(catalog_api.router)
+    app.include_router(orgs_api.router)
     return app
 
 

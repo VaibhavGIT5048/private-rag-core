@@ -536,6 +536,37 @@ def safety_alert_html(kind: str, facts: list[tuple[str, str]], *, admin_url: str
 
 
 # ---------------------------------------------------------------------------
+# Organization invitation (to the invited person)
+# ---------------------------------------------------------------------------
+
+# Fixed: the organization's name and the inviter's address are typed by someone else, so they stay in the body, escaped, and never
+# reach a header. There is no link to follow and no code: the person signs in and finds the invitation in Citely.
+ORG_INVITATION_SUBJECT = "You're invited to an organization on Citely"
+_ORG_INVITATION_REASON = "You're receiving this because someone invited this address to an organization on citelyapp.tech. If you were not expecting it, ignore this email: nothing happens unless you accept it."
+
+
+def org_invitation_plaintext(*, inviter: str, org_name: str, role: str, url: str) -> str:
+    return (f"{_one_line(inviter)} invited you to join the organization \"{_one_line(org_name)}\" on Citely as {role}.\n\n"
+            f"Sign in with this email address (Google, GitHub or email) and open your invitations to accept it:\n{_one_line(url)}\n"
+            + _plain_footer(_ORG_INVITATION_REASON))
+
+
+def org_invitation_html(*, inviter: str, org_name: str, role: str, url: str) -> str:
+    body = f"""
+<tr><td>
+  {_eyebrow("Invitation")}
+  {_h1("You are invited.")}
+  {_p(f"<strong class='c-ink' style='color:{INK};'>{_e(_one_line(inviter))}</strong> invited you to join <strong class='c-ink' style='color:{INK};'>{_e(_one_line(org_name))}</strong> on Citely as {_e(role)}.", gap=24)}
+</td></tr>
+<tr><td style="padding:0 0 30px;">
+  {_button(url, "Open Citely")}
+  {_p("Sign in with this email address (Google, GitHub or email). Your invitation is waiting under Invitations.", size=13)}
+</td></tr>
+{_note("Not expecting this?", "Ignore it. Nothing happens unless you accept the invitation.")}"""
+    return _layout(title=ORG_INVITATION_SUBJECT, preheader=f"{_one_line(inviter)} invited you to an organization.", section="Invitation", body=body, reason=_ORG_INVITATION_REASON)
+
+
+# ---------------------------------------------------------------------------
 # Access approved (to the person)
 # ---------------------------------------------------------------------------
 

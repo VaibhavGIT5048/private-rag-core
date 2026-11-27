@@ -57,7 +57,7 @@ class EveryPathEndsEverything(Base):
     def test_one_shared_step_ends_the_sessions(self):
         # Every path goes through the same helper, so they can never drift apart again.
         import inspect
-        for fn in (db.transition_account, db.reset_password_with_token, db.end_all_sessions):
+        for fn in (db._transition_account_in, db.reset_password_with_token, db.end_all_sessions):      # transition_account is a thin wrapper around the shared body
             with self.subTest(fn.__name__):
                 source = inspect.getsource(fn)
                 self.assertIn("_end_sessions_in(conn", source)

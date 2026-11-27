@@ -82,13 +82,13 @@ def _cap(name: str, default: int) -> int:
         return default
 
 
-def _cap_rules(to_address: str, *, user_facing: bool, anonymous: bool, admin_notice: bool) -> list[tuple[str, tuple[str, ...], str]]:
+def _cap_rules(to_address: str, *, user_facing: bool, anonymous: bool, admin_notice: bool, budget: str | None = None) -> list[tuple[str, tuple[str, ...], str]]:
     from APP.accounts.access_control import canonical_email
     rules = []
     if user_facing:
         from APP.ops.throttle import private
         inbox = private(canonical_email(to_address))
-        budget = "anonymous" if anonymous else "code"
+        budget = budget or ("anonymous" if anonymous else "code")      # invitations have a budget of their own: they never use up a person's sign-in codes
         rules.append((f"{_cap('EMAIL_PER_RECIPIENT_HOURLY', 6)} per hour", (f"mail-{budget}-to-hour", inbox), "per-recipient hourly cap"))
         rules.append((f"{_cap('EMAIL_PER_RECIPIENT_DAILY', 20)} per day", (f"mail-{budget}-to-day", inbox), "per-recipient daily cap"))
     if anonymous:
@@ -184,7 +184,7 @@ def _message(to_address: str, subject: str, plain: str, html: str | None, reply_
 def send_message(to_address: str, subject: str, plain: str, html: str | None = None, *, reply_to: str | None = CONTACT_EMAIL,
                  wait: bool = True, kind: str = "message", on_outcome: Outcome | None = None,
                  background: bool = False, user_facing: bool = False, anonymous: bool = False,
-                 admin_notice: bool = False, refusal_raises: bool = False) -> dict | None:
+                 admin_notice: bool = False, refusal_raises: bool = False, budget: str | None = None) -> dict | None:
     """Sends one email with both an HTML and a plain-text part (HTML-only mail
     scores worse with spam filters). Replies go to a monitored inbox rather
     than the no-reply sender.
@@ -216,7 +216,7 @@ def send_message(to_address: str, subject: str, plain: str, html: str | None = N
         if refusal_raises:
             raise EmailCapped("background queue full")
         return None
-    full = _take_caps(to_address, kind, user_facing=user_facing, anonymous=anonymous, admin_notice=admin_notice)
+    full = _take_caps(to_address, kind, user_facing=user_facing, anonymous=anonymous, admin_notice=admin_notice, budget=budget)
     if full is not None:
         _record_suppressed(to_address, kind, full)
         if on_outcome is not None:

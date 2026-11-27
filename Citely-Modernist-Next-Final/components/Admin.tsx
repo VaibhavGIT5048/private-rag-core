@@ -75,7 +75,8 @@ const detailText = (d: any) => (d ? Object.entries(d).map(([k, v]) => `${k.repla
 // ---- small pieces ---------------------------------------------------------------
 
 function Status({ value }: { value: string }) {
-  return <span className={"adm-status s-" + value}><i aria-hidden="true" />{value}</span>;
+  // An invited member may use only the one organization until Citely approves the account.
+  return <span className={"adm-status s-" + value}><i aria-hidden="true" />{value === "member_only" ? <span>Invited member: approval needed</span> : value}</span>;
 }
 function Tile({ label, value, note }: { label: string; value: ReactNode; note?: ReactNode }) {
   return <div className="adm-tile"><span className="adm-label">{label}</span><strong>{value}</strong>{note ? <small>{note}</small> : null}</div>;
@@ -229,7 +230,7 @@ const SECTION_VIEWS: Record<Section, (env: AdminEnv) => View[]> = {
   overview: (e) => [view.overview(e), view.notifications(e)], traffic: (e) => [view.traffic(e, 14)],
   limits: (e) => [planView(e), ...(e.id === "prod" ? [view.overview(e), view.database(e)] : [])],
   plans: (e) => [planView(e)], safety: (e) => [safetyView(e)], ledger: (e) => [ledgerView(e, {})],
-  pending: (e) => [view.users(e, "", "pending"), view.notifications(e)], users: (e) => [view.users(e, "", "members")], activity: (e) => [view.events(e, "")],
+  pending: (e) => [view.users(e, "", "review"), view.notifications(e)], users: (e) => [view.users(e, "", "members")], activity: (e) => [view.events(e, "")],
   requests: (e) => [view.requests(e)], samples: (e) => [view.samples(e)], database: (e) => [view.database(e)],
   server: (e) => [view.server(e), view.uptime(e), view.notifications(e)],
 };
@@ -384,7 +385,7 @@ function Overview({ env, onNotices, onOpen }: { env: AdminEnv; onNotices: () => 
     <div className="adm-stack" aria-busy={busy}>
       <NotificationAlert key={env.id} env={env} onShow={onNotices} />
       <SafetyBanner key={env.id} env={env} onOpen={() => onOpen("safety")} />
-      <p className="adm-muted">{u.by_status.pending + u.demo_requests_pending} people waiting for a decision in {env.name}.</p>
+      <p className="adm-muted">{u.by_status.pending + (u.by_status.member_only || 0) + u.demo_requests_pending} people waiting for a decision in {env.name}.</p>
       <div className="adm-paper-figs">
         {[["signups", "MEMBERS", u.members ?? u.total, `${u.new_24h} new today · ${u.new_7d} this week`],
           ["uploads", "DOCUMENTS", u.documents, `${today.uploads || 0} added today`],
@@ -403,7 +404,7 @@ function Overview({ env, onNotices, onOpen }: { env: AdminEnv; onNotices: () => 
       <section className="adm-paper-section">
         <header><span>B</span><h2>Waiting for your decision</h2></header>
         <div className="adm-paper-queue">
-          <Tile label="PENDING REVIEW" value={u.by_status.pending} note={`${u.by_status.declined} declined · ${u.by_status.suspended} suspended`} />
+          <Tile label="PENDING REVIEW" value={u.by_status.pending + (u.by_status.member_only || 0)} note={`${(u.by_status.member_only || 0)} invited · ${u.by_status.declined} declined · ${u.by_status.suspended} suspended`} />
           <button className="adm-btn" onClick={() => onOpen("pending")}>Review sign-ups →</button>
           <Tile label="DEMO REQUESTS" value={u.demo_requests_pending} note={`${u.demo_requests_total} in total`} />
           <button className="adm-btn" onClick={() => onOpen("requests")}>Review demo requests →</button>
@@ -635,8 +636,8 @@ function UserDetail({ env, id, onClose, onChanged }: { env: AdminEnv; id: string
         // decline. Declined: approve after all, or delete. Approved: suspend,
         // browsers, password. Suspended: unsuspend.
         <div className="adm-actions">
-          {(u.status === "pending" || u.status === "declined") && <button className="adm-btn primary" disabled={busy} onClick={() => act(() => api.setStatus(env, id, "approve"), "Approved. They've been emailed.")}>Approve</button>}
-          {u.status === "pending" && <button className="adm-btn" disabled={busy} onClick={() => act(() => api.setStatus(env, id, "decline"), "Declined. They've been sent a polite note.")}>Decline</button>}
+          {(u.status === "pending" || u.status === "declined" || u.status === "member_only") && <button className="adm-btn primary" disabled={busy} onClick={() => act(() => api.setStatus(env, id, "approve"), "Approved. They've been emailed.")}>Approve</button>}
+          {(u.status === "pending" || u.status === "member_only") && <button className="adm-btn" disabled={busy} onClick={() => act(() => api.setStatus(env, id, "decline"), "Declined. They've been sent a polite note.")}>Decline</button>}
           {u.status === "approved" && <button className="adm-btn" disabled={busy} onClick={() => { const reason = prompt("Reason for suspending (shown to you only):"); if (reason !== null) act(() => api.setStatus(env, id, "suspend", reason || undefined), "Suspended. They're signed out everywhere."); }}>Suspend</button>}
           {u.status === "suspended" && <button className="adm-btn" disabled={busy} onClick={() => act(() => api.setStatus(env, id, "unsuspend"), "Unsuspended.")}>Unsuspend</button>}
           {u.status === "approved" && u.has_password && <button className="adm-btn" disabled={busy} onClick={() => { if (confirm(`Email ${u.email} a link to choose a new password?`)) act(() => api.passwordReset(env, id), `Reset link sent to ${u.email}.`); }}>Send password reset link</button>}
@@ -697,7 +698,7 @@ function EventRow({ e }: { e: any }) {
 }
 
 function Users({ env, pendingOnly = false, onNotices }: { env: AdminEnv; pendingOnly?: boolean; onNotices?: () => void }) {
-  const [query, setQuery] = useState(""), [status, setStatus] = useState(pendingOnly ? "pending" : "members"), [open, setOpen] = useState<string | null>(null);
+  const [query, setQuery] = useState(""), [status, setStatus] = useState(pendingOnly ? "review" : "members"), [open, setOpen] = useState<string | null>(null);
   const [debounced, setDebounced] = useState("");
   useEffect(() => { const t = setTimeout(() => setDebounced(query), 300); return () => clearTimeout(t); }, [query]);
   const { data, error, busy, reload } = useLoad(view.users(env, debounced, status), [env.id, debounced, status]);
@@ -1063,7 +1064,7 @@ function EnvCard({ env, onOpen }: { env: AdminEnv; onOpen: () => void }) {
         : !data ? <Loading />
         : <dl className="adm-facts">
             <dt>Users</dt><dd>{data.users.total}</dd><dt>Online now</dt><dd>{data.users.online_now}</dd>
-            <dt>Pending review</dt><dd>{data.users.by_status.pending}</dd><dt>Today</dt><dd>{today.uploads || 0} uploads · {today.questions || 0} questions</dd>
+            <dt>Pending review</dt><dd>{data.users.by_status.pending + (data.users.by_status.member_only || 0)}</dd><dt>Today</dt><dd>{today.uploads || 0} uploads · {today.questions || 0} questions</dd>
             <dt>Errors today</dt><dd>{today.errors || 0}</dd></dl>}
     </section>
   );

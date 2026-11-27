@@ -643,3 +643,9 @@ select {
     scroll-behavior: auto !important;
   }
 }
+
+/* An invitation shown on the review page: the person can join the organization before their own account is approved. */
+.org-review-invite{display:flex;flex-direction:column;gap:8px;align-items:flex-start;padding:16px;margin:8px 0 12px;border:1px solid var(--line,#e0e4ea);border-radius:12px;max-width:420px;width:100%;overflow-wrap:anywhere}
+.org-review-invite .btn{min-height:40px;align-self:flex-start}
+.org-review-invite span{color:var(--muted,#747d8c);font-size:.9rem}
+.org-review-invite p{margin:0;color:#c44c36}

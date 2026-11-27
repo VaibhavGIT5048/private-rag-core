@@ -217,7 +217,7 @@ def snapshot(user) -> dict:
     upload_left = min(values["uploads"] - held, values["uploads_per_day"] - uploads)
     shared_questions = shared_uploads = False
     if is_limited(user):
-        today_pool = db.ledger_pool_usage(windows["day_start"], user_id=workspace)
+        today_pool = db.ledger_pool_usage(windows["day_start"], user_id=workspace, scope="personal")
         question_limit, question_share = allowance.pool_limits(QUESTION)
         upload_limit, upload_share = allowance.pool_limits(UPLOAD)
         question_room = min(question_limit - today_pool["site"][QUESTION], question_share - today_pool["account"][QUESTION])

@@ -673,7 +673,8 @@ class TeamIsolation(World):
 
     def test_every_action_a_route_declares_is_covered_by_the_matrix_so_a_new_one_cannot_slip_by(self):
         from tests.test_authz_routes import declared, every_route
-        covered = {"list_documents", "read_document", "download_original", "read_citation_passage", "use_private_chat", "ask", "delete_document", "upload", "organize"}
+        covered = {"list_documents", "read_document", "download_original", "read_citation_passage", "use_private_chat", "ask", "delete_document", "upload", "organize",
+                   "manage_members", "manage_workspace", "view_activity", "leave_organization"}        # the last four belong to the organization routes: tests/test_org_permissions.py, test_org_routes.py, pentest_orgs_attack.py
         used = {action for _, _, route in every_route() for action, _, _ in declared(route)}
         self.assertEqual(used - covered, set(), "a route declares an action the role matrix does not exercise yet: add it above")
 

@@ -9,7 +9,7 @@ export type CodeChallenge = { codeRequired: true; ticket: string; sentTo: string
 export type SignInResult = Session | CodeChallenge;
 export const needsCode = (r: SignInResult): r is CodeChallenge => 'codeRequired' in r;
 /** Where a signed-in account belongs: the workspace, or the review screen. */
-export const landingFor = (s: Session) => (s.user.status && s.user.status !== 'approved' ? '/review' : '/home');
+export const landingFor = (s: Session) => (s.user.status && s.user.status !== 'approved' && s.user.status !== 'member_only' ? '/review' : '/home');
 
 /** "Chrome on macOS": how this browser is listed under Trusted browsers. */
 function browserLabel(): string {

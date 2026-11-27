@@ -10,6 +10,7 @@ const day = (back: number) => new Date(Date.now() - back * 86400000).toISOString
 
 type Opts = {overviewStatus?: number; vectorsError?: boolean; vectorsEmpty?: boolean; traffic?: 'ok' | 'missing' | 'refused'; uptime?: boolean; healthDown?: boolean; overviewDelayMs?: () => number;
   notices?: 'ok' | 'failed' | 'absent'; testNotice?: 'sent' | 'failed' | 'refused';
+  invitedMember?: boolean;                     // an invited account (member_only) waiting for approval (u-inv)
   morePending?: boolean;                       // a second account waiting for review (u-pend2)
   statusDelayMs?: Record<string, number>;      // account id -> how long its status change takes
   eventPages?: boolean;                        // All activity answers a full page of 50, and older pages after it
@@ -25,6 +26,7 @@ async function adminApi(page: Page, opts: Opts = {}) {
     {id: 'u-pend', email: 'waiting@example.org', status: 'pending', created_at: '2026-10-09T10:00:00Z', last_seen_at: null, documents: 0, questions: 0, providers: ['google'], has_password: false, is_admin: false, online: false, presence: null},
     {id: 'u-mem', email: 'member@example.org', status: 'approved', created_at: '2026-09-20T10:00:00Z', last_seen_at: '2026-10-08T10:00:00Z', documents: 3, questions: 12, providers: [], has_password: true, is_admin: false, online: false, presence: 'offline'},
   ];
+  if (opts.invitedMember) users.push({id: 'u-inv', email: 'invited@example.org', status: 'member_only', created_at: '2026-10-11T10:00:00Z', last_seen_at: null, documents: 0, questions: 0, providers: ['google'], has_password: false, is_admin: false, online: false, presence: null});
   if (opts.morePending) users.push({id: 'u-pend2', email: 'second@example.org', status: 'pending', created_at: '2026-10-10T10:00:00Z', last_seen_at: null, documents: 0, questions: 0, providers: [], has_password: true, is_admin: false, online: false, presence: null});
   const log: {method: string; path: string; query: string; body?: any}[] = [];
   const LIMIT_DEFAULTS = {enabled: true, uploads: 3, questions: 5, period: 'total', daily_uploads: 3, daily_questions: 10, max_upload_mb: 10, max_pages: 200};
@@ -32,7 +34,7 @@ async function adminApi(page: Page, opts: Opts = {}) {
   let freeValues = {uploads: 10, credits_per_day: 400, storage_mb: 100, max_upload_mb: 10};
   const free = () => ({id: 'free', name: 'Free', visible: true, sort_order: 10, values: freeValues});
   let stuck: any[] = [{id: 'd1', category_state: 'failed', category_attempts: 5, owner_email: 'asha@example.org', ingested_at: '2026-11-01'}, {id: 'd2', category_state: 'uncategorized', category_attempts: 1, owner_email: 'ravi@example.org', ingested_at: '2026-11-02'}];
-  const usageOf: Record<string, Record<string, number>> = {'u-mem': {upload: 2, question: 4}, 'u-pend': {}, 'u-admin': {}};
+  const usageOf: Record<string, Record<string, number>> = {'u-mem': {upload: 2, question: 4}, 'u-pend': {}, 'u-inv': {}, 'u-admin': {}};
   const ago = (min: number) => new Date(Date.now() - min * 60000).toISOString();
   const notified: any[] = opts.notices === 'failed' ? [
     {id: 31, at: ago(30), type: 'admin.notified', email: 'new.person@work.example', country: null, timezone: null, detail: {kind: 'new account', outcome: 'failed', reason: 'RuntimeError: status Failed: EmailDroppedAllRecipientsSuppressed', message_id: 'm2'}},
@@ -90,7 +92,7 @@ async function adminApi(page: Page, opts: Opts = {}) {
     }
     if (path === '/admin/users') {
       const q = url.searchParams.get('query') || '', s = url.searchParams.get('status') || '';
-      const items = users.filter(u => u.email.includes(q) && (!s || u.status === s || (s === 'members' && ['approved', 'suspended'].includes(u.status))));
+      const items = users.filter(u => u.email.includes(q) && (!s || u.status === s || (s === 'members' && ['approved', 'suspended', 'member_only'].includes(u.status)) || (s === 'review' && ['pending', 'member_only'].includes(u.status))));
       return json(200, {total: items.length, items});
     }
     const m = path.match(/^\/admin\/users\/([^/]+)(?:\/(status|delete|revoke-browsers|password-reset|reset-usage))?$/);
@@ -257,6 +259,38 @@ test('approving and declining from Pending review', async ({page}) => {
   await expect(page.getByText('Nobody is waiting for review.')).toBeVisible();
   expect(api.log.find(r => r.path === '/admin/users/u-pend/status')!.body).toEqual({action: 'approve'});
 });
+
+test('an invited member sits in Pending review with its own label, can be approved or declined, and cannot be suspended', async ({page}) => {
+  const api = await adminApi(page, {invitedMember: true});
+  await signedIn(page);
+  await page.goto('admin/#this/pending');
+  const row = page.getByRole('row').filter({hasText: 'invited@example.org'});
+  await expect(row).toContainText('Invited member: approval needed');
+  await expect(page.getByRole('row').filter({hasText: 'waiting@example.org'})).toBeVisible();
+  expect(api.log.some(r => r.path === '/admin/users' && r.query?.includes('status=review'))).toBe(true);
+  await page.getByRole('button', {name: 'invited@example.org'}).click();
+  const drawer = page.getByRole('complementary', {name: 'Account invited@example.org'});
+  await expect(drawer.getByRole('button', {name: 'Approve'})).toBeVisible();
+  await expect(drawer.getByRole('button', {name: 'Decline'})).toBeVisible();
+  await expect(drawer.getByRole('button', {name: 'Suspend'})).toHaveCount(0);
+});
+
+for (const width of [1440, 390]) for (const mode of ['light', 'dark']) {
+  test(`the invited member label fits at ${width}px in ${mode} mode`, async ({page}) => {
+    await page.setViewportSize({width, height: 900});
+    await page.addInitScript(mode => localStorage.setItem('citely-modernist-mode', mode), mode);
+    await adminApi(page, {invitedMember: true});
+    await signedIn(page);
+    await page.goto('admin/#this/pending');
+    const status = page.getByRole('row').filter({hasText: 'invited@example.org'}).locator('.adm-status');
+    await expect(status).toHaveText('Invited member: approval needed');
+    const icon = (await status.locator('i').boundingBox())!;
+    const label = (await status.locator('span').boundingBox())!;
+    expect(icon.width).toBeGreaterThanOrEqual(6);
+    expect(Math.abs(icon.y + icon.height / 2 - label.y - label.height / 2)).toBeLessThanOrEqual(2);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  });
+}
 
 test('an approved account: revoke browsers, send a reset link, suspend with a reason, delete only with the email typed', async ({page}) => {
   const api = await adminApi(page);

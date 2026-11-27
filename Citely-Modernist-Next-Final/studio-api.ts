@@ -4,6 +4,7 @@ import { asset, INGEST_DEFAULTS, TIMEOUTS } from './config';
 const pendingFiles = new Map<string, File>();
 import type { DocumentPage, Annotation, AnnotationCreate, Note, NoteRevision, ChatTurnSummary } from './types/api';
 import * as ranges from './lib/ranges.mjs';
+import * as orgKit from './lib/org-people.mjs';
 import {pollUpload} from './lib/upload-poll.mjs';
 import {readCatalog} from './lib/catalog-reply.mjs';
 import {startUpload as startUploadSafely} from './lib/upload-start.mjs';
@@ -17,6 +18,8 @@ import { animateLoader, type LoaderMotion } from './lib/citely-loader-motion';
 function showLoader(kind: LoaderKind, graceMs = 0) {
   let motion: LoaderMotion | null = null;
   const mount = () => {
+    // One loader at a time: a page change started while the last loader is still lifting replaces it.
+    document.querySelectorAll('[data-citely-loader]').forEach((old) => old.remove());
     const box = document.createElement('div');
     box.innerHTML = loaderMarkup({ kind });
     const el = box.firstElementChild as HTMLElement;
@@ -63,10 +66,9 @@ const request = <T>(path:string, method='GET', value?:unknown, signal?:AbortSign
   method === 'GET' ? retryRead(() => send<T>(path, method, value, signal, extraHeaders), signal) : trackWrite(send<T>(path, method, value, signal, extraHeaders));
 const enc = encodeURIComponent;
 // The folder catalog's calls (T3.1.2). Each is one action; the id the page supplies is its retry key.
-const catalogCall = <T = {ok: boolean}>(path:string, method:string, value?:unknown) => request<T>('/catalog' + path, method, value);
+const catalogCall = <T = {ok: boolean}>(path:string, method:string, value?:unknown, workspace:string | null = null) => request<T>('/catalog' + path, method, value, undefined, api.workspaceHeader(workspace));
 const statePath = (key:string) => '/state/' + encodeURIComponent(key);
-// Calls that act in the workspace the person is working in carry its id (services/api.ts workspaceHeader). The folder catalog,
-// the account's own state (profile, the legacy catalog record) and /me/* do not: they are not any one workspace's.
+// Workspace requests carry their workspace id. Account state and the legacy personal catalog record keep their own scope.
 const scoped = () => api.workspaceHeader();
 // A request about one document acts in the workspace that holds it (services/api.ts documentWorkspace), not the one the page is in.
 const scopedFor = (documentId:string) => api.workspaceHeader(api.documentWorkspace(documentId));
@@ -77,7 +79,7 @@ const bridge = {
  // Formats rendered from the original file. Off unless enabled at build time.
  viewers: { docx: process.env.NEXT_PUBLIC_VIEWER_DOCX === 'true', pdf: process.env.NEXT_PUBLIC_VIEWER_PDF === 'true', xlsx: process.env.NEXT_PUBLIC_VIEWER_XLSX === 'true', pptx: process.env.NEXT_PUBLIC_VIEWER_PPTX === 'true' },
  loadViewer: (kind: 'docx' | 'xlsx' | 'pptx' | 'pdf') => (viewerModules[kind] ||= import(/* webpackIgnore: true */ asset(`/viewers/${kind}.js`))),
- originalFile: (id: string, signal?: AbortSignal) => api.fetchOriginal(id, signal),
+ originalFile: (id: string, signal?: AbortSignal, workspace?:string) => api.fetchOriginal(id, signal, workspace),
  inflightWrites: () => inflightWrites,
  /** Demo allowance for the signed-in account (404 from an older backend reads as unlimited). */
  usage: () => retryRead(() => api.getUsage()),
@@ -91,7 +93,29 @@ const bridge = {
  /** The signed-in user from this device's session, without asking the
   *  server — null when signed out or the privacy policy is not accepted. */
  async sessionUser() { const s = await adapter.session(); return s?.acceptedPrivacyVersion ? s.user : null; },
- loader: { boot: bootLoader, open: (kind: LoaderKind) => showLoader(kind, 250) },
+ // `show`: a page change the person asked for (into or out of an organization): the loader at once, no grace.
+ loader: { boot: bootLoader, open: (kind: LoaderKind) => showLoader(kind, 250), show: (kind: LoaderKind) => showLoader(kind) },
+ /** Organizations (Story A). Reads are retried like every read; writes never are (each is one deliberate action, and the page
+  *  sends it once: a double click is ignored while it is on its way). The server decides every permission. */
+ orgKit,
+ orgs: {
+  workspaces: (signal?: AbortSignal) => retryRead(() => api.listMyWorkspaces(signal), signal),
+  invitations: (signal?: AbortSignal) => retryRead(() => api.listMyInvitations(signal), signal),
+  library: (id: string, signal?: AbortSignal) => retryRead(() => api.orgLibrary(id, signal), signal),
+  members: (id: string, signal?: AbortSignal) => retryRead(() => api.orgMembers(id, signal), signal),
+  create: (name: string) => trackWrite(api.createOrg(name)),
+  accept: (id: string) => trackWrite(api.acceptInvitation(id)),
+  decline: (id: string) => trackWrite(api.declineInvitation(id)),
+  rename: (id: string, name: string) => trackWrite(api.renameOrg(id, name)),
+  remove: (id: string, confirm: string) => trackWrite(api.deleteOrg(id, confirm)),
+  leave: (id: string) => trackWrite(api.leaveOrg(id)),
+  setRole: (id: string, userId: string, role: 'editor' | 'reader') => trackWrite(api.setMemberRole(id, userId, role)),
+  removeMember: (id: string, userId: string) => trackWrite(api.removeMember(id, userId)),
+  invite: (id: string, email: string, role: 'editor' | 'reader') => trackWrite(api.inviteMember(id, email, role)),
+  resend: (id: string, invitationId: string) => trackWrite(api.resendInvitation(id, invitationId)),
+  revoke: (id: string, invitationId: string) => trackWrite(api.revokeInvitation(id, invitationId)),
+  setMyName: (name: string | null) => trackWrite(api.setMyName(name)),
+ },
  async init() {
   const session = await adapter.session();
   if (!session) { location.replace(asset('/signin/')); throw Error('Please sign in to open your workspace.'); }
@@ -124,8 +148,10 @@ const bridge = {
   await ensureReachable();
   reachable = true;
   presence.beat();
-  const profile = await bridge.read('profile');
-  return {...session.user,name:profile.value?.name || session.user.email.split('@')[0]};
+  // One owner for a person's name: the account's display name. An older name kept in the profile record is only a fallback until the
+  // person saves one; it is never written again.
+  const [me, profile] = await Promise.all([retryRead(() => api.getMe()), bridge.read('profile')]);
+  return {...session.user,name:me.name || profile.value?.name || session.user.email.split('@')[0],hasName:!!me.name};
  },
  async logout() { await adapter.signOut(); location.assign(asset('/signin/')); },
  // Browsers trusted to skip the emailed sign-in code, and "sign out everywhere".
@@ -137,28 +163,29 @@ const bridge = {
  async write(key:string,value:unknown,revision:number) { return request<{revision:number;updated:string}>(statePath(key),'PUT',{value,revision},undefined,stateScope(key)); },
  /** Which of legacy / migrating / server the person's folders are in, and in server mode the catalog (see lib/catalog-reply.mjs).
   *  Naming this client is what lets the server start moving a person's folders; a 404 is an older server (legacy). */
- catalog: () => readCatalog(() => request<any>('/catalog', 'GET', undefined, undefined, {'X-Citely-Client': 'catalog-1'})),
+ catalog: (workspace:string | null = null, signal?:AbortSignal) => readCatalog(() => request<any>('/catalog', 'GET', undefined, signal, {'X-Citely-Client': 'catalog-1', ...api.workspaceHeader(workspace)})),
  createSpace: (id:string, name:string) => catalogCall('/spaces', 'POST', {id, name}),
  renameSpace: (id:string, name:string) => catalogCall('/spaces/' + enc(id), 'PATCH', {name}),
  /** documentIds are moved into the new folder in the same step. */
- createFolder: (id:string, spaceId:string, name:string, documentIds:string[] = []) => catalogCall('/folders', 'POST', {id, space_id: spaceId, name, document_ids: documentIds}),
+ createFolder: (id:string, spaceId:string, name:string, documentIds:string[] = [], workspace?:string) => catalogCall('/folders', 'POST', {id, space_id: spaceId, name, document_ids: documentIds}, workspace),
  /** The folder's documents are kept and move to the space's root. */
- deleteFolder: (id:string) => catalogCall<{deleted:boolean}>('/folders/' + enc(id), 'DELETE'),
- moveDocuments: (spaceId:string, folderId:string|null, documentIds:string[]) => catalogCall('/placements', 'PUT', {space_id: spaceId, folder_id: folderId, document_ids: documentIds}),
- createCollection: (id:string, spaceId:string, name:string, documentIds:string[]) => catalogCall('/collections', 'POST', {id, space_id: spaceId, name, document_ids: documentIds}),
+ deleteFolder: (id:string, workspace?:string) => catalogCall<{deleted:boolean}>('/folders/' + enc(id), 'DELETE', undefined, workspace),
+ moveDocuments: (spaceId:string, folderId:string|null, documentIds:string[], workspace?:string) => catalogCall('/placements', 'PUT', {space_id: spaceId, folder_id: folderId, document_ids: documentIds}, workspace),
+ createCollection: (id:string, spaceId:string, name:string, documentIds:string[], workspace?:string) => catalogCall('/collections', 'POST', {id, space_id: spaceId, name, document_ids: documentIds}, workspace),
  /** Replaces the sources (and/or the name). */
- updateCollection: (id:string, change:{name?:string; documentIds?:string[]}) => catalogCall('/collections/' + enc(id), 'PUT', {...(change.name !== undefined ? {name: change.name} : {}), ...(change.documentIds !== undefined ? {document_ids: change.documentIds} : {})}),
- addToCollection: (id:string, documentIds:string[]) => catalogCall('/collections/' + enc(id) + '/documents', 'POST', {document_ids: documentIds}),
- deleteCollection: (id:string) => catalogCall<{deleted:boolean}>('/collections/' + enc(id), 'DELETE'),
+ updateCollection: (id:string, change:{name?:string; documentIds?:string[]}, workspace?:string) => catalogCall('/collections/' + enc(id), 'PUT', {...(change.name !== undefined ? {name: change.name} : {}), ...(change.documentIds !== undefined ? {document_ids: change.documentIds} : {})}, workspace),
+ addToCollection: (id:string, documentIds:string[], workspace?:string) => catalogCall('/collections/' + enc(id) + '/documents', 'POST', {document_ids: documentIds}, workspace),
+ deleteCollection: (id:string, workspace?:string) => catalogCall<{deleted:boolean}>('/collections/' + enc(id), 'DELETE', undefined, workspace),
  /** label '' is a category the person cleared by hand. */
- setCategory: (documentId:string, label:string) => request<{ok:boolean}>('/documents/' + enc(documentId) + '/category', 'PATCH', {label}),
+ setCategory: (documentId:string, label:string, workspace:string | null = null) => request<{ok:boolean}>('/documents/' + enc(documentId) + '/category', 'PATCH', {label}, undefined, api.workspaceHeader(workspace)),
  saveProfile: (profile:Record<string,unknown>, revision:number) => request<{revision:number}>('/me/profile', 'PUT', {profile, revision}),
  /** A copied or imported workspace bundle, applied all or none. */
  importBundle: (bundle:{new_space:{id:string;name:string}|null; target_space_id:string|null; folders:{id:string;name:string}[]; collections:{id:string;name:string;document_ids:string[]}[]; placements:{document_id:string;folder_id:string|null}[]}) => catalogCall('/import', 'POST', bundle),
  /** `workspace`: the one whose documents to list (null = personal); left out, the one the page is in. */
- documents: (workspace?: string | null) => retryRead(() => api.listDocuments(undefined, workspace)),
+ documents: (workspace?: string | null, signal?:AbortSignal) => retryRead(() => api.listDocuments(signal, workspace), signal),
  deleteDocument: api.deleteDocument,
- async loadPages(id:string, signal?:AbortSignal) { pages.set(id,await request<DocumentPage[]>('/documents/'+encodeURIComponent(id)+'/pages','GET',undefined,signal,scopedFor(id))); return pages.get(id)!; },
+ previewPage: (id:string, workspace:string) => request<DocumentPage[]>('/documents/' + enc(id) + '/pages?preview=true', 'GET', undefined, undefined, api.workspaceHeader(workspace)),
+ async loadPages(id:string, signal?:AbortSignal, workspace?:string) { pages.set(id,await request<DocumentPage[]>('/documents/'+encodeURIComponent(id)+'/pages','GET',undefined,signal,workspace?api.workspaceHeader(workspace):scopedFor(id))); return pages.get(id)!; },
  annotations: (conversation:string) => request<Annotation[]>('/conversations/'+encodeURIComponent(conversation)+'/annotations','GET',undefined,undefined,scoped()),
  createAnnotation: (conversation:string, value:AnnotationCreate) => request<Annotation>('/conversations/'+encodeURIComponent(conversation)+'/annotations','POST',value,undefined,scoped()),
  deleteAnnotation: (id:string) => request('/annotations/'+encodeURIComponent(id),'DELETE',undefined,undefined,scoped()),

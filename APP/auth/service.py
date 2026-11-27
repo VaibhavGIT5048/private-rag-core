@@ -95,7 +95,7 @@ def exchange_github_code(code: str) -> dict:
     if not email:
         raise OAuthError("GitHub account has no verified email available")
 
-    return {"provider_user_id": str(user["id"]), "email": email}
+    return {"provider_user_id": str(user["id"]), "email": email, "name": user.get("name") or user.get("login")}
 
 
 def exchange_google_code(code: str, redirect_uri: str) -> dict:
@@ -128,7 +128,7 @@ def exchange_google_code(code: str, redirect_uri: str) -> dict:
     if not userinfo.get("email") or not userinfo.get("email_verified"):
         raise OAuthError("Google account has no verified email")
 
-    return {"provider_user_id": userinfo["sub"], "email": userinfo["email"]}
+    return {"provider_user_id": userinfo["sub"], "email": userinfo["email"], "name": userinfo.get("name")}
 
 
 # --------------------------------------------------------------------------- #
@@ -316,7 +316,8 @@ _bearer_scheme = HTTPBearer(auto_error=False)
 # Not /me/presence: only an approved account can be in the workspace, so a
 # pending, declined or suspended one never reports presence.
 ACCOUNT_OPEN_PATHS = frozenset({"/me", "/me/usage", "/me/sign-out-everywhere", "/auth/logout", "/admin/session/logout",
-                                "/auth/accept-privacy-policy", "/auth/session"})
+                                "/auth/accept-privacy-policy", "/auth/session",
+                                "/me/invitations", "/invitations/accept", "/invitations/decline"})
 
 # The one route a suspended account may reach: ending its own session. Without it the session is never
 # revoked on the server, and comes back to life if the account is reinstated.
