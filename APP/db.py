@@ -11,8 +11,10 @@ import hashlib
 import json
 import math
 import os
+import re
 import threading
 import time
+import unicodedata
 import uuid
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
@@ -224,6 +226,35 @@ CREATE TABLE IF NOT EXISTS alert_marks (
     created_at TIMESTAMPTZ NOT NULL,
     PRIMARY KEY (kind, bucket)
 );
+
+-- Who opened which organization file and when (Story A): the owner's "last viewed". One row per (document, person), moved forward by
+-- record_document_view; gated like the other platform tables: members are never sent each other's view times.
+CREATE TABLE IF NOT EXISTS document_views (
+    workspace_id TEXT NOT NULL,
+    document_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    viewed_at TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (document_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_document_views_workspace ON document_views (workspace_id);
+
+-- Organization invitations (Story A): for ONE verified email, no token. The person finds it under their own invitations and accepts
+-- it by id. Gated (class GATED in APP/rls.py): only the named service-mode functions in db.py read or write it.
+CREATE TABLE IF NOT EXISTS org_invitations (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+    email TEXT NOT NULL,
+    email_canonical TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('editor', 'reader')),
+    state TEXT NOT NULL CHECK (state IN ('issued', 'accepted', 'expired', 'revoked')),
+    invited_by TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL,
+    decided_at TIMESTAMPTZ,
+    decided_by TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_org_invitations_live ON org_invitations (workspace_id, email_canonical) WHERE state = 'issued';
+CREATE INDEX IF NOT EXISTS idx_org_invitations_email ON org_invitations (email_canonical) WHERE state = 'issued';
 
 -- Today's Cloudflare embedding tokens, one row per UTC day, read and written by APP/providers/embedding.py. It used to be a row
 -- of usage_daily, which the admin "reset today" deleted: a reset must never clear a spend guard for a free allowance. A global
@@ -680,8 +711,11 @@ def _connect(owner: bool = False) -> Iterator[pg.Conn]:
 # one needs its own ALTER TABLE here. Failing with "duplicate column" is the
 # expected outcome once a database has already picked a migration up.
 _MIGRATIONS = (
+    "ALTER TABLE workspaces ADD COLUMN state_changed_at TIMESTAMPTZ",       # when an organization last moved: the purge waits an hour after closing
+    "ALTER TABLE documents ADD COLUMN uploader_label TEXT",                  # 'Former member' once the uploader's account is deleted (the row then belongs to the owner)
     # The pair a composite foreign key can point at (see _PG_CONSTRAINTS).
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_documents_id_owner ON documents(id, owner_id)",
+    "ALTER TABLE users ADD COLUMN display_name TEXT",                        # the one copy of a person's name (docs/EPIC3-ORG-STORY-A-DESIGN.md, section 12)
     "ALTER TABLE users ADD COLUMN privacy_policy_version TEXT",
     "ALTER TABLE users ADD COLUMN privacy_policy_accepted_at TEXT",
     "ALTER TABLE usage_account_daily ADD COLUMN refunded INTEGER NOT NULL DEFAULT 0",
@@ -1007,19 +1041,590 @@ def resource_tenant(kind: str, resource_id: str) -> str | None:
     return row["tenant_id"] if row else None
 
 
-def membership_of(user_id: str, tenant_id: str) -> tuple[str, str] | None:
-    """(role, workspace state) of this user in this workspace, or None if they are not an active member. A personal
+def membership_info(user_id: str, tenant_id: str) -> tuple[str, str, str] | None:
+    """(role, workspace state, workspace kind) of this user in this workspace, or None if they are not an active member. A personal
     workspace (its id is the user's id) is owned by that user without any membership row."""
     with as_service(), _connect() as conn:
-        workspace = conn.execute("SELECT state FROM workspaces WHERE id = ?", (tenant_id,)).fetchone()
+        workspace = conn.execute("SELECT state, kind FROM workspaces WHERE id = ?", (tenant_id,)).fetchone()
         if tenant_id == user_id:
-            return ("owner", workspace["state"] if workspace else "active")
+            return ("owner", workspace["state"] if workspace else "active", "personal")
         if workspace is None:
             return None
         member = conn.execute("SELECT role, state FROM memberships WHERE workspace_id = ? AND user_id = ?", (tenant_id, user_id)).fetchone()
         if member is None or member["state"] != "active":
             return None
-        return (member["role"], workspace["state"])
+        return (member["role"], workspace["state"], workspace["kind"])
+
+
+def membership_of(user_id: str, tenant_id: str) -> tuple[str, str] | None:
+    """(role, workspace state) of this user in this workspace, or None if they are not an active member."""
+    info = membership_info(user_id, tenant_id)
+    return None if info is None else info[:2]
+
+
+def resource_uploader(kind: str, resource_id: str) -> str | None:
+    """Who uploaded this document (documents.owner_id), or None. Service mode, for the permission check's "only your own files"."""
+    if kind != "document":
+        return None
+    with _connect() as conn:
+        _service_in(conn)
+        row = conn.execute("SELECT owner_id FROM documents WHERE id = ?", (resource_id,)).fetchone()
+    return row["owner_id"] if row else None
+
+
+# ---- organizations (Story A: docs/EPIC3-ORG-STORY-A-DESIGN.md) ---------------------------------------------------------------
+# org      owner   workspaces.state (kind 'org'); one function moves it: transition_org, a guarded UPDATE, with its event
+#          states  active, suspended (the platform owner), closed; the end is the purge deleting the row (a later step)
+# member   owner   the memberships row; moved only by membership_join / leave / remove / set_role, each under the person's lock
+#          then the organization's row lock, so two people racing for the last place, or one person joining two organizations,
+#          have one winner. The seat count is derived (org_seats), never stored.
+# a person creates one organization and joins one (the owner of one may be a member of another)
+FREE_TIER_PLANS = ("free", "organization")      # what 'all free usage' and the budget pause cover (APP/ai/switches.py, APP/ai/gateway.py)
+ORG_USER_LOCK_NS = 0x4F52               # the per-person lock of create and join. ORDER: this one, then the organization's row
+ORG_NAME_MAX = 40
+ORG_ROLES = {"editor": "content_manager", "reader": "member"}      # the labels people see, and the roles the permission table has
+ORG_TRANSITIONS = {"suspend": (("active",), "suspended"), "resume": (("suspended",), "active"), "close": (("active", "suspended"), "closed")}
+
+
+class OrgError(Exception):
+    """A refused organization move. `code` is stable (the routes map it to a status and a message); nothing was changed."""
+    def __init__(self, code: str, message: str = ""):
+        super().__init__(message or code)
+        self.code = code
+
+
+def _org_name(name) -> str:
+    if not isinstance(name, str):
+        raise OrgError("name_invalid", "Give the organization a name.")
+    name = name.strip()
+    if not 1 <= len(name) <= ORG_NAME_MAX or any(unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp") for c in name):
+        raise OrgError("name_invalid", f"The name must be 1 to {ORG_NAME_MAX} characters of plain text.")
+    return name
+
+
+PERSON_NAME_MAX = 60
+_NAME_LOOKS_LIKE = re.compile(r"[<>@]|https?:|www\.", re.IGNORECASE)
+
+
+def _mixes_scripts(word: str) -> bool:
+    """A word that mixes Latin with Cyrillic or Greek letters ("Сitely" with a Cyrillic С): the classic lookalike."""
+    scripts = set()
+    for c in word:
+        if c.isalpha():
+            scripts.add(unicodedata.name(c, "").split(" ", 1)[0])
+    return "LATIN" in scripts and bool(scripts & {"CYRILLIC", "GREEK"})
+
+
+def clean_person_name(name) -> str | None:
+    """A person's display name, or None for "no name". Untrusted text that Story B will put in a prompt and show beside other people,
+    so it is plain text only: at most PERSON_NAME_MAX characters, no control, format (zero-width, bidi, joiners) or line characters, no
+    address or link look-alike (an email or URL in a name could pass for someone else), and never the product's own name."""
+    if name is None:
+        return None
+    if not isinstance(name, str):
+        raise OrgError("name_invalid", "The name must be text.")
+    name = name.strip()
+    if not name:
+        return None
+    if (len(name) > PERSON_NAME_MAX or any(unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp") for c in name)
+            or _NAME_LOOKS_LIKE.search(name) or "citely" in name.casefold() or any(_mixes_scripts(w) for w in name.split())):
+        raise OrgError("name_invalid", f"The name must be up to {PERSON_NAME_MAX} characters of plain text, without links, addresses or the word Citely.")
+    return name
+
+
+def set_display_name(user_id: str, name) -> str | None:
+    """The person's own edit: the only write of `users.display_name` besides the first-sign-in seed. An empty name clears it."""
+    clean = clean_person_name(name)
+    with _connect() as conn:
+        _service_in(conn)
+        conn.execute("UPDATE users SET display_name = ? WHERE id = ?", (clean, user_id))
+    return clean
+
+
+def _seed_display_name(conn, user_id: str, name) -> None:
+    """The sign-in provider's name, only while the person has none. A name the person set is never overwritten, and a provider name
+    that fails the rules is not stored (it is not an error: the provider's text is simply not usable)."""
+    try:
+        clean = clean_person_name(name)
+    except OrgError:
+        return
+    if clean:
+        conn.execute("UPDATE users SET display_name = ? WHERE id = ? AND display_name IS NULL", (clean, user_id))
+
+
+def _org_user_lock(conn, user_id: str) -> None:
+    conn.execute("SELECT pg_advisory_xact_lock(?, hashtext(?))", (ORG_USER_LOCK_NS, user_id))
+
+
+def _org_row(conn, org_id: str, *, lock: bool = False):
+    """The organization's workspace row (kind 'org' only, never a personal workspace), or OrgError('not_found')."""
+    row = conn.execute("SELECT id, name, state, created_by FROM workspaces WHERE id = ? AND kind = 'org'" + (" FOR UPDATE" if lock else ""),
+                       (org_id,)).fetchone()
+    if row is None:
+        raise OrgError("not_found")
+    return row
+
+
+def _org_open(row) -> None:
+    if row["state"] == "closed":
+        raise OrgError("closed", "This organization was deleted.")
+    if row["state"] != "active":
+        raise OrgError("unavailable", "This organization is not available right now.")
+
+
+def create_org(user_id: str, name) -> str:
+    """A new active organization with its owner. The person must be approved and own no other organization that is not closed."""
+    name = _org_name(name)
+    with _connect() as conn:
+        _service_in(conn)
+        _org_user_lock(conn, user_id)
+        user = conn.execute("SELECT status FROM users WHERE id = ?", (user_id,)).fetchone()
+        if user is None or user["status"] != "approved":
+            raise OrgError("not_approved", "Creating an organization needs an approved account.")
+        if conn.execute("SELECT 1 FROM workspaces WHERE kind = 'org' AND created_by = ? AND state <> 'closed'", (user_id,)).fetchone():
+            raise OrgError("already_owner", "You already own an organization.")
+        org_id, now = _new_id(), _now()
+        conn.execute("INSERT INTO workspaces (id, kind, name, state, created_by, created_at, state_changed_at) VALUES (?, 'org', ?, 'active', ?, ?, ?)",
+                     (org_id, name, user_id, now, datetime.now(timezone.utc)))      # the default_plan trigger gives it Free in this transaction; replaced just below
+        conn.execute("UPDATE workspace_plans SET plan_id = 'organization', changed_at = ?, changed_by = ? WHERE workspace_id = ?",
+                     (now, user_id, org_id))
+        conn.execute("INSERT INTO memberships (workspace_id, user_id, role, state, invited_at, joined_at) VALUES (?, ?, 'owner', 'active', ?, ?)",
+                     (org_id, user_id, now, now))
+        _record_event_in(conn, "org.created", user_id=user_id, detail={"org": org_id, "name": name})
+    return org_id
+
+
+def rename_org(org_id: str, name, *, actor: str) -> bool:
+    name = _org_name(name)
+    with _connect() as conn:
+        _service_in(conn)
+        row = _org_row(conn, org_id, lock=True)
+        _org_open(row)
+        if row["name"] == name:
+            return False
+        conn.execute("UPDATE workspaces SET name = ? WHERE id = ?", (name, org_id))
+        _record_event_in(conn, "org.renamed", user_id=actor, detail={"org": org_id, "from": row["name"], "to": name})
+    return True
+
+
+def transition_org(org_id: str, action: str, *, actor: str, reason: str | None = None) -> bool:
+    """The ONE move of an organization's state. True when this call moved it; False when it was no longer in a state the action
+    starts from (nothing written). OrgError for an action that does not exist or a workspace that is not an organization."""
+    if action not in ORG_TRANSITIONS:
+        raise OrgError("bad_action")
+    starts, to = ORG_TRANSITIONS[action]
+    with _connect() as conn:
+        _service_in(conn)
+        _org_row(conn, org_id)
+        marks = ", ".join("?" for _ in starts)
+        moved = conn.execute(f"UPDATE workspaces SET state = ?, state_changed_at = ? WHERE id = ? AND kind = 'org' AND state IN ({marks})",
+                             (to, datetime.now(timezone.utc), org_id, *starts)).rowcount == 1
+        if moved:
+            if action == "close":          # nobody can accept an invitation to an organization that was deleted
+                conn.execute("UPDATE org_invitations SET state = 'revoked', decided_at = ?, decided_by = ? WHERE workspace_id = ? AND state = 'issued'",
+                             (datetime.now(timezone.utc), actor, org_id))
+            _record_event_in(conn, f"org.{action}", user_id=actor, detail={"org": org_id, "to": to, **({"reason": reason} if reason else {})})
+    return moved
+
+
+def org_seats(org_id: str) -> dict:
+    """{"members": active memberships (the owner included), "invitations": live invitations, "used", "limit"}: derived every time."""
+    from APP.accounts import entitlements
+    with _connect() as conn:
+        _service_in(conn)
+        _org_row(conn, org_id)
+        members = conn.execute("SELECT COUNT(*) FROM memberships WHERE workspace_id = ? AND state = 'active'", (org_id,)).fetchone()[0]
+        invitations = _live_invitations(conn, org_id)
+    return {"members": members, "invitations": invitations, "used": members + invitations, "limit": entitlements.effective(org_id)["members"]}
+
+
+def membership_join(org_id: str, user_id: str, role, *, actor: str) -> None:
+    """Adds a person (or brings back a removed one): the seat is checked under the organization's row lock, and a person is in at most
+    one organization they did not create."""
+    from APP.accounts import entitlements
+    dbrole = ORG_ROLES.get(role) if isinstance(role, str) else None
+    if dbrole is None:
+        raise OrgError("bad_role", "The role must be editor or read-only.")
+    limit = entitlements.effective(org_id)["members"]
+    with _connect() as conn:
+        _service_in(conn)
+        _org_user_lock(conn, user_id)
+        row = _org_row(conn, org_id, lock=True)
+        _org_open(row)
+        mine = conn.execute("SELECT state FROM memberships WHERE workspace_id = ? AND user_id = ?", (org_id, user_id)).fetchone()
+        if row["created_by"] == user_id or (mine is not None and mine["state"] == "active"):
+            raise OrgError("already_member", "That person is already in this organization.")
+        if conn.execute("SELECT 1 FROM memberships m JOIN workspaces w ON w.id = m.workspace_id WHERE m.user_id = ? AND m.state = 'active' "
+                        "AND m.role <> 'owner' AND w.kind = 'org' AND w.state <> 'closed'", (user_id,)).fetchone():
+            raise OrgError("already_member", "That person is already in an organization. They can be in one at a time.")
+        used = conn.execute("SELECT COUNT(*) FROM memberships WHERE workspace_id = ? AND state = 'active'", (org_id,)).fetchone()[0]
+        if used + _live_invitations(conn, org_id) >= limit:          # a live invitation holds its place
+            raise OrgError("org_full", "This organization has all its places in use.")
+        now = _now()
+        conn.execute("INSERT INTO memberships (workspace_id, user_id, role, state, invited_at, joined_at) VALUES (?, ?, ?, 'active', ?, ?) "
+                     "ON CONFLICT (workspace_id, user_id) DO UPDATE SET role = EXCLUDED.role, state = 'active', joined_at = EXCLUDED.joined_at, removed_at = NULL",
+                     (org_id, user_id, dbrole, now, now))
+        _record_event_in(conn, "org.member_joined", user_id=actor, detail={"org": org_id, "user": user_id, "role": role})
+
+
+# invitation  owner   org_invitations (one row per invitation); states issued, accepted, expired, revoked
+#             moves   issue_invitation, accept_invitation, decline_invitation / revoke_invitation, resend_invitation (refreshes the expiry);
+#                     expiry is decided by time wherever a row is read, and made a stored move when someone touches it
+#             guard   every move is UPDATE ... WHERE state = 'issued'; accept also needs the signed-in account's VERIFIED canonical
+#                     email to equal the invited one, and takes the person's lock first (one organization at a time)
+#             effects accept: membership + invitation + (pending account -> member_only) in one transaction
+#             seats   members + live invitations (issued and not past expires_at), derived; a place held by an invitation cannot be taken
+ORG_UNLOCKS_PER_INVITER = 5          # new, unapproved accounts one approved person can bring in through invitations
+INVITATION_DAYS = 7
+INVITATION_RESENDS_PER_HOUR = 3
+_EMAIL_SHAPE = re.compile(r"^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,63}$")
+
+
+def _live_invitations(conn, org_id: str) -> int:
+    return conn.execute("SELECT COUNT(*) FROM org_invitations WHERE workspace_id = ? AND state = 'issued' AND expires_at > ?",
+                        (org_id, datetime.now(timezone.utc))).fetchone()[0]
+
+
+def issue_invitation(org_id: str, email, role, *, actor: str) -> dict:
+    """An invitation for one email address, holding a place for INVITATION_DAYS days. The actor must be an approved account (the
+    owner); the person is not asked for anything and nothing is sent here (the route sends the email)."""
+    from APP.accounts import entitlements
+    from APP.accounts.access_control import canonical_email, normalize_email
+    if not isinstance(email, str) or len(email) > 254 or any(ord(c) < 33 for c in email.strip()) or not _EMAIL_SHAPE.match(email.strip()):
+        raise OrgError("email_invalid", "Enter a valid email address.")
+    if role not in ORG_ROLES:
+        raise OrgError("bad_role", "The role must be editor or read-only.")
+    email = normalize_email(email.strip())
+    inbox = canonical_email(email)
+    limit = entitlements.effective(org_id)["members"]
+    with _connect() as conn:
+        _service_in(conn)
+        row = _org_row(conn, org_id, lock=True)
+        _org_open(row)
+        actor_row = conn.execute("SELECT status FROM users WHERE id = ?", (actor,)).fetchone()
+        if actor_row is None or actor_row["status"] != "approved":
+            raise OrgError("not_approved", "Inviting people needs an approved account.")
+        now = datetime.now(timezone.utc)
+        conn.execute("UPDATE org_invitations SET state = 'expired', decided_at = ? WHERE workspace_id = ? AND state = 'issued' AND expires_at <= ?",
+                     (now, org_id, now))                                             # a lapsed one no longer holds the address or a place
+        if conn.execute("SELECT 1 FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.workspace_id = ? AND m.state = 'active' "
+                        "AND u.email_canonical = ?", (org_id, inbox)).fetchone():
+            raise OrgError("already_member", "That person is already in this organization.")
+        if conn.execute("SELECT 1 FROM org_invitations WHERE workspace_id = ? AND email_canonical = ? AND state = 'issued'", (org_id, inbox)).fetchone():
+            raise OrgError("already_invited", "That address already has an invitation.")
+        members = conn.execute("SELECT COUNT(*) FROM memberships WHERE workspace_id = ? AND state = 'active'", (org_id,)).fetchone()[0]
+        if members + _live_invitations(conn, org_id) >= limit:
+            raise OrgError("org_full", "This organization has all its places in use.")
+        # The same bound the accept enforces, told now instead of after the person has signed up: an address with no approved or
+        # member_only account would be another unlock.
+        if conn.execute("SELECT COUNT(*) FROM events WHERE type = 'account.member_only' AND json_extract(detail, '$.unlocked_by') = ?",
+                        (actor,)).fetchone()[0] >= ORG_UNLOCKS_PER_INVITER and conn.execute(
+                            "SELECT 1 FROM users WHERE email_canonical = ? AND status IN ('approved', 'member_only')", (inbox,)).fetchone() is None:
+            raise OrgError("unlock_limit", "You have reached the limit of new accounts you can bring in. Citely must approve them first.")
+        # Revoking and inviting again counts like resending: one address gets at most 1 + INVITATION_RESENDS_PER_HOUR mails an hour.
+        recent = conn.execute("SELECT COUNT(*) FROM events WHERE type = 'org.invitation_sent' AND at >= ? AND json_extract(detail, '$.org') = ? "
+                              "AND json_extract(detail, '$.to') = ?", ((now - timedelta(hours=1)).isoformat(), org_id, inbox)).fetchone()[0]
+        if recent >= 1 + INVITATION_RESENDS_PER_HOUR:
+            raise OrgError("too_many", "That address was invited too often. Try again later.")
+        invitation_id, expires = _new_id(), now + timedelta(days=INVITATION_DAYS)
+        conn.execute("INSERT INTO org_invitations (id, workspace_id, email, email_canonical, role, state, invited_by, created_at, expires_at) "
+                     "VALUES (?, ?, ?, ?, ?, 'issued', ?, ?, ?)", (invitation_id, org_id, email, inbox, role, actor, now, expires))
+        _record_event_in(conn, "org.invitation_sent", user_id=actor, detail={"org": org_id, "invitation": invitation_id, "role": role, "to": inbox})
+    return {"id": invitation_id, "org_id": org_id, "email": email, "role": role, "expires_at": expires}
+
+
+def accept_invitation(user_id: str, invitation_id: str) -> str:
+    """The signed-in person accepts the invitation made out to their verified email. Returns the organization's id. One transaction:
+    the membership, the invitation and (for a pending account) the move to member_only. OrgError: not_found, wrong_email,
+    email_unverified, used, revoked, expired, not_allowed, closed, unavailable, already_member."""
+    outcome = None
+    with _connect() as conn:
+        _service_in(conn)
+        _org_user_lock(conn, user_id)
+        # The lock order is the person, then the organization's row, then the invitation's row (close takes the organization first),
+        # so accepting and closing at once cannot deadlock: read the invitation to learn its organization, lock, then lock and re-read.
+        first = conn.execute("SELECT workspace_id FROM org_invitations WHERE id = ?", (invitation_id,)).fetchone() if isinstance(invitation_id, str) else None
+        if first is not None:
+            conn.execute("SELECT 1 FROM workspaces WHERE id = ? FOR UPDATE", (first["workspace_id"],))
+        inv = conn.execute("SELECT * FROM org_invitations WHERE id = ? FOR UPDATE", (invitation_id,)).fetchone() if first is not None else None
+        user = conn.execute("SELECT id, email_verified, email_canonical, status FROM users WHERE id = ?", (user_id,)).fetchone()
+        if inv is None or user is None:
+            raise OrgError("not_found")
+        if inv["email_canonical"] != user["email_canonical"]:
+            raise OrgError("wrong_email", "This invitation is for another address.")      # checked first: a stranger learns nothing else
+        if not user["email_verified"]:
+            raise OrgError("email_unverified", "Verify your email address first.")
+        if inv["state"] in ("accepted", "revoked", "expired"):
+            raise OrgError({"accepted": "used"}.get(inv["state"], inv["state"]), "This invitation can no longer be used.")
+        if inv["expires_at"] <= datetime.now(timezone.utc):
+            conn.execute("UPDATE org_invitations SET state = 'expired', decided_at = ? WHERE id = ? AND state = 'issued'", (datetime.now(timezone.utc), invitation_id))
+            outcome = OrgError("expired", "This invitation has expired.")
+        elif user["status"] not in ("pending", "approved", "member_only"):
+            raise OrgError("not_allowed", "This account cannot join an organization.")
+        else:
+            row = _org_row(conn, inv["workspace_id"], lock=True)
+            _org_open(row)
+            if row["created_by"] == user_id or conn.execute(
+                    "SELECT 1 FROM memberships m JOIN workspaces w ON w.id = m.workspace_id WHERE m.user_id = ? AND m.state = 'active' "
+                    "AND m.role <> 'owner' AND w.kind = 'org' AND w.state <> 'closed'", (user_id,)).fetchone():
+                raise OrgError("already_member", "You are already in an organization. You can be in one at a time.")
+            if user["status"] == "pending":
+                # An approved person can unlock only a few unapproved accounts, ever (counted per inviter, not per organization, so
+                # deleting and re-creating the organization does not reset it).
+                conn.execute("SELECT pg_advisory_xact_lock(?, hashtext(?))", (ORG_USER_LOCK_NS, "unlock:" + inv["invited_by"]))
+                if conn.execute("SELECT COUNT(*) FROM events WHERE type = 'account.member_only' AND json_extract(detail, '$.unlocked_by') = ?",
+                                (inv["invited_by"],)).fetchone()[0] >= ORG_UNLOCKS_PER_INVITER:
+                    raise OrgError("unlock_limit", "This organization's owner has reached the limit of new accounts they can bring in. Citely must approve this account first.")
+                _transition_account_in(conn, user_id, "accept_invitation", actor={"id": user_id, "email": None},
+                                       detail={"org": inv["workspace_id"], "unlocked_by": inv["invited_by"]})
+            now = _now()
+            conn.execute("INSERT INTO memberships (workspace_id, user_id, role, state, invited_at, joined_at) VALUES (?, ?, ?, 'active', ?, ?) "
+                         "ON CONFLICT (workspace_id, user_id) DO UPDATE SET role = EXCLUDED.role, state = 'active', joined_at = EXCLUDED.joined_at, removed_at = NULL",
+                         (inv["workspace_id"], user_id, ORG_ROLES[inv["role"]], now, now))
+            conn.execute("UPDATE org_invitations SET state = 'accepted', decided_at = ?, decided_by = ? WHERE id = ?", (datetime.now(timezone.utc), user_id, invitation_id))
+            _record_event_in(conn, "org.invitation_accepted", user_id=user_id, detail={"org": inv["workspace_id"], "invitation": invitation_id, "role": inv["role"]})
+            outcome = inv["workspace_id"]
+    if isinstance(outcome, OrgError):
+        raise outcome                       # raised after the commit, so the stored move to 'expired' is kept
+    return outcome
+
+
+def revoke_invitation(org_id: str, invitation_id: str, *, actor: str) -> bool:
+    with _connect() as conn:
+        _service_in(conn)
+        moved = conn.execute("UPDATE org_invitations SET state = 'revoked', decided_at = ?, decided_by = ? WHERE id = ? AND workspace_id = ? AND state = 'issued'",
+                             (datetime.now(timezone.utc), actor, invitation_id, org_id)).rowcount == 1
+        if moved:
+            _record_event_in(conn, "org.invitation_revoked", user_id=actor, detail={"org": org_id, "invitation": invitation_id})
+    return moved
+
+
+def decline_invitation(user_id: str, invitation_id: str) -> bool:
+    """The invited person says no. Only the person it was made out to; True when it moved."""
+    with _connect() as conn:
+        _service_in(conn)
+        moved = conn.execute("UPDATE org_invitations SET state = 'revoked', decided_at = ?, decided_by = ? WHERE id = ? AND state = 'issued' "
+                             "AND EXISTS (SELECT 1 FROM users u WHERE u.id = ? AND u.email_verified = 1 AND u.email_canonical = org_invitations.email_canonical)",
+                             (datetime.now(timezone.utc), user_id, invitation_id, user_id)).rowcount == 1
+        if moved:
+            _record_event_in(conn, "org.invitation_declined", user_id=user_id, detail={"invitation": invitation_id})
+    return moved
+
+
+def resend_invitation(org_id: str, invitation_id: str, *, actor: str) -> bool:
+    """Refreshes a live invitation's expiry (the route sends the email again). At most INVITATION_RESENDS_PER_HOUR an hour per
+    organization. False when it is no longer issued."""
+    with _connect() as conn:
+        _service_in(conn)
+        _org_row(conn, org_id, lock=True)
+        since = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+        sent = conn.execute("SELECT COUNT(*) FROM events WHERE type = 'org.invitation_resent' AND at >= ? AND json_extract(detail, '$.org') = ?",
+                            (since, org_id)).fetchone()[0]
+        if sent >= INVITATION_RESENDS_PER_HOUR:
+            raise OrgError("too_many", "Invitations were sent again too often. Try again later.")
+        now = datetime.now(timezone.utc)
+        moved = conn.execute("UPDATE org_invitations SET expires_at = ? WHERE id = ? AND workspace_id = ? AND state = 'issued' AND expires_at > ?",
+                             (now + timedelta(days=INVITATION_DAYS), invitation_id, org_id, now)).rowcount == 1
+        if moved:
+            _record_event_in(conn, "org.invitation_resent", user_id=actor, detail={"org": org_id, "invitation": invitation_id})
+    return moved
+
+
+def org_invitations(org_id: str) -> list[dict]:
+    """The live invitations of an organization (the owner's list)."""
+    with _connect() as conn:
+        _service_in(conn)
+        rows = conn.execute("SELECT id, email, role, created_at, expires_at FROM org_invitations WHERE workspace_id = ? AND state = 'issued' "
+                            "AND expires_at > ? ORDER BY created_at", (org_id, datetime.now(timezone.utc))).fetchall()
+    return [dict(r) for r in rows]
+
+
+def my_invitations(user_id: str) -> list[dict]:
+    """The live invitations made out to this person's verified email: what the organization is called, who invited them, the role,
+    the expiry. Nothing else about the organization."""
+    with _connect() as conn:
+        _service_in(conn)
+        rows = conn.execute(
+            "SELECT i.id, w.name AS org_name, u.email AS invited_by, u.display_name AS invited_by_name, i.role, i.expires_at FROM org_invitations i "
+            "JOIN workspaces w ON w.id = i.workspace_id AND w.state = 'active' JOIN users me ON me.id = ? "
+            "LEFT JOIN users u ON u.id = i.invited_by "
+            "WHERE i.email_canonical = me.email_canonical AND me.email_verified = 1 AND i.state = 'issued' AND i.expires_at > ? "
+            "ORDER BY i.created_at", (user_id, datetime.now(timezone.utc))).fetchall()
+    return [dict(r) for r in rows]
+
+
+def record_document_view(document_id: str, user_id: str) -> None:
+    """The person opened this file: only for an organization's file and a member of that organization, and a burst writes once (the
+    row moves forward at most once a minute)."""
+    now = datetime.now(timezone.utc)
+    with _connect() as conn:
+        _service_in(conn)
+        conn.execute("INSERT INTO document_views (workspace_id, document_id, user_id, viewed_at) "
+                     "SELECT d.tenant_id, d.id, ?, ? FROM documents d JOIN workspaces w ON w.id = d.tenant_id AND w.kind = 'org' "
+                     "JOIN memberships m ON m.workspace_id = d.tenant_id AND m.user_id = ? AND m.state = 'active' WHERE d.id = ? "
+                     "ON CONFLICT (document_id, user_id) DO UPDATE SET viewed_at = EXCLUDED.viewed_at "
+                     "WHERE document_views.viewed_at < EXCLUDED.viewed_at - interval '60 seconds'", (user_id, now, user_id, document_id))
+
+
+def org_library(org_id: str, *, with_activity: bool = False) -> list[dict]:
+    """The files of an organization's library, newest first, each with who uploaded it ({"id", "email", "former"}; a deleted
+    uploader is {"id": None, "email": None, "former": True}). With `with_activity` (the owner's view only) also when it was last
+    opened and by whom. The caller has already been authorized for this workspace."""
+    with _connect() as conn:
+        _service_in(conn)
+        _org_row(conn, org_id)
+        rows = conn.execute(
+            "SELECT d.id, d.filename, d.ingested_at, d.pages, d.owner_id, d.uploader_label, u.email AS uploader_email, u.display_name AS uploader_name, "
+            "lv.viewed_at AS last_viewed_at, lu.email AS last_viewer, lu.display_name AS last_viewer_name FROM documents d LEFT JOIN users u ON u.id = d.owner_id "
+            "LEFT JOIN LATERAL (SELECT v.user_id, v.viewed_at FROM document_views v WHERE v.document_id = d.id ORDER BY v.viewed_at DESC LIMIT 1) lv ON true "
+            "LEFT JOIN users lu ON lu.id = lv.user_id WHERE d.tenant_id = ? AND d.status = 'ready' ORDER BY d.ingested_at DESC", (org_id,)).fetchall()
+    out = []
+    for r in rows:
+        former = r["uploader_label"] is not None
+        item = {"id": r["id"], "filename": r["filename"], "ingested_at": r["ingested_at"], "pages": r["pages"],
+                "uploaded_by": {"id": None, "email": None, "name": None, "former": True} if former else {"id": r["owner_id"], "email": r["uploader_email"], "name": r["uploader_name"], "former": False}}
+        if with_activity:
+            item.update(last_viewed_at=r["last_viewed_at"], last_viewer=r["last_viewer"], last_viewer_name=r["last_viewer_name"])
+        out.append(item)
+    return out
+
+
+ORG_PURGE_AFTER_MINUTES = 60
+ORG_PURGE_LOCK_NS = 0x4F53
+_ORG_TENANT_TABLES = ("annotations", "chat_turns", "answer_cache", "notes", "user_state", "storage_reservations", "storage_ledger",
+                      "evidence_files", "extraction_cache", "extraction_charges", "ingest_jobs", "question_requests")
+
+
+def orgs_due_for_purge(limit: int = 3) -> list[str]:
+    """Closed organizations whose hour has passed, oldest first. Found by age, never by a sweep of "everything closed" at startup."""
+    with _connect() as conn:
+        _service_in(conn)
+        rows = conn.execute("SELECT id FROM workspaces WHERE kind = 'org' AND state = 'closed' AND state_changed_at < ? ORDER BY state_changed_at LIMIT ?",
+                            (datetime.now(timezone.utc) - timedelta(minutes=ORG_PURGE_AFTER_MINUTES), limit)).fetchall()
+    return [r["id"] for r in rows]
+
+
+def purge_org(org_id: str, remove_document) -> bool:
+    """Removes a closed organization and everything in it, keeping the spend history (ledger rows have no foreign key). First
+    `remove_document(document_id)` for each file (the caller's idempotent removal of its vectors and files, outside this database;
+    if it raises nothing has been deleted and the job runs again), then every row of the organization in ONE transaction under an
+    advisory lock, so two purges do the work once. True when this call purged it; False when it was already gone or another purge
+    is running. OrgError("not_closed") for an organization that is still open."""
+    with _connect() as conn:
+        _service_in(conn)
+        row = conn.execute("SELECT state FROM workspaces WHERE id = ? AND kind = 'org'", (org_id,)).fetchone()
+        if row is None:
+            return False
+        if row["state"] != "closed":
+            raise OrgError("not_closed", "Only a deleted organization is purged.")
+        doc_ids = [r["id"] for r in conn.execute("SELECT id FROM documents WHERE tenant_id = ?", (org_id,)).fetchall()]
+    for doc_id in doc_ids:
+        remove_document(doc_id)
+    with _connect() as conn:
+        _service_in(conn)
+        # Lock order, as everywhere: the organization's row first (accept_invitation and close take it first too), so the purge
+        # cannot deadlock with them; then the once-only lock.
+        row = conn.execute("SELECT state FROM workspaces WHERE id = ? AND kind = 'org' FOR UPDATE", (org_id,)).fetchone()
+        if row is None or row["state"] != "closed":
+            return False
+        if not conn.execute("SELECT pg_try_advisory_xact_lock(?, hashtext(?))", (ORG_PURGE_LOCK_NS, org_id)).fetchone()[0]:
+            return False
+        conn.execute("DELETE FROM note_revisions WHERE note_id IN (SELECT id FROM notes WHERE tenant_id = ?)", (org_id,))
+        for table in _PERSONAL_CATALOG_TABLES:
+            conn.execute(f"DELETE FROM {table} WHERE tenant_id = ?", (org_id,))
+        for table in _ORG_TENANT_TABLES:
+            conn.execute(f"DELETE FROM {table} WHERE tenant_id = ?", (org_id,))
+        conn.execute("DELETE FROM document_views WHERE workspace_id = ?", (org_id,))
+        conn.execute("DELETE FROM documents WHERE tenant_id = ?", (org_id,))
+        conn.execute("DELETE FROM org_invitations WHERE workspace_id = ?", (org_id,))
+        conn.execute("DELETE FROM memberships WHERE workspace_id = ?", (org_id,))
+        _delete_plan_rows(conn, org_id)
+        conn.execute("DELETE FROM workspaces WHERE id = ?", (org_id,))
+        _record_event_in(conn, "org.purged", detail={"org": org_id, "documents": len(doc_ids)})
+    return True
+
+
+def purge_owned_orgs(user_id: str, remove_document, *, actor: str) -> int:
+    """Before an account that owns an organization is deleted: closes each one it owns (if still open) and purges it at once,
+    ignoring the hour. Returns how many were purged."""
+    with _connect() as conn:
+        _service_in(conn)
+        owned = [r["id"] for r in conn.execute("SELECT id FROM workspaces WHERE kind = 'org' AND created_by = ?", (user_id,)).fetchall()]
+    purged = 0
+    for org_id in owned:
+        transition_org(org_id, "close", actor=actor, reason="the owner's account is being deleted")
+        purged += bool(purge_org(org_id, remove_document))
+    return purged
+
+
+def org_name(org_id: str) -> str | None:
+    """An organization's name, or None. Used for the invitation email."""
+    with _connect() as conn:
+        _service_in(conn)
+        row = conn.execute("SELECT name FROM workspaces WHERE id = ? AND kind = 'org'", (org_id,)).fetchone()
+    return row["name"] if row else None
+
+
+def my_workspaces(user_id: str) -> list[dict]:
+    """The organizations this person is an active member of (not closed), owner first: id, name, state, role. Their personal
+    workspace is not a row, so it is not listed here."""
+    with _connect() as conn:
+        _service_in(conn)
+        rows = conn.execute("SELECT w.id, w.name, w.state, m.role FROM memberships m JOIN workspaces w ON w.id = m.workspace_id AND w.kind = 'org' "
+                            "WHERE m.user_id = ? AND m.state = 'active' AND w.state <> 'closed' ORDER BY (m.role = 'owner') DESC, w.created_at",
+                            (user_id,)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def org_members(org_id: str) -> list[dict]:
+    """Everyone active in the organization: id, email, role and when they joined (the owner first). Members see each other by email."""
+    with _connect() as conn:
+        _service_in(conn)
+        _org_row(conn, org_id)
+        rows = conn.execute("SELECT u.id, u.email, u.display_name AS name, m.role, m.joined_at FROM memberships m JOIN users u ON u.id = m.user_id "
+                            "WHERE m.workspace_id = ? AND m.state = 'active' ORDER BY (m.role = 'owner') DESC, m.joined_at", (org_id,)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def _membership_end(org_id: str, user_id: str, event: str, actor: str) -> bool:
+    with _connect() as conn:
+        _service_in(conn)
+        _org_row(conn, org_id, lock=True)
+        mine = conn.execute("SELECT role, state FROM memberships WHERE workspace_id = ? AND user_id = ?", (org_id, user_id)).fetchone()
+        if mine is None or mine["state"] != "active":
+            return False
+        if mine["role"] == "owner":
+            raise OrgError("last_owner", "The owner cannot leave or be removed. Delete the organization instead.")
+        conn.execute("UPDATE memberships SET state = 'removed', removed_at = ? WHERE workspace_id = ? AND user_id = ?", (_now(), org_id, user_id))
+        _record_event_in(conn, event, user_id=actor, detail={"org": org_id, "user": user_id})
+    return True
+
+
+def membership_leave(org_id: str, user_id: str) -> bool:
+    return _membership_end(org_id, user_id, "org.member_left", user_id)
+
+
+def membership_remove(org_id: str, user_id: str, *, actor: str) -> bool:
+    return _membership_end(org_id, user_id, "org.member_removed", actor)
+
+
+def membership_set_role(org_id: str, user_id: str, role, *, actor: str) -> bool:
+    dbrole = ORG_ROLES.get(role) if isinstance(role, str) else None
+    if dbrole is None:
+        raise OrgError("bad_role", "The role must be editor or read-only.")
+    with _connect() as conn:
+        _service_in(conn)
+        _org_row(conn, org_id, lock=True)
+        mine = conn.execute("SELECT role, state FROM memberships WHERE workspace_id = ? AND user_id = ?", (org_id, user_id)).fetchone()
+        if mine is None or mine["state"] != "active":
+            raise OrgError("not_found")
+        if mine["role"] == "owner":
+            raise OrgError("last_owner", "The owner's role cannot be changed.")
+        if mine["role"] == dbrole:
+            return False
+        conn.execute("UPDATE memberships SET role = ? WHERE workspace_id = ? AND user_id = ?", (dbrole, org_id, user_id))
+        _record_event_in(conn, "org.member_role", user_id=actor, detail={"org": org_id, "user": user_id, "role": role})
+    return True
 
 
 def record_denial(actor_id: str, resource_type: str, action: str, reason: str) -> bool:
@@ -1249,7 +1854,7 @@ def link_identity(user_id: str, provider: str, provider_user_id: str) -> None:
         )
 
 
-def get_or_create_user_for_oauth(email: str, provider: str, provider_user_id: str, *, status: str = "approved") -> str:
+def get_or_create_user_for_oauth(email: str, provider: str, provider_user_id: str, *, status: str = "approved", name=None) -> str:
     """Verified-email linking policy: an OAuth login whose verified email
     reaches the same inbox as an existing account ("+tag", Gmail dots, case)
     links to that account, with its status, instead of creating a second one.
@@ -1257,6 +1862,8 @@ def get_or_create_user_for_oauth(email: str, provider: str, provider_user_id: st
     from APP.accounts.access_control import canonical_email
     existing_by_identity = get_user_by_identity(provider, provider_user_id)
     if existing_by_identity is not None:
+        with _connect() as conn:
+            _seed_display_name(conn, existing_by_identity["id"], name)
         return existing_by_identity["id"]
 
     existing = get_user_by_canonical_email(canonical_email(email))
@@ -1266,6 +1873,8 @@ def get_or_create_user_for_oauth(email: str, provider: str, provider_user_id: st
         except IntegrityError:      # another sign-in for this inbox created it first
             existing = get_user_by_canonical_email(canonical_email(email))
     link_identity(existing["id"], provider, provider_user_id)
+    with _connect() as conn:
+        _seed_display_name(conn, existing["id"], name)
     return existing["id"]
 
 
@@ -1354,13 +1963,19 @@ def reset_password_with_token(user_id: str, token_hash: str, new_password_hash: 
 
 def create_document(owner_id: str, filename: str, *, pages: int | None = None, status: str = "ready",
                     tenant_id: str | None = None) -> str:
-    """`owner_id` is the creator; the document belongs to `tenant_id`, else the bound workspace, else the creator's own."""
+    """`owner_id` is the creator; the document belongs to `tenant_id`, else the bound workspace, else the creator's own. Refused
+    (OrgError "closed") at the write itself when that workspace is an organization that is not active: an upload that finishes
+    after the organization was closed leaves nothing behind."""
     document_id = _new_id()
+    tenant = tenant_id or _ws(owner_id)
     with _connect() as conn:
-        conn.execute(
-            "INSERT INTO documents (id, owner_id, tenant_id, filename, ingested_at, pages, chunks, indexed_chunks, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (document_id, owner_id, tenant_id or _ws(owner_id), filename, _now(), pages, None, None, status),
-        )
+        inserted = conn.execute(
+            "INSERT INTO documents (id, owner_id, tenant_id, filename, ingested_at, pages, chunks, indexed_chunks, status) "
+            "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM workspaces w WHERE w.id = ? AND w.kind = 'org' AND w.state <> 'active')",
+            (document_id, owner_id, tenant, filename, _now(), pages, None, None, status, tenant),
+        ).rowcount
+    if inserted != 1:
+        raise OrgError("closed", "This organization was deleted.")
     return document_id
 
 
@@ -1740,6 +2355,7 @@ def delete_document(document_id: str, owner_id: str) -> bool:
         # Highlights anchor into this document's text; keeping them would leave
         # saved evidence pointing at a document that no longer exists.
         conn.execute("DELETE FROM annotations WHERE document_id = ? AND tenant_id = ?", (document_id, tenant))
+        conn.execute("DELETE FROM document_views WHERE document_id = ? AND workspace_id = ?", (document_id, tenant))     # no foreign key: removed with its file
         cur = conn.execute("DELETE FROM documents WHERE id = ? AND tenant_id = ?", (document_id, tenant))
         return cur.rowcount > 0
 
@@ -2338,7 +2954,7 @@ def discard_ingesting_document(document_id: str, tenant_id: str) -> None:
 # Account status, last seen
 # --------------------------------------------------------------------------- #
 
-ACCOUNT_STATUSES = ("pending", "approved", "declined", "suspended")
+ACCOUNT_STATUSES = ("pending", "approved", "declined", "suspended", "member_only")
 
 # Tables holding one owner's data, child tables before their parents so a
 # delete never trips a foreign key.
@@ -2388,10 +3004,13 @@ def _require_one_account_per_inbox(conn) -> None:
 # The account lifecycle: action -> (the statuses it may start from, the status it ends in).
 # transition_account is the only code that changes users.status.
 ACCOUNT_TRANSITIONS = {
-    "approve": (("pending", "declined"), "approved"),
-    "decline": (("pending",), "declined"),
+    "approve": (("pending", "declined", "member_only"), "approved"),
+    "decline": (("pending", "member_only"), "declined"),         # the block for an invited member (suspend is for approved accounts: unsuspending always approves)
     "suspend": (("approved",), "suspended"),
     "unsuspend": (("suspended",), "approved"),
+    # An invited person's account, signed in at that moment: it may use Citely and the one organization, but not create an
+    # organization or invite until the platform owner approves it. Neutral: no approval is recorded and no session is ended.
+    "accept_invitation": (("pending",), "member_only"),
 }
 
 
@@ -2408,41 +3027,51 @@ def transition_account(user_id: str, action: str, *, actor, reason: str | None =
     account as it was before. In the same transaction: a move that takes access
     away ends every session (token version), forgets trusted browsers, retires
     live sign-in codes and withdraws the inbox's approval and pending demo
-    requests; a move that grants access records the approval. The audit event
-    is part of the transaction too, so the record and the change never disagree.
+    requests; a move that grants access records the approval; a neutral move
+    (accepting an invitation) does neither. The audit event is part of the
+    transaction too, so the record and the change never disagree.
     Raises ValueError (unknown action), LookupError (no account) or
     TransitionRefused (wrong status, including losing a race to another move)."""
+    with _connect() as conn:
+        return _transition_account_in(conn, user_id, action, actor=actor, reason=reason, country=country, detail=detail)
+
+
+def _transition_account_in(conn, user_id: str, action: str, *, actor, reason: str | None = None,
+                           country: str | None = None, detail: dict | None = None) -> Row:
+    """transition_account inside the caller's transaction (accepting an invitation moves the account, the invitation and the
+    membership together)."""
     from APP.accounts.access_control import canonical_email, normalize_email
     if action not in ACCOUNT_TRANSITIONS:
         raise ValueError(f"Unknown account action: {action}")
     sources, target = ACCOUNT_TRANSITIONS[action]
-    grants = target == "approved"
-    with _connect() as conn:
-        before = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
-        if before is None:
-            raise LookupError(user_id)
-        marks = ", ".join("?" for _ in sources)
-        moved = conn.execute(
-            f"UPDATE users SET status = ?, status_reason = ?, status_changed_at = ? WHERE id = ? AND status IN ({marks})",
-            (target, None if grants else reason, _now(), user_id, *sources)).rowcount
-        if moved != 1:
-            current = conn.execute("SELECT status FROM users WHERE id = ?", (user_id,)).fetchone()
-            raise TransitionRefused(action, current["status"] if current else "gone")
-        inbox, now = canonical_email(before["email"]), _now()
-        if grants:
-            conn.execute("INSERT OR IGNORE INTO access_approvals (email_canonical, email, approved_at) VALUES (?, ?, ?)",
-                         (inbox, normalize_email(before["email"]), now))
-            conn.execute("UPDATE demo_requests SET status = 'approved', decided_at = ? WHERE email_canonical = ? AND status = 'pending'",
-                         (now, inbox))
-        else:
-            conn.execute("DELETE FROM access_approvals WHERE email_canonical = ?", (inbox,))
-            _end_sessions_in(conn, user_id)
-            conn.execute("UPDATE demo_requests SET status = 'declined', decided_at = ? WHERE email_canonical = ? AND status = 'pending'",
-                         (now, inbox))
-        _record_event_in(conn, f"admin.{action}", user_id=actor["id"] if actor is not None else None,
-                         email=actor["email"] if actor is not None else None, country=country,
-                         detail={"target": before["email"], **({"reason": reason} if reason and not grants else {}), **(detail or {})})
-        return before
+    before = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+    if before is None:
+        raise LookupError(user_id)
+    grants, neutral = target == "approved", target == "member_only"
+    marks = ", ".join("?" for _ in sources)
+    moved = conn.execute(
+        f"UPDATE users SET status = ?, status_reason = ?, status_changed_at = ? WHERE id = ? AND status IN ({marks})",
+        (target, None if grants or neutral else reason, _now(), user_id, *sources)).rowcount
+    if moved != 1:
+        current = conn.execute("SELECT status FROM users WHERE id = ?", (user_id,)).fetchone()
+        raise TransitionRefused(action, current["status"] if current else "gone")
+    inbox, now = canonical_email(before["email"]), _now()
+    if neutral:
+        pass
+    elif grants:
+        conn.execute("INSERT OR IGNORE INTO access_approvals (email_canonical, email, approved_at) VALUES (?, ?, ?)",
+                     (inbox, normalize_email(before["email"]), now))
+        conn.execute("UPDATE demo_requests SET status = 'approved', decided_at = ? WHERE email_canonical = ? AND status = 'pending'",
+                     (now, inbox))
+    else:
+        conn.execute("DELETE FROM access_approvals WHERE email_canonical = ?", (inbox,))
+        _end_sessions_in(conn, user_id)
+        conn.execute("UPDATE demo_requests SET status = 'declined', decided_at = ? WHERE email_canonical = ? AND status = 'pending'",
+                     (now, inbox))
+    _record_event_in(conn, "account.member_only" if neutral else f"admin.{action}", user_id=actor["id"] if actor is not None else None,
+                     email=actor["email"] if actor is not None else None, country=country,
+                     detail={"target": before["email"], **({"reason": reason} if reason and not grants and not neutral else {}), **(detail or {})})
+    return before
 
 
 def touch_last_seen(user_id: str, at: str | None = None) -> None:
@@ -2686,7 +3315,7 @@ def safety_gate(workspace_id: str, user_id: str | None, feature: str) -> dict:
         _service_in(conn)
         row = conn.execute(
             "SELECT wp.plan_id AS plan, b.state AS budget, b.budget_window AS budget_window, "
-            "(SELECT s.scope_kind FROM platform_switches s WHERE (s.scope_kind = 'all_free' AND wp.plan_id = 'free') "
+            "(SELECT s.scope_kind FROM platform_switches s WHERE (s.scope_kind = 'all_free' AND wp.plan_id IN ('free', 'organization')) "
             "OR (s.scope_kind = 'plan' AND s.scope_id = wp.plan_id) OR (s.scope_kind = 'feature' AND s.scope_id = ?) "
             "OR (s.scope_kind = 'user' AND s.scope_id = ?) ORDER BY CASE s.scope_kind WHEN 'user' THEN 0 ELSE 1 END LIMIT 1) AS blocked "
             "FROM (SELECT 1) x LEFT JOIN workspace_plans wp ON wp.workspace_id = ? LEFT JOIN platform_budget b ON b.id = 'site'",
@@ -3074,6 +3703,7 @@ class LedgerLimit(NamedTuple):
     feature: str | None = None
     window_seconds: int | None = None
     documents: tuple = ()
+    per_member: bool = False       # count only the reserving member's own entries (organizations: every member has their own window)
 
 
 class LedgerLimitReached(Exception):
@@ -3136,10 +3766,14 @@ def _pool_reset_time(conn, since: datetime):
     ).fetchone()[0]
 
 
-def _pool_usage(conn, since: datetime, now: datetime, user_id: str | None = None) -> dict:
-    """The allowance day for a person, or the current site accounting window after an audited reset."""
+def _pool_usage(conn, since: datetime, now: datetime, user_id: str | None = None, scope: str | None = None) -> dict:
+    """The allowance day for a person, or the current site accounting window after an audited reset. A person's share has two
+    buckets, `scope` "personal" (their own workspace) and "org" (organizations), so the two never use each other's room; the site
+    total (no user) counts both."""
     reset_at = _pool_reset_time(conn, since) if user_id is None else None
     who = "AND user_id = ?" if user_id is not None else ""
+    if user_id is not None and scope in ("personal", "org"):
+        who += f" AND workspace_id {'IN' if scope == 'org' else 'NOT IN'} (SELECT id FROM workspaces WHERE kind = 'org')"
     boundary = ">" if reset_at else ">="
     totals = conn.execute(
         f"SELECT feature, SUM(pool_amount) FROM ledger_entries WHERE created_at {boundary} ? AND pool_amount IS NOT NULL "
@@ -3149,12 +3783,12 @@ def _pool_usage(conn, since: datetime, now: datetime, user_id: str | None = None
     return {**dict.fromkeys(("question", "upload"), 0), **{row[0]: max(0, int(row[1])) for row in totals}}
 
 
-def ledger_pool_usage(since: datetime, *, user_id: str | None = None) -> dict:
+def ledger_pool_usage(since: datetime, *, user_id: str | None = None, scope: str | None = None) -> dict:
     now = datetime.now(timezone.utc)
     with _connect() as conn:
         _service_in(conn)
         return {"site": _pool_usage(conn, since, now),
-                "account": _pool_usage(conn, since, now, user_id) if user_id else {}}
+                "account": _pool_usage(conn, since, now, user_id, scope) if user_id else {}}
 
 
 def ledger_reserve(workspace_id: str, user_id: str | None, feature: str, request_id: str, call_seq: int, units: int, credits: int,
@@ -3192,6 +3826,8 @@ def ledger_reserve(workspace_id: str, user_id: str | None, feature: str, request
         if user_id and any(item.metric == "concurrent" for item in limits or ()):
             conn.execute("SELECT pg_advisory_xact_lock(?, hashtext(?))", (LEDGER_USER_LOCK_NS, user_id))   # BEFORE the workspace lock
         _ledger_lock(conn, workspace_id)
+        kind = conn.execute("SELECT kind FROM workspaces WHERE id = ?", (workspace_id,)).fetchone()
+        pool_scope = "org" if kind is not None and kind["kind"] == "org" else "personal"
         existing = conn.execute("SELECT 1 FROM ledger_entries WHERE workspace_id = ? AND request_id = ? AND call_seq = ?",
                                 (workspace_id, request_id, call_seq)).fetchone()
         pool_amount = pool_warning = None
@@ -3208,12 +3844,13 @@ def ledger_reserve(workspace_id: str, user_id: str | None, feature: str, request
                     if busy >= item.limit:
                         raise LedgerLimitReached(item.key, busy, item.limit)
                     continue
+                member_sql, member_args = ("AND user_id = ?", (user_id,)) if item.per_member and user_id else ("", ())
                 if item.documents:
                     for document_id in item.documents:
                         asked = int(conn.execute(
-                            "SELECT COUNT(*) FROM ledger_entries WHERE workspace_id = ? AND feature = ? AND created_at >= ? "
-                            "AND state <> 'released' AND adjust_reason IS NULL AND ? = ANY(document_ids)",
-                            (workspace_id, item.feature, item.since, document_id)).fetchone()[0])
+                            f"SELECT COUNT(*) FROM ledger_entries WHERE workspace_id = ? AND feature = ? AND created_at >= ? "
+                            f"AND state <> 'released' AND adjust_reason IS NULL AND ? = ANY(document_ids) {member_sql}",
+                            (workspace_id, item.feature, item.since, document_id, *member_args)).fetchone()[0])
                         if asked + 1 > item.limit:
                             raise LedgerLimitReached(item.key, asked, item.limit)
                     continue
@@ -3224,12 +3861,12 @@ def ledger_reserve(workspace_id: str, user_id: str | None, feature: str, request
                 actual_usage = "AND adjust_reason IS NULL" if item.window_seconds else ""
                 used = int(conn.execute(
                     f"SELECT CAST(COALESCE(SUM(CASE state WHEN 'reserved' THEN {column} WHEN 'settled' THEN {charged} ELSE 0 END), 0) AS bigint) "
-                    f"FROM ledger_entries WHERE workspace_id = ? AND created_at {'>' if item.window_seconds else '>='} ? {scope} {actual_usage}",
-                    (workspace_id, item.since, *args)).fetchone()[0])
+                    f"FROM ledger_entries WHERE workspace_id = ? AND created_at {'>' if item.window_seconds else '>='} ? {scope} {actual_usage} {member_sql}",
+                    (workspace_id, item.since, *args, *member_args)).fetchone()[0])
                 if item.window_seconds and used + amount > item.limit:
                     oldest = conn.execute(f"SELECT MIN(created_at) FROM ledger_entries WHERE workspace_id = ? AND created_at > ? "
-                                          f"AND state <> 'released' AND adjust_reason IS NULL {scope}",
-                                          (workspace_id, item.since, *args)).fetchone()[0]
+                                          f"AND state <> 'released' AND adjust_reason IS NULL {scope} {member_sql}",
+                                          (workspace_id, item.since, *args, *member_args)).fetchone()[0]
                     wait = 1 if oldest is None else max(1, math.ceil((oldest + timedelta(seconds=item.window_seconds) - now).total_seconds()))
                     raise LedgerLimitReached(item.key, used, item.limit, wait)
                 if item.metric == "credits" and min_credits is not None:
@@ -3247,7 +3884,7 @@ def ledger_reserve(workspace_id: str, user_id: str | None, feature: str, request
                 since = allowance.windows(now)["day_start"]
                 _pool_lock(conn, since)
                 site_used = _pool_usage(conn, since, now)[feature]
-                actor_used = _pool_usage(conn, since, now, user_id)[feature] if user_id else 0
+                actor_used = _pool_usage(conn, since, now, user_id, pool_scope)[feature] if user_id else 0
                 site_cap, actor_cap = pool_limits
                 site_room, actor_room = site_cap - site_used, actor_cap - actor_used
                 room = min(site_room, actor_room)
@@ -3500,6 +4137,14 @@ def ledger_attempts(workspace_id: str, request_id: str) -> int:
                                 (workspace_id, request_id)).fetchone()[0])
 
 
+def workspace_kind(workspace_id: str) -> str | None:
+    """The workspace's kind ('personal', 'team' or 'org'), or None if there is no such workspace."""
+    with _connect() as conn:
+        _service_in(conn)
+        row = conn.execute("SELECT kind FROM workspaces WHERE id = ?", (workspace_id,)).fetchone()
+    return None if row is None else row["kind"]
+
+
 def workspace_state(workspace_id: str) -> str | None:
     """The workspace's state ('provisioning', 'active', 'suspended' or 'closed'), or None if there is no such workspace."""
     with _connect() as conn:
@@ -3541,7 +4186,7 @@ def _detach_ledger(conn, user_id: str) -> None:
 # The Admin "Audit" view (story 3.3, T3.3.4): every event that records an owner's decision or an admin's change. admin.* covers the
 # account moves and the admin actions; admin.notified (a mail's delivery record) and plan.upgrade_feedback (a person's words) are not
 # decisions, so they are left out.
-AUDIT_TYPES = ("switch.", "budget.", "key.", "plan.", "entitlement.", "allowance.", "admin.")
+AUDIT_TYPES = ("switch.", "budget.", "key.", "plan.", "entitlement.", "allowance.", "admin.", "org.", "account.")
 AUDIT_LEFT_OUT = ("admin.notified", "plan.upgrade_feedback")
 
 
@@ -3743,7 +4388,9 @@ def admin_user_list(query: str = "", status: str | None = None, limit: int = 50,
     if query:
         where.append("u.email LIKE ?"); args.append(f"%{query.strip().lower()}%")
     if status == "members":
-        where.append("u.status IN ('approved', 'suspended')")
+        where.append("u.status IN ('approved', 'suspended', 'member_only')")
+    elif status == "review":          # Pending review: waiting for approval, including an invited person who may use only the one organization
+        where.append("u.status IN ('pending', 'member_only')")
     elif status:
         where.append("u.status = ?"); args.append(status)
     clause = (" WHERE " + " AND ".join(where)) if where else ""
@@ -3772,8 +4419,8 @@ def admin_user_counts(online_ids: set[str], day_ago: str, week_ago: str) -> dict
             "by_status": {s: by_status.get(s, 0) for s in ACCOUNT_STATUSES},
             "new_24h": one("SELECT COUNT(*) FROM users WHERE created_at >= ?", day_ago),
             "new_7d": one("SELECT COUNT(*) FROM users WHERE created_at >= ?", week_ago),
-            "members": one("SELECT COUNT(*) FROM users WHERE status IN ('approved', 'suspended')"),
-            "online_now": (one(f"SELECT COUNT(*) FROM users WHERE status = 'approved' AND id IN ({','.join('?' * len(online_ids))})", *online_ids)
+            "members": one("SELECT COUNT(*) FROM users WHERE status IN ('approved', 'suspended', 'member_only')"),
+            "online_now": (one(f"SELECT COUNT(*) FROM users WHERE status IN ('approved', 'member_only') AND id IN ({','.join('?' * len(online_ids))})", *online_ids)
                            if online_ids else 0),
             "active_24h": one("SELECT COUNT(*) FROM users WHERE last_seen_at >= ?", day_ago),
             "documents": one("SELECT COUNT(*) FROM documents"),
@@ -3827,6 +4474,20 @@ def delete_user_rows(user_id: str, audit: dict | None = None) -> None:
         user = conn.execute("SELECT email FROM users WHERE id = ?", (user_id,)).fetchone()
         if user is None:
             return
+        # First, before anything is deleted: an account that owns an organization is never deleted under it, and what a member made for
+        # an organization stays with the organization (documents, and the organization's OCR cache, charges and storage rows are the
+        # workspace's, not the person's). The owner holds them now; the uploader is shown as a former member.
+        _service_in(conn)
+        if conn.execute("SELECT 1 FROM workspaces WHERE kind = 'org' AND created_by = ?", (user_id,)).fetchone():
+            raise OrgError("owns_organization", "Delete or purge the organization this account owns first.")      # nothing has been deleted yet
+        for table in ("extraction_cache", "extraction_charges", "storage_reservations", "storage_ledger"):
+            conn.execute(f"UPDATE {table} SET owner_id = (SELECT w.created_by FROM workspaces w WHERE w.id = {table}.tenant_id) "
+                         "WHERE owner_id = ? AND tenant_id IN (SELECT id FROM workspaces WHERE kind = 'org')", (user_id,))
+        conn.execute("UPDATE documents SET uploader_label = 'Former member', owner_id = (SELECT w.created_by FROM workspaces w WHERE w.id = documents.tenant_id) "
+                     "WHERE owner_id = ? AND tenant_id IN (SELECT id FROM workspaces WHERE kind = 'org')", (user_id,))
+        conn.execute("DELETE FROM document_views WHERE user_id = ?", (user_id,))
+        conn.execute("UPDATE org_invitations SET state = 'revoked', decided_at = ?, decided_by = ? WHERE state = 'issued' "
+                     "AND email_canonical = (SELECT email_canonical FROM users WHERE id = ?)", (datetime.now(timezone.utc), user_id, user_id))
         note_ids = [r["id"] for r in conn.execute("SELECT id FROM notes WHERE owner_id = ?", (user_id,))]
         for note_id in note_ids:
             conn.execute("DELETE FROM note_revisions WHERE note_id = ?", (note_id,))

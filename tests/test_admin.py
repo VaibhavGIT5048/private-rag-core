@@ -298,6 +298,19 @@ class ActivityTest(Base):
         users = self.client.get("/admin/users", headers=self.headers(self.admin)).json()["items"]
         self.assertTrue(next(u for u in users if u["email"] == "judge@example.org")["online"])
 
+    def test_pending_review_lists_waiting_and_invited_accounts_only(self):
+        """The console's Pending review asks for status=review: pending and invited (member_only) accounts, nobody else."""
+        h = self.headers(self.admin)
+        pending = self.user("waiting@example.org")
+        invited = self.user("invited@example.org")
+        force_status(pending["id"], "pending")
+        force_status(invited["id"], "member_only")
+        r = self.client.get("/admin/users?status=review", headers=h)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual({u["email"] for u in r.json()["items"]}, {"waiting@example.org", "invited@example.org"})
+        by_status = self.client.get("/admin/overview", headers=h).json()["users"]["by_status"]
+        self.assertEqual(by_status["member_only"], 1)
+
     def test_sign_ins_are_recorded_without_passwords_or_addresses(self):
         self.client.post("/auth/login", json={"email": "judge@example.org", "password": "Wrong-Password-99"})
         self.client.post("/auth/login", json={"email": "judge@example.org", "password": STRONG})

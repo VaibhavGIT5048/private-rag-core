@@ -195,7 +195,7 @@ def describe(user: dict, now: float | None = None) -> dict:
         active = _last_active.get(user["id"])
     stored = user.get("last_seen_at")
     last_seen = max(filter(None, (stored, _iso(active) if active else None)), default=None)
-    if status not in ("approved", "suspended"):
+    if status not in ("approved", "suspended", "member_only"):
         presence = None
     elif status == "suspended":
         presence = "offline"

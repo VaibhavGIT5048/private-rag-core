@@ -1101,6 +1101,13 @@ class RAGService:
             originals.remove_tree(document_index_dir(owner_id, document_id))
         return deleted
 
+    def purge_document_artifacts(self, document_id: str, tenant_id: str) -> None:
+        """The part of remove_document that lives outside the database (cached pages, vectors, files), repeatable: the purge of a
+        deleted organization calls it for each document and runs again after a failure."""
+        doc_cache.invalidate(tenant_id, document_id)
+        self._purge_vectors(document_id, tenant_id)
+        originals.remove_tree(document_index_dir(tenant_id, document_id))
+
     def _discard_failed_ingest(self, document_id: str, owner_id: str, reservation_id: str | None) -> None:
         # Best effort at every step: one failed cleanup must not stop the rest.
         for step in (

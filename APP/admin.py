@@ -147,7 +147,7 @@ def overview(days: int = 14) -> dict:
 
 @router.get("/users")
 def users(query: str = "", status: str | None = None, limit: int = 50, offset: int = 0) -> dict:
-    if status and status != "members" and status not in db.ACCOUNT_STATUSES:
+    if status and status not in ("members", "review") and status not in db.ACCOUNT_STATUSES:
         raise HTTPException(status_code=400, detail="Unknown status.")
     rows, total = db.admin_user_list(query, status, limit, offset)
     items = []
@@ -280,6 +280,8 @@ def delete_account(user_id: str, body: DeleteAccount, request: Request, reason: 
     if body.confirm.strip().lower() != user["email"].lower():
         raise HTTPException(status_code=400, detail="Type the account's email address to confirm.")
     service = request.app.state.rag_service
+    from APP.accounts import orgs as org_jobs
+    org_jobs.purge_owned(user_id, service, actor=admin["id"])         # an organization this account owns goes first (its members lose it)
     removed = 0
     for doc in db.list_documents(user_id):
         if service.remove_document(doc["id"], user_id):

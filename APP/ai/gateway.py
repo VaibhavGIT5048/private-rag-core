@@ -57,7 +57,7 @@ def policy_check(ctx: Context, feature: str, model) -> None:
     if gate["blocked"] is not None:
         raise Refused("policy", "a switch is on for this call",
                       public_detail=switches.USER_PAUSED if gate["blocked"] == "user" else switches.PAUSED)
-    if gate["plan"] == "free" and gate["budget"] != "open":
+    if gate["plan"] in db.FREE_TIER_PLANS and gate["budget"] != "open":
         from APP.ai import budget          # budget imports this module: imported when needed
 
         budget.refuse_if_paused(gate)

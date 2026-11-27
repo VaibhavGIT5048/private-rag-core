@@ -42,6 +42,7 @@ async function setup(page: Page) {
       questions_per_document: {limit: 10}, members: {limit: 1}, upgrade: {payments: false, interest_form: true}});
     if (p === '/me') return json({id: 'test-owner', email: 'test@example.com', status: 'approved', is_admin: false, privacy_policy_accepted: true, accepted_privacy_policy_version: '1.4'});   // the session is the cookie: the page asks who it is
     if (p === '/me/usage') return json({limited: false});
+    if (p === '/me/workspaces') return json({workspaces: [], invitations: []});   // answered as the Story A backend does, so the browser logs no 404 for it
     if (p === '/me/presence') return route.fulfill({status: 204});
     if (p === '/documents') return json([{id: 'doc1', filename: 'Report.pdf', pages: 3, ingested_at: '2026-10-01', has_original: true, original_compatible: true},
                                          {id: 'doc9', filename: 'Notes.txt', pages: 1, ingested_at: '2026-10-01', has_original: true, original_compatible: true}]);

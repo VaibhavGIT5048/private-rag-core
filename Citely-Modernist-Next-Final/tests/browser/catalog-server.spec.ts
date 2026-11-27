@@ -156,34 +156,36 @@ test('set a category and clear it: PATCH per document, an empty label for a clea
   expect(server.legacy).toEqual([]);
 });
 
-test('settings: the profile goes to /me/profile with its revision, and the new revision is used next; a rename is a PATCH', async ({page}) => {
+test('settings: the name goes to the account (PATCH /me/name, no revision), the workspace rename is a PATCH, and the profile record is only written for the other settings', async ({page}) => {
   const {server} = await open(page);
   await page.locator('[data-view="settings"]').click();
-  await expect(page.getByLabel('Display name', {exact: true})).toHaveValue('Server Ada');
+  await expect(page.getByLabel('Display name', {exact: true})).toHaveValue('Server Ada');       // an older profile name stands in until one is saved
   await page.getByLabel('Display name', {exact: true}).fill('Ada Lovelace');
   await page.getByLabel('Workspace', {exact: true}).fill('Analytical desk');
+  const named = page.waitForRequest(r => r.method() === 'PATCH' && r.url().endsWith('/me/name'));
   await page.getByRole('button', {name: 'Save changes', exact: true}).click();
+  expect((await named).postDataJSON()).toEqual({name: 'Ada Lovelace'});
   await expect(toast(page)).toHaveText('Settings saved.');
-  expect(writes(server)).toEqual(['PUT /me/profile', 'PATCH /catalog/spaces/org']);        // the revision-checked call first: if it is refused nothing else changed
-  expect(server.calls[0].body).toEqual({profile: {name: 'Ada Lovelace'}, revision: 3});
-  expect(server.calls[1].body).toEqual({name: 'Analytical desk'});
-  expect(server.revision()).toBe(4);
+  expect(writes(server)).toEqual(['PATCH /catalog/spaces/org']);          // nothing in the profile record changed, so it is not written
+  expect(server.calls[0].body).toEqual({name: 'Analytical desk'});
+  expect(server.revision()).toBe(3);
 
   await page.locator('[data-settings-tab="Appearance"]').click();
   await page.getByLabel('Compact library rows').check();
   await page.getByRole('button', {name: 'Save changes', exact: true}).click();
   await expect(toast(page)).toHaveText('Settings saved.');
-  expect(server.calls[2]).toEqual({method: 'PUT', path: '/me/profile', body: {profile: {name: 'Ada Lovelace', compact: true}, revision: 4}});
+  expect(server.calls[1]).toEqual({method: 'PUT', path: '/me/profile', body: {profile: {name: 'Server Ada', compact: true}, revision: 3}});
   expect(server.legacy).toEqual([]);
 });
 
-test('settings: a profile saved elsewhere (409) shows the server message and keeps the old name', async ({page}) => {
+test('settings: a profile saved elsewhere (409) shows the server message and keeps the old setting', async ({page}) => {
   const {server} = await open(page);
   server.setRevision(9);                                                // another tab saved the profile meanwhile
   await page.locator('[data-view="settings"]').click();
-  await page.getByLabel('Display name', {exact: true}).fill('Someone else');
+  await page.locator('[data-settings-tab="Appearance"]').click();
+  await page.getByLabel('Compact library rows').check();
   await page.getByRole('button', {name: 'Save changes', exact: true}).click();
-  await expect(page.locator('#profile-error')).toHaveText('Your profile was saved elsewhere. Reload to continue.');
+  await expect(page.locator('#appearance-error')).toHaveText('Your profile was saved elsewhere. Reload to continue.');
   expect(server.catalog.profile).toEqual({name: 'Server Ada'});
   expect(server.legacy).toEqual([]);
 });
@@ -207,11 +209,11 @@ test('create and rename a workspace: POST then PATCH /catalog/spaces', async ({p
   expect(server.legacy).toEqual([]);
 });
 
-test('create organization is not available in server mode: a plain notice, no call', async ({page}) => {
+test('create organization opens the organization dialog (Story A), not the folder-catalog workspace form, and sends nothing to the catalog', async ({page}) => {
   const {server} = await open(page);
   await page.locator('[data-menu="ws"]').click();
   await page.locator('[data-create-org]').click();
-  await expect(page.locator('#modal')).toContainText('Organizations are set up by Citely. This is coming soon.');
+  await expect(page.locator('#modal h2')).toHaveText('Create an organization');
   await expect(page.locator('#new-name')).toHaveCount(0);
   expect(server.calls).toEqual([]);
 });
