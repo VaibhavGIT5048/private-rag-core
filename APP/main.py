@@ -821,7 +821,7 @@ def create_app() -> FastAPI:
     @app.get("/workspace/allowance", dependencies=[Depends(authorized('list_documents'))])
     def workspace_allowance(current_user=Depends(get_current_user)) -> dict:
         """The allowance of the workspace this request acts in (docs/EPIC3-3.2-API.md): percentages and held counts, never points."""
-        return allowance.snapshot(db._ws(current_user["id"]))
+        return allowance.snapshot(db._ws(current_user["id"]), user_id=current_user["id"])
 
     @app.post("/workspace/upgrade-feedback", dependencies=[Depends(authorized("list_documents"))])
     @limiter.limit("8/hour")

@@ -632,10 +632,15 @@ export function getUsage(signal?: AbortSignal) {
 }
 
 /** What a workspace allows and how much of it is used (story 3.2; docs/EPIC3-3.2-API.md). A limit that is null means no limit. */
+type QuestionMeter = { used_percent: number | null; resets_at: string | null }
+type QuestionWindows = { day: QuestionMeter | null; week: QuestionMeter | null }
+
 export interface AllowanceSnapshot {
   workspace: { id: string; name: string; kind: string }
   plan: { id: string; name: string }
-  questions: { day: { used_percent: number; resets_at: string | null } | null; week: { used_percent: number; resets_at: string | null } | null }
+  questions: QuestionWindows
+  scope?: 'member'
+  organization?: { members: number; questions: QuestionWindows }
   documents: { used: number; limit: number | null }
   pages: { used: number; limit: number | null }
   storage: { used_mb: number; limit_mb: number | null }

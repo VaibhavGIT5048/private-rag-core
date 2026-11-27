@@ -31,6 +31,18 @@ const settings = async (page: Page, view: string) => { await page.locator('[data
 test.describe('organizations', () => {
   test.beforeEach(async ({page}) => { await signedIn(page); });
 
+  test('the library and Limits show separate member and organization meters', async ({page}) => {
+    await inOrg(page, 'reader');
+    for (const view of ['library', 'limits']) {
+      if (view === 'limits') await settings(page, view);
+      const region = orgPage(page, view);
+      await expect(region.getByText('Your questions today', {exact: true}).locator('..')).toContainText('100%');
+      await expect(region.getByText('Organization questions today', {exact: true}).locator('..')).toContainText('20%');
+      await expect(region.getByText('Your questions this week', {exact: true}).locator('..')).toContainText('50%');
+      await expect(region.getByText('Organization questions this week', {exact: true}).locator('..')).toContainText('10%');
+    }
+  });
+
   test('the switcher lists Personal first, then the organization with its role, then an invitation; "Coming soon" is gone', async ({page}) => {
     await start(page, {orgs: [studyGroup('editor')], invitations: [{id: 'i1', org_name: 'Design Club', invited_by: 'priya.shah@example.com', role: 'editor', expires_at: new Date(Date.now() + 5 * 86400_000).toISOString()}]});
     await openMenu(page);

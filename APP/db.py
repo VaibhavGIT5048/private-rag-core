@@ -4091,14 +4091,16 @@ def ledger_adjust(workspace_id: str, *, feature: str = "adjustment", units: int,
         return _ledger_entry(conn, workspace_id, request_id, 0)
 
 
-def ledger_balance(workspace_id: str, since, *, until=None, feature: str | None = None) -> dict:
+def ledger_balance(workspace_id: str, since, *, until=None, feature: str | None = None, user_id: str | None = None) -> dict:
     """What a workspace has used: the sum, over entries created in [since, until), of the reserved amount of a reserved entry and
-    the charge of a settled one (a released entry counts for nothing). Derived on every call; there is no balance table."""
+    the charge of a settled one (a released entry counts for nothing). Filter by actor when user_id is supplied. Derived on every call."""
     where, args = "workspace_id = ? AND created_at >= ?", [workspace_id, since]
     if until is not None:
         where, args = where + " AND created_at < ?", [*args, until]
     if feature is not None:
         where, args = where + " AND feature = ?", [*args, feature]
+    if user_id is not None:
+        where, args = where + " AND user_id = ?", [*args, user_id]
     with _connect() as conn:
         _service_in(conn)
         units, credits = conn.execute(
