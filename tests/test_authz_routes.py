@@ -30,6 +30,7 @@ ACCOUNT = {
     ("POST", "/me/sign-out-everywhere"), ("GET", "/me/trusted-browsers"), ("DELETE", "/me/trusted-browsers/{browser_id}"),
     ("GET", "/me/usage"), ("PATCH", "/me/name"), ("GET", "/samples"),
     ("POST", "/orgs"), ("GET", "/me/workspaces"), ("GET", "/me/invitations"), ("POST", "/invitations/accept"), ("POST", "/invitations/decline"),     # organizations: the caller's own account
+    ("GET", "/me/invitations/{invitation_id}/logo"),                    # the invited person's own invitation, checked against their verified email
 }
 # The sensitive ones, pinned by hand so a wiring slip (a download guarded as a mere read) is caught.
 EXPECTED = {

@@ -19,7 +19,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
 
 from APP import db, org_answers, org_live
-from APP.accounts import authz, org_exports
+from APP.accounts import authz, avatars, org_exports, org_logos
 from APP.accounts.authz import authorized_org
 from APP.auth import email as mail, email_templates as templates, get_current_user
 from APP.auth.service import session_token
@@ -163,7 +163,7 @@ def my_workspaces(current_user=Depends(get_current_user)) -> dict:
                    "actions": actions_for(uid, uid, "owner")}]
     for org in db.my_workspaces(uid):
         workspaces.append({"id": org["id"], "name": org["name"], "kind": "org", "role": ROLE_LABEL[org["role"]], "state": org["state"],
-                           "actions": actions_for(uid, org["id"], org["role"])})
+                           "icon": org["icon"], "actions": actions_for(uid, org["id"], org["role"])})
     return {"workspaces": workspaces, "invitations": [{**i, "expires_at": iso(i["expires_at"])} for i in db.my_invitations(uid)]}
 
 
@@ -196,6 +196,90 @@ def rename_organization(body: NameBody, org_id: str = OrgId, current_user=Depend
     except db.OrgError as error:
         return refuse(error)
     return {"name": body.name.strip()}
+
+
+class IconBody(BaseModel):
+    model_config = ConfigDict(extra="allow")      # extra keys are kept only so the validator can refuse them by name
+
+
+_LOGO_HEADERS = {"X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=300", "Content-Disposition": "inline"}
+
+
+def _drop_old_logo(org_id: str, previous: dict, keep: str | None = None) -> None:
+    if previous.get("kind") == "photo":
+        org_logos.remove(org_id, keep=keep)
+
+
+@router.put("/orgs/{org_id}/icon", dependencies=[Depends(authorized_org("manage_workspace"))])
+def set_organization_icon(body: IconBody, org_id: str = OrgId, current_user=Depends(get_current_user)):
+    """An icon on a colour, or initials on a colour. Choosing one replaces an uploaded logo (its file is deleted)."""
+    try:
+        icon = avatars.clean_org_icon(body.model_dump())
+    except avatars.AvatarError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from None
+    try:
+        _drop_old_logo(org_id, db.org_set_icon(org_id, current_user["id"], icon))
+    except db.OrgError as error:
+        return refuse(error)
+    return {"icon": icon}
+
+
+@router.post("/orgs/{org_id}/icon/logo", dependencies=[Depends(authorized_org("manage_workspace"))])
+async def upload_organization_logo(request: Request, org_id: str = OrgId, current_user=Depends(get_current_user)):
+    """The logo is the raw image as the request body: checked by its bytes, re-encoded, stored under a new address."""
+    if (slow := too_fast(RATES["name"], "org-logo", current_user["id"])) is not None:
+        return slow
+    if request.headers.get("content-type", "").split(";")[0].strip().lower() not in org_logos.ALLOWED_TYPES:
+        raise HTTPException(status_code=415, detail="Use a PNG, JPEG or WebP image.")
+    data = await request.body()
+    try:
+        png = org_logos.process(data)
+    except org_logos.LogoError as error:
+        raise HTTPException(status_code=error.status, detail=str(error)) from None
+    version = org_logos.store(org_id, png)
+    icon = {"kind": "photo", "v": version}
+    try:
+        previous = db.org_set_icon(org_id, current_user["id"], icon)
+    except db.OrgError as error:
+        (org_logos.path_for(org_id, version)).unlink(missing_ok=True)      # the upload was refused: the file just written is not pointed to
+        return refuse(error)
+    _drop_old_logo(org_id, previous, keep=version)
+    return {"icon": icon}
+
+
+@router.delete("/orgs/{org_id}/icon/logo", dependencies=[Depends(authorized_org("manage_workspace"))])
+def remove_organization_logo(org_id: str = OrgId, current_user=Depends(get_current_user)):
+    try:
+        previous = db.org_set_icon(org_id, current_user["id"], dict(db.DEFAULT_ORG_ICON))
+    except db.OrgError as error:
+        return refuse(error)
+    _drop_old_logo(org_id, previous)
+    return {"icon": dict(db.DEFAULT_ORG_ICON)}
+
+
+def _logo_file(org_id: str, version: str | None) -> FileResponse:
+    try:
+        file = org_logos.path_for(org_id, version or "0" * 16)
+    except org_logos.LogoError:
+        raise HTTPException(status_code=404, detail="Not found") from None
+    if not version or not file.is_file():
+        raise HTTPException(status_code=404, detail="Not found")
+    return FileResponse(file, media_type="image/png", headers=_LOGO_HEADERS)
+
+
+@router.get("/orgs/{org_id}/icon/logo", dependencies=[Depends(authorized_org("list_documents"))])
+def organization_logo(org_id: str = OrgId):
+    icon = db.org_icon(org_id)
+    return _logo_file(org_id, icon.get("v") if icon.get("kind") == "photo" else None)
+
+
+@router.get("/me/invitations/{invitation_id}/logo")
+def invitation_logo(invitation_id: str = Path(pattern=r"^[A-Za-z0-9_-]{1,64}$"), current_user=Depends(get_current_user)):
+    """The logo of the organization that invited this person, shown on their invitation (and only to them)."""
+    found = db.invitation_logo_org(current_user["id"], invitation_id)
+    if found is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    return _logo_file(*found)
 
 
 @router.delete("/orgs/{org_id}", dependencies=[Depends(authorized_org("manage_workspace"))])

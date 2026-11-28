@@ -872,6 +872,7 @@ _LEDGER_DOCUMENTS = ("ALTER TABLE ledger_entries ADD COLUMN document_ids TEXT[] 
 _LEDGER_POOL = ("ALTER TABLE ledger_entries ADD COLUMN pool_amount INTEGER",)
 _MIGRATIONS = _MIGRATIONS + _LEDGER_DOCUMENTS + _LEDGER_POOL + _TENANT_MIGRATIONS + _TENANT_KEYS + _TENANT_TRIGGERS + _UPLOAD_DESTINATION + _PLAN_TRIGGER + _EMBEDDED_TOKENS
 _MIGRATIONS += (
+    "ALTER TABLE workspaces ADD COLUMN org_icon TEXT NOT NULL DEFAULT ''",            # the owner's choice of icon, as JSON; '' is the default icon
     "ALTER TABLE workspaces ADD COLUMN org_last_activity_at DOUBLE PRECISION NOT NULL DEFAULT EXTRACT(EPOCH FROM CURRENT_TIMESTAMP)",
     """CREATE TABLE IF NOT EXISTS org_warning_outbox (
            org_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
@@ -1237,7 +1238,7 @@ def _org_user_lock(conn, user_id: str) -> None:
 
 def _org_row(conn, org_id: str, *, lock: bool = False):
     """The organization's workspace row (kind 'org' only, never a personal workspace), or OrgError('not_found')."""
-    row = conn.execute("SELECT id, name, state, created_by, org_last_activity_at FROM workspaces WHERE id = ? AND kind = 'org'" + (" FOR UPDATE" if lock else ""),
+    row = conn.execute("SELECT id, name, state, created_by, org_last_activity_at, org_icon FROM workspaces WHERE id = ? AND kind = 'org'" + (" FOR UPDATE" if lock else ""),
                        (org_id,)).fetchone()
     if row is None:
         raise OrgError("not_found")
@@ -1530,12 +1531,12 @@ def my_invitations(user_id: str) -> list[dict]:
     with _connect() as conn:
         _service_in(conn)
         rows = conn.execute(
-            "SELECT i.id, w.name AS org_name, u.email AS invited_by, u.display_name AS invited_by_name, i.role, i.expires_at FROM org_invitations i "
+            "SELECT i.id, w.name AS org_name, w.org_icon, u.email AS invited_by, u.display_name AS invited_by_name, i.role, i.expires_at FROM org_invitations i "
             "JOIN workspaces w ON w.id = i.workspace_id AND w.state = 'active' JOIN users me ON me.id = ? "
             "LEFT JOIN users u ON u.id = i.invited_by "
             "WHERE i.email_canonical = me.email_canonical AND me.email_verified = 1 AND i.state = 'issued' AND i.expires_at > ? "
             "ORDER BY i.created_at", (user_id, datetime.now(timezone.utc))).fetchall()
-    return [dict(r) for r in rows]
+    return [{**{k: v for k, v in dict(r).items() if k != "org_icon"}, "icon": _icon_of(r["org_icon"])} for r in rows]
 
 
 def record_document_view(document_id: str, user_id: str) -> None:
@@ -1925,15 +1926,63 @@ def org_name(org_id: str) -> str | None:
     return row["name"] if row else None
 
 
+DEFAULT_ORG_ICON = {"kind": "mono", "color": 0}
+
+
+def _icon_of(text) -> dict:
+    return json.loads(text) if text else dict(DEFAULT_ORG_ICON)
+
+
+def org_logo_versions() -> dict[str, str]:
+    """Which logo file each organization points to now (the sweep keeps these and removes older strays)."""
+    with _connect() as conn:
+        _service_in(conn)
+        rows = conn.execute("SELECT id, org_icon FROM workspaces WHERE kind = 'org' AND org_icon <> ''").fetchall()
+    return {row["id"]: icon["v"] for row in rows if (icon := _icon_of(row["org_icon"])).get("kind") == "photo"}
+
+
+def org_icon(org_id: str) -> dict:
+    with _connect() as conn:
+        _service_in(conn)
+        return _icon_of(_org_row(conn, org_id)["org_icon"])
+
+
+def org_set_icon(org_id: str, actor: str, icon: dict) -> dict:
+    """The ONE write of an organization's icon. Owner only, while the organization is open. Returns the icon it replaced, so the caller
+    can delete a logo file that is no longer pointed to."""
+    with _connect() as conn:
+        _service_in(conn)
+        row = _org_row(conn, org_id, lock=True)
+        _org_open(row)
+        if row["created_by"] != actor:
+            raise OrgError("not_found", "Not found")
+        previous = _icon_of(conn.execute("SELECT org_icon FROM workspaces WHERE id = ?", (org_id,)).fetchone()["org_icon"])
+        conn.execute("UPDATE workspaces SET org_icon = ? WHERE id = ?", (json.dumps(icon, separators=(",", ":")), org_id))
+        _record_event_in(conn, "org.icon_changed", user_id=actor, detail={"org": org_id, "kind": icon["kind"]})
+    return previous
+
+
+def invitation_logo_org(user_id: str, invitation_id: str) -> tuple[str, str] | None:
+    """(organization, logo version) for a live invitation made out to this person, when its organization has a logo; else None."""
+    with _connect() as conn:
+        _service_in(conn)
+        row = conn.execute(
+            "SELECT w.id, w.org_icon FROM org_invitations i JOIN workspaces w ON w.id = i.workspace_id AND w.state = 'active' "
+            "JOIN users me ON me.id = ? WHERE i.id = ? AND i.email_canonical = me.email_canonical AND me.email_verified = 1 "
+            "AND i.state = 'issued' AND i.expires_at > ?", (user_id, invitation_id, datetime.now(timezone.utc))).fetchone()
+    icon = _icon_of(row["org_icon"]) if row else None
+    return (row["id"], icon["v"]) if icon and icon.get("kind") == "photo" else None
+
+
 def my_workspaces(user_id: str) -> list[dict]:
     """The organizations this person is an active member of (not closed), owner first: id, name, state, role. Their personal
     workspace is not a row, so it is not listed here."""
     with _connect() as conn:
         _service_in(conn)
-        rows = conn.execute("SELECT w.id, w.name, w.state, m.role FROM memberships m JOIN workspaces w ON w.id = m.workspace_id AND w.kind = 'org' "
+        rows = conn.execute("SELECT w.id, w.name, w.state, w.org_icon, m.role FROM memberships m JOIN workspaces w ON w.id = m.workspace_id AND w.kind = 'org' "
                             "WHERE m.user_id = ? AND m.state = 'active' AND w.state <> 'closed' ORDER BY (m.role = 'owner') DESC, w.created_at",
                             (user_id,)).fetchall()
-    return [dict(r) for r in rows]
+    return [{**{k: v for k, v in dict(r).items() if k != "org_icon"}, "icon": _icon_of(r["org_icon"])} for r in rows]
 
 
 def org_members(org_id: str) -> list[dict]:
