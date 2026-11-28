@@ -9,10 +9,12 @@ export const ME = {id: 'u1', email: 'test@example.com'};
 export type Role = 'owner' | 'editor' | 'reader';
 export type MockOrg = {
   id: string; name: string; state?: string;
+  /** What the server keeps: {kind:'mono',color} or {kind:'icon',set,name,color} or {kind:'photo',v}. Default: initials on colour 0. */
+  icon?: any;
   members: {id: string; email: string; name?: string | null; role: Role; joined_at?: string}[];
   invitations?: {id: string; email: string; role: 'editor' | 'reader'; created_at?: string; expires_at?: string}[];
   docs?: {id: string; filename: string; pages?: number; ingested_at?: string; uploaded_by: {id: string | null; email: string | null; name?: string | null; former: boolean}; last_viewed_at?: string | null; last_viewer?: string | null; last_viewer_name?: string | null}[];
-  limit?: number; docLimit?: number;
+  limit?: number; docLimit?: number; logo?: Buffer; logoCount?: number;
 };
 export type InvitationForMe = {id: string; org_name: string; invited_by: string | null; invited_by_name?: string | null; role: 'editor' | 'reader'; expires_at: string;
   /** What Accept answers: the code of a refusal (status as the server maps it), or join this organization (default: a new one). */
@@ -37,6 +39,8 @@ const STATUS: Record<string, number> = {name_invalid: 422, email_invalid: 422, n
 const REASONS = {ask: 'Asking comes with the shared workspace.', upload: 'Only editors and the owner can upload.', delete_reader: 'Only the owner can delete files.',
   delete_editor: 'You can delete only the files you uploaded.', organize: 'Only editors and the owner can arrange files.', owner: 'Only the owner can do this.',
   activity: 'Only the owner can see this.'};
+// A 1 x 1 PNG: what the mock serves as a logo.
+export const LOGO_PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
 const inDays = (d: number) => new Date(Date.now() + d * 86400_000).toISOString();
 const ok = (allowed: boolean, reason: string | null = null) => ({allowed, reason});
 
@@ -93,7 +97,7 @@ export async function orgApi(page: Page, opts: OrgMockOptions = {}) {
     const req = route.request(), url = new URL(req.url()), path = decodeURIComponent(url.pathname), method = req.method();
     const ws = req.headers()['x-citely-workspace'];
     const wsOrg = ws ? orgs.find(o => o.id === ws) : undefined;
-    const isOrgRoute = path === '/me/workspaces' || path === '/me/name' || path === '/me/invitations' || path === '/orgs' || path.startsWith('/orgs/') || path.startsWith('/invitations/');
+    const isOrgRoute = path === '/me/workspaces' || path === '/me/name' || path === '/me/invitations' || path === '/orgs' || path.startsWith('/orgs/') || path.startsWith('/invitations/') || /^\/me\/invitations\/[^/]+\/logo$/.test(path);
     const isOrgJob = path.startsWith('/ingest/jobs/') && jobs.has(path.slice('/ingest/jobs/'.length));
     if (!isOrgRoute && !wsOrg && !isOrgJob) return route.fallback();
     let body: any; try { body = req.postDataJSON(); } catch { body = undefined; }
@@ -206,9 +210,10 @@ export async function orgApi(page: Page, opts: OrgMockOptions = {}) {
     if (path === '/me/workspaces' && method === 'GET') {
       return answer(200, {workspaces: [{id: ME.id, name: 'Personal', kind: 'personal', role: 'owner', state: 'active', actions: {...actionsFor('owner'), manage_members: ok(true), ask: ok(true)}},
         ...orgs.filter(o => o.state !== 'closed' && roleIn(o)).sort((a, b) => Number(roleIn(b) === 'owner') - Number(roleIn(a) === 'owner'))
-          .map(o => ({id: o.id, name: o.name, kind: 'org', role: roleIn(o), state: o.state, actions: o.state === 'suspended' ? suspendedActions(roleIn(o)!) : actionsFor(roleIn(o)!)}))],
+          .map(o => ({id: o.id, name: o.name, kind: 'org', role: roleIn(o), state: o.state, icon: o.icon ?? {kind: 'mono', color: 0}, actions: o.state === 'suspended' ? suspendedActions(roleIn(o)!) : actionsFor(roleIn(o)!)}))],
         invitations: invitations.map(({outcome, joins, ...i}) => i)});
     }
+    if ((m = /^\/me\/invitations\/([^/]+)\/logo$/.exec(path)) && method === 'GET') return invitations.some(i => i.id === m![1]) ? route.fulfill({status: 200, contentType: 'image/png', body: LOGO_PNG}).catch(() => {}) : notFound();
     if (path === '/me/invitations' && method === 'GET') return answer(200, {invitations: invitations.map(({outcome, joins, ...i}) => i)});
     if (path === '/orgs' && method === 'POST') {
       const name = String(body?.name ?? '').trim();
@@ -251,6 +256,29 @@ export async function orgApi(page: Page, opts: OrgMockOptions = {}) {
     if (rest === '/leave' && method === 'POST') {
       if (owner) return refuse('last_owner', 'The owner cannot leave. Delete the organization instead.');
       o.members = o.members.filter(x => x.id !== ME.id); return answer(200, {left: true});
+    }
+    if (rest === '/icon' && method === 'PUT') {
+      if (!owner) return notFound();
+      const ok = body?.kind === 'mono' ? Number.isInteger(body.color) && body.color >= 0 && body.color < 8
+        : body?.kind === 'icon' && typeof body.set === 'string' && typeof body.name === 'string' && Number.isInteger(body.color) && body.color >= 0 && body.color < 8;
+      if (!ok) return answer(422, {detail: 'That is not an icon the picker offers.', code: 'icon_invalid'});
+      o.icon = body; return answer(200, {icon: body});
+    }
+    if (rest === '/icon/logo' && method === 'POST') {
+      if (!owner) return notFound();
+      const bytes = req.postDataBuffer() ?? Buffer.alloc(0), type = req.headers()['content-type'];
+      if (!['image/png', 'image/jpeg', 'image/webp'].includes(type)) return answer(415, {detail: 'Use a PNG, JPEG or WebP image.'});
+      if (bytes.length > 1024 * 1024) return answer(413, {detail: 'The logo can be up to 1 MB.'});
+      if (bytes.subarray(0, 4).toString('hex') !== '89504e47') return answer(422, {detail: 'That is not a usable image.'});
+      o.icon = {kind: 'photo', v: 'a'.repeat(15) + String((o.logoCount = (o.logoCount || 0) + 1) % 10)}; o.logo = bytes;
+      return answer(200, {icon: o.icon});
+    }
+    if (rest === '/icon/logo' && method === 'DELETE') {
+      if (!owner) return notFound();
+      o.icon = {kind: 'mono', color: 0}; o.logo = undefined; return answer(200, {icon: o.icon});
+    }
+    if (rest === '/icon/logo' && method === 'GET') {
+      return o.icon?.kind === 'photo' ? route.fulfill({status: 200, contentType: 'image/png', body: o.logo ?? LOGO_PNG}).catch(() => {}) : notFound();
     }
     if (rest === '/library' && method === 'GET') {
       return answer(200, {documents: o.docs!.map(({last_viewed_at, last_viewer, last_viewer_name, ...d}) => owner ? {...d, last_viewed_at, last_viewer, last_viewer_name: last_viewer_name ?? null} : d)});

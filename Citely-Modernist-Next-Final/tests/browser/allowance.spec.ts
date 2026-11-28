@@ -15,7 +15,9 @@ const allowance = (over: any = {}) => ({
 });
 const refusal = (limit_key: string, detail: string, extra: any = {}) => ({detail, limit_key, retry_after_seconds: null, resets_at: null, plan: 'free', ...extra});
 const openDoc = (page: Page) => page.locator('button.lx-name[data-open="doc1"]').click();
-const panel = (page: Page) => page.locator('section.allow').first();
+// The design shows two meters on Overview; the full allowance panel (plan, every limit, Upgrade) is in Settings, Billing.
+const toBilling = async (page: Page) => { await page.locator('[data-view="settings"]').click(); await page.locator('[data-settings-tab="Billing"]').click(); };
+const panel = (page: Page) => page.locator('.settings-page .panel').first();
 const rowOf = (page: Page, name: string) => panel(page).locator('.allow-row').filter({has: page.locator('.allow-label', {hasText: new RegExp('^' + name + '$')})});
 const ask = async (page: Page, text = 'One more question') => { await page.locator('#message-input').fill(text); await page.locator('#message-input').press('Enter'); };
 const reads = (api: {log: {path: string}[]}) => api.log.filter(r => r.path === '/workspace/allowance').length;
@@ -26,10 +28,10 @@ test.describe('the allowance panel', () => {
   test('a Free workspace shows percentages for questions, held limits as used of limit, and never points or counts', async ({page}) => {
     const api = await mockApi(page, {allowance: allowance()});
     await page.goto('studio.html?space=org');
+    await toBilling(page);
     const p = panel(page);
     await expect(p.getByRole('heading', {name: 'Your allowance'})).toBeVisible();
     await expect(p.locator('.plan-chip')).toHaveText('Free plan');
-    await expect(p.locator('.allow-meta')).toContainText('Billed to Personal');
     const row = (name: string) => p.locator('.allow-row').filter({has: page.locator('.allow-label', {hasText: new RegExp('^' + name + '$')})});
     await expect(row('Today')).toContainText('38%');
     await expect(row('Today')).toContainText('resets in 9h');
@@ -58,9 +60,11 @@ test.describe('the allowance panel', () => {
       })},
     });
     await page.goto('studio.html?space=org');
+    await toBilling(page);
     await expect(rowOf(page, '5-hour limit')).toContainText('38%');
     await expect(rowOf(page, 'Today')).toHaveCount(0);
     await expect(rowOf(page, 'This week')).toContainText('55%');
+    await page.locator('[data-view="home"]').click();
     await openDoc(page);
     await ask(page);
     await expect(page.locator('#q-why')).toContainText(detail);
@@ -69,6 +73,7 @@ test.describe('the allowance panel', () => {
   test('80% or more turns the row amber with a hint; 100% turns it to the reached state', async ({page}) => {
     await mockApi(page, {allowance: allowance({questions: {day: {used_percent: 84, resets_at: inHours(9)}, week: {used_percent: 55, resets_at: inHours(72)}}, documents: {used: 9, limit: 10}})});
     await page.goto('studio.html?space=org');
+    await toBilling(page);
     const day = rowOf(page, 'Today');
     await expect(day).toHaveClass(/is-warn/);
     await expect(day.locator('.allow-hint')).toContainText("Close to today's question limit. It resets in 9h.");
@@ -81,6 +86,7 @@ test.describe('the allowance panel', () => {
   test('a limit that is null (the Internal plan) shows no meter for it', async ({page}) => {
     await mockApi(page, {allowance: allowance({plan: {id: 'internal', name: 'Internal'}, documents: {used: 3, limit: null}, pages: {used: 9, limit: null}, storage: {used_mb: 4, limit_mb: null}})});
     await page.goto('studio.html?space=org');
+    await toBilling(page);
     await expect(panel(page).locator('.plan-chip')).toHaveText('Internal plan');
     await expect(panel(page).locator('.allow-row')).toHaveCount(2);         // Today and This week only
     await expect(panel(page).locator('.allow-row').filter({hasText: /Documents|Pages held|Storage/})).toHaveCount(0);
@@ -89,6 +95,7 @@ test.describe('the allowance panel', () => {
   test('loading shows a busy panel, then the numbers', async ({page}) => {
     await mockApi(page, {allowance: allowance(), delayMs: {'/workspace/allowance': 700}});
     await page.goto('studio.html?space=org');
+    await toBilling(page);
     await expect(page.locator('section.allow[aria-busy="true"]')).toBeVisible();
     await expect(page.locator('section.allow').getByText('Loading your allowance…')).toBeAttached();
     await expect(rowOf(page, 'Today')).toContainText('38%');
@@ -98,6 +105,7 @@ test.describe('the allowance panel', () => {
   test('nothing known yet is shown as unknown, never as no limits, and Try again reads it again', async ({page}) => {
     const api = await mockApi(page, {allowance: 'error'});
     await page.goto('studio.html?space=org');
+    await toBilling(page);
     await expect(panel(page).locator('.allow-banner')).toContainText('Usage unknown: your allowance could not be loaded. Limits still apply.');
     await expect(panel(page).locator('.allow-row')).toHaveCount(0);
     api.setAllowance(allowance());
@@ -109,6 +117,7 @@ test.describe('the allowance panel', () => {
   test("a failed re-read keeps the last numbers and says it couldn't refresh", async ({page}) => {
     const api = await mockApi(page, {allowance: allowance()});
     await page.goto('studio.html?space=org');
+    await toBilling(page);
     await expect(rowOf(page, 'Today')).toContainText('38%');
     api.setAllowance('error');
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));      // the tab regained focus
@@ -124,6 +133,7 @@ test.describe('the allowance panel', () => {
     const api = await mockApi(page, {allowance: 'missing', usage: {limited: true, max_upload_mb: 10, max_pages: 30,
       questions: {used: 1, limit: 5, remaining: 4, daily_exhausted: false}, uploads: {used: 1, limit: 3, remaining: 2, daily_exhausted: false}}});
     await page.goto('studio.html?space=org');
+    await toBilling(page);
     await expect(page.locator('.allowance-panel')).toContainText('Demo allowance');
     await expect(page.locator('.allowance-panel')).toContainText('of 5 questions left');
     await expect(page.locator('section.allow')).toHaveCount(0);
@@ -135,7 +145,7 @@ test.describe('the allowance panel', () => {
   test('it is read again after a question, an upload, a delete and when the tab regains focus', async ({page}) => {
     const api = await mockApi(page, {allowance: allowance()});
     await page.goto('studio.html?space=org');
-    await expect(rowOf(page, 'Today')).toContainText('38%');
+    await expect(page.locator('.lx-meters .meter').first()).toContainText('38%');          // Overview shows the design's 5-hour meter
     let seen = reads(api);
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
     await expect.poll(() => reads(api)).toBeGreaterThan(seen);
@@ -155,7 +165,7 @@ test.describe('the allowance panel', () => {
     expect(reads(api)).toBeGreaterThan(seen);
   });
 
-  test('"Billed to" and the numbers follow the workspace, and a slow answer for the one left never overwrites the new one', async ({page}) => {
+  test('the plan and the numbers follow the workspace, and a slow answer for the one left never overwrites the new one', async ({page}) => {
     const api = await mockApi(page, {
       allowance: (ws: string) => ws === 'w-team'
         ? allowance({workspace: {id: 'w-team', name: 'Acme Research', kind: 'team'}, plan: {id: 'team', name: 'Team'}, documents: {used: 41, limit: 100}})
@@ -170,14 +180,11 @@ test.describe('the allowance panel', () => {
     await expect(page.locator('#file-search')).toBeVisible();
     await page.locator('[data-menu="ws"]').click();
     await page.locator('.lx-ws-menu [data-switch="sp2"]').click();
-    await expect(panel(page)).toHaveAttribute('aria-busy', 'true');
-    await expect(page.locator('section.allow[aria-busy=true] .allow-meta b')).toHaveText('Acme');
-    await expect(panel(page).locator('.allow-meta')).toContainText('Billed to Acme Research');
+    await toBilling(page);
     await expect(panel(page).locator('.plan-chip')).toHaveText('Team plan');
     await expect(rowOf(page, 'Documents')).toContainText('41');
     expect(api.log.some(r => r.path === '/workspace/allowance' && r.workspace === 'w-team')).toBe(true);
     await page.waitForTimeout(1800);                                         // the personal answer (1.5 s) has now arrived
-    await expect(panel(page).locator('.allow-meta')).toContainText('Billed to Acme Research');
     await expect(panel(page).locator('.plan-chip')).toHaveText('Team plan');
   });
 });
@@ -188,7 +195,7 @@ test.describe('limits that stop a question', () => {
   test('100% of today still allows a repeat and explains the limit', async ({page}) => {
     const api = await mockApi(page, {allowance: allowance({questions: {day: {used_percent: 100, resets_at: inHours(9)}, week: {used_percent: 55, resets_at: inHours(72)}}})});
     await page.goto('studio.html?space=org');
-    await expect(rowOf(page, 'Today')).toHaveClass(/is-full/);
+    await expect(page.locator('.lx-meters .meter').first()).toContainText('100%');
     await openDoc(page);
     await expect(page.locator('#message-input')).toBeEnabled();
     await expect(page.locator('#message-input')).toHaveAttribute('aria-describedby', 'q-why');
@@ -243,7 +250,9 @@ test.describe('limits that stop a question', () => {
     const api = await mockApi(page, {allowance: allowance(), queryRefusal: {times: 1,
       body: refusal('questions_per_document', 'This document reached its question limit.')}});
     await page.goto('studio.html?space=org');
+    await toBilling(page);
     await expect(panel(page).locator('.plan-chip')).toHaveText('Free plan');
+    await page.locator('[data-view="home"]').click();
     const before = reads(api);
     api.setAllowance(allowance({
       plan: {id: 'plus', name: 'Plus'},
@@ -254,8 +263,9 @@ test.describe('limits that stop a question', () => {
     await expect(page.locator('#q-why')).toContainText('This document reached its question limit.');
     await expect.poll(() => reads(api)).toBeGreaterThan(before);
     await page.locator('[data-dx-home="overview"]').click();
+    await expect(page.locator('.lx-meters .meter').first()).toContainText('18%');
+    await toBilling(page);
     await expect(panel(page).locator('.plan-chip')).toHaveText('Plus plan');
-    await expect(rowOf(page, 'Today')).toContainText('18%');
   });
 
   test("a daily limit refusal shows the server's words and keeps repeats available", async ({page}) => {
@@ -355,6 +365,7 @@ test.describe('limits that stop an upload', () => {
     await upload.click({force: true});   // aria-disabled keeps the button clickable; Playwright treats it as disabled
     await expect(page.locator('#upload-input')).toHaveCount(0);
     await expect(page.locator('#toast')).toContainText('You have 10 documents.');
+    await toBilling(page);
     await expect(rowOf(page, 'Documents')).toHaveClass(/is-full/);
   });
 
@@ -374,14 +385,19 @@ test.describe('limits that stop an upload', () => {
     const api = await mockApi(page, {allowance: allowance(), jobRunningPolls: 1, jobFailsFor: ['Unreadable.txt']});
     await page.goto('studio.html?space=org');
     const meter = rowOf(page, 'Storage');
+    await toBilling(page);                                                   // the storage meter is in Settings, Billing
     await expect(meter).toContainText('18 MB');
+    await page.locator('[data-view="home"]').click();
     api.setAllowance(allowance({storage: {used_mb: 23, limit_mb: 100}}));
     await page.locator('[data-upload]').first().click();
     await pick(page, ['Unreadable.txt']);
+    await toBilling(page);
     await expect(meter).toContainText('23 MB');
     api.setAllowance(allowance());
+    await page.locator('[data-view="home"]').click();
     const failed = page.locator('[data-file-id]').filter({hasText: 'Unreadable.txt'}).locator('.status');
     await expect(failed).toContainText('No text could be extracted.');
+    await toBilling(page);
     await expect(meter).toContainText('18 MB');
   });
 
@@ -466,6 +482,7 @@ test.describe('Upgrade feedback', () => {
   test('the form is the approved design: what Plus will include, what they found useful, what they would pay for, the email wish', async ({page}) => {
     const api = await mockApi(page, {allowance: allowance()});
     await page.goto('studio.html?space=org');
+    await toBilling(page);
     const dialog = await open(page);
     await expect(dialog.locator('.modal-eyebrow')).toHaveText('PLUS · COMING SOON');
     await expect(dialog).toContainText("We aren't taking payments yet.");
@@ -488,6 +505,7 @@ test.describe('Upgrade feedback', () => {
   test('sending nothing says so and sends nothing; Not now closes without sending and returns focus', async ({page}) => {
     const api = await mockApi(page, {allowance: allowance()});
     await page.goto('studio.html?space=org');
+    await toBilling(page);
     const button = panel(page).getByRole('button', {name: 'Upgrade'});
     const dialog = await open(page);
     await dialog.getByRole('button', {name: 'Send', exact: true}).click();
@@ -503,6 +521,7 @@ test.describe('Upgrade feedback', () => {
   test('the words, the choices and the email wish are sent once and the thanks names the address', async ({page}) => {
     const api = await mockApi(page, {allowance: allowance()});
     await page.goto('studio.html?space=org');
+    await toBilling(page);
     const dialog = await open(page);
     await useful(dialog).fill('I use it for my thesis.');
     await dialog.getByRole('checkbox', {name: 'Bigger files'}).check();
@@ -520,6 +539,7 @@ test.describe('Upgrade feedback', () => {
   test('choices alone are enough, and without the email box the thanks does not promise an email', async ({page}) => {
     const api = await mockApi(page, {allowance: allowance()});
     await page.goto('studio.html?space=org');
+    await toBilling(page);
     const dialog = await open(page);
     await dialog.getByRole('checkbox', {name: 'More documents and pages'}).check();
     await dialog.getByRole('button', {name: 'Send', exact: true}).click();
@@ -530,6 +550,7 @@ test.describe('Upgrade feedback', () => {
   test('a failed save keeps everything; the retry is the same submission and an edit is a new one', async ({page}) => {
     const api = await mockApi(page, {allowance: allowance(), upgradeFeedback: 'fail-twice'});
     await page.goto('studio.html?space=org');
+    await toBilling(page);
     const dialog = await open(page);
     await useful(dialog).fill('First words');
     await dialog.getByRole('checkbox', {name: 'Higher question limits'}).check();
@@ -550,6 +571,7 @@ test.describe('Upgrade feedback', () => {
   test('a change to only a choice after a failure is a new submission; the same words and choices are the same one', async ({page}) => {
     const api = await mockApi(page, {allowance: allowance(), upgradeFeedback: 'fail-twice'});
     await page.goto('studio.html?space=org');
+    await toBilling(page);
     const dialog = await open(page);
     await dialog.getByRole('checkbox', {name: 'Bigger files'}).check();
     const send = dialog.getByRole('button', {name: 'Send', exact: true});
@@ -569,6 +591,7 @@ test.describe('Upgrade feedback', () => {
   test('too much feedback recently says so, instead of asking to try again right away', async ({page}) => {
     await mockApi(page, {allowance: allowance(), upgradeFeedback: 'rate-limited'});
     await page.goto('studio.html?space=org');
+    await toBilling(page);
     const dialog = await open(page);
     await useful(dialog).fill('Again');
     await dialog.getByRole('button', {name: 'Send', exact: true}).click();
@@ -579,6 +602,7 @@ test.describe('Upgrade feedback', () => {
   test('a refusal of the content says to check it, not to retry the same thing', async ({page}) => {
     await mockApi(page, {allowance: allowance(), upgradeFeedback: 'rejected'});
     await page.goto('studio.html?space=org');
+    await toBilling(page);
     const dialog = await open(page);
     await useful(dialog).fill('\u001c');
     await dialog.getByRole('button', {name: 'Send', exact: true}).click();
@@ -588,6 +612,7 @@ test.describe('Upgrade feedback', () => {
   test('while it is sending, the words, every choice and the email box are locked and open again if it fails', async ({page}) => {
     await mockApi(page, {allowance: allowance(), upgradeFeedback: 'slow'});
     await page.goto('studio.html?space=org');
+    await toBilling(page);
     const dialog = await open(page);
     await dialog.getByRole('checkbox', {name: 'Bigger files'}).check();
     await dialog.getByRole('button', {name: 'Send', exact: true}).click();
@@ -602,6 +627,7 @@ test.describe('Upgrade feedback', () => {
   test('the thanks is announced: it is the focused element, and Close is next', async ({page}) => {
     await mockApi(page, {allowance: allowance()});
     await page.goto('studio.html?space=org');
+    await toBilling(page);
     const dialog = await open(page);
     await dialog.getByRole('checkbox', {name: 'Bigger files'}).check();
     await dialog.getByRole('button', {name: 'Send', exact: true}).click();
@@ -615,7 +641,7 @@ test.describe('Upgrade feedback', () => {
     await page.goto('studio.html?space=org');
     await page.locator('[data-view="settings"]').click();
     await page.locator('[data-settings-tab="Billing"]').click();
-    const billing = page.locator('.settings-panel');
+    const billing = page.locator('.settings-page .panel');
     await expect(billing).toContainText('Paid plans · Coming soon');
     await expect(billing.locator('.plan-chip')).toHaveText('Free plan');
     await expect(billing.locator('dl.plan-limits')).toContainText('Documents');

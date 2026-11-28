@@ -790,6 +790,31 @@ const org = (id: string) => '/orgs/' + encodeURIComponent(id)
 export const listMyWorkspaces = (signal?: AbortSignal) => orgCall<{ workspaces: MyWorkspace[]; invitations: InvitationForMe[] }>('GET', '/me/workspaces', undefined, signal)
 /** The person's own name (never the email). An empty name clears it. */
 export const setMyName = (name: string | null) => orgCall<{ name: string | null }>('PATCH', '/me/name', { name })
+/** An organization's icon: a Lucide icon on a colour, or initials on a colour. A logo is only ever set by uploadOrgLogo. */
+export type OrgIconSetting = { kind: 'mono'; color: number } | { kind: 'icon'; set: string; name: string; color: number }
+export type OrgIconValue = OrgIconSetting | { kind: 'photo'; v: string }
+export const setOrgIcon = (id: string, icon: OrgIconSetting) => orgCall<{ icon: OrgIconValue }>('PUT', org(id) + '/icon', icon)
+export const deleteOrgLogo = (id: string) => orgCall<{ icon: OrgIconValue }>('DELETE', org(id) + '/icon/logo')
+/** The raw image bytes as the body (PNG, JPEG or WebP, up to 1 MB); the server checks the bytes, redraws and stores a PNG. */
+export const uploadOrgLogo = (id: string, image: Blob) => request<{ icon: OrgIconValue }>(org(id) + '/icon/logo', {
+  method: 'POST', headers: authHeaders({ 'Content-Type': image.type }), body: image, timeout: TIMEOUTS.query,
+})
+// The logo is a protected image, so it is fetched with the session and shown from a blob address (the page's CSP allows blob: images).
+async function imageBlob(path: string, signal?: AbortSignal): Promise<Blob> {
+  let response: Response
+  try {
+    response = await fetch(`${API_BASE_URL}${path}`, { headers: withDevKey(authHeaders()), credentials: BEARER_SESSION ? 'omit' : 'include', signal })
+  } catch {
+    throw new ApiError(null, signal?.aborted ? CANCELLED : 'The logo could not be loaded.', null)
+  }
+  if (!response.ok) {
+    if (response.status === 401) clearSession()
+    throw new ApiError(response.status, 'The logo could not be loaded.', response.headers.get('X-Request-ID'))
+  }
+  return response.blob()
+}
+export const fetchOrgLogo = (id: string, signal?: AbortSignal) => imageBlob(org(id) + '/icon/logo', signal)
+export const fetchInvitationLogo = (invitationId: string, signal?: AbortSignal) => imageBlob('/me/invitations/' + encodeURIComponent(invitationId) + '/logo', signal)
 export const listMyInvitations = (signal?: AbortSignal) => orgCall<{ invitations: InvitationForMe[] }>('GET', '/me/invitations', undefined, signal)
 export const createOrg = (name: string) => orgCall<{ id: string; name: string }>('POST', '/orgs', { name })
 export const acceptInvitation = (id: string) => orgCall<{ org_id: string }>('POST', '/invitations/accept', { id })

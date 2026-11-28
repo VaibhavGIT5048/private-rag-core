@@ -115,6 +115,11 @@ const bridge = {
   resend: (id: string, invitationId: string) => trackWrite(api.resendInvitation(id, invitationId)),
   revoke: (id: string, invitationId: string) => trackWrite(api.revokeInvitation(id, invitationId)),
   setMyName: (name: string | null) => trackWrite(api.setMyName(name)),
+  setIcon: (id: string, icon: api.OrgIconSetting) => trackWrite(api.setOrgIcon(id, icon)),
+  uploadLogo: (id: string, image: Blob) => trackWrite(api.uploadOrgLogo(id, image)),
+  removeLogo: (id: string) => trackWrite(api.deleteOrgLogo(id)),
+  logo: (id: string, signal?: AbortSignal) => api.fetchOrgLogo(id, signal),
+  invitationLogo: (invitationId: string, signal?: AbortSignal) => api.fetchInvitationLogo(invitationId, signal),
  },
  async init() {
   const session = await adapter.session();

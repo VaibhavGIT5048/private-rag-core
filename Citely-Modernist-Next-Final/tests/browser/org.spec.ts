@@ -298,7 +298,7 @@ test.describe('organizations', () => {
     expect(folder.body.document_ids).toEqual(['od1']);
 
     await page.locator('[data-org-tab="folders"]').click();
-    await page.getByRole('button', {name: /Thermodynamics.*Open folder/}).click();
+    await page.getByRole('button', {name: /Open Thermodynamics/}).click();
     await expect(row(page, 'od1')).toBeVisible();
     await expect(row(page, 'od2')).toHaveCount(0);
     await page.getByRole('button', {name: 'Previous library view'}).click();
@@ -317,7 +317,7 @@ test.describe('organizations', () => {
     await page.getByRole('button', {name: 'Create collection', exact: true}).click();
     await expect(toast(page)).toHaveText('Collection created.');
     await page.locator('[data-org-tab="collections"]').click();
-    await page.getByRole('button', {name: /Exam prep.*Explore collection/}).click();
+    await page.getByRole('button', {name: /Open Exam prep/}).click();
     await expect(row(page, 'od1')).toBeVisible();
     await expect(row(page, 'od2')).toHaveCount(0);
     await expect(row(page, 'od1').locator('.cat-main')).toHaveText('Science');
