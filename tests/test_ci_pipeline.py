@@ -3,6 +3,7 @@ one branch: a merge to main deploys dev by itself, prod changes only by an expli
 commit already on main whose release ran on dev, nothing a pull request contains runs on the VM, a secret anywhere
 fails the change, and a deploy that is not healthy is rolled back."""
 import re
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -20,6 +21,13 @@ def workflow(name: str) -> dict:
 
 def flat(value) -> str:
     return " ".join(str(value).split())
+
+
+BACKEND_DEPLOY_GUARD = (
+    "(needs.backend-tests.result == 'success' "
+    "|| (needs.backend-tests.result == 'skipped' "
+    "&& (needs.changes.outputs.backend == 'false' || needs.changes.outputs.verified == 'true')))"
+)
 
 
 class MergesDeployByThemselves(unittest.TestCase):
@@ -95,9 +103,41 @@ class ActionsMinutesAreNotWasted(unittest.TestCase):
     def test_a_deploy_accepts_tests_that_were_left_out_but_never_failed_ones(self):
         for job in ("deploy-dev",):
             condition = flat(self.ci["jobs"][job]["if"])
-            self.assertIn("(needs.backend-tests.result == 'success' || needs.backend-tests.result == 'skipped')", condition, job)
+            self.assertIn(BACKEND_DEPLOY_GUARD, condition, job)
             self.assertNotIn("'failure'", condition, job)
             self.assertIn("needs.changes.result == 'success'", condition, job)
+
+    def test_backend_matrix_is_required_only_when_backend_work_is_due(self):
+        jobs = self.ci["jobs"]
+        shards = jobs["backend-shards"]
+        self.assertEqual(shards["strategy"]["matrix"]["shard"], [1, 2, 3, 4])
+        self.assertIs(shards["strategy"]["fail-fast"], False)
+        self.assertIn("needs.changes.outputs.backend == 'true'", flat(shards["if"]))
+        self.assertIn("needs.changes.outputs.verified != 'true'", flat(shards["if"]))
+        self.assertIn("backend-shards", jobs["backend-tests"]["needs"])
+
+    def test_backend_gate_rejects_failed_cancelled_and_unexpectedly_skipped_shards(self):
+        gate = self.ci["jobs"]["backend-tests"]
+        step = next(step for step in gate["steps"] if "SHARD_RESULT" in step.get("env", {}))
+        cases = (
+            ("success", "true", "false", "success", True),
+            ("success", "true", "false", "failure", False),
+            ("success", "true", "false", "cancelled", False),
+            ("success", "true", "false", "skipped", False),
+            ("success", "false", "false", "skipped", True),
+            ("success", "true", "true", "skipped", True),
+            ("failure", "true", "false", "skipped", False),
+        )
+        self.assertEqual(step["env"]["SHARD_RESULT"], "${{ needs.backend-shards.result }}")
+        for changes, backend, verified, shards, expected in cases:
+            env = dict(CHANGES_RESULT=changes, BACKEND=backend, VERIFIED=verified, SHARD_RESULT=shards)
+            with self.subTest(env=env):
+                result = subprocess.run(["bash", "-e", "-c", step["run"]], env=env, capture_output=True)
+                self.assertEqual(result.returncode == 0, expected, result.stdout.decode())
+        deploy = self.ci["jobs"]["deploy-dev"]
+        self.assertIn("backend-tests", deploy["needs"])
+        self.assertIn("needs.backend-tests.result == 'success'", flat(deploy["if"]))
+        self.assertIn(BACKEND_DEPLOY_GUARD, flat(deploy["if"]))
 
     def test_the_frontend_job_restores_the_build_and_browser_caches(self):
         steps = self.ci["jobs"]["frontend-checks"]["steps"]
@@ -119,7 +159,7 @@ class BackendTestsRunAgainstPostgres(unittest.TestCase):
     """The PostgreSQL tests skip without a server; CI must give them one, or they would pass by skipping."""
 
     def setUp(self):
-        self.job = workflow("ci.yml")["jobs"]["backend-tests"]
+        self.job = workflow("ci.yml")["jobs"]["backend-shards"]
 
     def test_the_backend_job_has_a_postgres_service_on_the_major_version_production_runs(self):
         self.assertTrue(str(self.job["services"]["postgres"]["image"]).startswith("postgres:17"))
@@ -154,7 +194,7 @@ class BackendTestsRunAgainstRedis(unittest.TestCase):
     server in CI the shared-store test would pass by skipping."""
 
     def setUp(self):
-        self.job = workflow("ci.yml")["jobs"]["backend-tests"]
+        self.job = workflow("ci.yml")["jobs"]["backend-shards"]
 
     def test_the_backend_job_has_a_healthy_redis(self):
         redis = self.job["services"]["redis"]
@@ -281,8 +321,8 @@ class NoDeployWithoutEveryCheck(unittest.TestCase):
     def test_a_failed_or_cancelled_check_stops_the_deploy_and_a_left_out_one_does_not(self):
         for job in ("deploy-dev",):
             condition = flat(self.ci["jobs"][job]["if"])
-            for check in ("backend-tests", "frontend-checks"):
-                self.assertIn(f"(needs.{check}.result == 'success' || needs.{check}.result == 'skipped')", condition, f"{job} {check}")
+            self.assertIn(BACKEND_DEPLOY_GUARD, condition, job)
+            self.assertIn("(needs.frontend-checks.result == 'success' || needs.frontend-checks.result == 'skipped')", condition, job)
             self.assertIn("needs.dependency-audit.result == 'success'", condition, job)    # the audit always runs: never skipped
             self.assertNotIn("'failure'", condition, job)
 

@@ -33,8 +33,16 @@ class BackendShardTests(unittest.TestCase):
                 self.write(f"{prefix}case{i}", "import unittest\nclass Test(unittest.TestCase):\n"
                            "    def test_one(self): pass\n" + extra)
         for pattern in ("test*.py", "pentest_*.py"):
-            baseline = self.run_ci(pattern, "--list")
-            self.assertEqual(baseline.returncode, 0, baseline.stderr)
+            script = """
+import unittest
+suite = unittest.TestLoader().discover("tests", pattern=__import__("sys").argv[1])
+for module in suite:
+    for group in module:
+        for case in group:
+            print(case.id())
+"""
+            baseline = subprocess.run([sys.executable, "-c", script, pattern], cwd=self.root,
+                                      capture_output=True, text=True, check=True)
             expected = baseline.stdout.splitlines()
             self.assertEqual(len(expected), 7)
             executed = []
@@ -46,6 +54,24 @@ class BackendShardTests(unittest.TestCase):
                 self.assertTrue(rows)
                 executed.extend(test_id for row in rows for test_id in row["executed"])
             self.assertCountEqual(executed, expected)
+
+    def test_duplicate_test_ids_fail_the_plan(self):
+        self.write("test_duplicate", "import unittest\nclass Test(unittest.TestCase):\n"
+                   "    def test_one(self): pass\n"
+                   "def load_tests(loader, suite, pattern):\n"
+                   "    return unittest.TestSuite([Test('test_one'), Test('test_one')])\n")
+        run = self.run_ci("test*.py", "--shard", "1")
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("duplicate test IDs", run.stderr)
+
+    def test_setup_skip_cannot_hide_unexecuted_tests(self):
+        self.write("test_setup", "import unittest\nclass Test(unittest.TestCase):\n"
+                   "    @classmethod\n"
+                   "    def setUpClass(cls): raise unittest.SkipTest('unexpected missing service')\n"
+                   "    def test_one(self): pass\n")
+        run = self.run_ci("test*.py")
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("missing={'test_setup.Test.test_one': 1}", run.stderr)
 
     def test_discovery_errors_fail_even_when_running_a_different_module(self):
         self.write("test_broken", "import nonexistent_ci_fixture\n")

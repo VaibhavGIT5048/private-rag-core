@@ -22,7 +22,8 @@ while IFS= read -r f; do
     .env.example|.env.docker|docker-compose.yml) ;;   # local development only
     .github/dependabot.yml|.github/ISSUE_TEMPLATE/*|.github/pull_request_template.md|.gitleaks.toml) ;;
     .github/workflows/ghcr-cleanup.yml|.github/workflows/secret-scan.yml) ;;   # scheduled housekeeping
-    .github/workflows/ci.yml) backend=true; frontend=true; image=true ;;
+    # CI configuration can affect any check, but does not change what the VM runs.
+    .github/workflows/ci.yml|.github/scripts/classify-changes.sh) backend=true; frontend=true; image=true ;;
     .github/scripts/backend-tests.py|.github/scripts/backend-test-seconds.json) backend=true ;;
     APP/*|prompts/*|requirements-api.txt) backend=true; image=true; deploy=true ;;
     tests/*) backend=true ;;
