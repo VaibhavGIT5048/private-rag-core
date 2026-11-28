@@ -5,7 +5,9 @@ goes through the one permission check (`authorized_org`): a refusal is a 404, th
 moves themselves are in APP/db.py; a refused move answers its stable `code` with the status below."""
 from __future__ import annotations
 
+import time
 import unicodedata
+from datetime import datetime, timezone
 from typing import Literal
 
 import jwt
@@ -307,7 +309,11 @@ def _documents(org_id: str, with_activity: bool) -> dict:
 @router.get("/orgs/{org_id}/library", dependencies=[Depends(authorized_org("list_documents"))])
 def library(org_id: str = OrgId, current_user=Depends(get_current_user)) -> dict:
     owner = authz.authorize(current_user["id"], "view_activity", tenant_id=org_id, record=False).allowed
-    return _documents(org_id, owner)                    # last viewed goes to the owner only
+    body = _documents(org_id, owner)                    # last viewed goes to the owner only
+    notice = db.org_inactivity_notice(org_id, time.time())
+    if notice:                                          # every member sees the warning; only the owner gets Keep, Export and Delete now
+        body["inactivity"] = {"deadline": datetime.fromtimestamp(notice["deadline"], timezone.utc).isoformat(), "controls": owner}
+    return body
 
 
 @router.get("/orgs/{org_id}/activity", dependencies=[Depends(authorized_org("view_activity"))])

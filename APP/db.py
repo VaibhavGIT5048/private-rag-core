@@ -1712,6 +1712,18 @@ def org_expire_if_due(org_id: str, now: float) -> bool:
     return transition_org(org_id, "close", actor="system", reason="inactivity", if_due_at=now)
 
 
+def org_inactivity_notice(org_id: str, now: float) -> dict | None:
+    """What the interface shows: present only after the provider confirmed the warning for the current cycle and before its deadline.
+    Member activity or the owner's Keep starts a new cycle, so the notice then disappears by itself (nothing is stored for it)."""
+    with _connect() as conn:
+        _service_in(conn)
+        warning = _org_warning_in(conn, org_id)
+    if not warning or warning["accepted_at"] is None:
+        return None
+    deadline = warning["accepted_at"] + ORG_WARNING_SECONDS
+    return {"deadline": deadline} if now < deadline else None
+
+
 def org_warning_candidates(now: float, limit: int = 16) -> list[dict]:
     with _connect() as conn:
         _service_in(conn)
