@@ -1,4 +1,10 @@
 {
+  "pentest_allowance": 2.467,
+  "pentest_input": 22.054,
+  "pentest_orgs_attack": 20.506,
+  "pentest_safety": 14.879,
+  "pentest_state": 23.352,
+  "pentest_tenancy": 15.001,
   "test_access_and_limits": 8.228,
   "test_account_state_machine": 9.807,
   "test_admin": 14.875,

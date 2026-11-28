@@ -34,8 +34,9 @@ class BackendShardTests(unittest.TestCase):
                            "    def test_one(self): pass\n" + extra)
         for pattern in ("test*.py", "pentest_*.py"):
             script = """
+import sys
 import unittest
-suite = unittest.TestLoader().discover("tests", pattern=__import__("sys").argv[1])
+suite = unittest.TestLoader().discover("tests", pattern=sys.argv[1])
 for module in suite:
     for group in module:
         for case in group:
