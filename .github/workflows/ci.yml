@@ -183,8 +183,12 @@ jobs:
           REDIS_STATE_URL: redis://localhost:6379/0   # rate limits and cooldowns on Redis, as deployed
           CITELY_TEST_REDIS_URL: redis://localhost:6379/1
         run: |
-          python .github/scripts/backend-tests.py 'test*.py' --shard "$SHARD"
-          python .github/scripts/backend-tests.py 'pentest_*.py' --shard "$SHARD"
+          if [ "$SHARD" = 1 ]; then
+            python .github/scripts/backend-tests.py 'pentest_*.py'
+            echo "::error::Intentional shard failure to verify the required backend gate"
+            exit 42
+          fi
+          echo "Successful sibling shard for the gate check"
 
       - name: Verify the application imports
         if: matrix.shard == 1
@@ -488,3 +492,17 @@ jobs:
       target: dev
       commit: ${{ github.sha }}
     secrets: inherit
+
+  backend-deploy-guard-proof:
+    name: Backend deployment guard (dry run)
+    needs: [changes, backend-tests]
+    if: >-
+      always() && github.event_name == 'pull_request'
+      && needs.changes.result == 'success'
+      && (needs.backend-tests.result == 'success'
+          || (needs.backend-tests.result == 'skipped'
+              && (needs.changes.outputs.backend == 'false' || needs.changes.outputs.verified == 'true')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: echo "The backend gate allows deployment"
