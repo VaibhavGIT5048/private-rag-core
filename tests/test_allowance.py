@@ -28,6 +28,17 @@ class TheWindows(unittest.TestCase):
         self.assertEqual(w["day_start"], datetime(2026, 11, 20, 18, 30, tzinfo=UTC))      # 00:00 on 21 Nov in Kolkata
         self.assertEqual(w["day_reset"], datetime(2026, 11, 21, 18, 30, tzinfo=UTC))
 
+    def test_five_hour_blocks_share_a_fixed_clock_and_reset_at_the_boundary(self):
+        boundary = datetime(2026, 11, 21, 8, 0, tzinfo=UTC)
+        for zone in ("Asia/Kolkata", "America/New_York"):
+            with self.subTest(zone=zone), patch.dict("os.environ", {"QUOTA_TIMEZONE": zone}):
+                before = allowance.windows(boundary - timedelta(microseconds=1))
+                after = allowance.windows(boundary)
+                self.assertEqual(before["five_hour_start"], boundary - timedelta(hours=5))
+                self.assertEqual(before["five_hour_reset"], boundary)
+                self.assertEqual(after["five_hour_start"], boundary)
+                self.assertEqual(after["five_hour_reset"], boundary + timedelta(hours=5))
+
     def test_a_week_starts_on_monday_in_that_timezone(self):
         w = allowance.windows(NOW)                                                          # a Saturday
         self.assertEqual(w["week_start"], datetime(2026, 11, 15, 18, 30, tzinfo=UTC))       # Monday 16 Nov 00:00 Kolkata
@@ -76,9 +87,35 @@ class TheCheckedReserve(Allowance):
             self.reserve(f"q{i}")                                                 # Free: 400 points a day
         with self.assertRaises(db.LedgerLimitReached) as caught:
             self.reserve("q4")
-        self.assertEqual(caught.exception.key, "credits_per_day")
+        self.assertEqual(caught.exception.key, "credits_per_5_hours")
         self.assertEqual((caught.exception.used, caught.exception.limit), (400, 400))
         self.assertEqual(self.ledger_rows(), 4, "a refused request leaves nothing reserved")
+
+    def test_five_hour_credits_reset_without_resetting_weekly_credits(self):
+        reset = datetime(2026, 11, 21, 13, 0, tzinfo=UTC)
+        self.finished_question("spent", now=reset - timedelta(seconds=1), credits=400)
+        with self.assertRaises(db.LedgerLimitReached) as caught:
+            self.reserve("before", now=reset - timedelta(microseconds=1))
+        self.assertEqual(caught.exception.key, "credits_per_5_hours")
+        self.assertEqual(self.reserve("after", now=reset)["reserved_credits"], 100)
+        self.assertEqual(db.ledger_balance(self.a, allowance.windows(reset)["week_start"])["credits"], 500)
+
+    def test_admin_reset_does_not_carry_previous_block_credit_into_the_current_block(self):
+        now = datetime.now(UTC)
+        block = now - timedelta(hours=1)
+        day = now - timedelta(hours=4)
+        week = now - timedelta(days=1)
+        self.finished_question("previous-block", now=block - timedelta(minutes=1), credits=300)
+        self.finished_question("current-block", now=block + timedelta(minutes=1), credits=100)
+
+        with patch.object(allowance, "windows", return_value={
+            "five_hour_start": block, "day_start": day, "week_start": week,
+        }):
+            balances = db.ledger_reset_allowance(self.a, actor=self.a, reason="approved reset", key="reset")
+
+        self.assertEqual(balances["today"]["question"], 2)
+        self.assertEqual(db.ledger_balance(self.a, block)["credits"], 0)
+        self.assertEqual(db.ledger_balance(self.a, week)["credits"], 0)
 
     def test_the_weekly_window_blocks_when_the_day_is_not_full(self):
         for day in (2, 1):                                                        # 800 a week on Free: spend 800 on two earlier days, oldest first
@@ -232,7 +269,7 @@ class TheShrinkToFit(Allowance):
         self.reserve("used", credits=370)
         with self.assertRaises(db.LedgerLimitReached) as caught:
             self.reserve("last", credits=250, min_credits=40)
-        self.assertEqual((caught.exception.key, caught.exception.used, caught.exception.limit), ("credits_per_day", 370, 400))
+        self.assertEqual((caught.exception.key, caught.exception.used, caught.exception.limit), ("credits_per_5_hours", 370, 400))
         self.assertEqual(self.ledger_rows(), 1)
 
     def test_a_request_that_fits_is_not_shrunk(self):

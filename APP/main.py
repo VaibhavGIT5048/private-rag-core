@@ -20,7 +20,7 @@ from uuid import uuid4
 import openai
 import structlog
 import uvicorn
-from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile, WebSocket
 from fastapi import Path as PathParam
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.encoders import jsonable_encoder
@@ -38,7 +38,7 @@ from APP.security import environment as environment_guard
 from APP.parsers import ooxml_guard
 from APP.accounts import email_policy, presence, usage
 from APP.ops.health import DependencyMonitor
-from APP import catalog_api, orgs_api
+from APP import catalog_api, org_live, orgs_api
 from APP.accounts import allowance, authz, entitlements
 from APP.ai import azure_cost, credits, embedding_meter, gateway, meter
 from APP.accounts.authz import authorized
@@ -400,16 +400,17 @@ def _refusal_parts(refused: "gateway.Refused", workspace_id: str, now: datetime 
     now = now or datetime.now(timezone.utc)
     windows = allowance.windows(now)
     wait = max(0, int(refused.retry_after_seconds or 0))
-    if refused.key in ("credits_per_day", "uploads_per_day", "questions_per_document", "azure_daily_budget"):
+    if refused.key in allowance.CREDIT_RESET:
+        resets = windows[allowance.CREDIT_RESET[refused.key]]
+    elif refused.key in ("credits_per_day", "uploads_per_day", "questions_per_document", "azure_daily_budget"):
         resets = windows["day_reset"]
-    elif refused.key == "credits_per_week":
-        resets = windows["week_reset"]
     elif wait:
         resets = now + timedelta(seconds=wait)
     else:
         resets = None                                   # nothing resets: delete something, wait for the other attempt, or upgrade
     local = resets.astimezone(allowance.zone()) if resets else None
     detail = {
+        allowance.FIVE_HOUR_CREDIT_LIMIT: f"You've reached your 5-hour question limit. It resets at {local:%H:%M}." if local else "",
         "credits_per_day": f"You've reached today's question limit. It resets at {local:%H:%M}." if local else "",
         "credits_per_week": f"You've reached this week's question limit. It resets on {local:%A} at {local:%H:%M}." if local else "",
         "questions_per_hour": f"You've asked {refused.limit} questions per hour, the most your plan allows. Try again in {max(1, -(-wait // 60))} min.",
@@ -552,6 +553,14 @@ def _answer_metered(manager, call, answer, *args, byo: bool = False, repeat=None
     return response
 
 
+def get_service(request: Request) -> RAGService:
+    service = getattr(request.app.state, "rag_service", None)
+    if service is None:
+        service = RAGService()
+        request.app.state.rag_service = service
+        request.app.state.collection_exists = service.collection_exists()
+    return service
+
 def create_app() -> FastAPI:
     api_docs = os.getenv("ENABLE_API_DOCS", "").strip().lower() in ("1", "true", "yes")
     app = FastAPI(
@@ -568,6 +577,10 @@ def create_app() -> FastAPI:
         for origin in os.getenv("CORS_ALLOWED_ORIGINS", DEFAULT_CORS_ORIGINS).split(",")
         if origin.strip()
     ]
+
+    @app.websocket("/ws/orgs")
+    async def organization_live(socket: WebSocket):
+        await org_live.socket_session(socket, allowed_origins)
 
     app.state.limiter = limiter
     app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
@@ -718,14 +731,6 @@ def create_app() -> FastAPI:
             status_code=500,
             content={"detail": "Internal server error", "request_id": request_id},
         )
-
-    def get_service(request: Request) -> RAGService:
-        service = getattr(request.app.state, "rag_service", None)
-        if service is None:
-            service = RAGService()
-            request.app.state.rag_service = service
-            request.app.state.collection_exists = service.collection_exists()
-        return service
 
     def _health_snapshot(request: Request) -> HealthStatus:
         # Reads cached probe results only — never calls a dependency, so this

@@ -326,7 +326,7 @@ class UsageLimitsTest(Isolated):
             self.spend()
         with self.assertRaises(gateway.Refused) as caught:
             self.spend()
-        self.assertEqual(caught.exception.key, "credits_per_day")
+        self.assertEqual(caught.exception.key, "credits_per_5_hours")
 
     def test_daily_limit_across_everyone(self):
         from datetime import datetime, timedelta, timezone
@@ -428,8 +428,8 @@ class UsageApiTest(Isolated):
             self.assertEqual(self.ask().status_code, 200)
         response = self.ask()
         self.assertEqual(response.status_code, 429)
-        self.assertIn("today's question limit", response.json()["detail"])
-        self.assertEqual(response.headers["X-Citely-Limit"], "credits_per_day")
+        self.assertIn("your 5-hour question limit", response.json()["detail"])
+        self.assertEqual(response.headers["X-Citely-Limit"], "credits_per_5_hours")
         self.assertEqual(self.service.answer.call_count, 4)
 
     def test_a_question_that_fails_does_not_count(self):

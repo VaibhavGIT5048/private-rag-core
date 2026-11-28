@@ -114,7 +114,7 @@ const clockText=s=>s>=3600?`${Math.floor(s/3600)}:${String(Math.floor(s/60)%60).
 const WAIT_TEXT={questions_per_hour:'Too many questions this hour.',concurrent:'Too many questions are being answered at once.'};
 function resetPhrase(iso){if(!iso)return '';const ms=Date.parse(iso)-Date.now();if(!(ms>0))return 'soon';const h=ms/3600000;
  return h<1?`in ${Math.max(1,Math.ceil(ms/60000))} min`:h<24?`in ${Math.round(h)}h`:'on '+new Date(iso).toLocaleDateString('en-GB',{weekday:'long'})}
-const questionFull=(k,r)=>`You've reached ${k==='day'?"today's":"this week's"} question limit.${r.resets_at?` It resets ${resetPhrase(r.resets_at)}.`:''}`;
+const questionFull=(k,r)=>`You've reached ${k==='five_hour'?'your 5-hour':k==='day'?"today's":"this week's"} question limit.${r.resets_at?` It resets ${resetPhrase(r.resets_at)}.`:''}`;
 const docsFull=d=>`You have ${d.documents.limit} documents. Delete one to add another, or see Plus (coming soon).`;
 function questionBlock(){
  if(gate.state==='cooldown')return {text:(WAIT_TEXT[gate.key]||'Too many requests.')+' Try again soon.'};
@@ -122,7 +122,8 @@ function questionBlock(){
  return null}
 function paidQuestionLimit(){
  if(gate.state==='quota')return gate.text;
- for(const k of ['day','week']){const r=allow.data?.questions?.[k];if(r&&r.used_percent>=100)return questionFull(k,r)}
+ const q=allow.data?.questions;
+ for(const k of [q?.five_hour?'five_hour':'day','week']){const r=q?.[k];if(r&&r.used_percent>=100)return questionFull(k,r)}
  return null}
 function uploadBlock(d=allow.data){if(!d)return null;const full=a=>a&&a.limit!=null&&a.used>=a.limit;
  if(full(d.documents))return {text:docsFull(d)};
@@ -133,7 +134,7 @@ const blockOf=kind=>kind==='questions'?questionBlock():uploadBlock();
 // One handler for what a limit refusal does to a question (the box and the words), for every limit_key of docs/EPIC3-3.2-API.md.
 function refuseQuestion(e,where,partial){const r=e.refusal,key=r.limitKey,wait=r.retryAfterSeconds,at=r.resetsAt?Date.parse(r.resetsAt):wait>0?Date.now()+wait*1000:NaN;notice='';
  if((key==='questions_per_hour'||key==='concurrent')&&wait>0)setGate({state:'cooldown',key,until:Date.now()+wait*1000});
- else if(['credits_per_day','credits_per_week','azure_daily_budget','azure_monthly_budget','azure_unavailable'].includes(key))setGate({state:'quota',text:e.detail,until:isNaN(at)?null:at});
+ else if(['credits_per_5_hours','credits_per_day','credits_per_week','azure_daily_budget','azure_monthly_budget','azure_unavailable'].includes(key))setGate({state:'quota',text:e.detail,until:isNaN(at)?null:at});
  else if(['workspace_suspended','workspace_closed'].includes(key))setGate({state:'locked',text:e.detail,until:isNaN(at)?null:at});
  else notice=key==='in_progress'?'This question is still being answered. Wait for the answer, then ask again.':e.detail;   // questions_per_document and any key the page does not know yet
  stopped=partial?{where,text:partial,detail:e.detail}:null}
@@ -389,7 +390,9 @@ function allowRows(d){const rows=[],q=d.questions||{};
  const pctRow=(k,label,noun)=>{const m=q[k];if(!m)return;const pct=m.used_percent,st=pct>=100?'full':pct>=80?'warn':'ok',when=resetPhrase(m.resets_at);
   rows.push({label,st,pct,num:`<strong>${pct}%</strong><span>used</span>`,sub:`Questions${when?' · resets '+when:''}`,
    hint:st==='full'?questionFull(k,m):st==='warn'?`Close to ${noun} question limit.${when?' It resets '+when+'.':''}`:''})};
- pctRow('day','Today',"today's");pctRow('week','This week',"this week's");
+ if(q.five_hour)pctRow('five_hour','5-hour limit','your 5-hour');
+ else pctRow('day','Today',"today's");
+ pctRow('week','This week',"this week's");
  const held=(label,used,limit,fmt,note,warn,full)=>{if(limit==null)return;const pct=limit<=0?100:Math.min(100,Math.floor(used/limit*100)),st=pct>=100?'full':pct>=80?'warn':'ok',left=Math.max(0,limit-used);
   rows.push({label,st,pct,num:`<strong>${fmt(used)}</strong><span>of ${fmt(limit)}</span>`,sub:`${fmt(left)} left · ${note}`,hint:st==='full'?full:st==='warn'?warn(left):''})};
  held('Documents',d.documents.used,d.documents.limit,nf,'Delete one to free a place',l=>`${l} more ${l===1?'document':'documents'} allowed on ${d.plan.name}.`,docsFull(d));
@@ -712,7 +715,7 @@ function qWhyHTML(){const wrap=(c,i,t)=>`<p class="q-why${c?' exhausted':''}" id
  const quota=paidQuestionLimit();if(quota)return wrap(1,'lock',esc(quota)+' Repeat a question to check for a saved answer.');
  if(notice)return wrap(0,'info',esc(notice));
  const d=allow.data,q=d?.questions;
- if(d)return wrap(0,'',[q?.day&&`Today ${q.day.used_percent}% used`,q?.week&&`This week ${q.week.used_percent}% used`].filter(Boolean).map(esc).join(' · '));
+ if(d)return wrap(0,'',[q?.five_hour?`5-hour limit ${q.five_hour.used_percent}% used`:q?.day&&`Today ${q.day.used_percent}% used`,q?.week&&`This week ${q.week.used_percent}% used`].filter(Boolean).map(esc).join(' · '));
  return wrap(0,'',allow.phase==='unknown'?esc(USAGE_UNKNOWN):'')}
 // An answer that a limit cut short: the text so far, marked incomplete, and one line saying what happened. Nothing is saved.
 function stoppedHTML(){if(!stopped||stopped.where!==workKey())return '';
@@ -1160,16 +1163,71 @@ async function keepCitations(){
  }finally{annotationBusy=false;render()}
 }
 
-async function captureHighlight(){
- if(!highlightTool||annotationBusy||!annotationsReady)return;const selection=window.getSelection();if(!selection||selection.isCollapsed||!selection.rangeCount)return;
- const range=selection.getRangeAt(0),node=range.startContainer.nodeType===1?range.startContainer:range.startContainer.parentElement,container=node.closest('[data-page-text]');
- const originalHost=node.closest('[data-original-host]');if(originalHost)return captureOriginalHighlight(originalHost.dataset.documentId,range,selection);
- if(!container||!$('#paper-viewport').contains(container)){notifyStatus('Select text within one page.');return}
- const offsets=R.rangeToPageOffsets(container,range),id=container.dataset.documentId,pageNumber=Number(container.dataset.pageNumber),page=pageFor(id,pageNumber);
- if(!page?.extraction_version){notifyStatus('This page has no stable extraction version. Reload the reader before highlighting.');return}
- if(!offsets||page.text.slice(offsets.start,offsets.end)!==offsets.quote){notifyStatus('Select a continuous range within one page. Cross-page selections cannot be saved.');return}
- annotationBusy=true;notifyStatus('Saving highlight…');
- try{await addHighlight({document_id:id,workspace_id:currentSpace,kind:'manual-highlight',page_number:pageNumber,quote:offsets.quote,page_char_start:offsets.start,page_char_end:offsets.end,extraction_version:page.extraction_version});selection.removeAllRanges();annotationBusy=false;notifyStatus('Highlight saved.');render()}catch(e){notifyStatus('Highlight not saved: '+e.message+' Select the passage again to retry.')}finally{annotationBusy=false;$$('[data-delete-annotation]').forEach(b=>b.disabled=false)}
+async function captureHighlight(event){
+ if(!highlightTool||annotationBusy||!annotationsReady)return;
+ const selection=window.getSelection();
+ if(!selection||selection.isCollapsed||!selection.rangeCount)return;
+ const range=selection.getRangeAt(0);
+ const node=range.startContainer.nodeType===1?range.startContainer:range.startContainer.parentElement;
+ const originalHost=node.closest('[data-original-host]');
+ const container=node.closest('[data-page-text]');
+ if(event instanceof PointerEvent && !(originalHost||container)?.contains(event.target))return;
+ if(originalHost)return captureOriginalHighlight(originalHost.dataset.documentId,range,selection);
+ if(!container||!$('#paper-viewport').contains(container)){
+  notifyStatus('Select text within one page.');
+  return;
+ }
+ const offsets=R.rangeToPageOffsets(container,range);
+ const id=container.dataset.documentId, pageNumber=Number(container.dataset.pageNumber);
+ const page=pageFor(id,pageNumber);
+ if(!page?.extraction_version){
+  notifyStatus('This page has no stable extraction version. Reload the reader before highlighting.');
+  return;
+ }
+ if(!offsets||page.text.slice(offsets.start,offsets.end)!==offsets.quote){
+  notifyStatus('Select a continuous range within one page. Cross-page selections cannot be saved.');
+  return;
+ }
+ if([...offsets.quote.trim()].length<2)return;
+
+ // Extraction uses blank lines between paragraphs and single line breaks within a paragraph.
+ const paragraphs=[];
+ const separator=/\r?\n[ \t]*\r?\n(?:[ \t]*\r?\n)*/g;
+ let start=offsets.start;
+ for(const match of page.text.matchAll(separator)){
+  if(match.index>=offsets.end)break;
+  const end=match.index+match[0].length;
+  if(end<=start)continue;
+  if(start<match.index)paragraphs.push([start,match.index]);
+  start=end;
+ }
+ if(start<offsets.end)paragraphs.push([start,offsets.end]);
+
+ const workspace=currentSpace;
+ let saved=0;
+ annotationBusy=true;
+ notifyStatus('Saving highlight…');
+ try{
+  for(const [from,to] of paragraphs){
+   const quote=page.text.slice(from,to);
+   if(!quote.trim())continue;
+   const added=await addHighlight({
+    document_id:id,workspace_id:workspace,kind:'manual-highlight',
+    page_number:pageNumber,quote,page_char_start:from,page_char_end:to,
+    extraction_version:page.extraction_version,
+   });
+   if(added)saved++;
+  }
+  selection.removeAllRanges();
+  notifyStatus('Highlight saved.');
+ }catch(e){
+  const message=saved?'Some highlights were saved. The rest could not be saved: ':'Highlight not saved: ';
+  notifyStatus(message+e.message+' Select the passage again to retry.');
+ }finally{
+  annotationBusy=false;
+  if(saved)render();
+  $$('[data-delete-annotation]').forEach(button=>button.disabled=false);
+ }
 }
 
 function workspacePicker(){modal('Organizations & workspaces',`<p class="modal-description">A separate place for each kind of work.</p><div class="workspace-list">${catalog.orgs.map(o=>`<section><header><strong>${esc(o.name)}</strong><button class="text-button" data-newspace="${o.id}">+ Workspace</button></header>${o.spaces.map(w=>`<button class="workspace-option ${w.id===currentSpace?'chosen':''}" data-switch="${w.id}"><span>${ico('folder')}${esc(w.name)}</span><small>${w.docs.length} files ${w.id===currentSpace?'✓':''}</small></button>`).join('')}</section>`).join('')}</div><button class="button" id="create-org">+ Create organization</button><button class="button" id="account-signout">Sign out</button>`);$$('[data-switch]').forEach(b=>b.onclick=()=>{if(b.dataset.switch!==currentSpace){setGate({state:'open'});notice='';stopped=null;uploadBatch=null;setAllow({type:'switch'});queueMicrotask(()=>void refreshUsage())}currentSpace=b.dataset.switch;personalLibraryUI.folderId=null;personalLibraryUI.selection.clear();personalLibraryUI.query='';$('#modal').close();render()});$$('[data-newspace]').forEach(b=>b.onclick=()=>workspaceForm('create',b.dataset.newspace));$('#create-org').onclick=()=>workspaceForm('org');$('#account-signout').onclick=()=>window.CitelyAPI.logout()}

@@ -127,18 +127,24 @@ class JobStore:
         return Job.from_row(row)
 
     def mark(self, job_id: str, status: str, *, result: dict | None = None, error: str | None = None) -> bool:
-        """Moves a job along TRANSITIONS. False (and nothing changes) when the job is not in a status `status` may
-        come from: unknown, already finished, or moved by someone else first."""
-        sources = TRANSITIONS.get(status, ())
-        if not sources:                         # nothing ever moves back to queued
-            return False
-        marks = ", ".join("?" for _ in sources)
         with db._connect() as conn:
-            moved = conn.execute(
-                f"UPDATE ingest_jobs SET status = ?, result = COALESCE(?, result), error = COALESCE(?, error), updated_at = ? "
-                f"WHERE id = ? AND status IN ({marks})",
-                (status, json.dumps(result) if result is not None else None, error, time.time(), job_id, *sources)).rowcount
-        return moved == 1
+            return move_in(conn, "ingest_jobs", job_id, status, result=result, error=error)
+
+
+def move_in(conn, table: str, job_id: str, status: str, *, result: dict | None = None, error: str | None = None) -> bool:
+    """The existing job transitions apply to both document ingestion and organization exports."""
+    if table not in {"ingest_jobs", "org_exports"}:
+        raise ValueError("Unknown job table")
+    sources = TRANSITIONS.get(status, ())
+    if not sources:
+        return False
+    marks = ", ".join("?" for _ in sources)
+    moved = conn.execute(
+        f"UPDATE {table} SET status = ?, result = COALESCE(?, result), error = COALESCE(?, error), updated_at = ? "
+        f"WHERE id = ? AND status IN ({marks})",
+        (status, json.dumps(result) if result is not None else None, error, time.time(), job_id, *sources),
+    ).rowcount
+    return moved == 1
 
 
 def _fail_and_refund(row) -> bool:

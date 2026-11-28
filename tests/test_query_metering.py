@@ -221,18 +221,18 @@ class TheAllowanceRefuses(Metering):
         body = self.body()
         r = self.ask(body=body)
         self.assertEqual(r.status_code, 429)
-        reset = allowance.windows()["day_reset"]
-        self.assertEqual(r.headers["X-Citely-Limit"], "credits_per_day")
+        reset = allowance.windows()["five_hour_reset"]
+        self.assertEqual(r.headers["X-Citely-Limit"], "credits_per_5_hours")
         self.assertEqual(int(r.headers["Retry-After"]), r.json()["retry_after_seconds"])
         self.assertGreater(int(r.headers["Retry-After"]), 0)
         self.assertEqual(set(r.json()), {"detail", "limit_key", "retry_after_seconds", "resets_at", "plan"})
-        self.assertEqual((r.json()["limit_key"], r.json()["plan"]), ("credits_per_day", "free"))
+        self.assertEqual((r.json()["limit_key"], r.json()["plan"]), ("credits_per_5_hours", "free"))
         self.assertEqual(r.json()["resets_at"], reset.strftime("%Y-%m-%dT%H:%M:%SZ"))
-        self.assertIn("today's question limit", r.json()["detail"])
+        self.assertIn("your 5-hour question limit", r.json()["detail"])
         self.assertEqual(self.reserved(), [])
         self.assertEqual((len(self.questions()), self.service.answer.call_count, self.charged()), (4, 4, 400))
         again = self.ask(body=body)                                          # the claim was freed: the same refusal, not "busy"
-        self.assertEqual((again.status_code, again.json()["limit_key"]), (429, "credits_per_day"))
+        self.assertEqual((again.status_code, again.json()["limit_key"]), (429, "credits_per_5_hours"))
         self.assertEqual(usage.snapshot(self.member)["questions"]["used"], 4, "the old counter's use was given back too")
 
     def test_the_week_window_refuses_with_its_own_key_and_reset(self):
@@ -268,7 +268,7 @@ class TheAllowanceRefuses(Metering):
         r = self.ask("/query/stream")
         self.assertEqual(r.status_code, 429)
         self.assertTrue(r.headers["content-type"].startswith("application/json"))
-        self.assertEqual(r.headers["X-Citely-Limit"], "credits_per_day")
+        self.assertEqual(r.headers["X-Citely-Limit"], "credits_per_5_hours")
         self.assertEqual(set(r.json()), {"detail", "limit_key", "retry_after_seconds", "resets_at", "plan"})
         self.assertEqual((self.service.answer.call_count, self.reserved()), (0, []))
 
@@ -360,7 +360,7 @@ class TheBilledWorkspaceIsTheAuthorizedOne(Metering):
     def test_the_refusal_names_the_team_plan(self):
         self.spend(2000, workspace=TEAM)
         r = self.ask(user=self.frank, headers={"X-Citely-Workspace": TEAM}, document_id=self.team_doc)
-        self.assertEqual((r.status_code, r.json()["plan"], r.json()["limit_key"]), (429, "team", "credits_per_day"))
+        self.assertEqual((r.status_code, r.json()["plan"], r.json()["limit_key"]), (429, "team", "credits_per_5_hours"))
 
     def test_a_workspace_the_user_is_not_in_is_refused_before_anything_is_billed(self):
         r = self.ask(user=self.member, headers={"X-Citely-Workspace": TEAM})

@@ -65,6 +65,26 @@ GATED = {
     "org_invitations": "false",
     # Who opened which organization file: the owner reads it through a named function; a request never does.
     "document_views": "false",
+    "org_warning_outbox": "false",
+    "org_exports": f"owner_id = {_ACTING} AND owner_id = current_setting('app.tenant_id', true)",
+    "org_highlights": (
+        "tenant_id = current_setting('app.tenant_id', true) AND "
+        "EXISTS (SELECT 1 FROM memberships m JOIN workspaces w ON w.id = m.workspace_id "
+        f"WHERE m.workspace_id = org_highlights.tenant_id AND m.user_id = {_ACTING} "
+        "AND m.state = 'active' AND w.kind = 'org' AND w.state = 'active')"
+    ),
+    "org_note_revisions": (
+        "tenant_id = current_setting('app.tenant_id', true) AND "
+        "EXISTS (SELECT 1 FROM memberships m JOIN workspaces w ON w.id = m.workspace_id "
+        f"WHERE m.workspace_id = org_note_revisions.tenant_id AND m.user_id = {_ACTING} "
+        "AND m.state = 'active' AND m.role IN ('owner', 'content_manager') AND w.kind = 'org' AND w.state = 'active')"
+    ),
+    "org_messages": (
+        "tenant_id = current_setting('app.tenant_id', true) AND "
+        "EXISTS (SELECT 1 FROM memberships m JOIN workspaces w ON w.id = m.workspace_id "
+        f"WHERE m.workspace_id = org_messages.tenant_id AND m.user_id = {_ACTING} "
+        "AND m.state = 'active' AND m.role IN ('owner', 'content_manager') AND w.kind = 'org' AND w.state = 'active')"
+    ),
 }
 TABLES = (*OWNED, *CHILD, *GATED)
 # Named by user but read before anyone is logged in (sign-in, codes, resets) or by the admin pages, so they

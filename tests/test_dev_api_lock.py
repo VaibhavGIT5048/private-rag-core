@@ -39,6 +39,14 @@ class DevLockTests(unittest.TestCase):
         self.assertIn("not path_regexp ^/(health|ready)$", out)      # the deploy check and monitors
         self.assertIn("not method OPTIONS", out)           # a preflight cannot carry the header
 
+    def test_the_only_unkeyed_upgrade_matches_method_path_and_headers(self):
+        out = block("dev", KEY).stdout
+        self.assertIn("not {\n\t\t\tmethod GET", out)
+        self.assertIn("vars {http.request.uri} /ws/orgs", out)
+        self.assertIn("header_regexp live_upgrade Upgrade", out)
+        self.assertIn("header_regexp live_connection Connection", out)
+        self.assertNotIn("/ws/orgs", block("prod").stdout)
+
     def test_the_key_appears_once_and_the_block_still_proxies_with_streaming(self):
         out = block("dev", KEY).stdout
         self.assertEqual(out.count(KEY), 1)

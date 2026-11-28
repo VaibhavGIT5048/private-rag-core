@@ -48,6 +48,24 @@ test.describe('the allowance panel', () => {
     await expect(page.locator('.usage-note')).toHaveCount(0);               // no legacy "Usage unknown" note beside the new panel
   });
 
+  test('the fixed five-hour meter and its refusal use the server window', async ({page}) => {
+    const fiveHour = {used_percent: 38, resets_at: inHours(4)};
+    const detail = "You've reached your 5-hour question limit. It resets at 18:30.";
+    await mockApi(page, {
+      allowance: allowance({questions: {day: fiveHour, five_hour: fiveHour, week: {used_percent: 55}}}),
+      queryRefusal: {body: refusal('credits_per_5_hours', detail, {
+        retry_after_seconds: 120, resets_at: fiveHour.resets_at,
+      })},
+    });
+    await page.goto('studio.html?space=org');
+    await expect(rowOf(page, '5-hour limit')).toContainText('38%');
+    await expect(rowOf(page, 'Today')).toHaveCount(0);
+    await expect(rowOf(page, 'This week')).toContainText('55%');
+    await openDoc(page);
+    await ask(page);
+    await expect(page.locator('#q-why')).toContainText(detail);
+  });
+
   test('80% or more turns the row amber with a hint; 100% turns it to the reached state', async ({page}) => {
     await mockApi(page, {allowance: allowance({questions: {day: {used_percent: 84, resets_at: inHours(9)}, week: {used_percent: 55, resets_at: inHours(72)}}, documents: {used: 9, limit: 10}})});
     await page.goto('studio.html?space=org');

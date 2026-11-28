@@ -49,6 +49,17 @@ drift quietly. What the code cannot show (a provider's own retention) is marked 
    workspace allowance endpoint returns the caller's own usage percentages and resource totals. The admin ledger endpoint
    returns aggregate units, token counts, points and estimated costs to the site admin.
 
+## Organization document chat
+
+An active owner or editor reads and posts chat through HTTP scoped to the organization and ready document. The transaction assigns the document sequence and uses the authenticated author and client message ID
+to recognize retries. A committed message is published to a Redis channel scoped to that document. Clients
+can read missed messages from PostgreSQL using the last sequence they have seen.
+
+The authorized HTTP route issues a 30-second live ticket. Redis stores its hash, the organization and
+document scope, and the issuing session's digest, version and expiry. The WebSocket consumes the ticket once
+and checks the current session, account, membership and document before giving access. Redis also stores
+short-lived presence IDs and typing limits. Neither signal writes a message or counts as document activity.
+
 ## Upgrade feedback
 
 The signed-in workspace sends the submission ID and feedback to the server. The server stores an Activity event once per
@@ -140,6 +151,7 @@ PostgreSQL, one database per environment on the VM. Every row below is keyed by 
 | `alert_marks` | One row per alert email already claimed (the kind, such as `spend_spike`, and the clock hour or budget window), so one email is sent per kind per hour; deleted after 7 days. No person, no address, no text. Written only by the server |
 | `org_invitations` | One row per invitation to a personal organization: the organization, the invited email address (as typed and canonical), the role offered, who invited, its state (issued, accepted, expired, revoked) and times. No token: the invited person finds it by their own verified email. Nobody's request reads it; named functions in the server do. Deleted with the organization |
 | `document_views` | Who opened which file of a personal organization and when (one row per file and person, moved forward at most once a minute): the owner's "last viewed". No text. Only the owner is sent it. First-page thumbnail requests leave it unchanged. Deleted with the file or the organization |
+| `org_messages` | Shared chat text, document, organization, per-message cursor, optional retry key and author reference. Active owners and editors read through the organization scope. Writes require service access. Author references are cleared on account deletion. Rows are deleted with the document or organization. |
 | `evidence_files` | One row per document with page images |
 | `evidence_regions` | Page regions and their saved image paths |
 | `evidence_inventoried` | Which documents had their pictures inventoried (a marker, no content) |

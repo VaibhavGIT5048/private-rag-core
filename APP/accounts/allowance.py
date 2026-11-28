@@ -1,6 +1,6 @@
 """The allowance a workspace may spend right now (Epic 03, story 3.2, T3.2.3; docs/EPIC3-3.2-PLAN.md section 9).
 
-Questions are metered in credit points (100 = one average question) over a DAY window and a WEEK window; uploads have an optional
+Questions are metered in credit points (100 = one average question) over a fixed five-hour window and a calendar week; uploads have an optional
 per-day count. This module turns a workspace's entitlements into the limits `db.ledger_reserve` checks, and computes the windows
 in ONE timezone (QUOTA_TIMEZONE, as the old counter did) so no meter runs on another clock. It reads entitlements on every call
 (nothing is cached), so a plan change or an override applies to the very next request."""
@@ -14,6 +14,12 @@ from APP import db
 from APP.accounts import entitlements
 
 UTC = timezone.utc
+FIVE_HOUR_PERIOD = timedelta(hours=5)
+FIVE_HOUR_ANCHOR = datetime(1970, 1, 1, tzinfo=UTC)
+FIVE_HOUR_CREDIT_LIMIT = "credits_per_5_hours"
+# Preserve the persisted key for existing plans, overrides and rollback.
+SHORT_CREDIT_PLAN_KEY = "credits_per_day"
+CREDIT_RESET = {FIVE_HOUR_CREDIT_LIMIT: "five_hour_reset", "credits_per_week": "week_reset"}
 LEGACY_QUESTION_POINTS = 100
 MAX_UNANSWERED_REFUNDS = 5
 SITE_DAILY_LIMITS = {"question": 1000, "upload": 10}
@@ -40,8 +46,11 @@ def zone() -> ZoneInfo:
 
 
 def windows(now: datetime | None = None) -> dict:
-    """Start and reset instants (UTC, timezone-aware) of the current day and week: a day runs from local midnight to the next local
-    midnight, a week from Monday local midnight to the next Monday. The boundary instant belongs to the new window."""
+    """Return the fixed credit block and the local calendar day and week as UTC instants.
+
+    Five-hour blocks use one UTC anchor for all workspaces. The calendar day
+    still controls daily budgets and other daily limits.
+    """
     now = now or datetime.now(UTC)
     if now.tzinfo is None:
         raise ValueError("now must be timezone-aware")
@@ -53,8 +62,13 @@ def windows(now: datetime | None = None) -> dict:
     def midnight(d) -> datetime:                       # local midnight of a calendar date, as a UTC instant (daylight saving safe)
         return datetime(d.year, d.month, d.day, tzinfo=tz).astimezone(UTC)
 
-    return {"day_start": midnight(day), "day_reset": midnight(day + timedelta(days=1)),
-            "week_start": midnight(monday), "week_reset": midnight(monday + timedelta(days=7))}
+    block = (now - FIVE_HOUR_ANCHOR) // FIVE_HOUR_PERIOD
+    block_start = FIVE_HOUR_ANCHOR + block * FIVE_HOUR_PERIOD
+    return {
+        "five_hour_start": block_start, "five_hour_reset": block_start + FIVE_HOUR_PERIOD,
+        "day_start": midnight(day), "day_reset": midnight(day + timedelta(days=1)),
+        "week_start": midnight(monday), "week_reset": midnight(monday + timedelta(days=7)),
+    }
 
 
 def limits_for(workspace_id: str, feature: str, now: datetime | None = None, *, rates: bool = False, document_ids: tuple = ()) -> list:
@@ -63,15 +77,17 @@ def limits_for(workspace_id: str, feature: str, now: datetime | None = None, *, 
     rolling hour, and questions per named document today. The gateway always requests these caps."""
     now = now or datetime.now(UTC)
     values, w = entitlements.effective(workspace_id), windows(now)
-    # In an organization every member has their own daily and hourly windows (the plan's numbers are per member), so one member
-    # cannot use up the group's day. A personal workspace has one person, so its limits are unchanged.
+    # Organization members each spend from their own plan credit amount.
     each = db.workspace_kind(workspace_id) == "org"
-    out = [db.LedgerLimit("credits_per_day", "credits", values["credits_per_day"], w["day_start"], per_member=each),
+    out = [db.LedgerLimit(FIVE_HOUR_CREDIT_LIMIT, "credits", values[SHORT_CREDIT_PLAN_KEY], w["five_hour_start"], per_member=each),
            db.LedgerLimit("credits_per_week", "credits", values["credits_per_week"], w["week_start"], per_member=each)]
     if feature == "upload":
         out.append(db.LedgerLimit("uploads_per_day", "units", values["uploads_per_day"], w["day_start"], "upload", per_member=each))
     if rates and feature == "question":
-        out.append(db.LedgerLimit("concurrent", "concurrent", values["max_concurrent_ai"], now, "question"))
+        if each:
+            out.append(db.LedgerLimit("concurrent", "concurrent", 1, now, "question", per_member=True))
+        concurrent_cap = values["members"] if each else values["max_concurrent_ai"]
+        out.append(db.LedgerLimit("concurrent", "concurrent", concurrent_cap, now, "question"))
         out.append(db.LedgerLimit("questions_per_hour", "units", values["questions_per_hour"], now - timedelta(hours=1), "question",
                                   window_seconds=3600, per_member=each))
         if document_ids:
@@ -95,7 +111,7 @@ def _utc(when: datetime) -> str:
 
 
 def snapshot(workspace_id: str, now: datetime | None = None, *, user_id: str | None = None) -> dict:
-    """What GET /workspace/allowance returns (docs/EPIC3-3.2-API.md): the workspace, its plan, the day and week question meters as
+    """What GET /workspace/allowance returns (docs/EPIC3-3.2-API.md): the workspace, its plan, the five-hour and weekly question meters as
     whole percentages (rounded down, 0 to 100; None when the plan has no limit), what it holds against its limits, and storage in
     whole megabytes (rounded up). Read-only: derived from the ledger and entitlements on every call. Call inside the request's workspace binding."""
     now = now or datetime.now(UTC)
@@ -111,12 +127,13 @@ def snapshot(workspace_id: str, now: datetime | None = None, *, user_id: str | N
 
     def meters(*, member_id: str | None = None, seats: int = 1) -> dict:
         result = {}
-        for period in ("day", "week"):
-            limit = _limit(values, f"credits_per_{period}")
+        for period, key in (("five_hour", SHORT_CREDIT_PLAN_KEY), ("week", "credits_per_week")):
+            limit = _limit(values, key)
             capacity = None if limit is None else limit * seats
             used = db.ledger_balance(workspace_id, w[f"{period}_start"], user_id=member_id)["credits"]
             result[period] = {"used_percent": _percent(used, capacity), "resets_at": _utc(w[f"{period}_reset"])}
-        return result
+        # Older tabs read the short window via `day`.
+        return {"day": result["five_hour"], **result}
 
     storage_limit = _limit(values, "storage_mb")
     result = {

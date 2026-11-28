@@ -188,7 +188,7 @@ function orgQuestionUsageHTML(rowClass){
   const a=ORG.allow;
   if(a?.scope!=='member'||!a.organization)return '';
   return [['Your questions',a.questions],['Organization questions',a.organization.questions]].flatMap(([label,windows])=>
-    [['today',windows?.day],['this week',windows?.week]].map(([period,meter])=>{
+    [[windows?.five_hour?'5-hour limit':'today',windows?.five_hour||windows?.day],['this week',windows?.week]].map(([period,meter])=>{
       if(!meter)return '';
       const used=meter.used_percent;
       const value=Number.isFinite(used)?used+'%':used===null?'No limit':'';

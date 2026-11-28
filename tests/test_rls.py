@@ -67,7 +67,7 @@ EVERY_TABLE = {
     **{t: "child" for t in ("note_revisions", "evidence_inventoried", "evidence_regions", "evidence_records", "evidence_jobs")},
     **{t: "gated" for t in ("workspaces", "memberships", "denials", "catalog_migration",
                             "plans", "entitlements", "workspace_plans", "model_rates", "ledger_entries", "feedback_notices",
-                            "platform_budget", "platform_switches", "key_rotations", "alert_marks", "org_invitations", "document_views")},
+                            "platform_budget", "platform_switches", "key_rotations", "alert_marks", "org_invitations", "document_views", "org_messages", "org_highlights", "org_note_revisions", "org_exports", "org_warning_outbox")},
     **{t: "identity" for t in ("auth_identities", "otp_codes", "password_reset_tokens", "email_links", "trusted_browsers",
                                "revoked_sessions", "events")},
     **{t: "app" for t in ("users", "access_approvals", "api_requests_daily", "app_settings", "demo_requests", "sample_documents",
@@ -92,6 +92,58 @@ class EveryTableIsClassified(Rls):
                 else:
                     self.assertNotIn(table, rls.TABLES)
                     self.assertNotIn(table, rls.IDENTITY)
+
+
+@needs_server
+class OrganizationChatPolicies(Rls):
+    def setUp(self):
+        super().setUp()
+        with db.as_service():
+            self.org = db.create_org(self.a, "Study Group")
+            db.membership_join(self.org, self.b, "reader", actor=self.a)
+        with db.as_tenant(self.org, self.a):
+            self.document = db.create_document(self.a, "Shared.pdf", pages=1, tenant_id=self.org)
+
+    def insert(self, document=None):
+        with db._connect() as conn:
+            conn.execute(
+                "INSERT INTO org_messages (id, tenant_id, document_id, author_id, client_message_id, body, seq) "
+                "VALUES (?, ?, ?, ?, ?, ?, 1)",
+                ("message-id", self.org, document or self.document, self.a, "client-id", "A shared message"),
+            )
+
+    def test_chat_requires_a_current_editor_or_owner_bound_to_the_organization(self):
+        with db.as_service():
+            self.insert()
+        with db.as_personal(self.b):
+            self.assertEqual(self.ids("SELECT id FROM org_messages"), [])
+        with db.as_tenant(self.org, self.b):
+            self.assertEqual(self.ids("SELECT id FROM org_messages"), [])
+        with db.as_service():
+            db.membership_set_role(self.org, self.b, "editor", actor=self.a)
+        with db.as_tenant(self.org, self.b):
+            self.assertEqual(self.ids("SELECT id FROM org_messages"), ["message-id"])
+        with db.as_service():
+            db.membership_remove(self.org, self.b, actor=self.a)
+        with db.as_tenant(self.org, self.b):
+            self.assertEqual(self.ids("SELECT id FROM org_messages"), [])
+
+    def test_member_cannot_write_without_the_application_service(self):
+        import psycopg
+        with db.as_tenant(self.org, self.a), self.assertRaises(psycopg.errors.InsufficientPrivilege):
+            self.insert()
+
+    def test_service_cannot_attach_another_tenants_document(self):
+        import psycopg
+        with db.as_service(), self.assertRaises(psycopg.errors.ForeignKeyViolation):
+            self.insert(self.doc_b)
+
+    def test_organization_purge_removes_chat(self):
+        with db.as_service():
+            self.insert()
+            db.transition_org(self.org, "close", actor=self.a)
+            self.assertTrue(db.purge_org(self.org, lambda _doc: None))
+            self.assertEqual(self.ids("SELECT id FROM org_messages"), [])
 
 
 @needs_server
