@@ -74,6 +74,17 @@ for module in suite:
         self.assertNotEqual(run.returncode, 0)
         self.assertIn("missing={'test_setup.Test.test_one': 1}", run.stderr)
 
+    def test_context_from_one_module_does_not_leak_into_the_next(self):
+        self.write("shared_context", "from contextvars import ContextVar\n"
+                   "value = ContextVar('fixture', default=None)\n")
+        imports = "import unittest\nfrom shared_context import value\n"
+        self.write("test_a", imports + "class Test(unittest.TestCase):\n"
+                   "    def test_set_value(self): value.set('left behind')\n")
+        self.write("test_b", imports + "class Test(unittest.TestCase):\n"
+                   "    def test_value_is_unset(self): self.assertIsNone(value.get())\n")
+        run = self.run_ci("test*.py")
+        self.assertEqual(run.returncode, 0, run.stderr)
+
     def test_discovery_errors_fail_even_when_running_a_different_module(self):
         self.write("test_broken", "import nonexistent_ci_fixture\n")
         run = self.run_ci("test*.py", "--shard", "1")

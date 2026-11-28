@@ -1,6 +1,7 @@
 """Run the same unittest discovery passes in CI, with module timing and optional sharding."""
 import argparse
 from collections import Counter
+from contextvars import Context
 import json
 from pathlib import Path
 import sys
@@ -89,7 +90,8 @@ def main():
     for module in sorted(selected):
         cases = modules[module]
         start = time.monotonic()
-        result = runner.run(unittest.TestSuite(cases))
+        # Some tests run request workers inline, leaving request-local ContextVars set.
+        result = Context().run(runner.run, unittest.TestSuite(cases))
         elapsed = time.monotonic() - start
         expected = Counter(case.id() for case in cases)
         observed = Counter(result.executed)
