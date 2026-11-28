@@ -197,8 +197,10 @@ jobs:
           CITELY_TEST_DOCKER: '1'
           REDIS_STATE_URL: redis://localhost:6379/0   # rate limits and cooldowns on Redis, as deployed
           CITELY_TEST_REDIS_URL: redis://localhost:6379/1
-        # The second pass runs the pen tests (tests/pentest_*.py), which the default pattern test*.py leaves out.
-        run: python -m unittest discover -s tests && python -m unittest discover -s tests -p "pentest_*.py"
+        # Profile both discovery passes before distributing modules across runners.
+        run: |
+          python .github/scripts/backend-tests.py 'test*.py'
+          python .github/scripts/backend-tests.py 'pentest_*.py'
 
       - name: Verify every module imports
         if: env.RUN == 'true'

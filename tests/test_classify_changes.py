@@ -50,8 +50,13 @@ class ClassifyChangesTests(unittest.TestCase):
         self.assertEqual(classify("something/new.xyz"), ALL)
 
     def test_the_ci_workflow_and_its_scripts_run_every_check(self):
-        for path in (".github/workflows/ci.yml", ".github/scripts/classify-changes.sh", ".github/scripts/install-gitleaks.sh"):
+        for path in (".github/scripts/classify-changes.sh", ".github/scripts/install-gitleaks.sh"):
             self.assertEqual(classify(path), ALL, path)
+
+    def test_the_backend_ci_workflow_and_runner_do_not_trigger_deploys(self):
+        self.assertEqual(classify(".github/workflows/ci.yml"), needs(backend=True, frontend=True, image=True))
+        for path in (".github/scripts/backend-tests.py", ".github/scripts/backend-test-seconds.json"):
+            self.assertEqual(classify(path), needs(backend=True), path)
 
     def test_scheduled_housekeeping_does_not_build_anything(self):
         for path in (".github/workflows/ghcr-cleanup.yml", ".github/workflows/secret-scan.yml"):

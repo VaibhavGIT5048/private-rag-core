@@ -135,14 +135,14 @@ class BackendTestsRunAgainstPostgres(unittest.TestCase):
         # As the API's limited role, with every request strict: row-level security is exercised by the whole suite.
         self.assertEqual(step["env"]["CITELY_PG_SET_ROLE"], "citely_app")
         self.assertEqual(str(step["env"]["CITELY_PG_SERVICE_BY_DEFAULT"]), "1")
-        self.assertIn("unittest discover -s tests", step["run"])
+        self.assertIn("backend-tests.py", step["run"])
 
     def test_the_tls_tests_run_in_ci(self):
         step = next(s for s in self.job["steps"] if s.get("name") == "Run unit tests")   # tests/test_pg_tls.py fails otherwise
         self.assertEqual(str(step["env"].get("CITELY_TEST_DOCKER")), "1")
 
     def test_there_is_one_run_on_postgres_and_none_on_any_other_database(self):
-        runs = [s for s in self.job["steps"] if "unittest discover" in str(s.get("run", ""))]
+        runs = [s for s in self.job["steps"] if "backend-tests.py" in str(s.get("run", ""))]
         self.assertEqual([s["name"] for s in runs], ["Run unit tests"])
 
     def test_the_service_is_healthy_before_the_tests_start(self):
@@ -540,7 +540,7 @@ class TheBackendSuiteRunsEveryTestFile(unittest.TestCase):
 
     def test_the_pen_tests_run_in_ci(self):
         runs = " ".join(flat(s.get("run", "")) for s in self.job["steps"])
-        self.assertIn('discover -s tests -p "pentest_*.py"', runs)
+        self.assertIn("backend-tests.py 'pentest_*.py'", runs)
 
     def test_the_test_postgres_has_enough_shared_memory(self):
         self.assertIn("--shm-size=1g", flat(self.job["services"]["postgres"]["options"]))
