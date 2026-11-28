@@ -38,7 +38,7 @@ class NoSqliteLeft(unittest.TestCase):
     def test_ci_runs_the_suite_on_postgres_only(self):
         ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
         steps = re.split(r"\n      - name: ", ci)
-        runs = [s for s in steps if "unittest discover" in s]
+        runs = [s for s in steps if "unittest discover" in s or "backend-tests.py" in s]
         self.assertTrue(runs)
         for step in runs:
             self.assertIn("DATABASE_URL:", step, step.splitlines()[0])

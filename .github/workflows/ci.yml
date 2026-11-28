@@ -120,22 +120,18 @@ jobs:
           echo "Identical to PR #$pr, whose checks passed: not running them again"
           echo "verified=true" >> "$GITHUB_OUTPUT"
 
-  backend-tests:
-    name: Backend tests
+  backend-shards:
+    name: Backend shard ${{ matrix.shard }}
     needs: changes
-    # On a merge nothing requires this check by name, and a job with nothing to do is still billed a
-    # minute, so it is left out when there is nothing to test. It still runs (and fails) when change
-    # detection failed. A pull request always runs it: branch protection counts it.
     if: >-
-      always() && (github.event_name != 'push' || needs.changes.result != 'success'
-      || (needs.changes.outputs.backend == 'true' && needs.changes.outputs.verified != 'true'))
+      needs.changes.result == 'success' && needs.changes.outputs.backend == 'true'
+      && needs.changes.outputs.verified != 'true'
     runs-on: ubuntu-latest
-    # The backend and defensive suites run sequentially after service startup. Both suites together took about 21 minutes before
-    # personal organizations (Epic 3 Story A added about 300 tests and the run passed 25 minutes, so the unit step was cancelled
-    # by this limit, not by a failing test). 45 minutes leaves room to grow; the limit is only a backstop against a hung step.
-    timeout-minutes: 45
-    env:
-      RUN: ${{ needs.changes.outputs.backend == 'true' && needs.changes.outputs.verified != 'true' }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     services:
       # The PostgreSQL tests (tests/test_pg_schema.py) skip without a server, so CI gives them one.
       postgres:
@@ -160,19 +156,9 @@ jobs:
           --health-cmd "redis-cli ping"
           --health-interval 5s --health-timeout 5s --health-retries 12
     steps:
-      - name: Change detection and secret scan passed
-        if: needs.changes.result != 'success'
-        run: echo "::error::Detect changes failed (see that job, e.g. a secret found)"; exit 1
-
-      - name: Nothing to test
-        if: env.RUN != 'true'
-        run: echo "No backend changes (or already checked on the pull request)"
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        if: env.RUN == 'true'
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
-        if: env.RUN == 'true'
         with:
           python-version: '3.11'
           cache: pip
@@ -181,14 +167,13 @@ jobs:
       - name: Install API dependencies
         # Same dependency set the deployed image uses, so CI catches a missing
         # package before it becomes a container that won't boot.
-        if: env.RUN == 'true'
         run: pip install -r requirements-api.txt
 
       - name: Run unit tests
         # PostgreSQL is the only database: the suite runs on it as the API's limited role, with row-level
         # security on. No secrets needed: it stubs out RAGService and never calls OpenAI, Qdrant or Cloudflare.
-        if: env.RUN == 'true'
         env:
+          SHARD: ${{ matrix.shard }}
           DATABASE_URL: postgresql://postgres:test@localhost:5432/citely_test
           CITELY_PG_SCHEMA_PER_DB_PATH: '1'
           CITELY_PG_SET_ROLE: citely_app          # the API's limited role (APP/rls.py), not the superuser
@@ -197,17 +182,49 @@ jobs:
           CITELY_TEST_DOCKER: '1'
           REDIS_STATE_URL: redis://localhost:6379/0   # rate limits and cooldowns on Redis, as deployed
           CITELY_TEST_REDIS_URL: redis://localhost:6379/1
-        # The second pass runs the pen tests (tests/pentest_*.py), which the default pattern test*.py leaves out.
-        run: python -m unittest discover -s tests && python -m unittest discover -s tests -p "pentest_*.py"
+        run: |
+          python .github/scripts/backend-tests.py 'test*.py' --shard "$SHARD"
+          python .github/scripts/backend-tests.py 'pentest_*.py' --shard "$SHARD"
 
-      - name: Verify every module imports
-        if: env.RUN == 'true'
+      - name: Verify the application imports
+        if: matrix.shard == 1
         run: python -c "import APP.main" && echo "APP.main imports OK"
+
+  backend-tests:
+    name: Backend tests
+    needs: [changes, backend-shards]
+    # Always report on PRs. On main this check may be left out only when backend
+    # tests are unnecessary or already passed on a PR with the exact same tree.
+    if: >-
+      always() && (github.event_name != 'push' || needs.changes.result != 'success'
+      || (needs.changes.outputs.backend == 'true' && needs.changes.outputs.verified != 'true'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every backend shard
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          BACKEND: ${{ needs.changes.outputs.backend }}
+          VERIFIED: ${{ needs.changes.outputs.verified }}
+          SHARD_RESULT: ${{ needs.backend-shards.result }}
+        run: |
+          if [ "$CHANGES_RESULT" != success ]; then
+            echo "::error::Detect changes did not succeed"
+            exit 1
+          fi
+          if [ "$BACKEND" = false ] || [ "$VERIFIED" = true ]; then
+            echo "No backend changes, or the same tree already passed on the pull request"
+            exit 0
+          fi
+          if [ "$BACKEND" != true ] || [ "$SHARD_RESULT" != success ]; then
+            echo "::error::Required backend shards did not succeed (result: $SHARD_RESULT)"
+            exit 1
+          fi
 
   frontend-checks:
     name: Frontend typecheck + build
     needs: changes
-    # Left out on a merge with nothing to check (see backend-tests).
+    # Left out on a merge with nothing to check (see the backend gate).
     if: >-
       always() && (github.event_name != 'push' || needs.changes.result != 'success'
       || (needs.changes.outputs.frontend == 'true' && needs.changes.outputs.verified != 'true'))
@@ -458,7 +475,9 @@ jobs:
     if: >-
       always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
       && needs.changes.result == 'success' && needs.changes.outputs.deploy == 'true'
-      && (needs.backend-tests.result == 'success' || needs.backend-tests.result == 'skipped')
+      && (needs.backend-tests.result == 'success'
+          || (needs.backend-tests.result == 'skipped'
+              && (needs.changes.outputs.backend == 'false' || needs.changes.outputs.verified == 'true')))
       && (needs.frontend-checks.result == 'success' || needs.frontend-checks.result == 'skipped')
       && needs.dependency-audit.result == 'success'
     permissions:
