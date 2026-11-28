@@ -184,11 +184,22 @@ function orgRowDeleteHTML(d){
   const lock=orgDeleteLock(d.activity||{});
   return lock.allowed?`<button class="icon-button row-delete" data-org-delete="${esc(d.id)}" aria-label="Delete ${esc(d.name)}" title="Delete ${esc(d.name)}">${ico('trash')}</button>`:`<span class="row-lock">${ico('lock')}<span>${esc(lock.reason)}</span></span>`;
 }
+function orgQuestionUsageHTML(rowClass){
+  const a=ORG.allow;
+  if(a?.scope!=='member'||!a.organization)return '';
+  return [['Your questions',a.questions],['Organization questions',a.organization.questions]].flatMap(([label,windows])=>
+    [['today',windows?.day],['this week',windows?.week]].map(([period,meter])=>{
+      if(!meter)return '';
+      const used=meter.used_percent;
+      const value=Number.isFinite(used)?used+'%':used===null?'No limit':'';
+      return value?`<div class="${rowClass}"><span>${label} ${period}</span> <strong>${value}</strong></div>`:'';
+    })).join('');
+}
 function orgLibraryHeading(title){
   const o=curOrg(),del=orgCan('delete_document'),n=(ORG.lib||[]).length,lim=orgLimit('documents');
   const note=del.allowed?(del.reason||'You can delete any file.'):(del.reason||'');
   return workspaceHeading(title||o.name+' library','ORGANIZATION',`Everyone here can read these files. ${esc(note)} Asking and the group chat come next.`)+
-  `<div class="org-chips"><span class="org-chip">${lim?`${n} of ${lim} documents`:`${n} ${n===1?'document':'documents'}`}</span>${orgIsOwner()?'<span class="org-chip owner">You are the owner</span>':`<span class="org-chip">${esc(orgKit().roleWord(o.role))}</span>`}</div>`;
+  `<div class="org-chips"><span class="org-chip">${lim?`${n} of ${lim} documents`:`${n} ${n===1?'document':'documents'}`}</span>${orgIsOwner()?'<span class="org-chip owner">You are the owner</span>':`<span class="org-chip">${esc(orgKit().roleWord(o.role))}</span>`}${orgQuestionUsageHTML('org-chip')}</div>`;
 }
 function orgEmptyHTML(){
   return `<div class="empty lx-empty org-empty">${emptyMark()}<h3>No documents yet</h3><p>${orgCan('upload').allowed?'Upload the first file to share it with everyone here.':'Nothing has been uploaded yet.'}</p>${orgUploadBlock()?'':'<button class="button primary" data-org-upload>Upload files</button>'}</div>`;
@@ -209,7 +220,7 @@ function orgLimitsListHTML(){
   const a=ORG.allow;if(!a)return `<p class="org-muted">The limits could not be read right now.</p>`;
   const line=(n,v)=>v?`<div class="org-limit"><span>${n}</span><strong>${v}</strong></div>`:'';
   const pair=(x,u='')=>x&&x.limit!=null?`${x.used??0}${u} of ${x.limit}${u}`:'';
-  return `<div class="plan-limits">${line('Documents',pair(a.documents))}${line('Pages',pair(a.pages))}${line('Storage',a.storage?`${a.storage.used_mb} MB of ${a.storage.limit_mb} MB`:'')}${line('Members',pair(a.members))}</div>`;
+  return `<div class="plan-limits">${orgQuestionUsageHTML('org-limit')}${line('Documents',pair(a.documents))}${line('Pages',pair(a.pages))}${line('Storage',a.storage?`${a.storage.used_mb} MB of ${a.storage.limit_mb} MB`:'')}${line('Members',pair(a.members))}</div>`;
 }
 function orgGeneralHTML(){
   const o=curOrg(),owner=orgIsOwner();

@@ -165,7 +165,9 @@ export async function orgApi(page: Page, opts: OrgMockOptions = {}) {
       }
       if (/^\/documents\/[^/]+\/(?:file|original)$/.test(path)) return notFound();
       if (path === '/workspace/allowance') return answer(200, {workspace: {id: wsOrg.id, name: wsOrg.name, kind: 'org'}, plan: {id: 'organization', name: 'Organization'},
-        questions: {}, documents: {used: wsOrg.docs!.length, limit: wsOrg.docLimit}, pages: {used: 9, limit: 300}, storage: {used_mb: 4, limit_mb: 100},
+        scope: 'member', questions: {day: {used_percent: 100}, week: {used_percent: 50}},
+        organization: {members: 5, questions: {day: {used_percent: 20}, week: {used_percent: 10}}},
+        documents: {used: wsOrg.docs!.length, limit: wsOrg.docLimit}, pages: {used: 9, limit: 300}, storage: {used_mb: 4, limit_mb: 100},
         questions_per_document: {limit: 10}, members: {used: wsOrg.members.length, limit: wsOrg.limit}, upgrade: {payments: false, interest_form: true}});
       const sample = opts.samples?.find(item => path === '/samples/' + item.id + '/use');
       if ((path === '/ingest/async' || sample) && method === 'POST') {

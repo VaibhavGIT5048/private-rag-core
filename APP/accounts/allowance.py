@@ -94,7 +94,7 @@ def _utc(when: datetime) -> str:
     return when.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def snapshot(workspace_id: str, now: datetime | None = None) -> dict:
+def snapshot(workspace_id: str, now: datetime | None = None, *, user_id: str | None = None) -> dict:
     """What GET /workspace/allowance returns (docs/EPIC3-3.2-API.md): the workspace, its plan, the day and week question meters as
     whole percentages (rounded down, 0 to 100; None when the plan has no limit), what it holds against its limits, and storage in
     whole megabytes (rounded up). Read-only: derived from the ledger and entitlements on every call. Call inside the request's workspace binding."""
@@ -105,15 +105,32 @@ def snapshot(workspace_id: str, now: datetime | None = None) -> dict:
     values, w, held = entitlements.effective(workspace_id), windows(now), db.workspace_holdings(workspace_id)
     committed, reserved = db.storage_usage(workspace_id)
 
-    def meter(start: str, reset: str, key: str) -> dict:
-        return {"used_percent": _percent(db.ledger_balance(workspace_id, w[start])["credits"], _limit(values, key)), "resets_at": _utc(w[reset])}
+    is_org = summary["workspace"]["kind"] == "org"
+    if is_org and user_id is None:
+        raise ValueError("organization allowance requires a member id")
+
+    def meters(*, member_id: str | None = None, seats: int = 1) -> dict:
+        result = {}
+        for period in ("day", "week"):
+            limit = _limit(values, f"credits_per_{period}")
+            capacity = None if limit is None else limit * seats
+            used = db.ledger_balance(workspace_id, w[f"{period}_start"], user_id=member_id)["credits"]
+            result[period] = {"used_percent": _percent(used, capacity), "resets_at": _utc(w[f"{period}_reset"])}
+        return result
 
     storage_limit = _limit(values, "storage_mb")
-    return {**summary,
-            "questions": {"day": meter("day_start", "day_reset", "credits_per_day"), "week": meter("week_start", "week_reset", "credits_per_week")},
-            "documents": {"used": held["documents"], "limit": _limit(values, "uploads")},
-            "pages": {"used": held["pages"], "limit": _limit(values, "pages_held")},
-            "storage": {"used_mb": -(-(committed + reserved) // (1024 * 1024)), "limit_mb": storage_limit},
-            "questions_per_document": {"limit": _limit(values, "questions_per_document")},
-            "members": {"limit": _limit(values, "members")},
-            "upgrade": {"payments": False, "interest_form": True}}
+    result = {
+        **summary,
+        "questions": meters(member_id=user_id if is_org else None),
+        "documents": {"used": held["documents"], "limit": _limit(values, "uploads")},
+        "pages": {"used": held["pages"], "limit": _limit(values, "pages_held")},
+        "storage": {"used_mb": -(-(committed + reserved) // (1024 * 1024)), "limit_mb": storage_limit},
+        "questions_per_document": {"limit": _limit(values, "questions_per_document")},
+        "members": {"limit": _limit(values, "members")},
+        "upgrade": {"payments": False, "interest_form": True},
+    }
+    if is_org:
+        members = db.org_seats(workspace_id)["members"]
+        result["scope"] = "member"
+        result["organization"] = {"members": members, "questions": meters(seats=members)}
+    return result
