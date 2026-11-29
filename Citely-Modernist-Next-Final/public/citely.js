@@ -44,7 +44,7 @@ const libraryUI=()=>ORG.active?ORG.ui:personalLibraryUI;
 const libraryId=()=>ORG.active?ORG.id:currentSpace;
 const librarySpace=()=>ORG.active?orgSpace():space();
 const params=new URLSearchParams(location.search);
-let dark=false,catalog=null,currentSpace=params.get('space')||'org',deskId=params.get('desk'),desk=null,work=null,annotationRecords={},activeDocId=null,currentPage=4,zoom=100,landscape=false,dirty=false,dirtyAnn=new Set(),busy=false,mobilePane='document',highlightTool=false,tempCitations=[],docFilter='all',tabScroll=0,chatScroll=null,guest=null,signedIn=true,draft='',storageVersions=new Map(),asking=false,askController=null,pendingQuestion=null,legacyMessages=[];
+let dark=false,catalog=null,currentSpace=params.get('space')||'org',deskId=params.get('desk'),desk=null,work=null,annotationRecords={},activeDocId=null,currentPage=4,zoom=100,landscape=false,dirty=false,dirtyAnn=new Set(),busy=false,mobilePane='document',highlightTool=false,tempCitations=[],docFilter='all',tabScroll=0,chatScroll=null,guest=null,signedIn=true,draft='',storageVersions=new Map(),askController=null,legacyMessages=[];
 try{dark=(localStorage.getItem('citely-'+theme+'-mode')||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'))==='dark'}catch{}
 // The embedded demo follows the website theme without changing product sessions.
 if(window.CitelyAPI.demo)window.addEventListener('message',e=>{if(e.origin!==location.origin||e.source!==parent||e.data?.type!=='citely-demo-theme'||!['light','dark'].includes(e.data.theme))return;dark=e.data.theme==='dark';if(catalog)render();});
@@ -106,7 +106,13 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden)void refre
 //   open    nothing is holding the box          cooldown  a rate limit: counts down from Retry-After, re-opens at zero
 //   quota   paid questions are unavailable, saved answers can still be requested
 //   locked  the workspace is unavailable
-let gate={state:'open'},gateTimer=0,notice='',stopped=null,lastDraft='';
+let gate={state:'open'},gateTimer=0;
+// The question on its way: one declared machine (public/citely-ask.js). askTo() is its only writer here and says whether the event
+// was taken; askController is the request's abort switch, held only while this page's question is being asked.
+let ask=CitelyAsk.initial();
+const askTo=e=>{const before=ask;ask=CitelyAsk.step(ask,e);return ask!==before};
+const isAsking=()=>ask.name==='asking';
+const askingNow=id=>ask.name==='asking'&&ask.question.id===id;
 function setGate(g){gate=g;clearInterval(gateTimer);gateTimer=0;if(g.until)gateTimer=setInterval(tickGate,g.state==='cooldown'?250:1000)}
 function tickGate(){const left=Math.ceil((gate.until-Date.now())/1000);if(left>0){const el=$('#cd');if(el)el.textContent=clockText(left);return}
  setGate({state:'open'});render();void refreshUsage()}
@@ -132,12 +138,13 @@ function uploadBlock(d=allow.data){if(!d)return null;const full=a=>a&&a.limit!=n
  return null}
 const blockOf=kind=>kind==='questions'?questionBlock():uploadBlock();
 // One handler for what a limit refusal does to a question (the box and the words), for every limit_key of docs/EPIC3-3.2-API.md.
-function refuseQuestion(e,where,partial){const r=e.refusal,key=r.limitKey,wait=r.retryAfterSeconds,at=r.resetsAt?Date.parse(r.resetsAt):wait>0?Date.now()+wait*1000:NaN;notice='';
+// A refused question: a limit's timing goes to the gate (its own machine); what is left is the notice and the cut answer, for the ask machine.
+function refuseQuestion(e,partial){const r=e.refusal,key=r.limitKey,wait=r.retryAfterSeconds,at=r.resetsAt?Date.parse(r.resetsAt):wait>0?Date.now()+wait*1000:NaN;let notice='';
  if((key==='questions_per_hour'||key==='concurrent')&&wait>0)setGate({state:'cooldown',key,until:Date.now()+wait*1000});
  else if(['credits_per_5_hours','credits_per_day','credits_per_week','azure_daily_budget','azure_monthly_budget','azure_unavailable'].includes(key))setGate({state:'quota',text:e.detail,until:isNaN(at)?null:at});
  else if(['workspace_suspended','workspace_closed'].includes(key))setGate({state:'locked',text:e.detail,until:isNaN(at)?null:at});
  else notice=key==='in_progress'?'This question is still being answered. Wait for the answer, then ask again.':e.detail;   // questions_per_document and any key the page does not know yet
- stopped=partial?{where,text:partial,detail:e.detail}:null}
+ return {notice,cut:partial?{text:partial,detail:e.detail}:null}}
 // What a refused upload says on its row: the page's own words for the document cap, the server's for the rest.
 const uploadReason=e=>e.refusal.limitKey==='documents'&&allow.data?.documents?.limit!=null?docsFull(allow.data):e.detail;
 function allowance(kind){return usageInfo.limited?usageInfo[kind]:null}
@@ -744,13 +751,13 @@ function qWhyHTML(){const wrap=(c,i,t)=>`<p class="q-why${c?' exhausted':''}" id
  if(gate.state==='cooldown')return wrap(1,'clock',`${esc(WAIT_TEXT[gate.key]||'Too many requests.')} Try again in <b role="timer" id="cd">${clockText(Math.max(1,Math.ceil((gate.until-Date.now())/1000)))}</b>.<span class="sub">Your question stays in the box.</span>`);
  const b=questionBlock();if(b)return wrap(1,'lock',esc(b.text));
  const quota=paidQuestionLimit();if(quota)return wrap(1,'lock',esc(quota)+' Repeat a question to check for a saved answer.');
- if(notice)return wrap(0,'info',esc(notice));
+ if(ask.name==='idle'&&ask.notice)return wrap(0,'info',esc(ask.notice));
  const d=allow.data,q=d?.questions;
  const used=(label,m)=>{if(!m)return;const p=meterPct(m.used_percent);return typeof p==='number'?`${label} ${p}% used`:`${label} ${pctText(p)}`};
  if(d)return wrap(0,'',[q?.five_hour?used('5-hour limit',q.five_hour):used('Today',q?.day),used('This week',q?.week)].filter(Boolean).map(esc).join(' · '));
  return wrap(0,'',allow.phase==='unknown'?esc(USAGE_UNKNOWN):'')}
 // An answer that a limit cut short: the text so far, marked incomplete, and one line saying what happened. Nothing is saved.
-function stoppedHTML(){if(!stopped||stopped.where!==workKey())return '';
+function stoppedHTML(){const stopped=ask.name==='idle'&&ask.cut;if(!stopped||stopped.where!==workKey())return '';
  return `<article class="message assistant"><div class="message-meta dx-who">${CitelyChatBuddy.html('sad')}<strong>CITELY</strong></div><div class="message-body"><div class="draft-text">${mdBlocks(esc(stopped.text))}</div><span class="partial-tag">Incomplete answer</span></div></article><div class="limit-line" role="alert">${ico('warn')}<div><strong>The answer stopped.</strong> ${esc(stopped.detail)} The text above is incomplete.</div></div>`}
 let deskPane='chat';   // the phone's panels: chat, doc or notes (the design's tabs)
 const tico=n=>{const f=((window.RD_ORG_ICONS||{}).Tools||[]).find(x=>x[0]===n);return `<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${f?f[1]:''}</svg>`};
@@ -788,7 +795,7 @@ function deskHTML(){
    <div class="chat-head"><div><span class="label">01 / Conversation</span><h2>${folderDesk?'Ask the collection':'Ask this document'}</h2></div>${work.members.length>1?`<span class="av-group" title="${work.members.map(u=>esc(u.name)).join(', ')}">${work.members.map(u=>RD.personAv('#6b6b66',initials(u.name),'sm')).join('')}</span>`:''}</div>
    <div class="message-region" style="display:contents"><div class="msgs messages" id="messages" role="log" aria-label="Chat messages" aria-live="polite"><div class="m citely dx-welcome">${CitelyChatBuddy.html('idle')}<div class="body"><div class="who">Citely <span class="role">Assistant</span></div><div class="bubble">Ask anything about <b>${esc(desk.name)}</b>. Answers come only from your files, and each claim links to the ${n===1&&ad&&viewerKind(ad)==='pptx'?'slide':'passage'} it came from.</div></div></div>${work.messages.map(messageHTML).join('')}${stoppedHTML()?`<div class="rd-legacy">${stoppedHTML()}</div>`:''}</div></div>
    <button class="new-pill" id="new-messages" ${unreadMessages?'':'hidden'}>${RD.ico('down','i i-sm')}<span>New messages</span></button>
-   <form id="chat-form" class="composer"><div class="cbox"><textarea id="message-input" aria-label="Message Citely" ${allow.phase!=='legacy'?'aria-describedby="q-why"':''} ${lim||asking?'disabled':''} placeholder="${lim?esc(limitText('questions')):`Ask about ${folderDesk?'these files':'this document'}...`}" rows="2">${esc(draft)}</textarea><div class="crow"><span class="tag grey">${RD.ico('doc','i i-sm')}${n} ${n===1?'source':'sources'}</span>${m5&&meterPct(m5.used_percent)!==null?`<span class="count show">${q.five_hour?'My 5-hour limit':'My daily limit'} ${pctText(meterPct(m5.used_percent))}</span>`:''}${sendButtonHTML(lim)}</div></div>
+   <form id="chat-form" class="composer"><div class="cbox"><textarea id="message-input" aria-label="Message Citely" ${allow.phase!=='legacy'?'aria-describedby="q-why"':''} ${lim||isAsking()?'disabled':''} placeholder="${lim?esc(limitText('questions')):`Ask about ${folderDesk?'these files':'this document'}...`}" rows="2">${esc(draft)}</textarea><div class="crow"><span class="tag grey">${RD.ico('doc','i i-sm')}${n} ${n===1?'source':'sources'}</span>${m5&&meterPct(m5.used_percent)!==null?`<span class="count show">${q.five_hour?'My 5-hour limit':'My daily limit'} ${pctText(meterPct(m5.used_percent))}</span>`:''}${sendButtonHTML(lim)}</div></div>
     <div class="sugg prompt-suggestions">${demo?demo.prompts(docs.map(d=>d.id)).map(p=>`<button type="button" data-prompt="${esc(p.question)}">${esc(p.label)}</button>`).join(''):'<button type="button" data-prompt="Summarize the key takeaways." '+(lim?'disabled':'')+'>Key takeaways</button><button type="button" data-prompt="What are the main risks?" '+(lim?'disabled':'')+'>Main risks</button>'+(n===1&&ad?`<button type="button" data-prompt="Explain ${pageWord(ad).toLowerCase()} ${currentPage}.">Explain this ${pageWord(ad).toLowerCase()}</button>`:'')}</div>
     ${allow.phase!=='legacy'?qWhyHTML():usageInfo.limited||usageInfo.unknown?`<small class="usage-note${lim?' exhausted':''}" role="status">${esc(usageNote('questions'))}</small>`:''}</form></section>
   <section class="doc dx-doc document-pane" aria-label="Document"><div class="dbar">
@@ -996,7 +1003,7 @@ function selectLibraryView(view){
  render();
 }
 const fromMenu=fn=>()=>{if(menu){menu=null;render()}fn()};
-function bindLibrary(){bindOrg();$$('[data-history]').forEach(b=>b.onclick=()=>travelLibrary(Number(b.dataset.history)));if(ORG.active){if(!orgSuspended()&&!ORG.reading&&ORG.libState==='ready')bindSharedLibrary();return;}$$('[data-manage]').forEach(b=>b.onclick=fromMenu(manageWorkspace));$$('[data-toggle-side]').forEach(b=>b.onclick=toggleSide);$$('[data-menu]').forEach(b=>b.onclick=()=>{menu=menu===b.dataset.menu?null:b.dataset.menu;render()});$$('[data-close-menus]').forEach(b=>b.onclick=()=>{menu=null;render()});$$('[data-theme-choice]').forEach(b=>b.onclick=()=>setThemeChoice(b.dataset.themeChoice));$$('[data-switch]').forEach(b=>b.onclick=()=>{if(b.dataset.switch!==currentSpace){setGate({state:'open'});notice='';stopped=null;uploadBatch=null;setAllow({type:'switch'});queueMicrotask(()=>void refreshUsage())}currentSpace=b.dataset.switch;personalLibraryUI.collectionId=null;personalLibraryUI.categoryFilter='';personalLibraryUI.typeFilter='';personalLibraryUI.folderId=null;personalLibraryUI.filePlace='all';personalLibraryUI.selection.clear();personalLibraryUI.query='';menu=null;render()});$$('[data-newspace]').forEach(b=>b.onclick=fromMenu(()=>workspaceForm('create',b.dataset.newspace)));$$('[data-create-org]').forEach(b=>b.onclick=fromMenu(()=>workspaceForm('org')));$$('[data-rename]').forEach(b=>b.onclick=fromMenu(()=>workspaceForm('rename')));bindWorkspacePreferences();bindSharedLibrary()}
+function bindLibrary(){bindOrg();$$('[data-history]').forEach(b=>b.onclick=()=>travelLibrary(Number(b.dataset.history)));if(ORG.active){if(!orgSuspended()&&!ORG.reading&&ORG.libState==='ready')bindSharedLibrary();return;}$$('[data-manage]').forEach(b=>b.onclick=fromMenu(manageWorkspace));$$('[data-toggle-side]').forEach(b=>b.onclick=toggleSide);$$('[data-menu]').forEach(b=>b.onclick=()=>{menu=menu===b.dataset.menu?null:b.dataset.menu;render()});$$('[data-close-menus]').forEach(b=>b.onclick=()=>{menu=null;render()});$$('[data-theme-choice]').forEach(b=>b.onclick=()=>setThemeChoice(b.dataset.themeChoice));$$('[data-switch]').forEach(b=>b.onclick=()=>{if(b.dataset.switch!==currentSpace){setGate({state:'open'});askTo({t:'clear'});uploadBatch=null;setAllow({type:'switch'});queueMicrotask(()=>void refreshUsage())}currentSpace=b.dataset.switch;personalLibraryUI.collectionId=null;personalLibraryUI.categoryFilter='';personalLibraryUI.typeFilter='';personalLibraryUI.folderId=null;personalLibraryUI.filePlace='all';personalLibraryUI.selection.clear();personalLibraryUI.query='';menu=null;render()});$$('[data-newspace]').forEach(b=>b.onclick=fromMenu(()=>workspaceForm('create',b.dataset.newspace)));$$('[data-create-org]').forEach(b=>b.onclick=fromMenu(()=>workspaceForm('org')));$$('[data-rename]').forEach(b=>b.onclick=fromMenu(()=>workspaceForm('rename')));bindWorkspacePreferences();bindSharedLibrary()}
 function bindSharedLibrary(){
  const ui=libraryUI();
  $$('[data-root-folder]').forEach(b=>b.onclick=()=>{ui.view='home';ui.collectionId=null;ui.folderId=null;ui.filePlace='all';ui.selection.clear();ui.query='';render()});
@@ -1067,7 +1074,7 @@ const studioUrl=q=>window.CitelyAPI.asset('/studio.html')+q;
 const deskUrl=id=>studioUrl('?desk='+encodeURIComponent(id)+'&space='+encodeURIComponent(currentSpace));
 function deskIdle(){return window.CitelyAPI.inflightWrites()===0&&!busy&&!annotationBusy}
 function resetDeskState(){
- askController?.abort();deskEpoch++;deskLoader?.cancel();deskLoader=null;
+ askController?.abort();askController=null;askTo({t:'leave'});deskEpoch++;deskLoader?.cancel();deskLoader=null;
  savedAnnotations=[];annotationsReady=false;annotationError='';annotationBusy=false;
  noteBase={revision:0,content:''};notesReady=false;noteError='';activeCitationId=null;activeMessageId=null;
  statusMessage='';citationNavigation++;chatBase='';warnedCitations.clear();
@@ -1108,31 +1115,37 @@ window.addEventListener('popstate',()=>{
 });
 async function openDesk(id){if(!id){toast('Upload a document first.');return}noteOpened(id);const d=doc(id);if(d&&d.status!=='Ready'){toast('Wait until this document is ready.');return}const f=space().folders.find(f=>f.id===id);if(f&&!space().docs.some(d=>d.folder===id&&d.status==='Ready')){toast('Add a ready document to this folder first.');return}history.pushState({desk:id,space:currentSpace},'',deskUrl(id));void enterDesk(id)}
 function bindDesk(){$('.desk-back-home')?.addEventListener('click',e=>{if(e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;e.preventDefault();leaveDesk()});const m=$('#messages');m.scrollTop=chatScroll===null?m.scrollHeight:chatScroll;m.onscroll=()=>{chatScroll=m.scrollTop;if(m.scrollHeight-m.scrollTop-m.clientHeight<60){unreadMessages=false;$('#new-messages').hidden=true}};$('#new-messages').onclick=()=>{m.scrollTop=m.scrollHeight};$('#chat-form').onsubmit=e=>{e.preventDefault();sendMessage()};$('#message-input').oninput=e=>draft=e.target.value;$('#message-input').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();sendMessage()}};$$('[data-prompt]').forEach(b=>b.onclick=()=>{draft=b.dataset.prompt;sendMessage()});$('#notes-editor')?.addEventListener('input',e=>{work.notes=e.target.value;markDirty()});$('#retry-notes')?.addEventListener('click',loadNotes);$('#retry-annotations')?.addEventListener('click',loadAnnotations);$$('[data-retry-page]').forEach(b=>b.onclick=()=>loadPageText(b.dataset.retryPage));$$('[data-retry-viewer]').forEach(b=>b.onclick=()=>{viewerFailed.delete(b.dataset.retryViewer);render()});$('#save-changes').onclick=saveChanges;$$('[data-citation]').forEach(b=>b.onclick=()=>showCitation(b.dataset.turn,b.dataset.citation));$$('[data-source-filter]').forEach(b=>b.onclick=()=>{docFilter=b.dataset.sourceFilter;if(docFilter==='cited'&&!tempCitations.some(c=>c.docId===activeDocId)&&tempCitations.length){activeDocId=tempCitations[0].docId;setActiveView()}render()});$$('[data-source]').forEach(b=>b.onclick=()=>{activeDocId=b.dataset.source;currentPage=tempCitations.find(c=>c.docId===activeDocId)?.page||1;setActiveView();render()});$$('[data-zoom]').forEach(b=>b.onclick=()=>applyZoom(zoom+Number(b.dataset.zoom)));$('#zoom-reset').onclick=()=>applyZoom(100);bindZoomGestures();$$('[data-layout]').forEach(b=>b.onclick=()=>{landscape=b.dataset.layout==='landscape';updatePreviewSettings()});$$('[data-page]').forEach(b=>b.onclick=()=>{currentPage=Math.max(1,Math.min(activeDoc()?.pages||1,currentPage+Number(b.dataset.page)));render()});$$('button[data-pane]').forEach(b=>b.onclick=()=>{mobilePane=b.dataset.pane;render()});$('#highlight-tool').onpointerdown=e=>e.preventDefault();$('#highlight-tool').onclick=()=>{highlightTool=!highlightTool;if(highlightTool)statusMessage='';if(highlightTool&&window.getSelection()?.toString()){$('#highlight-tool').classList.add('active');captureHighlight();return}render()};$('#keep-citations').onclick=keepCitations;$('#paper')?.addEventListener('pointerup',captureHighlight);$('#paper')?.addEventListener('keyup',e=>{if(e.key==='Shift')captureHighlight()});$$('[data-delete-annotation]').forEach(b=>b.onclick=()=>deleteHighlight(b.dataset.deleteAnnotation));$$('[data-annotation]').forEach(b=>b.onclick=()=>openAnnotation(b.dataset.annotation));$$('[data-share-notes]').forEach(b=>b.onclick=()=>shareModal('notes'));$$('[data-share]').forEach(b=>b.onclick=()=>shareModal('chat'));$$('[data-collaborate]').forEach(b=>b.onclick=collaborateModal);$$('[data-delete-conversation]').forEach(b=>b.onclick=()=>{dxClosePop();confirmDeleteConversation()});bindDx();}
-async function sendMessage(){const text=draft.trim();if(!text||asking)return;if(outOf('questions')){notifyLimit('questions');return}
- // One id per question, kept until it is answered here: asking the same question again in this conversation (after
- // a failure, a Stop, or leaving) reuses it, so the server answers and charges it once.
+async function sendMessage(){const text=draft.trim();if(!text||isAsking())return;if(outOf('questions')){notifyLimit('questions');return}
+ // One id per question, kept until it is answered here: asking the same question again in this conversation (after a failure,
+ // a Stop, or leaving) reuses it (the ask machine's retry key), so the server answers and charges it once.
  const where=workKey(),epoch=deskEpoch;
- if(pendingQuestion?.where!==where||pendingQuestion.text!==text)pendingQuestion={id:'q-'+uid().replace(/-/g,''),text,where};
- asking=true;askController=new AbortController();draft='';notice='';stopped=null;lastDraft='';
+ if(!askTo({t:'send',text,where,id:'q-'+uid().replace(/-/g,'')}))return;
+ const id=ask.question.id;askController=new AbortController();draft='';
  const question={role:'user',name:directory[0].name,text,time:clock(),citations:[]};appendMessage(question);
  const input=$('#message-input');input.value='';input.disabled=true;showSend();showThinking();let result;
- try{result=await window.CitelyAPI.ask(scopeDocs().filter(d=>d.status==='Ready').map(d=>d.id),text,{onDelta:showDraft,onReset:draftReset,questionId:pendingQuestion.id,signal:askController.signal,conversationId:conversationId()})}
+ // Only the question still being asked may draw: a late piece from a conversation already left changes nothing.
+ const ended=()=>{if(askingNow(id)){hideThinking();askController=null;return true}return false};
+ try{result=await window.CitelyAPI.ask(scopeDocs().filter(d=>d.status==='Ready').map(d=>d.id),text,{onDelta:t=>{if(askTo({t:'delta',id,text:t}))showDraft(t)},onReset:()=>{if(askingNow(id))draftReset()},questionId:id,signal:askController.signal,conversationId:conversationId()})}
  catch(e){
   // Not answered: the question goes back to the box (not left in the conversation to be sent twice).
+  const partial=askingNow(id)?ask.partial:'';
   if(epoch===deskEpoch){work.messages=work.messages.filter(m=>m!==question);draft=text}
-  if(e?.isCancelled)notifyStatus('Stopped. Asking the same question again shows its answer without counting it twice.');
-  else if(e?.refusal){refuseQuestion(e,where,epoch===deskEpoch?lastDraft:'');void refreshUsage()}
+  let outcome={t:'failed',id};
+  if(e?.isCancelled){outcome={t:'cancelled',id};notifyStatus('Stopped. Asking the same question again shows its answer without counting it twice.')}
+  else if(e?.refusal){outcome={t:'refused',id,...refuseQuestion(e,epoch===deskEpoch?partial:'')};void refreshUsage()}
   else if(e?.limit){await refreshUsage();notifyLimit(e.limit.startsWith('question')?'questions':'uploads',e.message)}else fail(e);
-  return}
- finally{hideThinking();asking=false;askController=null;render()}
+  // The question settles only after its effects, as it always has: the working indicator stays until then.
+  if(ended())askTo(outcome);
+  render();return}
+ if(ended())askTo({t:'answered',id});
+ render();
  if(epoch!==deskEpoch){toast('The answer arrived after you left that conversation. Ask it there again to see it; it is not counted twice.');return}
- pendingQuestion=null;
  // The server saved the answer as a turn of this conversation: nothing to save here. Ids follow that turn, as on reload.
  if(result.turn_id)question.id=result.turn_id+'-question';
  const c=mapCitations(result.sources,desk.id);appendMessage({id:result.turn_id||undefined,role:'assistant',name:'Citely',text:result.answer,time:clock(),citations:c});tempCitations=c;activeMessageId=work.messages.at(-1).id;activeCitationId=null;docFilter=c.length?'cited':'all';if(c.length){activeDocId=c[0].docId;currentPage=c[0].page;setActiveView()}void refreshUsage();
  toast('Answer saved.');render()}
 // While a question is being answered, the send button is Stop.
-function sendButtonHTML(lim){return asking?`<button class="send dx-send" type="button" data-stop-question aria-label="Stop answering">${ms('stop')}</button>`:`<button class="send dx-send" aria-label="Send message" type="submit" ${lim||!draft.trim()?'disabled':''}>${ms('arrow_upward')}</button>`}
+function sendButtonHTML(lim){return isAsking()?`<button class="send dx-send" type="button" data-stop-question aria-label="Stop answering">${ms('stop')}</button>`:`<button class="send dx-send" aria-label="Send message" type="submit" ${lim||!draft.trim()?'disabled':''}>${ms('arrow_upward')}</button>`}
 function showSend(){const b=$('.dx-send');if(b)b.outerHTML=sendButtonHTML(outOf('questions'))}
 document.addEventListener('click',e=>{if(e.target.closest?.('[data-stop-question]'))askController?.abort()});
 // A Citely message that stays until the answer arrives, so a slow answer (the
@@ -1155,7 +1168,7 @@ function followMessage(region,el){
  if(!region||!el)return;
  if(el.offsetHeight>region.clientHeight-24){region.scrollTop=Math.max(0,el.getBoundingClientRect().top-region.getBoundingClientRect().top+region.scrollTop-12);return}
  region.scrollTop=region.scrollHeight}
-function showDraft(text){lastDraft=text;if(!$('#thinking'))showThinking();clearInterval(thinkingTimer);thinkingTimer=0;const box=$('#thinking'),body=box?.querySelector('.message-body');if(!body)return;
+function showDraft(text){if(!$('#thinking'))showThinking();clearInterval(thinkingTimer);thinkingTimer=0;const box=$('#thinking'),body=box?.querySelector('.message-body');if(!body)return;
  const region=$('#messages'),atEnd=region&&region.scrollHeight-region.scrollTop-region.clientHeight<80;
  box.classList.add('message-drafting');box.setAttribute('aria-busy','true');
  body.innerHTML=`<div class="draft-text">${mdBlocks(esc(text))}</div><span class="thinking-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="sr-only">Citely is writing the answer.</span>`;
@@ -1288,7 +1301,7 @@ async function captureHighlight(event){
  }
 }
 
-function workspacePicker(){modal('Organizations & workspaces',`<p class="modal-description">A separate place for each kind of work.</p><div class="workspace-list">${catalog.orgs.map(o=>`<section><header><strong>${esc(o.name)}</strong><button class="text-button" data-newspace="${o.id}">+ Workspace</button></header>${o.spaces.map(w=>`<button class="workspace-option ${w.id===currentSpace?'chosen':''}" data-switch="${w.id}"><span>${ico('folder')}${esc(w.name)}</span><small>${w.docs.length} files ${w.id===currentSpace?'✓':''}</small></button>`).join('')}</section>`).join('')}</div><button class="button" id="create-org">+ Create organization</button><button class="button" id="account-signout">Sign out</button>`);$$('[data-switch]').forEach(b=>b.onclick=()=>{if(b.dataset.switch!==currentSpace){setGate({state:'open'});notice='';stopped=null;uploadBatch=null;setAllow({type:'switch'});queueMicrotask(()=>void refreshUsage())}currentSpace=b.dataset.switch;personalLibraryUI.folderId=null;personalLibraryUI.selection.clear();personalLibraryUI.query='';$('#modal').close();render()});$$('[data-newspace]').forEach(b=>b.onclick=()=>workspaceForm('create',b.dataset.newspace));$('#create-org').onclick=()=>workspaceForm('org');$('#account-signout').onclick=()=>window.CitelyAPI.logout()}
+function workspacePicker(){modal('Organizations & workspaces',`<p class="modal-description">A separate place for each kind of work.</p><div class="workspace-list">${catalog.orgs.map(o=>`<section><header><strong>${esc(o.name)}</strong><button class="text-button" data-newspace="${o.id}">+ Workspace</button></header>${o.spaces.map(w=>`<button class="workspace-option ${w.id===currentSpace?'chosen':''}" data-switch="${w.id}"><span>${ico('folder')}${esc(w.name)}</span><small>${w.docs.length} files ${w.id===currentSpace?'✓':''}</small></button>`).join('')}</section>`).join('')}</div><button class="button" id="create-org">+ Create organization</button><button class="button" id="account-signout">Sign out</button>`);$$('[data-switch]').forEach(b=>b.onclick=()=>{if(b.dataset.switch!==currentSpace){setGate({state:'open'});askTo({t:'clear'});uploadBatch=null;setAllow({type:'switch'});queueMicrotask(()=>void refreshUsage())}currentSpace=b.dataset.switch;personalLibraryUI.folderId=null;personalLibraryUI.selection.clear();personalLibraryUI.query='';$('#modal').close();render()});$$('[data-newspace]').forEach(b=>b.onclick=()=>workspaceForm('create',b.dataset.newspace));$('#create-org').onclick=()=>workspaceForm('org');$('#account-signout').onclick=()=>window.CitelyAPI.logout()}
 function workspaceForm(type,orgId=organization().id){if(type==='org'&&window.CitelyAPI.orgs){orgCreateModal();return}const o=catalog.orgs.find(o=>o.id===orgId);modal(type==='rename'?'Rename workspace':type==='org'?'Create organization':'Create workspace',`<form id="name-form"><label class="field">${type==='org'?'Organization name':'Workspace name'}<input id="new-name" required maxlength="70" value="${type==='rename'?esc(space().name):''}" placeholder="${type==='org'?'Citely Labs':'Research, Product, or Personal'}"></label><p class="form-error" id="form-error"></p><button class="button primary">${type==='rename'?'Save name':'Create'}</button></form>`);$('#name-form').onsubmit=async e=>{e.preventDefault();if(e.target.dataset.busy)return;const name=$('#new-name').value.trim();if(!name)return;const duplicate=type==='org'?catalog.orgs.some(o=>o.name.toLowerCase()===name.toLowerCase()):o.spaces.some(w=>w.name.toLowerCase()===name.toLowerCase()&&(type!=='rename'||w.id!==currentSpace));if(duplicate){$('#form-error').textContent='That name is already used. Choose another.';return}const old=currentSpace;await catalogChange(e.target,{busyLabel:'Saving…',
   apply:()=>{if(type==='rename'){space().name=name;return {id:currentSpace}}const w={id:uid(),name:type==='org'?'Organization workspace':name,docs:[],folders:[]};if(type==='org')catalog.orgs.push({id:uid(),name,spaces:[w]});else o.spaces.push(w);currentSpace=w.id;personalLibraryUI.folderId=null;personalLibraryUI.selection.clear();return w},
   landed:(fresh,w)=>type==='rename'?spaceIn(fresh,w.id)?.name===name:!!spaceIn(fresh,w.id),
