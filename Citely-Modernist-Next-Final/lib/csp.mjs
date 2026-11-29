@@ -28,7 +28,7 @@ export function workspaceCsp(apiAddress) {
     "img-src 'self' data: blob:",
     "font-src 'self' data:",
     "media-src 'self' blob: data:",
-    `connect-src 'self' ${apiOrigin(apiAddress)}`,
+    `connect-src 'self' ${apiOrigin(apiAddress)} ${apiOrigin(apiAddress).replace(/^http/, 'ws')}`,   // the socket origin is separate: http(s) does not cover ws(s)
     "worker-src 'self' blob:",
     "frame-src 'none'",
     "object-src 'none'",

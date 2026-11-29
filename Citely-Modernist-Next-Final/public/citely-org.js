@@ -52,6 +52,7 @@ async function orgFetchLibrary(id,ui,{loading=true}={}){
       orgApi().library(id,signal),window.CitelyAPI.catalog(id,signal),window.CitelyAPI.documents(id,signal)
     ]),signal);
     if(ORG.ui!==ui)return false;
+    ORG.inactivity=r.inactivity||null;   // the server's warning (deadline, and whether this member holds Keep, Export and Delete now)
     if(reply.mode!=='server')throw Error('The organization catalog could not be read.');
     const docs=new Map((r.documents||[]).map(d=>[d.id,d]));
     const metadata=new Map(details.map(d=>[d.id,d]));
@@ -88,7 +89,7 @@ async function orgGone(e){
   const name=curOrg()?.name||'That organization';
   orgLeaveView();await orgLoad();render();toast(`${name} is no longer available to you.`);return true;
 }
-function orgLeaveView(){ORG.ui?.controller.abort();ORG.active=false;ORG.id=null;ORG.reading=null;ORG.ui=null;ORG.catalog=null;ORG.lib=null;ORG.members=null;ORG.allow=null;orgSetUrl(null);menu=null}
+function orgLeaveView(){OrgDesk.leave();ORG.ui?.controller.abort();ORG.active=false;ORG.id=null;ORG.reading=null;ORG.ui=null;ORG.catalog=null;ORG.lib=null;ORG.members=null;ORG.allow=null;orgSetUrl(null);menu=null}
 async function orgEnter(id){
   ORG.ui?.controller.abort();
   Object.assign(ORG,{active:true,id,view:'general',reading:null,readText:null,ui:{...makeLibraryUI(),view:'home',controller:new AbortController()},catalog:null,lib:null,members:null,allow:null,inviteMsg:null,libState:'loading',memState:'idle'});
@@ -114,12 +115,23 @@ async function orgPageChange(work){
 }
 
 // ---- the switcher ----
+// An uploaded logo is a protected image: fetched once per organization and version with the session, then drawn from a blob address (the CSP allows blob: images).
+const logoUrls=new Map();
+function hydrateLogos(){
+  $$('[data-org-logo]:not([data-logo-state]),[data-invite-logo]:not([data-logo-state])').forEach(el=>{
+    const invite=el.dataset.inviteLogo,id=invite||el.dataset.orgLogo,key=(invite?'i:':'o:')+id+':'+el.dataset.logoV;
+    const show=url=>{el.style.backgroundImage=`url("${url}")`;el.style.backgroundSize='cover';el.style.backgroundPosition='center';el.textContent='';el.dataset.logoState='done'};
+    if(logoUrls.has(key))return show(logoUrls.get(key));
+    el.dataset.logoState='loading';
+    (invite?orgApi().invitationLogo(id):orgApi().logo(id)).then(blob=>{const url=URL.createObjectURL(blob);logoUrls.set(key,url);show(url)}).catch(()=>{el.dataset.logoState='failed'});   // the initials stay as the visible fallback
+  });
+}
 function orgMenuHTML(){
   if(!window.CitelyAPI.orgs)return '';
-  const rows=ORG.list.map(o=>`<button class="lx-mi" role="menuitem" data-org-switch="${esc(o.id)}"><span class="lx-ws-avatar small">${esc(initials(o.name))}</span><span class="lx-mi-text"><strong>${esc(o.name)}</strong><small>Organization · ${esc(orgKit().roleWord(o.role))}</small></span>${ORG.active&&ORG.id===o.id?`<span class="lx-current" aria-label="Current">${ico('check')}</span>`:''}</button>`).join('');
-  const invites=ORG.invites.map(i=>`<div class="org-invite"><span class="lx-ws-avatar small">${esc(initials(i.org_name))}</span><span class="lx-mi-text"><strong>${esc(i.org_name)}</strong><small>Invited by ${esc(i.invited_by_name||i.invited_by||'someone')} · ${esc(orgKit().expiresText(i.expires_at))}</small></span><span class="org-invite-actions"><button class="button primary" data-inv-accept="${esc(i.id)}">Accept</button><button class="button" data-inv-decline="${esc(i.id)}">Decline</button></span></div>`).join('');
+  const rows=ORG.list.map(o=>`<button class="mi lx-mi" role="menuitem" data-org-switch="${esc(o.id)}">${RD.orgIcon(o.icon,30,o.name,o.id)}<span class="t lx-mi-text"><strong>${esc(o.name)}</strong><small>Organization · ${esc(orgKit().roleWord(o.role))}</small></span>${ORG.active&&ORG.id===o.id?`<span class="lx-current" aria-label="Current">${RD.ico('check','i i-sm')}</span>`:''}</button>`).join('');
+  const invites=ORG.invites.map(i=>`<div class="inv org-invite"><div class="ncard-head">${RD.orgIcon(i.icon,30,i.org_name,'',i.id)}<div class="nm"><strong>${esc(i.org_name)}</strong><small>Invited by ${esc(i.invited_by_name||i.invited_by||'someone')} · ${esc(orgKit().expiresText(i.expires_at))}</small></div></div><div class="row org-invite-actions"><button class="btn sm primary" data-inv-accept="${esc(i.id)}">Accept</button><button class="btn sm" data-inv-decline="${esc(i.id)}">Decline</button></div></div>`).join('');
   const failed=ORG.failed?`<div class="org-load-failed" role="alert"><span>Your organizations could not be loaded.</span><button class="text-button" data-orgs-retry>Try again</button></div>`:'';
-  return `<div class="lx-menu-rule"></div><div class="lx-menu-group org-menu">${ORG.list.length||invites||ORG.failed?'<div class="lx-menu-label"><span>Organizations</span></div>':''}${rows}${invites}${failed}</div>`;
+  return `<hr class="lx-menu-rule"><div class="lx-menu-group org-menu">${ORG.list.length||invites||ORG.failed?'<div class="lbl lx-menu-label"><span>Organizations</span></div>':''}${rows}${invites}${failed}</div>`;
 }
 
 // ---- the page ----
@@ -132,15 +144,16 @@ function orgMainHTML(){
   if(orgSuspended())return orgSuspendedHTML();
   if(ORG.reading)return orgReaderHTML();
   if(view==='settings')return orgSettingsHTML();
-  if(view==='citations'||view==='team')return comingSoonHTML(view);
+  if(view==='citations')return comingSoonHTML(view);
   if(ORG.libState==='failed')return `<section class="org-page" data-org-page="library"><div class="org-failed" role="alert"><p>The library could not be loaded.</p><button class="button" data-org-retry>Try again</button></div></section>`;
   if(ORG.libState==='loading')return '<p class="org-muted" role="status">Loading library…</p>';
   const page=view==='home'?'library':view;
   const content=view==='overview'?overviewHTML():view==='folders'?foldersHTML():view==='collections'?collectionsHTML():filesHTML();
-  return `<section class="org-page org-library-page" data-org-page="${page}">${content}</section>`;
+  return `${OrgExports.bannerHTML()}<section class="org-page org-library-page" data-org-page="${page}">${content}</section>`;
 }
 const orgDate=iso=>{const t=Date.parse(iso);return Number.isNaN(t)?'':new Date(t).toLocaleDateString([],{day:'numeric',month:'short',year:'numeric'})};
-function orgAvatar(by){const k=orgKit();return `<span class="org-av" style="--c:${k.colourOf(by?.id)}" aria-hidden="true">${by&&!by.former&&(by.name||by.email)?esc(k.initialsOf(by.name||by.email)):'–'}</span>`}
+function orgAvatar(by,size=''){const k=orgKit();return orgAvatarClass(RD.personAv(k.colourOf(by?.id),by&&!by.former&&(by.name||by.email)?k.initialsOf(by.name||by.email):'–',size,!by||by.former||!(by.name||by.email)))}
+const orgAvatarClass=html=>html.replace('class="av ','class="av org-av ')
 function orgLimit(key){return ORG.allow?.[key]?.limit}
 function orgUploadBlock(){
   const up=orgCan('upload');if(!up.allowed)return up.reason||'Only editors and the owner can upload.';
@@ -149,8 +162,8 @@ function orgUploadBlock(){
 }
 function orgUploadHTML(){
   const why=orgUploadBlock();
-  return why?`<button class="button primary org-upload-locked" type="button" aria-disabled="true" aria-describedby="org-upload-why">${ico('upload')}Upload files</button><p class="blocked-note" id="org-upload-why" role="status">${ico('lock')}<span>${esc(why)}</span></p>`
-    :`<button class="button primary" type="button" data-org-upload>${ico('upload')}Upload files</button>`;
+  return why?`<button class="btn primary org-upload-locked" type="button" aria-disabled="true" aria-describedby="org-upload-why">${RD.ico('upload')}Upload files</button><p class="blocked-note" id="org-upload-why" role="status">${RD.ico('lock')}<span>${esc(why)}</span></p>`
+    :`<button class="btn primary" type="button" data-org-upload>${RD.ico('upload')}Upload files</button>`;
 }
 function orgDeleteLock(d){return orgKit().deleteLock(orgCan('delete_document'),d,directory[0].id)}
 function orgRowsHTML(withViewed){
@@ -175,23 +188,34 @@ function orgBulkDeleteAttrs(selection){
 }
 function orgColumnsHTML(d){
   const owner=orgCan('view_activity').allowed;
-  if(!d)return `<span>Uploaded by</span>${owner?'<span>Last viewed (only you see this)</span>':''}`;
+  if(!d)return `<span>Category</span><span>Uploaded by</span>${owner?'<span>Last viewed (only you)</span>':'<span></span>'}<span>Status</span>`;
   const a=d.activity,by=a?.uploaded_by;
-  return `<span class="org-by">${by?orgAvatar(by):''}<span>${by?(by.former||!by.email?'Former member':orgPersonHTML(by.name,by.email)):'—'}</span></span>${owner?`<span class="org-viewed">${esc(a?orgKit().viewedText(a.last_viewed_at,a.last_viewer_name||a.last_viewer):'—')}</span>`:''}`;
+  return `<span class="cat lx-type original-source-labels">${categoryHTML(d)}</span><span class="fcell org-by">${by?orgAvatar(by,'sm'):''}<span class="t org-uploader">${by?(by.former||!by.email?'<strong>Former member</strong>':orgPersonHTML(by.name,by.email)):'<strong>—</strong>'}</span></span>${owner?`<span class="cat org-viewed"><strong>${esc(a?orgKit().viewedText(a.last_viewed_at,a.last_viewer_name||a.last_viewer):'—')}</strong></span>`:'<span></span>'}`;
 }
 function orgRowDeleteHTML(d){
   if(d.status!=='Ready')return '';
   const lock=orgDeleteLock(d.activity||{});
-  return lock.allowed?`<button class="icon-button row-delete" data-org-delete="${esc(d.id)}" aria-label="Delete ${esc(d.name)}" title="Delete ${esc(d.name)}">${ico('trash')}</button>`:`<span class="row-lock">${ico('lock')}<span>${esc(lock.reason)}</span></span>`;
+  return lock.allowed?`<button class="ibtn sm icon-button row-delete" data-org-delete="${esc(d.id)}" aria-label="Delete ${esc(d.name)}" title="Delete ${esc(d.name)}">${RD.ico('trash')}</button>`:`<span class="row-lock">${RD.ico('lock','i i-sm')}<span>${esc(lock.reason)}</span></span>`;
+}
+function orgQuestionUsageHTML(rowClass){
+  const a=ORG.allow;
+  if(a?.scope!=='member'||!a.organization)return '';
+  return [['Your questions',a.questions],['Organization questions',a.organization.questions]].flatMap(([label,windows])=>
+    [[windows?.five_hour?'5-hour limit':'today',windows?.five_hour||windows?.day],['this week',windows?.week]].map(([period,meter])=>{
+      if(!meter)return '';
+      const used=meter.used_percent;
+      const value=Number.isFinite(used)?used+'%':used===null?'No limit':'';
+      return value?`<div class="${rowClass}"><span>${label} ${period}</span> <strong>${value}</strong></div>`:'';
+    })).join('');
 }
 function orgLibraryHeading(title){
   const o=curOrg(),del=orgCan('delete_document'),n=(ORG.lib||[]).length,lim=orgLimit('documents');
   const note=del.allowed?(del.reason||'You can delete any file.'):(del.reason||'');
   return workspaceHeading(title||o.name+' library','ORGANIZATION',`Everyone here can read these files. ${esc(note)} Asking and the group chat come next.`)+
-  `<div class="org-chips"><span class="org-chip">${lim?`${n} of ${lim} documents`:`${n} ${n===1?'document':'documents'}`}</span>${orgIsOwner()?'<span class="org-chip owner">You are the owner</span>':`<span class="org-chip">${esc(orgKit().roleWord(o.role))}</span>`}</div>`;
+  `<div class="facts org-chips"><span class="org-chip">${RD.ico('doc','i i-sm')}${lim?`${n} of ${lim} documents`:`${n} ${n===1?'document':'documents'}`}</span><span class="org-chip owner">${RD.ico(orgIsOwner()?'shield':'users','i i-sm')}${orgIsOwner()?'You are the owner':esc(orgKit().roleWord(o.role))}</span></div>`;
 }
 function orgEmptyHTML(){
-  return `<div class="empty lx-empty org-empty">${emptyMark()}<h3>No documents yet</h3><p>${orgCan('upload').allowed?'Upload the first file to share it with everyone here.':'Nothing has been uploaded yet.'}</p>${orgUploadBlock()?'':'<button class="button primary" data-org-upload>Upload files</button>'}</div>`;
+  return `<div class="empty lx-empty org-empty"><span class="eglyph">${RD.ico('doc')}</span><h3>No documents yet</h3><p>${orgCan('upload').allowed?'Upload the first file to share it with everyone here.':'Nothing has been uploaded yet.'}</p>${orgUploadBlock()?'':'<button class="btn primary" data-org-upload>Upload files</button>'}</div>`;
 }
 function orgReaderHTML(){
   const d=(ORG.lib||[]).find(x=>x.id===ORG.reading);
@@ -203,44 +227,59 @@ function orgReaderHTML(){
 function orgSettingsHTML(){
   const views=[['general','General'],['profile','Profile'],['members','Members'],['documents','Documents'],['limits','Limits']];
   const page={general:orgGeneralHTML,profile:orgProfileHTML,members:orgMembersHTML,documents:orgDocumentsHTML,limits:orgLimitsHTML}[ORG.view]();
-  return `<div class="org-settings"><nav class="set-nav" aria-label="Organization settings">${views.map(([v,n])=>`<button data-org-view="${v}" class="${ORG.view===v?'active':''}" ${ORG.view===v?'aria-current="page"':''}>${n}</button>`).join('')}</nav><section class="org-page" data-org-page="${ORG.view}">${page}</section></div>`;
+  const lede={general:'Name, icon, limits and deletion.',profile:'Your profile is the same in every organization.',members:'Members, roles and invitations.',documents:'Every file in this organization.',limits:'What this organization can hold and ask.'}[ORG.view];
+  return `<div class="original-content"><header class="whead"><div><span class="eyebrow">ORGANIZATION</span><h1>Settings</h1><p>${lede}</p></div></header><div class="set-grid" style="padding:0;background:transparent"><nav class="set-nav" aria-label="Organization settings">${views.map(([v,n])=>`<button data-org-view="${v}" class="${ORG.view===v?'active':''}" ${ORG.view===v?'aria-current="page"':''}>${n}</button>`).join('')}</nav><div class="set-main"><section class="org-page" data-org-page="${ORG.view}">${page}</section></div></div></div>`;
 }
 function orgLimitsListHTML(){
   const a=ORG.allow;if(!a)return `<p class="org-muted">The limits could not be read right now.</p>`;
-  const line=(n,v)=>v?`<div class="org-limit"><span>${n}</span><strong>${v}</strong></div>`:'';
+  const line=(n,v)=>v?`<div class="org-limit lrow"><span>${n}</span><strong>${v}</strong></div>`:'';
   const pair=(x,u='')=>x&&x.limit!=null?`${x.used??0}${u} of ${x.limit}${u}`:'';
-  return `<div class="plan-limits">${line('Documents',pair(a.documents))}${line('Pages',pair(a.pages))}${line('Storage',a.storage?`${a.storage.used_mb} MB of ${a.storage.limit_mb} MB`:'')}${line('Members',pair(a.members))}</div>`;
+  return `<div class="limits plan-limits">${orgQuestionUsageHTML('org-limit lrow')}${line('Documents',pair(a.documents))}${line('Pages',pair(a.pages))}${line('Storage',a.storage?`${a.storage.used_mb} MB of ${a.storage.limit_mb} MB`:'')}${line('Members',pair(a.members))}</div>`;
+}
+// The organization icon picker (saved design): icons from the Lucide sets, initials on a colour, or an uploaded logo. Every change is one server call; the server checks it again.
+const orgIconUi={tab:'icons',set:'Study'};
+function orgIconPickerHTML(){
+  const o=curOrg(),ic=o.icon||{kind:'mono',color:0},sets=Object.keys(window.RD_ORG_ICONS||{}).filter(k=>k!=='Tools'),set=sets.includes(orgIconUi.set)?orgIconUi.set:sets[0];
+  const colours=`<div class="swatches" role="radiogroup" aria-label="Colour">${RD.ORG_COLORS.map((c,i)=>`<button type="button" class="swatch" role="radio" aria-checked="${ic.color===i}" aria-label="Colour ${i+1}" data-oi="color" data-i="${i}" style="--sw:${c}"></button>`).join('')}</div>`;
+  const tab=orgIconUi.tab;
+  const body=tab==='icons'?`<div class="av-chips" role="tablist" aria-label="Kind of organization">${sets.map(k=>`<button type="button" role="tab" aria-selected="${k===set}" data-oi="set" data-v="${k}">${k}</button>`).join('')}</div><div class="oi-grid">${(window.RD_ORG_ICONS[set]||[]).map(([n,inner])=>`<button type="button" class="oi-tile" aria-pressed="${ic.kind==='icon'&&ic.name===n}" aria-label="${esc(n.replace(/-/g,' '))}" data-oi="icon" data-v="${esc(n)}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${inner}</svg></button>`).join('')}</div><div class="av-row"><span class="av-lbl">Colour</span>${colours}</div>`
+    :tab==='initials'?`<p class="oi-hint">The first letters of ${esc(o.name)} on a colour.</p><div class="av-row"><span class="av-lbl">Colour</span>${colours}</div><div><button type="button" class="btn sm" data-oi="use-initials" aria-pressed="${ic.kind==='mono'}">Use initials</button></div>`
+    :`<div class="dz oi-dz"><span class="dzi">${RD.ico('upload')}</span><strong>Upload a logo</strong><small>PNG, JPEG or WebP · up to 1 MB · square works best</small><button type="button" class="btn sm primary" data-oi="pick">${RD.ico('plus')}Choose image</button><input type="file" id="oi-in" accept="image/png,image/jpeg,image/webp" hidden></div><span class="errmsg" id="oi-err" role="alert" hidden>${RD.ico('alert','i i-sm')}<span></span></span>${ic.kind==='photo'?`<div><button type="button" class="btn sm danger" data-oi="remove-photo">${RD.ico('trash')}Remove logo</button></div>`:''}`;
+  return `<div class="oipick"><div class="av-preview"><div class="oi-big">${RD.orgIcon(ic,120,o.name,o.id)}</div><small class="oi-cap">${ic.kind==='photo'?'Your logo':ic.kind==='icon'?esc(ic.name.replace(/-/g,' ')):'Initials'}</small></div><div class="av-side"><div class="tabs" role="tablist">${[['icons','Icons'],['initials','Initials'],['upload','Upload']].map(([k,n])=>`<button type="button" role="tab" aria-selected="${tab===k}" data-oi="tab" data-v="${k}">${n}</button>`).join('')}</div>${body}</div></div>`;
 }
 function orgGeneralHTML(){
   const o=curOrg(),owner=orgIsOwner();
-  const lock=`<p class="org-general-lock" role="status">${ico('lock')}<span>${esc(orgCan('manage_workspace').reason||'Only the owner can do this.')}</span></p>`;
-  return `<h2>General</h2><form id="org-rename-form" class="org-form"><label class="field" for="org-rename-input">Organization name</label><div class="org-inline"><input id="org-rename-input" maxlength="40" value="${esc(o.name)}" ${owner?'':'disabled'}><button class="button primary" data-org-rename type="submit" ${owner?'':'disabled'}>Save name</button></div>${owner?'':lock}<p class="form-error" id="org-rename-error" role="alert"></p></form>
- <h3>Limits</h3>${orgLimitsListHTML()}
- <h3>Delete this organization</h3>${owner?`<p class="org-muted">This removes the organization, every file in it and every membership. It cannot be undone.</p><button class="button danger" data-org-delete-open>Delete organization</button>`:lock}`;
+  const lock=`<p class="org-general-lock" role="status">${RD.ico('lock')}<span>${esc(orgCan('manage_workspace').reason||'Only the owner can do this.')}</span></p>`;
+  const name=`<div class="card"><h4>Organization name</h4><form id="org-rename-form" class="field" novalidate><div class="inline org-inline"><div class="input"><input id="org-rename-input" maxlength="40" aria-label="Organization name" value="${esc(o.name)}" ${owner?'':'disabled'}></div><button class="btn primary" data-org-rename type="submit" ${owner?'':'disabled'}>Save name</button></div>${owner?'':lock}<p class="form-error" id="org-rename-error" role="alert"></p></form></div>`;
+  const icon=`<div class="card"><h4>Organization icon</h4><p>Shown in the switcher and on invitations.${owner?'':' Only the owner can change it.'}</p>${owner?orgIconPickerHTML():RD.orgIcon(o.icon,64,o.name,o.id)}</div>`;
+  const limits=`<div class="card"><h4>Limits</h4>${orgLimitsListHTML()}</div>`;
+  const end=owner?`<div class="card"><h4>Delete this organization</h4><p>This removes the organization, every file in it and every membership. It can’t be undone.</p><div><button class="btn danger" data-org-delete-open>${RD.ico('trash')}Delete organization</button></div></div>`
+    :`<div class="card"><h4>Leave this organization</h4><p>You lose access to its library, chat and notes. The owner can invite you again.</p><div><button class="btn danger" data-org-leave>${RD.ico('trash')}Leave organization</button></div></div>`;
+  return name+icon+limits+(owner?OrgExports.cardHTML(o.id):'')+end;
 }
 function orgProfileHTML(){
   const me=directory[0];
-  return `<h2>Profile</h2><form id="org-profile-form" class="org-form" novalidate><label class="field" for="org-profile-name">Your name</label><div class="org-inline"><input id="org-profile-name" maxlength="60" autocomplete="name" placeholder="Shown to the people in your organization" value="${esc(me.hasName?me.name:'')}"><button class="button primary" type="submit">Save name</button></div><label class="field" for="org-profile-email">Email</label><input id="org-profile-email" value="${esc(me.email)}" disabled aria-describedby="org-profile-email-why"><p class="org-members-lock" id="org-profile-email-why">${ico('lock')}<span>Your email comes from how you sign in and cannot be changed here.</span></p><p class="form-error" id="org-profile-error" role="alert"></p></form><p class="org-muted">Everyone in your organization sees your name with your email below it. It is the same name everywhere in Citely.</p>`;
+  return `<div class="card"><h4>Avatar</h4>${RDAV.pickerHTML(catalog.profile?.avatar,me.name)}</div><div class="card"><form id="org-profile-form" class="field" novalidate><h4>Your name</h4><p>The same name everywhere in Citely.</p><div class="inline org-inline"><div class="input"><input id="org-profile-name" maxlength="60" autocomplete="name" aria-label="Your name" placeholder="Shown to the people in your organization" value="${esc(me.hasName?me.name:'')}"></div><button class="btn primary" type="submit">Save name</button></div><p class="form-error" id="org-profile-error" role="alert"></p><h4 style="margin-top:6px">Email</h4><div class="inline"><div class="input" style="background:var(--hover)"><input id="org-profile-email" value="${esc(me.email)}" disabled aria-label="Email" aria-describedby="org-profile-email-why"></div><span class="ro" id="org-profile-email-why">${RD.ico('lock','i i-sm')}Comes from how you sign in</span></div></form></div>`;
 }
 function orgDocumentsHTML(){return `<h2>Documents</h2>${(ORG.lib||[]).length?`<div class="org-panel"><div class="org-table" data-cols="5" role="table">${orgRowsHTML(false)}</div></div>`:'<p class="org-muted">No documents yet.</p>'}`}
 function orgLimitsHTML(){return `<h2>Limits</h2>${orgLimitsListHTML()}<p class="org-muted">Questions inside an organization come with the shared workspace. Until then, asking happens in your own workspace, and files here cost nothing from your own allowance.</p>`}
 function orgMembersHTML(){
   const m=ORG.members,owner=orgIsOwner(),me=directory[0].id,k=orgKit();
-  if(ORG.memState==='failed')return `<h2>Members</h2><div class="org-failed" role="alert"><p>The members could not be loaded.</p><button class="button" data-org-members-retry>Try again</button></div>`;
-  if(!m)return `<h2>Members</h2><p class="org-reading">Loading…</p>`;
+  if(ORG.memState==='failed')return `<div class="card"><h4>Members</h4><div class="org-failed" role="alert"><p>The members could not be loaded.</p><button class="btn" data-org-members-retry>Try again</button></div></div>`;
+  if(!m)return `<div class="card"><h4>Members</h4><p class="org-reading">Loading…</p></div>`;
   const people=m.members.map(x=>{
-    const you=x.id===me,role=x.role==='owner'?`<span class="org-chip">Owner</span>`:`<select data-role-of="${esc(x.id)}" aria-label="Role of ${esc(x.email)}" ${owner?'':'disabled'}><option value="editor" ${x.role==='editor'?'selected':''}>Editor</option><option value="reader" ${x.role!=='editor'?'selected':''}>Read-only</option></select>`;
-    return `<div class="mem-row" data-member="${esc(x.id)}"><span class="org-av" style="--c:${k.colourOf(x.id)}" aria-hidden="true">${esc(k.initialsOf(x.name||x.email))}</span><span class="mem-who">${orgPersonHTML(x.name,x.email,you?' (you)':'')}<small>Joined ${esc(orgDate(x.joined_at))}</small></span>${role}${owner&&x.role!=='owner'?`<button class="text-button danger" data-remove-member="${esc(x.id)}">Remove</button>`:'<span></span>'}</div>`}).join('');
-  const invs=(m.invitations||[]).map(i=>`<div class="mem-row" data-invitation="${esc(i.id)}"><span class="org-av held" aria-hidden="true">…</span><span class="mem-who"><strong>${esc(i.email)}</strong><small>Invited as ${i.role==='editor'?'editor':'read-only'} · ${esc(k.expiresText(i.expires_at))}</small></span><span class="org-chip">Invited</span><span class="mem-act"><button class="text-button" data-resend="${esc(i.id)}">Send again</button><button class="text-button danger" data-revoke="${esc(i.id)}">Revoke</button></span></div>`).join('');
+    const you=x.id===me,role=x.role==='owner'?`<span class="tag grey org-chip">Owner</span>`:`<select class="rolesel" data-role-of="${esc(x.id)}" aria-label="Role of ${esc(x.email)}" ${owner?'':'disabled'}><option value="editor" ${x.role==='editor'?'selected':''}>Editor</option><option value="reader" ${x.role!=='editor'?'selected':''}>Read-only</option></select>`;
+    return `<div class="mrow mem-row" data-member="${esc(x.id)}">${RD.personAv(k.colourOf(x.id),k.initialsOf(x.name||x.email))}<span class="t mem-who">${orgPersonHTML(x.name,x.email,you?' (you)':'')}<small>Joined ${esc(orgDate(x.joined_at))}</small></span>${role}${owner&&x.role!=='owner'?`<button class="btn sm danger" data-remove-member="${esc(x.id)}">Remove</button>`:'<span></span>'}</div>`}).join('');
+  const invs=(m.invitations||[]).map(i=>`<div class="mrow mem-row" data-invitation="${esc(i.id)}"><span class="av former">…</span><span class="t"><strong>${esc(i.email)}</strong><small>Invited as ${i.role==='editor'?'editor':'read-only'} · ${esc(k.expiresText(i.expires_at))}</small></span>${owner?`<button class="btn sm ghost" data-resend="${esc(i.id)}">${RD.ico('refresh')}Send again</button><button class="btn sm danger" data-revoke="${esc(i.id)}">Revoke</button>`:'<span class="tag grey">Invited</span><span></span>'}</div>`).join('');
   let top='',form='';
   if(owner&&m.seats){
     const s=m.seats;
-    top=`<p class="seat-line">${s.used} of ${s.limit} places used</p><div class="seat-bar" aria-hidden="true">${k.seatCells(s).map(c=>`<i class="${c}"></i>`).join('')}</div>`;
-    form=s.used>=s.limit?`<p class="org-invite-full">All ${s.limit} places are in use (${s.members} ${s.members===1?'member':'members'}, ${s.invitations} ${s.invitations===1?'invitation':'invitations'}). Revoke an invitation or remove someone to invite again.</p>`
-      :`<form id="org-invite-form" class="org-form" novalidate><label class="field" for="org-invite-email">Invite by email</label><div class="org-inline"><input id="org-invite-email" type="email" autocomplete="off" placeholder="name@example.com" ${ORG.inviteMsg?'aria-invalid="true" aria-describedby="org-invite-msg"':''}><select id="org-invite-role" aria-label="Role"><option value="editor">Editor</option><option value="reader">Read-only</option></select><button class="button primary" type="submit">Send invitation</button></div><p class="form-error" id="org-invite-msg" role="alert">${esc(ORG.inviteMsg||'')}</p></form>`;
+    top=`<div class="card"><h4>Places</h4><p class="seat-line">${s.used} of ${s.limit} places used</p><div class="seats seat-bar" aria-hidden="true">${k.seatCells(s).map(c=>`<i class="${c==='member'?'m member':c==='held'?'h held':c}"></i>`).join('')}</div></div>`;
+    form=s.used>=s.limit?`<div class="notice">${RD.ico('info')}<div class="org-invite-full">All ${s.limit} places are in use (${s.members} ${s.members===1?'member':'members'}, ${s.invitations} ${s.invitations===1?'invitation':'invitations'}). Revoke an invitation or remove someone to invite again.</div></div>`
+      :`<div class="card"><h4>Invite by email</h4><form id="org-invite-form" class="field" novalidate><div class="inline org-inline"><div class="input"><input id="org-invite-email" type="email" autocomplete="off" aria-label="Email to invite" placeholder="name@example.com" ${ORG.inviteMsg?'aria-invalid="true" aria-describedby="org-invite-msg"':''}></div><select class="rolesel" id="org-invite-role" aria-label="Role" style="height:var(--h-md)"><option value="editor">Editor</option><option value="reader">Read-only</option></select><button class="btn primary" type="submit">${RD.ico('send')}Send invitation</button></div><p class="form-error" id="org-invite-msg" role="alert">${esc(ORG.inviteMsg||'')}</p></form></div>`;
   }
-  const lock=owner?'':`<p class="org-members-lock" role="status">${ico('lock')}<span>Only the owner can do this.</span></p>`;
-  return `<h2>Members</h2>${top}${lock}${form}<div class="org-panel org-members">${people}${invs}</div>${owner?'':`<div class="org-leave"><button class="button danger" data-org-leave>Leave organization</button></div>`}`;
+  const lock=owner?'':`<div class="notice org-members-lock" role="status">${RD.ico('info')}<div>Only the owner can invite people or change roles.</div></div>`;
+  return `${top}${lock}${form}<div class="card org-members" style="gap:0">${people}${invs}</div>${owner?'':`<div class="org-leave"><button class="btn danger" data-org-leave>${RD.ico('trash')}Leave organization</button></div>`}`;
 }
 
 // ---- actions ----
@@ -294,15 +333,8 @@ async function orgDecline(id){
 async function orgOpen(id){
   if(!ORG.lib?.some(d=>d.id===id))return;
   const ui=ORG.ui,view={id};
-  noteOpened(id);ORG.reading=id;ORG.readText=null;ORG.readerRequest=view;render();
-  try{
-    const pages=await window.CitelyAPI.loadPages(id,undefined,ORG.id);
-    if(ORG.ui===ui&&ORG.readerRequest===view&&ORG.reading===id){ORG.readText={pages};render()}
-  }catch(e){
-    if(ORG.ui!==ui||ORG.readerRequest!==view||ORG.reading!==id)return;
-    if(await orgGone(e))return;
-    ORG.readText={failed:e?.message||'This file could not be opened.'};render();
-  }
+  noteOpened(id);ORG.reading=id;ORG.readText=null;ORG.readerRequest=view;
+  void ui;await OrgDesk.open(id);   // the shared desk (public/citely-org-desk.js): history, notes, highlights and the live channel
 }
 async function orgUpload(files){
   const blocked=orgUploadBlock();
@@ -424,7 +456,7 @@ function bindOrg(){
   $$('[data-org-members-retry]').forEach(b=>b.onclick=()=>void orgRefreshMembers());
   $$('[data-org-upload]').forEach(b=>b.onclick=uploadModal);
   $$('[data-org-open]').forEach(b=>b.onclick=()=>void orgOpen(b.dataset.orgOpen));
-  $$('[data-org-back]').forEach(b=>b.onclick=()=>{ORG.reading=null;ORG.readText=null;render();void orgLoadLibrary({loading:false}).then(render)});
+  $$('[data-org-back]').forEach(b=>b.onclick=()=>{OrgDesk.leave();ORG.reading=null;ORG.readText=null;render();void orgLoadLibrary({loading:false}).then(render)});
   $$('[data-org-delete]').forEach(b=>b.onclick=()=>orgDeleteDocsModal([b.dataset.orgDelete]));
   $$('[data-remove-member]').forEach(b=>b.onclick=()=>orgRemoveModal(b.dataset.removeMember));
   $$('[data-org-leave]').forEach(b=>b.onclick=orgLeaveModal);
@@ -444,6 +476,26 @@ function bindOrg(){
     const inv=ORG.members.invitations.find(i=>i.id===b.dataset.revoke);
     void orgOnce('revoke-'+inv.id,async()=>{try{await orgApi().revoke(ORG.id,inv.id);await orgLoadMembers();render();toast(`Invitation to ${inv.email} revoked.`)}catch(e){if(await orgGone(e))return;orgFail(e)}});
   });
+  // The icon picker: each pick is one server call, then the list is read again so every place that draws the icon follows.
+  const oiError=m=>{const e=$('#oi-err');if(e){e.hidden=!m;if(m)e.querySelector('span:last-child').textContent=m}};
+  const oiSave=(label,call)=>void orgOnce('icon',async()=>{try{await call();await orgLoad();render();toast(label)}catch(e){if(await orgGone(e))return;orgIconUi.tab==='upload'?(render(),oiError(e?.message||'That did not work. Try again.')):orgFail(e)}});
+  $$('[data-oi]').forEach(b=>b.onclick=()=>{
+    const k=b.dataset.oi,ic=curOrg().icon||{kind:'mono',color:0},color=Number.isInteger(ic.color)?ic.color:0;
+    if(k==='tab'){orgIconUi.tab=b.dataset.v;render();return}
+    if(k==='set'){orgIconUi.set=b.dataset.v;render();return}
+    if(k==='icon')return oiSave('Organization icon updated.',()=>orgApi().setIcon(ORG.id,{kind:'icon',set:orgIconUi.set,name:b.dataset.v,color}));
+    if(k==='color'){const i=+b.dataset.i;return oiSave('Colour updated.',()=>orgApi().setIcon(ORG.id,ic.kind==='icon'?{kind:'icon',set:ic.set,name:ic.name,color:i}:{kind:'mono',color:i}))}
+    if(k==='use-initials')return oiSave('Organization icon updated.',()=>orgApi().setIcon(ORG.id,{kind:'mono',color}));
+    if(k==='remove-photo')return oiSave('Logo removed.',()=>orgApi().removeLogo(ORG.id));
+    if(k==='pick')$('#oi-in').click();
+  });
+  const logoIn=$('#oi-in');
+  if(logoIn)logoIn.onchange=()=>{
+    const f=logoIn.files[0];logoIn.value='';if(!f)return;
+    if(!['image/png','image/jpeg','image/webp'].includes(f.type))return oiError('Use a PNG, JPEG or WebP image.');
+    if(f.size>1024*1024)return oiError('The logo can be up to 1 MB.');
+    oiError('');oiSave('Logo saved.',()=>orgApi().uploadLogo(ORG.id,f));
+  };
   const rename=$('#org-rename-form');
   if(rename)rename.onsubmit=e=>{e.preventDefault();
     const name=$('#org-rename-input').value.trim(),err=$('#org-rename-error');err.textContent='';

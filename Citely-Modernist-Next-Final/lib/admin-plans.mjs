@@ -47,7 +47,7 @@ const KEY_META = {
   uploads: ['Documents held', 'int'], pages_held: ['Pages held', 'int'], questions_per_document: ['Questions per document', 'int'],
   questions_per_hour: ['Questions per hour', 'int'], uploads_per_day: ['Uploads per day', 'int'], max_upload_mb: ['Largest file', 'int'],
   max_pages_per_document: ['Most pages per file', 'int'], storage_mb: ['Storage', 'int'], members: ['Members', 'int'],
-  features: ['Features', 'list'], max_concurrent_ai: ['Concurrent AI requests', 'int'], credits_per_day: ['Credits per day', 'int'],
+  features: ['Features', 'list'], max_concurrent_ai: ['Concurrent AI requests', 'int'], credits_per_day: ['Credits per 5 hours', 'int'],
   credits_per_week: ['Credits per week', 'int'], models_allowed: ['Models allowed', 'list'],
 };
 /** Every key the registry has, in reading order: what a plan editor offers even where a plan stores no value for it yet. */

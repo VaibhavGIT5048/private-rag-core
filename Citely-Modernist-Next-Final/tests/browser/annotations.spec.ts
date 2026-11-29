@@ -39,7 +39,7 @@ test('two merged citations render exact independent ranges, activate and scroll 
  expect(await page.locator('.citation-range').allTextContents()).toEqual([text.slice(0,327),text.slice(328,528)]);
  await page.evaluate(()=>{(window as any).scrollTargets=[];(window as any).paneScrolls=0;Element.prototype.scrollIntoView=function(this:Element){(window as any).scrollTargets.push(this.id)};const orig=HTMLElement.prototype.scrollTo as any;HTMLElement.prototype.scrollTo=function(this:HTMLElement,...a:any[]){if(this.id==='paper-viewport')(window as any).paneScrolls++;return orig.apply(this,a)} as any});
  for(const id of ['first','second']){await page.locator(`[data-citation="${id}"]`).click();await expect(page.locator('[data-citation][aria-pressed=true]')).toHaveCount(1);await expect(page.locator(`#citation-${id}`)).toBeFocused();await expect(page.locator(`#citation-${id}`)).toBeInViewport();expect(await page.evaluate(()=>(window as any).paneScrolls)).toBeGreaterThanOrEqual(['first','second'].indexOf(id)+1);expect(await page.evaluate(()=>(window as any).scrollTargets)).toEqual([]);}
- await page.locator('button.dx-avatar').click();await page.locator(`#dx-pop-account [data-theme-choice="${await page.evaluate(()=>document.body.dataset.mode==='dark'?'light':'dark')}"]`).click();await expect(page.locator('[data-citation="second"]')).toHaveAttribute('aria-pressed','true');await expect(page.locator('[data-page-text]')).toHaveText(text);expect(errors).toEqual([]);
+ await page.evaluate(()=>(window as any).setThemeChoice(document.body.dataset.mode==='dark'?'light':'dark'));   // the theme lives in Settings (the design has no switch on the desk), so the app's own function is calledawait expect(page.locator('[data-citation="second"]')).toHaveAttribute('aria-pressed','true');await expect(page.locator('[data-page-text]')).toHaveText(text);expect(errors).toEqual([]);
 });
 test('duplicate backend citation identity does not create extra chips',async({page})=>{await setup(page,[range('first',0,327),range('first',0,327),range('second',328,528)]);await expect(page.locator('[data-citation]')).toHaveCount(2)});
 test('missing, invalid and stale offsets stay clickable without any fallback mark',async({page})=>{
@@ -147,4 +147,52 @@ test('citations deduplicate locally, remain beside later claims and open exact e
  await page.locator('.dx-cite[data-citation="second"]').click();
  await expect(page.locator('#citation-second')).toBeFocused();
  expect(errors).toEqual([]);
+});
+
+test('dragging across paragraphs saves a highlight for each paragraph', async ({page}) => {
+  const first = 'First paragraph ends here.';
+  const second = 'Second paragraph starts here.';
+  const {state} = await setup(page, [], first + '\n\n' + second);
+  await page.locator('[data-dx-pop="tools"]').click();
+  await page.locator('#highlight-tool').click();
+  const text = page.locator('[data-page-text]');
+  const startOffset = 6;
+  const endOffset = first.length + 2 + 16;
+  const [singleStart, singleEnd, start, end] = await text.evaluate((element, offsets) => offsets.map(offset => {
+    const range = document.createRange();
+    range.setStart(element.firstChild!, offset);
+    range.collapse(true);
+    const box = range.getBoundingClientRect();
+    return {x: box.left, y: box.top + box.height / 2};
+  }), [0, 1, startOffset, endOffset]);
+  async function drag(from: {x: number, y: number}, to: {x: number, y: number}) {
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(to.x, to.y, {steps: 12});
+    await page.mouse.up();
+  }
+  await drag(singleStart, singleEnd);
+  await page.evaluate(() => window.getSelection()?.removeAllRanges());
+  const pageBox = (await text.boundingBox())!;
+  await drag(start, {x: pageBox.x - 3, y: end.y});
+  await page.evaluate(() => window.getSelection()?.removeAllRanges());
+  await drag(start, end);
+
+  await expect(page.locator('.highlight-card')).toHaveCount(2);
+  expect(state.annotations.map((annotation: {page_char_start: number, page_char_end: number, quote: string}) => ({
+    page_char_start: annotation.page_char_start, page_char_end: annotation.page_char_end, quote: annotation.quote,
+  }))).toEqual([
+    {page_char_start: startOffset, page_char_end: first.length, quote: first.slice(startOffset)},
+    {page_char_start: first.length + 2, page_char_end: endOffset, quote: second.slice(0, 16)},
+  ]);
+
+  await expect(text.locator('.permanent-mark')).toHaveCount(2);
+  await page.locator('[data-page="1"]').click();
+  await expect(text).toHaveAttribute('data-page-number', '2');
+  await expect(text.locator('.permanent-mark')).toHaveCount(0);
+  await page.locator('[data-page="-1"]').click();
+  await expect(text.locator('.permanent-mark')).toHaveCount(2);
+  await page.locator('[data-dx-tab="hls"]').click();
+  await page.locator('[data-delete-annotation]').first().click();
+  await expect(text.locator('.permanent-mark')).toHaveCount(1);
 });

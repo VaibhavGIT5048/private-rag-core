@@ -48,7 +48,7 @@ for (const width of [1440, 390]) test(`workspace brand switches both directions 
   await page.goto('studio.html?space=org');
   await expect(page.locator('#file-search')).toBeVisible();
   for (const mode of ['dark','light','dark']) {
-    if (await page.locator('body').getAttribute('data-mode') !== mode) { if(width<760)await page.locator('.original-mobile-toggle').click(); await page.locator('[data-menu="avatar"]').click(); await page.locator(`[data-theme-choice="${mode}"]`).click(); await page.keyboard.press('Escape');if(width<760)await page.locator('.lx-side-toggle').click(); }
+    if (await page.locator('body').getAttribute('data-mode') !== mode) { if(width<760)await page.locator('.original-mobile-toggle').click(); await page.locator('[data-view="settings"]').click(); await page.locator('[data-settings-tab="Appearance"]').click(); await page.locator(`[data-theme-choice="${mode}"]`).click(); if(width<760)await page.locator('.original-mobile-toggle').click(); await page.locator('[data-view="home"]').click(); await expect(page.locator('#file-search')).toBeVisible(); }   // the design keeps the theme choice in Settings only
     await expect(page.locator('.brand:visible .source-point-'+mode)).toBeVisible();
     await expect(page.locator('.brand:visible .source-point img:visible')).toHaveCount(1);
     expect(await page.locator('.brand:visible .source-point img:visible').evaluate((el:HTMLImageElement)=>el.naturalWidth)).toBe(674);
@@ -56,9 +56,9 @@ for (const width of [1440, 390]) test(`workspace brand switches both directions 
   }
   await page.locator('button.lx-name[data-open="doc1"]').click();
   await expect(page.locator('#notes-editor')).toBeEnabled();
-  if (width < 600) await page.locator('#dx-tgl-left').click();
+  if (width < 768) await page.locator('[data-pane-tab="chat"]').click();   // a phone opens on the document; the chat is its Ask tab
   await page.locator('#message-input').fill('What does this document say?');
   await page.getByRole('button',{name:'Send message',exact:true}).click();
-  await expect(page.locator('.message .source-point-icon').first()).toBeVisible();
+  await expect(page.locator('.m.citely .av.citely svg').first()).toBeVisible();
   await page.screenshot({path:`/tmp/citely-branding-previews/workspace-${width}.png`});
 });

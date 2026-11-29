@@ -731,11 +731,15 @@ class RAGService:
             kept.append((doc, score))
         return "\n\n".join(contexts), kept
 
-    def answer(self, owner_id: str, request: QueryRequest, byo_openai_key: str | None = None, on_event=None) -> QueryResponse:
+    def answer(self, owner_id: str, request: QueryRequest, byo_openai_key: str | None = None, on_event=None,
+               *, shared: bool = False) -> QueryResponse:
         """The answer to one question. With on_event, progress is reported as
         it happens: on_event("delta", text) with the answer so far (checked,
         whole lines only), and on_event("reset", None) when that text is set
-        aside because the answer is being written again."""
+        aside because the answer is being written again. For an organization
+        reply, the caller binds the organization and saves the shared message."""
+        if shared:
+            self._still_allowed_to_ask(owner_id, shared=True)
         # BYO key swaps the CHAT model only — embeddings/retrieval always use
         # the default provider (self.embedding_provider, via
         # _load_document_artifacts), never the caller's key. A document's
@@ -798,7 +802,7 @@ class RAGService:
             # No retrieval, no generation: a document-grounded answer is the
             # wrong response to someone in crisis, however well-cited.
             logger.warning("crisis_language_detected", document_id=request.document_id)
-            turn_id = self._save_turn(owner_id, request, CRISIS_SUPPORT_MESSAGE, json.dumps([]))
+            turn_id = None if shared else self._save_turn(owner_id, request, CRISIS_SUPPORT_MESSAGE, json.dumps([]))
             return QueryResponse(
                 request_id=str(uuid4()), turn_id=turn_id,
                 answer=CRISIS_SUPPORT_MESSAGE,
@@ -807,8 +811,10 @@ class RAGService:
                 collection_name=self.settings.qdrant_collection,
             )
 
-        history = [dict(t) for t in db.context_turns(request.document_id, owner_id, request.conversation_id)]
-        question = self._rewrite_query_if_needed(clean_question, answer_cache.earlier_context(history, clean_question), chat_provider)
+        question = clean_question
+        if not shared:
+            history = [dict(t) for t in db.context_turns(request.document_id, owner_id, request.conversation_id)]
+            question = self._rewrite_query_if_needed(clean_question, answer_cache.earlier_context(history, clean_question), chat_provider)
         _mark("rewrite_ms")
 
         top_n = getattr(request, "top_k", None) or 5
@@ -816,7 +822,7 @@ class RAGService:
         # read across all of it, and written as a summary, not looked up.
         overview = answer_style.is_overview(clean_question)
         cache_key = self._summary_cache_key(owner_id, [a[0] for a in artifacts], clean_question) \
-            if overview and question == clean_question and not byo_openai_key else None
+            if not shared and overview and question == clean_question and not byo_openai_key else None
         if cache_key:
             hit = db.cached_answer(cache_key, owner_id)
             if hit is not None:
@@ -946,8 +952,8 @@ class RAGService:
         answer = re.sub(r'\[C(p?\d+)\]', lambda m: ''.join(f'[{number}]' for number in replacements.get(m[1], [])), answer)
         answer = re.sub(r'\[E(\d+)\]', lambda m: ''.join(f'[{n}]' for n in replacements.get('e' + m[1], [])), answer)
         sources_json = json.dumps([s.model_dump() for s in sources])
-        self._still_allowed_to_ask(owner_id)
-        turn_id = self._save_turn(owner_id, request, answer, sources_json)
+        self._still_allowed_to_ask(owner_id, shared=shared)
+        turn_id = None if shared else self._save_turn(owner_id, request, answer, sources_json)
         if cache_key and validation_reason == 'accepted' and sources:
             db.remember_answer(cache_key, owner_id, [a[0] for a in artifacts], answer, sources_json)
         logger.info(
@@ -971,13 +977,14 @@ class RAGService:
         )
 
     @staticmethod
-    def _still_allowed_to_ask(owner_id: str) -> None:
+    def _still_allowed_to_ask(owner_id: str, *, shared: bool = False) -> None:
         """An answer takes seconds, and access is checked when the request starts. A member removed (or a workspace suspended,
         or a role lowered) while it was being written must get nothing saved or remembered: this asks the permission service
         again, just before the turn is stored. The refusal is the ordinary "not found", which the route turns into a 404 and
         gives the question back (usage released, question id free)."""
         from APP.accounts import authz              # imported here: authz sits on the web layer
-        if not authz.authorize(owner_id, "ask", tenant_id=db._ws(owner_id)).allowed:
+        action = "chat_post" if shared else "ask"
+        if not authz.authorize(owner_id, action, tenant_id=db._ws(owner_id), only_kind="org" if shared else None).allowed:
             raise FileNotFoundError("Not found")
 
     def list_documents(self, owner_id: str) -> list[DocumentSummary]:

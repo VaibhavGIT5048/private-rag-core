@@ -73,6 +73,36 @@ class PerMemberWindows(OrgLedger):
 
 
 @needs_server
+class OrganizationConcurrency(OrgLedger):
+    def reserve_question(self, user, request, workspace=None):
+        workspace = workspace or self.org
+        return self.reserve(workspace, user, request, limits=allowance.limits_for(workspace, "question", rates=True))
+
+    def test_distinct_members_can_run_concurrently_but_a_member_can_only_run_one(self):
+        first = self.reserve_question(self.a, "owner")
+        self.reserve_question(self.b, "editor")
+        replay = self.reserve_question(self.a, "owner")
+        self.assertEqual(replay["id"], first["id"])
+        self.assertFalse(replay["created"])
+        with self.assertRaises(db.LedgerLimitReached) as caught:
+            self.reserve_question(self.a, "second-owner")
+        self.assertEqual((caught.exception.key, caught.exception.limit), ("concurrent", 1))
+        with self.assertRaises(db.LedgerLimitReached):
+            self.reserve_question(self.a, "cross-workspace", workspace=self.a)
+
+    def test_the_effective_member_cap_bounds_the_organization(self):
+        with db.as_service():
+            third = db.create_user("third@example.invalid", email_verified=True)
+            db.membership_join(self.org, third, "editor", actor=self.owner)
+            db.set_override(self.org, "members", 2, "test", "exercise a reduced member cap")
+        self.reserve_question(self.a, "owner")
+        self.reserve_question(self.b, "editor")
+        with self.assertRaises(db.LedgerLimitReached) as caught:
+            self.reserve_question(third, "third")
+        self.assertEqual((caught.exception.key, caught.exception.limit), ("concurrent", 2))
+
+
+@needs_server
 class TwoShares(OrgLedger):
     """pool_limits=(site cap, per-person share). Credits are what a question reserves."""
     POOL = (1000, 500)

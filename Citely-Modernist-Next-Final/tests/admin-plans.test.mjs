@@ -62,7 +62,7 @@ test('a loaded screen is loading, error, empty or ready, never two at once', () 
 });
 
 test('keys are described by the registry names, and an unknown key still shows', () => {
-  assert.deepEqual(describeKey('credits_per_day', 400), { label: 'Credits per day', kind: 'int' });
+  assert.deepEqual(describeKey('credits_per_day', 400), { label: 'Credits per 5 hours', kind: 'int' });
   assert.deepEqual(describeKey('features', []), { label: 'Features', kind: 'list' });
   assert.deepEqual(describeKey('brand_new_key', 7), { label: 'brand_new_key', kind: 'int' });
   assert.deepEqual(describeKey('brand_new_list', ['a']), { label: 'brand_new_list', kind: 'list' });

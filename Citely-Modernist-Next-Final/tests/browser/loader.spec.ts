@@ -43,7 +43,7 @@ test('opening a document shows the loader until it has loaded, then reveals it',
   await expect(loader(page)).toHaveCount(0);
   await page.locator('button.lx-name[data-open="doc1"]').click();
   await expect(loader(page)).toHaveAttribute('data-citely-loader', 'document');
-  await expect(page.locator('.desk-identity strong')).toHaveText('Alpha report.txt');
+  await expect(page.locator('.doc-title span:last-child')).toHaveText('Alpha report.txt');
   await expect(loader(page)).toHaveCount(0, {timeout: 6000});
 });
 

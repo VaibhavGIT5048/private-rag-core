@@ -32,3 +32,10 @@ await build({entryPoints:['studio-demo.ts'],outfile:'public/studio-demo.js',bund
 const {readFile,writeFile}=await import('node:fs/promises');
 // Use the product CSS without its remote font request in the isolated demo.
 await writeFile('public/demo-citely.css',(await readFile('public/citely.css','utf8')).replace(/^@import[^\n]*\n/,''));
+// Styles: the old sheets keep their order inside a lower cascade layer, so a screen that is not ported yet looks exactly as before;
+// an area that carries the class "rd" is reset to a clean slate (except SVG drawings, whose attributes must stay, and any part marked "rd-legacy", a view not
+// ported yet) and styled only by the redesign (public/citely-redesign.css, generated from
+// the saved Astryx-based previews). The redesign is outside every layer, so it wins wherever both speak.
+const layered = async files => `@layer legacy, reset, redesign;\n@layer legacy{\n${(await Promise.all(files.map(f => readFile(`public/${f}`, 'utf8')))).join('\n')}\n}\n@layer reset{.rd,.rd :not(svg,svg *,.rd-legacy,.rd-legacy *){all:revert}}\n` + await readFile('public/citely-redesign.css', 'utf8') + '\n' + await readFile('public/citely-redesign-app.css', 'utf8');
+await writeFile('public/citely-app.css', await layered(['branding.css', 'citely.css', 'annotations.css', 'original-workspace.css']));
+await writeFile('public/demo-app.css', await layered(['branding.css', 'demo-citely.css', 'annotations.css', 'studio-demo.css', 'original-workspace.css', 'demo-tutorial.css']));

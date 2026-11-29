@@ -1,0 +1,62 @@
+{
+ "Study": [
+  "graduation-cap",
+  "book-open",
+  "library",
+  "notebook-pen",
+  "school",
+  "brain",
+  "lightbulb",
+  "pencil"
+ ],
+ "Corporate": [
+  "briefcase",
+  "building",
+  "landmark",
+  "chart-line",
+  "handshake",
+  "target",
+  "globe",
+  "rocket"
+ ],
+ "Research": [
+  "flask-conical",
+  "microscope",
+  "atom",
+  "dna",
+  "telescope",
+  "sigma",
+  "test-tube",
+  "leaf"
+ ],
+ "Club": [
+  "users",
+  "trophy",
+  "guitar",
+  "palette",
+  "camera",
+  "gamepad-2",
+  "puzzle",
+  "coffee"
+ ],
+ "Community": [
+  "heart-handshake",
+  "hand-heart",
+  "sprout",
+  "house",
+  "megaphone",
+  "sun",
+  "tree-pine",
+  "earth"
+ ],
+ "Sports": [
+  "dumbbell",
+  "bike",
+  "volleyball",
+  "medal",
+  "mountain",
+  "footprints",
+  "timer",
+  "flame"
+ ]
+}

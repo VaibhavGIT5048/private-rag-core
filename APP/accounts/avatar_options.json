@@ -1,0 +1,392 @@
+{
+ "micah": {
+  "hair": [
+   "dannyPhantom",
+   "dougFunny",
+   "fonze",
+   "full",
+   "mrT",
+   "pixie",
+   "turban"
+  ],
+  "eyes": [
+   "eyeshadow",
+   "round",
+   "smiling",
+   "standard"
+  ],
+  "mouth": [
+   "frown",
+   "laughing",
+   "nervous",
+   "pucker",
+   "sad",
+   "smile",
+   "smirk",
+   "surprised"
+  ],
+  "faceHair": [
+   "beard",
+   "none",
+   "scruff"
+  ],
+  "glasses": [
+   "none",
+   "round",
+   "square"
+  ],
+  "accessories": [
+   "hoopEarRing",
+   "none",
+   "studEarRing"
+  ],
+  "body": [
+   "collaredShirt",
+   "crewShirt",
+   "openShirt"
+  ]
+ },
+ "kyute": {
+  "hair": [
+   "bob",
+   "curly",
+   "curlyMedium",
+   "elvis",
+   "long",
+   "longThick",
+   "longWavy",
+   "ponyTail",
+   "rapunzel",
+   "short",
+   "stylish",
+   "thick",
+   "topKnot"
+  ],
+  "eyes": [
+   "big",
+   "huge",
+   "medium",
+   "oval",
+   "standard"
+  ],
+  "mouth": [
+   "lips1",
+   "lips2",
+   "lipsSmile",
+   "open",
+   "openDimples",
+   "smile1",
+   "smile2",
+   "smileOpen",
+   "smirk",
+   "wideOpen"
+  ],
+  "faceHair": [
+   "beard",
+   "bigBeard",
+   "mustache",
+   "none"
+  ],
+  "glasses": [
+   "aviator",
+   "harry",
+   "none",
+   "round",
+   "standard"
+  ],
+  "body": [
+   "casual",
+   "shirt",
+   "tshirt",
+   "turtleneck"
+  ]
+ },
+ "ashley": {
+  "hair": [
+   "bangs",
+   "bowlCutHair",
+   "braids",
+   "bunHair",
+   "curlyBob",
+   "curlyShortHair",
+   "dreads",
+   "froBun",
+   "halfShavedHead",
+   "hijab",
+   "mohawk",
+   "shavedHead",
+   "shortHair",
+   "straightHair",
+   "wavyBob"
+  ],
+  "eyes": [
+   "angry",
+   "cherry",
+   "confused",
+   "normal",
+   "sad",
+   "sleepy",
+   "starstruck",
+   "winking"
+  ],
+  "mouth": [
+   "awkwardSmile",
+   "braces",
+   "gapSmile",
+   "kawaii",
+   "openSad",
+   "openedSmile",
+   "teethSmile",
+   "unimpressed"
+  ],
+  "faceHair": [
+   "beard",
+   "chinHair",
+   "fuzz",
+   "mustache",
+   "none"
+  ],
+  "accessories": [
+   "catEars",
+   "clownNose",
+   "faceMask",
+   "glasses",
+   "mustache",
+   "none",
+   "sailormoonCrown",
+   "sleepMask",
+   "sunglasses"
+  ]
+ },
+ "nevmstas": {
+  "hair": [
+   "bobRounded",
+   "bobStraight",
+   "long",
+   "medium",
+   "short"
+  ],
+  "eyes": [
+   "boring",
+   "dots",
+   "openCircle",
+   "openRounded"
+  ],
+  "mouth": [
+   "bigSmile",
+   "flat",
+   "frown",
+   "halfOpen",
+   "laugh",
+   "nervous",
+   "smile"
+  ],
+  "faceHair": [
+   "beard",
+   "none"
+  ],
+  "accessories": [
+   "horns",
+   "none"
+  ],
+  "body": [
+   "santa",
+   "shirt",
+   "sweater",
+   "tshirt",
+   "turtleneck"
+  ]
+ },
+ "miniavs": {
+  "hair": [
+   "baldness",
+   "classic1",
+   "classic2",
+   "curly",
+   "elvis",
+   "long",
+   "ponyTail",
+   "slaughter",
+   "stylish"
+  ],
+  "eyes": [
+   "confident",
+   "happy",
+   "standard"
+  ],
+  "mouth": [
+   "standard",
+   "toothless"
+  ],
+  "faceHair": [
+   "freddy",
+   "horshoe",
+   "none",
+   "pencilThin",
+   "pencilThinBeard"
+  ],
+  "glasses": [
+   "glasses",
+   "none"
+  ],
+  "body": [
+   "golf",
+   "standard"
+  ]
+ },
+ "yanliu": {
+  "hair": [
+   "braids",
+   "hijab",
+   "medium",
+   "puff",
+   "straightLong",
+   "straightMedium"
+  ],
+  "eyes": [
+   "standard"
+  ],
+  "mouth": [
+   "smile"
+  ],
+  "faceHair": [
+   "bigBeard",
+   "chevronMustache",
+   "mustache",
+   "none"
+  ],
+  "glasses": [
+   "glass",
+   "none"
+  ],
+  "body": [
+   "blouse",
+   "flowerCardigan",
+   "simpleCardigan",
+   "simpleOverall",
+   "striped",
+   "sweaterVest",
+   "sweaterWavy",
+   "teeBasic",
+   "teeButtoned",
+   "teePocket",
+   "teeRound"
+  ]
+ },
+ "ashleyy": {
+  "hair": [
+   "afro",
+   "curlyBun",
+   "longWavy",
+   "mediumStraigh",
+   "ponyTail",
+   "short",
+   "shortCurly",
+   "sideSwept"
+  ],
+  "eyes": [
+   "standard"
+  ],
+  "mouth": [
+   "smile",
+   "standard"
+  ],
+  "glasses": [
+   "glasses",
+   "none"
+  ],
+  "accessories": [
+   "earrings",
+   "mask",
+   "none"
+  ],
+  "body": [
+   "buttonShirt",
+   "doubleCollarShirt",
+   "knitSweater",
+   "peterPanCollarShirt",
+   "polkaDotShirt",
+   "tieShirt",
+   "turtleneckShirt"
+  ]
+ },
+ "pacovqzz": {
+  "hair": [
+   "curly",
+   "curlyBandana",
+   "long",
+   "longBeanie",
+   "medium",
+   "mediumCap",
+   "mohawk",
+   "short"
+  ],
+  "eyes": [
+   "apathetic",
+   "glasses",
+   "heartSunglasses",
+   "matrixSunglasses",
+   "opened",
+   "roundSunglasses",
+   "standard"
+  ],
+  "mouth": [
+   "apathetic",
+   "beard",
+   "bristle1",
+   "bristle2",
+   "confused",
+   "happy",
+   "meh",
+   "mustache"
+  ],
+  "body": [
+   "hoodie",
+   "overall",
+   "overshirt1",
+   "overshirt2",
+   "pufferJacket",
+   "tshirt1",
+   "tshirt2"
+  ]
+ },
+ "pawel": {
+  "hair": [
+   "bald",
+   "beanie",
+   "curly",
+   "elvis",
+   "mediumTopknot",
+   "messy",
+   "shortTopknot",
+   "stylish"
+  ],
+  "eyes": [
+   "big",
+   "eyelashes",
+   "eyelids",
+   "happy",
+   "small",
+   "standard"
+  ],
+  "mouth": [
+   "chin",
+   "philtrum1",
+   "philtrum2",
+   "sad",
+   "small",
+   "smile",
+   "tongue1",
+   "tongue2",
+   "vampire"
+  ],
+  "glasses": [
+   "brow",
+   "none",
+   "patch",
+   "round",
+   "square",
+   "stylish"
+  ]
+ }
+}

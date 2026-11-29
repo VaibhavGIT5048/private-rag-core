@@ -120,22 +120,18 @@ jobs:
           echo "Identical to PR #$pr, whose checks passed: not running them again"
           echo "verified=true" >> "$GITHUB_OUTPUT"
 
-  backend-tests:
-    name: Backend tests
+  backend-shards:
+    name: Backend shard ${{ matrix.shard }}
     needs: changes
-    # On a merge nothing requires this check by name, and a job with nothing to do is still billed a
-    # minute, so it is left out when there is nothing to test. It still runs (and fails) when change
-    # detection failed. A pull request always runs it: branch protection counts it.
     if: >-
-      always() && (github.event_name != 'push' || needs.changes.result != 'success'
-      || (needs.changes.outputs.backend == 'true' && needs.changes.outputs.verified != 'true'))
+      needs.changes.result == 'success' && needs.changes.outputs.backend == 'true'
+      && needs.changes.outputs.verified != 'true'
     runs-on: ubuntu-latest
-    # The backend and defensive suites run sequentially after service startup. Both suites together took about 21 minutes before
-    # personal organizations (Epic 3 Story A added about 300 tests and the run passed 25 minutes, so the unit step was cancelled
-    # by this limit, not by a failing test). 45 minutes leaves room to grow; the limit is only a backstop against a hung step.
-    timeout-minutes: 45
-    env:
-      RUN: ${{ needs.changes.outputs.backend == 'true' && needs.changes.outputs.verified != 'true' }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     services:
       # The PostgreSQL tests (tests/test_pg_schema.py) skip without a server, so CI gives them one.
       postgres:
@@ -160,19 +156,9 @@ jobs:
           --health-cmd "redis-cli ping"
           --health-interval 5s --health-timeout 5s --health-retries 12
     steps:
-      - name: Change detection and secret scan passed
-        if: needs.changes.result != 'success'
-        run: echo "::error::Detect changes failed (see that job, e.g. a secret found)"; exit 1
-
-      - name: Nothing to test
-        if: env.RUN != 'true'
-        run: echo "No backend changes (or already checked on the pull request)"
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        if: env.RUN == 'true'
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
-        if: env.RUN == 'true'
         with:
           python-version: '3.11'
           cache: pip
@@ -181,14 +167,13 @@ jobs:
       - name: Install API dependencies
         # Same dependency set the deployed image uses, so CI catches a missing
         # package before it becomes a container that won't boot.
-        if: env.RUN == 'true'
         run: pip install -r requirements-api.txt
 
       - name: Run unit tests
         # PostgreSQL is the only database: the suite runs on it as the API's limited role, with row-level
         # security on. No secrets needed: it stubs out RAGService and never calls OpenAI, Qdrant or Cloudflare.
-        if: env.RUN == 'true'
         env:
+          SHARD: ${{ matrix.shard }}
           DATABASE_URL: postgresql://postgres:test@localhost:5432/citely_test
           CITELY_PG_SCHEMA_PER_DB_PATH: '1'
           CITELY_PG_SET_ROLE: citely_app          # the API's limited role (APP/rls.py), not the superuser
@@ -197,56 +182,78 @@ jobs:
           CITELY_TEST_DOCKER: '1'
           REDIS_STATE_URL: redis://localhost:6379/0   # rate limits and cooldowns on Redis, as deployed
           CITELY_TEST_REDIS_URL: redis://localhost:6379/1
-        # The second pass runs the pen tests (tests/pentest_*.py), which the default pattern test*.py leaves out.
-        run: python -m unittest discover -s tests && python -m unittest discover -s tests -p "pentest_*.py"
+        run: |
+          python .github/scripts/backend-tests.py 'test*.py' --shard "$SHARD"
+          python .github/scripts/backend-tests.py 'pentest_*.py' --shard "$SHARD"
 
-      - name: Verify every module imports
-        if: env.RUN == 'true'
+      - name: Verify the application imports
+        if: matrix.shard == 1
         run: python -c "import APP.main" && echo "APP.main imports OK"
 
-  frontend-checks:
-    name: Frontend typecheck + build
-    needs: changes
-    # Left out on a merge with nothing to check (see backend-tests).
+  backend-tests:
+    name: Backend tests
+    needs: [changes, backend-shards]
+    # Always report on PRs. On main this check may be left out only when backend
+    # tests are unnecessary or already passed on a PR with the exact same tree.
     if: >-
       always() && (github.event_name != 'push' || needs.changes.result != 'success'
-      || (needs.changes.outputs.frontend == 'true' && needs.changes.outputs.verified != 'true'))
+      || (needs.changes.outputs.backend == 'true' && needs.changes.outputs.verified != 'true'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every backend shard
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          BACKEND: ${{ needs.changes.outputs.backend }}
+          VERIFIED: ${{ needs.changes.outputs.verified }}
+          SHARD_RESULT: ${{ needs.backend-shards.result }}
+        run: |
+          if [ "$CHANGES_RESULT" != success ]; then
+            echo "::error::Detect changes did not succeed"
+            exit 1
+          fi
+          if [ "$BACKEND" = false ] || [ "$VERIFIED" = true ]; then
+            echo "No backend changes, or the same tree already passed on the pull request"
+            exit 0
+          fi
+          if [ "$BACKEND" != true ] || [ "$SHARD_RESULT" != success ]; then
+            echo "::error::Required backend shards did not succeed (result: $SHARD_RESULT)"
+            exit 1
+          fi
+
+  # The browser tests are split over four machines (Playwright's --shard), each building the site itself, so the slowest
+  # part of the pull request check runs a quarter at a time. The check named "Frontend typecheck + build" below stays the
+  # one the branch protection and the deploy wait for: it passes only when every shard and the unit and admin job did.
+  frontend-shards:
+    name: Frontend browser shard ${{ matrix.shard }}
+    needs: changes
+    if: >-
+      needs.changes.result == 'success' && needs.changes.outputs.frontend == 'true'
+      && needs.changes.outputs.verified != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    env:
-      RUN: ${{ needs.changes.outputs.frontend == 'true' && needs.changes.outputs.verified != 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     defaults:
       run:
         working-directory: Citely-Modernist-Next-Final
     steps:
-      - name: Change detection and secret scan passed
-        if: needs.changes.result != 'success'
-        working-directory: .
-        run: echo "::error::Detect changes failed (see that job, e.g. a secret found)"; exit 1
-
-      - name: Nothing to check
-        if: env.RUN != 'true'
-        working-directory: .
-        run: echo "No frontend changes (or already checked on the pull request)"
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        if: env.RUN == 'true'
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
-        if: env.RUN == 'true'
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: Citely-Modernist-Next-Final/package-lock.json
 
-      - if: env.RUN == 'true'
-        run: npm ci
+      - run: npm ci
 
       # Next.js keeps its compiler cache here; restoring it makes the build incremental. A cache
       # hit never changes the output, only how much is recompiled. Keyed by the lockfile, with the
       # newest cache for the same lockfile as the fallback.
       - name: Restore the Next.js build cache
-        if: env.RUN == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: Citely-Modernist-Next-Final/.next/cache
@@ -257,21 +264,12 @@ jobs:
       # The test browser is downloaded once per Playwright version (the lockfile names it); the
       # install step below then only adds the system packages.
       - name: Restore the test browser
-        if: env.RUN == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('Citely-Modernist-Next-Final/package-lock.json') }}
 
-      - if: env.RUN == 'true'
-        run: npm test
-
-      - name: Typecheck
-        if: env.RUN == 'true'
-        run: npm run typecheck
-
       - name: Build static export
-        if: env.RUN == 'true'
         run: npm run build
         env:
           NEXT_PUBLIC_API_BASE_URL: http://127.0.0.1:8000
@@ -293,26 +291,71 @@ jobs:
       # download (the step normally takes about 25 seconds). A stalled connection must end and be
       # retried by apt itself, not by killing the install halfway, which leaves apt half-configured.
       - name: Make package downloads give up on a stalled connection and retry
-        if: env.RUN == 'true'
         run: |
           printf '%s\n' 'Acquire::http::Timeout "30";' 'Acquire::https::Timeout "30";' 'Acquire::Retries "5";' \
             | sudo tee /etc/apt/apt.conf.d/99ci-network >/dev/null
 
       - name: Install browser for citation tests
-        if: env.RUN == 'true'
         timeout-minutes: 10     # only a backstop: a hung step must end the job, never hold it for hours
         run: npx playwright install --with-deps chromium
 
-      - name: Citation and notes browser tests
-        if: env.RUN == 'true'
-        run: npm run test:browser
+      - name: Citation and notes browser tests (shard ${{ matrix.shard }} of 4)
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: npx playwright test --shard="$SHARD/4"
+
+  frontend-unit-admin:
+    name: Frontend unit tests, typecheck and admin console
+    needs: changes
+    if: >-
+      needs.changes.result == 'success' && needs.changes.outputs.frontend == 'true'
+      && needs.changes.outputs.verified != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: Citely-Modernist-Next-Final
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: Citely-Modernist-Next-Final/package-lock.json
+
+      - run: npm ci
+
+      # The test browser is downloaded once per Playwright version (the lockfile names it); the
+      # install step below then only adds the system packages.
+      - name: Restore the test browser
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('Citely-Modernist-Next-Final/package-lock.json') }}
+
+      - run: npm test
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      # The browser's system packages come from Ubuntu's mirror, which now and then stalls on a
+      # download (the step normally takes about 25 seconds). A stalled connection must end and be
+      # retried by apt itself, not by killing the install halfway, which leaves apt half-configured.
+      - name: Make package downloads give up on a stalled connection and retry
+        run: |
+          printf '%s\n' 'Acquire::http::Timeout "30";' 'Acquire::https::Timeout "30";' 'Acquire::Retries "5";' \
+            | sudo tee /etc/apt/apt.conf.d/99ci-network >/dev/null
+
+      - name: Install browser for citation tests
+        timeout-minutes: 10     # only a backstop: a hung step must end the job, never hold it for hours
+        run: npx playwright install --with-deps chromium
 
       - name: Admin console build, with its Content-Security-Policy
         # The admin site is the same code built a second time (deploy-frontend.yml). Its pages get a
         # policy with the hashes of their inline scripts; this build fails if one is not covered, and
         # the browser test opens every section and fails on any violation. Same out/ folder, so it
         # runs after the tests above. The two API addresses are answered by the test.
-        if: env.RUN == 'true'
         run: |
           npm run build
           npm run test:browser:admin
@@ -324,6 +367,37 @@ jobs:
           BASE_PATH: /dev
           NEXT_PUBLIC_NOINDEX: 'true'
           NEXT_PUBLIC_GOOGLE_CLIENT_ID: test-client
+
+  frontend-checks:
+    name: Frontend typecheck + build
+    needs: [changes, frontend-shards, frontend-unit-admin]
+    # Always report on PRs. On main this check may be left out only when there is nothing to check or the same tree already passed.
+    if: >-
+      always() && (github.event_name != 'push' || needs.changes.result != 'success'
+      || (needs.changes.outputs.frontend == 'true' && needs.changes.outputs.verified != 'true'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every frontend job
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          FRONTEND: ${{ needs.changes.outputs.frontend }}
+          VERIFIED: ${{ needs.changes.outputs.verified }}
+          SHARDS_RESULT: ${{ needs.frontend-shards.result }}
+          UNIT_RESULT: ${{ needs.frontend-unit-admin.result }}
+        run: |
+          if [ "$CHANGES_RESULT" != success ]; then
+            echo "::error::Detect changes did not succeed (see that job, e.g. a secret found)"
+            exit 1
+          fi
+          if [ "$FRONTEND" = false ] || [ "$VERIFIED" = true ]; then
+            echo "No frontend changes (or already checked on the pull request)"
+            exit 0
+          fi
+          if [ "$FRONTEND" != true ] || [ "$SHARDS_RESULT" != success ] || [ "$UNIT_RESULT" != success ]; then
+            echo "::error::Frontend jobs did not all succeed (browser shards: $SHARDS_RESULT, unit tests, typecheck and admin console: $UNIT_RESULT)"
+            exit 1
+          fi
 
   dependency-audit:
     # Known-vulnerable packages, Python and Node. A finding must be fixed or accepted in
@@ -458,7 +532,9 @@ jobs:
     if: >-
       always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
       && needs.changes.result == 'success' && needs.changes.outputs.deploy == 'true'
-      && (needs.backend-tests.result == 'success' || needs.backend-tests.result == 'skipped')
+      && (needs.backend-tests.result == 'success'
+          || (needs.backend-tests.result == 'skipped'
+              && (needs.changes.outputs.backend == 'false' || needs.changes.outputs.verified == 'true')))
       && (needs.frontend-checks.result == 'success' || needs.frontend-checks.result == 'skipped')
       && needs.dependency-audit.result == 'success'
     permissions:

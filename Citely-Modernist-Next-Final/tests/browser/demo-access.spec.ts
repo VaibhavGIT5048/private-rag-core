@@ -35,7 +35,7 @@ for (const width of [1440,390]) for (const theme of ['light','dark']) {
     } else { await expect(page.getByRole('heading',{name:'Thanks for the context.'})).toBeVisible(); expect(sends).toBe(1); }
     await page.screenshot({path:`/tmp/citely-demo-preview/confirmation-${width}-${theme}.png`,fullPage:true});
     await page.goto(new URL('signin/?mode=signin',baseURL!).href);
-    await expect(page.getByRole('button',{name:/^Log in/})).toBeVisible();
+    await expect(page.locator('button.submit-button')).toContainText('Sign in');
     await expect(page.getByRole('tab',{name:'Sign up'})).toHaveCount(0);
     await page.screenshot({path:`/tmp/citely-demo-preview/signin-${width}-${theme}.png`,fullPage:true});
     await page.goto(new URL('signin/?mode=signup',baseURL!).href);
@@ -210,8 +210,8 @@ test('an old ticket from before tickets expired is kept, and one older than 30 d
   await requestApi(page);
   await page.addInitScript(() => localStorage.setItem('citely.demoRequest', JSON.stringify({id: 'r1', token: 'tok-1', email: 'visitor@example.com', at: Date.now() - 31 * 86_400_000})));
   await page.goto('try-demo/');
-  await expect(page.getByRole('button', {name: 'Request demo access'})).toBeVisible();     // expired: back to the form
-  expect(await page.evaluate(() => localStorage.getItem('citely.demoRequest'))).toBeNull();
+  await expect(page.getByRole('button', {name: 'Request demo access'})).toBeVisible();     // the form shows first; the stored ticket is read once the page has loaded
+  await expect.poll(() => page.evaluate(() => localStorage.getItem('citely.demoRequest'))).toBeNull();   // expired: dropped
 });
 
 test('a success without ids shows "sent" and stores nothing to track', async ({page}) => {

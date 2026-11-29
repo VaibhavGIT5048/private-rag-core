@@ -1,0 +1,156 @@
+/* Application additions to the redesign: what the live workspace has that the saved previews do not draw. Hand-written, same tokens.
+   Loaded after the generated citely-redesign.css (see scripts/build-studio.mjs). */
+/* the brand mark is two images, one per mode */
+.rd .source-point{display:inline-flex;height:34px;line-height:0}
+.rd .source-point img{display:block;height:100%;width:auto}
+.rd .source-point .source-point-dark{display:none}
+[data-mode="dark"] .rd .source-point .source-point-light{display:none}
+[data-mode="dark"] .rd .source-point .source-point-dark{display:block}
+.rd .source-point-icon{display:inline-block;width:20px;height:20px;flex-shrink:0}
+/* the shell fills the window: the page content scrolls inside it */
+.rd.shell{height:100vh;min-height:0}
+.rd.shell .wmain{display:flex;flex-direction:column;min-width:0;min-height:0}
+.rd.shell .wbody{flex:1;min-height:0;overflow:auto}
+.rd .side{overflow:auto}
+/* the sidebar can be hidden */
+.rd.shell.side-collapsed{grid-template-columns:minmax(0,1fr)}
+.rd.shell.side-collapsed .side{display:none}
+.rd .original-compact-brand{display:none;margin-right:6px}
+.rd.shell.side-collapsed .original-compact-brand{display:inline-flex}
+.rd .lx-side-toggle{flex:none}
+.rd .lx-folders{display:contents}
+.rd .nav .soon{text-transform:uppercase}
+.rd .nav button.active:not([aria-current]){background:var(--raised)}
+/* menus */
+.rd .pop .lbl{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.rd .text-button{font-size:12px;font-weight:600;color:var(--accent);cursor:pointer;background:none;border:0;padding:0}
+.rd .text-button:hover{text-decoration:underline}
+.rd .org-load-failed{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;font-size:12.5px;color:var(--red)}
+.rd .org-library-history{display:inline-flex;gap:4px;margin-left:8px}
+.rd .org-library-history .org-forward svg{transform:rotate(180deg)}
+.rd .org-library-history .icon-button{width:28px;height:28px;border-radius:var(--r-el);display:inline-flex;align-items:center;justify-content:center;color:var(--muted)}
+.rd .org-library-history .icon-button:disabled{opacity:.35;cursor:default}
+
+/* wrappers the existing code adds around what the design draws as siblings: they pass through */
+.rd .ovw,.rd .lx-files,.rd .org-page,.rd .org-library-page,.rd .lx-ov{display:contents}
+.rd .wbody{display:grid;gap:20px;align-content:start}
+.rd .lx-panel{position:relative}
+.rd .results-line{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 16px;font-size:12.5px;color:var(--muted);border-bottom:1px solid var(--rule)}
+.rd .results-line .text-button{margin-right:auto;margin-left:12px}
+.rd .lx-drop{position:absolute;inset:0;z-index:5;display:none;flex-direction:column;align-items:center;justify-content:center;gap:6px;background:color-mix(in srgb,var(--raised) 90%,transparent);border:2px dashed var(--fill);border-radius:var(--r-box);color:var(--text);text-align:center}
+.rd .lx-panel.dragging .lx-drop,.rd .lx-files.dragging .lx-drop{display:flex}
+.rd .lx-drop svg{width:28px;height:28px;color:var(--accent)}
+.rd .lx-drop span{color:var(--muted);font-size:13px}
+.rd .thumb.has-thumb{background:#fff}
+.rd .thumb.has-thumb::before{display:none}
+.rd .lx-thumb-stage{position:absolute;left:0;top:0;transform-origin:0 0;pointer-events:none;background:#fff;color:#1f1e1b}
+.rd .lx-thumb-stage.kind-pptx{background:transparent}
+.rd .thumb .lx-thumb-badge{z-index:2}
+.rd .trow.selected,.rd .gcard.selected{background:var(--tint)}
+.rd .lx-check{display:inline-flex;align-items:center}
+.rd button.fcell,.rd button.gopen{text-align:left;color:inherit;width:100%}
+.rd .gcard{position:relative;display:grid;grid-template-rows:auto auto}
+.rd .gcard .gsel{position:absolute;top:10px;left:10px;z-index:3}
+.rd .gcard .gopen{display:grid}
+.rd .gcard .gfoot{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 12px 12px}
+.rd .gcard .gfoot .st{font-size:12.5px}
+.rd .gcard.selected .gthumb{background:var(--tint)}
+.rd .lx-grid-head{padding:10px 16px;border-bottom:1px solid var(--rule);font-size:13px}
+.rd .lx-grid-head label{display:inline-flex;align-items:center;gap:10px}
+.rd .cat .category-cell{display:grid;gap:0;text-align:left;color:inherit;font-size:inherit;font-weight:inherit}
+.rd .cat .category-cell .cat-main{font-size:13.5px;font-weight:700}
+.rd .cat .category-cell .cat-sub{font-size:12.5px;color:var(--muted)}
+.rd .cat-skel{display:block;height:10px;width:70px;border-radius:5px;background:var(--hover);margin:3px 0}
+.rd .cat-skel.short{width:44px}
+.rd .st small{display:block;font-weight:500;color:var(--muted);font-size:12px}
+.rd .st{align-items:flex-start}
+.rd .st i{margin-top:6px;flex:none}
+.rd .blocked-note{display:flex;gap:6px;align-items:center;width:100%;font-size:12.5px;color:var(--muted)}
+.rd .row-lock{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)}
+.rd .org-by{min-width:0}
+.rd .org-by .t{display:flex;flex-direction:column;min-width:0;line-height:1.3}
+.rd .org-by .t strong{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rd .org-by .t small{font-size:12.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rd .lx-folder-head{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:0}
+.rd .lx-folder-actions{display:flex;gap:8px;margin-left:auto}
+.rd .muted{color:var(--muted)}
+.rd .ov .cont.original-continue-card{text-align:left;color:inherit;width:100%}
+.rd .meters.two{grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr))}
+.rd .ibtn.icon-button{width:var(--h-sm);height:var(--h-sm)}
+
+/* legacy .lx-search svg is absolutely placed; the design lays the icon out in the flex row */
+.rd .tools .search svg{position:static;left:auto;width:16px;height:16px;color:var(--muted)}
+.rd .acct{text-align:left;width:100%}
+
+[data-motion=reduced] *,[data-motion=reduced] *::before,[data-motion=reduced] *::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}
+.rd .settings-page .tabs{margin-bottom:16px}
+.rd .original-content>.whead{margin-bottom:22px}
+.rd .thead.org-head,.rd .trow.org-row{grid-template-columns:36px minmax(0,2.2fr) minmax(0,1.1fr) minmax(0,1.2fr) minmax(0,1fr) minmax(0,.8fr) 120px}
+.rd .set-main .org-page{display:block;min-width:0}
+.rd .set-main .org-page .inline{flex-wrap:nowrap}
+.rd .set-main .org-page .inline .input{flex:1 1 0;min-width:0}
+@media(max-width:760px){.rd.shell{grid-template-columns:minmax(0,1fr)}.rd.shell:not(.side-collapsed) .side{display:flex;position:fixed;inset:0 auto 0 0;width:260px;max-width:86vw;height:100dvh;z-index:30;overflow-y:auto;box-shadow:0 0 0 100vmax rgba(0,0,0,.28)}}
+/* Dialogs: the design's dialog frame on the native <dialog id="modal"> (tokens come from the rd class on the dialog itself) */
+dialog.rd{background:var(--raised);color:var(--text);border:0;border-radius:var(--r-page);box-shadow:var(--shadow-high);padding:var(--s6);width:min(480px,calc(100% - 32px));max-width:none;max-height:calc(100dvh - 48px)}
+dialog.rd.wide{width:min(760px,calc(100% - 32px))}
+dialog.rd::backdrop{background:var(--scrim);backdrop-filter:none}
+dialog.rd .dhead{display:flex;justify-content:space-between;align-items:flex-start;gap:var(--s3);margin-bottom:var(--s3)}
+dialog.rd .dhead h2{font-size:18px;font-weight:700;letter-spacing:-.015em;margin:0}
+dialog.rd .dhead .modal-eyebrow{display:block;margin-bottom:4px;font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+dialog.rd .dz label.btn{cursor:pointer}
+@media(max-width:767px){.rd .trow>.cat{display:flex;grid-column:1}}
+/* The shared desk of an organization file (public/citely-org-desk.js): the design's desk fills the window; page text keeps its line breaks so selections map onto the server's offsets. */
+.rd.desk.org-desk{height:100dvh;min-height:0;width:100%}
+.rd.org-desk .rail-brand{text-decoration:none;color:var(--text)}
+.rd .pgtext{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;line-height:1.75;color:var(--page-ink);margin-top:8px}
+.rd .pgtext .hl.mine{cursor:pointer}
+.rd .cite{cursor:pointer;background:transparent;font:inherit;font-size:11.5px;font-weight:700}
+.rd .hl.cur{background:var(--blueT);box-shadow:inset 0 -2px 0 var(--blue)}
+.rd .conn[data-state="stopped"]{background:var(--amberT);color:var(--amber)}
+.rd .top-end .link{font-size:12px}
+.rd .pop-empty{color:var(--muted);font-size:13px;padding:var(--s3)}
+.rd .link{background:none;border:0;padding:0;color:var(--accent);font:inherit;font-weight:600;cursor:pointer;text-decoration:underline}
+.rd .form-error{color:var(--red);font-size:12.5px;margin:6px 0}
+/* the shared desk on a phone: the rail is hidden, so the top bar and the panels are two rows (the design's rule counted the rail as a row) */
+@media (max-width:767px){.rd.desk.org-desk{grid-template-rows:auto minmax(0,1fr);height:100dvh}.rd.org-desk .topbar .conn+.link{display:none}}
+.rd.org-desk .notes-tabs{overflow-x:auto}
+.rd.org-desk .notes-tabs button{white-space:nowrap;padding-inline:var(--s3)}
+/* a field with its button (invite, rename, profile name): its grid column may shrink, so the row wraps on a phone instead of running past the edge */
+.rd form.field{grid-template-columns:minmax(0,1fr)}
+
+/* The personal desk in the saved design's structure: it fills the window; the document viewers keep their own (legacy) look inside the canvas */
+.rd.desk.pdesk{height:100dvh;min-height:0;width:100%}
+.rd.pdesk .canvas{align-items:stretch;padding:0;overflow:hidden}
+.rd.pdesk #paper-viewport{flex:1;min-width:0;min-height:0;overflow:auto;width:100%;background:var(--canvas)}
+.rd.pdesk .dx-welcome{margin-top:0}
+.rd.pdesk .msgs{padding-top:var(--s2)}
+.rd.pdesk .saved-pill.dirty i{background:var(--amber)}
+.rd.pdesk .highlight-hint{position:absolute;left:50%;transform:translateX(-50%);top:8px;z-index:3;font-size:12.5px;color:var(--muted);background:var(--raised);padding:2px 10px;border-radius:99px;pointer-events:none}
+.rd.pdesk .highlight-hint:empty{display:none}
+.rd.pdesk .canvas{position:relative}
+.rd.pdesk .dx-evidence{position:relative;display:inline-block}
+.rd.pdesk .dx-evidence-preview{display:none;position:absolute;left:0;top:calc(100% + 6px);z-index:20;width:280px;padding:var(--s3);border-radius:var(--r-box);background:var(--raised);box-shadow:var(--shadow-med);font-size:12.5px;color:var(--muted);text-align:left}
+.rd.pdesk .dx-evidence-preview strong{display:block;color:var(--text);margin-bottom:4px}
+.rd.pdesk .dx-evidence:hover .dx-evidence-preview,.rd.pdesk .dx-evidence:focus-within .dx-evidence-preview{display:block}
+.rd.pdesk .tools-wrap{position:relative}
+.rd.pdesk .dx-pop{position:fixed;z-index:60;min-width:240px;max-width:320px;max-height:calc(100dvh - 24px);overflow:auto}
+.rd.pdesk .dx-mi.on,.rd.pdesk .dx-mi[aria-pressed="true"]{background:var(--hover)}
+.rd.pdesk .dx-danger{color:var(--red)}
+.rd.pdesk .zoom-control output{min-width:44px;text-align:center;font-variant-numeric:tabular-nums}
+.rd.pdesk .zoom-control .t{flex:1}
+.rd.pdesk .dx-row:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.rd.pdesk .dx-composer{display:grid;gap:var(--s2)}
+.rd.pdesk .dx-composer textarea{min-height:90px}
+.rd.pdesk .send.dx-send{flex:none}
+.rd.pdesk .q-why{font-size:12px;color:var(--muted);margin:6px 2px 0;display:flex;gap:6px;align-items:flex-start}
+.rd.pdesk .q-why svg{width:14px;height:14px;flex:none;margin-top:2px}
+.rd.pdesk .q-why.exhausted{color:var(--red)}
+.rd.pdesk .dx-pop[hidden]{display:none}
+.rd.pdesk .crow .send{margin-left:auto}
+
+@media (max-width:767px){.rd.desk.pdesk{grid-template-rows:auto minmax(0,1fr);height:100dvh}}
+.rd.pdesk .msgs,.rd.pdesk #paper-viewport{position:relative}
+.rd.pdesk .dx-evidence-preview{pointer-events:none;top:auto;bottom:calc(100% + 6px)}
+.rd.pdesk .msgs,.rd.pdesk #paper-viewport{scroll-behavior:auto}
+@media (min-width:768px) and (max-width:1100px){.rd.pdesk .chat{width:300px}.rd.pdesk .notes{width:260px}}
+@media (min-width:768px) and (max-width:1100px){.rd.pdesk .topbar .crumb,.rd.pdesk .topbar .crumb-sep{display:none}.rd.pdesk .topbar .doc-title{min-width:0;flex:1 1 0}}

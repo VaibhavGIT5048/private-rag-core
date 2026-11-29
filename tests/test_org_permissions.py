@@ -9,7 +9,7 @@ from tests.test_orgs import OrgBase
 
 # Leaving is every member's: it is the one action that also works while the organization is suspended.
 READER = {"list_documents", "read_document", "download_original", "read_citation_passage", "leave_organization"}
-EDITOR = READER | {"upload", "organize", "delete_document"}
+EDITOR = READER | {"upload", "organize", "delete_document", "chat_read", "chat_post"}
 
 
 class TheOrganizationCapabilityTable(OrgBase):

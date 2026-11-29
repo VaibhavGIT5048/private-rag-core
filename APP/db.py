@@ -11,6 +11,7 @@ import hashlib
 import json
 import math
 import os
+import random
 import re
 import threading
 import time
@@ -870,6 +871,85 @@ _EMBEDDED_TOKENS = ("ALTER TABLE documents ADD COLUMN embedded_tokens INTEGER",)
 _LEDGER_DOCUMENTS = ("ALTER TABLE ledger_entries ADD COLUMN document_ids TEXT[] NOT NULL DEFAULT '{}'",)
 _LEDGER_POOL = ("ALTER TABLE ledger_entries ADD COLUMN pool_amount INTEGER",)
 _MIGRATIONS = _MIGRATIONS + _LEDGER_DOCUMENTS + _LEDGER_POOL + _TENANT_MIGRATIONS + _TENANT_KEYS + _TENANT_TRIGGERS + _UPLOAD_DESTINATION + _PLAN_TRIGGER + _EMBEDDED_TOKENS
+_MIGRATIONS += (
+    "ALTER TABLE workspaces ADD COLUMN org_icon TEXT NOT NULL DEFAULT ''",            # the owner's choice of icon, as JSON; '' is the default icon
+    "ALTER TABLE workspaces ADD COLUMN org_last_activity_at DOUBLE PRECISION NOT NULL DEFAULT EXTRACT(EPOCH FROM CURRENT_TIMESTAMP)",
+    """CREATE TABLE IF NOT EXISTS org_warning_outbox (
+           org_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+           cycle DOUBLE PRECISION NOT NULL,
+           attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts BETWEEN 0 AND 5),
+           next_at DOUBLE PRECISION NOT NULL,
+           accepted_at DOUBLE PRECISION,
+           failed_at DOUBLE PRECISION,
+           PRIMARY KEY (org_id, cycle)
+       )""",
+    """CREATE TABLE IF NOT EXISTS org_exports (
+           id TEXT PRIMARY KEY,
+           org_id TEXT NOT NULL,
+           owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+           org_name TEXT NOT NULL,
+           client_id TEXT NOT NULL,
+           status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'succeeded', 'failed')),
+           result TEXT,
+           error TEXT,
+           created_at DOUBLE PRECISION NOT NULL,
+           updated_at DOUBLE PRECISION NOT NULL,
+           UNIQUE (org_id, owner_id, client_id)
+       )""",
+    """CREATE UNIQUE INDEX IF NOT EXISTS org_exports_one_active ON org_exports (org_id) WHERE status IN ('queued', 'running')""",
+    """CREATE INDEX IF NOT EXISTS org_exports_owner_idx ON org_exports (owner_id, created_at DESC)""",
+    """CREATE INDEX IF NOT EXISTS org_exports_org_idx ON org_exports (org_id, created_at DESC)""",
+    """CREATE TABLE IF NOT EXISTS org_note_revisions (
+           id TEXT NOT NULL,
+           tenant_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+           document_id TEXT NOT NULL,
+           author_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+           revision INTEGER NOT NULL CHECK (revision > 0),
+           content TEXT NOT NULL CHECK (char_length(content) <= 20000),
+           updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+           PRIMARY KEY (id, revision),
+           UNIQUE (tenant_id, document_id, author_id, revision),
+           FOREIGN KEY (document_id, tenant_id) REFERENCES documents (id, tenant_id) ON DELETE CASCADE
+       )""",
+    """CREATE INDEX IF NOT EXISTS org_note_revisions_doc_idx ON org_note_revisions (tenant_id, document_id, id, revision DESC)""",
+    """CREATE TABLE IF NOT EXISTS org_highlights (
+           id TEXT PRIMARY KEY,
+           tenant_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+           document_id TEXT NOT NULL,
+           author_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+           client_id TEXT NOT NULL,
+           selection JSONB NOT NULL,
+           created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+           UNIQUE (tenant_id, document_id, author_id, client_id),
+           FOREIGN KEY (document_id, tenant_id) REFERENCES documents (id, tenant_id) ON DELETE CASCADE
+       )""",
+    """CREATE INDEX IF NOT EXISTS org_highlights_doc_idx ON org_highlights (tenant_id, document_id)""",
+    """CREATE TABLE IF NOT EXISTS org_messages (
+           id TEXT PRIMARY KEY,
+           tenant_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+           document_id TEXT NOT NULL,
+           seq BIGINT NOT NULL CHECK (seq > 0),
+           author_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+           client_message_id TEXT,
+           body TEXT NOT NULL CHECK (char_length(body) BETWEEN 1 AND CASE WHEN reply_to IS NULL THEN 4000 ELSE 262144 END),
+           reply_to TEXT,
+           sources JSONB NOT NULL DEFAULT '[]',
+           cache_key TEXT,
+           cache_hit BOOLEAN NOT NULL DEFAULT false,
+           error_code TEXT,
+           updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+           created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+           UNIQUE (tenant_id, document_id, seq),
+           UNIQUE (id, tenant_id, document_id),
+           UNIQUE (tenant_id, document_id, reply_to),
+           FOREIGN KEY (reply_to, tenant_id, document_id) REFERENCES org_messages (id, tenant_id, document_id) ON DELETE CASCADE,
+           UNIQUE (tenant_id, document_id, author_id, client_message_id),
+           FOREIGN KEY (document_id, tenant_id) REFERENCES documents (id, tenant_id) ON DELETE CASCADE
+       )""",
+    """CREATE INDEX IF NOT EXISTS org_messages_cache_idx ON org_messages
+       (tenant_id, document_id, cache_key, updated_at DESC) WHERE cache_key IS NOT NULL AND NOT cache_hit""",
+)
+
 
 
 # Constraints added to tables that already exist. Idempotent. NOT VALID: rows saved before this are not re-checked, every new
@@ -1158,7 +1238,7 @@ def _org_user_lock(conn, user_id: str) -> None:
 
 def _org_row(conn, org_id: str, *, lock: bool = False):
     """The organization's workspace row (kind 'org' only, never a personal workspace), or OrgError('not_found')."""
-    row = conn.execute("SELECT id, name, state, created_by FROM workspaces WHERE id = ? AND kind = 'org'" + (" FOR UPDATE" if lock else ""),
+    row = conn.execute("SELECT id, name, state, created_by, org_last_activity_at, org_icon FROM workspaces WHERE id = ? AND kind = 'org'" + (" FOR UPDATE" if lock else ""),
                        (org_id,)).fetchone()
     if row is None:
         raise OrgError("not_found")
@@ -1207,7 +1287,7 @@ def rename_org(org_id: str, name, *, actor: str) -> bool:
     return True
 
 
-def transition_org(org_id: str, action: str, *, actor: str, reason: str | None = None) -> bool:
+def transition_org(org_id: str, action: str, *, actor: str, reason: str | None = None, if_due_at: float | None = None) -> bool:
     """The ONE move of an organization's state. True when this call moved it; False when it was no longer in a state the action
     starts from (nothing written). OrgError for an action that does not exist or a workspace that is not an organization."""
     if action not in ORG_TRANSITIONS:
@@ -1215,10 +1295,16 @@ def transition_org(org_id: str, action: str, *, actor: str, reason: str | None =
     starts, to = ORG_TRANSITIONS[action]
     with _connect() as conn:
         _service_in(conn)
-        _org_row(conn, org_id)
+        row = _org_row(conn, org_id, lock=True)
+        if if_due_at is not None:
+            if action != "close" or row["state"] != "active" or not _org_expiry_due_in(conn, org_id, if_due_at):
+                return False
+        moment = datetime.now(timezone.utc) if if_due_at is None else datetime.fromtimestamp(if_due_at, timezone.utc)
         marks = ", ".join("?" for _ in starts)
         moved = conn.execute(f"UPDATE workspaces SET state = ?, state_changed_at = ? WHERE id = ? AND kind = 'org' AND state IN ({marks})",
-                             (to, datetime.now(timezone.utc), org_id, *starts)).rowcount == 1
+                             (to, moment, org_id, *starts)).rowcount == 1
+        if moved and action == "resume":
+            _stamp_org_activity_in(conn, org_id, moment.timestamp(), force=True)
         if moved:
             if action == "close":          # nobody can accept an invitation to an organization that was deleted
                 conn.execute("UPDATE org_invitations SET state = 'revoked', decided_at = ?, decided_by = ? WHERE workspace_id = ? AND state = 'issued'",
@@ -1445,12 +1531,12 @@ def my_invitations(user_id: str) -> list[dict]:
     with _connect() as conn:
         _service_in(conn)
         rows = conn.execute(
-            "SELECT i.id, w.name AS org_name, u.email AS invited_by, u.display_name AS invited_by_name, i.role, i.expires_at FROM org_invitations i "
+            "SELECT i.id, w.name AS org_name, w.org_icon, u.email AS invited_by, u.display_name AS invited_by_name, i.role, i.expires_at FROM org_invitations i "
             "JOIN workspaces w ON w.id = i.workspace_id AND w.state = 'active' JOIN users me ON me.id = ? "
             "LEFT JOIN users u ON u.id = i.invited_by "
             "WHERE i.email_canonical = me.email_canonical AND me.email_verified = 1 AND i.state = 'issued' AND i.expires_at > ? "
             "ORDER BY i.created_at", (user_id, datetime.now(timezone.utc))).fetchall()
-    return [dict(r) for r in rows]
+    return [{**{k: v for k, v in dict(r).items() if k != "org_icon"}, "icon": _icon_of(r["org_icon"])} for r in rows]
 
 
 def record_document_view(document_id: str, user_id: str) -> None:
@@ -1459,6 +1545,15 @@ def record_document_view(document_id: str, user_id: str) -> None:
     now = datetime.now(timezone.utc)
     with _connect() as conn:
         _service_in(conn)
+        scope = conn.execute(
+            "SELECT d.tenant_id FROM documents d JOIN workspaces w ON w.id = d.tenant_id AND w.kind = 'org' AND w.state = 'active' "
+            "JOIN memberships m ON m.workspace_id = w.id AND m.user_id = ? AND m.state = 'active' "
+            "WHERE d.id = ? AND d.status = 'ready' FOR UPDATE OF w",
+            (user_id, document_id),
+        ).fetchone()
+        if scope is None:
+            return
+        _stamp_org_activity_in(conn, scope["tenant_id"], now.timestamp())
         conn.execute("INSERT INTO document_views (workspace_id, document_id, user_id, viewed_at) "
                      "SELECT d.tenant_id, d.id, ?, ? FROM documents d JOIN workspaces w ON w.id = d.tenant_id AND w.kind = 'org' "
                      "JOIN memberships m ON m.workspace_id = d.tenant_id AND m.user_id = ? AND m.state = 'active' WHERE d.id = ? "
@@ -1491,7 +1586,7 @@ def org_library(org_id: str, *, with_activity: bool = False) -> list[dict]:
 
 ORG_PURGE_AFTER_MINUTES = 60
 ORG_PURGE_LOCK_NS = 0x4F53
-_ORG_TENANT_TABLES = ("annotations", "chat_turns", "answer_cache", "notes", "user_state", "storage_reservations", "storage_ledger",
+_ORG_TENANT_TABLES = ("org_note_revisions", "org_highlights", "org_messages", "annotations", "chat_turns", "answer_cache", "notes", "user_state", "storage_reservations", "storage_ledger",
                       "evidence_files", "extraction_cache", "extraction_charges", "ingest_jobs", "question_requests")
 
 
@@ -1517,6 +1612,9 @@ def purge_org(org_id: str, remove_document) -> bool:
             return False
         if row["state"] != "closed":
             raise OrgError("not_closed", "Only a deleted organization is purged.")
+        if conn.execute("SELECT 1 FROM org_exports WHERE org_id = ? AND status IN ('queued', 'running') AND created_at > ?",
+                        (org_id, time.time() - ORG_EXPORT_TIMEOUT)).fetchone():
+            return False
         doc_ids = [r["id"] for r in conn.execute("SELECT id FROM documents WHERE tenant_id = ?", (org_id,)).fetchall()]
     for doc_id in doc_ids:
         remove_document(doc_id)
@@ -1544,17 +1642,280 @@ def purge_org(org_id: str, remove_document) -> bool:
     return True
 
 
-def purge_owned_orgs(user_id: str, remove_document, *, actor: str) -> int:
+def purge_owned_orgs(user_id: str, remove_document, *, actor: str, before_purge=None) -> int:
     """Before an account that owns an organization is deleted: closes each one it owns (if still open) and purges it at once,
     ignoring the hour. Returns how many were purged."""
     with _connect() as conn:
         _service_in(conn)
         owned = [r["id"] for r in conn.execute("SELECT id FROM workspaces WHERE kind = 'org' AND created_by = ?", (user_id,)).fetchall()]
-    purged = 0
     for org_id in owned:
         transition_org(org_id, "close", actor=actor, reason="the owner's account is being deleted")
-        purged += bool(purge_org(org_id, remove_document))
-    return purged
+    if before_purge is not None:
+        before_purge(user_id)
+    return sum(bool(purge_org(org_id, remove_document)) for org_id in owned)
+
+
+ORG_QUIET_SECONDS = 72 * 3600
+ORG_WARNING_SECONDS = 24 * 3600
+ORG_ACTIVITY_MIN_INTERVAL = 300
+ORG_WARNING_DELAYS = (300, 1800, 4800, 14400, 300)
+
+
+def _stamp_org_activity_in(conn, org_id: str, now: float, *, force: bool = False) -> None:
+    conn.execute(
+        "UPDATE workspaces w SET org_last_activity_at = GREATEST(w.org_last_activity_at, ?) "
+        "WHERE w.id = ? AND w.kind = 'org' AND w.state = 'active' AND (? OR w.org_last_activity_at <= ? "
+        "OR EXISTS (SELECT 1 FROM org_warning_outbox q WHERE q.org_id = w.id AND q.cycle = w.org_last_activity_at))",
+        (now, org_id, force, now - ORG_ACTIVITY_MIN_INTERVAL),
+    )
+
+
+def org_touch_upload(org_id: str, actor: str) -> None:
+    with _connect() as conn:
+        _service_in(conn)
+        if conn.execute(
+            "SELECT 1 FROM workspaces w JOIN memberships m ON m.workspace_id = w.id AND m.user_id = ? AND m.state = 'active' "
+            "WHERE w.id = ? AND w.kind = 'org' AND w.state = 'active' FOR UPDATE OF w",
+            (actor, org_id),
+        ).fetchone():
+            _stamp_org_activity_in(conn, org_id, time.time())
+
+
+def org_keep(org_id: str, actor: str) -> None:
+    with _connect() as conn:
+        _service_in(conn)
+        org = _org_row(conn, org_id, lock=True)
+        if org["state"] != "active" or org["created_by"] != actor:
+            raise OrgError("not_found", "Not found")
+        _stamp_org_activity_in(conn, org_id, time.time(), force=True)
+        _record_event_in(conn, "org.kept", user_id=actor, detail={"org": org_id})
+
+
+def _org_warning_in(conn, org_id: str):
+    return conn.execute(
+        "SELECT o.* FROM workspaces w JOIN org_warning_outbox o ON o.org_id = w.id AND o.cycle = w.org_last_activity_at "
+        "WHERE w.id = ? AND w.kind = 'org' AND w.state = 'active'",
+        (org_id,),
+    ).fetchone()
+
+
+def _org_expiry_due_in(conn, org_id: str, now: float) -> bool:
+    warning = _org_warning_in(conn, org_id)
+    if not warning or warning["accepted_at"] is None or warning["accepted_at"] + ORG_WARNING_SECONDS > now:
+        return False
+    return not conn.execute(
+        "SELECT 1 FROM org_exports WHERE org_id = ? AND status IN ('queued', 'running') AND created_at > ?",
+        (org_id, now - ORG_EXPORT_TIMEOUT),
+    ).fetchone()
+
+
+def org_expire_if_due(org_id: str, now: float) -> bool:
+    return transition_org(org_id, "close", actor="system", reason="inactivity", if_due_at=now)
+
+
+def org_inactivity_notice(org_id: str, now: float) -> dict | None:
+    """What the interface shows: present only after the provider confirmed the warning for the current cycle and before its deadline.
+    Member activity or the owner's Keep starts a new cycle, so the notice then disappears by itself (nothing is stored for it)."""
+    with _connect() as conn:
+        _service_in(conn)
+        warning = _org_warning_in(conn, org_id)
+    if not warning or warning["accepted_at"] is None:
+        return None
+    deadline = warning["accepted_at"] + ORG_WARNING_SECONDS
+    return {"deadline": deadline} if now < deadline else None
+
+
+def org_warning_candidates(now: float, limit: int = 16) -> list[dict]:
+    with _connect() as conn:
+        _service_in(conn)
+        rows = conn.execute(
+            "SELECT w.id, o.accepted_at FROM workspaces w LEFT JOIN org_warning_outbox o "
+            "ON o.org_id = w.id AND o.cycle = w.org_last_activity_at "
+            "WHERE w.kind = 'org' AND w.state = 'active' AND ((o.accepted_at <= ?) OR "
+            "(w.org_last_activity_at <= ? AND (o.org_id IS NULL OR "
+            "(o.accepted_at IS NULL AND o.failed_at IS NULL AND o.next_at <= ?) OR o.failed_at <= ?))) "
+            "ORDER BY COALESCE(o.next_at, w.org_last_activity_at) LIMIT ?",
+            (now - ORG_WARNING_SECONDS, now - ORG_QUIET_SECONDS, now, now - ORG_QUIET_SECONDS, limit),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def org_claim_warning(org_id: str, now: float) -> dict | None:
+    with _connect() as conn:
+        _service_in(conn)
+        org = _org_row(conn, org_id, lock=True)
+        if org["state"] != "active" or org["org_last_activity_at"] > now - ORG_QUIET_SECONDS:
+            return None
+        warning = _org_warning_in(conn, org_id)
+        if warning and warning["failed_at"] is not None:
+            if warning["failed_at"] > now - ORG_QUIET_SECONDS:
+                return None
+            # The failure is a quiet-period boundary, not member activity. Re-key the next warning to it.
+            _stamp_org_activity_in(conn, org_id, warning["failed_at"], force=True)
+            warning = None
+            org = _org_row(conn, org_id)
+        cycle = org["org_last_activity_at"]
+        if warning is None:
+            conn.execute("INSERT INTO org_warning_outbox (org_id, cycle, next_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+                         (org_id, cycle, now))
+            warning = _org_warning_in(conn, org_id)
+        if warning["accepted_at"] is not None or warning["next_at"] > now:
+            return None
+        if warning["attempts"] == len(ORG_WARNING_DELAYS):
+            conn.execute("UPDATE org_warning_outbox SET failed_at = ? WHERE org_id = ? AND cycle = ?", (now, org_id, cycle))
+            return {"org_id": org_id, "failed": True}
+        delay = ORG_WARNING_DELAYS[warning["attempts"]]
+        attempt = warning["attempts"] + 1
+        conn.execute("UPDATE org_warning_outbox SET attempts = ?, next_at = ? WHERE org_id = ? AND cycle = ?",
+                     (attempt, now + delay + random.uniform(0, min(60, delay / 5)), org_id, cycle))
+        owner = conn.execute("SELECT email FROM users WHERE id = ? AND email_verified = 1", (org["created_by"],)).fetchone()
+        return {"org_id": org_id, "org_name": org["name"], "cycle": cycle, "attempt": attempt,
+                "recipient": owner["email"] if owner else None}
+
+
+def org_record_warning(org_id: str, cycle: float, attempt: int, outcome: str, now: float) -> bool:
+    with _connect() as conn:
+        _service_in(conn)
+        try:
+            _org_row(conn, org_id, lock=True)
+        except OrgError:
+            return False
+        warning = _org_warning_in(conn, org_id)
+        if not warning or warning["cycle"] != cycle or not 0 < attempt <= warning["attempts"] or warning["failed_at"] is not None:
+            return False
+        if outcome == "accepted":
+            conn.execute("UPDATE org_warning_outbox SET accepted_at = GREATEST(accepted_at, ?) WHERE org_id = ? AND cycle = ?",
+                         (now, org_id, cycle))
+        elif warning["accepted_at"] is None and attempt == warning["attempts"]:
+            if outcome == "capped":
+                conn.execute("UPDATE org_warning_outbox SET attempts = attempts - 1, next_at = ? WHERE org_id = ? AND cycle = ?",
+                             (now + 300, org_id, cycle))
+            elif outcome == "definitive":
+                conn.execute("UPDATE org_warning_outbox SET failed_at = ? WHERE org_id = ? AND cycle = ?", (now, org_id, cycle))
+                return True
+    return False
+
+
+ORG_EXPORT_TIMEOUT = 300
+ORG_EXPORT_RETENTION = 7 * 86400
+ORG_EXPORT_CAP_BYTES = 300 * 1024 * 1024
+
+
+def org_create_export(org_id: str, actor: str, client_id: str) -> tuple[dict, bool]:
+    from APP.ops import jobs
+
+    now = time.time()
+    with _connect() as conn:
+        _service_in(conn)
+        org = _org_row(conn, org_id, lock=True)
+        if org["state"] != "active" or org["created_by"] != actor or not conn.execute(
+            "SELECT 1 FROM memberships WHERE workspace_id = ? AND user_id = ? AND role = 'owner' AND state = 'active' FOR KEY SHARE",
+            (org_id, actor),
+        ).fetchone():
+            raise OrgError("not_found", "Not found")
+        existing = conn.execute("SELECT * FROM org_exports WHERE org_id = ? AND owner_id = ? AND client_id = ?",
+                                (org_id, actor, client_id)).fetchone()
+        if existing:
+            return dict(existing), False
+        active = conn.execute("SELECT id, created_at FROM org_exports WHERE org_id = ? AND status IN ('queued', 'running')",
+                              (org_id,)).fetchone()
+        if active and active["created_at"] > now - ORG_EXPORT_TIMEOUT:
+            raise OrgError("export_active", "An export is already being prepared.")
+        if active:
+            jobs.move_in(conn, "org_exports", active["id"], jobs.FAILED, error="The export timed out.")
+        if conn.execute("SELECT COUNT(*) FROM org_exports WHERE org_id = ? AND created_at > ?", (org_id, now - 86400)).fetchone()[0] >= 3:
+            raise OrgError("too_many", "You can request up to three organization exports per day.")
+        warning = _org_warning_in(conn, org_id)
+        if warning and warning["accepted_at"] is not None and warning["accepted_at"] + ORG_WARNING_SECONDS <= now:
+            raise OrgError("export_active", "The inactivity deadline has passed for this organization.")
+        row = conn.execute(
+            "INSERT INTO org_exports (id, org_id, owner_id, org_name, client_id, status, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, 'queued', ?, ?) RETURNING *",
+            (_new_id(), org_id, actor, org["name"], client_id, now, now),
+        ).fetchone()
+    return dict(row), True
+
+
+def org_export_rows(actor: str, export_id: str | None = None) -> list[dict]:
+    with as_personal(actor), _connect() as conn:
+        if export_id is None:
+            rows = conn.execute("SELECT * FROM org_exports WHERE owner_id = ? ORDER BY created_at DESC LIMIT 100", (actor,)).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM org_exports WHERE owner_id = ? AND id = ?", (actor, export_id)).fetchall()
+    return [dict(row) for row in rows]
+
+
+def org_export_move(export: dict, status: str, *, result=None, error=None, install=None) -> bool:
+    from APP.ops import jobs
+
+    with _connect() as conn:
+        _service_in(conn)
+        try:
+            _org_row(conn, export["org_id"], lock=True)
+        except OrgError:
+            return False
+        if time.time() >= export["created_at"] + ORG_EXPORT_TIMEOUT and status != jobs.FAILED:
+            jobs.move_in(conn, "org_exports", export["id"], jobs.FAILED, error="The export timed out.")
+            return False
+        moved = jobs.move_in(conn, "org_exports", export["id"], status, result=result, error=error)
+        if moved and install is not None:
+            install()
+        return moved
+
+
+def org_exports_cancel(user_id: str) -> list[str]:
+    with _connect() as conn:
+        _service_in(conn)
+        rows = conn.execute("DELETE FROM org_exports WHERE owner_id = ? RETURNING id", (user_id,)).fetchall()
+    return [r["id"] for r in rows]
+
+
+def org_exports_due(limit: int = 16) -> tuple[list[dict], list[str]]:
+    from APP.ops import jobs
+
+    now = time.time()
+    with _connect() as conn:
+        _service_in(conn)
+        stale = conn.execute(
+            "SELECT id FROM org_exports WHERE status = 'running' AND created_at <= ? LIMIT ?",
+            (now - ORG_EXPORT_TIMEOUT, limit),
+        ).fetchall()
+        for row in stale:
+            jobs.move_in(conn, "org_exports", row["id"], jobs.FAILED, error="The export timed out.")
+        rows = conn.execute("SELECT * FROM org_exports WHERE status = 'queued' ORDER BY created_at LIMIT ?", (limit,)).fetchall()
+        expired = conn.execute(
+            "DELETE FROM org_exports WHERE id IN (SELECT id FROM org_exports WHERE status IN ('succeeded', 'failed') "
+            "AND updated_at < ? ORDER BY updated_at LIMIT ?) RETURNING id",
+            (now - ORG_EXPORT_RETENTION, limit),
+        ).fetchall()
+    return [dict(row) for row in rows], [r["id"] for r in stale + expired]
+
+
+def org_export_data(org_id: str, actor: str) -> dict:
+    with _connect() as conn:
+        _service_in(conn)
+        org = _org_row(conn, org_id, lock=True)
+        if org["created_by"] != actor:
+            raise OrgError("not_found", "Not found")
+        docs = conn.execute(
+            "SELECT id, filename, original_path, original_bytes FROM documents WHERE tenant_id = ? AND status = 'ready' ORDER BY id",
+            (org_id,),
+        ).fetchall()
+        members = conn.execute(
+            "SELECT u.display_name AS name, u.email, m.role, m.joined_at FROM memberships m JOIN users u ON u.id = m.user_id "
+            "WHERE m.workspace_id = ? AND m.state = 'active' ORDER BY m.joined_at", (org_id,),
+        ).fetchall()
+        content = {}
+        for table, key in (("org_messages", "chat"), ("org_note_revisions", "notes"), ("org_highlights", "highlights")):
+            size = conn.execute(f"SELECT COALESCE(SUM(pg_column_size(t)), 0) FROM {table} t WHERE tenant_id = ?", (org_id,)).fetchone()[0]
+            if size > ORG_EXPORT_CAP_BYTES // 2:
+                raise OrgError("export_size", "The organization export exceeds its size allowance.")
+            projection = {"org_messages": f"{_ORG_MESSAGES}, m.document_id", "org_note_revisions": _ORG_NOTE_VIEW.replace("n.", "m."),
+                          "org_highlights": _HIGHLIGHT_VIEW.replace("h.", "m.")}[table]
+            rows = conn.execute(f"SELECT {projection} FROM {table} m LEFT JOIN users u ON u.id = m.author_id WHERE m.tenant_id = ?",
+                                (org_id,)).fetchall()
+            content[key] = [dict(row) for row in rows]
+    return {"documents": [dict(row) for row in docs], "members": [dict(row) for row in members], **content}
 
 
 def org_name(org_id: str) -> str | None:
@@ -1565,15 +1926,63 @@ def org_name(org_id: str) -> str | None:
     return row["name"] if row else None
 
 
+DEFAULT_ORG_ICON = {"kind": "mono", "color": 0}
+
+
+def _icon_of(text) -> dict:
+    return json.loads(text) if text else dict(DEFAULT_ORG_ICON)
+
+
+def org_logo_versions() -> dict[str, str]:
+    """Which logo file each organization points to now (the sweep keeps these and removes older strays)."""
+    with _connect() as conn:
+        _service_in(conn)
+        rows = conn.execute("SELECT id, org_icon FROM workspaces WHERE kind = 'org' AND org_icon <> ''").fetchall()
+    return {row["id"]: icon["v"] for row in rows if (icon := _icon_of(row["org_icon"])).get("kind") == "photo"}
+
+
+def org_icon(org_id: str) -> dict:
+    with _connect() as conn:
+        _service_in(conn)
+        return _icon_of(_org_row(conn, org_id)["org_icon"])
+
+
+def org_set_icon(org_id: str, actor: str, icon: dict) -> dict:
+    """The ONE write of an organization's icon. Owner only, while the organization is open. Returns the icon it replaced, so the caller
+    can delete a logo file that is no longer pointed to."""
+    with _connect() as conn:
+        _service_in(conn)
+        row = _org_row(conn, org_id, lock=True)
+        _org_open(row)
+        if row["created_by"] != actor:
+            raise OrgError("not_found", "Not found")
+        previous = _icon_of(conn.execute("SELECT org_icon FROM workspaces WHERE id = ?", (org_id,)).fetchone()["org_icon"])
+        conn.execute("UPDATE workspaces SET org_icon = ? WHERE id = ?", (json.dumps(icon, separators=(",", ":")), org_id))
+        _record_event_in(conn, "org.icon_changed", user_id=actor, detail={"org": org_id, "kind": icon["kind"]})
+    return previous
+
+
+def invitation_logo_org(user_id: str, invitation_id: str) -> tuple[str, str] | None:
+    """(organization, logo version) for a live invitation made out to this person, when its organization has a logo; else None."""
+    with _connect() as conn:
+        _service_in(conn)
+        row = conn.execute(
+            "SELECT w.id, w.org_icon FROM org_invitations i JOIN workspaces w ON w.id = i.workspace_id AND w.state = 'active' "
+            "JOIN users me ON me.id = ? WHERE i.id = ? AND i.email_canonical = me.email_canonical AND me.email_verified = 1 "
+            "AND i.state = 'issued' AND i.expires_at > ?", (user_id, invitation_id, datetime.now(timezone.utc))).fetchone()
+    icon = _icon_of(row["org_icon"]) if row else None
+    return (row["id"], icon["v"]) if icon and icon.get("kind") == "photo" else None
+
+
 def my_workspaces(user_id: str) -> list[dict]:
     """The organizations this person is an active member of (not closed), owner first: id, name, state, role. Their personal
     workspace is not a row, so it is not listed here."""
     with _connect() as conn:
         _service_in(conn)
-        rows = conn.execute("SELECT w.id, w.name, w.state, m.role FROM memberships m JOIN workspaces w ON w.id = m.workspace_id AND w.kind = 'org' "
+        rows = conn.execute("SELECT w.id, w.name, w.state, w.org_icon, m.role FROM memberships m JOIN workspaces w ON w.id = m.workspace_id AND w.kind = 'org' "
                             "WHERE m.user_id = ? AND m.state = 'active' AND w.state <> 'closed' ORDER BY (m.role = 'owner') DESC, w.created_at",
                             (user_id,)).fetchall()
-    return [dict(r) for r in rows]
+    return [{**{k: v for k, v in dict(r).items() if k != "org_icon"}, "icon": _icon_of(r["org_icon"])} for r in rows]
 
 
 def org_members(org_id: str) -> list[dict]:
@@ -1584,6 +1993,265 @@ def org_members(org_id: str) -> list[dict]:
         rows = conn.execute("SELECT u.id, u.email, u.display_name AS name, m.role, m.joined_at FROM memberships m JOIN users u ON u.id = m.user_id "
                             "WHERE m.workspace_id = ? AND m.state = 'active' ORDER BY (m.role = 'owner') DESC, m.joined_at", (org_id,)).fetchall()
     return [dict(r) for r in rows]
+
+
+def _lock_org_document(conn, org_id: str, doc_id: str, actor: str) -> str:
+    org = _org_row(conn, org_id, lock=True)
+    member = conn.execute(
+        "SELECT role FROM memberships WHERE workspace_id = ? AND user_id = ? AND state = 'active' FOR KEY SHARE",
+        (org_id, actor),
+    ).fetchone()
+    if org["state"] != "active" or member is None or not conn.execute(
+        "SELECT 1 FROM documents WHERE tenant_id = ? AND id = ? AND status = 'ready' FOR KEY SHARE", (org_id, doc_id)
+    ).fetchone():
+        raise OrgError("not_found", "Not found")
+    return member["role"]
+
+
+_ORG_NOTE_VIEW = (
+    "n.id, n.document_id, n.author_id, n.revision, n.content, n.updated_at, "
+    "CASE WHEN n.author_id IS NULL THEN 'Former member' ELSE u.display_name END AS author_name"
+)
+_ORG_NOTE_DOCUMENT = (
+    "FROM documents d JOIN workspaces w ON w.id = d.tenant_id AND w.kind = 'org' AND w.state = 'active' "
+    "JOIN memberships a ON a.workspace_id = w.id AND a.user_id = ? AND a.state = 'active' "
+    "AND a.role IN ('owner', 'content_manager') "
+)
+
+
+def org_notes(org_id: str, doc_id: str, actor: str, note_id: str | None = None) -> list[dict]:
+    if note_id is None:
+        query = (
+            f"SELECT DISTINCT ON (n.id) {_ORG_NOTE_VIEW} {_ORG_NOTE_DOCUMENT} "
+            "LEFT JOIN org_note_revisions n ON n.document_id = d.id AND n.tenant_id = d.tenant_id "
+            "LEFT JOIN users u ON u.id = n.author_id "
+            "WHERE d.tenant_id = ? AND d.id = ? AND d.status = 'ready' ORDER BY n.id, n.revision DESC"
+        )
+        values = (actor, org_id, doc_id)
+    else:
+        query = (
+            f"SELECT {_ORG_NOTE_VIEW} {_ORG_NOTE_DOCUMENT} "
+            "JOIN org_note_revisions n ON n.document_id = d.id AND n.tenant_id = d.tenant_id "
+            "LEFT JOIN users u ON u.id = n.author_id "
+            "WHERE d.tenant_id = ? AND d.id = ? AND d.status = 'ready' AND n.id = ? ORDER BY n.revision"
+        )
+        values = (actor, org_id, doc_id, note_id)
+    with as_tenant(org_id, actor), _connect() as conn:
+        rows = conn.execute(query, values).fetchall()
+    if not rows:
+        raise OrgError("not_found", "Not found")
+    return [dict(row) for row in rows if row["id"] is not None]
+
+
+def org_save_note(org_id: str, doc_id: str, actor: str, content: str, expected: int) -> tuple[dict | None, str]:
+    with _connect() as conn:
+        _service_in(conn)
+        if _lock_org_document(conn, org_id, doc_id, actor) not in {"owner", "content_manager"}:
+            raise OrgError("not_found", "Not found")
+        query = (f"SELECT {_ORG_NOTE_VIEW} FROM org_note_revisions n LEFT JOIN users u ON u.id = n.author_id "
+                 "WHERE n.tenant_id = ? AND n.document_id = ? AND n.author_id = ? ORDER BY n.revision DESC LIMIT 1")
+        values = (org_id, doc_id, actor)
+        current = conn.execute(query, values).fetchone()
+        revision = current["revision"] if current else 0
+        if revision != expected:
+            if current and revision == expected + 1 and current["content"] == content:
+                return dict(current), "replayed"
+            return dict(current) if current else None, "conflict"
+        conn.execute("INSERT INTO org_note_revisions (id, tenant_id, document_id, author_id, revision, content) VALUES (?, ?, ?, ?, ?, ?)",
+                     (current["id"] if current else _new_id(), *values, revision + 1, content))
+        _stamp_org_activity_in(conn, org_id, time.time())
+        return dict(conn.execute(query, values).fetchone()), "saved"
+
+
+def org_delete_note(org_id: str, doc_id: str, note_id: str, actor: str) -> None:
+    with _connect() as conn:
+        _service_in(conn)
+        if _lock_org_document(conn, org_id, doc_id, actor) != "owner":
+            raise OrgError("not_found", "Not found")
+        if not conn.execute("DELETE FROM org_note_revisions WHERE tenant_id = ? AND document_id = ? AND id = ?",
+                            (org_id, doc_id, note_id)).rowcount:
+            raise OrgError("not_found", "Not found")
+        _record_event_in(conn, "org.note_deleted", user_id=actor, detail={"org": org_id, "note": note_id})
+
+
+_HIGHLIGHT_VIEW = (
+    "h.id, h.document_id, h.selection, h.author_id, h.created_at, "
+    "CASE WHEN h.author_id IS NULL THEN 'Former member' ELSE u.display_name END AS author_name"
+)
+
+
+def _highlight(row) -> dict:
+    data = dict(row)
+    selection = data.pop("selection")
+    return {**selection, **data}
+
+
+def org_highlights(org_id: str, doc_id: str, actor: str) -> list[dict]:
+    with as_tenant(org_id, actor), _connect() as conn:
+        rows = conn.execute(
+            f"SELECT {_HIGHLIGHT_VIEW} FROM documents d "
+            "JOIN workspaces w ON w.id = d.tenant_id AND w.kind = 'org' AND w.state = 'active' "
+            "JOIN memberships a ON a.workspace_id = w.id AND a.user_id = ? AND a.state = 'active' "
+            "LEFT JOIN org_highlights h ON h.document_id = d.id AND h.tenant_id = d.tenant_id "
+            "LEFT JOIN users u ON u.id = h.author_id "
+            "WHERE d.tenant_id = ? AND d.id = ? AND d.status = 'ready' ORDER BY h.created_at, h.id",
+            (actor, org_id, doc_id),
+        ).fetchall()
+    if not rows:
+        raise OrgError("not_found", "Not found")
+    return [_highlight(row) for row in rows if row["id"] is not None]
+
+
+def org_add_highlight(org_id: str, doc_id: str, actor: str, client_id: str, selection: dict) -> tuple[dict, bool]:
+    with _connect() as conn:
+        _service_in(conn)
+        _lock_org_document(conn, org_id, doc_id, actor)
+        args = (org_id, doc_id, actor, client_id)
+        query = (f"SELECT {_HIGHLIGHT_VIEW} FROM org_highlights h LEFT JOIN users u ON u.id = h.author_id "
+                 "WHERE h.tenant_id = ? AND h.document_id = ? AND h.author_id = ? AND h.client_id = ?")
+        original = conn.execute(query, args).fetchone()
+        if original:
+            if original["selection"] != selection:
+                raise OrgError("id_reused", "This highlight ID was already used for a different selection.")
+            return _highlight(original), False
+        held = conn.execute(
+            "SELECT COUNT(*) AS n FROM org_highlights WHERE tenant_id = ? AND document_id = ? AND author_id = ?",
+            args[:3],
+        ).fetchone()["n"]
+        if held >= 200:
+            raise OrgError("too_many", "Remove one of your existing highlights before adding another.")
+        conn.execute(
+            "INSERT INTO org_highlights (id, tenant_id, document_id, author_id, client_id, selection) "
+            "VALUES (?, ?, ?, ?, ?, ?::jsonb)",
+            (_new_id(), *args, json.dumps(selection)),
+        )
+        _stamp_org_activity_in(conn, org_id, time.time())
+        return _highlight(conn.execute(query, args).fetchone()), True
+
+
+def org_delete_highlight(org_id: str, highlight_id: str, actor: str) -> str:
+    with _connect() as conn:
+        _service_in(conn)
+        row = conn.execute("SELECT document_id FROM org_highlights WHERE tenant_id = ? AND id = ?",
+                           (org_id, highlight_id)).fetchone()
+        if row is None:
+            raise OrgError("not_found", "Not found")
+        role = _lock_org_document(conn, org_id, row["document_id"], actor)
+        removed = conn.execute(
+            "DELETE FROM org_highlights WHERE tenant_id = ? AND id = ? AND (author_id = ? OR ? = 'owner') RETURNING document_id",
+            (org_id, highlight_id, actor, role),
+        ).fetchone()
+        if removed is None:
+            raise OrgError("not_found", "Not found")
+        return removed["document_id"]
+
+
+_ORG_MESSAGES = (
+    "m.id, m.seq, m.body, m.author_id, m.created_at, m.reply_to, m.sources, m.cache_hit, m.error_code, "
+    "CASE WHEN m.reply_to IS NULL THEN 'user' ELSE 'citely' END AS kind, "
+    "CASE WHEN m.reply_to IS NOT NULL THEN 'Citely' WHEN m.author_id IS NULL THEN 'Former member' ELSE u.display_name END AS author_name, "
+    "(SELECT asker.display_name FROM org_messages q JOIN users asker ON asker.id = q.author_id "
+    "WHERE q.id = m.reply_to AND q.tenant_id = m.tenant_id AND q.document_id = m.document_id) AS greeting"
+)
+
+
+def org_chat_history(org_id: str, doc_id: str, actor: str, after: int | None, limit: int) -> dict:
+    # A single snapshot gives both the page and its head. The latest page is read in reverse for an indexed scan.
+    order = "DESC" if after is None else "ASC"
+    with as_tenant(org_id, actor), _connect() as conn:
+        rows = conn.execute(
+            f"SELECT page.*, COALESCE(head.seq, 0) AS head FROM documents d "
+            "JOIN workspaces w ON w.id = d.tenant_id AND w.kind = 'org' AND w.state = 'active' "
+            "JOIN memberships a ON a.workspace_id = w.id AND a.user_id = ? AND a.state = 'active' "
+            "AND a.role IN ('owner', 'content_manager') "
+            "LEFT JOIN LATERAL (SELECT seq FROM org_messages WHERE tenant_id = d.tenant_id "
+            "AND document_id = d.id ORDER BY seq DESC LIMIT 1) head ON true "
+            f"LEFT JOIN LATERAL (SELECT {_ORG_MESSAGES} FROM org_messages m "
+            "LEFT JOIN users u ON u.id = m.author_id WHERE m.tenant_id = d.tenant_id AND m.document_id = d.id "
+            f"AND m.seq > ? ORDER BY m.seq {order} LIMIT ?) page ON true "
+            f"WHERE d.tenant_id = ? AND d.id = ? AND d.status = 'ready' ORDER BY page.seq {order}",
+            (actor, after or 0, limit + 1, org_id, doc_id),
+        ).fetchall()
+    if not rows:
+        raise OrgError("not_found", "Not found")
+    messages = [{k: v for k, v in dict(r).items() if k != "head"} for r in rows[:limit] if r["id"] is not None]
+    if after is None:
+        messages.reverse()
+    return {"messages": messages, "head": rows[0]["head"], "has_more": after is not None and len(rows) > limit}
+
+
+def org_post_message(org_id: str, doc_id: str, actor: str, client_id: str, body: str) -> tuple[dict, bool]:
+    with _connect() as conn:
+        _service_in(conn)
+        # The organization lock also serializes sequence allocation through commit.
+        if _lock_org_document(conn, org_id, doc_id, actor) not in {"owner", "content_manager"}:
+            raise OrgError("not_found", "Not found")
+        select = (
+            f"SELECT {_ORG_MESSAGES} FROM org_messages m LEFT JOIN users u ON u.id = m.author_id "
+            "WHERE m.tenant_id = ? AND m.document_id = ? AND m.author_id = ? AND m.client_message_id = ?"
+        )
+        args = (org_id, doc_id, actor, client_id)
+        original = conn.execute(select, args).fetchone()
+        if original:
+            if original["body"] != body:
+                raise OrgError("id_reused", "This message ID was already used for different text.")
+            return dict(original), False
+        conn.execute(
+            "INSERT INTO org_messages (id, tenant_id, document_id, author_id, client_message_id, body, seq) "
+            "SELECT ?, ?, ?, ?, ?, ?, COALESCE(MAX(seq), 0) + 1 FROM org_messages "
+            "WHERE tenant_id = ? AND document_id = ?",
+            (_new_id(), *args, body, org_id, doc_id),
+        )
+        _stamp_org_activity_in(conn, org_id, time.time())
+        return dict(conn.execute(select, args).fetchone()), True
+
+
+def org_question(org_id: str, doc_id: str, actor: str, message_id: str) -> dict:
+    with as_tenant(org_id, actor), _connect() as conn:
+        row = conn.execute(
+            "SELECT q.body, r.id AS answer_id, r.error_code FROM org_messages q "
+            "JOIN workspaces w ON w.id = q.tenant_id AND w.kind = 'org' AND w.state = 'active' "
+            "LEFT JOIN org_messages r ON r.reply_to = q.id AND r.tenant_id = q.tenant_id AND r.document_id = q.document_id "
+            "WHERE q.tenant_id = ? AND q.document_id = ? AND q.author_id = ? AND q.id = ? AND q.reply_to IS NULL",
+            (org_id, doc_id, actor, message_id),
+        ).fetchone()
+    if row is None:
+        raise OrgError("not_found", "Not found")
+    return dict(row)
+
+
+def org_cached_reply(org_id: str, doc_id: str, actor: str, key: str) -> dict | None:
+    with as_tenant(org_id, actor), _connect() as conn:
+        row = conn.execute(
+            "SELECT body, sources FROM org_messages WHERE tenant_id = ? AND document_id = ? AND cache_key = ? "
+            "AND NOT cache_hit AND updated_at > CURRENT_TIMESTAMP - INTERVAL '24 hours' ORDER BY updated_at DESC LIMIT 1",
+            (org_id, doc_id, key),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def org_save_reply(org_id: str, doc_id: str, actor: str, question_id: str, body: str, sources: list,
+                   cache_key: str | None, cache_hit: bool, error_code: str | None) -> dict:
+    with _connect() as conn:
+        _service_in(conn)
+        if _lock_org_document(conn, org_id, doc_id, actor) not in {"owner", "content_manager"}:
+            raise OrgError("not_found", "Not found")
+        args = (org_id, doc_id, question_id)
+        if not conn.execute("SELECT 1 FROM org_messages WHERE tenant_id = ? AND document_id = ? AND id = ? AND author_id = ? "
+                            "AND reply_to IS NULL", (*args, actor)).fetchone():
+            raise OrgError("not_found", "Not found")
+        conn.execute(
+            "INSERT INTO org_messages (id, tenant_id, document_id, reply_to, seq, body, sources, cache_key, cache_hit, error_code) "
+            "SELECT ?, ?, ?, ?, COALESCE(MAX(seq), 0) + 1, ?, ?::jsonb, ?, ?, ? FROM org_messages "
+            "WHERE tenant_id = ? AND document_id = ? "
+            "ON CONFLICT (tenant_id, document_id, reply_to) DO UPDATE SET body = EXCLUDED.body, sources = EXCLUDED.sources, "
+            "cache_key = EXCLUDED.cache_key, cache_hit = EXCLUDED.cache_hit, error_code = EXCLUDED.error_code, "
+            "updated_at = CURRENT_TIMESTAMP WHERE org_messages.error_code IS NOT NULL",
+            (_new_id(), *args, body, json.dumps(sources), cache_key, cache_hit, error_code, org_id, doc_id),
+        )
+        query = (f"SELECT {_ORG_MESSAGES} FROM org_messages m LEFT JOIN users u ON u.id = m.author_id "
+                 "WHERE m.tenant_id = ? AND m.document_id = ? AND m.reply_to = ?")
+        return dict(conn.execute(query, args).fetchone())
 
 
 def _membership_end(org_id: str, user_id: str, event: str, actor: str) -> bool:
@@ -3695,7 +4363,8 @@ class LedgerLimit(NamedTuple):
     AFTER `since` (an entry exactly that old has left it) and a refusal says how long until its oldest entry leaves. With `documents`
     (units only) the count is of non-released entries of the feature that name each document, one question being one. Metric
     'concurrent' (T3.2.5): fewer than `limit` entries of the feature may be reserved and unexpired at `since` (the reserve's own
-    time), in this workspace and, across every workspace, for the asking user, under that user's lock (taken before the workspace's)."""
+    time), in this workspace and, across every workspace, for the asking user. A per-member concurrency limit counts only
+    the asking user across workspaces. Both checks use existing locks, with the user's lock taken first."""
     key: str
     metric: str
     limit: int
@@ -3837,10 +4506,13 @@ def ledger_reserve(workspace_id: str, user_id: str | None, feature: str, request
             for item in limits or ():
                 if item.metric == "concurrent":
                     in_flight = "feature = ? AND state = 'reserved' AND expires_at > ?"
-                    busy = max(int(conn.execute(f"SELECT COUNT(*) FROM ledger_entries WHERE workspace_id = ? AND {in_flight}",
-                                                (workspace_id, item.feature, item.since)).fetchone()[0]),
-                               int(conn.execute(f"SELECT COUNT(*) FROM ledger_entries WHERE user_id = ? AND {in_flight}",
-                                                (user_id, item.feature, item.since)).fetchone()[0]) if user_id else 0)
+                    user_busy = int(conn.execute(f"SELECT COUNT(*) FROM ledger_entries WHERE user_id = ? AND {in_flight}",
+                                                 (user_id, item.feature, item.since)).fetchone()[0]) if user_id else 0
+                    workspace_busy = 0 if item.per_member else int(conn.execute(
+                        f"SELECT COUNT(*) FROM ledger_entries WHERE workspace_id = ? AND {in_flight}",
+                        (workspace_id, item.feature, item.since),
+                    ).fetchone()[0])
+                    busy = max(user_busy, workspace_busy)
                     if busy >= item.limit:
                         raise LedgerLimitReached(item.key, busy, item.limit)
                     continue
@@ -4091,14 +4763,16 @@ def ledger_adjust(workspace_id: str, *, feature: str = "adjustment", units: int,
         return _ledger_entry(conn, workspace_id, request_id, 0)
 
 
-def ledger_balance(workspace_id: str, since, *, until=None, feature: str | None = None) -> dict:
+def ledger_balance(workspace_id: str, since, *, until=None, feature: str | None = None, user_id: str | None = None) -> dict:
     """What a workspace has used: the sum, over entries created in [since, until), of the reserved amount of a reserved entry and
-    the charge of a settled one (a released entry counts for nothing). Derived on every call; there is no balance table."""
+    the charge of a settled one (a released entry counts for nothing). Filter by actor when user_id is supplied. Derived on every call."""
     where, args = "workspace_id = ? AND created_at >= ?", [workspace_id, since]
     if until is not None:
         where, args = where + " AND created_at < ?", [*args, until]
     if feature is not None:
         where, args = where + " AND feature = ?", [*args, feature]
+    if user_id is not None:
+        where, args = where + " AND user_id = ?", [*args, user_id]
     with _connect() as conn:
         _service_in(conn)
         units, credits = conn.execute(
@@ -4254,19 +4928,23 @@ def ledger_reset_allowance(workspace: str, *, actor: str, reason: str, key: str,
         if site:
             return before
 
+        week_start, block_start = windows["week_start"], windows["five_hour_start"]
+        # Reverse credits inside the same allowance windows as the original
+        # charges. The fixed block can cross local midnight or a week boundary.
         spent = conn.execute(
-            "SELECT feature, created_at >= ?, SUM(charged_units), SUM(charged_credits) "
+            "SELECT feature, created_at >= ?, created_at >= ?, created_at >= ?, "
+            "SUM(charged_units), SUM(charged_credits), MAX(created_at) "
             "FROM ledger_entries WHERE workspace_id = ? AND state = 'settled' AND created_at >= ? "
-            "AND feature IN ('question', 'upload') GROUP BY 1, 2 ORDER BY 1, 2",
-            (since, workspace, windows["week_start"]),
+            "AND feature IN ('question', 'upload') GROUP BY 1, 2, 3, 4 ORDER BY 1, 2, 3, 4",
+            (since, week_start, block_start, workspace, min(week_start, block_start)),
         ).fetchall()
         balances = {"total": {}, "today": {}}
-        for seq, (feature, today, units, credits) in enumerate(spent, 1):
+        for seq, (feature, today, this_week, _this_block, units, credits, created) in enumerate(spent, 1):
             units, credits = max(0, int(units)), max(0, int(credits))
-            balances["total"][feature] = balances["total"].get(feature, 0) + units
+            if this_week:
+                balances["total"][feature] = balances["total"].get(feature, 0) + units
             if today:
-                balances["today"][feature] = units
-            created = now if today else since - timedelta(microseconds=1)
+                balances["today"][feature] = balances["today"].get(feature, 0) + units
             _record_allowance_adjustment(conn, workspace, reason, key, created,
                                          feature=feature, units=-units, credits=-credits, seq=seq)
         # Return only this person's settled share. The entries before the latest site reset

@@ -99,3 +99,44 @@ class ConversationTurnsTest(Base):
         self.assertEqual(self.client.get("/conversations/bad%20id!/turns", headers=self.headers(self.member)).status_code, 422)
         self.assertEqual(self.client.post("/query", headers=self.headers(self.member),
                                           json={"document_id": self.doc, "question": "q", "conversation_id": "bad id!"}).status_code, 422)
+
+
+class SharedAnswerTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.owner = self.user("owner@example.org")["id"]
+        self.editor = self.user("editor@example.org")["id"]
+        self.reader = self.user("reader@example.org")["id"]
+        self.org = db.create_org(self.owner, "Study group")
+        db.membership_join(self.org, self.editor, "editor", actor=self.owner)
+        db.membership_join(self.org, self.reader, "reader", actor=self.owner)
+        self.doc = db.create_document(self.owner, "group.pdf", tenant_id=self.org)
+        self.private = db.create_document(self.editor, "private.pdf")
+
+    def test_shared_answer_uses_only_organization_documents_and_no_private_history(self):
+        from langchain_core.documents import Document
+        service = fake_service()
+        evidence = Document(page_content="Evidence", metadata={"source": "group.pdf", "page": 1})
+        request = QueryRequest(document_id=self.doc, question="What is it?")
+        with db.as_tenant(self.org, self.editor), \
+             patch("APP.rag.service.hybrid_retrieve", return_value=[(evidence, 0.5)]), \
+             patch("APP.rag.service.expand_with_neighbors_scored", side_effect=lambda **kw: kw["results"]), \
+             patch("APP.rag.service.db.context_turns") as history, \
+             patch("APP.rag.service.db.cached_answer") as cache, \
+             patch("APP.rag.service.db.remember_answer") as cache_write, \
+             patch("APP.rag.service.db.create_chat_turn") as save:
+            response = service.answer(self.editor, request, shared=True)
+            self.assertIsNone(response.turn_id)
+            self.assertEqual(response.sources[0].document_id, self.doc)
+            service._load_document_artifacts.assert_called_once_with(self.doc, self.org)
+            service._rewrite_query_if_needed.assert_not_called()
+            for action in (history, cache, cache_write, save):
+                action.assert_not_called()
+            with self.assertRaises(FileNotFoundError):
+                service.answer(self.editor, request.model_copy(update={"document_ids": [self.private]}), shared=True)
+
+    def test_shared_answer_refuses_spectators_before_loading_evidence(self):
+        service = fake_service()
+        with db.as_tenant(self.org, self.reader), self.assertRaises(FileNotFoundError):
+            service.answer(self.reader, QueryRequest(document_id=self.doc, question="What is it?"), shared=True)
+        service._load_document_artifacts.assert_not_called()

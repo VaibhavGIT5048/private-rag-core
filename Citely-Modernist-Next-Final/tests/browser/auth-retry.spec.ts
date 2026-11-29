@@ -11,7 +11,7 @@ test('login waits quietly through a restart and submits exactly once despite rep
   await page.goto('signin/?mode=signin');
   await fillLogin(page);
   // Three submits in quick succession, before React can disable the form.
-  await page.evaluate(() => { const f = document.querySelector('form')!; for (let i = 0; i < 3; i++) f.requestSubmit(); });
+  await page.locator('form').evaluate(f => { for (let i = 0; i < 3; i++) (f as HTMLFormElement).requestSubmit(); });
   await expect(page.locator('button.submit-button')).toContainText('Please wait');
   await expect(page.locator('body')).not.toContainText(/wak/i);
   await page.waitForURL(/\/home\/?/, {timeout: 15000});
@@ -46,9 +46,8 @@ test('the sign-up link opens account creation for anyone, says accounts are revi
   const api = await mockApi(page);
   await page.goto('signin/?mode=signup');
   await expect(page.getByRole('heading', {name: 'Create your account.'})).toBeVisible();
-  await expect(page.getByText('Create your account. We review new accounts and email you as soon as you’re in.')).toBeVisible();
-  await page.getByRole('button', {name: 'Already have an account? Log in'}).click();
-  await expect(page.getByRole('link', {name: /Request demo access/})).toHaveAttribute('href', /try-demo/);
+  await expect(page.getByText('We review new accounts and email you as soon as you’re in.')).toBeVisible();
+  await expect(page.getByRole('link', {name: /Request demo access/})).toHaveAttribute('href', /try-demo/);   // on the sign-up side, as in the design
   expect(api.log.filter(r => r.path === '/auth/signup').length).toBe(0);
 });
 

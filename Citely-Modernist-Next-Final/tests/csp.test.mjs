@@ -16,8 +16,8 @@ test('plugins and base-tag tricks are off, and nothing is framed', () => {
 });
 
 test('the page may talk to its own API and nothing else', () => {
-  assert.equal(directive(workspaceCsp('https://dev-api.citelyapp.tech'), 'connect-src'), "connect-src 'self' https://dev-api.citelyapp.tech");
-  assert.equal(directive(workspaceCsp('http://127.0.0.1:8000/'), 'connect-src'), "connect-src 'self' http://127.0.0.1:8000");
+  assert.equal(directive(workspaceCsp('https://dev-api.citelyapp.tech'), 'connect-src'), "connect-src 'self' https://dev-api.citelyapp.tech wss://dev-api.citelyapp.tech");   // wss: the live channel of an organization file (an http origin does not cover a socket)
+  assert.equal(directive(workspaceCsp('http://127.0.0.1:8000/'), 'connect-src'), "connect-src 'self' http://127.0.0.1:8000 ws://127.0.0.1:8000");
 });
 
 test('an API address that is not a plain origin is refused, so it cannot widen the policy', () => {

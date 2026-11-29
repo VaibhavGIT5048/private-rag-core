@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 from APP import db
 from APP.accounts import allowance, entitlements
+from tests.test_org_routes import RouteBase
 from tests.test_query_metering import Metering
 from tests.test_rate_limits import add_team
 from tests.test_rls import Rls, needs_server
@@ -32,7 +33,8 @@ class TheNumbers(Rls):
         self.assertEqual(set(s), SHAPE)
         self.assertEqual(s["workspace"], {"id": self.a, "name": "Personal", "kind": "personal"})
         self.assertEqual(s["plan"], {"id": "free", "name": "Free"})
-        self.assertEqual(s["questions"], {"day": {"used_percent": 0, "resets_at": "2026-11-21T18:30:00Z"},
+        short = {"used_percent": 0, "resets_at": "2026-11-21T13:00:00Z"}
+        self.assertEqual(s["questions"], {"day": short, "five_hour": short,
                                           "week": {"used_percent": 0, "resets_at": "2026-11-22T18:30:00Z"}})
         self.assertEqual(s["documents"], {"used": 1, "limit": 10})
         self.assertEqual(s["pages"], {"used": 1, "limit": 300})
@@ -64,6 +66,13 @@ class TheNumbers(Rls):
         spend(self.a, 200, now=allowance.windows(NOW)["day_start"] - timedelta(hours=1), key="yesterday")
         q = self.snap()["questions"]
         self.assertEqual((q["day"]["used_percent"], q["week"]["used_percent"]), (0, 25))
+
+    def test_previous_block_spend_is_weekly_usage_even_on_the_same_day(self):
+        start = allowance.windows(NOW)["five_hour_start"]
+        spend(self.a, 200, now=start - timedelta(seconds=1), key="previous-block")
+        meters = self.snap()["questions"]
+        self.assertEqual(meters["five_hour"]["used_percent"], 0)
+        self.assertEqual(meters["week"]["used_percent"], 25)
 
     def test_a_reserved_question_in_flight_counts_at_its_reserved_points(self):
         db.ledger_reserve(self.a, self.a, "question", "in-flight", 0, 1, 100, 600, now=NOW)
@@ -99,7 +108,7 @@ class TheNumbers(Rls):
         self.assertEqual(s["members"], {"limit": None})
         self.assertEqual([s["questions"]["day"]["used_percent"], s["questions"]["week"]["used_percent"]], [None, None],
                          "no limit, no meter: the windows still say when they reset")
-        self.assertEqual(s["questions"]["day"]["resets_at"], "2026-11-21T18:30:00Z")
+        self.assertEqual(s["questions"]["five_hour"]["resets_at"], "2026-11-21T13:00:00Z")
 
     def test_an_override_shows_at_once(self):
         db.set_override(self.a, "uploads", 4, "test", "tight")
@@ -170,6 +179,47 @@ class TheRoute(Metering):
     def test_it_is_read_only(self):
         self.assertEqual(self.client.post("/workspace/allowance", headers=self.headers(self.member)).status_code, 405)
         self.assertEqual(self.client.put("/workspace/allowance", headers=self.headers(self.member)).status_code, 405)
+
+
+class OrganizationMeters(RouteBase):
+    def test_member_windows_and_shared_total_follow_active_member_count(self):
+        org = self.make_org()
+        members = [self.person(i) for i in range(1, 5)]
+        for member in members:
+            self.join(org, member)
+        db.issue_invitation(org, "invited@example.org", "editor", actor=self.owner["id"])
+        personal_before = self.get("/workspace/allowance", self.owner).content
+
+        def reserve(actor, key, credits):
+            return db.ledger_reserve(org, actor["id"], "question", key, 0, 1, credits, 600)
+
+        used = reserve(self.owner, "owner-question", 400)
+        db.ledger_settle(used["id"], 1, 400, 0, 0, 0, False)
+        held = reserve(members[1], "member-question", 19)
+        released = reserve(members[2], "released-question", 240)
+        db.ledger_release(released["id"], "test")
+
+        def read(actor):
+            response = self.get("/workspace/allowance", actor, org=org)
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()
+
+        owner, other = read(self.owner), read(members[0])
+        self.assertEqual(owner["scope"], "member")
+        self.assertEqual([owner["questions"][k]["used_percent"] for k in ("five_hour", "week")], [100, 50])
+        self.assertEqual([other["questions"][k]["used_percent"] for k in ("five_hour", "week")], [0, 0])
+        self.assertEqual(owner["organization"], other["organization"])
+        self.assertEqual(owner["organization"]["members"], 5)
+        self.assertEqual([owner["organization"]["questions"][k]["used_percent"] for k in ("five_hour", "week")], [20, 10])
+
+        db.ledger_settle(held["id"], 1, 19, 0, 0, 0, False)
+        db.membership_leave(org, members[1]["id"])
+        after_leave = read(self.owner)["organization"]
+        self.assertEqual(after_leave["members"], 4)
+        self.assertEqual(after_leave["questions"]["five_hour"]["used_percent"], 26)  # 419 / 1600, including the leaver
+        self.join(org, self.person(5))
+        self.assertEqual(read(self.owner)["organization"]["members"], 5)
+        self.assertEqual(self.get("/workspace/allowance", self.owner).content, personal_before)
 
 
 if __name__ == "__main__":

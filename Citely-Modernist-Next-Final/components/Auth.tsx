@@ -2,14 +2,14 @@
 import { useCallback, useEffect, useState, useRef, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import Editorial from "./Editorial";
+import { AuthShell, Ico, Heading, ModeSwitch, Providers, Or, Field, Cta, Links, Glyph, buddyAsk } from "./AuthDesign";
 import { adapter, landingFor, needsCode, type CodeChallenge, type Session } from "@/lib/adapter";
 import { ApiError, getMe, SIGNIN_NOTICE_KEY, listMyInvitations, acceptInvitation, type InvitationForMe } from "@/services/api";
 import { invitationOutcome, expiresText } from "@/lib/org-people.mjs";
 import { OPEN_SIGNUP, asset } from "@/config";
 import { ensureReachable, markServerUnknown, ReachCancelledError } from "@/lib/reach";
 import CitelyLoader from "./CitelyLoader";
-import { ThemeButton, useSession } from "./Shell";
+import { useSession } from "./Shell";
 import { Turnstile, TURNSTILE_SITE_KEY } from "./Turnstile";
 import { passwordChecks, passwordStrength } from "@/lib/password-rules.mjs";
 import { takeLinkToken, takeResetLink } from "@/lib/link-token.mjs";
@@ -65,7 +65,7 @@ export function PasswordField({
           type="button"
           aria-label={(show ? "Hide " : "Show ") + label.toLowerCase()}
           aria-pressed={show}
-          onClick={() => setShow(!show)}
+          onClick={() => { buddyAsk(show ? "privacy" : "peek"); setShow(!show); }}
         >
           <svg
             viewBox="0 0 24 24"
@@ -83,6 +83,33 @@ export function PasswordField({
     </div>
   );
 }
+
+/** pwField: the design's password input with its Show/Hide eye. */
+function PwField({ id, label, value, onChange, placeholder, autoComplete, minLength }: { id: string; label: string; value: string; onChange: (v: string) => void; placeholder: string; autoComplete: string; minLength?: number }) {
+  const [show, setShow] = useState(false);
+  return (
+    <Field id={id} label={label} type={show ? "text" : "password"} value={value} onChange={onChange} placeholder={placeholder} autoComplete={autoComplete} maxLength={128} minLength={minLength}>
+      <button className="ibtn" type="button" aria-label={(show ? "Hide " : "Show ") + label.toLowerCase()} aria-pressed={show} onClick={() => { buddyAsk(show ? "privacy" : "peek"); setShow(!show); }}>
+        <Ico k="eye" />
+      </button>
+    </Field>
+  );
+}
+/** The design's strength bars and rule list under a new password (the rules and the verdict are the server's). */
+function PwRules({ password, email }: { password: string; email: string }) {
+  const checks = passwordChecks(password, email), ok = checks.filter((c) => c.ok).length;
+  const verdict = passwordStrength(password, email), s = !password ? 0 : verdict === "weak" ? 1 : verdict === "fair" ? 3 : 4;   // the server's rules decide; the bars only show the verdict
+  return (
+    <>
+      <div className="strength" data-s={s} aria-hidden="true"><i /><i /><i /><i /></div>
+      <div className="checklist" aria-live="polite"><ul>{checks.map((c) => <li key={c.id} className={c.ok ? "ok" : ""}><span className="tick"><Ico k="check" small /></span>{c.label}</li>)}</ul></div>
+    </>
+  );
+}
+function ErrorNote({ error }: { error: string }) {
+  return error ? <div className="notice err auth-result" role="alert"><Ico k="alert" /><div>{error}</div></div> : null;
+}
+
 /** Live checklist under a new password. The server applies the same rules
  *  (and also rejects the most common passwords). */
 export function PasswordChecklist({ password, email = "" }: { password: string; email?: string }) {
@@ -178,34 +205,49 @@ export function CodeStep({ challenge, onDone, onCancel }: {
     setCode("");
     setCooldown(60);
   });
+  const digits = Array.from({ length: 6 }, (_, i) => code[i] ?? "");
+  const boxes = useRef<(HTMLInputElement | null)[]>([]);
+  const setDigits = (next: string) => { setCode(next.replace(/\D/g, "").slice(0, 6)); };
+  const typed = (i: number, raw: string) => {
+    const clean = raw.replace(/\D/g, "");
+    if (!clean) { setDigits(code.slice(0, i) + code.slice(i + 1)); return; }
+    // a pasted or auto-filled code arrives in one box and spreads over the rest
+    const next = (code.slice(0, i) + clean + code.slice(i + 1)).slice(0, 6);
+    setDigits(next);
+    boxes.current[Math.min(5, i + clean.length)]?.focus();
+  };
+  const keyed = (i: number, e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "Backspace" && !digits[i] && i > 0) { setDigits(code.slice(0, i - 1)); boxes.current[i - 1]?.focus(); }
+    if (e.key === "ArrowLeft" && i > 0) boxes.current[i - 1]?.focus();
+    if (e.key === "ArrowRight" && i < 5) boxes.current[i + 1]?.focus();
+  };
+  const clock = (n: number) => `${Math.floor(n / 60)}:${String(n % 60).padStart(2, "0")}`;
   return (
-    <div className="code-step">
-      <span className="tiny-label form-eyebrow">CONFIRM IT&rsquo;S YOU.</span>
-      <h2>Check your inbox.</h2>
-      <p className="auth-subtitle">Enter the 6-digit code we sent to <strong>{sentTo}</strong>.</p>
-      <form onSubmit={submit}>
-        <fieldset disabled={busy}>
-          <div className="field">
-            <label htmlFor="login-code">Sign-in code</label>
-            <input id="login-code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} required autoFocus
-              value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))} />
+    <>
+      <Heading k="Confirm it’s you." title="Enter your code." sub={<>Enter the 6-digit code we sent to <strong>{sentTo}</strong>.</>} />
+      <form className="auth-form" onSubmit={submit} style={{ display: "grid", gap: 14 }}>
+        <fieldset disabled={busy} style={{ display: "contents" }}>
+          <div className="otp" role="group" aria-label="6-digit code">
+            {digits.map((d, i) => (
+              <input key={i} ref={(el) => { boxes.current[i] = el; }} id={i === 0 ? "login-code" : undefined} className={d ? "filled" : ""} inputMode="numeric" maxLength={i === 0 ? 6 : 1} aria-label={`Digit ${i + 1}`}
+                autoComplete={i === 0 ? "one-time-code" : "off"} autoFocus={i === 0} value={d} onChange={(e) => typed(i, e.target.value)} onKeyDown={(e) => keyed(i, e)}
+                onPaste={(e) => { e.preventDefault(); typed(0, e.clipboardData.getData("text")); }} onFocus={(e) => e.target.select()} />
+            ))}
           </div>
-          <label className="trust-check">
-            <input type="checkbox" checked={trust} onChange={(e) => setTrust(e.target.checked)} />
-            <span>Trust this browser for 30 days</span>
+          <label style={{ display: "flex", alignItems: "center", gap: 10, fontSize: 13.5 }}>
+            <button type="button" className="switch" role="switch" aria-checked={trust} aria-label="Trust this browser for 30 days" onClick={() => setTrust(!trust)} />
+            Trust this browser for 30 days
           </label>
-          <p className="notice">Don&rsquo;t tick this on a shared or public computer. No email yet? Check your spam folder.</p>
-          <button type="submit" className="btn primary submit-button" disabled={code.length !== 6}>
-            {busy ? "Please wait…" : "Verify and sign in"} <span>↗</span>
-          </button>
+          <div className="callout"><Ico k="info" /><div>Don’t switch this on for a shared or public computer. No email yet? Check your spam folder.</div></div>
+          <button type="submit" className="btn primary cta submit-button" disabled={code.length !== 6} data-busy={busy ? "true" : undefined}>{busy ? "Please wait…" : <>Verify <Ico k="arrow" /></>}</button>
         </fieldset>
       </form>
-      <ErrorMessage error={error} />
-      <button className="switch-mode" disabled={busy || cooldown > 0} onClick={resend} aria-live="polite">
-        {cooldown ? "Resend in " + cooldown + "s" : "Resend code"}
-      </button>
-      <button className="switch-mode" disabled={busy} onClick={onCancel}>Use a different account</button>
-    </div>
+      <ErrorNote error={error} />
+      <Links>
+        <button type="button" disabled={busy || cooldown > 0} onClick={resend} aria-live="polite">{cooldown ? `Send a new code in ${clock(cooldown)}` : "Send a new code"}</button>
+        <button type="button" disabled={busy} onClick={onCancel}>Use another account</button>
+      </Links>
+    </>
   );
 }
 
@@ -213,7 +255,11 @@ export function CodeStep({ challenge, onDone, onCancel }: {
  *  the address fragment and removed from the address at once. Looking at the page uses nothing and signs nobody in;
  *  choosing a password uses the link and creates the account, and nobody is signed in by that either: the person goes
  *  on to the normal sign-in (password, then the code emailed to them). */
+/** What the emailed sign-up link opens (the design's "Choose your password", "Account created" and "Link expired"). */
 export function SignupLinkPage() {
+  return <AuthShell><SignupLinkBody /></AuthShell>;
+}
+function SignupLinkBody() {
   const [view, setView] = useState<"loading" | "invalid" | "ready" | "done">("loading"),
     [email, setEmail] = useState(""),
     [password, setPassword] = useState(""),
@@ -276,39 +322,34 @@ export function SignupLinkPage() {
   if (view === "loading") return <div className="status-page">Loading…</div>;
   if (view === "invalid")
     return (
-      <section className="account-simple">
-        <h1>This link is invalid or has expired.</h1>
-        <p className="auth-subtitle">{error || "Links work once, for a short time. Ask for a new one."}</p>
-        <Link className="btn primary" href="/signin?mode=signup">Ask for a new link</Link>
-      </section>
+      <>
+        <Glyph k="alert" tone="red" />
+        <Heading k="One more step." title="This link is invalid or has expired." sub={error || "Links work once and expire after an hour. Request a new one and use the latest email."} />
+        <Link className="btn primary cta" href="/signin?mode=signup">Request a new link <Ico k="arrow" /></Link>
+        <Links><Link href="/signin">Back to sign in</Link></Links>
+      </>
     );
   if (view === "done")
     return (
-      <section className="account-simple">
-        <span className="tiny-label form-eyebrow">YOU&rsquo;RE SET.</span>
-        <h1>Account created.</h1>
-        <p className="auth-subtitle">Sign in with <strong>{email}</strong> and the password you just chose.</p>
-        <Link className="btn primary" href="/signin">Sign in</Link>
-      </section>
+      <>
+        <Glyph k="check" tone="green" />
+        <Heading k="You’re set." title="Account created." sub={<>Sign in with <strong>{email}</strong> and your new password.{OPEN_SIGNUP ? "" : " We review new accounts and email you when you’re in."}</>} />
+        <Link className="btn primary cta" href="/signin">Go to sign in <Ico k="arrow" /></Link>
+      </>
     );
   return (
-    <section className="account-simple">
-      <span className="tiny-label form-eyebrow">ALMOST THERE.</span>
-      <h1>Choose your password.</h1>
-      <p className="auth-subtitle">For <strong>{email}</strong>. You will sign in with it next.</p>
-      <form onSubmit={submit}>
-        <fieldset disabled={busy}>
-          <PasswordField label="New password" value={password} onChange={setPassword} confirm />
-          <PasswordChecklist password={password} email={email} />
-          <PasswordField id="confirm-password" label="Confirm password" value={confirm} onChange={setConfirm} confirm />
-          <button type="submit" className="btn primary submit-button" disabled={passwordStrength(password, email) === "weak"}>
-            {busy ? "Please wait…" : "Create account"} <span>↗</span>
-          </button>
+    <>
+      <Heading k="Almost there." title="Choose your password." sub={<>For <strong>{email}</strong>.</>} />
+      <form className="auth-form" onSubmit={submit} style={{ display: "grid", gap: 14 }}>
+        <fieldset disabled={busy} style={{ display: "contents" }}>
+          <PwField id="password" label="Password" value={password} onChange={setPassword} placeholder="At least 12 characters" autoComplete="new-password" minLength={12} />
+          <PwRules password={password} email={email} />
+          <PwField id="confirm-password" label="Confirm password" value={confirm} onChange={setConfirm} placeholder="Type it again" autoComplete="new-password" minLength={12} />
+          <button type="submit" className="btn primary cta submit-button" disabled={passwordStrength(password, email) === "weak"} data-busy={busy ? "true" : undefined}>{busy ? "Please wait…" : <>Create account <Ico k="arrow" /></>}</button>
         </fieldset>
       </form>
-      <ErrorMessage error={error} />
-      <Link className="switch-mode" href="/signin">Back to sign in</Link>
-    </section>
+      <ErrorNote error={error} />
+    </>
   );
 }
 
@@ -333,7 +374,8 @@ export function SignIn() {
     [captcha, setCaptcha] = useState(""),
     [captchaReset, setCaptchaReset] = useState(0),
     [challenge, setChallenge] = useState<CodeChallenge | null>(null),
-    [linkAskedFor, setLinkAskedFor] = useState("");       // the address a sign-up link was asked for
+    [linkAskedFor, setLinkAskedFor] = useState(""),       // the address a sign-up link was asked for
+    [resendWait, setResendWait] = useState(0);
   const signup = mode === "signup";
   const [suspended, setSuspended] = useState(query.get("reason") === "suspended");
   // Signed out by a suspension while in the workspace: the note says why.
@@ -343,7 +385,13 @@ export function SignIn() {
       sessionStorage.removeItem(SIGNIN_NOTICE_KEY);
     } catch { /* private browsing */ }
   }, []);
-  const arrive = (session: Session) => { setSession(session); router.push(landingFor(session)); };
+  useEffect(() => {
+    if (resendWait <= 0) return;
+    const t = setTimeout(() => setResendWait((n) => Math.max(0, n - 1)), 1000);
+    return () => clearTimeout(t);
+  }, [resendWait]);
+  const arrive = (session: Session) => { buddyAsk("cheer", "Welcome back!"); setSession(session); router.push(landingFor(session)); };
+  useEffect(() => { if (error) buddyAsk("sad", "That didn’t work."); }, [error]);
   const waitForServer = useServer();
   // `busy` disables the form only after React re-renders; a second Enter
   // press can land before that. The ref blocks it synchronously.
@@ -374,6 +422,7 @@ export function SignIn() {
           setCaptchaReset((n) => n + 1);
         }
         setLinkAskedFor(email.trim());
+        setResendWait(60);
         return;
       }
       let result;
@@ -410,6 +459,7 @@ export function SignIn() {
       // The provider hands back a single-use code. It must be exchanged
       // against a server that is already up: a timeout there cannot be retried.
       await waitForServer();
+      buddyAsk("privacy", "Eyes closed while you sign in.");
       const url = await adapter.oauthStart(provider);
       const target = new URL(url, window.location.origin);
       if (!["http:", "https:"].includes(target.protocol))
@@ -421,152 +471,77 @@ export function SignIn() {
       setBusy(false);
     }
   };
+  const resendLink = () => {
+    if (inFlight.current || !linkAskedFor) return;
+    inFlight.current = true; setBusy(true); setError("");
+    adapter.signUp(linkAskedFor, "").then(() => setResendWait(60)).catch((err) => { if (!isCancelled(err)) setError((err as Error).message); }).finally(() => { inFlight.current = false; setBusy(false); });
+  };
+  const clock = (n: number) => `${Math.floor(n / 60)}:${String(n % 60).padStart(2, "0")}`;
   return (
-    <div className="auth-page">
-      <div className="auth-shell">
-        <Editorial />
-        <section className="auth-main">
-          <div className="auth-top">
-            <Link href="/" className="back-link">← Back to Citely</Link>
-            <ThemeButton />
+    <AuthShell>
+      {challenge ? (
+        <CodeStep challenge={challenge} onDone={arrive} onCancel={() => { setChallenge(null); setPassword(""); }} />
+      ) : linkAskedFor ? (
+        <>
+          <Glyph k="mail" />
+          <Heading k="One more step." title="Check your inbox." sub={<>We sent a link to <strong>{linkAskedFor}</strong>. Open it on this device to finish creating your account.</>} />
+          <div className="callout"><Ico k="clock" /><div>No email yet? Check your spam folder. Earlier links keep working until they expire.</div></div>
+          {error && <ErrorNote error={error} />}
+          <div className="row" style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            {!TURNSTILE_SITE_KEY && (
+              <button type="button" className="btn" id="resend" disabled={busy || resendWait > 0} onClick={resendLink} aria-live="polite"><Ico k="refresh" /><span>{resendWait > 0 ? `Resend in ${clock(resendWait)}` : "Resend link"}</span></button>
+            )}
+            <button type="button" className="btn ghost" onClick={() => setLinkAskedFor("")}>Use a different address</button>
           </div>
-          <div className="auth-form-wrap">
-            {challenge ? (
-              <CodeStep challenge={challenge} onDone={arrive} onCancel={() => { setChallenge(null); setPassword(""); }} />
-            ) : linkAskedFor ? (
-              <div className="code-step">
-                <span className="tiny-label form-eyebrow">ONE MORE STEP.</span>
-                <h2>Check your inbox.</h2>
-                <p className="auth-subtitle">
-                  If <strong>{linkAskedFor}</strong> can sign up, we sent a link to finish creating your account. Open it on any
-                  device and choose your password. It expires in 30 minutes.
-                </p>
-                <p className="notice">No email yet? Check your spam folder. Earlier links keep working until they expire.</p>
-                <button className="switch-mode" onClick={() => setLinkAskedFor("")}>Use a different address</button>
-              </div>
-            ) : (<>
-            <span className="tiny-label form-eyebrow">
-              {signup ? "NEW TO CITELY." : "EXISTING MEMBERS."}
-            </span>
-            <h2>
-              {signup ? "Create your account." : "Back to better thinking."}
-            </h2>
-            <p className="auth-subtitle">
-              {signup
-                ? OPEN_SIGNUP
-                  ? "Create your account and start right away."
-                  : "Create your account. We review new accounts and email you as soon as you’re in."
-                : "Sign in to your Citely account."}
-            </p>
-            {signup && (
-              <p className="auth-policy">
-                <strong>Personal email</strong> (Gmail, Outlook, iCloud…)? Continue with Google or GitHub.{" "}
-                <strong>Work email?</strong> Enter it below and we will email you a link to finish creating your account.
-              </p>
-            )}
-            {suspended && !signup && (
-              <p className="auth-result" role="alert">
-                This account is suspended. If you think this is a mistake, contact hello@citelyapp.tech.
-              </p>
-            )}
-            <div className="provider-buttons">
-              <button
-                className="provider"
-                disabled={busy}
-                onClick={() => oauth("github")}
-              >
-                <svg aria-hidden="true" fill="currentColor" viewBox="0 0 24 24">
-                  <path d="M12 .8a11.2 11.2 0 0 0-3.54 21.83c.56.1.77-.24.77-.54v-2.1c-3.13.68-3.8-1.33-3.8-1.33-.51-1.3-1.25-1.65-1.25-1.65-1.02-.7.08-.69.08-.69 1.13.08 1.72 1.16 1.72 1.16 1 1.72 2.62 1.22 3.26.94.1-.73.39-1.22.71-1.5-2.5-.29-5.13-1.25-5.13-5.56 0-1.23.44-2.23 1.16-3.01-.12-.28-.5-1.43.11-2.98 0 0 .95-.3 3.08 1.15a10.65 10.65 0 0 1 5.6 0c2.14-1.45 3.08-1.15 3.08-1.15.61 1.55.23 2.7.12 2.98.72.78 1.16 1.78 1.16 3.01 0 4.32-2.63 5.27-5.14 5.55.4.35.76 1.03.76 2.08v3.1c0 .3.2.65.78.54A11.2 11.2 0 0 0 12 .8Z"></path>
-                </svg>
-                Continue with GitHub
+        </>
+      ) : (
+        <>
+          <Heading k={signup ? "New to Citely." : "Welcome back."} title={signup ? "Create your account." : "Sign in to Citely."}
+            sub={signup ? (OPEN_SIGNUP ? "Create your account and start right away." : "We review new accounts and email you as soon as you’re in.") : "Back to better thinking."} />
+          <ModeSwitch mode={mode} busy={busy} onSwitch={switchMode} />
+          {signup && (
+            <div className="callout"><Ico k="info" /><div><strong>Personal email</strong> (Gmail, Outlook, iCloud…)? Continue with Google or GitHub. <strong>Work email?</strong> Enter it below and we’ll email you a link to finish.</div></div>
+          )}
+          {suspended && !signup && <ErrorNote error="This account is suspended. If you think this is a mistake, contact hello@citelyapp.tech." />}
+          <Providers busy={busy} onPick={oauth} />
+          <Or>{signup ? "or sign up with a work email" : "or sign in with email"}</Or>
+          <form className="auth-form" onSubmit={submit} style={{ display: "grid", gap: 14 }}>
+            <fieldset disabled={busy} style={{ display: "contents" }}>
+              <Field id="email" label="Email address" type="email" autoComplete="email" placeholder="you@company.com" value={email} onChange={setEmail} maxLength={254} />
+              {signup && looksPersonal(email) && (
+                <div className="callout" role="status"><Ico k="info" /><div>That’s a personal address: please use <strong>Continue with Google</strong> or <strong>GitHub</strong> above. Email and password sign-up is for work addresses.</div></div>
+              )}
+              {signup ? (
+                <Turnstile onToken={setCaptcha} resetKey={captchaReset} onError={setError} />
+              ) : (
+                <>
+                  <PwField id="password" label="Password" value={password} onChange={setPassword} placeholder="Your password" autoComplete="current-password" />
+                  <Links end><Link href="/forgot-password">Forgot password?</Link></Links>
+                </>
+              )}
+              <button className="btn primary cta submit-button" type="submit" disabled={signup && (looksPersonal(email) || (!!TURNSTILE_SITE_KEY && !captcha))} data-busy={busy ? "true" : undefined}>
+                {busy ? "Please wait…" : <>{signup ? "Send me a link" : "Sign in"} <Ico k="arrow" /></>}
               </button>
-              <button
-                className="provider"
-                disabled={busy}
-                onClick={() => oauth("google")}
-              >
-                <svg aria-hidden="true" viewBox="0 0 24 24">
-                  <path
-                    d="M21.6 12.23c0-.71-.06-1.39-.18-2.05H12v3.88h5.38a4.6 4.6 0 0 1-2 3.02v2.51h3.24c1.89-1.74 2.98-4.3 2.98-7.36Z"
-                    fill={"var(--provider-4285F4)"}
-                  ></path>
-                  <path
-                    d="M12 22c2.7 0 4.96-.89 6.62-2.41l-3.24-2.51c-.89.6-2.03.96-3.38.96-2.6 0-4.81-1.76-5.6-4.12H3.05v2.59A10 10 0 0 0 12 22Z"
-                    fill={"var(--provider-34A853)"}
-                  ></path>
-                  <path
-                    d="M6.4 13.92a6 6 0 0 1 0-3.84V7.49H3.05a10 10 0 0 0 0 9.02l3.35-2.59Z"
-                    fill={"var(--provider-FBBC05)"}
-                  ></path>
-                  <path
-                    d="M12 5.96c1.47 0 2.79.51 3.82 1.51l2.87-2.87A9.6 9.6 0 0 0 12 2a10 10 0 0 0-8.95 5.49l3.35 2.59C7.19 7.72 9.4 5.96 12 5.96Z"
-                    fill={"var(--provider-EA4335)"}
-                  ></path>
-                </svg>
-                Continue with Google
-              </button>
-            </div>
-            <div className="auth-divider">
-              <span>{signup ? "or sign up with a work email" : "or continue with email"}</span>
-            </div>
-            <form onSubmit={submit}>
-              <fieldset disabled={busy}>
-                <EmailField value={email} onChange={setEmail} />
-                {signup && looksPersonal(email) && (
-                  <p className="auth-hint" role="status">
-                    That&rsquo;s a personal address: please use <strong>Continue with Google</strong> or <strong>GitHub</strong> above.
-                    Email and password sign-up is for work addresses.
-                  </p>
-                )}
-                {signup ? (
-                  <Turnstile onToken={setCaptcha} resetKey={captchaReset} onError={setError} />
-                ) : (
-                  <>
-                    <PasswordField value={password} onChange={setPassword} />
-                    <Link className="forgot" href="/forgot-password">
-                      Forgot password?
-                    </Link>
-                  </>
-                )}
-                <button
-                  className="btn primary submit-button"
-                  type="submit"
-                  disabled={signup && (looksPersonal(email) || (!!TURNSTILE_SITE_KEY && !captcha))}
-                >
-                  {busy
-                    ? "Please wait…"
-                    : signup
-                      ? "Send me a link"
-                      : "Log in"}
-                  <span>↗</span>
-                </button>
-              </fieldset>
-            </form>
-            <ErrorMessage error={error} />
-            {signup ? (
-              <button className="switch-mode" disabled={busy} onClick={() => switchMode("signin")}>
-                Already have an account? Log in
-              </button>
-            ) : (
-              <>
-                <button className="switch-mode" disabled={busy} onClick={() => switchMode("signup")}>
-                  New here? Create an account
-                </button>
-                {!OPEN_SIGNUP && <Link className="switch-mode" href="/try-demo/">Prefer a guided look? Request demo access ↗</Link>}
-              </>
-            )}
-            </>)}
-          </div>
-          <footer className="auth-foot">
-            <span>Citely · Grounded answers, cited.</span>
-            <Link href="/#faq">Have a question? ↗</Link>
-          </footer>
-        </section>
-      </div>
-    </div>
+            </fieldset>
+          </form>
+          <ErrorNote error={error} />
+          {signup && (
+            <Links>
+              <button type="button" disabled={busy} onClick={() => switchMode("signin")}>Already have an account? Sign in</button>
+              {!OPEN_SIGNUP && <Link href="/try-demo/">Request demo access ↗</Link>}
+            </Links>
+          )}
+        </>
+      )}
+    </AuthShell>
   );
 }
-export function AccountPage({
+
+export function AccountPage(props: { kind: "forgot" | "reset" | "callback" }) {
+  // the OAuth callback shows its own progress; the others sit in the sign-in frame
+  return props.kind === "callback" ? <AccountBody {...props} /> : <AuthShell><AccountBody {...props} /></AuthShell>;
+}
+function AccountBody({
   kind,
 }: {
   kind: "forgot" | "reset" | "callback";
@@ -660,9 +635,9 @@ export function AccountPage({
   };
   if (kind === "callback" && challenge)
     return (
-      <section className="account-simple">
+      <AuthShell>
         <CodeStep challenge={challenge} onDone={arrive} onCancel={() => router.replace("/signin")} />
-      </section>
+      </AuthShell>
     );
   if (kind === "callback")
     return (
@@ -674,68 +649,48 @@ export function AccountPage({
   if (kind === "reset" && resetLink === undefined) return <div className="status-page">Loading…</div>;
   if (kind === "reset" && !resetLink)
     return (
-      <section className="account-simple">
-        <h1>This link is invalid.</h1>
-        <Link className="btn primary" href="/forgot-password">
-          Request a new link
-        </Link>
-      </section>
+      <>
+        <Glyph k="alert" tone="red" />
+        <Heading k="One more step." title="This link is invalid." sub="Links work once and expire after an hour. Request a new one and use the latest email." />
+        <Link className="btn primary cta" href="/forgot-password">Request a new link <Ico k="arrow" /></Link>
+        <Links><Link href="/signin">Back to sign in</Link></Links>
+      </>
     );
   return (
-    <section className="account-simple">
-      <span className="tiny-label form-eyebrow">YOUR SPACE TO THINK.</span>
-      <h1>{kind === "forgot" ? "Let’s get you back in." : "A fresh start."}</h1>
-      <p className="auth-subtitle">
-        {kind === "forgot" ? "Enter your email to request a password reset." : "Choose a new password for your account."}
-      </p>
+    <>
+      <Heading k={kind === "forgot" ? "Your space to think." : "Almost there."} title={kind === "forgot" ? "Let’s get you back in." : "A fresh start."}
+        sub={kind === "forgot" ? "Enter your email and we’ll send you a link to choose a new password." : "Choose a new password for your account."} />
       {sent ? (
-        <div role="status" className="auth-result">
-          {sentNote || "If an account can receive a reset email, instructions will arrive shortly. Check your inbox and spam folder."}
-        </div>
+        <div role="status" className="callout auth-result"><Ico k="mail" /><div>{sentNote || "If an account can receive a reset email, instructions will arrive shortly. Check your inbox and spam folder."}</div></div>
       ) : (
-        <form onSubmit={submit}>
-          <fieldset disabled={busy}>
-            {kind === "forgot" && <EmailField value={email} onChange={setEmail} />}{" "}
+        <form className="auth-form" onSubmit={submit} style={{ display: "grid", gap: 14 }}>
+          <fieldset disabled={busy} style={{ display: "contents" }}>
+            {kind === "forgot" && <Field id="email" label="Email address" type="email" autoComplete="email" placeholder="you@company.com" value={email} onChange={setEmail} maxLength={254} />}
             {kind === "reset" && (
               <>
-                <PasswordField
-                  label="New password"
-                  value={password}
-                  onChange={setPassword}
-                  confirm
-                />
-                <PasswordChecklist password={password} email={email} />
-                <PasswordField
-                  id="confirm-password"
-                  label="Confirm password"
-                  value={confirm}
-                  onChange={setConfirm}
-                  confirm
-                />
+                <PwField id="password" label="New password" value={password} onChange={setPassword} placeholder="At least 12 characters" autoComplete="new-password" minLength={12} />
+                <PwRules password={password} email={email} />
+                <PwField id="confirm-password" label="Confirm password" value={confirm} onChange={setConfirm} placeholder="Type it again" autoComplete="new-password" minLength={12} />
               </>
             )}
-            <button type="submit" className="btn primary submit-button">
-              {busy
-                ? "Please wait…"
-                : kind === "forgot"
-                  ? "Send reset link"
-                  : "Reset password"}
+            <button type="submit" className="btn primary cta submit-button" data-busy={busy ? "true" : undefined}>
+              {busy ? "Please wait…" : <>{kind === "forgot" ? "Send reset link" : "Reset password"} <Ico k="arrow" /></>}
             </button>
           </fieldset>
         </form>
       )}
-      <ErrorMessage error={error} />
-      <Link className="switch-mode" href="/signin">
-        Back to sign in
-      </Link>
-    </section>
+      <ErrorNote error={error} />
+      <Links><Link href="/signin">Back to sign in</Link></Links>
+    </>
   );
 }
-
 
 /** Where a signed-in account waits while it is reviewed, or learns it wasn't
  *  approved. An approved account is sent on to the workspace. */
 export function ReviewStatus() {
+  return <AuthShell><ReviewBody /></AuthShell>;
+}
+function ReviewBody() {
   const router = useRouter();
   const [state, setState] = useState<{ status: string; email: string } | null>(null),
     [error, setError] = useState(""),
@@ -776,37 +731,41 @@ export function ReviewStatus() {
   const signOut = async () => { await adapter.signOut(); router.replace("/signin"); };
   const declined = state?.status === "declined";
   if (joined) return (
-    <section className="account-simple review-page" aria-live="polite">
-      <span className="tiny-label form-eyebrow">YOU&rsquo;RE IN.</span>
-      <h1>Welcome to Citely</h1>
-      <p className="auth-subtitle">You joined <strong>{joined.name}</strong>. Your own workspace stays under review; the organization&rsquo;s library is open to you now.</p>
-      <a className="btn primary submit-button" href={`${asset("/studio.html")}?org=${encodeURIComponent(joined.orgId)}`}>Open {joined.name} <span>↗</span></a>
-    </section>
+    <>
+      <Glyph k="check" tone="green" />
+      <Heading k="You’re in." title="Welcome to Citely" sub={<>You joined <strong>{joined.name}</strong>. Your own workspace stays under review; the organization’s library is open to you now.</>} />
+      <a className="btn primary cta" href={`${asset("/studio.html")}?org=${encodeURIComponent(joined.orgId)}`}>Open {joined.name} <Ico k="arrow" /></a>
+    </>
   );
   return (
-    <section className="account-simple review-page" aria-live="polite">
+    <>
       {!loaderGone && <CitelyLoader kind="review" ready={!!state} error={error || undefined} onRetry={() => void check()} onDone={() => setLoaderGone(true)} />}
       {state && (<>
-        <span className="tiny-label form-eyebrow">{declined ? "YOUR ACCOUNT." : "ALMOST THERE."}</span>
-        <h1>{declined ? "Your account wasn’t approved this time." : "Your account is under review."}</h1>
-        <p className="auth-subtitle">
-          {declined
-            ? <>Citely is in a limited preview, and we&rsquo;re opening it step by step. You can still explore the interactive demo. Think this was a mistake? Write to <a href="mailto:hello@citelyapp.tech">hello@citelyapp.tech</a>.</>
-            : <>We&rsquo;ll email you at <strong>{state.email}</strong> as soon as it&rsquo;s approved. Until then, try the interactive demo with sample files.</>}
-        </p>
+        <Heading k={declined ? "Your account." : "Almost there."} title={declined ? "Your account wasn’t approved this time." : "Your account is under review."}
+          sub={declined
+            ? <>Citely is in a limited preview, and we’re opening it step by step. You can still explore the interactive demo. Think this was a mistake? Write to <a href="mailto:hello@citelyapp.tech">hello@citelyapp.tech</a>.</>
+            : <>We’ll email you at <strong>{state.email}</strong> as soon as it’s approved.</>} />
+        {!declined && (
+          <div className="steps">
+            <div className="step done"><span className="dot"><Ico k="check" small /></span><span className="t"><strong>Account created</strong><small>Done</small></span></div>
+            <div className="step now"><span className="dot" /><span className="t"><strong>Under review</strong><small>Usually within a day</small></span></div>
+            <div className="step"><span className="dot" /><span className="t"><strong>Approved</strong><small>We email you, then you can start</small></span></div>
+          </div>
+        )}
         {invites.map((inv) => (
-          <div className="org-review-invite" key={inv.id}>
-            <strong>{inv.org_name}</strong>
-            <span>Invited by {inv.invited_by_name || inv.invited_by || "someone"} · {expiresText(inv.expires_at)}</span>
-            <button className="btn primary" disabled={accepting} onClick={() => void accept(inv)}>Accept</button>
+          <div className="card" key={inv.id} style={{ boxShadow: "var(--shadow-low)" }}>
+            <div className="ncard-head"><div className="nm"><strong>{inv.org_name} invited you</strong><small>Invited by {inv.invited_by_name || inv.invited_by || "someone"} · {expiresText(inv.expires_at)}</small></div></div>
+            <div className="row"><button className="btn sm primary" disabled={accepting} onClick={() => void accept(inv)}>Accept</button></div>
           </div>
         ))}
-        {inviteError && <div className="org-review-invite"><p role="alert">{inviteError}</p></div>}
-        <a className="btn primary submit-button" href={asset("/demo.html")}>Try the demo <span>↗</span></a>
-        <button className="switch-mode" onClick={check} disabled={checking}>{checking ? "Checking…" : "Check again"}</button>
-        <button className="switch-mode" onClick={signOut}>Sign out</button>
+        {inviteError && <div className="card"><p role="alert">{inviteError}</p></div>}
+        <div className="row" style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <a className="btn primary" href={asset("/demo.html")}>Try the demo <Ico k="arrow" /></a>
+          <button className="btn ghost" onClick={check} disabled={checking}>{checking ? "Checking…" : "Check again"}</button>
+          <button className="btn ghost" onClick={signOut}>Sign out</button>
+        </div>
       </>)}
-      {loaderGone && <ErrorMessage error={error} />}
-    </section>
+      {loaderGone && <ErrorNote error={error} />}
+    </>
   );
 }

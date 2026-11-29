@@ -66,9 +66,9 @@ test('personal files and arbitrary questions cannot invoke a backend; reset pres
 
 for(const width of [390,1440])for(const mode of ['light','dark'])test(`real demo layout and original viewer at ${width}px ${mode}`,async({page})=>{
  await page.setViewportSize({width,height:1000});await page.addInitScript(t=>localStorage.setItem('citely-modernist-mode',t),mode);const audit=await start(page);await page.getByRole('button',{name:'Grid view',exact:true}).scrollIntoViewIfNeeded();await expect(page.getByRole('button',{name:'Grid view',exact:true})).toBeInViewport();expect(await page.getByRole('button',{name:'Grid view',exact:true}).evaluate(e=>e.getBoundingClientRect().right<=innerWidth)).toBe(true);await mkdir('/tmp/citely-real-demo-preview',{recursive:true});await page.screenshot({path:`/tmp/citely-real-demo-preview/home-${width}-${mode}.png`});
- await annual(page);if(width<760)await page.locator('#dx-tgl-left').click();await page.getByRole('button',{name:'Revenue growth',exact:true}).click();await page.locator('[data-citation]').first().click();await expect(page.locator('.original-docx mark.current-citation')).toBeVisible();
+ await annual(page);if(width<760)await page.locator('[data-pane-tab="chat"]').click();await page.getByRole('button',{name:'Revenue growth',exact:true}).click();await page.locator('[data-citation]').first().click();await expect(page.locator('.original-docx mark.current-citation')).toBeVisible();
  await page.screenshot({path:`/tmp/citely-real-demo-preview/workspace-${width}-${mode}.png`});
- if(width<760){await page.locator('#dx-tgl-right').click();await expect(page.locator('#notes-editor')).toBeVisible();await page.locator('#dx-tgl-left').click();await expect(page.locator('#message-input')).toBeVisible();}
+ if(width<760){await page.locator('[data-pane-tab="notes"]').click();await expect(page.locator('#notes-editor')).toBeVisible();await page.locator('[data-pane-tab="chat"]').click();await expect(page.locator('#message-input')).toBeVisible();}
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);expect(audit.errors).toEqual([]);expect(audit.traffic).toEqual([]);
 });
 

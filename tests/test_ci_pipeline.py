@@ -3,6 +3,7 @@ one branch: a merge to main deploys dev by itself, prod changes only by an expli
 commit already on main whose release ran on dev, nothing a pull request contains runs on the VM, a secret anywhere
 fails the change, and a deploy that is not healthy is rolled back."""
 import re
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -20,6 +21,13 @@ def workflow(name: str) -> dict:
 
 def flat(value) -> str:
     return " ".join(str(value).split())
+
+
+BACKEND_DEPLOY_GUARD = (
+    "(needs.backend-tests.result == 'success' "
+    "|| (needs.backend-tests.result == 'skipped' "
+    "&& (needs.changes.outputs.backend == 'false' || needs.changes.outputs.verified == 'true')))"
+)
 
 
 class MergesDeployByThemselves(unittest.TestCase):
@@ -95,12 +103,47 @@ class ActionsMinutesAreNotWasted(unittest.TestCase):
     def test_a_deploy_accepts_tests_that_were_left_out_but_never_failed_ones(self):
         for job in ("deploy-dev",):
             condition = flat(self.ci["jobs"][job]["if"])
-            self.assertIn("(needs.backend-tests.result == 'success' || needs.backend-tests.result == 'skipped')", condition, job)
+            self.assertIn(BACKEND_DEPLOY_GUARD, condition, job)
             self.assertNotIn("'failure'", condition, job)
             self.assertIn("needs.changes.result == 'success'", condition, job)
 
+    def test_backend_matrix_is_required_only_when_backend_work_is_due(self):
+        jobs = self.ci["jobs"]
+        shards = jobs["backend-shards"]
+        self.assertEqual(shards["strategy"]["matrix"]["shard"], [1, 2, 3, 4])
+        self.assertIs(shards["strategy"]["fail-fast"], False)
+        self.assertIn("needs.changes.outputs.backend == 'true'", flat(shards["if"]))
+        self.assertIn("needs.changes.outputs.verified != 'true'", flat(shards["if"]))
+        self.assertIn("backend-shards", jobs["backend-tests"]["needs"])
+
+    def test_backend_gate_rejects_failed_cancelled_and_unexpectedly_skipped_shards(self):
+        gate = self.ci["jobs"]["backend-tests"]
+        step = next(step for step in gate["steps"] if "SHARD_RESULT" in step.get("env", {}))
+        cases = (
+            ("success", "true", "false", "success", True),
+            ("success", "true", "false", "failure", False),
+            ("success", "true", "false", "cancelled", False),
+            ("success", "true", "false", "skipped", False),
+            ("success", "false", "false", "skipped", True),
+            ("success", "true", "true", "skipped", True),
+            ("failure", "true", "false", "skipped", False),
+        )
+        self.assertEqual(step["env"]["SHARD_RESULT"], "${{ needs.backend-shards.result }}")
+        for changes, backend, verified, shards, expected in cases:
+            env = dict(CHANGES_RESULT=changes, BACKEND=backend, VERIFIED=verified, SHARD_RESULT=shards)
+            with self.subTest(env=env):
+                result = subprocess.run(["bash", "-e", "-c", step["run"]], env=env, capture_output=True)
+                self.assertEqual(result.returncode == 0, expected, result.stdout.decode())
+        deploy = self.ci["jobs"]["deploy-dev"]
+        self.assertIn("backend-tests", deploy["needs"])
+        self.assertIn("needs.backend-tests.result == 'success'", flat(deploy["if"]))
+        self.assertIn(BACKEND_DEPLOY_GUARD, flat(deploy["if"]))
+
     def test_the_frontend_job_restores_the_build_and_browser_caches(self):
-        steps = self.ci["jobs"]["frontend-checks"]["steps"]
+        # The browser tests run in four shard jobs (ci.yml); each shard builds the site itself, so each restores the caches.
+        jobs = self.ci["jobs"]
+        shard = jobs["frontend-shards"]
+        steps = shard["steps"]
         paths = [s["with"]["path"] for s in steps if s.get("uses", "").startswith("actions/cache")]
         self.assertIn("Citely-Modernist-Next-Final/.next/cache", paths)
         self.assertIn("~/.cache/ms-playwright", paths)
@@ -108,6 +151,7 @@ class ActionsMinutesAreNotWasted(unittest.TestCase):
         build = next(i for i, n in enumerate(names) if n == "Build static export")
         restore = next(i for i, n in enumerate(names) if n == "Restore the Next.js build cache")
         self.assertLess(restore, build)
+        self.assertEqual(shard["strategy"]["matrix"]["shard"], [1, 2, 3, 4])
 
     def test_the_websites_rebuild_only_for_changes_to_the_websites(self):
         paths = workflow("deploy-frontend.yml")["on"]["push"]["paths"]
@@ -119,7 +163,7 @@ class BackendTestsRunAgainstPostgres(unittest.TestCase):
     """The PostgreSQL tests skip without a server; CI must give them one, or they would pass by skipping."""
 
     def setUp(self):
-        self.job = workflow("ci.yml")["jobs"]["backend-tests"]
+        self.job = workflow("ci.yml")["jobs"]["backend-shards"]
 
     def test_the_backend_job_has_a_postgres_service_on_the_major_version_production_runs(self):
         self.assertTrue(str(self.job["services"]["postgres"]["image"]).startswith("postgres:17"))
@@ -135,14 +179,14 @@ class BackendTestsRunAgainstPostgres(unittest.TestCase):
         # As the API's limited role, with every request strict: row-level security is exercised by the whole suite.
         self.assertEqual(step["env"]["CITELY_PG_SET_ROLE"], "citely_app")
         self.assertEqual(str(step["env"]["CITELY_PG_SERVICE_BY_DEFAULT"]), "1")
-        self.assertIn("unittest discover -s tests", step["run"])
+        self.assertIn("backend-tests.py", step["run"])
 
     def test_the_tls_tests_run_in_ci(self):
         step = next(s for s in self.job["steps"] if s.get("name") == "Run unit tests")   # tests/test_pg_tls.py fails otherwise
         self.assertEqual(str(step["env"].get("CITELY_TEST_DOCKER")), "1")
 
     def test_there_is_one_run_on_postgres_and_none_on_any_other_database(self):
-        runs = [s for s in self.job["steps"] if "unittest discover" in str(s.get("run", ""))]
+        runs = [s for s in self.job["steps"] if "backend-tests.py" in str(s.get("run", ""))]
         self.assertEqual([s["name"] for s in runs], ["Run unit tests"])
 
     def test_the_service_is_healthy_before_the_tests_start(self):
@@ -154,7 +198,7 @@ class BackendTestsRunAgainstRedis(unittest.TestCase):
     server in CI the shared-store test would pass by skipping."""
 
     def setUp(self):
-        self.job = workflow("ci.yml")["jobs"]["backend-tests"]
+        self.job = workflow("ci.yml")["jobs"]["backend-shards"]
 
     def test_the_backend_job_has_a_healthy_redis(self):
         redis = self.job["services"]["redis"]
@@ -184,7 +228,8 @@ class DeployToolsRunOnTheirNode(unittest.TestCase):
         self.assertGreaterEqual(self.node_major("deploy-frontend.yml", "dev-sites"), minimum, engines)
 
     def test_ci_checks_the_site_on_the_node_that_deploys_it(self):
-        self.assertEqual(self.node_major("ci.yml", "frontend-checks"), self.node_major("deploy-frontend.yml", "dev-sites"))
+        self.assertEqual(self.node_major("ci.yml", "frontend-shards"), self.node_major("deploy-frontend.yml", "dev-sites"))
+        self.assertEqual(self.node_major("ci.yml", "frontend-unit-admin"), self.node_major("deploy-frontend.yml", "dev-sites"))
         self.assertEqual(self.node_major("prod-site.yml", "build"), self.node_major("deploy-frontend.yml", "dev-sites"))
 
 
@@ -281,8 +326,8 @@ class NoDeployWithoutEveryCheck(unittest.TestCase):
     def test_a_failed_or_cancelled_check_stops_the_deploy_and_a_left_out_one_does_not(self):
         for job in ("deploy-dev",):
             condition = flat(self.ci["jobs"][job]["if"])
-            for check in ("backend-tests", "frontend-checks"):
-                self.assertIn(f"(needs.{check}.result == 'success' || needs.{check}.result == 'skipped')", condition, f"{job} {check}")
+            self.assertIn(BACKEND_DEPLOY_GUARD, condition, job)
+            self.assertIn("(needs.frontend-checks.result == 'success' || needs.frontend-checks.result == 'skipped')", condition, job)
             self.assertIn("needs.dependency-audit.result == 'success'", condition, job)    # the audit always runs: never skipped
             self.assertNotIn("'failure'", condition, job)
 
@@ -519,10 +564,11 @@ class DependencyAudit(unittest.TestCase):
 
 class AdminConsolePolicy(unittest.TestCase):
     def test_ci_builds_the_admin_site_and_runs_its_browser_test(self):
-        steps = workflow("ci.yml")["jobs"]["frontend-checks"]["steps"]
+        # The admin console build and its browser test run in the unit and admin job (ci.yml).
+        steps = workflow("ci.yml")["jobs"]["frontend-unit-admin"]["steps"]
         step = next(s for s in steps if "test:browser:admin" in str(s.get("run", "")))
         self.assertEqual(step["env"]["NEXT_PUBLIC_ADMIN_SITE"], "true")
-        self.assertLess(next(i for i, s in enumerate(steps) if s.get("run") == "npm run test:browser"), steps.index(step))
+        self.assertLess(next(i for i, s in enumerate(steps) if s.get("run") == "npm run typecheck"), steps.index(step))   # the admin build runs after the typecheck
 
     def test_the_deployed_admin_site_is_built_with_npm_run_build_so_it_gets_the_policy(self):
         jobs = workflow("deploy-frontend.yml")["jobs"]
@@ -540,7 +586,7 @@ class TheBackendSuiteRunsEveryTestFile(unittest.TestCase):
 
     def test_the_pen_tests_run_in_ci(self):
         runs = " ".join(flat(s.get("run", "")) for s in self.job["steps"])
-        self.assertIn('discover -s tests -p "pentest_*.py"', runs)
+        self.assertIn("backend-tests.py 'pentest_*.py'", runs)
 
     def test_the_test_postgres_has_enough_shared_memory(self):
         self.assertIn("--shm-size=1g", flat(self.job["services"]["postgres"]["options"]))

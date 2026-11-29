@@ -140,7 +140,7 @@ test('Limits on the dedicated admin console opens the Free plan and sends the sh
   await page.getByRole('navigation', {name: 'Sections'}).getByRole('button', {name: 'Limits'}).click();
   const free = page.getByRole('region', {name: 'Plan Free'});
   await free.getByRole('button', {name: 'Edit Free'}).click();
-  await expect(free.getByLabel('Credits per day')).toHaveValue('400');
+  await expect(free.getByLabel('Credits per 5 hours')).toHaveValue('400');
   page.once('dialog', dialog => dialog.accept('Correct today’s total'));
   await page.getByRole('button', {name: "Clear today's shared count"}).click();
   await expect.poll(() => sent).toEqual([expect.objectContaining({reason: 'Correct today’s total'})]);

@@ -110,8 +110,8 @@ test.describe('Plans screen', () => {
     await page.goto('admin/#this/plans');
     await expect(page.getByRole('heading', {name: 'Plans', exact: true})).toBeVisible();
     const free = plan(page, 'Free');
-    await expect(free).toContainText('Credits per day');
-    await expect(free.locator('dt', {hasText: 'Credits per day'}).locator('+ dd')).toHaveText('400');
+    await expect(free).toContainText('Credits per 5 hours');
+    await expect(free.locator('dt', {hasText: 'Credits per 5 hours'}).locator('+ dd')).toHaveText('400');
     await expect(free.locator('dt', {hasText: 'Largest file'}).locator('+ dd')).toHaveText('10 MB');
     await expect(free.locator('dt', {hasText: 'Uploads per day'}).locator('+ dd')).toHaveText('Default');   // Free stores no per-day upload value
     await expect(plan(page, 'Internal')).toContainText('hidden');
@@ -145,9 +145,9 @@ test.describe('Plans screen', () => {
     const free = plan(page, 'Free');
     await free.getByRole('button', {name: 'Edit Free'}).click();
     await expect(free.getByRole('button', {name: 'Review changes'})).toBeDisabled();      // nothing changed yet
-    await free.getByLabel('Credits per day').fill('500');
+    await free.getByLabel('Credits per 5 hours').fill('500');
     await free.getByRole('button', {name: 'Review 1 change'}).click();
-    await expect(dialog(page)).toContainText('Credits per day: 400 → 500');
+    await expect(dialog(page)).toContainText('Credits per 5 hours: 400 → 500');
     const confirm = dialog(page).getByRole('button', {name: 'Confirm and save'});
     await expect(confirm).toBeDisabled();                                                 // a reason is required
     await dialog(page).getByLabel(/Reason/).fill('  raise for the beta  ');
@@ -157,7 +157,7 @@ test.describe('Plans screen', () => {
     await expect(page.getByRole('status').filter({hasText: 'Saved. Free applies from the next request.'})).toBeVisible();
     await expect(dialog(page)).toHaveCount(0);
     expect(api.log.filter(r => r.method === 'PUT' && r.path === '/admin/plans/free').map(r => r.body)).toEqual([{values: {credits_per_day: 500}, reason: 'raise for the beta'}]);
-    await expect(free.locator('dt', {hasText: 'Credits per day'}).locator('+ dd')).toHaveText('500');
+    await expect(free.locator('dt', {hasText: 'Credits per 5 hours'}).locator('+ dd')).toHaveText('500');
   });
 
   test('cancelling the dialog sends nothing and keeps the draft', async ({page}) => {
@@ -215,7 +215,7 @@ test.describe('Plans screen', () => {
     await page.goto('admin/#this/plans');
     const free = plan(page, 'Free');
     await free.getByRole('button', {name: 'Edit Free'}).click();
-    await free.getByLabel('Credits per day').fill('450');
+    await free.getByLabel('Credits per 5 hours').fill('450');
     await free.getByRole('button', {name: 'Review 1 change'}).click();
     await dialog(page).getByLabel(/Reason/).fill('x');
     await dialog(page).getByRole('button', {name: 'Confirm and save'}).click();
@@ -229,7 +229,7 @@ test.describe('Plans screen', () => {
     await page.goto('admin/#this/plans');
     const free = plan(page, 'Free');
     await free.getByRole('button', {name: 'Edit Free'}).click();
-    await free.getByLabel('Credits per day').fill('450');
+    await free.getByLabel('Credits per 5 hours').fill('450');
     await free.getByRole('button', {name: 'Review 1 change'}).click();
     await dialog(page).getByLabel(/Reason/).fill('beta');
     await dialog(page).getByRole('button', {name: 'Confirm and save'}).click();
@@ -245,11 +245,11 @@ test.describe('Plans screen', () => {
     await page.goto('admin/#this/plans');
     const free = plan(page, 'Free');
     await free.getByRole('button', {name: 'Edit Free'}).click();
-    await free.getByLabel('Credits per day').fill('450');
+    await free.getByLabel('Credits per 5 hours').fill('450');
     await free.getByRole('button', {name: 'Review 1 change'}).click();
     await page.keyboard.press('Escape');
     await expect(dialog(page)).toHaveCount(0);
-    await expect(free.getByLabel('Credits per day')).toHaveValue('450');
+    await expect(free.getByLabel('Credits per 5 hours')).toHaveValue('450');
   });
 });
 
@@ -265,8 +265,8 @@ test.describe('One workspace: plan and overrides in the user drawer', () => {
     await signedIn(page);
     const drawer = await open(page);
     const table = drawer.getByRole('table', {name: 'Effective limits'});
-    await expect(table.getByRole('row', {name: /Credits per day/})).toContainText('400');
-    await expect(table.getByRole('row', {name: /Credits per day/})).toContainText('plan');
+    await expect(table.getByRole('row', {name: /Credits per 5 hours/})).toContainText('400');
+    await expect(table.getByRole('row', {name: /Credits per 5 hours/})).toContainText('plan');
     await expect(drawer.getByRole('combobox', {name: 'Plan', exact: true})).toHaveValue('free');
     expect(api.log.find(r => r.path === '/admin/workspaces/u-mem/entitlements')).toBeTruthy();
     // Internal is hidden from the picker unless the workspace is on it ...
@@ -342,7 +342,7 @@ test.describe('One workspace: plan and overrides in the user drawer', () => {
     await dialog(page).getByRole('button', {name: 'Confirm and save'}).dblclick();
     await expect(drawer.getByRole('status').filter({hasText: 'Plan changed.'})).toBeVisible();
     expect(api.log.filter(r => r.method === 'PUT' && r.path === '/admin/workspaces/u-mem/plan').map(r => r.body)).toEqual([{plan_id: 'plus', reason: 'upgraded by hand'}]);
-    await expect(drawer.getByRole('table', {name: 'Effective limits'}).getByRole('row', {name: /Credits per day/})).toContainText('1000');
+    await expect(drawer.getByRole('table', {name: 'Effective limits'}).getByRole('row', {name: /Credits per 5 hours/})).toContainText('1000');
   });
 
   test('a load error shows with Try again', async ({page}) => {

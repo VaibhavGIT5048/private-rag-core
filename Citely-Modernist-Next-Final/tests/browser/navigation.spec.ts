@@ -1,7 +1,7 @@
 import {test, expect} from '@playwright/test';
 import {mockApi, signedIn, markDocument, isSameDocument} from './mock-api';
 
-const deskName = (page: any) => page.locator('.desk-identity strong');
+const deskName = (page: any) => page.locator('.doc-title span:last-child');
 const openDoc = (page: any, id: string) => page.locator(`button.lx-name[data-open="${id}"]`).click();
 
 test.beforeEach(async ({page}) => { await signedIn(page); });

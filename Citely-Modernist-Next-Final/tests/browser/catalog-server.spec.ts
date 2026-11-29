@@ -161,7 +161,7 @@ test('settings: the name goes to the account (PATCH /me/name, no revision), the 
   await page.locator('[data-view="settings"]').click();
   await expect(page.getByLabel('Display name', {exact: true})).toHaveValue('Server Ada');       // an older profile name stands in until one is saved
   await page.getByLabel('Display name', {exact: true}).fill('Ada Lovelace');
-  await page.getByLabel('Workspace', {exact: true}).fill('Analytical desk');
+  await page.getByLabel('Workspace name', {exact: true}).fill('Analytical desk');
   const named = page.waitForRequest(r => r.method() === 'PATCH' && r.url().endsWith('/me/name'));
   await page.getByRole('button', {name: 'Save changes', exact: true}).click();
   expect((await named).postDataJSON()).toEqual({name: 'Ada Lovelace'});
@@ -171,9 +171,9 @@ test('settings: the name goes to the account (PATCH /me/name, no revision), the 
   expect(server.revision()).toBe(3);
 
   await page.locator('[data-settings-tab="Appearance"]').click();
-  await page.getByLabel('Compact library rows').check();
-  await page.getByRole('button', {name: 'Save changes', exact: true}).click();
+  await page.getByRole('switch', {name: 'Compact rows'}).click();
   await expect(toast(page)).toHaveText('Settings saved.');
+  await expect(page.getByRole('switch', {name: 'Compact rows'})).toHaveAttribute('aria-checked', 'true');
   expect(server.calls[1]).toEqual({method: 'PUT', path: '/me/profile', body: {profile: {name: 'Server Ada', compact: true}, revision: 3}});
   expect(server.legacy).toEqual([]);
 });
@@ -183,9 +183,9 @@ test('settings: a profile saved elsewhere (409) shows the server message and kee
   server.setRevision(9);                                                // another tab saved the profile meanwhile
   await page.locator('[data-view="settings"]').click();
   await page.locator('[data-settings-tab="Appearance"]').click();
-  await page.getByLabel('Compact library rows').check();
-  await page.getByRole('button', {name: 'Save changes', exact: true}).click();
+  await page.getByRole('switch', {name: 'Compact rows'}).click();
   await expect(page.locator('#appearance-error')).toHaveText('Your profile was saved elsewhere. Reload to continue.');
+  await expect(page.getByRole('switch', {name: 'Compact rows'})).toHaveAttribute('aria-checked', 'false');   // the switch shows what the server kept
   expect(server.catalog.profile).toEqual({name: 'Server Ada'});
   expect(server.legacy).toEqual([]);
 });
@@ -368,4 +368,38 @@ test('legacy: a server that answers legacy keeps the browser-written record', as
   await expect(toast(page)).toHaveText('Folder created.');
   expect(server.calls).toEqual([]);
   expect(api.records.get('catalog')!.value.orgs[0].spaces[0].folders.map((f: any) => f.name)).toEqual(['Still legacy']);
+});
+
+test('settings: two quick taps on Compact rows send one save, and the switch ends up where the server is', async ({page}) => {
+  const {server} = await open(page);
+  await page.route('**/me/profile', async route => { if (route.request().method() === 'PUT') await new Promise(r => setTimeout(r, 700)); await route.fallback(); });
+  await page.locator('[data-view="settings"]').click();
+  await page.locator('[data-settings-tab="Appearance"]').click();
+  const sw = page.getByRole('switch', {name: 'Compact rows'});
+  await sw.click();
+  await sw.click({force: true});
+  await expect(toast(page)).toHaveText('Settings saved.');
+  expect(writes(server).filter(w => w === 'PUT /me/profile').length).toBe(1);
+  await expect(sw).toHaveAttribute('aria-checked', String(server.catalog.profile.compact === true));
+  expect(server.catalog.profile.compact).toBe(true);
+});
+
+test('avatar: a pick is saved as exactly the shape the server validates, and the account avatar draws it', async ({page}) => {
+  const {server} = await open(page);
+  await page.locator('[data-view="settings"]').click();
+  await page.locator('[data-av="sugg"]').first().click();
+  await expect.poll(() => writes(server).includes('PUT /me/profile')).toBe(true);
+  const saved = server.calls.find(c => c.path === '/me/profile')!.body.profile.avatar;
+  expect(Object.keys(saved).sort()).toEqual(['bg', 'hairColor', 'initials', 'parts', 'skin', 'theme']);   // no screen state (tab, group, seed) is saved
+  expect(saved.initials).toBe(false);
+  await expect(page.locator('.lx-avatar .rd-avatar')).toHaveCount(1);
+});
+
+test('avatar: when the save is refused (409) the page says so and goes back to the avatar the server holds', async ({page}) => {
+  const {server} = await open(page, {fail: {'PUT /me/profile': {status: 409, detail: 'Your profile was saved elsewhere. Reload to continue.'}}});
+  await page.locator('[data-view="settings"]').click();
+  await page.locator('[data-av="sugg"]').first().click();
+  await expect(toast(page)).toContainText('Your profile was saved elsewhere. Reload to continue.');
+  await expect(page.locator('.lx-avatar .rd-avatar')).toHaveCount(0);          // the server never stored it, so the page does not keep it
+  expect(server.catalog.profile.avatar).toBeUndefined();
 });

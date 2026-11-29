@@ -157,15 +157,15 @@ test('the page itself never scrolls: only the document pane does, and the top ba
 test('the document keeps its place when the workspace redraws', async ({page}) => {
   const state = await setup(page);
   await open(page, state);
-  await page.evaluate(() => { const v = document.querySelector('#paper-viewport') as HTMLElement; v.style.scrollBehavior = 'auto'; v.scrollTop = 1500; });
+  await page.evaluate(() => { const v = document.querySelector('#paper-viewport') as HTMLElement; v.style.scrollBehavior = 'auto'; v.scrollTop = 1000; });
   const top = () => page.evaluate(() => Math.round((document.querySelector('#paper-viewport') as HTMLElement).scrollTop));
-  expect(await top()).toBe(1500);
-  await page.locator('[data-dx-hl]').first().click();                                          // any redraw of the workspace
+  expect(await top()).toBe(1000);
+  await page.evaluate(() => (document.querySelector('#highlight-tool') as HTMLElement).click());                                          // any redraw of the workspace
   await page.waitForTimeout(500);
-  expect(await top()).toBe(1500);
-  await page.locator('[data-dx-hl]').first().click();
+  expect(await top()).toBe(1000);
+  await page.evaluate(() => (document.querySelector('#highlight-tool') as HTMLElement).click());
   await page.waitForTimeout(500);
-  expect(await top()).toBe(1500);
+  expect(await top()).toBe(1000);
 });
 
 test('opening a PDF trips no Content-Security-Policy violation (pdf.js must not need eval)', async ({page}) => {
