@@ -586,3 +586,45 @@
 /* Who signs up how: personal mailboxes with Google/GitHub, work with a password. */
 .auth-policy { margin: 0 0 16px; padding: 10px 12px; border-left: 3px solid var(--red, #e52b15); background: color-mix(in srgb, var(--red, #e52b15) 6%, transparent); font-size: .875rem; line-height: 1.5; }
 .auth-hint { margin: -4px 0 12px; font-size: .8125rem; line-height: 1.45; color: var(--red, #c52a19); }
+
+/* ---- the sign-in buddy and the Sign in / Create account switch (from the saved design, docs/previews/astryx/source) ---- */
+.auth-editorial{--panel:#d9301a;--panel-ink:#fff;--ease-move:cubic-bezier(.42,0,.58,1);--ease-exit:cubic-bezier(.42,0,1,1);--ease-entrance:cubic-bezier(0,0,.58,1);--dur-quick:697ms;--spring-quick:linear(0 0%,.0541 4.2%,.1761 8.3%,.3225 12.5%,.4678 16.7%,.5981 20.8%,.7076 25%,.7952 29.2%,.8624 33.3%,.9121 37.5%,.9474 41.7%,.9715 45.8%,.9873 50%,.9971 54.2%,1.0026 58.3%,1.0053 62.5%,1.0062 66.7%,1.0061 70.8%,1.0055 75%,1.0046 79.2%,1.0037 83.3%,1.0028 87.5%,1.0021 91.7%,1.0015 95.8%,1 100%)}
+/* sign-in buddy: lives in the coral panel (round 3b) */
+.auth-editorial .bd-home{display:inline-block;width:2em;height:1em;vertical-align:baseline}
+.auth-editorial .buddy-note{display:flex;align-items:baseline;gap:10px;margin:16px 0 0;max-width:400px;font-size:15px;line-height:1.45;color:var(--panel-ink)}
+.auth-editorial .buddy-note b{font-size:12px;font-weight:800;letter-spacing:.06em;opacity:.9}
+.auth-editorial #buddy-say.said{animation:say-pop var(--dur-quick) var(--spring-quick) both}
+.auth-editorial .bd-stage{position:absolute;inset:0;pointer-events:none;z-index:3}
+.auth-editorial .bd-actor{position:absolute;left:0;top:0;width:140px;height:140px;pointer-events:auto;cursor:pointer;transition:transform 1s cubic-bezier(.34,1.25,.5,1)}
+.auth-editorial .bd-actor.instant{transition:none}
+.auth-editorial .bd-body{width:100%;height:100%;transform-origin:50% 92%;filter:drop-shadow(0 12px 16px rgba(90,12,0,.32))}
+.auth-editorial .bd-body svg{width:100%;height:100%;display:block;overflow:visible;transition:transform .3s var(--ease-move)}
+.auth-editorial .bd-actor.face-left .bd-body svg{transform:scaleX(-1)}
+.auth-editorial .bd-actor:hover .bd-body{filter:drop-shadow(0 14px 18px rgba(90,12,0,.4))}
+.auth-editorial .bd-actor.hopping .bd-body{animation:bd-hop 1s cubic-bezier(.4,0,.2,1)}
+@keyframes bd-hop{0%{transform:none}12%{transform:scale(1.14,.84)}42%{transform:translateY(-42px) scale(.9,1.12)}72%{transform:translateY(-6px)}86%{transform:scale(1.12,.88)}100%{transform:none}}
+.auth-editorial .bd-actor.jump .bd-body{animation:bd-jump .8s cubic-bezier(.3,1.4,.5,1) 2}
+@keyframes bd-jump{0%,100%{transform:none}30%{transform:translateY(-36px) rotate(-9deg) scale(1.05)}60%{transform:translateY(-8px) rotate(7deg)}}
+.auth-editorial .bd-actor.droop .bd-body{animation:bd-droop 1.2s var(--ease-move)}
+@keyframes bd-droop{0%,100%{transform:none}30%,70%{transform:translateY(8px) scale(1.06,.9)}}
+.auth-editorial .bd-prop{position:absolute;left:50%;top:50%;width:54px;height:68px;margin:-34px 0 0 -27px;opacity:0;transform:translate(0,8px) scale(0) rotate(-20deg);transition:transform .5s cubic-bezier(.34,1.56,.64,1),opacity .2s;filter:drop-shadow(0 6px 10px rgba(90,12,0,.28));pointer-events:none}
+.auth-editorial .bd-prop svg{width:100%;height:100%;display:block}
+.auth-editorial .bd-actor[data-prop="side"] .bd-prop{opacity:1;transform:translate(46px,34px) scale(.85) rotate(14deg)}
+.auth-editorial .bd-actor[data-prop="cover"] .bd-prop{opacity:1;transform:translate(0,46px) scale(.9) rotate(-4deg)}
+.auth-editorial .bd-actor[data-prop="peek"] .bd-prop{opacity:1;transform:translate(14px,58px) scale(.8) rotate(10deg)}
+.auth-editorial .bd-actor[data-prop="toss"] .bd-prop{opacity:0;transform:translate(70px,-170px) scale(1) rotate(220deg);transition:transform .8s cubic-bezier(.2,.8,.3,1),opacity .6s .35s}
+.auth-editorial .bd-actor.flip .bd-prop svg{animation:bd-flip .32s var(--ease-move)}
+@keyframes bd-flip{50%{transform:perspective(160px) rotateY(-34deg) translateY(-3px)}}
+.auth-editorial .bd-say{position:absolute;left:50%;bottom:calc(100% + 4px);transform:translate(-50%,6px) scale(.96);opacity:0;white-space:nowrap;max-width:240px;overflow:hidden;text-overflow:ellipsis;padding:7px 12px;border-radius:14px;background:#fff;color:var(--panel);font-size:13px;font-weight:600;box-shadow:0 8px 20px rgba(90,12,0,.25);transition:opacity .2s var(--ease-exit),transform .2s var(--ease-exit);pointer-events:none}
+.auth-editorial .bd-actor.say-below .bd-say{bottom:auto;top:calc(100% + 4px)}
+.auth-editorial .bd-say.show{opacity:1;transform:translate(-50%,0) scale(1);transition:opacity .25s var(--ease-entrance),transform .45s var(--spring-quick)}
+.auth-editorial .bd-actor.say-right .bd-say{left:calc(100% - 8px);bottom:auto;top:26%;transform:translate(0,6px) scale(.96)}
+.auth-editorial .bd-actor.say-right .bd-say.show{transform:none}
+
+.auth-editorial .buddy-note{position:relative;z-index:2}
+.auth-form-wrap .mode{display:grid;grid-template-columns:1fr 1fr;padding:3px;border-radius:8px;background:color-mix(in srgb,currentColor 8%,transparent);position:relative;margin-bottom:22px}
+.auth-form-wrap .mode button{position:relative;z-index:1;height:34px;border:0;background:none;border-radius:6px;font:inherit;font-size:13.5px;font-weight:600;color:var(--muted,#5e5d59);cursor:pointer}
+.auth-form-wrap .mode button[aria-pressed="true"]{color:inherit}
+.auth-form-wrap .mode .knob{position:absolute;top:3px;bottom:3px;left:3px;width:calc(50% - 3px);border-radius:6px;background:var(--surface,#fff);box-shadow:0 1px 2px rgba(20,20,18,.12);transition:transform 300ms cubic-bezier(.42,0,.58,1)}
+.auth-form-wrap .mode[data-mode="signup"] .knob{transform:translateX(100%)}
+@media (prefers-reduced-motion:reduce){.auth-editorial .bd-actor{transition:none}.auth-form-wrap .mode .knob{transition:none}}

@@ -1,0 +1,30 @@
+THIRD-PARTY NOTICES (Story B redesign)
+
+Citely's workspace and sign-in pages use the following third-party works. Each is used under its own licence, reproduced or linked here. The same credits are shown to people in Settings > Data & privacy.
+
+1. Astryx (https://github.com/meta/astryx, commit f4df1d9) - MIT licence, Copyright (c) 2026 Meta Platforms, Inc.
+   Used as a design reference only: the frame of the chat layout, the anatomy of the chat components, spacing, radius and motion values. No Astryx source code is copied or shipped. The colours, type and brand are Citely's.
+
+2. Blobatar (https://github.com/Alain00/blobatar) - MIT licence, Copyright (c) 2026 Alain.
+   The unmodified bundle is public/citely-blobatar.js. It draws the sign-in buddy (public/citely-buddy.js).
+
+3. Avatune (https://github.com/avatune/avatune) - MIT licence, Copyright (c) 2025 Avatune.
+   The published builds of the avatar styles are bundled in public/citely-avatune.js. Only these styles are included: Micah, Kyute, Ashley Seo, Miniavs, Yan Liu, Ashleyy, Paco, Pawel Olek and Nevmstas. Styles with a "No-Redistribution" licence (Orks, Retro Cartoon, Toon Flat, Vampire Skin) are not included.
+   Avatar art under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/): Micah by Micah Lanier; Kyute by Aaron Gitlin; Ashley Seo by Ashley Gaunt-Seo; Miniavs by Webpixels; Yan Liu; Ashleyy; Paco by Francisco Antonio Vazquez Olivares; Pawel Olek. Nevmstas is MIT.
+
+4. Lucide (https://lucide.dev) - ISC licence, Copyright (c) 2026 Lucide Icons and Contributors.
+   Organization and tool icon paths in public/citely-org-icons.js.
+
+MIT LICENCE (applies to items 1, 2 and 3, each with its own copyright line above)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+ISC LICENCE (item 4)
+
+Permission to use, copy, modify, and/or distribute this software for any purpose with or without fee is hereby granted, provided that the above copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.

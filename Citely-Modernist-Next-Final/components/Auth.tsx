@@ -65,7 +65,7 @@ export function PasswordField({
           type="button"
           aria-label={(show ? "Hide " : "Show ") + label.toLowerCase()}
           aria-pressed={show}
-          onClick={() => setShow(!show)}
+          onClick={() => { buddyAsk(show ? "privacy" : "peek"); setShow(!show); }}
         >
           <svg
             viewBox="0 0 24 24"
@@ -83,6 +83,9 @@ export function PasswordField({
     </div>
   );
 }
+// The buddy in the sign-in panel is told what happened; it never reads or touches the form.
+const buddyAsk = (mode: string, say?: string) => { if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("citely-buddy", { detail: { mode, say } })); };
+
 /** Live checklist under a new password. The server applies the same rules
  *  (and also rejects the most common passwords). */
 export function PasswordChecklist({ password, email = "" }: { password: string; email?: string }) {
@@ -343,7 +346,8 @@ export function SignIn() {
       sessionStorage.removeItem(SIGNIN_NOTICE_KEY);
     } catch { /* private browsing */ }
   }, []);
-  const arrive = (session: Session) => { setSession(session); router.push(landingFor(session)); };
+  const arrive = (session: Session) => { buddyAsk("cheer", "Welcome back!"); setSession(session); router.push(landingFor(session)); };
+  useEffect(() => { if (error) buddyAsk("sad", "That didn’t work."); }, [error]);
   const waitForServer = useServer();
   // `busy` disables the form only after React re-renders; a second Enter
   // press can land before that. The ref blocks it synchronously.
@@ -410,6 +414,7 @@ export function SignIn() {
       // The provider hands back a single-use code. It must be exchanged
       // against a server that is already up: a timeout there cannot be retried.
       await waitForServer();
+      buddyAsk("privacy", "Eyes closed while you sign in.");
       const url = await adapter.oauthStart(provider);
       const target = new URL(url, window.location.origin);
       if (!["http:", "https:"].includes(target.protocol))
@@ -445,6 +450,11 @@ export function SignIn() {
                 <button className="switch-mode" onClick={() => setLinkAskedFor("")}>Use a different address</button>
               </div>
             ) : (<>
+            <div className="mode" data-mode={mode} role="group" aria-label="Sign in or create an account">
+              <span className="knob" />
+              <button type="button" aria-pressed={!signup} disabled={busy} onClick={() => switchMode("signin")}>Sign in</button>
+              <button type="button" aria-pressed={signup} disabled={busy} onClick={() => switchMode("signup")}>Create account</button>
+            </div>
             <span className="tiny-label form-eyebrow">
               {signup ? "NEW TO CITELY." : "EXISTING MEMBERS."}
             </span>
