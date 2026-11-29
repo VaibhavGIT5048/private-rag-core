@@ -20,7 +20,7 @@
     const mins = Math.max(1, Math.round((Date.parse(note.expires_at) - Date.now()) / 60000));
     return mins >= 60 ? `${Math.round(mins / 60)}h left` : `${mins}m left`;
   }
-  function noteHTML(note) {
+  function noteHTML(note, entering) {
     const mine = note.author.id === me(), canDelete = mine || orgIsOwner();
     const audience = note.audience === 'chosen'
       ? `<span class="qn-for">${note.recipients ? `For ${note.recipients.length} ${note.recipients.length === 1 ? 'teammate' : 'teammates'}` : 'Sent to you and a few others'}</span>` : '';
@@ -32,9 +32,9 @@
     const pill = given.length ? `<button type="button" class="qn-pill${mineToo ? ' mine' : ''}" data-qn-pick="${esc(note.id)}" aria-expanded="${open}" aria-label="${esc(spoken)}">${given.map(r => img(r.emoji)).join('')}${total > 1 ? `<span>${total}</span>` : ''}</button>` : '';
     const smile = `<button type="button" class="qn-react-btn" data-qn-pick="${esc(note.id)}" aria-expanded="${open}" aria-label="React to this note">${SMILE}</button>`;
     const palette = open ? `<span class="qn-palette" role="group" aria-label="Choose a reaction">${EMOJI.map(([id, name]) => `<button type="button" data-qn-react="${id}" data-note="${esc(note.id)}" aria-pressed="${given.some(r => r.emoji === id && r.mine)}" aria-label="${name}" title="${name}">${img(id)}</button>`).join('')}</span>` : '';
-    return `<div class="qn-note${given.length ? ' reacted' : ''}" data-note="${esc(note.id)}"><div class="qn-bubble"><p class="qn-text">${esc(note.text)}</p><div class="qn-meta">${audience}<span>${lasts(note)}</span>${canDelete ? `<button type="button" class="link" data-qn-delete="${esc(note.id)}" aria-label="Delete ${mine ? 'your' : 'this'} note">Delete</button>` : ''}</div>${pill}${smile}</div>${palette}</div>`;
+    return `<div class="qn-note${entering ? ' enter' : ''}${given.length ? ' reacted' : ''}" data-note="${esc(note.id)}"><div class="qn-bubble"><p class="qn-text">${esc(note.text)}</p><div class="qn-meta">${audience}<span>${lasts(note)}</span>${canDelete ? `<button type="button" class="link" data-qn-delete="${esc(note.id)}" aria-label="Delete ${mine ? 'your' : 'this'} note">Delete</button>` : ''}</div>${pill}${smile}</div>${palette}</div>`;
   }
-  const slotInner = userId => { const n = noteOf(userId); return n ? noteHTML(n) : ''; };
+  const slotInner = userId => { const n = noteOf(userId); return n ? noteHTML(n, false) : ''; };
   const slotHTML = userId => `<div class="qn-slot" data-qn-slot="${esc(userId)}">${slotInner(userId)}</div>`;
 
   function composeInner() {
@@ -56,10 +56,43 @@
     return title ? `<span class="qn-who" data-user="${esc(userId)}" title="${esc(title)}" role="img" aria-label="${esc(title)}">${avatar}<i class="qn-dot" aria-hidden="true"></i></span>` : avatar;
   }
 
+  // A note already on screen is changed in place, never drawn again: only what differs is touched, so nothing flickers and only
+  // a new note, pill or row of choices animates.
+  function patch(el, html) {
+    const t = document.createElement('template'); t.innerHTML = html;
+    const next = t.content.firstElementChild, bubble = el.querySelector('.qn-bubble');
+    el.classList.toggle('reacted', next.classList.contains('reacted'));
+    const text = el.querySelector('.qn-text'), words = next.querySelector('.qn-text').textContent;
+    if (text.textContent !== words) text.textContent = words;
+    const meta = el.querySelector('.qn-meta'), freshMeta = next.querySelector('.qn-meta').innerHTML;
+    if (meta.innerHTML !== freshMeta) meta.innerHTML = freshMeta;
+    const pill = el.querySelector('.qn-pill'), wanted = next.querySelector('.qn-pill'), smile = el.querySelector('.qn-react-btn');
+    if (!wanted) pill?.remove();
+    else if (!pill) bubble.insertBefore(wanted, smile);
+    else {
+      for (const a of ['class', 'aria-label', 'aria-expanded']) if (pill.getAttribute(a) !== wanted.getAttribute(a)) pill.setAttribute(a, wanted.getAttribute(a));
+      if (pill.innerHTML !== wanted.innerHTML) pill.innerHTML = wanted.innerHTML;
+    }
+    smile.setAttribute('aria-expanded', next.querySelector('.qn-react-btn').getAttribute('aria-expanded'));
+    const row = el.querySelector(':scope > .qn-palette:not(.closing)'), wantedRow = next.querySelector('.qn-palette');
+    if (wantedRow && !row) { el.querySelector(':scope > .qn-palette')?.remove(); el.append(wantedRow); }
+    else if (!wantedRow && row) leave(row);
+    else if (row) for (const b of row.children) b.setAttribute('aria-pressed', wantedRow.querySelector(`[data-qn-react="${b.dataset.qnReact}"]`).getAttribute('aria-pressed'));
+  }
+  // The row fades out before it goes; under reduced motion (no animation) it goes at once.
+  function leave(row) {
+    row.classList.add('closing');
+    const gone = () => row.remove();
+    if (getComputedStyle(row).animationName === 'none') return gone();
+    row.addEventListener('animationend', gone, {once: true});
+    setTimeout(gone, 250);
+  }
   function paintSlots() {
     for (const slot of document.querySelectorAll('[data-qn-slot]')) {
-      const html = slotInner(slot.dataset.qnSlot);
-      if (slot.__qn !== html) { slot.__qn = html; slot.innerHTML = html; }
+      const note = noteOf(slot.dataset.qnSlot), shown = slot.firstElementChild;
+      if (!note) { if (shown) slot.textContent = ''; }
+      else if (shown?.dataset.note === note.id) patch(shown, noteHTML(note, false));
+      else slot.innerHTML = noteHTML(note, true);
     }
     window.OrgDesk?.paintPresence?.();
   }
@@ -110,13 +143,24 @@
     try { await window.CitelyAPI.orgs.deleteQuickNote(ORG.id, id); s.notes = (s.notes || []).filter(n => n.id !== id); paintSlots(); paintCompose(); }
     catch (e) { toast(e?.message || 'The note could not be deleted.'); void load(); }
   }
+  // The reaction shows at once and the server's answer settles it; a refusal puts it back and says why. One at a time per
+  // note and emoji, so a quick double tap cannot cross an add with a remove.
+  const sending = new Set();
+  function toggled(reactions, emoji, on) {
+    const by = new Map(reactions.map(r => [r.emoji, {...r}])), r = by.get(emoji) || {emoji, count: 0, mine: false};
+    if (r.mine !== on) { r.count += on ? 1 : -1; r.mine = on; }
+    by.set(emoji, r);
+    return EMOJI.map(([id]) => by.get(id)).filter(x => x && x.count > 0);
+  }
   async function react(id, emoji) {
-    const s = state(), note = (s.notes || []).find(n => n.id === id);
-    if (!note) return;
+    const s = state(), find = () => (s.notes || []).find(n => n.id === id), note = find(), key = id + ' ' + emoji;
+    if (!note || sending.has(key)) return;
     const on = !note.reactions.some(r => r.emoji === emoji && r.mine);
-    s.palette = null;
-    try { note.reactions = (await window.CitelyAPI.orgs.reactQuickNote(ORG.id, id, emoji, on)).reactions; paintSlots(); }
-    catch (e) { toast(e?.message || 'Your reaction was not saved.'); void load(); }
+    s.palette = null; sending.add(key);
+    note.reactions = toggled(note.reactions, emoji, on); paintSlots();
+    try { const {reactions} = await window.CitelyAPI.orgs.reactQuickNote(ORG.id, id, emoji, on); const now = find(); if (now) now.reactions = reactions; }
+    catch (e) { const now = find(); if (now) now.reactions = toggled(now.reactions, emoji, !on); toast(e?.message || 'Your reaction was not saved.'); void load(); }
+    finally { sending.delete(key); if (ORG.qn === s) paintSlots(); }
   }
 
   const closeRow = () => { if (ORG.qn?.palette) { ORG.qn.palette = null; paintSlots(); } };

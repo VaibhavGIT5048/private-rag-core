@@ -88,7 +88,7 @@
 .rd .set-main .org-page .inline .input{flex:1 1 0;min-width:0}
 @media(max-width:760px){.rd.shell{grid-template-columns:minmax(0,1fr)}.rd.shell:not(.side-collapsed) .side{display:flex;position:fixed;inset:0 auto 0 0;width:260px;max-width:86vw;height:100dvh;z-index:30;overflow-y:auto;box-shadow:0 0 0 100vmax rgba(0,0,0,.28)}}
 /* Dialogs: the design's dialog frame on the native <dialog id="modal"> (tokens come from the rd class on the dialog itself) */
-dialog.rd{background:var(--raised);color:var(--text);border:0;border-radius:var(--r-page);box-shadow:var(--shadow-high);padding:var(--s6);width:min(480px,calc(100% - 32px));max-width:none;max-height:calc(100dvh - 48px)}
+dialog.rd{box-sizing:border-box;position:fixed;inset:0;margin:auto;height:fit-content;overflow:auto;background:var(--raised);color:var(--text);border:0;border-radius:var(--r-page);box-shadow:var(--shadow-high);padding:var(--s6);width:min(480px,calc(100% - 32px));max-width:none;max-height:calc(100dvh - 48px)}
 dialog.rd.wide{width:min(760px,calc(100% - 32px))}
 dialog.rd::backdrop{background:var(--scrim);backdrop-filter:none}
 dialog.rd .dhead{display:flex;justify-content:space-between;align-items:flex-start;gap:var(--s3);margin-bottom:var(--s3)}
@@ -226,7 +226,7 @@ html[data-motion=reduced] .rd .chat-buddy *{animation:none!important}
 .rd .qn-meta{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:11.5px;color:var(--muted)}.rd .qn-meta .link{margin-left:auto}
 .rd .qn-who{position:relative;display:inline-flex;margin-left:-6px}.rd .av-group .qn-who .av{margin-left:0}.rd .qn-who .qn-dot{position:absolute;top:-2px;right:-2px;width:9px;height:9px;border-radius:999px;background:var(--fill);box-shadow:0 0 0 2px var(--col)}
 .rd .team-grid .mem-card{align-content:start}
-.rd .qn-note{position:relative;animation:msg-in var(--dur-enter) var(--ease-entrance) backwards}.rd .qn-note.reacted{margin-bottom:12px}
+.rd .qn-note{position:relative;transition:margin var(--dur-state) var(--ease-move)}.rd .qn-note.enter{animation:msg-in var(--dur-enter) var(--ease-entrance) backwards}.rd .qn-note.reacted{margin-bottom:12px}
 .rd .qn-bubble{position:relative;display:grid;gap:6px;padding:10px 12px;border-radius:var(--r-box);background:var(--tint)}.rd .qn-text{margin:0;font-size:13.5px;line-height:1.45;overflow-wrap:anywhere}
 .rd .qn-pill{position:absolute;left:10px;bottom:-11px;display:inline-flex;align-items:center;gap:2px;height:22px;padding:0 6px;border:1px solid var(--rule);border-radius:999px;background:var(--raised);box-shadow:var(--shadow-low);font-size:11px;font-weight:600;color:var(--muted);animation:pop-in var(--dur-quick) var(--spring-quick) backwards;transition:transform var(--dur-quick) var(--spring-quick)}
 .rd .qn-pill span{margin-left:2px;font-variant-numeric:tabular-nums}.rd .qn-pill.mine{border-color:color-mix(in srgb,var(--fill) 45%,var(--rule))}.rd .qn-pill:active{transform:scale(.94)}
@@ -244,3 +244,5 @@ html[data-motion=reduced] .rd .chat-buddy *{animation:none!important}
 /* A page row never shrinks below its content: the library's file list sat in a row that could collapse to 2px on a phone and spill behind the rows above. */
 .rd .wbody{grid-auto-rows:max-content}
 @media (max-width:400px){.rd .qn-palette{padding:3px;gap:0}.rd .qn-palette button{width:28px}}
+.rd .qn-palette.closing{animation:qn-leave var(--dur-exit) var(--ease-exit) forwards;pointer-events:none}
+@keyframes qn-leave{to{opacity:0;transform:scale(.9)}}
