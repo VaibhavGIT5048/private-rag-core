@@ -121,7 +121,7 @@ body[data-theme] .dx-shell .paper-viewport{border-radius:0}
 body[data-theme].desk-body dialog{border-radius:20px}
 /* The shared desk of an organization file (public/citely-org-desk.js): the design's desk fills the window; page text keeps its line breaks so selections map onto the server's offsets. */
 .rd.desk.org-desk{height:100dvh;min-height:0;width:100%}
-.rd .org-desk .rail-brand{text-decoration:none;color:var(--text)}
+.rd.org-desk .rail-brand{text-decoration:none;color:var(--text)}
 .rd .pgtext{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;line-height:1.75;color:var(--page-ink);margin-top:8px}
 .rd .pgtext .hl.mine{cursor:pointer}
 .rd .cite{cursor:pointer;background:transparent;font:inherit;font-size:11.5px;font-weight:700}
@@ -131,3 +131,7 @@ body[data-theme].desk-body dialog{border-radius:20px}
 .rd .pop-empty{color:var(--muted);font-size:13px;padding:var(--s3)}
 .rd .link{background:none;border:0;padding:0;color:var(--accent);font:inherit;font-weight:600;cursor:pointer;text-decoration:underline}
 .rd .form-error{color:var(--red);font-size:12.5px;margin:6px 0}
+/* the shared desk on a phone: the rail is hidden, so the top bar and the panels are two rows (the design's rule counted the rail as a row) */
+@media (max-width:767px){.rd.desk.org-desk{grid-template-rows:auto minmax(0,1fr);height:100dvh}.rd.org-desk .topbar .conn+.link{display:none}}
+.rd.org-desk .notes-tabs{overflow-x:auto}
+.rd.org-desk .notes-tabs button{white-space:nowrap;padding-inline:var(--s3)}

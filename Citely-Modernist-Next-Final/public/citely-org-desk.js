@@ -19,6 +19,8 @@
   const first = n => String(n || '').trim().split(/\s+/)[0] || 'Someone';
   const TAG = /(^|[^\w@])@citely(?![\w@])/i;
   const hhmm = v => { const d = new Date(typeof v === 'number' ? v * 1000 : v); return isNaN(d) ? '' : d.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', hour12: false}); };
+  // "Priya, a reversible process...": the answer's first capital becomes lower case unless it starts a word in capitals (an acronym, a name)
+  const lowerFirst = h => { const w = (h.match(/^[A-Za-z]+/) || [''])[0]; return w && w[0] >= 'A' && w[0] <= 'Z' && (w.length === 1 || w.slice(1) === w.slice(1).toLowerCase()) ? h[0].toLowerCase() + h.slice(1) : h; };
   const dayLabel = v => { const d = new Date(typeof v === 'number' ? v * 1000 : v), t = new Date(); if (isNaN(d)) return ''; const same = (a, b) => a.toDateString() === b.toDateString(); const y = new Date(t); y.setDate(t.getDate() - 1); return same(d, t) ? 'Today' : same(d, y) ? 'Yesterday' : d.toLocaleDateString([], {day: 'numeric', month: 'short'}); };
 
   function reset() {
@@ -169,7 +171,7 @@
         return `${divider}<div class="m citely" data-mid="${esc(m.id)}">${citelyAv()}<div class="body" style="max-width:100%"><div class="notice warn" role="status">${RD.ico('clock')}<div><strong>Citely</strong><div>${esc(m.body)}</div>${retry}</div></div></div></div>`;
       }
       const cached = m.cache_hit ? `<span class="tag free">${RD.ico('clock', 'i i-sm')}Repeat answer · no charge</span>` : '';
-      return `${divider}<div class="m citely" data-mid="${esc(m.id)}">${citelyAv()}<div class="body"><div class="who">Citely <span class="role">Assistant</span></div><div class="bubble">${asker ? esc(first(asker)) + ', ' : ''}${citedHTML(m)}</div><div class="meta"><span class="ok">${RD.ico('check', 'i i-sm')}</span>Answered${asker ? ' for ' + esc(first(asker)) : ''} · <time>${hhmm(m.created_at)}</time>${cached}</div></div></div>`;
+      return `${divider}<div class="m citely" data-mid="${esc(m.id)}">${citelyAv()}<div class="body"><div class="who">Citely <span class="role">Assistant</span></div><div class="bubble">${asker ? esc(first(asker)) + ', ' + lowerFirst(citedHTML(m)) : citedHTML(m)}</div><div class="meta"><span class="ok">${RD.ico('check', 'i i-sm')}</span>Answered${asker ? ' for ' + esc(first(asker)) : ''} · <time>${hhmm(m.created_at)}</time>${cached}</div></div></div>`;
     }
     const own = m.author_id === userId();
     const who = m.author_name || 'Former member';
@@ -236,7 +238,7 @@
     const el = q('#msgs'); if (!el || !speaks()) return;
     const stick = force || atEnd(el), before = el.querySelectorAll('.m').length;
     el.innerHTML = chatListHTML();
-    if (stick) { el.scrollTop = el.scrollHeight; OD.unseen = 0; q('#newpill')?.classList.remove('on'); }
+    if (stick) { el.scrollTop = el.scrollHeight; OD.unseen = 0; OD.newSince = 0; q('#newpill')?.classList.remove('on'); }
     else if (remote) { OD.unseen += Math.max(1, OD.newSince); OD.newSince = 0; const p = q('#newpill'); if (p) { p.querySelector('span').textContent = OD.unseen + (OD.unseen === 1 ? ' new message' : ' new messages'); p.classList.add('on'); } }
   }
   // Messages that arrive in a burst are drawn once per frame, not once each.
