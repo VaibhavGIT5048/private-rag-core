@@ -3,7 +3,7 @@
 #   site_block <host> <api-alias> <dev|prod> [dev-api-key] [cf]
 #   caddyfile                       the global config, with Cloudflare's address ranges filled in
 # Dev with a key refuses every request that lacks the header "X-Dev-Key: <key>", except the exact /health and
-# /ready (the deploy check, monitors) and OPTIONS (a browser preflight cannot carry the header).
+# /ready (the deploy check, monitors), OPTIONS and the ticket-authenticated /ws/orgs upgrade.
 # Prod is never locked. The key goes into a Caddyfile, so only letters and digits are accepted.
 # cf=on (Cloudflare is in front of this host; off, or empty, is the same as no Cloudflare): connections that did not come through Cloudflare are refused.
 # Empty: nothing is refused.
@@ -63,6 +63,12 @@ site_block() {
 		not header X-Dev-Key $key
 		not method OPTIONS
 		not path_regexp ^/(health|ready)$
+		not {
+			method GET
+			vars {http.request.uri} /ws/orgs
+			header_regexp live_upgrade Upgrade (?i)^websocket$
+			header_regexp live_connection Connection (?i)(^|,)[[:space:]]*upgrade[[:space:]]*(,|$)
+		}
 	}
 	# The refusal names itself, and a page on another origin may read that, so the workspace can say \"this browser
 	# is not unlocked\" instead of a network error. Fixed words, no credentials header: nothing else can follow.

@@ -633,7 +633,7 @@ export function getUsage(signal?: AbortSignal) {
 
 /** What a workspace allows and how much of it is used (story 3.2; docs/EPIC3-3.2-API.md). A limit that is null means no limit. */
 type QuestionMeter = { used_percent: number | null; resets_at: string | null }
-type QuestionWindows = { day: QuestionMeter | null; week: QuestionMeter | null }
+type QuestionWindows = { five_hour?: QuestionMeter | null; day: QuestionMeter | null; week: QuestionMeter | null }
 
 export interface AllowanceSnapshot {
   workspace: { id: string; name: string; kind: string }
@@ -790,6 +790,31 @@ const org = (id: string) => '/orgs/' + encodeURIComponent(id)
 export const listMyWorkspaces = (signal?: AbortSignal) => orgCall<{ workspaces: MyWorkspace[]; invitations: InvitationForMe[] }>('GET', '/me/workspaces', undefined, signal)
 /** The person's own name (never the email). An empty name clears it. */
 export const setMyName = (name: string | null) => orgCall<{ name: string | null }>('PATCH', '/me/name', { name })
+/** An organization's icon: a Lucide icon on a colour, or initials on a colour. A logo is only ever set by uploadOrgLogo. */
+export type OrgIconSetting = { kind: 'mono'; color: number } | { kind: 'icon'; set: string; name: string; color: number }
+export type OrgIconValue = OrgIconSetting | { kind: 'photo'; v: string }
+export const setOrgIcon = (id: string, icon: OrgIconSetting) => orgCall<{ icon: OrgIconValue }>('PUT', org(id) + '/icon', icon)
+export const deleteOrgLogo = (id: string) => orgCall<{ icon: OrgIconValue }>('DELETE', org(id) + '/icon/logo')
+/** The raw image bytes as the body (PNG, JPEG or WebP, up to 1 MB); the server checks the bytes, redraws and stores a PNG. */
+export const uploadOrgLogo = (id: string, image: Blob) => request<{ icon: OrgIconValue }>(org(id) + '/icon/logo', {
+  method: 'POST', headers: authHeaders({ 'Content-Type': image.type }), body: image, timeout: TIMEOUTS.query,
+})
+// The logo is a protected image, so it is fetched with the session and shown from a blob address (the page's CSP allows blob: images).
+async function imageBlob(path: string, signal?: AbortSignal, what = 'logo'): Promise<Blob> {
+  let response: Response
+  try {
+    response = await fetch(`${API_BASE_URL}${path}`, { headers: withDevKey(authHeaders()), credentials: BEARER_SESSION ? 'omit' : 'include', signal })
+  } catch {
+    throw new ApiError(null, signal?.aborted ? CANCELLED : `The ${what} could not be loaded.`, null)
+  }
+  if (!response.ok) {
+    if (response.status === 401) clearSession()
+    throw new ApiError(response.status, `The ${what} could not be loaded.`, response.headers.get('X-Request-ID'))
+  }
+  return response.blob()
+}
+export const fetchOrgLogo = (id: string, signal?: AbortSignal) => imageBlob(org(id) + '/icon/logo', signal)
+export const fetchInvitationLogo = (invitationId: string, signal?: AbortSignal) => imageBlob('/me/invitations/' + encodeURIComponent(invitationId) + '/logo', signal)
 export const listMyInvitations = (signal?: AbortSignal) => orgCall<{ invitations: InvitationForMe[] }>('GET', '/me/invitations', undefined, signal)
 export const createOrg = (name: string) => orgCall<{ id: string; name: string }>('POST', '/orgs', { name })
 export const acceptInvitation = (id: string) => orgCall<{ org_id: string }>('POST', '/invitations/accept', { id })
@@ -804,3 +829,33 @@ export const inviteMember = (id: string, email: string, role: 'editor' | 'reader
 export const resendInvitation = (id: string, invitationId: string) => orgCall<{ resent: boolean; emailed: boolean }>('POST', org(id) + '/invitations/' + encodeURIComponent(invitationId) + '/resend')
 export const revokeInvitation = (id: string, invitationId: string) => orgCall<{ revoked: boolean }>('DELETE', org(id) + '/invitations/' + encodeURIComponent(invitationId))
 export const orgLibrary = (id: string, signal?: AbortSignal) => orgCall<{ documents: OrgDocument[] }>('GET', org(id) + '/library', undefined, signal)
+
+// ---------- Story B: group chat, shared notes and highlights, live ticket, exports, Keep (contract: docs/Story B contract.txt) ----------
+export type OrgChatMessage = { id: string; seq: number; body: string; author_id: string | null; author_name: string; created_at: string | number; reply_to: string | null; kind: 'user' | 'citely'; greeting?: string | null; sources?: unknown; cache_hit?: boolean; error_code?: string | null }
+export type OrgNote = { id: string; document_id: string; author_id: string | null; author_name: string; revision: number; content: string; updated_at: string | number }
+export type OrgHighlight = { id: string; document_id: string; author_id: string | null; author_name: string; created_at: string | number; page_number: number; quote: string; page_char_start: number; page_char_end: number; extraction_version: string }
+export type OrgExport = { id: string; org_id: string; org_name: string; status: string; created_at: number; error: string | null; expires_at: number | null }
+const doc = (orgId: string, docId: string) => org(orgId) + '/documents/' + encodeURIComponent(docId)
+export const orgChatHistory = (orgId: string, docId: string, after?: number, signal?: AbortSignal) =>
+  orgCall<{ messages: OrgChatMessage[]; head: number; has_more: boolean }>('GET', doc(orgId, docId) + '/chat' + (after === undefined ? '' : '?after=' + after + '&limit=100'), undefined, signal)
+export const orgPostMessage = (orgId: string, docId: string, clientMessageId: string, body: string) =>
+  orgCall<OrgChatMessage>('POST', doc(orgId, docId) + '/chat/messages', { client_message_id: clientMessageId, body })
+export const orgRetryAnswer = (orgId: string, docId: string, messageId: string) =>
+  orgCall<{ reply: OrgChatMessage | null }>('POST', doc(orgId, docId) + '/chat/messages/' + encodeURIComponent(messageId) + '/retry')
+export const orgLiveTicket = (orgId: string, docId: string) => orgCall<{ ticket: string; expires_in: number }>('POST', doc(orgId, docId) + '/live-ticket')
+export const orgNotes = (orgId: string, docId: string, signal?: AbortSignal) => orgCall<{ notes: OrgNote[] }>('GET', doc(orgId, docId) + '/notes', undefined, signal)
+export const orgNoteRevisions = (orgId: string, docId: string, noteId: string) => orgCall<{ revisions: OrgNote[] }>('GET', doc(orgId, docId) + '/notes/' + encodeURIComponent(noteId) + '/revisions')
+export const orgSaveMyNote = (orgId: string, docId: string, content: string, expectedRevision: number) =>
+  orgCall<OrgNote>('PUT', doc(orgId, docId) + '/notes/mine', { content, expected_revision: expectedRevision })
+export const orgDeleteNote = (orgId: string, docId: string, noteId: string) => orgCall<{ deleted: boolean }>('DELETE', doc(orgId, docId) + '/notes/' + encodeURIComponent(noteId))
+export const orgHighlights = (orgId: string, docId: string, signal?: AbortSignal) => orgCall<{ highlights: OrgHighlight[] }>('GET', doc(orgId, docId) + '/highlights', undefined, signal)
+export const orgAddHighlight = (orgId: string, docId: string, highlight: { client_id: string; page_number: number; quote: string; page_char_start: number; page_char_end: number; extraction_version: string }) =>
+  orgCall<OrgHighlight>('POST', doc(orgId, docId) + '/highlights', highlight)
+export const orgDeleteHighlight = (orgId: string, highlightId: string) => orgCall<{ deleted: boolean }>('DELETE', org(orgId) + '/highlights/' + encodeURIComponent(highlightId))
+export const createOrgExport = (orgId: string, clientId: string) => orgCall<OrgExport>('POST', org(orgId) + '/exports', { client_id: clientId })
+export const listMyExports = (signal?: AbortSignal) => orgCall<{ exports: OrgExport[] }>('GET', '/exports', undefined, signal)
+export const keepOrg = (orgId: string) => orgCall<{ kept: boolean }>('POST', org(orgId) + '/keep')
+/** The ZIP is fetched with the session (and the Dev key) and saved from a blob address; a plain link could not carry the session in every mode. */
+export const fetchExportZip = (exportId: string) => imageBlob('/exports/' + encodeURIComponent(exportId) + '/download', undefined, 'export')
+/** The live channel's address: the API's origin with ws or wss, and the exact path the server accepts. */
+export const orgLiveUrl = () => API_BASE_URL.replace(/^http/, 'ws') + '/ws/orgs'

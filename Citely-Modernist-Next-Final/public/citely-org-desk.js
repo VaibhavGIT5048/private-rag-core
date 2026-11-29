@@ -1,0 +1,471 @@
+/* The shared desk of an organization file (Story B): group chat with @citely, shared notes and highlights, presence, typing, the live channel.
+   Design: docs/previews/astryx/source/storyb.js (markup, copy and classes taken as they are). Contract: docs/Story B contract.txt.
+   The server owns every fact here. This module keeps caches of what the API and the socket said, never an authoritative copy:
+     chat       the messages the server has (merged by id); my own unsent or failed message is shown beside them until the server answers
+     notes      my note is saved with expected_revision (a stale revision is refused with 409 and shown, never overwritten)
+     highlights saved by one POST each, with a client id that a retry reuses
+     live       one declared connection machine (public/citely-live.js); durable writes never travel over the socket
+   Data loads are independent: each resource is 'loading', 'ready' or 'failed' (with a Try again), so one failure never hides the others.
+   A read-only member never calls a chat or notes route: the page does not ask, and the server would answer 404. */
+(function () {
+  const MSG_MAX = 4000, NOTE_MAX = 20000, SAVE_DELAY = 900, KEEP_MESSAGES = 500;
+  const OD = {};
+  let epoch = 0, noteTimer = null, listeners = [], typingTimers = new Map();
+  const live = () => window.CitelyLive;
+  const api = () => window.CitelyAPI.orgs;
+  const can = a => orgCan(a).allowed;
+  const me = () => directory[0];
+  const newKey = () => (crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36)).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40).padEnd(8, '0');
+  const first = n => String(n || '').trim().split(/\s+/)[0] || 'Someone';
+  const TAG = /(^|[^\w@])@citely(?![\w@])/i;
+  const hhmm = v => { const d = new Date(typeof v === 'number' ? v * 1000 : v); return isNaN(d) ? '' : d.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', hour12: false}); };
+  // "Priya, a reversible process...": the answer's first capital becomes lower case unless it starts a word in capitals (an acronym, a name)
+  const lowerFirst = h => { const w = (h.match(/^[A-Za-z]+/) || [''])[0]; return w && w[0] >= 'A' && w[0] <= 'Z' && (w.length === 1 || w.slice(1) === w.slice(1).toLowerCase()) ? h[0].toLowerCase() + h.slice(1) : h; };
+  const dayLabel = v => { const d = new Date(typeof v === 'number' ? v * 1000 : v), t = new Date(); if (isNaN(d)) return ''; const same = (a, b) => a.toDateString() === b.toDateString(); const y = new Date(t); y.setDate(t.getDate() - 1); return same(d, t) ? 'Today' : same(d, y) ? 'Yesterday' : d.toLocaleDateString([], {day: 'numeric', month: 'short'}); };
+
+  function reset() {
+    clearTimeout(noteTimer); noteTimer = null;
+    typingTimers.forEach(t => clearTimeout(t)); typingTimers = new Map();
+    Object.assign(OD, {
+      org: null, id: null, filename: '', ctl: new AbortController(), client: null, conn: live().initial(),
+      load: {pages: 'loading', history: 'idle', notes: 'idle', highlights: 'loading'},
+      pages: [], page: 1, messages: [], pending: [], asking: new Set(), members: [], present: new Set(), typing: new Map(), unseen: 0,
+      notes: [], my: {revision: 0, content: '', id: null}, noteState: 'saved', noteError: '', draft: '', histOpen: false, revisions: null,
+      highlights: [], newSince: 0, paintQueued: false, tool: false, cite: null, tab: 'mine', pane: 'chat', menuOpen: false, answerErr: '',
+    });
+  }
+  reset();
+  const cap = list => list.length > KEEP_MESSAGES ? list.slice(-KEEP_MESSAGES) : list;   // the page keeps the newest; older ones are read again from the server on a reload
+  const role = () => can('manage_workspace') ? 'owner' : can('chat_post') ? 'editor' : 'reader';
+  const speaks = () => can('chat_read');          // editors and the owner; a read-only member has no chat and no notes at all
+  const userId = () => me()?.id;
+  const nameOf = id => (OD.members.find(m => m.id === id)?.name) || '';
+  const colourOf = id => orgKit().colourOf(id);
+  const authorAv = (id, name, size = 'sm') => RD.personAv(colourOf(id), id ? orgKit().initialsOf(name) : '–', size, !id);
+  const citelyAv = () => `<span class="av citely sm" aria-hidden="true">${CITELY_MARK}</span>`;
+  const CITELY_MARK = '<svg viewBox="0 0 256 256" aria-hidden="true"><path fill="currentColor" d="M208 32H108A76 76 0 0 0 32 108V148A76 76 0 0 0 108 224H208V188H112A44 44 0 0 1 68 144V112A44 44 0 0 1 112 68H208Z"/><rect x="172" y="108" width="48" height="40" fill="#EB503D"/></svg>';
+
+  // ---------- entering and leaving ----------
+  async function open(id) {
+    leave(true);
+    const mine = ++epoch;
+    reset();
+    OD.org = ORG.id; OD.id = id; OD.filename = (ORG.lib || []).find(d => d.id === id)?.filename || 'File';
+    OD.load.history = speaks() ? 'loading' : 'idle'; OD.load.notes = speaks() ? 'loading' : 'idle'; OD.tab = speaks() ? 'mine' : 'hls';
+    render();
+    const signal = OD.ctl.signal, stale = () => mine !== epoch;
+    const tasks = [loadPages(signal, stale), loadHighlights(signal, stale)];
+    if (speaks()) tasks.push(loadHistory(signal, stale), loadNotes(signal, stale));
+    await Promise.allSettled(tasks);
+    if (stale()) return;
+    startLive();
+  }
+  function leave(keepOrg) {
+    ++epoch;
+    OD.client?.leave(); OD.client = null;
+    OD.ctl?.abort();
+    listeners.forEach(([t, e, f]) => t.removeEventListener(e, f)); listeners = [];
+    clearTimeout(noteTimer);
+    typingTimers.forEach(t => clearTimeout(t)); typingTimers = new Map();
+    if (!keepOrg) { OD.id = null; }
+  }
+  const active = () => ORG.active && ORG.reading && OD.id === ORG.reading && !orgSuspended();
+  const on = (t, e, f) => { t.addEventListener(e, f); listeners.push([t, e, f]); };
+
+  // ---------- loading (each resource on its own) ----------
+  async function loadPages(signal, stale) {
+    OD.load.pages = 'loading';
+    try { const pages = await window.CitelyAPI.loadPages(OD.id, undefined, OD.org); if (stale()) return; OD.pages = pages || []; OD.load.pages = 'ready'; OD.page = Math.min(OD.page, Math.max(1, OD.pages.length)); }
+    catch (e) { if (stale()) return; if (await orgGone(e)) return; OD.load.pages = 'failed'; OD.pagesError = e?.message || 'This file could not be opened.'; }
+    if (!stale()) paintDoc();
+  }
+  async function loadHighlights(signal, stale) {
+    OD.load.highlights = 'loading';
+    try { const r = await api().highlights.list(OD.org, OD.id, signal); if (stale()) return; OD.highlights = r.highlights || []; OD.load.highlights = 'ready'; }
+    catch (e) { if (stale()) return; OD.load.highlights = 'failed'; }
+    if (!stale()) { paintDoc(); paintNotes(); }
+  }
+  async function loadHistory(signal, stale) {
+    OD.load.history = 'loading';
+    try { const r = await api().chat.history(OD.org, OD.id, undefined, signal); if (stale()) return; OD.messages = cap(live().mergeMessages(OD.messages, (r.messages || []).filter(live().messageOk))); OD.load.history = 'ready'; settleAsking(); }
+    catch (e) { if (stale()) return; OD.load.history = 'failed'; }
+    if (!stale()) paintChat(true);
+  }
+  async function loadNotes(signal, stale) {
+    OD.load.notes = 'loading';
+    try { const r = await api().notes.list(OD.org, OD.id, signal); if (stale()) return; setNotes(r.notes || []); OD.load.notes = 'ready'; }
+    catch (e) { if (stale()) return; OD.load.notes = 'failed'; }
+    if (!stale()) paintNotes();
+  }
+  function setNotes(list) {
+    const mine = list.find(n => n.author_id === userId());
+    OD.notes = list;
+    if (mine && mine.revision >= OD.my.revision) { OD.my = {revision: mine.revision, content: mine.content, id: mine.id}; if (OD.noteState === 'saved' && !isEditingNote()) OD.draft = mine.content; }
+  }
+  const isEditingNote = () => document.activeElement?.id === 'my-note';
+
+  // ---------- the live channel ----------
+  function startLive() {
+    if (!active()) return;
+    const chat = api().chat, mine = epoch;
+    OD.client = live().client({
+      url: chat.url(),
+      ticket: async () => (await chat.ticket(OD.org, OD.id)).ticket,
+      catchUp: async after => {
+        if (!speaks()) return {messages: []};
+        const all = []; let cursor = after;
+        for (;;) { const r = await chat.history(OD.org, OD.id, cursor, OD.ctl.signal); all.push(...(r.messages || [])); if (!r.has_more || !r.messages?.length) break; cursor = r.messages.at(-1).seq; }
+        return {messages: all};
+      },
+      on: {
+        state: s => { OD.conn = s; paintConn(); },
+        hello: h => { OD.members = h.members || []; OD.present = new Set((h.presence || []).map(p => p.id || p)); paintPresence(); },
+        history: list => { if (mine !== epoch) return; OD.messages = cap(live().mergeMessages(OD.messages, list.filter(live().messageOk))); settleAsking(); paintChat(false); refreshShared(); },
+        message: m => { if (mine !== epoch) return; OD.messages = cap(live().mergeMessages(OD.messages, [m])); settleAsking(); const remote = m.author_id !== userId(); if (remote) OD.newSince++; paintChatSoon(remote); },
+        highlight: h => { if (!OD.highlights.some(x => x.id === h.id)) OD.highlights.push(h); paintDoc(); paintNotes(); },
+        highlight_deleted: id => { OD.highlights = OD.highlights.filter(h => h.id !== id); paintDoc(); paintNotes(); },
+        note: n => { if (n.author_id === userId()) return; const i = OD.notes.findIndex(x => x.id === n.id); i < 0 ? OD.notes.push(n) : (OD.notes[i] = n); paintNotes(); },
+        note_deleted: id => { OD.notes = OD.notes.filter(n => n.id !== id); paintNotes(); },
+        presence: users => { OD.present = new Set((users || []).map(p => p.id || p)); for (const u of users || []) if (u.name && !OD.members.some(m => m.id === u.id)) OD.members.push({id: u.id, name: u.name}); paintPresence(); },
+        typing: f => showTyping(f.user, f.ms),
+      },
+    });
+    if (OD.messages.length) OD.client.setCursor(OD.messages.reduce((a, m) => Math.max(a, m.seq || 0), 0));
+    OD.client.open();
+    on(window, 'online', () => OD.client?.net(true));
+    on(window, 'offline', () => OD.client?.net(false));
+  }
+  // After a reconnect the missed highlights and notes are read again over HTTP (frames sent while away are gone).
+  function refreshShared() { const stale = (m => () => m !== epoch)(epoch); void loadHighlights(OD.ctl.signal, stale); if (speaks()) void loadNotes(OD.ctl.signal, stale); }
+  function settleAsking() { for (const id of [...OD.asking]) if (OD.messages.some(m => m.reply_to === id)) OD.asking.delete(id); }
+  function showTyping(user, ms) {
+    if (!user || user.id === userId()) return;
+    OD.typing.set(user.id, user.name || nameOf(user.id));
+    clearTimeout(typingTimers.get(user.id));
+    typingTimers.set(user.id, setTimeout(() => { OD.typing.delete(user.id); paintTyping(); }, Math.min(Number(ms) || 5000, 10000)));
+    paintTyping();
+  }
+
+  // ---------- markup ----------
+  const connChip = () => {
+    const s = OD.conn, w = {connecting: 'Connecting', live: 'Live', reconnecting: 'Reconnecting · try ' + Math.max(1, s.tries), offline: 'Offline', stopped: stoppedWord(s), idle: 'Connecting'}[s.name];
+    const kind = ['connecting', 'reconnecting', 'idle'].includes(s.name) ? 'spin' : s.name === 'live' ? 'dot' : 'off';
+    const action = s.name === 'offline' ? `<button class="link" data-act="live-retry">Retry</button>` : s.name === 'stopped' && s.reason !== 'closed' ? `<button class="link" data-act="live-retry">${s.reason === 'replaced' ? 'Use here' : 'Retry'}</button>` : '';
+    return `<span class="conn" data-state="${s.name === 'idle' ? 'connecting' : s.name}" role="status">${kind === 'spin' ? '<span class="spin" aria-hidden="true"></span>' : kind === 'off' ? RD.ico('off', 'i i-sm') : '<span class="status-dot"></span>'}${esc(w)}</span>${action}`;
+  };
+  const stoppedWord = s => ({replaced: 'Open in another window', not_allowed: 'Not allowed', closed: 'Organization closed', too_large: 'Message too large', auth: 'Sign-in needed'}[s.reason] || 'Stopped');
+  const meterChip = () => { const q = ORG.allow?.organization?.questions, m = q && (q.five_hour || q.day); if (!m || m.used_percent == null) return ''; return `<span class="meter-chip" title="Organization 5-hour limit">5-hour limit <b>${m.used_percent}%</b><span class="mini-bar"><i style="width:${Math.min(100, m.used_percent)}%"></i></span></span>`; };
+  const presenceHTML = () => { const ids = [...OD.present].filter(id => OD.members.some(m => m.id === id)); return `<span class="av-group" aria-label="${ids.length} ${ids.length === 1 ? 'person' : 'people'} here">${ids.slice(0, 5).map(id => authorAv(id, nameOf(id))).join('')}${ids.length > 5 ? `<span class="more">+${ids.length - 5}</span>` : ''}</span>`; };
+  const mentionHTML = t => esc(t).replace(/(^|[^\w@])(@citely)(?![\w@])/gi, '$1<span class="mention">$2</span>');
+  const citedHTML = (m) => {
+    const src = Array.isArray(m.sources) ? m.sources : [];
+    return esc(m.body).replace(/\[(\d+)\]/g, (all, n) => src[n - 1] ? `<button class="cite" data-cite="${n}" data-mid="${esc(m.id)}" aria-label="Open source ${n}, page ${esc(src[n - 1].page)}">${n}</button>` : all);
+  };
+  function msgHTML(m, prev) {
+    const day = dayLabel(m.created_at), pd = prev ? dayLabel(prev.created_at) : null;
+    const divider = day && day !== pd ? `<div class="sys divider" role="separator">${esc(day)}</div>` : '';
+    if (m.kind === 'citely') {
+      const asker = (m.greeting || '');
+      if (m.error_code) {
+        const retry = m.error_code === 'answer_failed' ? `<div class="actions"><button class="btn sm" data-act="retry-answer" data-mid="${esc(m.reply_to)}">${RD.ico('refresh')}Try again</button></div>` : '';
+        return `${divider}<div class="m citely" data-mid="${esc(m.id)}">${citelyAv()}<div class="body" style="max-width:100%"><div class="notice warn" role="status">${RD.ico('clock')}<div><strong>Citely</strong><div>${esc(m.body)}</div>${retry}</div></div></div></div>`;
+      }
+      const cached = m.cache_hit ? `<span class="tag free">${RD.ico('clock', 'i i-sm')}Repeat answer · no charge</span>` : '';
+      return `${divider}<div class="m citely" data-mid="${esc(m.id)}">${citelyAv()}<div class="body"><div class="who">Citely <span class="role">Assistant</span></div><div class="bubble">${asker ? esc(first(asker)) + ', ' + lowerFirst(citedHTML(m)) : citedHTML(m)}</div><div class="meta"><span class="ok">${RD.ico('check', 'i i-sm')}</span>Answered${asker ? ' for ' + esc(first(asker)) : ''} · <time>${hhmm(m.created_at)}</time>${cached}</div></div></div>`;
+    }
+    const own = m.author_id === userId();
+    const who = m.author_name || 'Former member';
+    if (own) return `${divider}<div class="m own" data-mid="${esc(m.id)}"><div class="body"><div class="bubble">${mentionHTML(m.body)}</div><div class="meta"><time>${hhmm(m.created_at)}</time><span class="ok">${RD.ico('check', 'i i-sm')}</span>Sent</div></div></div>`;
+    return `${divider}<div class="m other" data-mid="${esc(m.id)}">${authorAv(m.author_id, who)}<div class="body"><div class="who">${esc(who)} <time>${hhmm(m.created_at)}</time></div><div class="bubble">${mentionHTML(m.body)}</div></div></div>`;
+  }
+  function pendingHTML(p) {
+    const status = p.state === 'failed' ? `<span class="err">${RD.ico('alert', 'i i-sm')}${esc(p.error || 'Not sent')}</span><button class="link" data-act="resend" data-key="${esc(p.key)}">Retry</button>` : `<span>${RD.ico('clock', 'i i-sm')}</span>Sending`;
+    return `<div class="m own" data-key="${esc(p.key)}"><div class="body"><div class="bubble">${mentionHTML(p.body)}</div><div class="meta"><time>${hhmm(p.at)}</time>${status}</div></div></div>`;
+  }
+  const answeringHTML = id => `<div class="m citely" data-asking="${esc(id)}">${citelyAv()}<div class="body"><div class="who">Citely <span class="role">Assistant</span></div><div class="state-row"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>Citely is answering…</div></div></div>`;
+  function chatListHTML() {
+    if (OD.load.history === 'loading') return '<p class="pop-empty" role="status">Loading the conversation…</p>';
+    if (OD.load.history === 'failed') return `<div class="notice err" role="alert">${RD.ico('alert')}<div><strong>The conversation could not be loaded.</strong><div class="actions"><button class="btn sm" data-act="retry-history">${RD.ico('refresh')}Try again</button></div></div></div>`;
+    let html = '', prev = null;
+    for (const m of OD.messages) { html += msgHTML(m, prev); prev = m; if (m.author_id === userId() && OD.asking.has(m.id)) html += answeringHTML(m.id); }
+    for (const p of OD.pending) html += pendingHTML(p);
+    return html || `<p class="pop-empty">No messages yet. Say hello, or type @citely to ask about this file.</p>`;
+  }
+  function composerHTML() {
+    if (!speaks()) return `<div class="composer"><div class="locked">${RD.ico('lock')}<div><strong>You're watching this conversation.</strong> Read-only members can read the document and add their own highlights. Ask the owner to make you an editor to chat or ask Citely.</div></div></div>`;
+    if (OD.conn.name === 'offline') return `<div class="composer"><div class="locked">${RD.ico('off')}<div><strong>You're offline.</strong> Messages can't be sent until the connection is back. Nothing you typed is lost.</div></div></div>`;
+    return `<div class="composer"><div class="tmenu" id="tmenu" role="listbox" aria-label="Mention"><button class="opt" role="option" aria-selected="true" data-act="pick-citely" id="opt-citely">${citelyAv()}<span class="t"><strong>@citely</strong><small>Ask Citely about ${esc(curOrg().name)}'s files. Uses your questions.</small></span></button><div class="foot">${RD.ico('info', 'i i-sm')}Only messages with @citely ask Citely. Other messages are free.</div></div>
+      <div class="cbox"><label class="sr" for="msg">Message ${esc(curOrg().name)}</label><textarea id="msg" rows="2" maxlength="${MSG_MAX}" placeholder="Message ${esc(curOrg().name)}… Type @citely to ask" aria-controls="tmenu" aria-autocomplete="list"></textarea>
+      <div class="crow"><button class="ibtn sm" data-act="open-mention" aria-label="Mention Citely">${RD.ico('at')}</button><span class="count" id="count">0 / ${MSG_MAX.toLocaleString()}</span><button class="send" data-act="send" aria-label="Send message" disabled>${RD.ico('send')}</button></div></div>
+      <div class="chint"><kbd>Enter</kbd> to send · <kbd>Shift</kbd>+<kbd>Enter</kbd> for a new line</div></div>`;
+  }
+  const typingHTML = () => { const names = [...OD.typing.values()].map(first); if (!names.length) return ''; const text = names.length === 1 ? names[0] + ' is typing' : names.length === 2 ? names.join(' and ') + ' are typing' : 'Several people are typing'; return `<span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span>${esc(text)}</span>`; };
+  const legendHTML = () => {
+    const ids = [...new Set(OD.highlights.filter(h => h.page_number === OD.page).map(h => h.author_id))];
+    return ids.length ? `<div class="hl-legend" aria-label="Who highlighted">${ids.map(id => { const n = id ? (nameOf(id) || OD.highlights.find(h => h.author_id === id)?.author_name) : 'Former member'; return `<span style="color:${id ? colourOf(id) : 'var(--muted)'}">${RD.shapeSvg(id ? shapeFor(id) : 'ring')}<b style="color:var(--text);font-weight:600">${esc(first(n))}</b></span>`; }).join('')}</div>` : '';
+  };
+  const MEMBER = ['#8a5a00', '#2459c4', '#276b43', '#7a3fb5', '#b3321f', '#0f7480'], SHAPES = ['circle', 'tri', 'square', 'diamond', 'bar', 'ring'];
+  const shapeFor = id => SHAPES[Math.max(0, MEMBER.indexOf(colourOf(id)))];
+  const pagerHTML = () => { const n = Math.max(1, OD.pages.length); return `<button class="ibtn sm" data-act="page" data-d="-1" aria-label="Previous page" ${OD.page <= 1 ? 'disabled' : ''}>${RD.ico('chevl')}</button> ${OD.page} <em>/ ${n}</em> <button class="ibtn sm" data-act="page" data-d="1" aria-label="Next page" ${OD.page >= n ? 'disabled' : ''}>${RD.ico('chevr')}</button>`; };
+  const ext = () => OD.filename.split('.').pop().toUpperCase().slice(0, 4);
+
+  const bannerHTML = () => OrgExports.bannerHTML();   // the same warning in the library and on the desk (public/citely-org-exports.js)
+
+  function html() {
+    const o = curOrg(), r = role();
+    return `<div class="rd desk org-desk" data-org-desk data-role="${r}" data-epoch="${epoch}">
+  <nav class="rail" aria-label="Workspace"><a class="rail-brand" href="${esc(window.CitelyAPI.asset('/'))}" aria-label="Citely website">${CITELY_MARK}</a><button class="ibtn" data-od-go="overview" aria-label="Overview">${RD.ico('home')}</button><button class="ibtn on" data-act="focus-chat" aria-current="page" aria-label="Conversation">${RD.ico('chat')}</button><button class="ibtn" data-od-go="folders" aria-label="Folders">${RD.ico('folder')}</button><span class="rail-grow"></span><button class="ibtn" data-od-go="settings" aria-label="Settings">${RD.ico('settings')}</button></nav>
+  <header class="topbar"><button class="org-pill" data-od-go="home" aria-label="Back to the library">${RD.orgIcon(o.icon, 26, o.name, o.id)}<strong>${esc(o.name)}</strong><small>${r === 'owner' ? 'Owner' : r === 'editor' ? 'Editor' : 'Read-only'}</small></button><span class="crumb-sep">/</span><span class="doc-title"><span class="ext">${esc(ext())}</span><span>${esc(OD.filename)}</span></span>
+    <div class="top-end"><span id="presence">${presenceHTML()}</span><span id="conn">${connChip()}</span><span id="meter">${meterChip()}</span></div></header>
+  <div class="dwrap" style="display:flex;flex-direction:column;min-height:0;min-width:0"><div id="banner">${bannerHTML()}</div>
+  <div class="ptabs" role="tablist" aria-label="Panels"><button role="tab" data-act="pane" data-pane="chat" aria-selected="${OD.pane === 'chat'}">${RD.ico('chat', 'i i-sm')}Chat</button><button role="tab" data-act="pane" data-pane="doc" aria-selected="${OD.pane === 'doc'}">${RD.ico('doc', 'i i-sm')}Document</button><button role="tab" data-act="pane" data-pane="notes" aria-selected="${OD.pane === 'notes'}">${RD.ico('note', 'i i-sm')}Notes</button></div>
+  <div class="cols" data-pane="${OD.pane}" style="flex:1;min-height:0">
+    <section class="chat" aria-label="Group chat"><div class="chat-head"><div><span class="label">01 / Group chat</span><h2>${esc(o.name)}</h2></div><div class="here"><span id="here">${OD.present.size ? OD.present.size + ' here now' : ''}</span></div></div>
+      <div class="msgs" id="msgs" tabindex="-1" role="log" aria-live="polite" aria-label="Messages">${speaks() ? chatListHTML() : `<p class="pop-empty">The group chat is for editors and the owner. You can read the document and add your own highlights.</p>`}</div>
+      <div class="typing${OD.typing.size ? ' on' : ''}" id="typing" aria-live="polite">${typingHTML()}</div>
+      <button class="new-pill" data-act="jump" id="newpill">${RD.ico('down', 'i i-sm')}<span>New messages</span></button>
+      <div id="composer">${composerHTML()}</div></section>
+    <section class="doc" aria-label="Document"><div class="dbar"><span class="hl-slot" id="hl-slot"></span><span id="legend">${legendHTML()}</span><span class="pager" id="pager">${pagerHTML()}</span><span class="tools-wrap"><button class="chip${OD.tool ? ' hl-chip' : ''}" data-act="hl-tool" aria-pressed="${OD.tool}" aria-label="Highlighter">${RD.ico('pen', 'i i-sm')}${OD.tool ? 'Highlighting · select text' : 'Highlighter'}</button></span></div><div class="canvas" id="canvas"></div></section>
+    <aside class="notes" id="notes" aria-label="Notes and highlights"></aside>
+    <div class="drawer-scrim" data-act="close-drawer"></div><aside class="drawer" id="drawer" aria-label="Revision history" aria-hidden="true"></aside>
+  </div></div></div>`;
+  }
+
+  // ---------- partial repaints (a typed message, a scroll position and a selection survive them) ----------
+  const q = s => document.querySelector(s);
+  const atEnd = el => !el || el.scrollHeight - el.scrollTop - el.clientHeight < 60;
+  function paintChat(force, remote) {
+    const el = q('#msgs'); if (!el || !speaks()) return;
+    const stick = force || atEnd(el), before = el.querySelectorAll('.m').length;
+    el.innerHTML = chatListHTML();
+    if (stick) { el.scrollTop = el.scrollHeight; OD.unseen = 0; OD.newSince = 0; q('#newpill')?.classList.remove('on'); }
+    else if (remote) { OD.unseen += Math.max(1, OD.newSince); OD.newSince = 0; const p = q('#newpill'); if (p) { p.querySelector('span').textContent = OD.unseen + (OD.unseen === 1 ? ' new message' : ' new messages'); p.classList.add('on'); } }
+  }
+  // Messages that arrive in a burst are drawn once per frame, not once each.
+  function paintChatSoon(remote) { if (OD.paintQueued) return; OD.paintQueued = true; requestAnimationFrame(() => { OD.paintQueued = false; if (active()) paintChat(false, remote); }); }
+  function paintConn() { const c = q('#conn'); if (c) c.innerHTML = connChip(); const k = q('#composer'); if (k && OD.conn.name !== 'live') { const had = q('#msg')?.value || ''; if (OD.conn.name === 'offline' || q('.composer .locked')) { OD.draft = had || OD.draft; k.innerHTML = composerHTML(); const ta = q('#msg'); if (ta) { ta.value = OD.draft; updateCount(); } } } else if (k && q('.composer .locked') && speaks()) { k.innerHTML = composerHTML(); const ta = q('#msg'); if (ta) { ta.value = OD.draft; updateCount(); } } }
+  function paintPresence() { const p = q('#presence'); if (p) p.innerHTML = presenceHTML(); const h = q('#here'); if (h) h.textContent = OD.present.size ? OD.present.size + ' here now' : ''; }
+  function paintTyping() { const t = q('#typing'); if (!t) return; t.innerHTML = typingHTML(); t.classList.toggle('on', OD.typing.size > 0); }
+  function paintBanner() { const b = q('#banner'); if (b) b.innerHTML = bannerHTML(); }
+
+  // The page text is built from DOM text nodes (never HTML), so the offsets a selection gives are the offsets in the server's page text.
+  function paintDoc() {
+    const canvas = q('#canvas'); if (!canvas) return;
+    const pg = q('#pager'); if (pg) pg.innerHTML = pagerHTML();
+    const lg = q('#legend'); if (lg) lg.innerHTML = legendHTML();
+    if (OD.load.pages === 'loading') { canvas.innerHTML = '<p class="pop-empty" role="status">Opening…</p>'; return; }
+    if (OD.load.pages === 'failed') { canvas.innerHTML = `<div class="notice err" role="alert">${RD.ico('alert')}<div><strong>${esc(OD.pagesError)}</strong><div class="actions"><button class="btn sm" data-act="retry-pages">${RD.ico('refresh')}Try again</button></div></div></div>`; return; }
+    const page = OD.pages.find(p => p.page === OD.page) || OD.pages[0];
+    canvas.innerHTML = `<article class="page${OD.tool ? ' hl-on' : ''}" aria-label="Page ${OD.page} of ${esc(OD.filename)}"><small>PAGE ${OD.page}</small><div class="pgtext" id="pgtext"></div></article>`;
+    const box = q('#pgtext');
+    if (!page) { box.textContent = 'This file has no text to show.'; return; }
+    box.dataset.page = String(page.page); box.dataset.ev = page.extraction_version || '';
+    const ranges = OD.highlights.filter(h => h.page_number === page.page && h.page_char_end <= page.text.length && page.text.slice(h.page_char_start, h.page_char_end) === h.quote && h.extraction_version === page.extraction_version)
+      .map(h => ({s: h.page_char_start, e: h.page_char_end, h}));
+    if (OD.cite && OD.cite.page === page.page) ranges.push({s: OD.cite.start, e: OD.cite.end, cite: true});
+    const cuts = [...new Set([0, page.text.length, ...ranges.flatMap(r => [r.s, r.e])])].sort((a, b) => a - b);
+    for (let i = 0; i < cuts.length - 1; i++) {
+      const a = cuts[i], b = cuts[i + 1], text = page.text.slice(a, b), covering = ranges.filter(r => r.s <= a && r.e >= b);
+      if (!covering.length) { box.append(document.createTextNode(text)); continue; }
+      const top = covering.find(r => r.cite) || covering.find(r => r.h?.author_id === userId()) || covering[0];
+      const span = document.createElement('span');
+      span.className = 'hl' + (top.cite ? ' cur' : '') + (top.h?.author_id === userId() ? ' mine' : '');
+      if (top.h) { span.style.setProperty('--c', top.h.author_id ? colourOf(top.h.author_id) : 'var(--muted)'); span.dataset.hid = top.h.id; span.title = (top.h.author_name || 'Former member') + (canRemove(top.h) ? '. Click to remove this highlight.' : ''); }
+      else span.style.setProperty('--c', 'var(--blue)');
+      span.append(document.createTextNode(text)); box.append(span);
+    }
+  }
+  const canRemove = h => h.author_id === userId() || role() === 'owner';
+
+  function noteTabs() { return speaks() ? [['mine', 'My note', null], ['all', 'Everyone’s notes', OD.notes.filter(n => n.author_id !== userId()).length], ['hls', 'Highlights', OD.highlights.length]] : [['hls', 'Highlights', OD.highlights.length]]; }
+  function notesHTML() {
+    const tab = noteTabs().some(t => t[0] === OD.tab) ? OD.tab : noteTabs()[0][0];
+    const tabs = noteTabs().map(([k, t, n]) => `<button role="tab" aria-selected="${tab === k}" data-act="notes-tab" data-tab="${k}">${esc(t)}${n ? ` <span class="n">${n}</span>` : ''}</button>`).join('');
+    let body;
+    if (tab === 'mine') {
+      const status = OD.load.notes === 'loading' ? 'Loading…' : OD.load.notes === 'failed' ? 'Could not load' : OD.noteState === 'saving' ? 'Saving…' : OD.noteState === 'error' ? 'Not saved' : OD.noteState === 'conflict' ? 'Changed elsewhere' : OD.noteState === 'dirty' ? 'Unsaved changes' : `Saved · revision ${OD.my.revision}`;
+      body = `<div class="note-ed"><label class="sr" for="my-note">My note</label><textarea id="my-note" maxlength="${NOTE_MAX}" ${OD.load.notes !== 'ready' ? 'disabled' : ''}>${esc(OD.draft)}</textarea>
+        <div class="note-row"><span class="saved" id="note-saved" data-state="${OD.noteState}"><span class="status-dot${OD.noteState === 'error' || OD.noteState === 'conflict' ? ' red' : ''}"></span>${esc(status)}</span><span class="grow"></span><span class="count" style="font-variant-numeric:tabular-nums" id="note-count">${OD.draft.length.toLocaleString()} / ${NOTE_MAX.toLocaleString()}</span><button class="ibtn sm" data-act="history" aria-label="Revision history" ${OD.my.id ? '' : 'disabled'}>${RD.ico('history')}</button></div>
+        ${OD.noteError ? `<p class="form-error" role="alert">${esc(OD.noteError)} ${OD.noteState === 'conflict' ? '<button class="link" data-act="note-reload">Load the latest</button>' : OD.noteState === 'error' ? '<button class="link" data-act="note-retry">Try again</button>' : ''}</p>` : ''}
+        <p class="note-row" style="min-height:0">${RD.ico('eye', 'i i-sm')}Everyone in ${esc(curOrg().name)} can read your note. Only you can edit it.</p></div>`;
+    } else if (tab === 'all') {
+      const others = OD.notes.filter(n => n.author_id !== userId());
+      body = OD.load.notes === 'failed' ? `<div class="notice err" role="alert">${RD.ico('alert')}<div><strong>Notes could not be loaded.</strong><div class="actions"><button class="btn sm" data-act="retry-notes">${RD.ico('refresh')}Try again</button></div></div></div>`
+        : others.length ? others.map((n, i) => `<article class="ncard" style="--i:${i}" data-note="${esc(n.id)}"><div class="ncard-head">${authorAv(n.author_id, n.author_name)}<div class="nm"><strong>${esc(n.author_name || 'Former member')}</strong><small>${n.author_id ? '' : 'Shared note · '}${esc(new Date(typeof n.updated_at === 'number' ? n.updated_at * 1000 : n.updated_at).toLocaleString([], {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'}))}</small></div><div class="end"><span class="ro">${RD.ico('lock', 'i i-sm')}Read-only</span>${role() === 'owner' ? `<button class="ibtn sm" data-act="note-delete" data-note-id="${esc(n.id)}" aria-label="Delete ${esc(n.author_name || 'the former member')}'s note">${RD.ico('trash')}</button>` : ''}</div></div><p style="white-space:pre-wrap">${esc(n.content)}</p></article>`).join('')
+        : '<p class="pop-empty">No one else has written a note yet.</p>';
+    } else {
+      body = OD.load.highlights === 'failed' ? `<div class="notice err" role="alert">${RD.ico('alert')}<div><strong>Highlights could not be loaded.</strong><div class="actions"><button class="btn sm" data-act="retry-highlights">${RD.ico('refresh')}Try again</button></div></div></div>`
+        : OD.highlights.length ? OD.highlights.map((h, i) => `<article class="ncard" style="--i:${i}" data-hl="${esc(h.id)}"><div class="ncard-head">${authorAv(h.author_id, h.author_name)}<div class="nm"><strong>${h.author_id === userId() ? 'Your highlight' : esc(h.author_name || 'Former member')}</strong><small>Page ${esc(h.page_number)}</small></div><button class="ibtn sm" data-act="go-hl" data-hid="${esc(h.id)}" aria-label="Go to page ${esc(h.page_number)}">${RD.ico('arrow', 'i i-sm')}</button>${canRemove(h) ? `<button class="ibtn sm" data-act="hl-del" data-hid="${esc(h.id)}" aria-label="Remove this highlight">${RD.ico('trash', 'i i-sm')}</button>` : ''}</div><p>“${esc(h.quote)}”</p></article>`).join('')
+          : '<p class="pop-empty">No highlights yet. Turn on the highlighter and select text.</p>';
+    }
+    return `<div class="notes-tabs" role="tablist">${tabs}</div><div class="notes-body">${body}</div>`;
+  }
+  function paintNotes() { const n = q('#notes'); if (!n) return; const focus = document.activeElement?.id === 'my-note'; const pos = focus ? [q('#my-note').selectionStart, q('#my-note').selectionEnd] : null; n.innerHTML = notesHTML(); if (focus) { const t = q('#my-note'); if (t) { t.focus(); try { t.setSelectionRange(pos[0], pos[1]); } catch {} } } }
+  function paintDrawer() {
+    const d = q('#drawer'); if (!d) return;
+    const list = OD.revisions;
+    d.innerHTML = `<div class="drawer-head"><h3>Revision history</h3><button class="ibtn" data-act="close-drawer" aria-label="Close">${RD.ico('close')}</button></div><div class="drawer-body">${list === null ? '<p class="pop-empty" role="status">Loading…</p>' : list === 'failed' ? `<p class="form-error" role="alert">Revisions could not be loaded. <button class="link" data-act="history">Try again</button></p>` : [...list].sort((a, b) => b.revision - a.revision).map((r, i) => `<div class="rev"><span class="t"><strong>Revision ${r.revision}${i === 0 ? ' · current' : ''}</strong><small>${esc(new Date(typeof r.updated_at === 'number' ? r.updated_at * 1000 : r.updated_at).toLocaleString())}</small></span>${i ? `<button class="btn sm ghost end" data-act="restore" data-rev="${r.revision}">Restore</button>` : ''}</div>`).join('') + `<p class="note-row" style="padding:8px">${RD.ico('info', 'i i-sm')}Restoring adds a new revision. Nothing is overwritten.</p>`}</div>`;
+    d.classList.toggle('open', OD.histOpen); q('.drawer-scrim')?.classList.toggle('open', OD.histOpen); d.setAttribute('aria-hidden', String(!OD.histOpen));
+  }
+  function updateCount() { const ta = q('#msg'), c = q('#count'), s = q('.send'); if (!ta) return; const n = ta.value.length; c.textContent = n.toLocaleString() + ' / ' + MSG_MAX.toLocaleString(); c.classList.toggle('show', n > 3200); c.classList.toggle('near', n > 3600); c.classList.toggle('over', n >= MSG_MAX); s.disabled = !ta.value.trim(); OD.draft = ta.value; }
+  function menu(open) { const t = q('#tmenu'); if (!t) return; OD.menuOpen = open; t.classList.toggle('open', open); q('#msg')?.setAttribute('aria-expanded', String(open)); }
+  function pickCitely() { const ta = q('#msg'); const base = ta.value.replace(/@\w*$/, ''); ta.value = base + (base && !/\s$/.test(base) ? ' ' : '') + '@citely '; menu(false); ta.focus(); updateCount(); }
+
+  // ---------- doing things (each action has its own failure, and its own retry key) ----------
+  async function sendMessage(retryKey) {
+    let p = retryKey && OD.pending.find(x => x.key === retryKey);
+    if (!p) {
+      const ta = q('#msg'); if (!ta) return;
+      const body = ta.value.trim(); if (!body || body.length > MSG_MAX) return;
+      p = {key: newKey(), body, at: Date.now(), state: 'sending'};
+      OD.pending.push(p); ta.value = ''; updateCount();
+    } else { p.state = 'sending'; p.error = ''; }
+    paintChat(true);
+    try {
+      const msg = await api().chat.post(OD.org, OD.id, p.key, p.body);
+      if (!live().messageOk(msg)) throw new Error('bad reply');
+      OD.pending = OD.pending.filter(x => x !== p);
+      OD.messages = cap(live().mergeMessages(OD.messages, [msg]));
+      if (TAG.test(p.body) && !OD.messages.some(m => m.reply_to === msg.id)) OD.asking.add(msg.id);
+      paintChat(true);
+    } catch (e) {
+      if (OD.id == null) return;
+      p.state = 'failed'; p.error = e?.status === 404 ? 'Not allowed' : e?.status === 422 ? 'Not sent: ' + (e.message || 'invalid message') : 'Not sent';
+      if (e?.status === 401) return;
+      paintChat(true);
+    }
+  }
+  async function retryAnswer(messageId) {
+    try { const r = await api().chat.retry(OD.org, OD.id, messageId); if (r.reply && live().messageOk(r.reply)) { OD.messages = cap(live().mergeMessages(OD.messages, [r.reply])); paintChat(false); } }
+    catch (e) { toast(e?.message || 'Citely could not answer. Try again.'); }
+  }
+  function onSelect() {
+    if (!OD.tool) return;
+    const sel = window.getSelection(), box = q('#pgtext');
+    if (!sel || sel.rangeCount === 0 || sel.isCollapsed || !box || !box.contains(sel.anchorNode) || !box.contains(sel.focusNode)) return;
+    const r = sel.getRangeAt(0), pre = document.createRange();
+    pre.selectNodeContents(box); pre.setEnd(r.startContainer, r.startOffset);
+    const start = pre.toString().length, end = start + r.toString().length;
+    const page = OD.pages.find(p => p.page === Number(box.dataset.page)); if (!page) return;
+    const quote = page.text.slice(start, end);
+    sel.removeAllRanges();
+    if (end <= start || quote.trim().length < 2) return;
+    const key = newKey();
+    void saveHighlight({client_id: key, page_number: page.page, quote, page_char_start: start, page_char_end: end, extraction_version: page.extraction_version});
+  }
+  async function saveHighlight(h) {
+    try { const saved = await api().highlights.add(OD.org, OD.id, h); if (!OD.highlights.some(x => x.id === saved.id)) OD.highlights.push(saved); paintDoc(); paintNotes(); }
+    catch (e) { toast(e?.status === 409 ? 'This page changed. Reload it and select again.' : e?.message || 'The highlight could not be saved.'); }
+  }
+  async function removeHighlight(id) {
+    const h = OD.highlights.find(x => x.id === id); if (!h || !canRemove(h)) return;
+    try { await api().highlights.remove(OD.org, id); OD.highlights = OD.highlights.filter(x => x.id !== id); paintDoc(); paintNotes(); }
+    catch (e) { toast(e?.message || 'The highlight could not be removed.'); }
+  }
+  // My note: one writer (me, in any tab), the server compares revisions. A stale revision is never overwritten: it is shown with a way to load the latest.
+  function noteInput() {
+    const ta = q('#my-note'); if (!ta) return; OD.draft = ta.value; OD.noteState = 'dirty'; OD.noteError = '';
+    const s = q('#note-saved'); if (s) { s.dataset.state = 'dirty'; s.lastChild.textContent = 'Unsaved changes'; }
+    const c = q('#note-count'); if (c) c.textContent = OD.draft.length.toLocaleString() + ' / ' + NOTE_MAX.toLocaleString();
+    clearTimeout(noteTimer); noteTimer = setTimeout(saveNote, SAVE_DELAY);
+  }
+  async function saveNote() {
+    clearTimeout(noteTimer); noteTimer = null;
+    if (OD.noteState === 'saving' || OD.draft === OD.my.content && OD.noteState !== 'error') { if (OD.noteState === 'dirty') OD.noteState = 'saved'; paintNotes(); return; }
+    const sent = OD.draft; OD.noteState = 'saving'; paintNotesStatus();
+    try {
+      const n = await api().notes.saveMine(OD.org, OD.id, sent, OD.my.revision);
+      OD.my = {revision: n.revision, content: n.content, id: n.id}; OD.noteState = OD.draft === sent ? 'saved' : 'dirty';
+      const i = OD.notes.findIndex(x => x.id === n.id); i < 0 ? OD.notes.push(n) : (OD.notes[i] = n);
+      if (OD.noteState === 'dirty') noteTimer = setTimeout(saveNote, SAVE_DELAY);
+    } catch (e) {
+      if (e?.status === 409) { OD.noteState = 'conflict'; OD.noteError = 'Your note was changed somewhere else (another tab?). Your text is still here.'; OD.conflict = e.body?.note || null; }
+      else { OD.noteState = 'error'; OD.noteError = e?.status === 404 ? 'You can no longer edit notes here.' : 'Your note could not be saved.'; }
+    }
+    paintNotes();
+  }
+  function paintNotesStatus() { const s = q('#note-saved'); if (s) { s.dataset.state = OD.noteState; s.lastChild.textContent = OD.noteState === 'saving' ? 'Saving…' : ''; } }
+  async function openHistory() {
+    OD.histOpen = true; OD.revisions = null; paintDrawer();
+    try { OD.revisions = (await api().notes.revisions(OD.org, OD.id, OD.my.id)).revisions; } catch { OD.revisions = 'failed'; }
+    paintDrawer();
+  }
+  function confirmDialog(title, text, action, label) {
+    modal(title, `<p>${esc(text)}</p><div class="row" style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px"><button class="btn" data-close>Cancel</button><button class="btn danger solid" id="od-confirm">${esc(label)}</button></div>`);
+    q('#od-confirm').onclick = async () => { q('#od-confirm').disabled = true; try { await action(); closeModal(); } catch (e) { closeModal(); toast(e?.message || 'That did not work. Try again.'); } };
+  }
+  function citeTo(mid, n) {
+    const m = OD.messages.find(x => x.id === mid), s = m?.sources?.[n - 1]; if (!s) return;
+    const page = Number(s.page) || 1;
+    OD.page = Math.min(Math.max(1, page), Math.max(1, OD.pages.length));
+    OD.cite = Number.isInteger(s.page_char_start) && Number.isInteger(s.page_char_end) ? {page: OD.page, start: s.page_char_start, end: s.page_char_end} : null;
+    OD.pane = OD.pane === 'chat' ? 'doc' : OD.pane;
+    const cols = q('.org-desk .cols'); if (cols && matchMedia('(max-width:767px)').matches) { cols.dataset.pane = 'doc'; document.querySelectorAll('.ptabs [role=tab]').forEach(b => b.setAttribute('aria-selected', String(b.dataset.pane === 'doc'))); }
+    paintDoc(); q('.page .hl.cur')?.scrollIntoView({block: 'center'});
+  }
+
+  // ---------- events ----------
+  function bind() {
+    const root = q('.org-desk'); if (!root || root.dataset.bound === String(epoch)) return; root.dataset.bound = String(epoch);
+    paintDoc(); paintNotes(); paintDrawer();
+    if (speaks()) { const el = q('#msgs'); if (el) { el.scrollTop = el.scrollHeight; el.onscroll = () => { if (atEnd(el)) { OD.unseen = 0; q('#newpill')?.classList.remove('on'); } }; } }
+    root.oninput = e => {
+      if (e.target.id === 'msg') { updateCount(); OD.client?.typing(); const v = e.target.value; menu(/(^|\s)@\w*$/.test(v) && !/@citely\s$/.test(v)); }
+      if (e.target.id === 'my-note') noteInput();
+    };
+    root.onkeydown = e => {
+      if (e.target.id === 'msg') {
+        const open = q('#tmenu')?.classList.contains('open');
+        if (open && (e.key === 'Enter' || e.key === 'Tab')) { e.preventDefault(); pickCitely(); return; }
+        if (open && e.key === 'Escape') { e.preventDefault(); menu(false); return; }
+        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); void sendMessage(); }
+      }
+      if (e.key === 'Escape' && OD.histOpen) { OD.histOpen = false; paintDrawer(); }
+    };
+    root.onmouseup = () => onSelect();
+    root.ontouchend = () => setTimeout(onSelect, 50);
+    root.onclick = e => {
+      const hl = e.target.closest('.hl[data-hid]');
+      if (hl && !OD.tool && window.getSelection()?.isCollapsed !== false) { const h = OD.highlights.find(x => x.id === hl.dataset.hid); if (h && canRemove(h)) { void removeHighlight(h.id); return; } }
+      const go = e.target.closest('[data-od-go]');
+      if (go) { goTo(go.dataset.odGo); return; }
+      const cite = e.target.closest('.cite'); if (cite) { citeTo(cite.dataset.mid, Number(cite.dataset.cite)); return; }
+      const a = e.target.closest('[data-act]'); if (!a) return;
+      const act = a.dataset.act;
+      if (act === 'send') void sendMessage();
+      else if (act === 'resend') void sendMessage(a.dataset.key);
+      else if (act === 'open-mention') { const ta = q('#msg'); ta.value += (/\S$/.test(ta.value) ? ' ' : '') + '@'; ta.focus(); menu(true); }
+      else if (act === 'pick-citely') pickCitely();
+      else if (act === 'retry-answer') void retryAnswer(a.dataset.mid);
+      else if (act === 'retry-history') void loadHistory(OD.ctl.signal, (m => () => m !== epoch)(epoch));
+      else if (act === 'retry-pages') void loadPages(OD.ctl.signal, (m => () => m !== epoch)(epoch));
+      else if (act === 'retry-notes') void loadNotes(OD.ctl.signal, (m => () => m !== epoch)(epoch));
+      else if (act === 'retry-highlights') void loadHighlights(OD.ctl.signal, (m => () => m !== epoch)(epoch));
+      else if (act === 'live-retry') OD.client?.retry();
+      else if (act === 'page') { OD.page = Math.min(Math.max(1, OD.page + Number(a.dataset.d)), Math.max(1, OD.pages.length)); OD.cite = null; paintDoc(); }
+      else if (act === 'hl-tool') { OD.tool = !OD.tool; a.setAttribute('aria-pressed', String(OD.tool)); a.className = 'chip' + (OD.tool ? ' hl-chip' : ''); a.lastChild.textContent = OD.tool ? 'Highlighting · select text' : 'Highlighter'; q('.page')?.classList.toggle('hl-on', OD.tool); }
+      else if (act === 'notes-tab') { OD.tab = a.dataset.tab; paintNotes(); }
+      else if (act === 'pane') { OD.pane = a.dataset.pane; q('.org-desk .cols').dataset.pane = OD.pane; document.querySelectorAll('.ptabs [role=tab]').forEach(b => b.setAttribute('aria-selected', String(b === a))); }
+      else if (act === 'jump') { const m = q('#msgs'); m.scrollTop = m.scrollHeight; q('#newpill').classList.remove('on'); OD.unseen = 0; }
+      else if (act === 'focus-chat') q('#msg')?.focus();
+      else if (act === 'go-hl') { const h = OD.highlights.find(x => x.id === a.dataset.hid); if (h) { OD.page = h.page_number; OD.cite = null; OD.pane = 'doc'; paintDoc(); } }
+      else if (act === 'hl-del') void removeHighlight(a.dataset.hid);
+      else if (act === 'history') void openHistory();
+      else if (act === 'close-drawer') { OD.histOpen = false; paintDrawer(); }
+      else if (act === 'restore') { const r = OD.revisions.find(x => x.revision === Number(a.dataset.rev)); if (r) { OD.draft = r.content; OD.histOpen = false; paintDrawer(); OD.noteState = 'dirty'; void saveNote(); } }
+      else if (act === 'note-retry') void saveNote();
+      else if (act === 'note-reload') { const n = OD.conflict; if (n) { OD.my = {revision: n.revision, content: n.content, id: n.id}; OD.draft = n.content; } else { OD.my = {revision: 0, content: '', id: null}; } OD.noteState = 'saved'; OD.noteError = ''; void loadNotes(OD.ctl.signal, (m => () => m !== epoch)(epoch)); paintNotes(); }
+      else if (act === 'note-delete') { const id = a.dataset.noteId, n = OD.notes.find(x => x.id === id); confirmDialog('Delete this note for everyone?', `The note and its revision history will be removed from ${curOrg().name}. This can’t be undone.`, async () => { await api().notes.remove(OD.org, OD.id, id); OD.notes = OD.notes.filter(x => x.id !== id); paintNotes(); toast('Note deleted'); }, 'Delete note'); void n; }
+    };
+    on(document, 'selectionchange', () => {});
+  }
+  function goTo(where) {
+    leave(true); ORG.reading = null; ORG.readText = null;
+    if (where === 'settings') { ORG.ui.view = 'settings'; ORG.view = 'general'; } else ORG.ui.view = where;
+    render(); void orgLoadLibrary({loading: false}).then(render);
+  }
+  function refresh() { paintConn(); paintPresence(); const m = q('#meter'); if (m) m.innerHTML = meterChip(); paintBanner(); }
+
+  const mounted = () => document.querySelector('.org-desk')?.dataset.epoch === String(epoch);
+  window.OrgDesk = {open, leave, html, bind, active, refresh, mounted, state: OD, paintBanner};
+})();

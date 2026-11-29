@@ -17,7 +17,7 @@ import json
 import structlog
 
 from APP import db
-from APP.accounts import catalog
+from APP.accounts import avatars, catalog
 
 logger = structlog.get_logger("catalog")
 
@@ -191,6 +191,11 @@ def write_profile(user_id: str, profile, expected_revision: int, conn=None) -> i
     """Saves the profile if it is still at `expected_revision` (0 = never saved); returns the new revision, or None when stale."""
     if not isinstance(profile, dict):
         raise ProfileError("A profile is an object.")
+    if "avatar" in profile:                                    # settings, not an image: only what the picker can produce
+        try:
+            profile = {**profile, "avatar": avatars.clean_avatar(profile["avatar"])}
+        except avatars.AvatarError as exc:
+            raise ProfileError(str(exc)) from None
     text = json.dumps(profile)
     if len(text) > MAX_PROFILE_BYTES:
         raise ProfileError("That profile is too large.")

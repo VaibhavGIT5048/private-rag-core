@@ -48,7 +48,8 @@ async def _answer(send: Send, status: int, detail: str, headers: list[tuple[byte
 class DevKeyGate:
     """Dev only (DEV_API_KEY set): refuses a request without the secret X-Dev-Key header, whatever its
     path. A second layer behind Caddy's lock (deploy/oracle/site-block.sh), so the lock never depends on
-    Caddy and this API reading a path alike. Only the exact /health and /ready stay open."""
+    Caddy and this API reading a path alike. The exact /health and /ready are open. The organization
+    socket authenticates its upgrade with a session-bound ticket."""
 
     def __init__(self, app, *, key: Callable[[], str]):
         self.app, self.key = app, key
@@ -57,6 +58,9 @@ class DevKeyGate:
         secret = self.key()
         kind = scope["type"]
         if not secret or kind == "lifespan" or (kind == "http" and (scope["method"] == "OPTIONS" or scope["path"] in UNLIMITED_PATHS)):
+            return await self.app(scope, receive, send)
+        if (kind == "websocket" and scope["path"] == "/ws/orgs"
+                and scope.get("raw_path", b"/ws/orgs") == b"/ws/orgs" and not scope.get("query_string")):
             return await self.app(scope, receive, send)
         given = dict(scope.get("headers") or []).get(b"x-dev-key", b"")
         if not hmac.compare_digest(given, secret.encode()):

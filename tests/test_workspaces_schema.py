@@ -302,11 +302,14 @@ class ServiceModeIsEnteredOnlyWhereAllowed(unittest.TestCase):
                "switch_set", "switch_rows",     # the kill switches: switch_set is the only writer of platform_switches
                "key_record", "key_rotation_rows", "alert_mark",     # the key rotation dates (the only writer is key_record), and the claim of an hourly alert (the only writer of alert_marks besides budget_move)
                "create_org", "rename_org", "transition_org", "org_seats",     # personal organizations (Story A): the organization's state and memberships are gated tables, moved only by these
-               "membership_join", "_membership_end", "membership_set_role",
+               "membership_join", "_membership_end", "membership_set_role", "org_post_message", "org_add_highlight", "org_delete_highlight", "org_save_note", "org_delete_note", "org_save_reply", "org_create_export", "org_export_move", "org_exports_cancel", "org_exports_due", "org_export_data", "org_touch_upload", "org_keep", "org_warning_candidates", "org_claim_warning", "org_record_warning",
                "resource_uploader", "issue_invitation", "accept_invitation", "revoke_invitation", "decline_invitation", "resend_invitation", "org_invitations", "my_invitations",     # invitations: a gated table
                "record_document_view", "org_library", "my_workspaces", "org_members", "org_name", "orgs_due_for_purge", "purge_org", "purge_owned_orgs",     # the library, last viewed, and the purge (Story A)
                "workspace_summary",     # T3.2.5: a read-only join of one workspace's id, name, kind and plan name for GET /workspace/allowance, after the route authorized the request in that workspace
                "reserve_storage",
+               "org_set_icon",       # the owner's choice of organization icon: the only writer of workspaces.org_icon, owner and open organization checked inside
+               "org_icon", "org_logo_versions", "invitation_logo_org",     # read-only: the icon after the route authorized a member, the sweep of logo files, and an invitee's own invitation logo
+               "org_inactivity_notice",     # read-only: whether the current warning was accepted and its deadline, after the route authorized a member
                "workspace_holdings"}  # workspace_holdings (T3.2.6b1): a read-only count of a workspace's documents, pages and live upload jobs; the jobs are private to each member, so the count needs service mode; two numbers come out. reserve_storage (T3.2.6): creates a team's storage row, which no member's own id names; the other storage moves run under the workspace rules. The ledger (T3.2.2); the one state mover, _ledger_move, runs inside their transactions; workspace_state reads workspaces.state (T3.2.4)
 
     def test_only_the_allow_listed_functions_enter_service_mode_inside_a_transaction(self):
@@ -328,7 +331,7 @@ class ServiceModeIsEnteredOnlyWhereAllowed(unittest.TestCase):
             if path.name == "db.py":
                 continue
             text = path.read_text()
-            self.assertNotRegex(text, r"(INSERT INTO|UPDATE|DELETE FROM)\s+(workspaces|memberships|plans|entitlements|workspace_plans|model_rates|ledger_entries|platform_budget|platform_switches|key_rotations|alert_marks|org_invitations|document_views)\b", str(path))
+            self.assertNotRegex(text, r"(INSERT INTO|UPDATE|DELETE FROM)\s+(workspaces|memberships|plans|entitlements|workspace_plans|model_rates|ledger_entries|platform_budget|platform_switches|key_rotations|alert_marks|org_invitations|document_views|org_messages|org_highlights|org_note_revisions)\b", str(path))
 
 
 if __name__ == "__main__":

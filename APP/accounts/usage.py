@@ -195,7 +195,7 @@ paid = paid_work.mark
 
 
 def snapshot(user) -> dict:
-    """Compatibility reply for older tabs, using today's plan and ledger."""
+    """Compatibility reply for older tabs, using the current plan and ledger."""
     from APP.accounts import allowance, entitlements
     from APP.ai import credits
     from APP.rag import originals
@@ -206,14 +206,15 @@ def snapshot(user) -> dict:
     cap = values["storage_mb"] * 1024 * 1024
     storage = {"used_bytes": used, "reserved_bytes": reserved, "limit_bytes": cap,
                "remaining_bytes": max(0, cap - used - reserved), "enabled": originals.ORIGINALS_ENABLED}
-    if values["credits_per_day"] == entitlements.KEYS["credits_per_day"].max:
+    short_key = allowance.SHORT_CREDIT_PLAN_KEY
+    if values[short_key] == entitlements.KEYS[short_key].max:
         return {"limited": False, "storage": storage}
     windows = allowance.windows()
-    day = db.ledger_balance(workspace, windows["day_start"])
+    short_window = db.ledger_balance(workspace, windows["five_hour_start"])
     week = db.ledger_balance(workspace, windows["week_start"])
     held = db.workspace_holdings(workspace)["documents"]
     uploads = db.ledger_balance(workspace, windows["day_start"], feature=UPLOAD)["units"]
-    available = min(values["credits_per_day"] - day["credits"], values["credits_per_week"] - week["credits"])
+    available = min(values[short_key] - short_window["credits"], values["credits_per_week"] - week["credits"])
     upload_left = min(values["uploads"] - held, values["uploads_per_day"] - uploads)
     shared_questions = shared_uploads = False
     if is_limited(user):
@@ -229,7 +230,7 @@ def snapshot(user) -> dict:
     return {
         "limited": True, "period": "daily", "storage": storage,
         "max_upload_mb": values["max_upload_mb"], "max_pages": values["max_pages_per_document"],
-        "questions": {"used": max(0, -(-day["credits"] // average)), "limit": max(1, values["credits_per_day"] // average),
+        "questions": {"used": max(0, -(-short_window["credits"] // average)), "limit": max(1, values[short_key] // average),
                       "remaining": max(1, available // average) if available >= credits.FLOOR else 0,
                       "daily_exhausted": shared_questions},
         "uploads": {"used": held, "limit": values["uploads"], "remaining": max(0, upload_left), "daily_exhausted": shared_uploads},

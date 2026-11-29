@@ -5,28 +5,38 @@ goes through the one permission check (`authorized_org`): a refusal is a 404, th
 moves themselves are in APP/db.py; a refused move answers its stable `code` with the status below."""
 from __future__ import annotations
 
+import time
+import unicodedata
+from datetime import datetime, timezone
 from typing import Literal
 
+import jwt
+import redis
 import structlog
-from fastapi import APIRouter, Depends, Path
-from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, StrictStr
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Path, Query, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
 
-from APP import db
-from APP.accounts import authz
+from APP import db, org_answers, org_live
+from APP.accounts import authz, avatars, org_exports, org_logos
 from APP.accounts.authz import authorized_org
 from APP.auth import email as mail, email_templates as templates, get_current_user
+from APP.auth.service import session_token
 from APP.ops import metrics, throttle
+from APP.rag.evidence import codepoint_offset
+from APP.schemas import BoundingBox
 
 router = APIRouter(tags=["organizations"])
 log = structlog.get_logger("rag_api")
 OrgId = Path(pattern=r"^[^\x00]{1,64}$")
+DocId = Path(pattern=r"^[^\x00]{1,64}$")
 STATUS = {"name_invalid": 422, "email_invalid": 422, "bad_role": 422, "bad_action": 400, "not_approved": 403, "already_owner": 409,
           "already_member": 409, "already_invited": 409, "org_full": 409, "last_owner": 409, "closed": 404, "unavailable": 409,
           "not_found": 404, "too_many": 429, "used": 409, "revoked": 409, "expired": 410, "wrong_email": 403, "email_unverified": 403,
-          "not_allowed": 403, "not_closed": 409, "owns_organization": 409, "unlock_limit": 403}
+          "not_allowed": 403, "not_closed": 409, "owns_organization": 409, "unlock_limit": 403, "id_reused": 409, "export_active": 409}
 ROLE_LABEL = {"owner": "owner", "content_manager": "editor", "member": "reader"}
-LOCKS = ("list_documents", "upload", "delete_document", "organize", "manage_members", "manage_workspace", "view_activity", "ask", "leave_organization")
+LOCKS = ("list_documents", "upload", "delete_document", "organize", "manage_members", "manage_workspace", "view_activity", "ask", "leave_organization", "chat_read", "chat_post")
 OWNER_ONLY = {"manage_members": "Only the owner can do this.", "manage_workspace": "Only the owner can do this.",
               "view_activity": "Only the owner can see this."}
 RATES = {"create": "5/hour", "invite": "20/hour", "answer": "30/hour", "name": "30/hour"}
@@ -61,6 +71,37 @@ class RefBody(Body):
     id: StrictStr = Field(max_length=64, pattern=r"^[^\x00]+$")
 
 
+class MessageBody(Body):
+    client_message_id: StrictStr = Field(pattern=r"^[A-Za-z0-9_-]{8,64}$")
+    body: StrictStr = Field(max_length=4000)
+
+    @field_validator("body")
+    @classmethod
+    def plain_text(cls, value: str) -> str:
+        if not value.strip() or any(c not in "\n\t\r" and unicodedata.category(c) in {"Cc", "Cf"} for c in value):
+            raise ValueError("Enter a message in plain text.")
+        return value.strip()
+
+
+class SharedNoteBody(Body):
+    content: StrictStr = Field(max_length=20_000, pattern=r"^[^\x00]*$")
+    expected_revision: int = Field(ge=0, le=2**63 - 1, strict=True)
+
+
+class HighlightBoundingBox(BoundingBox):
+    model_config = ConfigDict(allow_inf_nan=False, extra="forbid")
+
+
+class HighlightBody(Body):
+    client_id: StrictStr = Field(pattern=r"^[A-Za-z0-9_-]{8,64}$")
+    page_number: int = Field(ge=1)
+    quote: StrictStr = Field(min_length=2, max_length=20_000)
+    page_char_start: int = Field(ge=0)
+    page_char_end: int = Field(ge=0)
+    extraction_version: StrictStr = Field(min_length=1, max_length=100)
+    bounding_boxes: list[HighlightBoundingBox] | None = Field(default=None, max_length=500)
+
+
 def refuse(error: db.OrgError) -> JSONResponse:
     return JSONResponse(status_code=STATUS.get(error.code, 400), content={"detail": str(error), "code": error.code})
 
@@ -78,7 +119,7 @@ def lock_reason(role: str, action: str, allowed: bool) -> str | None:
     if action in OWNER_ONLY:
         return OWNER_ONLY[action]
     return {"upload": "Only editors and the owner can upload.", "delete_document": "Only the owner can delete files.",
-            "organize": "Only editors and the owner can arrange files."}.get(action, "You do not have access to this.")
+            "organize": "Only editors and the owner can arrange files.", "chat_post": "Only editors and the owner can post messages."}.get(action, "You do not have access to this.")
 
 
 def actions_for(user_id: str, workspace_id: str, role: str) -> dict:
@@ -122,7 +163,7 @@ def my_workspaces(current_user=Depends(get_current_user)) -> dict:
                    "actions": actions_for(uid, uid, "owner")}]
     for org in db.my_workspaces(uid):
         workspaces.append({"id": org["id"], "name": org["name"], "kind": "org", "role": ROLE_LABEL[org["role"]], "state": org["state"],
-                           "actions": actions_for(uid, org["id"], org["role"])})
+                           "icon": org["icon"], "actions": actions_for(uid, org["id"], org["role"])})
     return {"workspaces": workspaces, "invitations": [{**i, "expires_at": iso(i["expires_at"])} for i in db.my_invitations(uid)]}
 
 
@@ -155,6 +196,90 @@ def rename_organization(body: NameBody, org_id: str = OrgId, current_user=Depend
     except db.OrgError as error:
         return refuse(error)
     return {"name": body.name.strip()}
+
+
+class IconBody(BaseModel):
+    model_config = ConfigDict(extra="allow")      # extra keys are kept only so the validator can refuse them by name
+
+
+_LOGO_HEADERS = {"X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=300", "Content-Disposition": "inline"}
+
+
+def _drop_old_logo(org_id: str, previous: dict, keep: str | None = None) -> None:
+    if previous.get("kind") == "photo":
+        org_logos.remove(org_id, keep=keep)
+
+
+@router.put("/orgs/{org_id}/icon", dependencies=[Depends(authorized_org("manage_workspace"))])
+def set_organization_icon(body: IconBody, org_id: str = OrgId, current_user=Depends(get_current_user)):
+    """An icon on a colour, or initials on a colour. Choosing one replaces an uploaded logo (its file is deleted)."""
+    try:
+        icon = avatars.clean_org_icon(body.model_dump())
+    except avatars.AvatarError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from None
+    try:
+        _drop_old_logo(org_id, db.org_set_icon(org_id, current_user["id"], icon))
+    except db.OrgError as error:
+        return refuse(error)
+    return {"icon": icon}
+
+
+@router.post("/orgs/{org_id}/icon/logo", dependencies=[Depends(authorized_org("manage_workspace"))])
+async def upload_organization_logo(request: Request, org_id: str = OrgId, current_user=Depends(get_current_user)):
+    """The logo is the raw image as the request body: checked by its bytes, re-encoded, stored under a new address."""
+    if (slow := too_fast(RATES["name"], "org-logo", current_user["id"])) is not None:
+        return slow
+    if request.headers.get("content-type", "").split(";")[0].strip().lower() not in org_logos.ALLOWED_TYPES:
+        raise HTTPException(status_code=415, detail="Use a PNG, JPEG or WebP image.")
+    data = await request.body()
+    try:
+        png = org_logos.process(data)
+    except org_logos.LogoError as error:
+        raise HTTPException(status_code=error.status, detail=str(error)) from None
+    version = org_logos.store(org_id, png)
+    icon = {"kind": "photo", "v": version}
+    try:
+        previous = db.org_set_icon(org_id, current_user["id"], icon)
+    except db.OrgError as error:
+        (org_logos.path_for(org_id, version)).unlink(missing_ok=True)      # the upload was refused: the file just written is not pointed to
+        return refuse(error)
+    _drop_old_logo(org_id, previous, keep=version)
+    return {"icon": icon}
+
+
+@router.delete("/orgs/{org_id}/icon/logo", dependencies=[Depends(authorized_org("manage_workspace"))])
+def remove_organization_logo(org_id: str = OrgId, current_user=Depends(get_current_user)):
+    try:
+        previous = db.org_set_icon(org_id, current_user["id"], dict(db.DEFAULT_ORG_ICON))
+    except db.OrgError as error:
+        return refuse(error)
+    _drop_old_logo(org_id, previous)
+    return {"icon": dict(db.DEFAULT_ORG_ICON)}
+
+
+def _logo_file(org_id: str, version: str | None) -> FileResponse:
+    try:
+        file = org_logos.path_for(org_id, version or "0" * 16)
+    except org_logos.LogoError:
+        raise HTTPException(status_code=404, detail="Not found") from None
+    if not version or not file.is_file():
+        raise HTTPException(status_code=404, detail="Not found")
+    return FileResponse(file, media_type="image/png", headers=_LOGO_HEADERS)
+
+
+@router.get("/orgs/{org_id}/icon/logo", dependencies=[Depends(authorized_org("list_documents"))])
+def organization_logo(org_id: str = OrgId):
+    icon = db.org_icon(org_id)
+    return _logo_file(org_id, icon.get("v") if icon.get("kind") == "photo" else None)
+
+
+@router.get("/me/invitations/{invitation_id}/logo")
+def invitation_logo(invitation_id: str = Path(pattern=r"^[A-Za-z0-9_-]{1,64}$"), current_user=Depends(get_current_user)):
+    """The logo of the organization that invited this person, shown on their invitation (and only to them)."""
+    found = db.invitation_logo_org(current_user["id"], invitation_id)
+    if found is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    return _logo_file(*found)
 
 
 @router.delete("/orgs/{org_id}", dependencies=[Depends(authorized_org("manage_workspace"))])
@@ -268,9 +393,204 @@ def _documents(org_id: str, with_activity: bool) -> dict:
 @router.get("/orgs/{org_id}/library", dependencies=[Depends(authorized_org("list_documents"))])
 def library(org_id: str = OrgId, current_user=Depends(get_current_user)) -> dict:
     owner = authz.authorize(current_user["id"], "view_activity", tenant_id=org_id, record=False).allowed
-    return _documents(org_id, owner)                    # last viewed goes to the owner only
+    body = _documents(org_id, owner)                    # last viewed goes to the owner only
+    notice = db.org_inactivity_notice(org_id, time.time())
+    if notice:                                          # every member sees the warning; only the owner gets Keep, Export and Delete now
+        body["inactivity"] = {"deadline": datetime.fromtimestamp(notice["deadline"], timezone.utc).isoformat(), "controls": owner}
+    return body
 
 
 @router.get("/orgs/{org_id}/activity", dependencies=[Depends(authorized_org("view_activity"))])
 def activity(org_id: str = OrgId) -> dict:
     return _documents(org_id, True)
+
+
+
+@router.get("/orgs/{org_id}/documents/{doc_id}/chat", dependencies=[Depends(authorized_org("chat_read"))])
+def document_chat(org_id: str = OrgId, doc_id: str = DocId, after: int | None = Query(None, ge=0, le=2**63 - 1),
+                  limit: int = Query(100, ge=1, le=100), current_user=Depends(get_current_user)):
+    try:
+        return db.org_chat_history(org_id, doc_id, current_user["id"], after, limit)
+    except db.OrgError as error:
+        return refuse(error)
+
+
+@router.post("/orgs/{org_id}/documents/{doc_id}/chat/messages", status_code=201,
+             dependencies=[Depends(authorized_org("chat_post"))])
+def post_document_message(body: MessageBody, request: Request, org_id: str = OrgId, doc_id: str = DocId,
+                          current_user=Depends(get_current_user)):
+    try:
+        message, created = db.org_post_message(org_id, doc_id, current_user["id"], body.client_message_id, body.body)
+    except db.OrgError as error:
+        return refuse(error)
+    if created:
+        org_live.publish_message(org_id, doc_id, message)
+        if org_answers.question_text(body.body) is not None:
+            org_answers.respond(request, org_id, doc_id, current_user, message["id"])
+    return JSONResponse(status_code=201 if created else 200, content=jsonable_encoder(message))
+
+
+
+@router.post("/orgs/{org_id}/documents/{doc_id}/live-ticket", dependencies=[Depends(authorized_org("read_document"))])
+def document_live_ticket(request: Request, org_id: str = OrgId, doc_id: str = DocId, current_user=Depends(get_current_user)):
+    actor = current_user["id"]
+    with db.as_tenant(org_id, actor):
+        if db.get_document(doc_id, actor) is None:
+            return JSONResponse(status_code=404, content={"detail": "Not found"})
+    token = session_token(request)
+    if token is None:
+        return JSONResponse(status_code=401, content={"detail": "Session not available"})
+    try:
+        if (slow := too_fast("30/minute", "org-live-ticket", actor)) is not None:
+            return slow
+        ticket = org_live.issue_ticket(token, org_id, doc_id)
+    except jwt.PyJWTError:
+        return JSONResponse(status_code=401, content={"detail": "Session not available"})
+    except redis.RedisError:
+        return JSONResponse(status_code=503, content={"detail": "Live updates unavailable"})
+    return JSONResponse(content={"ticket": ticket, "expires_in": org_live.TICKET_SECONDS},
+                        headers={"Cache-Control": "no-store"})
+
+
+
+@router.get("/orgs/{org_id}/documents/{doc_id}/highlights", dependencies=[Depends(authorized_org("read_document"))])
+def list_document_highlights(org_id: str = OrgId, doc_id: str = DocId, current_user=Depends(get_current_user)):
+    try:
+        return {"highlights": db.org_highlights(org_id, doc_id, current_user["id"])}
+    except db.OrgError as error:
+        return refuse(error)
+
+
+@router.post("/orgs/{org_id}/documents/{doc_id}/highlights", status_code=201,
+             dependencies=[Depends(authorized_org("read_document"))])
+def add_document_highlight(body: HighlightBody, request: Request, org_id: str = OrgId, doc_id: str = DocId,
+                           current_user=Depends(get_current_user)):
+    from APP.main import get_service
+
+    actor = current_user["id"]
+    with db.as_tenant(org_id, actor):
+        if db.get_document(doc_id, actor) is None:
+            raise HTTPException(404, "Not found")
+        pages = get_service(request).get_document_pages(doc_id, actor) or []
+    page = next((p for p in pages if p["page"] == body.page_number), None)
+    if page is None or page["extraction_version"] != body.extraction_version:
+        raise HTTPException(409, "The document extraction changed. Reload the page before highlighting.")
+    start = codepoint_offset(page["text"], body.page_char_start)
+    end = codepoint_offset(page["text"], body.page_char_end)
+    if start is None or end is None or start >= end or page["text"][start:end] != body.quote:
+        raise HTTPException(422, "Highlight range and quote must match the exact page text (UTF-16 offsets).")
+    try:
+        highlight, created = db.org_add_highlight(org_id, doc_id, actor, body.client_id, body.model_dump(exclude={"client_id"}))
+    except db.OrgError as error:
+        return refuse(error)
+    if created:
+        org_live.publish_event(org_id, doc_id, {"t": "highlight", "highlight": highlight})
+    return JSONResponse(status_code=201 if created else 200, content=jsonable_encoder(highlight))
+
+
+@router.delete("/orgs/{org_id}/highlights/{highlight_id}", dependencies=[Depends(authorized_org("read_document"))])
+def remove_document_highlight(org_id: str = OrgId, highlight_id: str = Path(pattern=r"^[^\x00]{1,64}$"),
+                              current_user=Depends(get_current_user)):
+    try:
+        doc_id = db.org_delete_highlight(org_id, highlight_id, current_user["id"])
+    except db.OrgError as error:
+        return refuse(error)
+    org_live.publish_event(org_id, doc_id, {"t": "highlight_deleted", "id": highlight_id})
+    return {"deleted": True}
+
+
+
+@router.get("/orgs/{org_id}/documents/{doc_id}/notes", dependencies=[Depends(authorized_org("chat_read"))])
+def list_document_notes(org_id: str = OrgId, doc_id: str = DocId, current_user=Depends(get_current_user)):
+    try:
+        return {"notes": db.org_notes(org_id, doc_id, current_user["id"])}
+    except db.OrgError as error:
+        return refuse(error)
+
+
+@router.get("/orgs/{org_id}/documents/{doc_id}/notes/{note_id}/revisions", dependencies=[Depends(authorized_org("chat_read"))])
+def list_note_revisions(org_id: str = OrgId, doc_id: str = DocId, note_id: str = Path(pattern=r"^[^\x00]{1,64}$"),
+                        current_user=Depends(get_current_user)):
+    try:
+        return {"revisions": db.org_notes(org_id, doc_id, current_user["id"], note_id)}
+    except db.OrgError as error:
+        return refuse(error)
+
+
+@router.put("/orgs/{org_id}/documents/{doc_id}/notes/mine", dependencies=[Depends(authorized_org("chat_post"))])
+def save_my_note(body: SharedNoteBody, org_id: str = OrgId, doc_id: str = DocId, current_user=Depends(get_current_user)):
+    try:
+        note, result = db.org_save_note(org_id, doc_id, current_user["id"], body.content, body.expected_revision)
+    except db.OrgError as error:
+        return refuse(error)
+    if result == "conflict":
+        return JSONResponse(status_code=409, content=jsonable_encoder({"code": "revision_conflict", "note": note}))
+    if result == "saved":
+        org_live.publish_event(org_id, doc_id, {"t": "note", "note": note})
+    return note
+
+
+@router.delete("/orgs/{org_id}/documents/{doc_id}/notes/{note_id}", dependencies=[Depends(authorized_org("manage_workspace"))])
+def delete_document_note(org_id: str = OrgId, doc_id: str = DocId, note_id: str = Path(pattern=r"^[^\x00]{1,64}$"),
+                         current_user=Depends(get_current_user)):
+    try:
+        db.org_delete_note(org_id, doc_id, note_id, current_user["id"])
+    except db.OrgError as error:
+        return refuse(error)
+    org_live.publish_event(org_id, doc_id, {"t": "note_deleted", "id": note_id})
+    return {"deleted": True}
+
+
+
+@router.post("/orgs/{org_id}/documents/{doc_id}/chat/messages/{message_id}/retry",
+             dependencies=[Depends(authorized_org("chat_post"))])
+def retry_document_answer(request: Request, org_id: str = OrgId, doc_id: str = DocId,
+                          message_id: str = Path(pattern=r"^[^\x00]{1,64}$"), current_user=Depends(get_current_user)):
+    try:
+        reply = org_answers.respond(request, org_id, doc_id, current_user, message_id, retry=True)
+    except db.OrgError as error:
+        return refuse(error)
+    return {"reply": reply}
+
+
+
+class ExportBody(Body):
+    client_id: StrictStr = Field(pattern=r"^[A-Za-z0-9_-]{8,64}$")
+
+
+@router.post("/orgs/{org_id}/exports", status_code=202, dependencies=[Depends(authorized_org("export"))])
+def create_organization_export(body: ExportBody, tasks: BackgroundTasks, org_id: str = OrgId, current_user=Depends(get_current_user)):
+    try:
+        export, created = db.org_create_export(org_id, current_user["id"], body.client_id)
+    except db.OrgError as error:
+        return refuse(error)
+    if created:
+        tasks.add_task(org_exports.build, export)
+    return org_exports.public(export)
+
+
+@router.get("/exports")
+def my_organization_exports(current_user=Depends(get_current_user)):
+    return {"exports": [org_exports.public(export) for export in db.org_export_rows(current_user["id"])]}
+
+
+@router.get("/exports/{export_id}/download")
+def download_organization_export(export_id: str = Path(pattern=r"^[^\x00]{1,64}$"), current_user=Depends(get_current_user)):
+    rows = db.org_export_rows(current_user["id"], export_id)
+    if not rows or org_exports.public(rows[0])["status"] != "ready":
+        raise HTTPException(404, "Not found")
+    path = org_exports.export_path(rows[0]["id"])
+    if not path.is_file():
+        raise HTTPException(404, "Not found")
+    return FileResponse(path, media_type="application/zip", filename="citely-organization.zip",
+                        headers={"Cache-Control": "private, no-store"})
+
+
+
+@router.post("/orgs/{org_id}/keep", dependencies=[Depends(authorized_org("manage_workspace"))])
+def keep_organization(org_id: str = OrgId, current_user=Depends(get_current_user)):
+    try:
+        db.org_keep(org_id, current_user["id"])
+    except db.OrgError as error:
+        return refuse(error)
+    return {"kept": True}

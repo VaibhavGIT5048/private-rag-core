@@ -24,12 +24,13 @@ from APP.auth import get_current_user
 
 ROLES = ("owner", "admin", "content_manager", "member")
 ACTIONS = ("list_documents", "read_document", "download_original", "read_citation_passage", "ask", "use_private_chat",
-           "upload", "delete_document", "organize", "export", "manage_members", "manage_workspace", "view_activity", "leave_organization")
+           "upload", "delete_document", "organize", "export", "manage_members", "manage_workspace", "view_activity", "leave_organization",
+           "chat_read", "chat_post")
 
 # role -> what it may do. The one place that says so; the tests are driven by it.
 _MEMBER = {"list_documents", "ask", "read_citation_passage", "use_private_chat"}                      # chat-only by default
 _CONTENT_MANAGER = _MEMBER | {"read_document", "download_original", "upload", "delete_document", "organize"}   # organize: folders, collections, placement, categories
-_PERSONAL = set(ACTIONS) - {"leave_organization"}          # leaving belongs to organizations only
+_PERSONAL = set(ACTIONS) - {"leave_organization", "chat_read", "chat_post"}
 _ADMIN = _PERSONAL - {"manage_workspace"}
 CAPABILITIES: dict[str, set[str]] = {
     "owner": _PERSONAL,
@@ -46,7 +47,7 @@ CAPABILITIES: dict[str, set[str]] = {
 _ORG_READER = {"list_documents", "read_document", "download_original", "read_citation_passage", "leave_organization"}
 ORG_CAPABILITIES: dict[str, set[str]] = {
     "owner": set(ACTIONS) - {"ask", "use_private_chat"},
-    "content_manager": _ORG_READER | {"upload", "organize", "delete_document"},
+    "content_manager": _ORG_READER | {"upload", "organize", "delete_document", "chat_read", "chat_post"},
     "member": _ORG_READER,
 }
 

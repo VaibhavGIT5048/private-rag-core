@@ -65,7 +65,7 @@ export function PasswordField({
           type="button"
           aria-label={(show ? "Hide " : "Show ") + label.toLowerCase()}
           aria-pressed={show}
-          onClick={() => setShow(!show)}
+          onClick={() => { buddyAsk(show ? "privacy" : "peek"); setShow(!show); }}
         >
           <svg
             viewBox="0 0 24 24"
@@ -83,6 +83,9 @@ export function PasswordField({
     </div>
   );
 }
+// The buddy in the sign-in panel is told what happened; it never reads or touches the form.
+const buddyAsk = (mode: string, say?: string) => { if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("citely-buddy", { detail: { mode, say } })); };
+
 /** Live checklist under a new password. The server applies the same rules
  *  (and also rejects the most common passwords). */
 export function PasswordChecklist({ password, email = "" }: { password: string; email?: string }) {
@@ -181,13 +184,13 @@ export function CodeStep({ challenge, onDone, onCancel }: {
   return (
     <div className="code-step">
       <span className="tiny-label form-eyebrow">CONFIRM IT&rsquo;S YOU.</span>
-      <h2>Check your inbox.</h2>
+      <h2>Enter your code.</h2>
       <p className="auth-subtitle">Enter the 6-digit code we sent to <strong>{sentTo}</strong>.</p>
       <form onSubmit={submit}>
         <fieldset disabled={busy}>
           <div className="field">
             <label htmlFor="login-code">Sign-in code</label>
-            <input id="login-code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} required autoFocus
+            <input id="login-code" className="otp-input" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} required autoFocus
               value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))} />
           </div>
           <label className="trust-check">
@@ -196,15 +199,15 @@ export function CodeStep({ challenge, onDone, onCancel }: {
           </label>
           <p className="notice">Don&rsquo;t tick this on a shared or public computer. No email yet? Check your spam folder.</p>
           <button type="submit" className="btn primary submit-button" disabled={code.length !== 6}>
-            {busy ? "Please wait…" : "Verify and sign in"} <span>↗</span>
+            {busy ? "Please wait…" : "Verify"} <span>↗</span>
           </button>
         </fieldset>
       </form>
       <ErrorMessage error={error} />
       <button className="switch-mode" disabled={busy || cooldown > 0} onClick={resend} aria-live="polite">
-        {cooldown ? "Resend in " + cooldown + "s" : "Resend code"}
+        {cooldown ? "Send a new code in " + cooldown + "s" : "Send a new code"}
       </button>
-      <button className="switch-mode" disabled={busy} onClick={onCancel}>Use a different account</button>
+      <button className="switch-mode" disabled={busy} onClick={onCancel}>Use another account</button>
     </div>
   );
 }
@@ -213,7 +216,32 @@ export function CodeStep({ challenge, onDone, onCancel }: {
  *  the address fragment and removed from the address at once. Looking at the page uses nothing and signs nobody in;
  *  choosing a password uses the link and creates the account, and nobody is signed in by that either: the person goes
  *  on to the normal sign-in (password, then the code emailed to them). */
+/** The sign-in page's frame (the coral panel with the buddy, the back link, the foot) around the account pages: complete sign-up, forgot and reset password, review. */
+function AuthFrame({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="auth-page">
+      <div className="auth-shell">
+        <Editorial />
+        <section className="auth-main">
+          <div className="auth-top">
+            <Link href="/" className="back-link">← Back to Citely</Link>
+            <ThemeButton />
+          </div>
+          <div className="auth-form-wrap framed">{children}</div>
+          <footer className="auth-foot">
+            <span>Citely · Grounded answers, cited.</span>
+            <Link href="/#faq">Have a question? ↗</Link>
+          </footer>
+        </section>
+      </div>
+    </div>
+  );
+}
+
 export function SignupLinkPage() {
+  return <AuthFrame><SignupLinkBody /></AuthFrame>;
+}
+function SignupLinkBody() {
   const [view, setView] = useState<"loading" | "invalid" | "ready" | "done">("loading"),
     [email, setEmail] = useState(""),
     [password, setPassword] = useState(""),
@@ -343,7 +371,8 @@ export function SignIn() {
       sessionStorage.removeItem(SIGNIN_NOTICE_KEY);
     } catch { /* private browsing */ }
   }, []);
-  const arrive = (session: Session) => { setSession(session); router.push(landingFor(session)); };
+  const arrive = (session: Session) => { buddyAsk("cheer", "Welcome back!"); setSession(session); router.push(landingFor(session)); };
+  useEffect(() => { if (error) buddyAsk("sad", "That didn’t work."); }, [error]);
   const waitForServer = useServer();
   // `busy` disables the form only after React re-renders; a second Enter
   // press can land before that. The ref blocks it synchronously.
@@ -410,6 +439,7 @@ export function SignIn() {
       // The provider hands back a single-use code. It must be exchanged
       // against a server that is already up: a timeout there cannot be retried.
       await waitForServer();
+      buddyAsk("privacy", "Eyes closed while you sign in.");
       const url = await adapter.oauthStart(provider);
       const target = new URL(url, window.location.origin);
       if (!["http:", "https:"].includes(target.protocol))
@@ -434,17 +464,23 @@ export function SignIn() {
             {challenge ? (
               <CodeStep challenge={challenge} onDone={arrive} onCancel={() => { setChallenge(null); setPassword(""); }} />
             ) : linkAskedFor ? (
-              <div className="code-step">
+              <div className="code-step inbox-step">
+                <span className="mailglyph" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><path d="M3 6h18v12H3zM3 7l9 6 9-6" /></svg></span>
                 <span className="tiny-label form-eyebrow">ONE MORE STEP.</span>
                 <h2>Check your inbox.</h2>
                 <p className="auth-subtitle">
                   If <strong>{linkAskedFor}</strong> can sign up, we sent a link to finish creating your account. Open it on any
                   device and choose your password. It expires in 30 minutes.
                 </p>
-                <p className="notice">No email yet? Check your spam folder. Earlier links keep working until they expire.</p>
+                <p className="notice callout">No email yet? Check your spam folder. Earlier links keep working until they expire.</p>
                 <button className="switch-mode" onClick={() => setLinkAskedFor("")}>Use a different address</button>
               </div>
             ) : (<>
+            <div className="mode" data-mode={mode} role="group" aria-label="Sign in or create an account">
+              <span className="knob" />
+              <button type="button" aria-pressed={!signup} disabled={busy} onClick={() => switchMode("signin")}>Sign in</button>
+              <button type="button" aria-pressed={signup} disabled={busy} onClick={() => switchMode("signup")}>Create account</button>
+            </div>
             <span className="tiny-label form-eyebrow">
               {signup ? "NEW TO CITELY." : "EXISTING MEMBERS."}
             </span>
@@ -566,7 +602,11 @@ export function SignIn() {
     </div>
   );
 }
-export function AccountPage({
+export function AccountPage(props: { kind: "forgot" | "reset" | "callback" }) {
+  // the OAuth callback shows its own progress; the others sit in the sign-in frame
+  return props.kind === "callback" ? <AccountBody {...props} /> : <AuthFrame><AccountBody {...props} /></AuthFrame>;
+}
+function AccountBody({
   kind,
 }: {
   kind: "forgot" | "reset" | "callback";
@@ -736,6 +776,9 @@ export function AccountPage({
 /** Where a signed-in account waits while it is reviewed, or learns it wasn't
  *  approved. An approved account is sent on to the workspace. */
 export function ReviewStatus() {
+  return <AuthFrame><ReviewBody /></AuthFrame>;
+}
+function ReviewBody() {
   const router = useRouter();
   const [state, setState] = useState<{ status: string; email: string } | null>(null),
     [error, setError] = useState(""),

@@ -169,7 +169,7 @@ class StreamEndpointTest(Base):
         db.ledger_adjust(self.owner, feature="question", credits=400, units=4, reason="test setup")
         response = self.client.post("/query/stream", json={"document_id": self.document, "question": "hi"})
         self.assertEqual(response.status_code, 429)
-        self.assertEqual(response.headers["X-Citely-Limit"], "credits_per_day")
+        self.assertEqual(response.headers["X-Citely-Limit"], "credits_per_5_hours")
 
     def test_the_streamed_and_plain_answers_are_the_same(self):
         answer = reply("Tesseract is a popular open-source OCR engine [C1].", (1, "Tesseract is a popular open-source OCR engine"))

@@ -57,7 +57,7 @@ class PersonalAllowance(Metering):
 
     def test_the_personal_question_cannot_reserve_a_401st_point(self):
         self.spend(400)
-        self.assert_refused(self.ask(), 429, "credits_per_day")
+        self.assert_refused(self.ask(), 429, "credits_per_5_hours")
         self.service.answer.assert_not_called()
         self.assertEqual(self.reserved(), [])
 

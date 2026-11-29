@@ -1,5 +1,6 @@
 import {test, expect, Page} from '@playwright/test';
 import {mockApi, signedIn} from './mock-api';
+import {liveApi} from './live-mock';
 import {orgApi, studyGroup, ME, doc, OrgMockOptions, Role} from './org-mock';
 
 // Story A (personal organizations; docs/EPIC3-ORG-STORY-A-DESIGN.md, section 10): the switcher, creating and joining, the shared
@@ -36,6 +37,13 @@ test.describe('organizations', () => {
     for (const view of ['library', 'limits']) {
       if (view === 'limits') await settings(page, view);
       const region = orgPage(page, view);
+      if (view === 'library') {                                           // the design: two meters, the organization's 5-hour and weekly limits
+        await page.locator('[data-view="overview"]').click();
+        const meters = page.locator('.lx-meters .meter');
+        await expect(meters.filter({hasText: 'Organization 5-hour limit'})).toContainText('20%');
+        await expect(meters.filter({hasText: 'Organization weekly limit'})).toContainText('10%');
+        continue;
+      }
       await expect(region.getByText('Your questions today', {exact: true}).locator('..')).toContainText('100%');
       await expect(region.getByText('Organization questions today', {exact: true}).locator('..')).toContainText('20%');
       await expect(region.getByText('Your questions this week', {exact: true}).locator('..')).toContainText('50%');
@@ -78,7 +86,7 @@ test.describe('organizations', () => {
     expect(api.calls.find(c => c.path === '/orgs')!.body).toEqual({name: 'Study Group'});
     await expect(page.locator('.org-empty')).toContainText('No documents yet');
     await expect(page.locator('.org-empty [data-org-upload]')).toBeVisible();
-    await expect(page.locator('.original-top-status')).toHaveText('Billed to Study Group');
+    await expect(page.locator('.lx-top .crumb')).toContainText('Study Group');            // the design has no "Billed to" label; the top bar names the organization
     await expect(page).toHaveURL(/org=org-new-/);
   });
 
@@ -161,7 +169,7 @@ test.describe('organizations', () => {
 
   test('the owner sees uploader, last viewed (only for them), and Delete on every row', async ({page}) => {
     await inOrg(page, 'owner');
-    await expect(page.locator('.org-head')).toContainText('Last viewed (only you see this)');
+    await expect(page.locator('.org-head')).toContainText('Last viewed (only you)');
     await expect(row(page, 'od1')).toContainText('priya.shah@example.com');
     await expect(row(page, 'od1')).toContainText('arjun@example.com · 2 h ago');
     await expect(row(page, 'od2')).toContainText('Never opened');
@@ -171,7 +179,7 @@ test.describe('organizations', () => {
     await expect(page.locator('.org-chip.owner')).toHaveText('You are the owner');
     const avatar = row(page, 'od1').locator('.org-av');
     await expect(avatar).toHaveText('PS');
-    await expect(page.locator('.lx-top .original-top-status')).toHaveText('Billed to Study Group');
+    await expect(page.locator('.lx-top .crumb')).toContainText('Study Group');
   });
 
   test('an editor uploads, deletes only their own file, and sees the reason on the others; no last viewed', async ({page}) => {
@@ -225,7 +233,7 @@ test.describe('organizations', () => {
       await inOrg(page, 'owner');
       await settings(page, 'general');
       const general = orgPage(page, 'general');
-      const input = (await general.locator('#org-rename-input').boundingBox())!;
+      const input = (await general.locator('#org-rename-input').locator('xpath=..').boundingBox())!;      // the design's input box (the field sits inside it)
       const save = (await general.locator('[data-org-rename]').boundingBox())!;
       expect(Math.abs(input.height - save.height)).toBeLessThanOrEqual(1);
       expect(Math.abs(input.y + input.height / 2 - save.y - save.height / 2)).toBeLessThanOrEqual(1);
@@ -241,14 +249,14 @@ test.describe('organizations', () => {
         const gap = Math.abs(previous.y - current.y) <= 1
           ? current.x - previous.x - previous.width
           : current.y - previous.y - previous.height;
-        expect(gap).toBeGreaterThanOrEqual(8);
+        expect(gap).toBeGreaterThanOrEqual(0);                        // the design stacks the limits as rows of one bordered list (12 px padding, a rule between), so there is no gap to measure
       }
       const remove = (await general.locator('[data-org-delete-open]').boundingBox())!;
       expect(remove.width).toBeLessThan((await general.boundingBox())!.width);
 
       const aligned = async (row: import('@playwright/test').Locator) => {
         await expect(row).toBeVisible();
-        const controls = await row.locator('input, select, button').all();
+        const controls = await row.locator('.input, select, button, input:not(.input > input)').all();
         const rects = await Promise.all(controls.map(control => control.boundingBox()));
         expect(rects.length).toBeGreaterThanOrEqual(2);
         for (const rect of rects.slice(1)) {
@@ -267,9 +275,9 @@ test.describe('organizations', () => {
       }
       await page.locator('[data-org-tab="library"]').click();
       const nav = page.locator('[data-org-tab="library"]');
-      await expect(nav.locator('span')).toBeVisible();
+      await expect(nav.locator('span').first()).toBeVisible();
       const icon = (await nav.locator('svg').boundingBox())!;
-      const label = (await nav.locator('span').boundingBox())!;
+      const label = (await nav.locator('span').first().boundingBox())!;
       expect(Math.abs(icon.y + icon.height / 2 - label.y - label.height / 2)).toBeLessThanOrEqual(2);
       expect(await noOverflow()).toBe(true);
 
@@ -298,7 +306,7 @@ test.describe('organizations', () => {
     expect(folder.body.document_ids).toEqual(['od1']);
 
     await page.locator('[data-org-tab="folders"]').click();
-    await page.getByRole('button', {name: /Thermodynamics.*Open folder/}).click();
+    await page.getByRole('button', {name: /Open Thermodynamics/}).click();
     await expect(row(page, 'od1')).toBeVisible();
     await expect(row(page, 'od2')).toHaveCount(0);
     await page.getByRole('button', {name: 'Previous library view'}).click();
@@ -317,7 +325,7 @@ test.describe('organizations', () => {
     await page.getByRole('button', {name: 'Create collection', exact: true}).click();
     await expect(toast(page)).toHaveText('Collection created.');
     await page.locator('[data-org-tab="collections"]').click();
-    await page.getByRole('button', {name: /Exam prep.*Explore collection/}).click();
+    await page.getByRole('button', {name: /Open Exam prep/}).click();
     await expect(row(page, 'od1')).toBeVisible();
     await expect(row(page, 'od2')).toHaveCount(0);
     await expect(row(page, 'od1').locator('.cat-main')).toHaveText('Science');
@@ -337,10 +345,11 @@ test.describe('organizations', () => {
     const file = row(page, 'od2');
     await expect(file.locator('.has-thumb')).toBeVisible();
     await expect(file.locator('.org-viewed')).toHaveText('Never opened');
+    await liveApi(page, {role: 'owner', doc: 'od2'});
     await file.locator('[data-org-open]').click();
-    await expect(orgPage(page, 'file')).toBeVisible();
-    await expect(page.locator('#paper-viewport')).toContainText('Lab report draft');
-    await page.locator('[data-org-back]').click();
+    await expect(page.locator('.org-desk')).toBeVisible();
+    await expect(page.locator('.page')).toContainText('Lab report draft');
+    await page.locator('[data-od-go="home"]').click();
     await expect(file.locator('.org-viewed')).toContainText(ME.email);
   });
 
@@ -434,20 +443,22 @@ test.describe('organizations', () => {
     expect(deletes[0].workspace).toBe('org-sg');
   });
 
-  test('opening a file shows it to read, with no chat, notes or highlights, and asks nothing private', async ({page}) => {
+  test('opening a file as a read-only member shows the document and a locked composer, and asks nothing private or shared-for-editors', async ({page}) => {
     const api = await inOrg(page, 'reader');
+    await liveApi(page, {role: 'reader', pages: [{page: 1, text: 'Reversible processes pass through equilibrium states.', extraction_version: 'v1'}]});
     const mark = api.calls.length;
     const log: string[] = [];
     page.on('request', r => { const p = new URL(r.url()).pathname; if (r.url().includes('127.0.0.1:8000')) log.push(r.method() + ' ' + p); });
     await page.locator('[data-org-open="od1"]').click();
-    await expect(page.locator('.org-no-ask')).toHaveText(/Asking and the group chat come next\. For now you can read this file\./);
-    await expect(page.locator('#paper-viewport')).toContainText('Page text of Chapter 4 - Thermodynamics.pdf.');
+    await expect(page.locator('.org-desk')).toBeVisible();
+    await expect(page.locator('.composer .locked')).toContainText("You're watching this conversation");
+    await expect(page.locator('.page')).toContainText('Reversible processes pass through equilibrium states.');
     await expect(page.locator('#message-input')).toHaveCount(0);
     await expect(page.locator('.dx-notes')).toHaveCount(0);
     await expect(page.locator('#save-changes')).toHaveCount(0);
-    expect(log.filter(l => /\/query|\/turns|\/notes|\/annotations|\/state\/chat|\/history/.test(l))).toEqual([]);
+    expect(log.filter(l => /\/query|\/turns|\/notes|\/chat|\/annotations|\/state\/chat|\/history/.test(l))).toEqual([]);
     expect(api.calls.slice(mark).every(c => !c.path.startsWith('/documents/') || c.workspace === 'org-sg')).toBe(true);
-    await page.locator('.desk-back-home').click();
+    await page.locator('[data-od-go="home"]').click();
     await expect(orgPage(page, 'library')).toBeVisible();
   });
 
@@ -509,7 +520,7 @@ test.describe('organizations', () => {
     await expect(page.locator('#org-profile-name')).toHaveValue('');
     await expect(page.locator('#org-profile-email')).toBeDisabled();
     await expect(page.locator('#org-profile-email')).toHaveValue(ME.email);
-    await expect(page.locator('#org-profile-email-why')).toContainText('cannot be changed here');
+    await expect(page.locator('#org-profile-email-why')).toContainText('Comes from how you sign in');
     await page.locator('#org-profile-name').fill('  Test Person ');
     await page.locator('#org-profile-form button[type=submit]').dblclick();
     await expect(toast(page)).toHaveText('Name saved.');
@@ -568,7 +579,7 @@ test.describe('organizations', () => {
     await expect(page.locator('select[data-role-of="u-priya"]')).toBeDisabled();
     await expect(page.locator('[data-remove-member]')).toHaveCount(0);
     await expect(page.locator('#org-invite-form')).toHaveCount(0);
-    await expect(page.locator('.org-members-lock')).toHaveText('Only the owner can do this.');
+    await expect(page.locator('.org-members-lock')).toHaveText('Only the owner can invite people or change roles.');
     await expect(page.locator('.seat-bar')).toHaveCount(0);
     await expect(page.locator(`.mem-row[data-member="${ME.id}"]`)).toContainText('(you)');
     await page.locator('[data-org-leave]').click();
@@ -706,6 +717,10 @@ test.describe('organizations', () => {
     await page.locator('.set-nav [data-org-view="members"]').click();
     await expect(orgPage(page, 'members')).toBeVisible();
     expect(await fits()).toBe(true);
+    // nothing in the page may run past the window's edge, even when a parent clips it (the invite row once did, and only showed on another machine)
+    await page.waitForTimeout(1200);   // the rows finish their entrance first
+    const past = await page.evaluate(() => [...document.querySelectorAll('.org-page *')].filter(e => { const b = e.getBoundingClientRect(); return b.width > 0 && b.right > document.documentElement.clientWidth + 1 && !e.closest('.grid-lines'); }).map(e => e.tagName + '.' + e.className));
+    expect(past).toEqual([]);
   });
 
   test('dark theme: the organization pages use the dark tokens', async ({page}) => {
@@ -713,7 +728,7 @@ test.describe('organizations', () => {
     await inOrg(page, 'owner');
     await expect(page.locator('body')).toHaveAttribute('data-mode', 'dark');
     const bg = await page.locator('.org-panel').first().evaluate(el => getComputedStyle(el).backgroundColor);
-    expect(bg).toBe('rgb(37, 38, 32)');
+    expect(bg).toBe('rgb(42, 43, 38)');                                  // the design's dark panel colour
   });
 
   test('keyboard: the create dialog is labelled, Escape closes it and focus returns to the switcher', async ({page}) => {
@@ -738,7 +753,7 @@ test.describe('organizations: motion', () => {
     await inOrg(page, 'owner');
     const anim = (i: number) => page.locator('.org-row:not(.org-head)').nth(i).evaluate(el => { const s = getComputedStyle(el); return [s.animationName, s.animationTimingFunction, s.animationDelay]; });
     const [name, ease, d0] = await anim(0), [, , d1] = await anim(1);
-    expect(name).toBe('modernist-row');
+    expect(name).toBe('row-in');                                       // the design's row entrance
     expect(ease).toBe('cubic-bezier(0.16, 1, 0.3, 1)');
     expect(Math.round((parseFloat(d1) - parseFloat(d0)) * 1000)).toBe(55);
     await page.emulateMedia({reducedMotion: 'reduce'});

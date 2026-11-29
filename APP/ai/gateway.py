@@ -124,7 +124,7 @@ def call(ctx: Context, feature: str, *, model: str | None = None, units: int = 1
                                   min_credits=None if min_points is None else (min_points if charged else 0),
                                   document_ids=ctx.document_ids, pool_limits=allowance.pool_limits(feature) if site_limited else None)
     except db.LedgerLimitReached as full:
-        reset = "week_reset" if full.key == "credits_per_week" else "day_reset"
+        reset = allowance.CREDIT_RESET.get(full.key, "day_reset")
         wait = full.retry_after_seconds or (CONCURRENT_RETRY_SECONDS if full.key == "concurrent"
                                             else math.ceil((allowance.windows(now)[reset] - now).total_seconds()))
         public_detail = None

@@ -24,14 +24,20 @@ PUBLIC = {
 WORKSPACE_LEVEL_WITH_A_DOCUMENT_ID = {("GET", "/documents/{document_id}/history"), ("DELETE", "/documents/{document_id}/history")}
 # Signed in, but about the caller's own account or the shared sample list: no workspace data, so no workspace action.
 ACCOUNT = {
+    ("GET", "/exports"), ("GET", "/exports/{export_id}/download"),  # export rows belong to the signed-in account
     ("POST", "/auth/accept-privacy-policy"), ("POST", "/auth/logout"), ("POST", "/auth/session"), ("GET", "/me"), ("POST", "/me/presence"),
     ("PUT", "/me/profile"),               # the person's own settings, the same in every workspace
     ("POST", "/me/sign-out-everywhere"), ("GET", "/me/trusted-browsers"), ("DELETE", "/me/trusted-browsers/{browser_id}"),
     ("GET", "/me/usage"), ("PATCH", "/me/name"), ("GET", "/samples"),
     ("POST", "/orgs"), ("GET", "/me/workspaces"), ("GET", "/me/invitations"), ("POST", "/invitations/accept"), ("POST", "/invitations/decline"),     # organizations: the caller's own account
+    ("GET", "/me/invitations/{invitation_id}/logo"),                    # the invited person's own invitation, checked against their verified email
 }
 # The sensitive ones, pinned by hand so a wiring slip (a download guarded as a mere read) is caught.
 EXPECTED = {
+    ("POST", "/orgs/{org_id}/exports"): "export",
+    ("GET", "/orgs/{org_id}/documents/{doc_id}/chat"): "chat_read",
+    ("POST", "/orgs/{org_id}/documents/{doc_id}/live-ticket"): "read_document",
+    ("POST", "/orgs/{org_id}/documents/{doc_id}/chat/messages"): "chat_post",
     ("GET", "/documents"): "list_documents",
     ("GET", "/documents/{document_id}/pages"): "read_document",
     ("GET", "/documents/{document_id}/file"): "download_original",

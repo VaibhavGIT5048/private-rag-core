@@ -49,6 +49,38 @@ drift quietly. What the code cannot show (a provider's own retention) is marked 
    workspace allowance endpoint returns the caller's own usage percentages and resource totals. The admin ledger endpoint
    returns aggregate units, token counts, points and estimated costs to the site admin.
 
+## Organization document chat
+
+An active owner or editor reads and posts chat through HTTP scoped to the organization and ready document. The transaction assigns the document sequence and uses the authenticated author and client message ID
+to recognize retries. A committed message is published to a Redis channel scoped to that document. Clients
+can read missed messages from PostgreSQL using the last sequence they have seen.
+
+The authorized HTTP route issues a 30-second live ticket. Redis stores its hash, the organization and
+document scope, and the issuing session's digest, version and expiry. The WebSocket consumes the ticket once
+and checks the current session, account, membership and document before giving access. Redis also stores
+short-lived presence IDs and typing limits. Neither signal writes a message or counts as document activity.
+
+## Organization icon, logo and personal avatar
+
+An avatar is settings, not an image: the profile row holds a style, three palette indexes, part names and an initials switch, which the server
+accepts only if the picker can produce them (extra keys and image addresses are refused). Only the person who owns the profile can write it, and
+no other person's avatar is shown anywhere.
+
+An organization's icon is a short JSON value on the organization's `workspaces` row: a Lucide icon on a colour, initials on a colour, or a
+reference to an uploaded logo. Only the owner writes it. A logo is uploaded as a raw PNG, JPEG or WebP body, checked by its bytes (never
+SVG), limited in size and pixels before decoding, redrawn onto a new image so no metadata or trailing data survives, and stored as a PNG of at most
+256 pixels in the logo folder under the organization id and a random version. Members read it through an authorized route; a person with a live
+invitation reads it through their own invitation. Replacing or removing the logo deletes the old file at once; a file no organization points to
+and older than ten minutes (a purged organization, a deleted account) is removed by the once-a-minute sweep.
+
+## Organization inactivity warning
+
+`workspaces.org_last_activity_at` holds when the organization last had qualifying activity (chat, upload, file open, highlight, note save; not
+sign-in, presence or typing). After 72 quiet hours the once-a-minute job creates one `org_warning_outbox` row for that cycle and emails the
+verified owner (the owner's address and the organization's name only). The row records attempts, the next try, the provider's confirmed acceptance
+and a terminal failure. Acceptance starts a 24-hour deadline; member activity or the owner's Keep starts a new cycle. The warning is shown to every
+member as a deadline; nothing about it is stored beyond that row. At the deadline the existing close and purge path runs.
+
 ## Upgrade feedback
 
 The signed-in workspace sends the submission ID and feedback to the server. The server stores an Activity event once per
@@ -107,6 +139,7 @@ PostgreSQL, one database per environment on the VM. Every row below is keyed by 
 | `embedding_budget_daily` | How many Cloudflare embedding tokens have been used on each UTC day, to stay inside the free allowance. A number per day, no person and no text. The admin "reset today" does not clear it |
 | `catalog_spaces`, `catalog_folders`, `catalog_collections`, `catalog_collection_documents`, `catalog_placements` | The folder catalog of a workspace: its spaces, folders, collections, which documents are in each collection, and where a document sits (space and folder). Names a person typed for folders, collections and spaces, never document text. Organization members read the shared catalog. Editing uses the workspace's arrange permission. Deleting a document removes its placements and collection memberships. Organization purge removes the catalog. A departing member's account deletion removes that member's personal catalog and preserves the shared catalog |
 | `catalog_migration` | One row per person: whether their folder catalog has moved from the browser-written record to the tables above (pending, migrating, verified, failed), the revision of the old record that was read, when, and the error if it failed (a field name or a short reason, never document text) |
+| `workspaces.org_icon` | (a column, not a table) The owner's choice of organization icon as JSON, or a logo version. Deleted with the organization; the logo file is removed with it |
 | `person_profile` | A person's own settings (display name, layout and similar), one row per person, the same in every workspace they belong to. Only what the person typed into their settings, up to 8 KiB, never document text. Removed with the account |
 | `otp_codes` | Hashed one-time codes |
 | `password_reset_tokens` | Hashed reset tokens |
@@ -140,6 +173,7 @@ PostgreSQL, one database per environment on the VM. Every row below is keyed by 
 | `alert_marks` | One row per alert email already claimed (the kind, such as `spend_spike`, and the clock hour or budget window), so one email is sent per kind per hour; deleted after 7 days. No person, no address, no text. Written only by the server |
 | `org_invitations` | One row per invitation to a personal organization: the organization, the invited email address (as typed and canonical), the role offered, who invited, its state (issued, accepted, expired, revoked) and times. No token: the invited person finds it by their own verified email. Nobody's request reads it; named functions in the server do. Deleted with the organization |
 | `document_views` | Who opened which file of a personal organization and when (one row per file and person, moved forward at most once a minute): the owner's "last viewed". No text. Only the owner is sent it. First-page thumbnail requests leave it unchanged. Deleted with the file or the organization |
+| `org_messages` | Shared chat text, document, organization, per-message cursor, optional retry key and author reference. Active owners and editors read through the organization scope. Writes require service access. Author references are cleared on account deletion. Rows are deleted with the document or organization. |
 | `evidence_files` | One row per document with page images |
 | `evidence_regions` | Page regions and their saved image paths |
 | `evidence_inventoried` | Which documents had their pictures inventoried (a marker, no content) |

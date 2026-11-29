@@ -128,7 +128,7 @@ class TheGateway(Rls):
         with self.assertRaises(gateway.Refused) as caught:
             with gateway.call(self.ctx("last"), "question", points=250, min_points=40, now=NOW):
                 pass
-        self.assertEqual((caught.exception.key, caught.exception.used, caught.exception.limit), ("credits_per_day", 380, 400))
+        self.assertEqual((caught.exception.key, caught.exception.used, caught.exception.limit), ("credits_per_5_hours", 380, 400))
         self.assertEqual(self.entries("last"), [])
 
     def test_min_points_shrinks_the_reservation_to_the_room_and_a_bigger_settle_is_clamped_to_it(self):
@@ -290,8 +290,8 @@ class TheGateway(Rls):
             with gateway.call(self.ctx("q4"), "question", points=100, now=NOW):
                 self.fail("the body must not run when the call is refused")
         e = caught.exception
-        self.assertEqual((e.key, e.used, e.limit), ("credits_per_day", 400, 400))
-        self.assertEqual(e.retry_after_seconds, int((allowance.windows(NOW)["day_reset"] - NOW).total_seconds()))
+        self.assertEqual((e.key, e.used, e.limit), ("credits_per_5_hours", 400, 400))
+        self.assertEqual(e.retry_after_seconds, int((allowance.windows(NOW)["five_hour_reset"] - NOW).total_seconds()))
         self.assertEqual(self.entries("q4"), [])
 
     def test_a_refusal_over_the_week_limit_names_the_week_and_its_reset(self):
@@ -391,7 +391,7 @@ class TheGateway(Rls):
         threads = [threading.Thread(target=ask, args=(i,)) for i in range(2)]
         [t.start() for t in threads]
         [t.join() for t in threads]
-        self.assertEqual(sorted(results), ["credits_per_day", "granted"])
+        self.assertEqual(sorted(results), ["credits_per_5_hours", "granted"])
 
 
 if __name__ == "__main__":

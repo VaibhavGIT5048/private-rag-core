@@ -31,7 +31,10 @@ def purge_due() -> int:
 
 def purge_owned(user_id: str, service, *, actor: str) -> int:
     """Used before an account that owns an organization is deleted."""
-    return db.purge_owned_orgs(user_id, lambda document_id, org=None: service.purge_document_artifacts(document_id, _tenant_of(document_id)), actor=actor)
+    from APP.accounts import org_exports
+
+    return db.purge_owned_orgs(user_id, lambda document_id: service.purge_document_artifacts(document_id, _tenant_of(document_id)),
+                               actor=actor, before_purge=org_exports.cancel_for_account)
 
 
 def _tenant_of(document_id: str) -> str:

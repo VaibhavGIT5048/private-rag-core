@@ -315,7 +315,7 @@ class RevokingDecliningAndResending(InviteBase):
         self.invite(other["email"])
         mine = db.my_invitations(who["id"])
         self.assertEqual([(i["id"], i["org_name"]) for i in mine], [(inv["id"], "Study Group")])
-        self.assertEqual(set(mine[0]), {"id", "org_name", "invited_by", "invited_by_name", "role", "expires_at"})      # nothing else about the organization
+        self.assertEqual(set(mine[0]), {"id", "org_name", "icon", "invited_by", "invited_by_name", "role", "expires_at"})      # nothing else about the organization: its name, and the icon its owner chose to show on the invitation
         self.assertTrue(db.decline_invitation(who["id"], inv["id"]))
         self.assertEqual(db.my_invitations(who["id"]), [])
         self.assertIsNone(self.role_of(self.org_id, who))
