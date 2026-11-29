@@ -206,14 +206,7 @@
   const pagerHTML = () => { const n = Math.max(1, OD.pages.length); return `<button class="ibtn sm" data-act="page" data-d="-1" aria-label="Previous page" ${OD.page <= 1 ? 'disabled' : ''}>${RD.ico('chevl')}</button> ${OD.page} <em>/ ${n}</em> <button class="ibtn sm" data-act="page" data-d="1" aria-label="Next page" ${OD.page >= n ? 'disabled' : ''}>${RD.ico('chevr')}</button>`; };
   const ext = () => OD.filename.split('.').pop().toUpperCase().slice(0, 4);
 
-  function bannerHTML() {
-    const inact = ORG.inactivity; if (!inact) return '';
-    const when = new Date(inact.deadline).toLocaleString([], {weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'});
-    const name = esc(curOrg().name);
-    return inact.controls
-      ? `<div class="banner-wrap open"><div><div class="banner" role="status">${RD.ico('clock')}<div class="txt"><strong>No activity in ${name} for 3 days.</strong> It will be deleted on ${esc(when)} unless you keep it.</div><div class="actions"><button class="btn sm primary" data-act="keep">${RD.ico('shield')}Keep it</button><button class="btn sm" data-act="export-now">${RD.ico('export')}Export</button><button class="btn sm danger" data-act="del-now">${RD.ico('trash')}Delete now</button></div></div></div></div>`
-      : `<div class="banner-wrap open"><div><div class="banner" role="status">${RD.ico('clock')}<div class="txt"><strong>${name} is scheduled for deletion on ${esc(when)}</strong> unless the owner keeps it. Any activity here, such as a message or a highlight, also keeps it.</div></div></div></div>`;
-  }
+  const bannerHTML = () => OrgExports.bannerHTML();   // the same warning in the library and on the desk (public/citely-org-exports.js)
 
   function html() {
     const o = curOrg(), r = role();
@@ -405,9 +398,6 @@
     paintDoc(); q('.page .hl.cur')?.scrollIntoView({block: 'center'});
   }
 
-  // ---------- the library's inactivity controls (Keep, Export, Delete now) ----------
-  async function keepIt() { try { await api().keep(ORG.id); ORG.inactivity = null; paintBanner(); document.dispatchEvent(new CustomEvent('citely-org-banner')); toast('Kept. The countdown starts over.'); } catch (e) { toast(e?.message || 'That did not work. Try again.'); } }
-
   // ---------- events ----------
   function bind() {
     const root = q('.org-desk'); if (!root || root.dataset.bound === String(epoch)) return; root.dataset.bound = String(epoch);
@@ -460,8 +450,6 @@
       else if (act === 'note-retry') void saveNote();
       else if (act === 'note-reload') { const n = OD.conflict; if (n) { OD.my = {revision: n.revision, content: n.content, id: n.id}; OD.draft = n.content; } else { OD.my = {revision: 0, content: '', id: null}; } OD.noteState = 'saved'; OD.noteError = ''; void loadNotes(OD.ctl.signal, (m => () => m !== epoch)(epoch)); paintNotes(); }
       else if (act === 'note-delete') { const id = a.dataset.noteId, n = OD.notes.find(x => x.id === id); confirmDialog('Delete this note for everyone?', `The note and its revision history will be removed from ${curOrg().name}. This can’t be undone.`, async () => { await api().notes.remove(OD.org, OD.id, id); OD.notes = OD.notes.filter(x => x.id !== id); paintNotes(); toast('Note deleted'); }, 'Delete note'); void n; }
-      else if (act === 'keep') void keepIt();
-      else if (act === 'export-now' || act === 'del-now') window.OrgInactivity?.act(act);
     };
     on(document, 'selectionchange', () => {});
   }
@@ -473,5 +461,5 @@
   function refresh() { paintConn(); paintPresence(); const m = q('#meter'); if (m) m.innerHTML = meterChip(); paintBanner(); }
 
   const mounted = () => document.querySelector('.org-desk')?.dataset.epoch === String(epoch);
-  window.OrgDesk = {open, leave, html, bind, active, refresh, mounted, state: OD, paintBanner, keepIt};
+  window.OrgDesk = {open, leave, html, bind, active, refresh, mounted, state: OD, paintBanner};
 })();

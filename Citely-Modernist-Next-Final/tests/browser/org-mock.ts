@@ -15,6 +15,8 @@ export type MockOrg = {
   invitations?: {id: string; email: string; role: 'editor' | 'reader'; created_at?: string; expires_at?: string}[];
   docs?: {id: string; filename: string; pages?: number; ingested_at?: string; uploaded_by: {id: string | null; email: string | null; name?: string | null; former: boolean}; last_viewed_at?: string | null; last_viewer?: string | null; last_viewer_name?: string | null}[];
   limit?: number; docLimit?: number; logo?: Buffer; logoCount?: number;
+  /** The server's inactivity warning in the library payload (every member sees it; only the owner has the controls). */
+  inactivity?: {deadline: string};
 };
 export type InvitationForMe = {id: string; org_name: string; invited_by: string | null; invited_by_name?: string | null; role: 'editor' | 'reader'; expires_at: string;
   /** What Accept answers: the code of a refusal (status as the server maps it), or join this organization (default: a new one). */
@@ -283,7 +285,8 @@ export async function orgApi(page: Page, opts: OrgMockOptions = {}) {
       return o.icon?.kind === 'photo' ? route.fulfill({status: 200, contentType: 'image/png', body: o.logo ?? LOGO_PNG}).catch(() => {}) : notFound();
     }
     if (rest === '/library' && method === 'GET') {
-      return answer(200, {documents: o.docs!.map(({last_viewed_at, last_viewer, last_viewer_name, ...d}) => owner ? {...d, last_viewed_at, last_viewer, last_viewer_name: last_viewer_name ?? null} : d)});
+      return answer(200, {documents: o.docs!.map(({last_viewed_at, last_viewer, last_viewer_name, ...d}) => owner ? {...d, last_viewed_at, last_viewer, last_viewer_name: last_viewer_name ?? null} : d),
+        ...(o.inactivity ? {inactivity: {deadline: o.inactivity.deadline, controls: owner}} : {})});
     }
     if (rest === '/members' && method === 'GET') {
       const members = o.members.map(x => ({id: x.id, email: x.email, name: x.name ?? null, role: x.role, joined_at: x.joined_at || '2026-11-12T10:00:00Z'}));

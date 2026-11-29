@@ -149,7 +149,7 @@ function orgMainHTML(){
   if(ORG.libState==='loading')return '<p class="org-muted" role="status">Loading library…</p>';
   const page=view==='home'?'library':view;
   const content=view==='overview'?overviewHTML():view==='folders'?foldersHTML():view==='collections'?collectionsHTML():filesHTML();
-  return `<section class="org-page org-library-page" data-org-page="${page}">${content}</section>`;
+  return `${OrgExports.bannerHTML()}<section class="org-page org-library-page" data-org-page="${page}">${content}</section>`;
 }
 const orgDate=iso=>{const t=Date.parse(iso);return Number.isNaN(t)?'':new Date(t).toLocaleDateString([],{day:'numeric',month:'short',year:'numeric'})};
 function orgAvatar(by,size=''){const k=orgKit();return orgAvatarClass(RD.personAv(k.colourOf(by?.id),by&&!by.former&&(by.name||by.email)?k.initialsOf(by.name||by.email):'–',size,!by||by.former||!(by.name||by.email)))}
@@ -255,7 +255,7 @@ function orgGeneralHTML(){
   const limits=`<div class="card"><h4>Limits</h4>${orgLimitsListHTML()}</div>`;
   const end=owner?`<div class="card"><h4>Delete this organization</h4><p>This removes the organization, every file in it and every membership. It can’t be undone.</p><div><button class="btn danger" data-org-delete-open>${RD.ico('trash')}Delete organization</button></div></div>`
     :`<div class="card"><h4>Leave this organization</h4><p>You lose access to its library, chat and notes. The owner can invite you again.</p><div><button class="btn danger" data-org-leave>${RD.ico('trash')}Leave organization</button></div></div>`;
-  return name+icon+limits+end;
+  return name+icon+limits+(owner?OrgExports.cardHTML(o.id):'')+end;
 }
 function orgProfileHTML(){
   const me=directory[0];
