@@ -42,7 +42,8 @@
   const nameOf = id => (OD.members.find(m => m.id === id)?.name) || '';
   const colourOf = id => orgKit().colourOf(id);
   const authorAv = (id, name, size = 'sm') => RD.personAv(colourOf(id), id ? orgKit().initialsOf(name) : '–', size, !id);
-  const citelyAv = () => `<span class="av citely sm" aria-hidden="true">${CITELY_MARK}</span>`;
+  const citelyAv = look => CitelyChatBuddy.html(look);                      // the buddy's look comes from the message itself
+  const latestCitely = () => { for (let i = OD.messages.length - 1; i >= 0; i--) if (OD.messages[i].kind === 'citely') return OD.messages[i].id; };
   const CITELY_MARK = '<svg viewBox="0 0 256 256" aria-hidden="true"><path fill="currentColor" d="M208 32H108A76 76 0 0 0 32 108V148A76 76 0 0 0 108 224H208V188H112A44 44 0 0 1 68 144V112A44 44 0 0 1 112 68H208Z"/><rect x="172" y="108" width="48" height="40" fill="#EB503D"/></svg>';
 
   // ---------- entering and leaving ----------
@@ -173,10 +174,10 @@
       const asker = (m.greeting || '');
       if (m.error_code) {
         const retry = m.error_code === 'answer_failed' ? `<div class="actions"><button class="btn sm" data-act="retry-answer" data-mid="${esc(m.reply_to)}">${RD.ico('refresh')}Try again</button></div>` : '';
-        return `${divider}<div class="m citely" data-mid="${esc(m.id)}">${citelyAv()}<div class="body" style="max-width:100%"><div class="notice warn" role="status">${RD.ico('clock')}<div><strong>Citely</strong><div>${esc(m.body)}</div>${retry}</div></div></div></div>`;
+        return `${divider}<div class="m citely" data-mid="${esc(m.id)}">${citelyAv('sad')}<div class="body" style="max-width:100%"><div class="notice warn" role="status">${RD.ico('clock')}<div><strong>Citely</strong><div>${esc(m.body)}</div>${retry}</div></div></div></div>`;
       }
       const cached = m.cache_hit ? `<span class="tag free">${RD.ico('clock', 'i i-sm')}Repeat answer · no charge</span>` : '';
-      return `${divider}<div class="m citely" data-mid="${esc(m.id)}">${citelyAv()}<div class="body"><div class="who">Citely <span class="role">Assistant</span></div><div class="bubble md">${greeted(asker, citedHTML(m))}</div><div class="meta"><span class="ok">${RD.ico('check', 'i i-sm')}</span>Answered${asker ? ' for ' + esc(first(asker)) : ''} · <time>${hhmm(m.created_at)}</time>${cached}</div></div></div>`;
+      return `${divider}<div class="m citely" data-mid="${esc(m.id)}">${citelyAv(CitelyChatBuddy.look({latest: m.id === latestCitely()}))}<div class="body"><div class="who">Citely <span class="role">Assistant</span></div><div class="bubble md">${greeted(asker, citedHTML(m))}</div><div class="meta"><span class="ok">${RD.ico('check', 'i i-sm')}</span>Answered${asker ? ' for ' + esc(first(asker)) : ''} · <time>${hhmm(m.created_at)}</time>${cached}</div></div></div>`;
     }
     const own = m.author_id === userId();
     const who = m.author_name || 'Former member';
@@ -187,7 +188,7 @@
     const status = p.state === 'failed' ? `<span class="err">${RD.ico('alert', 'i i-sm')}${esc(p.error || 'Not sent')}</span><button class="link" data-act="resend" data-key="${esc(p.key)}">Retry</button>` : `<span>${RD.ico('clock', 'i i-sm')}</span>Sending`;
     return `<div class="m own" data-key="${esc(p.key)}"><div class="body"><div class="bubble">${mentionHTML(p.body)}</div><div class="meta"><time>${hhmm(p.at)}</time>${status}</div></div></div>`;
   }
-  const answeringHTML = id => `<div class="m citely" data-asking="${esc(id)}">${citelyAv()}<div class="body"><div class="who">Citely <span class="role">Assistant</span></div><div class="state-row"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>Citely is answering…</div></div></div>`;
+  const answeringHTML = id => `<div class="m citely" data-asking="${esc(id)}">${citelyAv('thinking')}<div class="body"><div class="who">Citely <span class="role">Assistant</span></div><div class="state-row"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>Citely is answering…</div></div></div>`;
   function chatListHTML() {
     if (OD.load.history === 'loading') return '<p class="pop-empty" role="status">Loading the conversation…</p>';
     if (OD.load.history === 'failed') return `<div class="notice err" role="alert">${RD.ico('alert')}<div><strong>The conversation could not be loaded.</strong><div class="actions"><button class="btn sm" data-act="retry-history">${RD.ico('refresh')}Try again</button></div></div></div>`;
@@ -199,7 +200,7 @@
   function composerHTML() {
     if (!speaks()) return `<div class="composer"><div class="locked">${RD.ico('lock')}<div><strong>You're watching this conversation.</strong> Read-only members can read the document and add their own highlights. Ask the owner to make you an editor to chat or ask Citely.</div></div></div>`;
     if (OD.conn.name === 'offline') return `<div class="composer"><div class="locked">${RD.ico('off')}<div><strong>You're offline.</strong> Messages can't be sent until the connection is back. Nothing you typed is lost.</div></div></div>`;
-    return `<div class="composer"><div class="tmenu" id="tmenu" role="listbox" aria-label="Mention"><button class="opt" role="option" aria-selected="true" data-act="pick-citely" id="opt-citely">${citelyAv()}<span class="t"><strong>@citely</strong><small>Ask Citely about ${esc(curOrg().name)}'s files. Uses your questions.</small></span></button><div class="foot">${RD.ico('info', 'i i-sm')}Only messages with @citely ask Citely. Other messages are free.</div></div>
+    return `<div class="composer"><div class="tmenu" id="tmenu" role="listbox" aria-label="Mention"><button class="opt" role="option" aria-selected="true" data-act="pick-citely" id="opt-citely">${citelyAv('idle')}<span class="t"><strong>@citely</strong><small>Ask Citely about ${esc(curOrg().name)}'s files. Uses your questions.</small></span></button><div class="foot">${RD.ico('info', 'i i-sm')}Only messages with @citely ask Citely. Other messages are free.</div></div>
       <div class="cbox"><label class="sr" for="msg">Message ${esc(curOrg().name)}</label><textarea id="msg" rows="2" maxlength="${MSG_MAX}" placeholder="Message ${esc(curOrg().name)}… Type @citely to ask" aria-controls="tmenu" aria-autocomplete="list"></textarea>
       <div class="crow"><button class="ibtn sm" data-act="open-mention" aria-label="Mention Citely">${RD.ico('at')}</button><span class="count" id="count">0 / ${MSG_MAX.toLocaleString()}</span><button class="send" data-act="send" aria-label="Send message" disabled>${RD.ico('send')}</button></div></div>
       <div class="chint"><kbd>Enter</kbd> to send · <kbd>Shift</kbd>+<kbd>Enter</kbd> for a new line</div></div>`;
