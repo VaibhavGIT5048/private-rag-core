@@ -216,7 +216,32 @@ export function CodeStep({ challenge, onDone, onCancel }: {
  *  the address fragment and removed from the address at once. Looking at the page uses nothing and signs nobody in;
  *  choosing a password uses the link and creates the account, and nobody is signed in by that either: the person goes
  *  on to the normal sign-in (password, then the code emailed to them). */
+/** The sign-in page's frame (the coral panel with the buddy, the back link, the foot) around the account pages: complete sign-up, forgot and reset password, review. */
+function AuthFrame({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="auth-page">
+      <div className="auth-shell">
+        <Editorial />
+        <section className="auth-main">
+          <div className="auth-top">
+            <Link href="/" className="back-link">← Back to Citely</Link>
+            <ThemeButton />
+          </div>
+          <div className="auth-form-wrap framed">{children}</div>
+          <footer className="auth-foot">
+            <span>Citely · Grounded answers, cited.</span>
+            <Link href="/#faq">Have a question? ↗</Link>
+          </footer>
+        </section>
+      </div>
+    </div>
+  );
+}
+
 export function SignupLinkPage() {
+  return <AuthFrame><SignupLinkBody /></AuthFrame>;
+}
+function SignupLinkBody() {
   const [view, setView] = useState<"loading" | "invalid" | "ready" | "done">("loading"),
     [email, setEmail] = useState(""),
     [password, setPassword] = useState(""),
@@ -576,7 +601,11 @@ export function SignIn() {
     </div>
   );
 }
-export function AccountPage({
+export function AccountPage(props: { kind: "forgot" | "reset" | "callback" }) {
+  // the OAuth callback shows its own progress; the others sit in the sign-in frame
+  return props.kind === "callback" ? <AccountBody {...props} /> : <AuthFrame><AccountBody {...props} /></AuthFrame>;
+}
+function AccountBody({
   kind,
 }: {
   kind: "forgot" | "reset" | "callback";
@@ -746,6 +775,9 @@ export function AccountPage({
 /** Where a signed-in account waits while it is reviewed, or learns it wasn't
  *  approved. An approved account is sent on to the workspace. */
 export function ReviewStatus() {
+  return <AuthFrame><ReviewBody /></AuthFrame>;
+}
+function ReviewBody() {
   const router = useRouter();
   const [state, setState] = useState<{ status: string; email: string } | null>(null),
     [error, setError] = useState(""),

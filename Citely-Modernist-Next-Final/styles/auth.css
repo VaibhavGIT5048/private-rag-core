@@ -628,3 +628,5 @@
 .auth-form-wrap .mode .knob{position:absolute;top:3px;bottom:3px;left:3px;width:calc(50% - 3px);border-radius:6px;background:var(--surface,#fff);box-shadow:0 1px 2px rgba(20,20,18,.12);transition:transform 300ms cubic-bezier(.42,0,.58,1)}
 .auth-form-wrap .mode[data-mode="signup"] .knob{transform:translateX(100%)}
 @media (prefers-reduced-motion:reduce){.auth-editorial .bd-actor{transition:none}.auth-form-wrap .mode .knob{transition:none}}
+/* the account pages inside the sign-in frame: their own section no longer centres itself on the page */
+.auth-form-wrap.framed .account-simple { max-width: none; margin: 0; padding: 0; }
