@@ -14,7 +14,7 @@ const signInOnce = async (page: any) => {
 const signIn = async (page: any) => {
   await page.getByLabel('Email').fill('test@example.com');
   await page.locator('input[type=password]').first().fill('Velvet-Harbor-73x');
-  await page.getByRole('button', {name: /Log in/}).click();
+  await page.locator('button.submit-button').click();
 };
 
 test('an approved account confirms sign-in with the emailed code, and can trust this browser', async ({page}) => {
@@ -22,14 +22,14 @@ test('an approved account confirms sign-in with the emailed code, and can trust 
   await page.goto('signin/');
   await signIn(page);
   await expect(page.getByRole('heading', {name: 'Enter your code.'})).toBeVisible();
-  await expect(page.locator('.code-step')).toContainText('t••••@example.com');
+  await expect(page.locator('.auth-card')).toContainText('t••••@example.com');
   const trust = page.getByLabel('Trust this browser for 30 days');
   await expect(trust).not.toBeChecked();                              // never trusted unless asked: it may be a shared computer
-  await trust.check();
-  await page.getByLabel('Sign-in code').fill('000000');
+  await trust.click();                                                // a switch: one click turns it on
+  await page.getByLabel('Digit 1').fill('000000');
   await page.getByRole('button', {name: /^Verify/}).click();
-  await expect(page.locator('.code-step [role=alert]')).toContainText("That code isn't right");
-  await page.getByLabel('Sign-in code').fill('123456');
+  await expect(page.locator('.auth-card [role=alert]')).toContainText("That code isn't right");
+  await page.getByLabel('Digit 1').fill('123456');
   await page.getByRole('button', {name: /^Verify/}).click();
   await arrived(page);
   const sent = api.log.find((r: any) => r.path === '/auth/login-code')!.body;
@@ -49,12 +49,12 @@ test('without ticking trust nothing is kept on this browser; resend and "differe
   const api = await mockApi(page, {account: {codeRequired: true}});
   await page.goto('signin/');
   await signIn(page);
-  await expect(page.getByRole('button', {name: /Send a new code in \d+s/})).toBeDisabled();
+  await expect(page.getByRole('button', {name: /Send a new code in \d+:\d\d/})).toBeDisabled();
   await page.getByRole('button', {name: 'Use another account'}).click();
-  await expect(page.getByRole('heading', {name: 'Back to better thinking.'})).toBeVisible();
+  await expect(page.getByRole('heading', {name: 'Sign in to Citely.'})).toBeVisible();
   await signIn(page);
   await expect(page.getByLabel('Trust this browser for 30 days')).not.toBeChecked();
-  await page.getByLabel('Sign-in code').fill('123456');
+  await page.getByLabel('Digit 1').fill('123456');
   await page.getByRole('button', {name: /^Verify/}).click();
   await arrived(page);
   expect(api.log.find((r: any) => r.path === '/auth/login-code')!.body.trust_browser).toBe(false);
@@ -66,7 +66,7 @@ test('Google sign-in asks for the code on the callback page when needed', async 
   await page.addInitScript(() => sessionStorage.setItem('rag.oauthState', 'google:abc'));
   await page.goto('auth/callback/?code=one-time-code&state=google:abc');
   await expect(page.getByRole('heading', {name: 'Enter your code.'})).toBeVisible();
-  await expect(page.locator('.code-step')).toContainText('o••••@example.com');
+  await expect(page.locator('.auth-card')).toContainText('o••••@example.com');
 });
 
 for (const [status, heading] of [['pending', 'Your account is under review.'], ['declined', 'Your account wasn’t approved this time.']] as const) {
@@ -77,7 +77,7 @@ for (const [status, heading] of [['pending', 'Your account is under review.'], [
     await page.waitForURL(/\/review\/?/);
     await expect(page.getByRole('heading', {name: heading})).toBeVisible();
     await expect(page.getByRole('link', {name: /Try the demo/})).toHaveAttribute('href', /demo\.html$/);
-    if (status === 'pending') await expect(page.locator('.review-page')).toContainText('test@example.com');
+    if (status === 'pending') await expect(page.locator('.auth-card')).toContainText('test@example.com');
     // Both can ask again: a declined account may be approved later, and must not need a reload to see it.
     await expect(page.getByRole('button', {name: 'Check again'})).toBeVisible();
     await page.getByRole('button', {name: 'Sign out'}).click();
@@ -148,7 +148,7 @@ test('coming back to the sign-in page with Back never leaves it stuck on a sign-
   await expect(submit).toContainText('Please wait');
   // What a back-forward cache restore delivers: the page as it was, frozen mid-sign-in.
   await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', {persisted: true})));
-  await expect(submit).toContainText('Log in');
+  await expect(submit).toContainText('Sign in');
   await submit.click();                                               // and it can be used again
   await expect(submit).toContainText('Please wait');
 });

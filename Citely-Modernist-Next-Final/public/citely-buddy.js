@@ -10,8 +10,10 @@
    The page asks for a mode with: window.dispatchEvent(new CustomEvent('citely-buddy', {detail: {mode, say}})). Nothing here touches the form. */
 (function () {
   'use strict';
-  const $ = s => document.querySelector(s);
-  const PANEL = '.auth-editorial';
+  let ROOT = document;                       // the sign-in page is drawn inside a shadow root: the buddy looks there
+  const $ = s => ROOT.querySelector(s);
+  const first = e => (e.composedPath ? e.composedPath()[0] : e.target);
+  const PANEL = '.auth-panel';
   const BUDDY = {name: 'citely-buddy', opts: {animate: 'always', hue: 12, background: 'none'}, svg: null, g: null, gz: null, expr: 'idle', timer: null, sayT: null, mode: 'wander', spot: 'home', xy: null, wt: null, size: 140, bound: false};
   const MODES = ['wander', 'reading', 'privacy', 'peek', 'cheer', 'sad'];
   const PINK = '#ef8191', whiten = h => h.split(PINK).join('#FFFFFF');
@@ -41,7 +43,7 @@
     if (!panel || !act || !panel.offsetParent) return {};
     const P = panel.getBoundingClientRect(), S = BUDDY.size, r = sel => { const e = $(sel); return e && e.offsetParent ? e.getBoundingClientRect() : null; };
     const clamp = (x, y) => [Math.round(Math.max(12, Math.min(P.width - S - 12, x))), Math.round(Math.max(12, Math.min(P.height - S - 12, y)))];
-    const home = r(PANEL + ' h1 em'), bars = r(PANEL + ' .evidence-lines'), src = r(PANEL + ' .auth-evidence p'), k = r(PANEL + ' .auth-story .tiny-label'), o = {};
+    const home = r(PANEL + ' h2 em'), bars = r(PANEL + ' .bars'), src = r(PANEL + ' .src'), k = r(PANEL + ' .k'), o = {};
     if (home) o.home = clamp(home.right - P.left - 6, home.bottom - P.top - S * .8);
     if (bars) o.bars = clamp(bars.right - P.left - S * .5, bars.top - P.top - S * .92);
     if (src) o.quote = clamp(src.right - P.left + 14, src.top - P.top - 6);
@@ -84,17 +86,18 @@
       BUDDY.wt = setTimeout(() => { if (BUDDY.mode !== 'wander') return; if (Math.random() < .55) setMode('reading'); else { buddy(pick(['wink', 'smug', 'happy']), Math.random() < .5 ? pick(IDLE_SAYS) : null, 1500); idle(); } }, 1100);
     }, 2800 + Math.random() * 1800);
   }
-  const inForm = t => t instanceof HTMLInputElement && t.closest('.auth-form-wrap');
-  function onFocusIn(e) { const t = e.target; if (!inForm(t)) return; if (t.type === 'password') setMode('privacy', 'I’m reading, carry on!'); else if (t.type === 'email' || t.type === 'text') setMode('privacy', 'Reading my page. Type away!'); }
-  function onInput(e) { const t = e.target; if (!inForm(t)) return; if (BUDDY.mode === 'privacy') { bump('flip'); if (t.value.length % 8 === 0 && t.value) buddy(pick(['thinking', 'smug', 'happy']), pick(TYPE_SAYS)); } }
+  const inForm = t => t instanceof HTMLInputElement && t.closest('.auth-card');
+  function onFocusIn(e) { const t = first(e); if (!inForm(t)) return; if (t.type === 'password') setMode('privacy', 'I’m reading, carry on!'); else if (t.type === 'email' || t.type === 'text') setMode('privacy', 'Reading my page. Type away!'); }
+  function onInput(e) { const t = first(e); if (!inForm(t)) return; if (BUDDY.mode === 'privacy') { bump('flip'); if (t.value.length % 8 === 0 && t.value) buddy(pick(['thinking', 'smug', 'happy']), pick(TYPE_SAYS)); } }
   // leaving the field or its Show button (peeking) ends privacy and peek
-  const inFormOrReveal = t => inForm(t) || (t instanceof HTMLButtonElement && t.closest('.auth-form-wrap .password-input'));
-  function onFocusOut(e) { if (inFormOrReveal(e.target)) { look('pointer'); if (BUDDY.mode === 'privacy' || BUDDY.mode === 'peek') setMode('wander'); } }
+  const inFormOrReveal = t => inForm(t) || (t instanceof HTMLButtonElement && t.closest('.auth-card .input'));
+  function onFocusOut(e) { if (inFormOrReveal(first(e))) { look('pointer'); if (BUDDY.mode === 'privacy' || BUDDY.mode === 'peek') setMode('wander'); } }
   const onAsk = e => setMode(e.detail?.mode, e.detail?.say);
   const onResize = () => { if ($('#bd-actor')) place(BUDDY.spot, true); };
 
   /** Draws the buddy into the panel (the markup from stageHTML() is already there) and starts listening. Call stop() to leave. */
-  function start() {
+  function start(root) {
+    ROOT = root || document;
     const host = $('#buddy'); if (!host) return;
     if (typeof BlobatarKit === 'undefined') { host.textContent = ''; return; }
     const K = BlobatarKit, p = K.parts(BUDDY.name, {...BUDDY.opts, expression: K.expressions.idle});

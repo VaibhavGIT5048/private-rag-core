@@ -11,13 +11,13 @@ test.describe('sign-in page: switch and buddy', () => {
     await page.goto('signin/');
     const group = page.getByRole('group', {name: 'Sign in or create an account'});
     await expect(group.getByRole('button', {name: 'Sign in'})).toHaveAttribute('aria-pressed', 'true');
-    await expect(page.getByRole('heading', {name: 'Back to better thinking.'})).toBeVisible();
+    await expect(page.getByRole('heading', {name: 'Sign in to Citely.'})).toBeVisible();
     await group.getByRole('button', {name: 'Create account'}).click();
     await expect(group.getByRole('button', {name: 'Create account'})).toHaveAttribute('aria-pressed', 'true');
     await expect(page.getByRole('heading', {name: 'Create your account.'})).toBeVisible();
     await expect(page).toHaveURL(/mode=signup/);
     await group.getByRole('button', {name: 'Sign in'}).click();
-    await expect(page.getByRole('heading', {name: 'Back to better thinking.'})).toBeVisible();
+    await expect(page.getByRole('heading', {name: 'Sign in to Citely.'})).toBeVisible();
   });
 
   test('the buddy is drawn in the panel and says hello', async ({page}) => {
