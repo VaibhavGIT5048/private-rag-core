@@ -159,8 +159,13 @@
   const mentionHTML = t => esc(t).replace(/(^|[^\w@])(@citely)(?![\w@])/gi, '$1<span class="mention">$2</span>');
   const citedHTML = (m) => {
     const src = Array.isArray(m.sources) ? m.sources : [];
-    return esc(m.body).replace(/\[(\d+)\]/g, (all, n) => src[n - 1] ? `<button class="cite" data-cite="${n}" data-mid="${esc(m.id)}" aria-label="Open source ${n}, page ${esc(src[n - 1].page)}">${n}</button>` : all);
+    // Citations become tokens first, so the markdown builder (citely.js, the same one the personal desk uses) never splits one.
+    const chips = [];
+    const text = esc(String(m.body).replace(/[\u0001\u0002]/g, '')).replace(/\[(\d+)\]/g, (all, n) => !src[n - 1] ? all : '\u0001' + (chips.push(`<button class="cite" data-cite="${n}" data-mid="${esc(m.id)}" aria-label="Open source ${n}, page ${esc(src[n - 1].page)}">${n}</button>`) - 1) + '\u0002');
+    return mdBlocks(text).replace(/\u0001(\d+)\u0002/g, (_, i) => chips[Number(i)] ?? '');
   };
+  // "Asha, entropy never..." reads on from the name; an answer that opens with a list or a table gets the name on its own line.
+  const greeted = (name, html) => !name ? html : html.startsWith('<p>') ? `<p>${esc(first(name))}, ${lowerFirst(html.slice(3))}` : `<p>${esc(first(name))},</p>${html}`;
   function msgHTML(m, prev) {
     const day = dayLabel(m.created_at), pd = prev ? dayLabel(prev.created_at) : null;
     const divider = day && day !== pd ? `<div class="sys divider" role="separator">${esc(day)}</div>` : '';
@@ -171,7 +176,7 @@
         return `${divider}<div class="m citely" data-mid="${esc(m.id)}">${citelyAv()}<div class="body" style="max-width:100%"><div class="notice warn" role="status">${RD.ico('clock')}<div><strong>Citely</strong><div>${esc(m.body)}</div>${retry}</div></div></div></div>`;
       }
       const cached = m.cache_hit ? `<span class="tag free">${RD.ico('clock', 'i i-sm')}Repeat answer · no charge</span>` : '';
-      return `${divider}<div class="m citely" data-mid="${esc(m.id)}">${citelyAv()}<div class="body"><div class="who">Citely <span class="role">Assistant</span></div><div class="bubble">${asker ? esc(first(asker)) + ', ' + lowerFirst(citedHTML(m)) : citedHTML(m)}</div><div class="meta"><span class="ok">${RD.ico('check', 'i i-sm')}</span>Answered${asker ? ' for ' + esc(first(asker)) : ''} · <time>${hhmm(m.created_at)}</time>${cached}</div></div></div>`;
+      return `${divider}<div class="m citely" data-mid="${esc(m.id)}">${citelyAv()}<div class="body"><div class="who">Citely <span class="role">Assistant</span></div><div class="bubble md">${greeted(asker, citedHTML(m))}</div><div class="meta"><span class="ok">${RD.ico('check', 'i i-sm')}</span>Answered${asker ? ' for ' + esc(first(asker)) : ''} · <time>${hhmm(m.created_at)}</time>${cached}</div></div></div>`;
     }
     const own = m.author_id === userId();
     const who = m.author_name || 'Former member';

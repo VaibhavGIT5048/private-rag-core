@@ -877,10 +877,13 @@ addEventListener('resize',()=>{if(deskId)dxSyncPanels()});
 // can never split a table cell or a list item.
 function mdInline(t){return t.replace(/&lt;br\s*\/?\s*&gt;/gi,'<br>').replace(/\*\*([^*\n]+?)\*\*/g,'<strong>$1</strong>').replace(/(^|[\s(])\*(?!\s)([^*\n]+?)(?<!\s)\*(?=[\s).,;:!?]|$)/g,'$1<em>$2</em>')}
 function mdTable(rows){
- const cells=r=>r.trim().replace(/^\||\|$/g,'').split('|').map(c=>c.trim());
+ // A citation written after a row's last pipe belongs to that row's last cell.
+ const cells=r=>{const [,line,after]=r.trim().match(MD_ROW)||[,r.trim(),''];const out=line.replace(/^\||\|$/g,'').split('|').map(c=>c.trim());if(after)out[out.length-1]+=after;return out};
  if(rows.length<2||!/^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/.test(rows[1]))return null;
  const head=cells(rows[0]),body=rows.slice(2).map(cells);
- return `<div class="md-table"><table><thead><tr>${head.map(c=>`<th>${mdInline(c)}</th>`).join('')}</tr></thead><tbody>${body.map(r=>`<tr>${head.map((_,i)=>`<td>${mdInline(r[i]??'')}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`}
+ const cut=body.length>MD_MAX_ROWS?`<p class="md-cut">Table cut: showing the first ${MD_MAX_ROWS} of ${body.length} rows.</p>`:'';
+ return `<div class="md-table" tabindex="0" role="region" aria-label="Table"><table><thead><tr>${head.map(c=>`<th>${mdInline(c)}</th>`).join('')}</tr></thead><tbody>${body.slice(0,MD_MAX_ROWS).map(r=>`<tr>${head.map((_,i)=>`<td>${mdInline(r[i]??'')}</td>`).join('')}</tr>`).join('')}</tbody></table></div>${cut}`}
+const MD_ROW=/^(\|.*\|)((?:\s*(?:\u0001\d+\u0002|\[[A-Z]?\d{1,3}\]))*)$/,MD_MAX_ROWS=200;
 const MD_BULLET=/^([-*+•●▪◦‣–])\s+/,MD_NUMBER=/^(\d+)[.)]\s+/,MD_LETTER=/^([a-z]|[ivx]+)[.)]\s+/i;
 function mdItemKind(t){return MD_BULLET.test(t)?'ul':MD_NUMBER.test(t)?'ol':MD_LETTER.test(t)?'ol-a':''}
 // One list from consecutive item lines; deeper-indented items nest under the one before.
@@ -904,7 +907,7 @@ function mdBlocks(text){
   const heading=t.match(/^(#{1,4})\s+(.+)$/);
   if(heading){flush();out.push(`<h4 class="md-h">${mdInline(heading[2].replace(/\s*#+$/,''))}</h4>`);continue}
   if(/^(\*{3,}|-{3,}|_{3,})$/.test(t)){flush();continue}
-  const item=mdItemKind(t),k=item?'list':/^\|.*\|$/.test(t)?'table':'p';
+  const item=mdItemKind(t),k=item?'list':MD_ROW.test(t)?'table':'p';
   if(k!==kind){flush();kind=k}
   buf.push(k==='list'?{kind:item,text:t,depth:Math.floor((raw.match(/^\s*/)[0].replace(/\t/g,'    ').length)/2)}:t)}
  flush();return out.join('')}
@@ -925,7 +928,7 @@ function messageHTML(m,i){
  let blocks=mdBlocks(body).replace(/\u0001(\d+)\u0002/g,(_,n)=>tokens[Number(n)]);
  if(rest.length){const links=`<span class="citation-links">${rest.map(chip).join('')}</span>`;blocks+=used.size?`<details class="dx-answer-sources"><summary>More sources · ${rest.length}</summary>${links}</details>`:`<p class="citation-links-row">${links}</p>`;}
  const notes=[cs.some(c=>c.evidence_role==='legacy-context')?'Retrieved sources for this older answer; passage usage was not recorded.':'',...cs.filter(c=>citationUnavailable(c)).map(c=>`${citeLong(c)}: precise passage location unavailable.`)].filter(Boolean);
- return `<div class="m citely message assistant"><span class="av citely sm" aria-hidden="true">${CITELY_MARK_SVG}</span><div class="body"><div class="who dx-who">Citely <span class="role">Assistant</span></div><div class="bubble message-body">${blocks}</div>${notes.map(t=>`<small class="dx-cnote">${esc(t)}</small>`).join('')}<div class="meta dx-acts"><button class="ibtn sm" data-note-answer="${i}" data-tip="Save to note" aria-label="Save to note">${RD.ico('note','i i-sm')}</button><button class="ibtn sm" data-copy-answer="${i}" data-tip="Copy" aria-label="Copy answer">${RD.ico('doc','i i-sm')}</button></div></div></div>`}
+ return `<div class="m citely message assistant"><span class="av citely sm" aria-hidden="true">${CITELY_MARK_SVG}</span><div class="body"><div class="who dx-who">Citely <span class="role">Assistant</span></div><div class="bubble md message-body">${blocks}</div>${notes.map(t=>`<small class="dx-cnote">${esc(t)}</small>`).join('')}<div class="meta dx-acts"><button class="ibtn sm" data-note-answer="${i}" data-tip="Save to note" aria-label="Save to note">${RD.ico('note','i i-sm')}</button><button class="ibtn sm" data-copy-answer="${i}" data-tip="Copy" aria-label="Copy answer">${RD.ico('doc','i i-sm')}</button></div></div></div>`}
 
 // "Regions A3:F3" or "Slide 4" reads better than a page number.
 function anchorLabel(a){return a?.format==='xlsx'?esc(a.sheet_name+' '+a.range):a?.format==='pptx'?'Slide '+(a.slide_index+1):''}

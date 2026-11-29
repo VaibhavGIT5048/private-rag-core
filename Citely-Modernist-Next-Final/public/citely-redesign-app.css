@@ -158,6 +158,17 @@ dialog.rd .dz label.btn{cursor:pointer}
 .rd .plan-line{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
 .rd .plan-line .btn{margin-left:auto}
 .rd ul.meters{list-style:none;margin:0;padding:0}
+/* Answers (P9): both desks draw the same markdown. A table keeps natural columns and whole words and scrolls inside its own box. */
+.rd .bubble.md p{margin:0 0 .6em}.rd .bubble.md p:last-child{margin:0}
+.rd .bubble.md ul,.rd .bubble.md ol{margin:.3em 0 .6em;padding-left:1.3em}.rd .bubble.md ul{list-style:disc}.rd .bubble.md ol{list-style:decimal}.rd .bubble.md ol[type=a]{list-style:lower-alpha}.rd .bubble.md ol[type=i]{list-style:lower-roman}
+.rd .bubble.md h4{margin:.7em 0 .35em;font-size:14.5px}
+.rd .m.citely .body:has(.md-table){align-self:stretch;max-width:100%;flex:1 1 0}
+.rd .bubble .md-table{max-width:100%;max-height:min(60vh,460px);overflow:auto;margin:.5em 0;border:1px solid var(--rule);border-radius:var(--r-inner)}
+.rd .bubble .md-table table{width:max-content;min-width:100%;border-collapse:separate;border-spacing:0;font-size:13px;line-height:1.45;overflow-wrap:normal;word-break:normal}
+.rd .bubble .md-table th,.rd .bubble .md-table td{min-width:6ch;max-width:28ch;padding:7px 10px;text-align:left;vertical-align:top;overflow-wrap:normal;word-break:normal;white-space:normal;hyphens:manual;border-bottom:1px solid var(--rule);border-right:1px solid var(--rule)}
+.rd .bubble .md-table tr>:last-child{border-right:0}.rd .bubble .md-table tbody tr:last-child td{border-bottom:0}
+.rd .bubble .md-table thead th{position:sticky;top:0;z-index:1;background:var(--raised);font-weight:700}
+.rd .bubble .md-cut{font-size:12px;color:var(--muted)}
 .rd ul.meters .meter{align-content:start}
 .rd .meter-head strong small{font-size:13px;font-weight:500;letter-spacing:0;color:var(--muted)}
 .rd .meter.is-warn .bar i{background:var(--amber)}
