@@ -269,7 +269,8 @@ function orgLimitsHTML(){return `<h2>Limits</h2>${orgLimitsListHTML()}<p class="
 const orgPersonName=x=>x.name||x.email||'Member';
 const ORG_ROLE_NOTE={owner:'You are the owner. You can invite people, change roles and remove members.',editor:'You are an editor. You can add files, ask Citely, keep notes and highlight. Only the owner manages members.',reader:'You are a read-only member. You can read files and watch highlights. Only the owner manages members.'};
 function orgRoleControl(x,owner){
-  return x.role==='owner'?'<span class="tag grey org-chip">Owner</span>':`<select class="rolesel" data-role-of="${esc(x.id)}" aria-label="Role of ${esc(orgPersonName(x))}" ${owner?'':'disabled'}><option value="editor" ${x.role==='editor'?'selected':''}>Editor</option><option value="reader" ${x.role!=='editor'?'selected':''}>Read-only</option></select>`;
+  if(!owner&&x.role!=='owner')return `<span class="tag grey mem-role">${x.role==='editor'?'Editor':'Read-only'}</span>`;
+  return x.role==='owner'?'<span class="tag grey org-chip">Owner</span>':`<select class="rolesel" data-role-of="${esc(x.id)}" aria-label="Role of ${esc(orgPersonName(x))}"><option value="editor" ${x.role==='editor'?'selected':''}>Editor</option><option value="reader" ${x.role!=='editor'?'selected':''}>Read-only</option></select>`;
 }
 function orgTeamHTML(){
   const m=ORG.members,owner=orgIsOwner(),me=directory[0].id,k=orgKit();
@@ -289,9 +290,8 @@ function orgTeamHTML(){
       :`<div class="card"><h4>Invite by email</h4><form id="org-invite-form" class="field" novalidate><div class="inline org-inline"><div class="input"><input id="org-invite-email" type="email" autocomplete="off" aria-label="Email to invite" placeholder="name@example.com" ${ORG.inviteMsg?'aria-invalid="true" aria-describedby="org-invite-msg"':''}></div><select class="rolesel" id="org-invite-role" aria-label="Role" style="height:var(--h-md)"><option value="editor">Editor</option><option value="reader">Read-only</option></select><button class="btn primary" type="submit">${RD.ico('send')}Send invitation</button></div><p class="form-error" id="org-invite-msg" role="alert">${esc(ORG.inviteMsg||'')}</p></form></div>`;
   }
   const mine=m.members.find(x=>x.id===me)?.role||(owner?'owner':'reader');
-  const lock=owner?'':'<div class="notice org-members-lock" role="status">'+RD.ico('info')+'<div>Only the owner can invite people or change roles.</div></div>';
   const alone=owner&&m.members.length===1&&!invitations.length?'<p class="team-alone">It is only you so far. Invite someone to work together.</p>':'';
-  return page(`<p class="team-counts">${count(m.members.length,'member')}${owner&&invitations.length?` · ${count(invitations.length,'invitation')} pending`:''}</p><p class="team-role">${ORG_ROLE_NOTE[mine]||ORG_ROLE_NOTE.reader}</p>${top}${lock}${form}${alone}<div class="team-grid org-members">${people}${invs}</div>${owner?'':`<div class="org-leave"><button class="btn danger" data-org-leave>${RD.ico('trash')}Leave organization</button></div>`}`);
+  return page(`<p class="team-counts">${count(m.members.length,'member')}${owner&&invitations.length?` · ${count(invitations.length,'invitation')} pending`:''}</p><p class="team-role">${ORG_ROLE_NOTE[mine]||ORG_ROLE_NOTE.reader}</p>${top}${form}${alone}<div class="team-grid org-members">${people}${invs}</div>${owner?'':`<div class="org-leave"><button class="btn danger" data-org-leave>${RD.ico('trash')}Leave organization</button></div>`}`);
 }
 function orgPersonModal(userId){
   const x=ORG.members?.members.find(m=>m.id===userId);if(!x)return;

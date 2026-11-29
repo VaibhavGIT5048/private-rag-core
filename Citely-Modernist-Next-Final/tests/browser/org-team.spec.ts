@@ -49,7 +49,9 @@ for (const role of ['editor', 'reader'] as Role[]) {
     await team(page, role);
     await expect(page.locator('.team-role')).toContainText(role === 'editor' ? 'You are an editor' : 'You are a read-only member');
     await expect(page.locator('[data-remove-member], [data-resend], [data-revoke], #org-invite-form')).toHaveCount(0);
-    await expect(page.locator('select[data-role-of]:not([disabled])')).toHaveCount(0);
+    await expect(page.locator('select[data-role-of]')).toHaveCount(0);                  // plain labels, not greyed-out controls
+    await expect(page.locator('.mem-card[data-member="u-priya"] .mem-role')).toHaveText(/^(Editor|Read-only)$/);
+    await expect(page.locator('.org-members-lock')).toHaveCount(0);                     // the role line already says it
     await expect(page.locator('.team-grid')).not.toContainText('@');
     await page.locator('.mem-card [data-person]').first().click();
     await expect(page.locator('#modal .person-panel')).not.toContainText('@');

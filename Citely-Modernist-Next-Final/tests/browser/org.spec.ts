@@ -595,10 +595,10 @@ test.describe('organizations', () => {
   test('a read-only member sees members with every owner control locked, and can leave (behind the loader)', async ({page}) => {
     const api = await inOrg(page, 'reader', {}, {delayMs: {'POST /orgs/org-sg/leave': 200}});
     await settings(page, 'members');
-    await expect(page.locator('select[data-role-of="u-priya"]')).toBeDisabled();
+    await expect(page.locator('select[data-role-of]')).toHaveCount(0);
     await expect(page.locator('[data-remove-member]')).toHaveCount(0);
     await expect(page.locator('#org-invite-form')).toHaveCount(0);
-    await expect(page.locator('.org-members-lock')).toHaveText('Only the owner can invite people or change roles.');
+    await expect(page.locator('.team-role')).toContainText('Only the owner manages members.');
     await expect(page.locator('.seat-bar')).toHaveCount(0);
     await expect(page.locator(`.mem-row[data-member="${ME.id}"]`)).toContainText('(you)');
     await page.locator('[data-org-leave]').click();
