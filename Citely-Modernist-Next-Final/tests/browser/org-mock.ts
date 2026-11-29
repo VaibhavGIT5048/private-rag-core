@@ -24,6 +24,8 @@ export type InvitationForMe = {id: string; org_name: string; invited_by: string 
 export type Failure = {status: number; code?: string; detail: string; times?: number};
 export type OrgMockOptions = {
   orgs?: MockOrg[];
+  /** Both question windows have no limit (used_percent null). */
+  unlimitedQuestions?: boolean;
   invitations?: InvitationForMe[];
   /** "METHOD /path" -> answered instead (`times` leading calls, default every call). */
   fail?: Record<string, Failure>;
@@ -173,8 +175,8 @@ export async function orgApi(page: Page, opts: OrgMockOptions = {}) {
       }
       if (/^\/documents\/[^/]+\/(?:file|original)$/.test(path)) return notFound();
       if (path === '/workspace/allowance') return answer(200, {workspace: {id: wsOrg.id, name: wsOrg.name, kind: 'org'}, plan: {id: 'organization', name: 'Organization'},
-        scope: 'member', questions: {day: {used_percent: 100}, week: {used_percent: 50}},
-        organization: {members: 5, questions: {day: {used_percent: 20}, week: {used_percent: 10}}},
+        scope: 'member', questions: opts.unlimitedQuestions ? {day: {used_percent: null}, week: {used_percent: null}} : {day: {used_percent: 100}, week: {used_percent: 50}},
+        organization: {members: 5, questions: opts.unlimitedQuestions ? {day: {used_percent: null}, week: {used_percent: null}} : {day: {used_percent: 20}, week: {used_percent: 10}}},
         documents: {used: wsOrg.docs!.length, limit: wsOrg.docLimit}, pages: {used: 9, limit: 300}, storage: {used_mb: 4, limit_mb: 100},
         questions_per_document: {limit: 10}, members: {used: wsOrg.members.length, limit: wsOrg.limit}, upgrade: {payments: false, interest_form: true}});
       const sample = opts.samples?.find(item => path === '/samples/' + item.id + '/use');

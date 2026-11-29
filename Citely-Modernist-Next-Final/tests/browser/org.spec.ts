@@ -51,6 +51,18 @@ test.describe('organizations', () => {
     }
   });
 
+  test('an organization with no question limit reads "Unlimited" on the Overview and in Limits, never "null"', async ({page}) => {
+    await inOrg(page, 'owner', {}, {unlimitedQuestions: true});
+    await page.locator('[data-view="overview"]').click();
+    await expect(page.locator('.lx-meters .meter').filter({hasText: 'Organization 5-hour limit'})).toContainText('Unlimited');
+    await expect(page.locator('main')).not.toContainText('null');
+    await settings(page, 'limits');
+    const region = orgPage(page, 'limits');
+    for (const label of ['Your questions today', 'Organization questions today', 'Your questions this week', 'Organization questions this week'])
+      await expect(region.getByText(label, {exact: true}).locator('..')).toContainText('Unlimited');
+    await expect(region).not.toContainText(/null|No limit%/);
+  });
+
   test('the switcher lists Personal first, then the organization with its role, then an invitation; "Coming soon" is gone', async ({page}) => {
     await start(page, {orgs: [studyGroup('editor')], invitations: [{id: 'i1', org_name: 'Design Club', invited_by: 'priya.shah@example.com', role: 'editor', expires_at: new Date(Date.now() + 5 * 86400_000).toISOString()}]});
     await openMenu(page);
