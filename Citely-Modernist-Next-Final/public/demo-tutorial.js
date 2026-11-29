@@ -34,17 +34,17 @@
   const toolsMenu = () => $("#dx-pop-tools");
   const toolsOpen = () => { const m = toolsMenu(); return !!m && !m.hidden; };
   const closeMenus = () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-  async function openTools() { if (!toolsOpen()) { click($(".dx-tg.tools")); await until(toolsOpen, 2000); } }
-  async function closeTools() { if (toolsOpen()) { click($(".dx-tg.tools")); await wait(120); if (toolsOpen()) closeMenus(); } }
+  async function openTools() { if (!toolsOpen()) { click($('[data-dx-pop="tools"]')); await until(toolsOpen, 2000); } }
+  async function closeTools() { if (toolsOpen()) { click($('[data-dx-pop="tools"]')); await wait(120); if (toolsOpen()) closeMenus(); } }
   const highlighterOn = () => $("#highlight-tool")?.getAttribute("aria-pressed") === "true";
-  const highlightCount = () => Number(($('[data-dx-tab="hls"] sup') || {}).textContent) || 0;
+  const highlightCount = () => Number(($('[data-dx-tab="hls"] .n') || {}).textContent) || 0;
   const answerCount = () => $$("[data-citation]").length;
   const lastAnswer = () => { const c = $$("[data-citation]").at(-1); return c ? c.closest("#messages > *") || c.parentElement : null; };
-  const notesColumn = () => { const anchor = $('[data-dx-tab="hls"]') || $("#notes-editor"); return anchor ? anchor.closest(".dx-col") : null; };
+  const notesColumn = () => { const anchor = $('[data-dx-tab="hls"]') || $("#notes-editor"); return anchor ? anchor.closest(".dx-notes") : null; };
 
   /** Selects the first real sentence of the open document the way a visitor would, then lets the workspace save it. */
   async function highlightOneForThem() {
-    if (!highlighterOn()) { click($("[data-dx-hl]")); await wait(250); }
+    if (!highlighterOn()) { click($("#highlight-tool")); await wait(250); }
     const para = $$("#paper-viewport p").find((p) => p.textContent.trim().length > 40 && !p.closest(".ct-root"));
     const paper = $("#paper");
     if (!para || !paper) return;
@@ -73,7 +73,7 @@
       body: "Type, folder and status for each source. Open one to start a conversation about it.",
       // Opening the sample conversation reloads the page, so remember which step comes next.
       next: async () => { session.set(STEP, "4"); location.assign(SAMPLE_DESK); return "reload"; } },
-    { id: "ask", view: "desk", target: () => $(".dx-box"), title: "Ask in your own words",
+    { id: "ask", view: "desk", target: () => $(".cbox"), title: "Ask in your own words",
       body: "Type a question about this report, or choose one of these. Answers come only from your file.",
       chips: () => $$("[data-prompt]").slice(0, 3).map((b) => ({ label: b.dataset.prompt, run: () => b.click() })),
       baseline: answerCount, waitFor: (base) => answerCount() > base, waitText: "Waiting for your question…", auto: true,
@@ -85,11 +85,11 @@
       next: async () => { click($$("[data-citation]").at(-1)); await wait(500); } },
     { id: "document", view: "desk", wide: true, target: () => $("#paper-viewport"), title: "Your original, highlighted",
       body: "The passage lights up in your original document, in its real layout. Switch pages, or open the other sample files from the file menu above." },
-    { id: "notes", view: "desk", wide: true, target: () => ($("#notes-editor") ? $("#notes-editor").closest(".dx-col") : null), title: "Keep what matters",
+    { id: "notes", view: "desk", wide: true, target: () => ($("#notes-editor") ? $("#notes-editor").closest(".dx-notes") : null), title: "Keep what matters",
       body: "Write working notes here. They are saved with a revision history you can restore." },
     { id: "tools-highlighter", view: "desk", wide: true, open: "tools", target: () => $("#highlight-tool"), title: "Tools: Highlighter",
       body: "Open Tools and choose Highlighter to mark passages in your document. The Highlighter button above your notes does the same. We'll turn it on for you next.",
-      next: async () => { await closeTools(); if (!highlighterOn()) click($("[data-dx-hl]")); await wait(250); } },
+      next: async () => { await closeTools(); if (!highlighterOn()) click($("#highlight-tool")); await wait(250); } },
     { id: "select", view: "desk", wide: true, target: () => $("#paper-viewport"), title: "Select text to highlight",
       body: "The highlighter is on. Select any sentence in your document. It is saved with its exact location, so you can come back to it.",
       baseline: highlightCount, waitFor: (base) => highlightCount() > base, waitText: "Waiting for your selection…", auto: true,
@@ -99,15 +99,9 @@
       body: "Every highlight is listed here with its page. Click the page to jump back to it, or remove one you no longer want." },
     { id: "keep", view: "desk", wide: true, target: () => $("#keep-citations"), title: "Keep citations",
       body: "Keep citations saves the sources behind an answer as highlights in one click, so the evidence stays with your notes.",
-      next: async () => { if (highlighterOn()) { click($("[data-dx-hl]")); await wait(200); } } },
-    { id: "tools-audio", view: "desk", wide: true, open: "tools", target: () => $("[data-au-toggle]"), title: "Tools: Audio overview",
-      body: "Choose Audio overview in the Tools menu to turn your file into a spoken overview. We'll open it for you.",
-      next: async () => { click($("[data-au-toggle]")); await until(() => $("#modal[open] .dx-au"), 3000); } },
-    { id: "audio-customize", view: "desk", wide: true, target: () => $("#modal[open] .dx-au"), title: "Make it yours",
-      body: "Choose a format and language, set the length, pick which files to include, and tell the hosts what to focus on. In this sample the episode is prepared and read aloud by your browser's voice.",
-      next: async () => { click($("#au-now")); await until(() => $("#dx-player"), 4000); await wait(300); } },
-    { id: "audio-player", view: "desk", wide: true, target: () => $("#dx-player"), title: "Listen",
-      body: "Your audio overview appears here. Press play to listen, jump back 10 seconds, or customize it again." },
+      next: async () => { if (highlighterOn()) { click($("#highlight-tool")); await wait(200); } } },
+    { id: "tools-audio", view: "desk", wide: true, open: "tools", target: () => $("[data-tool-soon=\"audio\"]"), title: "Tools: Audio overview",
+      body: "Audio overview, a spoken summary of your file, is on its way. Its place in the Tools menu is already here; choose it to see what it will do." },
     { id: "done", centered: true, eyebrow: "YOU'RE READY", title: "That's the tour.",
       body: "Open the other sample files, try dark mode, and ask your own questions. You can replay this tour anytime with See tutorial.",
       link: { href: "try-demo/", label: "Ready for your own files? Request access" } },
@@ -177,7 +171,7 @@
     attach();
     const step = steps[index];
     // The workspace redraws on its own timers and can close a menu the step points into: open it again.
-    if (holdMenu && step && step.open === "tools" && !toolsOpen() && Date.now() - menuTry > 600) { menuTry = Date.now(); click($(".dx-tg.tools")); }
+    if (holdMenu && step && step.open === "tools" && !toolsOpen() && Date.now() - menuTry > 600) { menuTry = Date.now(); click($('[data-dx-pop="tools"]')); }
     const el = step && !step.centered ? targetOf(step) : null;
     const rect = el ? el.getBoundingClientRect() : null;
     const key = rect ? [rect.left, rect.top, rect.width, rect.height, innerWidth, innerHeight, card.offsetHeight].map(Math.round).join() : "centered" + innerWidth + innerHeight + card.offsetHeight;
@@ -297,7 +291,7 @@
     active = false; holdMenu = false; token++; stopWaiting(); cancelAnimationFrame(raf);
     local.set(SEEN, "1"); session.del(STEP);
     if (root) root.classList.remove("ct-open");
-    if (highlighterOn()) click($("[data-dx-hl]"));   // never leave the visitor with a highlighter they did not turn on
+    if (highlighterOn()) click($("#highlight-tool"));   // never leave the visitor with a highlighter they did not turn on
     await closeTools();
     buildPill(); pill.hidden = false;
   }

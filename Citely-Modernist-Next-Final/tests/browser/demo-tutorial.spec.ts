@@ -73,18 +73,13 @@ test('a first-time visitor is welcomed and the tour walks the library, a questio
   await expect(next(page)).toBeDisabled();
   await page.locator('.ct-assist').click();                                          // "Highlight one for me"
   await expect(title(page)).toHaveText('Your highlights');                           // saved, so it moved on
-  await expect(page.locator('[data-dx-tab="hls"] sup')).toHaveText('1');
+  await expect(page.locator('[data-dx-tab="hls"] .n')).toHaveText('1');
   await expect(page.locator('.highlight-card')).toHaveCount(1);
   await advance(page); await expect(title(page)).toHaveText('Keep citations');
   await expect.poll(() => covers(page, '#keep-citations')).toBeGreaterThan(0.95);
   await advance(page); await expect(title(page)).toHaveText('Tools: Audio overview');
   await expect(page.locator('#highlight-tool')).toHaveAttribute('aria-pressed', 'false'); // the highlighter was turned back off
-  await expect.poll(() => covers(page, '[data-au-toggle]')).toBeGreaterThan(0.95);              // the highlight is on Audio overview, not on Highlighter
-  await advance(page); await expect(title(page)).toHaveText('Make it yours');
-  await expect(page.locator('dialog[open] .ct-root')).toHaveCount(1);                // the card sits inside the open dialog, not behind it
-  await expect(page.locator('dialog[open] .dx-au')).toBeVisible();
-  await advance(page); await expect(title(page)).toHaveText('Listen');
-  await expect(page.locator('#dx-player')).toBeVisible();
+  await expect.poll(() => covers(page, '[data-tool-soon="audio"]')).toBeGreaterThan(0.95);   // the highlight is on the Audio overview row (Soon), not on Highlighter
   await advance(page); await expect(title(page)).toHaveText("That's the tour.");
   await next(page).click();                                                          // Finish
   await expect(page.locator('.ct-root.ct-open')).toHaveCount(0);

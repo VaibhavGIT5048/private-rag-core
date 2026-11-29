@@ -56,9 +56,9 @@ for (const width of [1440, 390]) test(`workspace brand switches both directions 
   }
   await page.locator('button.lx-name[data-open="doc1"]').click();
   await expect(page.locator('#notes-editor')).toBeEnabled();
-  if (width < 600) await page.locator('#dx-tgl-left').click();
+  if (width < 768) await page.locator('[data-pane-tab="chat"]').click();   // a phone opens on the document; the chat is its Ask tab
   await page.locator('#message-input').fill('What does this document say?');
   await page.getByRole('button',{name:'Send message',exact:true}).click();
-  await expect(page.locator('.message .source-point-icon').first()).toBeVisible();
+  await expect(page.locator('.m.citely .av.citely svg').first()).toBeVisible();
   await page.screenshot({path:`/tmp/citely-branding-previews/workspace-${width}.png`});
 });

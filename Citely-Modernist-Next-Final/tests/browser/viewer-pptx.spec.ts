@@ -231,8 +231,8 @@ test('highlights stay on their characters after zooming', async ({page}) => {
   await expect(current(page).first()).toBeInViewport();
   const before = await current(page).first().boundingBox();
   // The View menu stays open while zooming, so both steps happen in one visit.
-  await page.locator('[data-dx-pop="view"]').click();await page.locator('[data-zoom="10"]').click();
-  await expect(page.locator('#dx-pop-view')).toBeVisible();
+  await page.locator('[data-dx-pop="tools"]').click();await page.locator('[data-zoom="10"]').click();
+  await expect(page.locator('#dx-pop-tools')).toBeVisible();
   await page.locator('[data-zoom="10"]').click();
   await expect.poll(async () => (await current(page).first().boundingBox())?.width ?? 0).toBeGreaterThan(before!.width * 1.1);
   await expect(current(page).first()).toBeInViewport();                          // zooming keeps the citation in view
