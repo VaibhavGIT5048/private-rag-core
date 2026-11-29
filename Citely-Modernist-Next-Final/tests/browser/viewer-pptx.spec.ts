@@ -236,6 +236,7 @@ test('highlights stay on their characters after zooming', async ({page}) => {
   await page.locator('[data-zoom="10"]').click();
   await expect.poll(async () => (await current(page).first().boundingBox())?.width ?? 0).toBeGreaterThan(before!.width * 1.1);
   await expect(current(page).first()).toBeInViewport();                          // zooming keeps the citation in view
+  await page.keyboard.press('Escape');                                          // close the Tools menu so nothing covers the slide while we look under the marks
   const hits = await under(page, '.original-pptx .pp-mark.current-citation');
   expect(hits.every(h => h.slide === '6' && /Lost-time|injuries|million|hours|worked|0\.8/.test(h.text))).toBe(true);
 });

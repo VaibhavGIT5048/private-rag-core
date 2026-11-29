@@ -153,3 +153,4 @@ dialog.rd .dz label.btn{cursor:pointer}
 .rd.pdesk .dx-evidence-preview{pointer-events:none;top:auto;bottom:calc(100% + 6px)}
 .rd.pdesk .msgs,.rd.pdesk #paper-viewport{scroll-behavior:auto}
 @media (min-width:768px) and (max-width:1100px){.rd.pdesk .chat{width:300px}.rd.pdesk .notes{width:260px}}
+@media (min-width:768px) and (max-width:1100px){.rd.pdesk .topbar .crumb,.rd.pdesk .topbar .crumb-sep{display:none}.rd.pdesk .topbar .doc-title{min-width:0;flex:1 1 0}}
