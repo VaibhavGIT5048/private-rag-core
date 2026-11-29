@@ -66,3 +66,19 @@ test('merging history and live frames: no duplicates, no gaps, ordered by seq, a
   assert.equal(mergeMessages([m(1, 'old')], [m(1, 'new')])[0].body, 'new');
   assert.equal(mergeMessages([], []).length, 0);
 });
+
+test('frames from the server are checked before anything uses them: malformed ones are dropped, good ones pass', () => {
+  const {frameOk} = context.CitelyLive;
+  const good = [
+    {t: 'message', message: {id: 'm1', seq: 3, body: 'hi', author_id: 'u', kind: 'user'}},
+    {t: 'highlight', highlight: {id: 'h', page_number: 1, quote: 'q', page_char_start: 0, page_char_end: 1}},
+    {t: 'highlight_deleted', id: 'h'}, {t: 'note', note: {id: 'n', revision: 1, content: 'c', author_id: null}}, {t: 'note_deleted', id: 'n'},
+    {t: 'presence', users: [{id: 'u', name: 'N'}]}, {t: 'typing', user: {id: 'u', name: 'N'}, ms: 5000}, {t: 'ping'}, {t: 'hello', members: [{id: 'u', name: 'N'}], presence: [{id: 'u'}]},
+  ];
+  for (const f of good) assert.equal(frameOk(f), true, JSON.stringify(f));
+  const bad = [null, 5, 'str', [], {}, {t: 5}, {t: 'message'}, {t: 'message', message: null}, {t: 'message', message: {id: 1, seq: 'x', body: null}}, {t: 'message', message: {id: 'a', seq: 1, body: {x: 1}, kind: 'user'}},
+    {t: 'message', message: {id: 'a', seq: 1, body: 'x', kind: 'weird'}}, {t: 'highlight', highlight: null}, {t: 'highlight', highlight: {id: 'h', page_number: 'x'}},
+    {t: 'highlight', highlight: {id: 'h', page_number: 1, quote: 'q', page_char_start: -1, page_char_end: 1}}, {t: 'highlight_deleted'}, {t: 'highlight_deleted', id: {}}, {t: 'note'}, {t: 'note', note: {id: 'n'}},
+    {t: 'note_deleted', id: {}}, {t: 'presence', users: null}, {t: 'presence', users: [null]}, {t: 'typing'}, {t: 'typing', user: null}, {t: 'typing', user: {id: {}}}, {t: 'bogus'}];
+  for (const f of bad) assert.equal(frameOk(f), false, JSON.stringify(f));
+});

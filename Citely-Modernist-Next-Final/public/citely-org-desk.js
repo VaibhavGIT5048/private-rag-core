@@ -8,7 +8,7 @@
    Data loads are independent: each resource is 'loading', 'ready' or 'failed' (with a Try again), so one failure never hides the others.
    A read-only member never calls a chat or notes route: the page does not ask, and the server would answer 404. */
 (function () {
-  const MSG_MAX = 4000, NOTE_MAX = 20000, SAVE_DELAY = 900;
+  const MSG_MAX = 4000, NOTE_MAX = 20000, SAVE_DELAY = 900, KEEP_MESSAGES = 500;
   const OD = {};
   let epoch = 0, noteTimer = null, listeners = [], typingTimers = new Map();
   const live = () => window.CitelyLive;
@@ -29,10 +29,11 @@
       load: {pages: 'loading', history: 'idle', notes: 'idle', highlights: 'loading'},
       pages: [], page: 1, messages: [], pending: [], asking: new Set(), members: [], present: new Set(), typing: new Map(), unseen: 0,
       notes: [], my: {revision: 0, content: '', id: null}, noteState: 'saved', noteError: '', draft: '', histOpen: false, revisions: null,
-      highlights: [], tool: false, cite: null, tab: 'mine', pane: 'chat', menuOpen: false, answerErr: '',
+      highlights: [], newSince: 0, paintQueued: false, tool: false, cite: null, tab: 'mine', pane: 'chat', menuOpen: false, answerErr: '',
     });
   }
   reset();
+  const cap = list => list.length > KEEP_MESSAGES ? list.slice(-KEEP_MESSAGES) : list;   // the page keeps the newest; older ones are read again from the server on a reload
   const role = () => can('manage_workspace') ? 'owner' : can('chat_post') ? 'editor' : 'reader';
   const speaks = () => can('chat_read');          // editors and the owner; a read-only member has no chat and no notes at all
   const userId = () => me()?.id;
@@ -84,7 +85,7 @@
   }
   async function loadHistory(signal, stale) {
     OD.load.history = 'loading';
-    try { const r = await api().chat.history(OD.org, OD.id, undefined, signal); if (stale()) return; OD.messages = live().mergeMessages(OD.messages, r.messages || []); OD.load.history = 'ready'; settleAsking(); }
+    try { const r = await api().chat.history(OD.org, OD.id, undefined, signal); if (stale()) return; OD.messages = cap(live().mergeMessages(OD.messages, (r.messages || []).filter(live().messageOk))); OD.load.history = 'ready'; settleAsking(); }
     catch (e) { if (stale()) return; OD.load.history = 'failed'; }
     if (!stale()) paintChat(true);
   }
@@ -117,8 +118,8 @@
       on: {
         state: s => { OD.conn = s; paintConn(); },
         hello: h => { OD.members = h.members || []; OD.present = new Set((h.presence || []).map(p => p.id || p)); paintPresence(); },
-        history: list => { if (mine !== epoch) return; OD.messages = live().mergeMessages(OD.messages, list); settleAsking(); paintChat(false); refreshShared(); },
-        message: m => { if (mine !== epoch) return; OD.messages = live().mergeMessages(OD.messages, [m]); settleAsking(); paintChat(false, m.author_id !== userId()); },
+        history: list => { if (mine !== epoch) return; OD.messages = cap(live().mergeMessages(OD.messages, list.filter(live().messageOk))); settleAsking(); paintChat(false); refreshShared(); },
+        message: m => { if (mine !== epoch) return; OD.messages = cap(live().mergeMessages(OD.messages, [m])); settleAsking(); const remote = m.author_id !== userId(); if (remote) OD.newSince++; paintChatSoon(remote); },
         highlight: h => { if (!OD.highlights.some(x => x.id === h.id)) OD.highlights.push(h); paintDoc(); paintNotes(); },
         highlight_deleted: id => { OD.highlights = OD.highlights.filter(h => h.id !== id); paintDoc(); paintNotes(); },
         note: n => { if (n.author_id === userId()) return; const i = OD.notes.findIndex(x => x.id === n.id); i < 0 ? OD.notes.push(n) : (OD.notes[i] = n); paintNotes(); },
@@ -236,8 +237,10 @@
     const stick = force || atEnd(el), before = el.querySelectorAll('.m').length;
     el.innerHTML = chatListHTML();
     if (stick) { el.scrollTop = el.scrollHeight; OD.unseen = 0; q('#newpill')?.classList.remove('on'); }
-    else if (remote) { OD.unseen += Math.max(1, el.querySelectorAll('.m').length - before); const p = q('#newpill'); if (p) { p.querySelector('span').textContent = OD.unseen + (OD.unseen === 1 ? ' new message' : ' new messages'); p.classList.add('on'); } }
+    else if (remote) { OD.unseen += Math.max(1, OD.newSince); OD.newSince = 0; const p = q('#newpill'); if (p) { p.querySelector('span').textContent = OD.unseen + (OD.unseen === 1 ? ' new message' : ' new messages'); p.classList.add('on'); } }
   }
+  // Messages that arrive in a burst are drawn once per frame, not once each.
+  function paintChatSoon(remote) { if (OD.paintQueued) return; OD.paintQueued = true; requestAnimationFrame(() => { OD.paintQueued = false; if (active()) paintChat(false, remote); }); }
   function paintConn() { const c = q('#conn'); if (c) c.innerHTML = connChip(); const k = q('#composer'); if (k && OD.conn.name !== 'live') { const had = q('#msg')?.value || ''; if (OD.conn.name === 'offline' || q('.composer .locked')) { OD.draft = had || OD.draft; k.innerHTML = composerHTML(); const ta = q('#msg'); if (ta) { ta.value = OD.draft; updateCount(); } } } else if (k && q('.composer .locked') && speaks()) { k.innerHTML = composerHTML(); const ta = q('#msg'); if (ta) { ta.value = OD.draft; updateCount(); } } }
   function paintPresence() { const p = q('#presence'); if (p) p.innerHTML = presenceHTML(); const h = q('#here'); if (h) h.textContent = OD.present.size ? OD.present.size + ' here now' : ''; }
   function paintTyping() { const t = q('#typing'); if (!t) return; t.innerHTML = typingHTML(); t.classList.toggle('on', OD.typing.size > 0); }
@@ -318,8 +321,9 @@
     paintChat(true);
     try {
       const msg = await api().chat.post(OD.org, OD.id, p.key, p.body);
+      if (!live().messageOk(msg)) throw new Error('bad reply');
       OD.pending = OD.pending.filter(x => x !== p);
-      OD.messages = live().mergeMessages(OD.messages, [msg]);
+      OD.messages = cap(live().mergeMessages(OD.messages, [msg]));
       if (TAG.test(p.body) && !OD.messages.some(m => m.reply_to === msg.id)) OD.asking.add(msg.id);
       paintChat(true);
     } catch (e) {
@@ -330,7 +334,7 @@
     }
   }
   async function retryAnswer(messageId) {
-    try { const r = await api().chat.retry(OD.org, OD.id, messageId); if (r.reply) { OD.messages = live().mergeMessages(OD.messages, [r.reply]); paintChat(false); } }
+    try { const r = await api().chat.retry(OD.org, OD.id, messageId); if (r.reply && live().messageOk(r.reply)) { OD.messages = cap(live().mergeMessages(OD.messages, [r.reply])); paintChat(false); } }
     catch (e) { toast(e?.message || 'Citely could not answer. Try again.'); }
   }
   function onSelect() {

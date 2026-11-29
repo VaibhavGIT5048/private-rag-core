@@ -40,6 +40,7 @@ export async function liveApi(page: Page, opts: LiveOptions = {}) {
   const pages = opts.pages || [];   // pages are served here only when given (otherwise orgApi serves them and keeps Last viewed)
   const calls: {method: string; path: string; query: string; body: any}[] = [];
   const frames: any[] = [];
+  const socketUrls: string[] = [];   // the address of every socket the page opened
   const tickets = new Set<string>();
   const sockets: {send: (f: any) => void; close: (code: number) => void}[] = [];
   const hooks = {onCatchUp: null as null | (() => void), helloDelayMs: 0, refuseUpgrade: 0, closeAfterHello: 0, noPong: false};
@@ -161,7 +162,7 @@ export async function liveApi(page: Page, opts: LiveOptions = {}) {
   });
 
   await page.routeWebSocket(/\/ws\/orgs$/, ws => {
-    connections++;
+    connections++; socketUrls.push(ws.url());
     let authed = false;
     const send = (f: any) => { try { ws.send(JSON.stringify(f)); } catch {} };
     const entry = {send: (f: any) => { if (authed) send(f); }, close: (code: number) => { try { ws.close({code, reason: 'test'}); } catch {} }};
@@ -185,7 +186,7 @@ export async function liveApi(page: Page, opts: LiveOptions = {}) {
   });
 
   return {
-    calls, frames, messages, notes, highlights, exports: exportsList, hooks,
+    calls, frames, socketUrls, messages, notes, highlights, exports: exportsList, hooks,
     push: (frame: any) => push(frame), pushMessage: (m: Msg) => { messages.push(m); pushChat({t: 'message', message: m}); },
     addMessageQuietly: (m: Msg) => { messages.push(m); },   // committed but not announced (the gap between the history read and the subscription)
     closeAll: (code: number) => { for (const s of [...sockets]) s.close(code); },

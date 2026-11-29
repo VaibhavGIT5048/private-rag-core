@@ -47,6 +47,30 @@
     return [...byId.values()].sort((a, b) => (a.seq ?? Infinity) - (b.seq ?? Infinity));
   }
 
+  // Everything that arrives (a socket frame, a history page) is checked before the page uses it: a malformed or hostile frame is dropped,
+  // it never throws and never reaches the screen. Text is never trusted as HTML either (the page renders it as text).
+  const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+  const str = v => typeof v === 'string';
+  const int = v => Number.isInteger(v) && v >= 0;
+  const idName = u => isObj(u) && str(u.id) && (u.name === undefined || u.name === null || str(u.name));
+  const messageOk = m => isObj(m) && str(m.id) && Number.isFinite(m.seq) && str(m.body) && (m.kind === 'user' || m.kind === 'citely') && (m.author_id === null || m.author_id === undefined || str(m.author_id));
+  const highlightOk = h => isObj(h) && str(h.id) && int(h.page_number) && str(h.quote) && int(h.page_char_start) && int(h.page_char_end) && h.page_char_end > h.page_char_start;
+  const noteOk = n => isObj(n) && str(n.id) && int(n.revision) && str(n.content) && (n.author_id === null || n.author_id === undefined || str(n.author_id));
+  function frameOk(f) {
+    if (!isObj(f) || !str(f.t)) return false;
+    switch (f.t) {
+      case 'ping': return true;
+      case 'hello': return (f.members === undefined || (Array.isArray(f.members) && f.members.every(idName))) && (f.presence === undefined || (Array.isArray(f.presence) && f.presence.every(p => isObj(p) && str(p.id))));
+      case 'message': return messageOk(f.message);
+      case 'highlight': return highlightOk(f.highlight);
+      case 'highlight_deleted': case 'note_deleted': return str(f.id);
+      case 'note': return noteOk(f.note);
+      case 'presence': return Array.isArray(f.users) && f.users.every(idName);
+      case 'typing': return idName(f.user);
+      default: return false;
+    }
+  }
+
   /* The client: the impure shell around step(). options:
        url            wss address of /ws/orgs
        ticket()       -> Promise<string> (a new single-use ticket)
@@ -80,6 +104,7 @@
         default: break;
       }
     }
+    const safeDeliver = frame => { try { deliver(frame); } catch { /* a callback of the page threw: this frame is lost, the channel goes on */ } };
     async function connect() {
       const mine = ++generation;
       let ticket;
@@ -97,6 +122,7 @@
       ws.onmessage = async event => {
         if (mine !== generation) return;
         let frame; try { frame = JSON.parse(event.data); } catch { return; }
+        if (!frameOk(frame)) return;
         if (frame.t === 'ping') { try { ws.send('{"t":"pong"}'); } catch {} return; }
         if (frame.t === 'hello') {
           held = [];
@@ -108,11 +134,11 @@
             on.history?.(caught.messages || []);
           } catch { if (mine === generation) { ws.close(); send({t: 'close', code: 1013}); } return; }
           const queue = held; held = null;
-          for (const f of queue) deliver(f);
+          for (const f of queue) safeDeliver(f);
           send({t: 'hello'});
           return;
         }
-        if (held) held.push(frame); else deliver(frame);
+        if (held) held.push(frame); else safeDeliver(frame);
       };
     }
     return {
@@ -126,5 +152,5 @@
     };
   }
 
-  root.CitelyLive = {step, initial, mergeMessages, client, BACKOFF_MS, MAX_TRIES};
+  root.CitelyLive = {step, initial, mergeMessages, client, frameOk, messageOk, highlightOk, noteOk, BACKOFF_MS, MAX_TRIES};
 })(typeof window !== 'undefined' ? window : globalThis);
