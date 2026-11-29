@@ -158,6 +158,16 @@ dialog.rd .dz label.btn{cursor:pointer}
 .rd .plan-line{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
 .rd .plan-line .btn{margin-left:auto}
 .rd ul.meters{list-style:none;margin:0;padding:0}
+/* The sidebar's edge handle (P3, desktop): a strip on the sidebar's edge; the control shows on hover or keyboard focus. The phone
+   keeps its top bar button, and a touch screen (no hover) always shows the handle. */
+.rd .side-edge{position:absolute;top:0;bottom:0;left:229px;width:22px;z-index:25;display:flex;align-items:center;justify-content:center}
+.rd.shell.side-collapsed .side-edge{left:0;justify-content:flex-start}
+.rd .side-handle{width:22px;height:52px;display:flex;align-items:center;justify-content:center;border:1px solid var(--rule);border-radius:10px;background:var(--raised);color:var(--muted);box-shadow:var(--shadow-med);opacity:0;transition:opacity var(--dur-state) var(--ease-move)}
+.rd .side-edge:hover .side-handle,.rd .side:hover+.side-edge .side-handle,.rd .side-handle:focus-visible{opacity:1}
+.rd .side-handle:hover{color:var(--text)}
+@media (hover:none){.rd .side-handle{opacity:1}}
+@media (min-width:761px){.rd.shell{position:relative}.rd.shell .wtop .lx-side-toggle{display:none}}
+@media (max-width:760px){.rd .side-edge{display:none}}
 /* The chat buddy (P2): the design's coral behind the white buddy, close beside the answer with no extra margin. */
 .rd .m .av.chat-buddy,.rd .message-meta .av.chat-buddy{width:32px;height:32px;background:var(--fill);overflow:hidden;flex:none;align-self:flex-start}
 .rd .m .av.chat-buddy svg,.rd .message-meta .av.chat-buddy svg{width:100%;height:100%}

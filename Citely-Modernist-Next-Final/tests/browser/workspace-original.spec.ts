@@ -51,7 +51,8 @@ test('allowance includes storage and the toolbar and sidebar control stay compac
  expect((await panel.boundingBox())!.height).toBeLessThan(230);expect((await page.locator('.lx-toolbar').boundingBox())!.height).toBeLessThan(65);
  await expect(page.locator('.original-brand-row [data-toggle-side]')).toHaveCount(0);
  await page.keyboard.press('Control+Backslash');await expect(page.locator('.lx-shell')).toHaveClass(/side-collapsed/);await page.keyboard.press('Control+Backslash');await expect(page.locator('.lx-shell')).not.toHaveClass(/side-collapsed/);
- await expect(page.locator('.lx-top .lx-side-toggle')).toBeVisible();      // the design keeps the sidebar toggle in the top bar, always visible
+ await expect(page.locator('.lx-top .lx-side-toggle')).toBeHidden();       // on a desktop the control sits on the sidebar's edge (sidebar-edge.spec.ts)
+ await expect(page.locator('.side-edge [data-toggle-side]')).toHaveCount(1);
  await page.screenshot({path:'/tmp/citely-refined-overview.png',fullPage:true});
 });
 
