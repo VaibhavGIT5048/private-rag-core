@@ -281,3 +281,12 @@ html[data-motion=reduced] .rd .chat-buddy[data-look=thinking] .cb-face svg,html[
 /* A card that animates in and also lifts on hover keeps its entrance's start only before it plays: an entrance that held its end
    state ("both") overrode the hover transform, so these cards never lifted. */
 .rd .fcard,.rd .gcard,.rd .av-tile{animation-fill-mode:backwards}
+/* Improvement D, scroll shadows: a soft shadow sits on each edge of a table's box (fixed to the box); a cover the colour of the
+   bubble travels with the table and hides the shadow on any side with nothing more to see. So the shadow shows exactly where you
+   can scroll, with no script. The sticky header row has its own background, so the shadow shows from the first body row down. */
+.rd .bubble .md-table{background:
+  linear-gradient(to right,var(--raised) 40%,transparent) left center/40px 100% no-repeat local,
+  linear-gradient(to left,var(--raised) 40%,transparent) right center/40px 100% no-repeat local,
+  linear-gradient(to right,color-mix(in srgb,var(--text) 26%,transparent),transparent) left center/18px 100% no-repeat scroll,
+  linear-gradient(to left,color-mix(in srgb,var(--text) 26%,transparent),transparent) right center/18px 100% no-repeat scroll;
+  background-color:var(--raised)}

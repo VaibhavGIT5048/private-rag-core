@@ -90,3 +90,16 @@ test('long unbroken text outside a table still wraps inside the bubble', async (
   await expect(body).toContainText('See https');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
 });
+
+/** Improvement D: a table wider than its box shows that it scrolls: a soft shadow on the side with more to see, which moves
+ *  as you scroll (the CSS "scroll shadow": covers that travel with the content over shadows fixed to the box). */
+test('a wide table shows a scroll shadow on the side with more to see', async ({page}) => {
+  await askPersonal(page, TABLE);
+  const box = page.locator('.message.assistant .md-table').last();
+  await expect(box.locator('table')).toBeVisible();
+  const style = await box.evaluate(e => { const s = getComputedStyle(e); return {attach: s.backgroundAttachment, images: s.backgroundImage}; });
+  expect(style.attach.split(',').map(x => x.trim())).toEqual(['local', 'local', 'scroll', 'scroll']);
+  expect((style.images.match(/gradient/g) || []).length).toBe(4);
+  expect(await box.evaluate(e => e.scrollWidth > e.clientWidth)).toBe(true);
+  await expect(box).toHaveAttribute('aria-label', /scrolls sideways/i);
+});

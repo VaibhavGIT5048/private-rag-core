@@ -886,7 +886,7 @@ function mdTable(rows){
  if(rows.length<2||!/^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/.test(rows[1]))return null;
  const head=cells(rows[0]),body=rows.slice(2).map(cells);
  const cut=body.length>MD_MAX_ROWS?`<p class="md-cut">Table cut: showing the first ${MD_MAX_ROWS} of ${body.length} rows.</p>`:'';
- return `<div class="md-table" tabindex="0" role="region" aria-label="Table"><table><thead><tr>${head.map(c=>`<th>${mdInline(c)}</th>`).join('')}</tr></thead><tbody>${body.slice(0,MD_MAX_ROWS).map(r=>`<tr>${head.map((_,i)=>`<td>${mdInline(r[i]??'')}</td>`).join('')}</tr>`).join('')}</tbody></table></div>${cut}`}
+ return `<div class="md-table" tabindex="0" role="region" aria-label="Table. Scrolls sideways when it is wider than the chat."><table><thead><tr>${head.map(c=>`<th>${mdInline(c)}</th>`).join('')}</tr></thead><tbody>${body.slice(0,MD_MAX_ROWS).map(r=>`<tr>${head.map((_,i)=>`<td>${mdInline(r[i]??'')}</td>`).join('')}</tr>`).join('')}</tbody></table></div>${cut}`}
 const MD_ROW=/^(\|.*\|)((?:\s*(?:\u0001\d+\u0002|\[[A-Z]?\d{1,3}\]))*)$/,MD_MAX_ROWS=200;
 const MD_BULLET=/^([-*+•●▪◦‣–])\s+/,MD_NUMBER=/^(\d+)[.)]\s+/,MD_LETTER=/^([a-z]|[ivx]+)[.)]\s+/i;
 function mdItemKind(t){return MD_BULLET.test(t)?'ul':MD_NUMBER.test(t)?'ol':MD_LETTER.test(t)?'ol-a':''}
