@@ -104,6 +104,7 @@ test.describe('the allowance panel', () => {
     await expect(rowOf(page, 'This week')).toContainText('Unlimited');
     await expect(panel(page)).not.toContainText('null');
     await expect(rowOf(page, 'This week').locator('.bar')).toHaveCount(0);   // nothing to fill: no bar
+    await expect(panel(page).locator('.plan-limits .lrow').filter({hasText: /^Questions(?! per)/}).locator('strong')).toHaveText('No limit');
     await expect(rowOf(page, 'This week')).toContainText('Questions · no limit');
     await expect(rowOf(page, 'This week')).not.toContainText('resets');        // no limit, so nothing resets
     await page.locator('[data-view="home"]').click();
@@ -137,6 +138,22 @@ test.describe('the allowance panel', () => {
       const [chip, soon, up] = await Promise.all(['.plan-chip', '.tag.grey', '#billing-upgrade'].map(s => p.locator(s).first().boundingBox()));
       expect(chip!.x + chip!.width <= soon!.x || chip!.y + chip!.height <= soon!.y).toBe(true);    // the chips and the button never touch
       expect(soon!.x + soon!.width < up!.x || soon!.y + soon!.height <= up!.y).toBe(true);
+    }
+  });
+
+  test('on a narrow screen the Billing rows use the full width: no squeezed cards, no broken values, Upgrade beside its tags', async ({page}) => {
+    await mockApi(page, {allowance: allowance({plan: {id: 'internal', name: 'Internal'}, questions_per_document: {limit: null}})});
+    await page.goto('studio.html?space=org');
+    await toBilling(page);
+    for (const width of [390, 768]) {
+      await page.setViewportSize({width, height: 900});
+      const p = panel(page), card = (await p.locator('.meters .meter').first().boundingBox())!, whole = (await p.boundingBox())!;
+      expect(card.width).toBeGreaterThan(whole.width * .8);                           // the content has the panel's width
+      for (const value of await p.locator('.plan-limits .lrow strong').all())
+        if ((await value.innerText()) === 'No limit') expect((await value.boundingBox())!.height).toBeLessThan(26);   // one line
+      const up = (await p.locator('#billing-upgrade').boundingBox())!, chip = (await p.locator('.plan-chip').boundingBox())!;
+      expect(up.x - whole.x).toBeLessThan(whole.width * .75);                          // not stranded at the far right
+      expect(up.y - chip.y).toBeLessThan(70);
     }
   });
 

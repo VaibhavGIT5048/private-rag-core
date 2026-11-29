@@ -156,7 +156,10 @@ dialog.rd .dz label.btn{cursor:pointer}
 @media (min-width:768px) and (max-width:1100px){.rd.pdesk .topbar .crumb,.rd.pdesk .topbar .crumb-sep{display:none}.rd.pdesk .topbar .doc-title{min-width:0;flex:1 1 0}}
 /* Settings, Billing (P1): the design's labelled rows hold the plan tags, the meter cards and the limits list. */
 .rd .plan-line{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
-.rd .plan-line .btn{margin-left:auto}
+@media (min-width:1101px){.rd .plan-line .btn{margin-left:auto}}
+/* Below a wide desktop the Billing rows stack, so the cards and the limits list get the panel's whole width. */
+@media (max-width:1100px){.rd .settings-page .form-row:has(.plan-line,.allow,.plan-limits){grid-template-columns:minmax(0,1fr);gap:10px}}
+.rd .plan-limits .lrow strong{text-align:right}
 .rd ul.meters{list-style:none;margin:0;padding:0}
 /* The sidebar's edge handle (P3, desktop): a strip on the sidebar's edge; the control shows on hover or keyboard focus. The phone
    keeps its top bar button, and a touch screen (no hover) always shows the handle. */

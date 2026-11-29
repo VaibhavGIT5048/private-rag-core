@@ -429,7 +429,8 @@ function allowPanelHTML(labelId){const d=allow.data,ph=allow.phase,retry=`<butto
   :`${ph==='stale'?`<div class="allow-banner callout" role="status">${ico('warn')}<span>Couldn't refresh, showing last known numbers. Limits still apply.</span>${retry}</div><span class="tag grey tag-last">Last known numbers</span>`:''}<ul class="allow-rows meters">${allowRows(d).map(allowRowHTML).join('')}</ul>`;
  return `<section class="allow" aria-labelledby="${labelId}"${ph==='loading'?' aria-busy="true"':''}>${body}</section>`}
 function billingHTML(){const d=allow.data,lim=v=>v==null?'No limit':nf(v);
- const items=d?[['Questions','A 5-hour and a weekly limit'],['Documents',lim(d.documents.limit)],['Pages held',lim(d.pages.limit)],['Storage',d.storage.limit_mb==null?'No limit':mbText(d.storage.limit_mb)],['Questions per document',lim(d.questions_per_document?.limit)],['Members',lim(d.members?.limit)]]:[];
+ const asked=d&&Object.values(d.questions||{}).some(m=>m&&m.used_percent!=null);
+ const items=d?[['Questions',asked?'A 5-hour and a weekly limit':'No limit'],['Documents',lim(d.documents.limit)],['Pages held',lim(d.pages.limit)],['Storage',d.storage.limit_mb==null?'No limit':mbText(d.storage.limit_mb)],['Questions per document',lim(d.questions_per_document?.limit)],['Members',lim(d.members?.limit)]]:[];
  const row=(label,hint,inner,id)=>`<div class="form-row"><div class="l"><strong${id?` id="${id}" role="heading" aria-level="2"`:''}>${label}</strong><small>${hint}</small></div>${inner}</div>`;
  return row('Plan','Paid plans are on their way.',`<div class="plan-line">${d?`<span class="tag free plan-chip">${esc(d.plan.name)} plan</span>`:''}<span class="tag grey">Paid plans · Coming soon</span><button class="btn primary" type="button" id="billing-upgrade" data-upgrade="billing">Upgrade</button></div>`)
   +row('Your allowance','Longer questions and answers use more of your limit.',allowPanelHTML('allow-bill-h'),'allow-bill-h')
