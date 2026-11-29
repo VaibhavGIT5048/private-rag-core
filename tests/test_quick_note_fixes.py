@@ -2,6 +2,7 @@
 
 import uuid
 
+from APP import db
 from tests.test_org_quick_notes import QuickNoteBase
 
 
@@ -44,3 +45,24 @@ class Limits(QuickNoteBase):
         codes = [self.client.delete(self.url(f"/{uuid.uuid4()}"), headers=self.headers(self.reader)).status_code for _ in range(40)]
         self.assertEqual(codes[:5], [404] * 5)
         self.assertIn(429, codes)
+
+
+class RemovalEndsReceivedNotes(QuickNoteBase):
+    def test_a_removed_member_invited_back_sees_none_of_the_notes_sent_to_them_before(self):
+        third = self.person(4)
+        self.join(self.org, third, "editor")
+        only = self.put(self.editor, "just for you", audience="chosen", recipients=[self.reader["id"]]).json()["note"]["id"]
+        shared = self.put(third, "for both", audience="chosen", recipients=[self.reader["id"], self.editor["id"]]).json()["note"]["id"]
+        db.membership_remove(self.org, self.reader["id"], actor=self.owner["id"])
+        self.join(self.org, self.reader, "reader")                                     # invited back the same day
+        self.assertEqual(self.seen_by(self.reader), [])
+        left = {n["id"]: n for n in self.seen_by(self.owner)}
+        self.assertNotIn(only, left)                                                     # it was only for them: gone
+        self.assertEqual(left[shared]["recipients"], [self.editor["id"]])                # the others keep it
+        self.assertEqual([n["id"] for n in self.seen_by(self.editor)], [shared])
+
+    def test_leaving_does_the_same(self):
+        self.put(self.editor, "just for you", audience="chosen", recipients=[self.reader["id"]])
+        db.membership_leave(self.org, self.reader["id"])
+        self.join(self.org, self.reader, "reader")
+        self.assertEqual(self.seen_by(self.reader), [])

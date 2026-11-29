@@ -2287,6 +2287,16 @@ def _membership_end(org_id: str, user_id: str, event: str, actor: str) -> bool:
         conn.execute("UPDATE memberships SET state = 'removed', removed_at = ? WHERE workspace_id = ? AND user_id = ?", (_now(), org_id, user_id))
         conn.execute("DELETE FROM org_quick_note_reactions WHERE tenant_id = ? AND user_id = ?", (org_id, user_id))
         conn.execute("DELETE FROM org_quick_notes WHERE tenant_id = ? AND author_id = ?", (org_id, user_id))      # their reactions go with it
+        # Notes others sent to them by name: they leave the recipient lists, and a note that was only for them goes (with its
+        # reactions), so someone invited back never sees what was sent before. The organization row lock serializes this with posts.
+        for note in conn.execute("SELECT id, recipients FROM org_quick_notes WHERE tenant_id = ? AND audience = 'chosen'", (org_id,)).fetchall():
+            kept = [r for r in json.loads(note["recipients"]) if r != user_id]
+            if len(kept) == len(json.loads(note["recipients"])):
+                continue
+            if kept:
+                conn.execute("UPDATE org_quick_notes SET recipients = ? WHERE id = ?", (json.dumps(kept), note["id"]))
+            else:
+                conn.execute("DELETE FROM org_quick_notes WHERE id = ?", (note["id"],))
         _record_event_in(conn, event, user_id=actor, detail={"org": org_id, "user": user_id})
     return True
 
