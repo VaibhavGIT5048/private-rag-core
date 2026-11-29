@@ -53,7 +53,8 @@
     if (text && text.nodeType === 3) range.selectNodeContents(text); else range.selectNodeContents(para);
     const selection = getSelection();
     selection.removeAllRanges(); selection.addRange(range);
-    paper.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+    // from the selected text itself, as a real release would be: the workspace ignores a release that did not happen on the page text
+    para.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
   }
 
   // Each step: where it applies, what it points at, what it says, and what happens around it.

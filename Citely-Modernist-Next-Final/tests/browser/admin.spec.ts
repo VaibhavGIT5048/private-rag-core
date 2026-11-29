@@ -411,7 +411,7 @@ test('Limits opens the Free plan editor and applies just the changed values with
   await free.getByRole('button', {name: 'Edit Free'}).click();
   await expect(free.getByRole('button', {name: 'Review changes'})).toBeDisabled();
   await free.getByLabel('Documents held').fill('12');
-  await free.getByLabel('Credits per day').fill('500');
+  await free.getByLabel('Credits per 5 hours').fill('500');
   await free.getByLabel('Storage', {exact: true}).fill('256');
   await free.getByRole('button', {name: 'Review 3 changes'}).click();
   const confirm = page.getByRole('dialog');
@@ -989,7 +989,7 @@ test('Limits keeps an edited field and rebases the others when the Free plan ref
   const reads = api.log.filter(request => request.path === '/admin/plans' && request.method === 'GET').length;
   await sections(page).getByRole('button', {name: 'Limits'}).click();
   await edit.click();
-  const documents = free.getByLabel('Documents held'), credits = free.getByLabel('Credits per day');
+  const documents = free.getByLabel('Documents held'), credits = free.getByLabel('Credits per 5 hours');
   await expect(documents).toHaveValue('10');
   await documents.fill('9');
   await expect.poll(() => api.log.filter(request => request.path === '/admin/plans' && request.method === 'GET').length).toBeGreaterThan(reads);
