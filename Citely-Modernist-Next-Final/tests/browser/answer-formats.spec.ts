@@ -70,7 +70,7 @@ test('there is no format button: the format is whatever the question asks for', 
   await page.goto('studio.html?space=org');
   await page.locator('button.lx-name[data-open="doc1"]').click();
   await expect(page.locator('#message-input')).toBeVisible();
-  await expect(page.locator('#chat-form .dx-boxrow button')).toHaveCount(1);              // only Send
+  await expect(page.locator('#chat-form .crow button')).toHaveCount(1);              // only Send
   await expect(page.getByRole('button', {name: /answer format/i})).toHaveCount(0);
   await page.locator('#message-input').fill('Summarise this in 200 words as a table');
   await page.locator('#message-input').press('Enter');

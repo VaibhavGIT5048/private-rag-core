@@ -24,7 +24,7 @@ test.describe('creating an account', () => {
   test('sign-in offers account creation to approved people', async ({page}) => {
     await mockApi(page);
     await page.goto('signin/');
-    await page.getByRole('button', {name: 'New here? Create an account'}).click();
+    await page.getByRole('button', {name: 'Create account'}).click();
     await expect(page.getByRole('heading', {name: 'Create your account.'})).toBeVisible();
     await expect(page).toHaveURL(/mode=signup/);
   });
@@ -33,7 +33,7 @@ test.describe('creating an account', () => {
     await mockApi(page);
     await page.goto('reset-password/#email=judge%40example.org&token=' + 'x'.repeat(32));
     await page.locator('#password').fill('short');
-    await expect(page.locator('.password-meter b')).toHaveText('Too weak');
+    await expect(page.locator('.strength')).toHaveAttribute('data-s', '1');   // the design's strength bars: one bar, the weakest
   });
 });
 

@@ -140,7 +140,7 @@ test.describe('the workspace header', () => {
     await openDoc(page, 'doc2');
     await ask(page, 'A slow question');
     await expect.poll(() => api.log.filter(r => r.path === '/query/stream').length).toBe(1);
-    await page.locator('[data-dx-home="home"]').click();                 // back to the library, where the workspace menu is
+    await page.locator('[data-dx-home="folders"]').click();                 // back to the library, where the workspace menu is
     await page.locator('[data-menu="ws"]').click();
     const mark = api.log.length;
     await page.locator('.lx-ws-menu [data-switch="org"]').click();

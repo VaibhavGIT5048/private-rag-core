@@ -8,19 +8,19 @@ import {mockApi, signedIn} from './mock-api';
 test('sign-up says who uses what, and stops a personal address before anything is sent', async ({page}) => {
   const api = await mockApi(page);
   await page.goto('signin/?mode=signup');
-  await expect(page.locator('.auth-policy')).toContainText('Personal email (Gmail, Outlook, iCloud…)? Continue with Google or GitHub.');
-  await expect(page.locator('.auth-divider')).toHaveText('or sign up with a work email');
+  await expect(page.locator('.callout').first()).toContainText('Personal email (Gmail, Outlook, iCloud…)? Continue with Google or GitHub.');
+  await expect(page.locator('.or')).toHaveText('or sign up with a work email');
   await page.getByLabel('Email').fill('someone@gmail.com');
-  await expect(page.locator('.auth-hint')).toContainText("That’s a personal address");
+  await expect(page.locator('.callout[role=status]')).toContainText("That’s a personal address");
   await expect(page.getByRole('button', {name: /Send me a link/})).toBeDisabled();
   await page.getByLabel('Email').fill('someone@acme-corp.example');
-  await expect(page.locator('.auth-hint')).toHaveCount(0);
+  await expect(page.locator('.callout[role=status]')).toHaveCount(0);
   await expect(page.getByRole('button', {name: /Send me a link/})).toBeEnabled();
   expect(api.log.filter(r => r.path === '/auth/signup')).toEqual([]);
   // Signing in is unchanged: no policy note, any address.
   await page.goto('signin/');
-  await expect(page.locator('.auth-policy')).toHaveCount(0);
-  await expect(page.locator('.auth-divider')).toHaveText('or continue with email');
+  await expect(page.locator('.callout')).toHaveCount(0);
+  await expect(page.locator('.or')).toHaveText('or sign in with email');
 });
 
 test('a work address asking for a reset is told the administrator resets it', async ({page}) => {

@@ -182,7 +182,7 @@ test('dark mode keeps document pages readable as paper, and zoom scales the orig
   await setup(page);
   await page.goto('studio.html?desk=doc1&space=org');
   await expect(page.locator('.original-docx section.docx').first()).toBeVisible();
-  await page.locator('button.dx-avatar').click();await page.locator(`#dx-pop-account [data-theme-choice="${await page.evaluate(()=>document.body.dataset.mode==='dark'?'light':'dark')}"]`).click();
+  await page.evaluate(()=>(window as any).setThemeChoice(document.body.dataset.mode==='dark'?'light':'dark'));   // the theme lives in Settings (the design has no switch on the desk), so the app's own function is called
   await expect(page.locator('body')).toHaveAttribute('data-mode', 'dark');
   const bg = await page.locator('.original-docx section.docx').first().evaluate(e => getComputedStyle(e).backgroundColor);
   expect(bg).toBe('rgb(255, 255, 255)');
@@ -192,7 +192,7 @@ test('dark mode keeps document pages readable as paper, and zoom scales the orig
   const headingInk = await page.locator('.original-docx [role=heading]').first().evaluate(e => getComputedStyle(e.querySelector('span') || e).color);
   expect(headingInk).not.toBe('rgb(0, 0, 0)');                             // the document's own heading colour survives
   const before = await page.locator('.original-paper').evaluate(e => getComputedStyle(e).getPropertyValue('--zoom').trim());
-  await page.locator('[data-dx-pop="view"]').click();await page.locator('[data-zoom="10"]').click();
+  await page.locator('[data-dx-pop="tools"]').click();await page.locator('[data-zoom="10"]').click();
   const after = await page.locator('.original-paper').evaluate(e => getComputedStyle(e).getPropertyValue('--zoom').trim());
   expect(Number(after)).toBeGreaterThan(Number(before));
   await expect(marks(page, 'citation-range')).toHaveCount(3);              // highlights survive zoom and re-render
@@ -232,7 +232,7 @@ test('in a folder of mixed file types, each source tab shows its own original or
   const errors: string[] = []; page.on('pageerror', e => errors.push(e.message));
   const state = await setup(page, {folder: true});
   await page.goto('studio.html?desk=f1&space=org');
-  await expect(page.locator('.desk-identity strong')).toHaveText('Mixed folder');
+  await expect(page.locator('.doc-title span:last-child')).toHaveText('Mixed folder');
   const tabs = page.locator('.source-tabs button, .source-tabs [data-source]');
   await expect(tabs).toHaveCount(2);
   await page.locator('[data-dx-pop="sources"]').click(); await tabs.filter({hasText: 'Alpha report.docx'}).click();

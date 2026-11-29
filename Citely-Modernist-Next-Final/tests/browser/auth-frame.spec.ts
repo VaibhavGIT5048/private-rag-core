@@ -7,15 +7,15 @@ for (const [name, url] of [['forgot password', 'forgot-password/'], ['complete s
   test(`${name} is in the sign-in frame with the buddy`, async ({page}) => {
     await mockApi(page);
     await page.goto(url);
-    await expect(page.locator('.auth-editorial')).toBeVisible();
+    await expect(page.locator('.auth-panel')).toBeVisible();
     await expect(page.locator('#buddy svg')).toBeVisible();
-    await expect(page.locator('.auth-form-wrap.framed')).toBeVisible();
-    await expect(page.getByRole('link', {name: '← Back to Citely'})).toBeVisible();
+    await expect(page.locator('.auth-card')).toBeVisible();
+    await expect(page.getByRole('link', {name: 'Back to Citely'})).toBeVisible();
   });
 }
 test('the review page keeps its frame and its sign-out', async ({page}) => {
   await mockApi(page, {account: {status: 'pending'}} as any);
   await page.addInitScript(() => localStorage.setItem('rag.user', JSON.stringify({id: 'u1', email: 'test@example.com', acceptedPrivacyVersion: '1.4'})));
   await page.goto('review/');
-  await expect(page.locator('.auth-editorial')).toBeVisible();
+  await expect(page.locator('.auth-panel')).toBeVisible();
 });

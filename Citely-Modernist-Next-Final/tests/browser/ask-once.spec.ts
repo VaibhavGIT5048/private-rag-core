@@ -79,7 +79,7 @@ test('clearing a conversation clears its messages on the server', async ({page})
   await open(page);
   await send(page, 'What is the price?');
   await expect(page.locator('#messages')).toContainText('ANSWER FOR doc1');
-  await page.locator('[data-dx-pop="chat"]').click();
+  await page.locator('[data-dx-pop="tools"]').click();
   await page.locator('[data-dx-clear-chat]').click();
   await expect(page.locator('#toast')).toContainText('Conversation cleared.');
   expect(api.turns.get('org:doc1')).toBeUndefined();

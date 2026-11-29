@@ -73,7 +73,7 @@ test.describe('after accepting analytics', () => {
     await page.goto('signin/');
     await counting(page);
     await markDocument(page);
-    await page.locator('a.forgot').click();
+    await page.locator('a[href*="forgot-password"]').click();
     await page.waitForURL(/forgot-password/);
     await expect(page.getByRole('link', {name: 'Back to sign in'})).toBeVisible();
     expect(await isSameDocument(page)).toBe(false);
