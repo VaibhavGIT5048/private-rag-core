@@ -135,3 +135,5 @@ body[data-theme].desk-body dialog{border-radius:20px}
 @media (max-width:767px){.rd.desk.org-desk{grid-template-rows:auto minmax(0,1fr);height:100dvh}.rd.org-desk .topbar .conn+.link{display:none}}
 .rd.org-desk .notes-tabs{overflow-x:auto}
 .rd.org-desk .notes-tabs button{white-space:nowrap;padding-inline:var(--s3)}
+/* a field with its button (invite, rename, profile name): its grid column may shrink, so the row wraps on a phone instead of running past the edge */
+.rd form.field{grid-template-columns:minmax(0,1fr)}

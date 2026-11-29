@@ -717,6 +717,10 @@ test.describe('organizations', () => {
     await page.locator('.set-nav [data-org-view="members"]').click();
     await expect(orgPage(page, 'members')).toBeVisible();
     expect(await fits()).toBe(true);
+    // nothing in the page may run past the window's edge, even when a parent clips it (the invite row once did, and only showed on another machine)
+    await page.waitForTimeout(1200);   // the rows finish their entrance first
+    const past = await page.evaluate(() => [...document.querySelectorAll('.org-page *')].filter(e => { const b = e.getBoundingClientRect(); return b.width > 0 && b.right > document.documentElement.clientWidth + 1 && !e.closest('.grid-lines'); }).map(e => e.tagName + '.' + e.className));
+    expect(past).toEqual([]);
   });
 
   test('dark theme: the organization pages use the dark tokens', async ({page}) => {
