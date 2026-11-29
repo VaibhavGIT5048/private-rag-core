@@ -235,3 +235,16 @@ test('a trackpad pinch and the keyboard zoom the document, within its limits', a
   await expect(page.locator('#save-state')).toContainText('Unsaved changes');          // the zoom is still saved with the document
   expect(state.errors).toEqual([]);
 });
+
+test('a zoom saved with the document applies when it is opened again', async ({page}) => {
+  const state = await setup(page);
+  await page.setViewportSize({width: 1440, height: 900});
+  await open(page, state);
+  const width = async () => (await page.locator('.original-pdf section.pdf-page').first().boundingBox())!.width;
+  const at100 = await width();
+  for (let i = 0; i < 5; i++) await page.keyboard.press('ControlOrMeta+Equal');
+  await expect.poll(async () => (await width()) / at100).toBeGreaterThan(1.35);
+  await page.evaluate(() => (window as any).render());                                 // the desk is redrawn around the kept viewer
+  await expect.poll(async () => (await width()) / at100).toBeGreaterThan(1.35);
+  expect(await page.evaluate(() => document.querySelector('.zoom-control output')!.textContent)).toBe('150%');
+});
