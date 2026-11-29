@@ -304,8 +304,10 @@ def leave_organization(org_id: str = OrgId, current_user=Depends(get_current_use
 
 @router.get("/orgs/{org_id}/members", dependencies=[Depends(authorized_org("list_documents"))])
 def organization_members(org_id: str = OrgId, current_user=Depends(get_current_user)) -> dict:
-    out = {"members": [{"id": m["id"], "email": m["email"], "name": m["name"], "role": ROLE_LABEL[m["role"]], "joined_at": iso(m["joined_at"])} for m in db.org_members(org_id)]}
-    if authz.authorize(current_user["id"], "manage_members", tenant_id=org_id, record=False).allowed:       # the owner's extras
+    owner = authz.authorize(current_user["id"], "manage_members", tenant_id=org_id, record=False).allowed
+    out = {"members": [{"id": m["id"], **({"email": m["email"]} if owner else {}), "name": m["name"], "role": ROLE_LABEL[m["role"]],
+                        "joined_at": iso(m["joined_at"])} for m in db.org_members(org_id)]}
+    if owner:                                                                                              # the owner's extras
         out["invitations"] = [{**i, "created_at": iso(i["created_at"]), "expires_at": iso(i["expires_at"])} for i in db.org_invitations(org_id)]
         out["seats"] = db.org_seats(org_id)
     return out
@@ -394,6 +396,9 @@ def _documents(org_id: str, with_activity: bool) -> dict:
 def library(org_id: str = OrgId, current_user=Depends(get_current_user)) -> dict:
     owner = authz.authorize(current_user["id"], "view_activity", tenant_id=org_id, record=False).allowed
     body = _documents(org_id, owner)                    # last viewed goes to the owner only
+    if not owner:                                       # members' email addresses are the owner's to see
+        for item in body["documents"]:
+            item["uploaded_by"].pop("email", None)
     notice = db.org_inactivity_notice(org_id, time.time())
     if notice:                                          # every member sees the warning; only the owner gets Keep, Export and Delete now
         body["inactivity"] = {"deadline": datetime.fromtimestamp(notice["deadline"], timezone.utc).isoformat(), "controls": owner}

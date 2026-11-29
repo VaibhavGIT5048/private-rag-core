@@ -279,7 +279,7 @@ async def socket_session(socket: WebSocket, origins: list[str]) -> None:
                     if head is not None:
                         hello.update(head=head, limits={"message_chars": 4000, "typing_ms": 5000})
                     await socket.send_json(hello)
-                    await read_frames(socket, ticket, client, subscription, channel_name, replaced)
+                    await read_frames(socket, ticket, client, subscription, channel_name, replaced, you["role"])
     except WebSocketDisconnect:
         return
     except LiveClose as error:
@@ -289,7 +289,7 @@ async def socket_session(socket: WebSocket, origins: list[str]) -> None:
 
 
 async def read_frames(socket: WebSocket, ticket: dict, client, subscription,
-                      channel_name: str, replaced: asyncio.Event) -> None:
+                      channel_name: str, replaced: asyncio.Event, role: str) -> None:
     now = asyncio.get_running_loop().time
     next_ping = now() + PING_SECONDS
     last_frame = now()
@@ -331,6 +331,7 @@ async def read_frames(socket: WebSocket, ticket: dict, client, subscription,
                 if event and event["type"] == "message":
                     await send_event(socket, ticket, client, channel_name, json.loads(event["data"]))
             if now() >= next_ping:
+                role = await check_membership(socket, ticket, role)
                 await present_ids(client, channel_name)
                 await socket.send_json({"t": "ping"})
                 next_ping = now() + PING_SECONDS
@@ -340,6 +341,19 @@ async def read_frames(socket: WebSocket, ticket: dict, client, subscription,
         eviction.cancel()
         await asyncio.gather(incoming, delivery, eviction, return_exceptions=True)
 
+
+
+async def check_membership(socket: WebSocket, ticket: dict, role: str) -> str:
+    """Every heartbeat asks again whether this person may still be here: a removed member's socket closes even when nothing is
+    happening, and a changed role is told to the page once."""
+    await run_in_threadpool(validate_connection, ticket)
+    people = await run_in_threadpool(member_cards, ticket["org_id"])
+    now_role = next((person["role"] for person in people if person["id"] == ticket["user_id"]), None)
+    if now_role is None:
+        raise LiveClose(4403)
+    if now_role != role:
+        await socket.send_json({"t": "role", "role": now_role})
+    return now_role
 
 
 async def send_event(socket: WebSocket, ticket: dict, client, channel_name: str, event: dict) -> None:
