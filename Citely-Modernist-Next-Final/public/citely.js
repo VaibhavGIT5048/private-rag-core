@@ -84,7 +84,7 @@ function setAllow(ev){if(ev.type==='switch')allowAbort?.abort();const next=allow
  allow=next;scheduleAllowRead();render();if(typing!==null){const i=$('#message-input');if(i&&!i.disabled){i.focus();i.setSelectionRange(typing,typing)}}}
 // A meter at 100% lifts when its reset time passes: read again then, so the box never stays locked on an old answer.
 function scheduleAllowRead(){clearTimeout(allowTimer);const q=allow.data?.questions||{};
- const at=Math.min(...['day','week'].map(k=>q[k]&&q[k].used_percent>=100&&q[k].resets_at?Date.parse(q[k].resets_at):Infinity));
+ const at=Math.min(...['day','week'].map(k=>q[k]&&meterPct(q[k].used_percent)>=100&&q[k].resets_at?Date.parse(q[k].resets_at):Infinity));
  if(at<Infinity)allowTimer=setTimeout(()=>void refreshUsage(),Math.min(Math.max(at-Date.now(),0)+1000,2**31-1))}
 // The workspace this page is acting in: a team workspace names itself, the personal one sends nothing.
 const workspaceHeader=()=>ORG.active?ORG.id:catalog?space()?.workspace_id||null:null;
@@ -123,7 +123,7 @@ function questionBlock(){
 function paidQuestionLimit(){
  if(gate.state==='quota')return gate.text;
  const q=allow.data?.questions;
- for(const k of [q?.five_hour?'five_hour':'day','week']){const r=q?.[k];if(r&&r.used_percent>=100)return questionFull(k,r)}
+ for(const k of [q?.five_hour?'five_hour':'day','week']){const r=q?.[k];if(r&&meterPct(r.used_percent)>=100)return questionFull(k,r)}
  return null}
 function uploadBlock(d=allow.data){if(!d)return null;const full=a=>a&&a.limit!=null&&a.used>=a.limit;
  if(full(d.documents))return {text:docsFull(d)};
@@ -408,8 +408,8 @@ function applyMotion(){document.documentElement.dataset.motion=motionReduced()?'
 // ---- The allowance panel (overview and Billing tab) ----
 const nf=v=>Number(v).toLocaleString('en-GB'),mbText=v=>v>=1024?(Math.round(v/102.4)/10)+' GB':nf(v)+' MB';
 function allowRows(d){const rows=[],q=d.questions||{};
- const pctRow=(k,label,noun)=>{const m=q[k];if(!m)return;const pct=m.used_percent,st=pct>=100?'full':pct>=80?'warn':'ok',when=resetPhrase(m.resets_at);
-  rows.push({label,st,pct,num:pctText(pct),sub:pct==null?'Questions · no limit':`Questions${when?' · resets '+when:''}`,
+ const pctRow=(k,label,noun)=>{const m=q[k];if(!m)return;const pct=meterPct(m.used_percent),st=pct>=100?'full':pct>=80?'warn':'ok',when=resetPhrase(m.resets_at);
+  rows.push({label,st,pct,num:pctText(pct),sub:pct===null?'Questions · no limit':`Questions${when?' · resets '+when:''}`,
    hint:st==='full'?questionFull(k,m):st==='warn'?`Close to ${noun} question limit.${when?' It resets '+when+'.':''}`:''})};
  if(q.five_hour)pctRow('five_hour','5-hour limit','your 5-hour');
  else pctRow('day','Today',"today's");
@@ -421,7 +421,10 @@ function allowRows(d){const rows=[],q=d.questions||{};
  held('Storage',d.storage.used_mb,d.storage.limit_mb,mbText,'Original files you uploaded',l=>`${mbText(l)} left. Delete a document to free space.`,'Storage is full. Delete a document to free space.');
  return rows}
 // A percentage, or "Unlimited" when the plan sets no limit (the API sends null then). Never prints "null".
-const pctText=v=>v==null?'Unlimited':v+'%';
+// A meter's value from the API, read in one place: a real number is clamped to 0 to 100 and rounded; null means the plan has
+// no limit; anything else (text, NaN, an object) is unknown. Only what this returns is ever drawn, so no raw value reaches the page.
+const meterPct=v=>typeof v==='number'&&Number.isFinite(v)?Math.max(0,Math.min(100,Math.round(v))):v===null?null:undefined;
+const pctText=v=>v===null?'Unlimited':v===undefined?'Unknown':v+'%';
 const allowRowHTML=(r,i)=>`<li class="allow-row meter is-${r.st}" style="--i:${i}"><div class="meter-head"><span class="allow-label">${esc(r.label)}</span><strong class="allow-num">${r.num}</strong></div>${r.pct==null?'':`<div class="bar" aria-hidden="true"><i style="--p:${r.pct/100}"></i></div>`}<small>${esc(r.sub)}</small>${r.hint?`<p class="allow-hint">${ico(r.st==='full'?'lock':'warn')}<span>${esc(r.hint)}</span></p>`:''}</li>`;
 function allowPanelHTML(labelId){const d=allow.data,ph=allow.phase,retry=`<button class="btn" type="button" data-allow-retry>${ico('refresh')}Try again</button>`;
  const body=ph==='loading'?`<p class="sr-only" role="status">Loading your allowance…</p><ul class="allow-rows meters" aria-hidden="true">${[0,1].map(()=>'<li class="meter allow-skel"><span class="skel" style="--sw:60%"></span><span class="skel big"></span></li>').join('')}</ul>`
@@ -429,7 +432,7 @@ function allowPanelHTML(labelId){const d=allow.data,ph=allow.phase,retry=`<butto
   :`${ph==='stale'?`<div class="allow-banner callout" role="status">${ico('warn')}<span>Couldn't refresh, showing last known numbers. Limits still apply.</span>${retry}</div><span class="tag grey tag-last">Last known numbers</span>`:''}<ul class="allow-rows meters">${allowRows(d).map(allowRowHTML).join('')}</ul>`;
  return `<section class="allow" aria-labelledby="${labelId}"${ph==='loading'?' aria-busy="true"':''}>${body}</section>`}
 function billingHTML(){const d=allow.data,lim=v=>v==null?'No limit':nf(v);
- const asked=d&&Object.values(d.questions||{}).some(m=>m&&m.used_percent!=null);
+ const asked=d&&Object.values(d.questions||{}).some(m=>m&&meterPct(m.used_percent)!==null);
  const items=d?[['Questions',asked?'A 5-hour and a weekly limit':'No limit'],['Documents',lim(d.documents.limit)],['Pages held',lim(d.pages.limit)],['Storage',d.storage.limit_mb==null?'No limit':mbText(d.storage.limit_mb)],['Questions per document',lim(d.questions_per_document?.limit)],['Members',lim(d.members?.limit)]]:[];
  const row=(label,hint,inner,id)=>`<div class="form-row"><div class="l"><strong${id?` id="${id}" role="heading" aria-level="2"`:''}>${label}</strong><small>${hint}</small></div>${inner}</div>`;
  return row('Plan','Paid plans are on their way.',`<div class="plan-line">${d?`<span class="tag free plan-chip">${esc(d.plan.name)} plan</span>`:''}<span class="tag grey">Paid plans · Coming soon</span><button class="btn primary" type="button" id="billing-upgrade" data-upgrade="billing">Upgrade</button></div>`)
@@ -603,7 +606,7 @@ const workspacePassages=new Map();
 function refreshWorkspacePassages(){const id=currentSpace,w=space(),key=id+':'+[...w.docs,...w.folders].map(d=>d.id).join(',');if(workspacePassages.has(key))return;workspacePassages.set(key,null);Promise.all([...w.docs,...w.folders].map(d=>window.CitelyAPI.annotations(id+':'+d.id))).then(lists=>{workspacePassages.set(key,new Set(lists.flat().map(a=>a.id)).size);if(!deskId&&currentSpace===id)render()}).catch(()=>{workspacePassages.set(key,null)})}
 function meterRows(){const org=ORG.active,q=org?ORG.allow?.organization?.questions:allow.data?.questions;if(!q)return [];
  const n=ORG.allow?.organization?.members,who=org?'Organization':'My';
- return [[`${who} 5-hour limit`,q.five_hour||q.day,org&&n?`Shared by ${n} active members`:'' ],[`${who} weekly limit`,q.week,'']].filter(r=>r[1]).map(([title,m,note])=>{const when=resetPhrase(m.resets_at);return {title,pct:m.used_percent,note:[note,when?'Resets '+when:''].filter(Boolean).join(' · ')}})}
+ return [[`${who} 5-hour limit`,q.five_hour||q.day,org&&n?`Shared by ${n} active members`:'' ],[`${who} weekly limit`,q.week,'']].filter(r=>r[1]).map(([title,m,note])=>{const when=resetPhrase(m.resets_at);return {title,pct:meterPct(m.used_percent),note:[note,when?'Resets '+when:''].filter(Boolean).join(' · ')}})}
 function metersHTML2(){const rows=meterRows();if(!rows.length)return '';return `<div class="meters two lx-meters" data-key="meters">${rows.map((r,i)=>`<div class="meter" style="--i:${i}"><div class="meter-head"><span>${esc(r.title)}</span><strong>${pctText(r.pct)}</strong></div>${r.pct==null?'':`<div class="bar" role="meter" aria-label="${esc(r.title)}" aria-valuenow="${r.pct}" aria-valuemin="0" aria-valuemax="100"><i style="--p:${r.pct/100}"></i></div>`}<small>${esc(r.note)}</small></div>`).join('')}</div>`}
 function overviewHTML(){const w=librarySpace(),recent=recentDocs()[0]||w.docs.find(d=>d.status==='Ready'),key=currentSpace+':'+[...w.docs,...w.folders].map(d=>d.id).join(',');if(!ORG.active)refreshWorkspacePassages();
  const legacy=!ORG.active&&allow.phase==='legacy';
@@ -743,7 +746,7 @@ function qWhyHTML(){const wrap=(c,i,t)=>`<p class="q-why${c?' exhausted':''}" id
  const quota=paidQuestionLimit();if(quota)return wrap(1,'lock',esc(quota)+' Repeat a question to check for a saved answer.');
  if(notice)return wrap(0,'info',esc(notice));
  const d=allow.data,q=d?.questions;
- const used=(label,m)=>m&&(m.used_percent==null?`${label} Unlimited`:`${label} ${m.used_percent}% used`);
+ const used=(label,m)=>{if(!m)return;const p=meterPct(m.used_percent);return typeof p==='number'?`${label} ${p}% used`:`${label} ${pctText(p)}`};
  if(d)return wrap(0,'',[q?.five_hour?used('5-hour limit',q.five_hour):used('Today',q?.day),used('This week',q?.week)].filter(Boolean).map(esc).join(' · '));
  return wrap(0,'',allow.phase==='unknown'?esc(USAGE_UNKNOWN):'')}
 // An answer that a limit cut short: the text so far, marked incomplete, and one line saying what happened. Nothing is saved.
@@ -785,7 +788,7 @@ function deskHTML(){
    <div class="chat-head"><div><span class="label">01 / Conversation</span><h2>${folderDesk?'Ask the collection':'Ask this document'}</h2></div>${work.members.length>1?`<span class="av-group" title="${work.members.map(u=>esc(u.name)).join(', ')}">${work.members.map(u=>RD.personAv('#6b6b66',initials(u.name),'sm')).join('')}</span>`:''}</div>
    <div class="message-region" style="display:contents"><div class="msgs messages" id="messages" role="log" aria-label="Chat messages" aria-live="polite"><div class="m citely dx-welcome">${CitelyChatBuddy.html('idle')}<div class="body"><div class="who">Citely <span class="role">Assistant</span></div><div class="bubble">Ask anything about <b>${esc(desk.name)}</b>. Answers come only from your files, and each claim links to the ${n===1&&ad&&viewerKind(ad)==='pptx'?'slide':'passage'} it came from.</div></div></div>${work.messages.map(messageHTML).join('')}${stoppedHTML()?`<div class="rd-legacy">${stoppedHTML()}</div>`:''}</div></div>
    <button class="new-pill" id="new-messages" ${unreadMessages?'':'hidden'}>${RD.ico('down','i i-sm')}<span>New messages</span></button>
-   <form id="chat-form" class="composer"><div class="cbox"><textarea id="message-input" aria-label="Message Citely" ${allow.phase!=='legacy'?'aria-describedby="q-why"':''} ${lim||asking?'disabled':''} placeholder="${lim?esc(limitText('questions')):`Ask about ${folderDesk?'these files':'this document'}...`}" rows="2">${esc(draft)}</textarea><div class="crow"><span class="tag grey">${RD.ico('doc','i i-sm')}${n} ${n===1?'source':'sources'}</span>${m5&&m5.used_percent!=null?`<span class="count show">${q.five_hour?'My 5-hour limit':'My daily limit'} ${m5.used_percent}%</span>`:''}${sendButtonHTML(lim)}</div></div>
+   <form id="chat-form" class="composer"><div class="cbox"><textarea id="message-input" aria-label="Message Citely" ${allow.phase!=='legacy'?'aria-describedby="q-why"':''} ${lim||asking?'disabled':''} placeholder="${lim?esc(limitText('questions')):`Ask about ${folderDesk?'these files':'this document'}...`}" rows="2">${esc(draft)}</textarea><div class="crow"><span class="tag grey">${RD.ico('doc','i i-sm')}${n} ${n===1?'source':'sources'}</span>${m5&&meterPct(m5.used_percent)!==null?`<span class="count show">${q.five_hour?'My 5-hour limit':'My daily limit'} ${pctText(meterPct(m5.used_percent))}</span>`:''}${sendButtonHTML(lim)}</div></div>
     <div class="sugg prompt-suggestions">${demo?demo.prompts(docs.map(d=>d.id)).map(p=>`<button type="button" data-prompt="${esc(p.question)}">${esc(p.label)}</button>`).join(''):'<button type="button" data-prompt="Summarize the key takeaways." '+(lim?'disabled':'')+'>Key takeaways</button><button type="button" data-prompt="What are the main risks?" '+(lim?'disabled':'')+'>Main risks</button>'+(n===1&&ad?`<button type="button" data-prompt="Explain ${pageWord(ad).toLowerCase()} ${currentPage}.">Explain this ${pageWord(ad).toLowerCase()}</button>`:'')}</div>
     ${allow.phase!=='legacy'?qWhyHTML():usageInfo.limited||usageInfo.unknown?`<small class="usage-note${lim?' exhausted':''}" role="status">${esc(usageNote('questions'))}</small>`:''}</form></section>
   <section class="doc dx-doc document-pane" aria-label="Document"><div class="dbar">

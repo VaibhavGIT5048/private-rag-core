@@ -158,7 +158,7 @@
     return `<span class="conn" data-state="${s.name === 'idle' ? 'connecting' : s.name}" role="status">${kind === 'spin' ? '<span class="spin" aria-hidden="true"></span>' : kind === 'off' ? RD.ico('off', 'i i-sm') : '<span class="status-dot"></span>'}${esc(w)}</span>${action}`;
   };
   const stoppedWord = s => ({replaced: 'Open in another window', not_allowed: 'Not allowed', closed: 'Organization closed', too_large: 'Message too large', auth: 'Sign-in needed'}[s.reason] || 'Stopped');
-  const meterChip = () => { const q = ORG.allow?.organization?.questions, m = q && (q.five_hour || q.day); if (!m || m.used_percent == null) return ''; return `<span class="meter-chip" title="Organization 5-hour limit">5-hour limit <b>${m.used_percent}%</b><span class="mini-bar"><i style="width:${Math.min(100, m.used_percent)}%"></i></span></span>`; };
+  const meterChip = () => { const q = ORG.allow?.organization?.questions, m = q && (q.five_hour || q.day), p = m && meterPct(m.used_percent); if (typeof p !== 'number') return ''; return `<span class="meter-chip" title="Organization 5-hour limit">5-hour limit <b>${p}%</b><span class="mini-bar"><i style="width:${p}%"></i></span></span>`; };
   const presenceHTML = () => { const ids = [...OD.present].filter(id => OD.members.some(m => m.id === id)); return `<span class="av-group" aria-label="${ids.length} ${ids.length === 1 ? 'person' : 'people'} here">${ids.slice(0, 5).map(id => OrgNotes.presenceWrap(id, nameOf(id), authorAv(id, nameOf(id)))).join('')}${ids.length > 5 ? `<span class="more">+${ids.length - 5}</span>` : ''}</span>`; };
   const mentionHTML = t => esc(t).replace(/(^|[^\w@])(@citely)(?![\w@])/gi, '$1<span class="mention">$2</span>');
   const citedHTML = (m) => {

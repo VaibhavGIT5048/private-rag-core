@@ -205,8 +205,8 @@ function orgQuestionUsageHTML(rowClass){
   return [['Your questions',a.questions],['Organization questions',a.organization.questions]].flatMap(([label,windows])=>
     [[windows?.five_hour?'5-hour limit':'today',windows?.five_hour||windows?.day],['this week',windows?.week]].map(([period,meter])=>{
       if(!meter)return '';
-      const used=meter.used_percent;
-      const value=Number.isFinite(used)?used+'%':used===null?'Unlimited':'';
+      const used=meterPct(meter.used_percent);
+      const value=pctText(used);
       return value?`<div class="${rowClass}"><span>${label} ${period}</span> <strong>${value}</strong></div>`:'';
     })).join('');
 }
