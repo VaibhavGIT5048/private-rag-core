@@ -310,6 +310,7 @@ class ServiceModeIsEnteredOnlyWhereAllowed(unittest.TestCase):
                "org_set_icon",       # the owner's choice of organization icon: the only writer of workspaces.org_icon, owner and open organization checked inside
                "org_icon", "org_logo_versions", "invitation_logo_org",     # read-only: the icon after the route authorized a member, the sweep of logo files, and an invitee's own invitation logo
                "org_inactivity_notice",     # read-only: whether the current warning was accepted and its deadline, after the route authorized a member
+               "org_quick_notes", "org_quick_post", "org_quick_delete", "org_quick_react",     # quick notes (pre-Story C, P8): no request may touch the two tables; each of these checks the actor's active membership (_quick_member) before any query, every query is bound to that organization, and who sees a note is decided in _visible_quick_note
                "workspace_holdings"}  # workspace_holdings (T3.2.6b1): a read-only count of a workspace's documents, pages and live upload jobs; the jobs are private to each member, so the count needs service mode; two numbers come out. reserve_storage (T3.2.6): creates a team's storage row, which no member's own id names; the other storage moves run under the workspace rules. The ledger (T3.2.2); the one state mover, _ledger_move, runs inside their transactions; workspace_state reads workspaces.state (T3.2.4)
 
     def test_only_the_allow_listed_functions_enter_service_mode_inside_a_transaction(self):

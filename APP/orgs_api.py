@@ -405,7 +405,7 @@ def library(org_id: str = OrgId, current_user=Depends(get_current_user)) -> dict
     body = _documents(org_id, owner)                    # last viewed goes to the owner only
     if not owner:                                       # members' email addresses are the owner's to see
         for item in body["documents"]:
-            item["uploaded_by"].pop("email", None)
+            item["uploaded_by"]["email"] = None      # the field stays, empty: the shape is the same for everyone
     notice = db.org_inactivity_notice(org_id, time.time())
     if notice:                                          # every member sees the warning; only the owner gets Keep, Export and Delete now
         body["inactivity"] = {"deadline": datetime.fromtimestamp(notice["deadline"], timezone.utc).isoformat(), "controls": owner}
