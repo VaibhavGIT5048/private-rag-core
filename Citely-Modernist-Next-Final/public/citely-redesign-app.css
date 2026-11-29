@@ -212,3 +212,6 @@ html[data-motion=reduced] .rd .chat-buddy *{animation:none!important}
 .rd .allow-skel .skel.big{height:22px;width:40%}
 .rd .team-page .org-inline{flex-wrap:nowrap}.rd .team-page .org-inline>.input{flex:1 1 0;min-width:0}.rd .team-page .org-inline input{width:100%;min-width:0}
 @media (max-width:500px){.rd .team-page .org-inline .btn{padding:0 10px;font-size:12.5px;white-space:nowrap}.rd .team-page .org-inline .btn .i{display:none}.rd .team-page .org-inline .rolesel{max-width:96px}}
+/* Owner decision b: the question for a name, on the library and the Team page. */
+.rd .name-ask{align-items:flex-start}.rd .name-ask .t{display:grid;gap:6px;flex:1;min-width:0}.rd .name-ask small{color:var(--muted);font-size:12.5px}.rd .name-ask .org-inline{flex-wrap:wrap}.rd .name-ask .input{flex:1 1 200px}
+.rd .org-page .name-ask,.rd .lx-main>.original-content .name-ask{margin:var(--s3) 0}

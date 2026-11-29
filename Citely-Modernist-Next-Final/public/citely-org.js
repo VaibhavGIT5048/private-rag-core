@@ -213,7 +213,7 @@ function orgLibraryHeading(title){
   const o=curOrg(),del=orgCan('delete_document'),n=(ORG.lib||[]).length,lim=orgLimit('documents');
   const note=del.allowed?(del.reason||'You can delete any file.'):(del.reason||'');
   return workspaceHeading(title||o.name+' library','ORGANIZATION',`Everyone here can read these files. ${esc(note)} Asking and the group chat come next.`)+
-  `<div class="facts org-chips"><span class="org-chip">${RD.ico('doc','i i-sm')}${lim?`${n} of ${lim} documents`:`${n} ${n===1?'document':'documents'}`}</span><span class="org-chip owner">${RD.ico(orgIsOwner()?'shield':'users','i i-sm')}${orgIsOwner()?'You are the owner':esc(orgKit().roleWord(o.role))}</span></div>`;
+  `<div class="facts org-chips"><span class="org-chip">${RD.ico('doc','i i-sm')}${lim?`${n} of ${lim} documents`:`${n} ${n===1?'document':'documents'}`}</span><span class="org-chip owner">${RD.ico(orgIsOwner()?'shield':'users','i i-sm')}${orgIsOwner()?'You are the owner':esc(orgKit().roleWord(o.role))}</span></div>${orgNameAskHTML()}`;
 }
 function orgEmptyHTML(){
   return `<div class="empty lx-empty org-empty"><span class="eglyph">${RD.ico('doc')}</span><h3>No documents yet</h3><p>${orgCan('upload').allowed?'Upload the first file to share it with everyone here.':'Nothing has been uploaded yet.'}</p>${orgUploadBlock()?'':'<button class="btn primary" data-org-upload>Upload files</button>'}</div>`;
@@ -266,7 +266,23 @@ function orgDocumentsHTML(){return `<h2>Documents</h2>${(ORG.lib||[]).length?`<d
 function orgLimitsHTML(){return `<h2>Limits</h2>${orgLimitsListHTML()}<p class="org-muted">Questions inside an organization come with the shared workspace. Until then, asking happens in your own workspace, and files here cost nothing from your own allowance.</p>`}
 // ---- the Team page (P7) ----
 // What the server answers is all it draws: email addresses arrive only for the owner.
-const orgPersonName=x=>x.name||x.email||'Member';
+const orgPersonName=x=>x.name||x.email||'Unnamed member';
+// Owner decision b (2026-11-30): someone with no name is asked for one, here and on the library page, until they add it or say
+// "Not now" (for this visit only). Saving goes through the same /me/name as the Profile form.
+function orgNameAskHTML(){
+  if(directory[0].hasName||ORG.nameLater)return '';
+  return `<form class="callout name-ask" data-name-ask novalidate>${RD.ico('users','i i-sm')}<div class="t"><strong>What should your team call you?</strong><small>Teammates see your name instead of “Unnamed member”.</small><div class="inline org-inline"><div class="input"><input name="name" maxlength="60" autocomplete="name" aria-label="Your name"></div><button class="btn primary" type="submit">Save name</button><button class="btn ghost" type="button" data-name-later>Not now</button></div><p class="form-error" role="alert"></p></div></form>`;
+}
+function bindNameAsk(){
+  $$('[data-name-later]').forEach(b=>b.onclick=()=>{ORG.nameLater=true;render()});
+  $$('[data-name-ask]').forEach(f=>f.onsubmit=e=>{e.preventDefault();
+    const name=f.elements.name.value.trim(),err=f.querySelector('.form-error');
+    if(!name){err.textContent='Enter your name.';f.elements.name.setAttribute('aria-invalid','true');return}
+    void orgOnce('name',async()=>{
+      try{orgApplyName(await orgApi().setMyName(name));await Promise.all([orgLoadLibrary({loading:false}),ORG.members?orgLoadMembers():null]);render();toast('Name saved.')}
+      catch(e){err.textContent=e?.message||'That did not work. Try again.'}});
+  });
+}
 const ORG_ROLE_NOTE={owner:'You are the owner. You can invite people, change roles and remove members.',editor:'You are an editor. You can add files, ask Citely, keep notes and highlight. Only the owner manages members.',reader:'You are a read-only member. You can read files and watch highlights. Only the owner manages members.'};
 function orgRoleControl(x,owner){
   if(!owner&&x.role!=='owner')return `<span class="tag grey mem-role">${x.role==='editor'?'Editor':'Read-only'}</span>`;
@@ -279,7 +295,7 @@ function orgTeamHTML(){
   if(!m)return page('<div class="card"><p class="org-reading" role="status">Loading…</p></div>');
   const invitations=m.invitations||[],count=(n,one)=>`${n} ${one}${n===1?'':'s'}`;
   const people=m.members.map((x,i)=>{
-    const you=x.id===me,shown=x.name||x.email||'Member';
+    const you=x.id===me,shown=orgPersonName(x);
     return `<article class="mem-card mem-row" data-member="${esc(x.id)}" style="--i:${i}">${RD.personAv(k.colourOf(x.id),k.initialsOf(shown))}<div class="t mem-who"><strong>${esc(shown)}${you?' (you)':''}</strong>${x.name&&x.email?`<small>${esc(x.email)}</small>`:''}<small>Joined ${esc(orgDate(x.joined_at))}</small></div><div class="mem-acts">${orgRoleControl(x,owner)}<button class="btn sm ghost" type="button" data-person="${esc(x.id)}" aria-label="Details of ${esc(shown)}">Details</button>${owner&&x.role!=='owner'?`<button class="btn sm danger" data-remove-member="${esc(x.id)}">Remove</button>`:''}</div></article>`}).join('');
   const invs=invitations.map(v=>`<article class="mem-card mem-row pending" data-invitation="${esc(v.id)}"><span class="av former">…</span><div class="t"><strong>${esc(v.email)}</strong><small>Invited as ${v.role==='editor'?'editor':'read-only'} · ${esc(k.expiresText(v.expires_at))}</small></div><div class="mem-acts"><span class="tag amber">Pending</span><button class="btn sm ghost" data-resend="${esc(v.id)}">${RD.ico('refresh')}Send again</button><button class="btn sm danger" data-revoke="${esc(v.id)}">Revoke</button></div></article>`).join('');
   let top='',form='';
@@ -291,7 +307,7 @@ function orgTeamHTML(){
   }
   const mine=m.members.find(x=>x.id===me)?.role||(owner?'owner':'reader');
   const alone=owner&&m.members.length===1&&!invitations.length?'<p class="team-alone">It is only you so far. Invite someone to work together.</p>':'';
-  return page(`<p class="team-counts">${count(m.members.length,'member')}${owner&&invitations.length?` · ${count(invitations.length,'invitation')} pending`:''}</p><p class="team-role">${ORG_ROLE_NOTE[mine]||ORG_ROLE_NOTE.reader}</p>${top}${form}${alone}<div class="team-grid org-members">${people}${invs}</div>${owner?'':`<div class="org-leave"><button class="btn danger" data-org-leave>${RD.ico('trash')}Leave organization</button></div>`}`);
+  return page(`<p class="team-counts">${count(m.members.length,'member')}${owner&&invitations.length?` · ${count(invitations.length,'invitation')} pending`:''}</p><p class="team-role">${ORG_ROLE_NOTE[mine]||ORG_ROLE_NOTE.reader}</p>${orgNameAskHTML()}${top}${form}${alone}<div class="team-grid org-members">${people}${invs}</div>${owner?'':`<div class="org-leave"><button class="btn danger" data-org-leave>${RD.ico('trash')}Leave organization</button></div>`}`);
 }
 function orgPersonModal(userId){
   const x=ORG.members?.members.find(m=>m.id===userId);if(!x)return;
@@ -492,6 +508,7 @@ function bindOrg(){
     s.value=ORG.members?.members.find(m=>m.id===s.dataset.roleOf)?.role==='editor'?'editor':'reader';   // nothing has changed until it is confirmed
     orgRoleModal(s.dataset.roleOf,role)});
   $$('[data-person]').forEach(b=>b.onclick=()=>orgPersonModal(b.dataset.person));
+  bindNameAsk();
   $$('[data-resend]').forEach(b=>b.onclick=()=>{
     const inv=ORG.members.invitations.find(i=>i.id===b.dataset.resend);
     void orgOnce('resend-'+b.dataset.resend,async()=>{try{await orgApi().resend(ORG.id,inv.id);toast(`Invitation sent again to ${inv.email}.`)}catch(e){if(await orgGone(e))return;orgFail(e)}});

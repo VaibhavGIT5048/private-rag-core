@@ -290,7 +290,7 @@ test.describe('organizations', () => {
       await page.locator('[data-org-tab="team"]').click();                    // Members is the Team page now
       await expect(orgPage(page, 'members')).toBeVisible();
       expect(await noOverflow()).toBe(true);
-      await aligned(orgPage(page, 'members').locator('.org-inline'));
+      await aligned(orgPage(page, 'members').locator('#org-invite-form .org-inline'));
       await page.locator('[data-org-tab="library"]').click();
       const nav = page.locator('[data-org-tab="library"]');
       await expect(nav.locator('span').first()).toBeVisible();

@@ -74,7 +74,7 @@ test('a person is shown by name with the email below, or by email alone when the
   assert.deepEqual(personLabel(null, 'arjun@example.com'), { title: 'arjun@example.com', sub: '' });
   assert.deepEqual(personLabel('  ', 'arjun@example.com'), { title: 'arjun@example.com', sub: '' });
   assert.deepEqual(personLabel('Priya', null), { title: 'Priya', sub: '' });
-  assert.deepEqual(personLabel(null, null), { title: 'Member', sub: '' });     // a former member is told apart by `former`, never by a missing email
+  assert.deepEqual(personLabel(null, null), { title: 'Unnamed member', sub: '' });     // a former member is told apart by `former`, never by a missing email
 });
 
 test('initials come from the name when there is one, with spaces as separators', () => {
