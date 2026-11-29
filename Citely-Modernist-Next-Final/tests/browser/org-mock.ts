@@ -291,7 +291,7 @@ export async function orgApi(page: Page, opts: OrgMockOptions = {}) {
         ...(o.inactivity ? {inactivity: {deadline: o.inactivity.deadline, controls: owner}} : {})});
     }
     if (rest === '/members' && method === 'GET') {
-      const members = o.members.map(x => ({id: x.id, email: x.email, name: x.name ?? null, role: x.role, joined_at: x.joined_at || '2026-11-12T10:00:00Z'}));
+      const members = o.members.map(x => ({id: x.id, ...(owner ? {email: x.email} : {}), name: x.name ?? null, role: x.role, joined_at: x.joined_at || '2026-11-12T10:00:00Z'}));
       return answer(200, owner ? {members, invitations: o.invitations, seats: seats(o)} : {members});
     }
     if (!owner) return notFound();

@@ -161,6 +161,14 @@ dialog.rd .dz label.btn{cursor:pointer}
 @media (max-width:1100px){.rd .settings-page .form-row:has(.plan-line,.allow,.plan-limits){grid-template-columns:minmax(0,1fr);gap:10px}}
 .rd .plan-limits .lrow strong{text-align:right}
 .rd ul.meters{list-style:none;margin:0;padding:0}
+/* The Team page (P7): a card for each member and pending invitation. */
+.rd .team-page{display:grid;gap:var(--s4);grid-template-columns:minmax(0,1fr)}
+.rd .team-counts{margin:0;font-weight:700}.rd .team-role,.rd .team-alone{margin:0;font-size:13px;color:var(--muted)}
+.rd .team-grid{display:grid;gap:var(--s3);grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr))}
+.rd .team-grid .mem-card{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px 12px;align-items:start;padding:var(--s4);border:1px solid var(--rule);border-radius:var(--r-box);background:var(--raised)}
+.rd .team-grid .mem-card .t{display:grid;gap:2px;min-width:0;overflow-wrap:anywhere}.rd .team-grid .mem-card small{color:var(--muted);font-size:12px}
+.rd .team-grid .mem-card.pending{border-style:dashed}
+.rd .team-grid .mem-acts{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 /* The sidebar's edge handle (P3, desktop): a strip on the sidebar's edge; the control shows on hover or keyboard focus. The phone
    keeps its top bar button, and a touch screen (no hover) always shows the handle. */
 .rd .side-edge{position:absolute;top:0;bottom:0;left:229px;width:22px;z-index:25;display:flex;align-items:center;justify-content:center}
@@ -202,3 +210,5 @@ html[data-motion=reduced] .rd .chat-buddy *{animation:none!important}
 .rd .allow-banner .btn{margin-left:auto}
 .rd .allow .tag-last{margin-bottom:var(--s3)}
 .rd .allow-skel .skel.big{height:22px;width:40%}
+.rd .team-page .org-inline{flex-wrap:nowrap}.rd .team-page .org-inline>.input{flex:1 1 0;min-width:0}.rd .team-page .org-inline input{width:100%;min-width:0}
+@media (max-width:500px){.rd .team-page .org-inline .btn{padding:0 10px;font-size:12.5px;white-space:nowrap}.rd .team-page .org-inline .btn .i{display:none}.rd .team-page .org-inline .rolesel{max-width:96px}}

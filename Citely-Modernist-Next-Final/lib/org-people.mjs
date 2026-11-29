@@ -82,5 +82,5 @@ export const roleWord = (role) => ROLES[role] || role;
 export function personLabel(name, email) {
   const n = typeof name === 'string' ? name.trim() : '';
   if (n) return { title: n, sub: email || '' };
-  return { title: email || 'Former member', sub: '' };
+  return { title: email || 'Member', sub: '' };
 }

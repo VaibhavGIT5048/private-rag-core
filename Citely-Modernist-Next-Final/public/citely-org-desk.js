@@ -129,6 +129,8 @@
         note_deleted: id => { OD.notes = OD.notes.filter(n => n.id !== id); paintNotes(); },
         presence: users => { OD.present = new Set((users || []).map(p => p.id || p)); for (const u of users || []) if (u.name && !OD.members.some(m => m.id === u.id)) OD.members.push({id: u.id, name: u.name}); paintPresence(); },
         typing: f => showTyping(f.user, f.ms),
+        // My role changed: what I may do is read again from the server, and the desk opens again as that role.
+        role: () => { const mine = epoch, id = OD.id; void orgLoad().then(() => { if (mine !== epoch) return; toast('Your role in this organization changed.'); void open(id); }); },
       },
     });
     if (OD.messages.length) OD.client.setCursor(OD.messages.reduce((a, m) => Math.max(a, m.seq || 0), 0));

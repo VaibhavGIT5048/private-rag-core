@@ -143,6 +143,7 @@ function orgMainHTML(){
   const {view}=ORG.ui;
   if(orgSuspended())return orgSuspendedHTML();
   if(ORG.reading)return orgReaderHTML();
+  if(view==='team')return orgTeamHTML();
   if(view==='settings')return orgSettingsHTML();
   if(view==='citations')return comingSoonHTML(view);
   if(ORG.libState==='failed')return `<section class="org-page" data-org-page="library"><div class="org-failed" role="alert"><p>The library could not be loaded.</p><button class="button" data-org-retry>Try again</button></div></section>`;
@@ -172,7 +173,7 @@ function orgRowsHTML(withViewed){
   const up=orgUploads().map(u=>`<div class="org-row uploading${u.status==='Failed'?' failed':''}" style="--i:0"><span class="org-file"><span class="org-name">${esc(u.name)}</span></span><span class="org-by">You</span><span></span><span class="status">${u.status==='Failed'?esc(u.uploadError||'Failed'):'Reading'}</span>${viewed?'<span></span>':''}<span></span></div>`).join('');
   const rows=(ORG.lib||[]).map((d,i)=>{
     const lock=orgDeleteLock(d),by=d.uploaded_by||{};
-    return `<div class="org-row" data-doc-id="${esc(d.id)}" style="--i:${i+1}"><span class="org-file">${orgAvatar(by)}<button class="text-button org-name" data-org-open="${esc(d.id)}">${esc(d.filename)}</button></span><span class="org-by">${by.former||!by.email?'Former member':orgPersonHTML(by.name,by.email)}</span><span class="org-date">${esc(orgDate(d.ingested_at))}</span><span class="status">Ready</span>${viewed?`<span class="org-viewed">${esc(k.viewedText(d.last_viewed_at,d.last_viewer_name||d.last_viewer))}</span>`:''}<span class="org-act">${lock.allowed?`<button class="text-button danger" data-org-delete="${esc(d.id)}" aria-label="Delete ${esc(d.filename)}">${ico('trash')}Delete</button>`:`<span class="row-lock">${ico('lock')}<span>${esc(lock.reason)}</span></span>`}</span></div>`}).join('');
+    return `<div class="org-row" data-doc-id="${esc(d.id)}" style="--i:${i+1}"><span class="org-file">${orgAvatar(by)}<button class="text-button org-name" data-org-open="${esc(d.id)}">${esc(d.filename)}</button></span><span class="org-by">${by.former?'Former member':orgPersonHTML(by.name,by.email)}</span><span class="org-date">${esc(orgDate(d.ingested_at))}</span><span class="status">Ready</span>${viewed?`<span class="org-viewed">${esc(k.viewedText(d.last_viewed_at,d.last_viewer_name||d.last_viewer))}</span>`:''}<span class="org-act">${lock.allowed?`<button class="text-button danger" data-org-delete="${esc(d.id)}" aria-label="Delete ${esc(d.filename)}">${ico('trash')}Delete</button>`:`<span class="row-lock">${ico('lock')}<span>${esc(lock.reason)}</span></span>`}</span></div>`}).join('');
   return head+up+rows;
 }
 function orgArrangeAttrs(){
@@ -190,7 +191,7 @@ function orgColumnsHTML(d){
   const owner=orgCan('view_activity').allowed;
   if(!d)return `<span>Category</span><span>Uploaded by</span>${owner?'<span>Last viewed (only you)</span>':'<span></span>'}<span>Status</span>`;
   const a=d.activity,by=a?.uploaded_by;
-  return `<span class="cat lx-type original-source-labels">${categoryHTML(d)}</span><span class="fcell org-by">${by?orgAvatar(by,'sm'):''}<span class="t org-uploader">${by?(by.former||!by.email?'<strong>Former member</strong>':orgPersonHTML(by.name,by.email)):'<strong>—</strong>'}</span></span>${owner?`<span class="cat org-viewed"><strong>${esc(a?orgKit().viewedText(a.last_viewed_at,a.last_viewer_name||a.last_viewer):'—')}</strong></span>`:'<span></span>'}`;
+  return `<span class="cat lx-type original-source-labels">${categoryHTML(d)}</span><span class="fcell org-by">${by?orgAvatar(by,'sm'):''}<span class="t org-uploader">${by?(by.former?'<strong>Former member</strong>':orgPersonHTML(by.name,by.email)):'<strong>—</strong>'}</span></span>${owner?`<span class="cat org-viewed"><strong>${esc(a?orgKit().viewedText(a.last_viewed_at,a.last_viewer_name||a.last_viewer):'—')}</strong></span>`:'<span></span>'}`;
 }
 function orgRowDeleteHTML(d){
   if(d.status!=='Ready')return '';
@@ -225,9 +226,9 @@ function orgReaderHTML(){
 
 // ---- settings ----
 function orgSettingsHTML(){
-  const views=[['general','General'],['profile','Profile'],['members','Members'],['documents','Documents'],['limits','Limits']];
-  const page={general:orgGeneralHTML,profile:orgProfileHTML,members:orgMembersHTML,documents:orgDocumentsHTML,limits:orgLimitsHTML}[ORG.view]();
-  const lede={general:'Name, icon, limits and deletion.',profile:'Your profile is the same in every organization.',members:'Members, roles and invitations.',documents:'Every file in this organization.',limits:'What this organization can hold and ask.'}[ORG.view];
+  const views=[['general','General'],['profile','Profile'],['documents','Documents'],['limits','Limits']];
+  const page={general:orgGeneralHTML,profile:orgProfileHTML,documents:orgDocumentsHTML,limits:orgLimitsHTML}[ORG.view]();
+  const lede={general:'Name, icon, limits and deletion.',profile:'Your profile is the same in every organization.',documents:'Every file in this organization.',limits:'What this organization can hold and ask.'}[ORG.view];
   return `<div class="original-content"><header class="whead"><div><span class="eyebrow">ORGANIZATION</span><h1>Settings</h1><p>${lede}</p></div></header><div class="set-grid" style="padding:0;background:transparent"><nav class="set-nav" aria-label="Organization settings">${views.map(([v,n])=>`<button data-org-view="${v}" class="${ORG.view===v?'active':''}" ${ORG.view===v?'aria-current="page"':''}>${n}</button>`).join('')}</nav><div class="set-main"><section class="org-page" data-org-page="${ORG.view}">${page}</section></div></div></div>`;
 }
 function orgLimitsListHTML(){
@@ -263,14 +264,23 @@ function orgProfileHTML(){
 }
 function orgDocumentsHTML(){return `<h2>Documents</h2>${(ORG.lib||[]).length?`<div class="org-panel"><div class="org-table" data-cols="5" role="table">${orgRowsHTML(false)}</div></div>`:'<p class="org-muted">No documents yet.</p>'}`}
 function orgLimitsHTML(){return `<h2>Limits</h2>${orgLimitsListHTML()}<p class="org-muted">Questions inside an organization come with the shared workspace. Until then, asking happens in your own workspace, and files here cost nothing from your own allowance.</p>`}
-function orgMembersHTML(){
+// ---- the Team page (P7) ----
+// What the server answers is all it draws: email addresses arrive only for the owner.
+const orgPersonName=x=>x.name||x.email||'Member';
+const ORG_ROLE_NOTE={owner:'You are the owner. You can invite people, change roles and remove members.',editor:'You are an editor. You can add files, ask Citely, keep notes and highlight. Only the owner manages members.',reader:'You are a read-only member. You can read files and watch highlights. Only the owner manages members.'};
+function orgRoleControl(x,owner){
+  return x.role==='owner'?'<span class="tag grey org-chip">Owner</span>':`<select class="rolesel" data-role-of="${esc(x.id)}" aria-label="Role of ${esc(orgPersonName(x))}" ${owner?'':'disabled'}><option value="editor" ${x.role==='editor'?'selected':''}>Editor</option><option value="reader" ${x.role!=='editor'?'selected':''}>Read-only</option></select>`;
+}
+function orgTeamHTML(){
   const m=ORG.members,owner=orgIsOwner(),me=directory[0].id,k=orgKit();
-  if(ORG.memState==='failed')return `<div class="card"><h4>Members</h4><div class="org-failed" role="alert"><p>The members could not be loaded.</p><button class="btn" data-org-members-retry>Try again</button></div></div>`;
-  if(!m)return `<div class="card"><h4>Members</h4><p class="org-reading">Loading…</p></div>`;
-  const people=m.members.map(x=>{
-    const you=x.id===me,role=x.role==='owner'?`<span class="tag grey org-chip">Owner</span>`:`<select class="rolesel" data-role-of="${esc(x.id)}" aria-label="Role of ${esc(x.email)}" ${owner?'':'disabled'}><option value="editor" ${x.role==='editor'?'selected':''}>Editor</option><option value="reader" ${x.role!=='editor'?'selected':''}>Read-only</option></select>`;
-    return `<div class="mrow mem-row" data-member="${esc(x.id)}">${RD.personAv(k.colourOf(x.id),k.initialsOf(x.name||x.email))}<span class="t mem-who">${orgPersonHTML(x.name,x.email,you?' (you)':'')}<small>Joined ${esc(orgDate(x.joined_at))}</small></span>${role}${owner&&x.role!=='owner'?`<button class="btn sm danger" data-remove-member="${esc(x.id)}">Remove</button>`:'<span></span>'}</div>`}).join('');
-  const invs=(m.invitations||[]).map(i=>`<div class="mrow mem-row" data-invitation="${esc(i.id)}"><span class="av former">…</span><span class="t"><strong>${esc(i.email)}</strong><small>Invited as ${i.role==='editor'?'editor':'read-only'} · ${esc(k.expiresText(i.expires_at))}</small></span>${owner?`<button class="btn sm ghost" data-resend="${esc(i.id)}">${RD.ico('refresh')}Send again</button><button class="btn sm danger" data-revoke="${esc(i.id)}">Revoke</button>`:'<span class="tag grey">Invited</span><span></span>'}</div>`).join('');
+  const page=body=>`<div class="original-content"><header class="whead"><div><span class="eyebrow">ORGANIZATION</span><h1>Team</h1><p>${esc(curOrg().name)}’s members.</p></div></header><section class="org-page team-page" data-org-page="members">${body}</section></div>`;
+  if(ORG.memState==='failed')return page('<div class="card"><div class="org-failed" role="alert"><p>The members could not be loaded.</p><button class="btn" data-org-members-retry>Try again</button></div></div>');
+  if(!m)return page('<div class="card"><p class="org-reading" role="status">Loading…</p></div>');
+  const invitations=m.invitations||[],count=(n,one)=>`${n} ${one}${n===1?'':'s'}`;
+  const people=m.members.map((x,i)=>{
+    const you=x.id===me,shown=x.name||x.email||'Member';
+    return `<article class="mem-card mem-row" data-member="${esc(x.id)}" style="--i:${i}">${RD.personAv(k.colourOf(x.id),k.initialsOf(shown))}<div class="t mem-who"><strong>${esc(shown)}${you?' (you)':''}</strong>${x.name&&x.email?`<small>${esc(x.email)}</small>`:''}<small>Joined ${esc(orgDate(x.joined_at))}</small></div><div class="mem-acts">${orgRoleControl(x,owner)}<button class="btn sm ghost" type="button" data-person="${esc(x.id)}" aria-label="Details of ${esc(shown)}">Details</button>${owner&&x.role!=='owner'?`<button class="btn sm danger" data-remove-member="${esc(x.id)}">Remove</button>`:''}</div></article>`}).join('');
+  const invs=invitations.map(v=>`<article class="mem-card mem-row pending" data-invitation="${esc(v.id)}"><span class="av former">…</span><div class="t"><strong>${esc(v.email)}</strong><small>Invited as ${v.role==='editor'?'editor':'read-only'} · ${esc(k.expiresText(v.expires_at))}</small></div><div class="mem-acts"><span class="tag amber">Pending</span><button class="btn sm ghost" data-resend="${esc(v.id)}">${RD.ico('refresh')}Send again</button><button class="btn sm danger" data-revoke="${esc(v.id)}">Revoke</button></div></article>`).join('');
   let top='',form='';
   if(owner&&m.seats){
     const s=m.seats;
@@ -278,8 +288,25 @@ function orgMembersHTML(){
     form=s.used>=s.limit?`<div class="notice">${RD.ico('info')}<div class="org-invite-full">All ${s.limit} places are in use (${s.members} ${s.members===1?'member':'members'}, ${s.invitations} ${s.invitations===1?'invitation':'invitations'}). Revoke an invitation or remove someone to invite again.</div></div>`
       :`<div class="card"><h4>Invite by email</h4><form id="org-invite-form" class="field" novalidate><div class="inline org-inline"><div class="input"><input id="org-invite-email" type="email" autocomplete="off" aria-label="Email to invite" placeholder="name@example.com" ${ORG.inviteMsg?'aria-invalid="true" aria-describedby="org-invite-msg"':''}></div><select class="rolesel" id="org-invite-role" aria-label="Role" style="height:var(--h-md)"><option value="editor">Editor</option><option value="reader">Read-only</option></select><button class="btn primary" type="submit">${RD.ico('send')}Send invitation</button></div><p class="form-error" id="org-invite-msg" role="alert">${esc(ORG.inviteMsg||'')}</p></form></div>`;
   }
-  const lock=owner?'':`<div class="notice org-members-lock" role="status">${RD.ico('info')}<div>Only the owner can invite people or change roles.</div></div>`;
-  return `${top}${lock}${form}<div class="card org-members" style="gap:0">${people}${invs}</div>${owner?'':`<div class="org-leave"><button class="btn danger" data-org-leave>${RD.ico('trash')}Leave organization</button></div>`}`;
+  const mine=m.members.find(x=>x.id===me)?.role||(owner?'owner':'reader');
+  const lock=owner?'':'<div class="notice org-members-lock" role="status">'+RD.ico('info')+'<div>Only the owner can invite people or change roles.</div></div>';
+  const alone=owner&&m.members.length===1&&!invitations.length?'<p class="team-alone">It is only you so far. Invite someone to work together.</p>':'';
+  return page(`<p class="team-counts">${count(m.members.length,'member')}${owner&&invitations.length?` · ${count(invitations.length,'invitation')} pending`:''}</p><p class="team-role">${ORG_ROLE_NOTE[mine]||ORG_ROLE_NOTE.reader}</p>${top}${lock}${form}${alone}<div class="team-grid org-members">${people}${invs}</div>${owner?'':`<div class="org-leave"><button class="btn danger" data-org-leave>${RD.ico('trash')}Leave organization</button></div>`}`);
+}
+function orgPersonModal(userId){
+  const x=ORG.members?.members.find(m=>m.id===userId);if(!x)return;
+  const row=(k,v)=>`<div class="lrow"><span>${k}</span><strong>${esc(v)}</strong></div>`;
+  orgModal(esc(orgPersonName(x)),`<div class="rd"><div class="limits person-panel">${row('Name',x.name||'Not set')}${x.email?row('Email',x.email):''}${row('Role',x.role==='owner'?'Owner':x.role==='editor'?'Editor':'Read-only')}${row('Joined',orgDate(x.joined_at))}</div></div>`);
+}
+// Every role change is confirmed first; closing the question leaves the person as they were.
+function orgRoleModal(userId,role){
+  const x=ORG.members?.members.find(m=>m.id===userId);if(!x)return;
+  const who=x.email||orgPersonName(x),as=role==='editor'?'an editor':'read-only';
+  orgModal('Change this role?',`<p class="modal-description">Make ${esc(who)} ${as}? It takes effect at once, including on a desk they have open.</p><button class="button primary" id="org-role-confirm">Change role</button>`);
+  $('#org-role-confirm').onclick=()=>orgOnce('role-'+userId,async()=>{
+    try{await orgApi().setRole(ORG.id,userId,role);$('#modal').close();toast(`${who} is now ${as}.`)}
+    catch(e){$('#modal').close();if(await orgGone(e))return;orgFail(e)}
+    await orgRefreshMembers()});
 }
 
 // ---- actions ----
@@ -405,9 +432,9 @@ function orgDeleteDocsModal(ids){
 }
 function orgRemoveModal(userId){
   const x=ORG.members?.members.find(m=>m.id===userId);if(!x)return;
-  orgModal('Remove this person?',`<p class="modal-description">${esc(x.email)} loses access to ${esc(curOrg().name)} at once. Their files stay in the library as “Former member”.</p><button class="button danger" id="org-remove-confirm">Remove</button>`);
+  orgModal('Remove this person?',`<p class="modal-description">${esc(x.email||orgPersonName(x))} loses access to ${esc(curOrg().name)} at once. Their files stay in the library as “Former member”.</p><button class="button danger" id="org-remove-confirm">Remove</button>`);
   $('#org-remove-confirm').onclick=()=>orgOnce('remove-'+userId,async()=>{
-    try{await orgApi().removeMember(ORG.id,userId);$('#modal').close();await orgLoadMembers();await orgLoadAllow();render();toast(`${x.email} was removed.`)}
+    try{await orgApi().removeMember(ORG.id,userId);$('#modal').close();await orgLoadMembers();await orgLoadAllow();render();toast(`${x.email||orgPersonName(x)} was removed.`)}
     catch(e){$('#modal').close();if(await orgGone(e))return;orgFail(e);await orgRefreshMembers()}});
 }
 function orgLeaveModal(){
@@ -451,7 +478,7 @@ function bindOrg(){
   $$('[data-theme-choice]').forEach(b=>b.onclick=()=>setThemeChoice(b.dataset.themeChoice));
   $$('[data-create-org]').forEach(b=>b.onclick=()=>{menu=null;render();orgCreateModal()});
   $$('[data-switch]').forEach(b=>b.onclick=()=>void orgOnce('switch',()=>orgPageChange(async()=>{orgLeaveView();currentSpace=b.dataset.switch||currentSpace;Object.assign(personalLibraryUI,{collectionId:null,folderId:null,filePlace:'all',query:'',view:'home'});personalLibraryUI.selection.clear()})));
-  $$('[data-org-view]').forEach(b=>b.onclick=async()=>{ORG.view=b.dataset.orgView;render();if(ORG.view==='members'){await orgLoadMembers();render()}});
+  $$('[data-org-view]').forEach(b=>b.onclick=()=>{ORG.view=b.dataset.orgView;render()});
   $$('[data-org-retry]').forEach(b=>b.onclick=()=>void orgOnce('library',async()=>{ORG.libState='loading';await Promise.all([orgLoadLibrary(),orgLoadAllow()]);render()}));
   $$('[data-org-members-retry]').forEach(b=>b.onclick=()=>void orgRefreshMembers());
   $$('[data-org-upload]').forEach(b=>b.onclick=uploadModal);
@@ -461,13 +488,10 @@ function bindOrg(){
   $$('[data-remove-member]').forEach(b=>b.onclick=()=>orgRemoveModal(b.dataset.removeMember));
   $$('[data-org-leave]').forEach(b=>b.onclick=orgLeaveModal);
   $$('[data-org-delete-open]').forEach(b=>b.onclick=orgDeleteOrgModal);
-  $$('select[data-role-of]').forEach(s=>s.onchange=()=>{
-    const userId=s.dataset.roleOf,x=ORG.members.members.find(m=>m.id===userId),role=s.value;
-    void orgOnce('role-'+userId,async()=>{
-      try{await orgApi().setRole(ORG.id,userId,role);toast(`${x.email} is now ${role==='editor'?'an editor':'read-only'}.`)}
-      catch(e){if(await orgGone(e))return;orgFail(e)}
-      await orgRefreshMembers()});
-  });
+  $$('select[data-role-of]').forEach(s=>s.onchange=()=>{const role=s.value;
+    s.value=ORG.members?.members.find(m=>m.id===s.dataset.roleOf)?.role==='editor'?'editor':'reader';   // nothing has changed until it is confirmed
+    orgRoleModal(s.dataset.roleOf,role)});
+  $$('[data-person]').forEach(b=>b.onclick=()=>orgPersonModal(b.dataset.person));
   $$('[data-resend]').forEach(b=>b.onclick=()=>{
     const inv=ORG.members.invitations.find(i=>i.id===b.dataset.resend);
     void orgOnce('resend-'+b.dataset.resend,async()=>{try{await orgApi().resend(ORG.id,inv.id);toast(`Invitation sent again to ${inv.email}.`)}catch(e){if(await orgGone(e))return;orgFail(e)}});

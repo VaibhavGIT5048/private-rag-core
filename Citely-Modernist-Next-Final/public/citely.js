@@ -337,12 +337,12 @@ const lxPaths={moon:'M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z',screen:'M3 4
 function lxIcon(n){return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${lxPaths[n]}"/></svg>`}
 function orgHistoryHTML(ui){return `<div class="org-library-history" role="group" aria-label="Library history"><button class="icon-button" data-history="-1" aria-label="Previous library view" ${ui.libraryHistoryIndex>0?'':'disabled'}>${ico('back')}</button><button class="icon-button org-forward" data-history="1" aria-label="Next library view" ${ui.libraryHistoryIndex<ui.libraryHistory.length-1?'':'disabled'}>${ico('back')}</button></div>`}
 /* Views already in the redesign are drawn straight into the page; the others are wrapped as legacy until they are ported. */
-const RD_PORTED=['overview','home','folders','collections','settings'];
+const RD_PORTED=['overview','home','folders','collections','settings','team','citations'];
 function rdWrap(html){const org=ORG.active,view=org?ORG.ui.view:libraryUI().view,ported=RD_PORTED.includes(view)&&!(org&&(orgSuspended()||ORG.reading||ORG.libState==='failed'||ORG.libState==='loading'));return ported?html:`<div class="rd-legacy">${html}</div>`}
 function libraryHTML(){const org=ORG.active,o=curOrg()||{name:'Organization',role:'reader'},ui=libraryUI(),w=librarySpace(),me={...directory[0],name:displayName()};
  const nav=[['overview','Overview','home'],['home','Library','doc'],['folders','Folders','folder'],['collections','Collections','grid'],['citations','Citations','quote'],['team','Team','users'],['settings','Settings','settings']].filter(([v])=>v!=='team'||ORG.active);   // Team belongs to organizations only
  // Team is where the people are: in an organization it opens the Team page.
- const tabOn=v=>v==='team'?org&&ui.view==='settings'&&ORG.view==='members':v==='settings'?ui.view==='settings'&&!(org&&ORG.view==='members'):ui.view===v;
+ const tabOn=v=>ui.view===v;
  const showNav=!org||!orgSuspended(),inPageNav=org&&sideCollapsed&&showNav;
  const tabs=`<nav class="nav lx-tabs${org?" org-tabs":""}" aria-label="Sections">${nav.map(([v,n,i])=>`<button data-view="${v}" ${org?`data-org-tab="${v==='home'?'library':v}"`:''} class="lx-tab ${tabOn(v)?'active':''}" ${tabOn(v)?'aria-current="page"':''}>${RD.ico(i)}<span>${n}</span>${v==='home'?`<span class="n">${org?(ORG.lib||[]).length:w.docs.length}</span>`:v==='citations'?'<span class="soon lx-soon">Soon</span>':''}</button>`).join('')}</nav>`;
  const folderLinks=`<div class="lx-folders" data-key="folders"><span class="side-label lx-side-head">Folders</span>${w.folders.length?[...w.folders].sort((a,b)=>a.name.localeCompare(b.name)).map(f=>`<button class="folder lx-place ${ui.folderId===f.id?'active':''}" data-folder="${f.id}" title="${esc(f.name)}" ${ui.folderId===f.id?'aria-current="true"':''}>${RD.ico('folder','i i-sm')}<span class="ell">${esc(f.name)}</span></button>`).join(''):'<small class="side-empty lx-hint">No folders yet</small>'}</div>`;
@@ -982,14 +982,11 @@ function focusLibrarySearch(){
 function selectLibraryView(view){
  const ui=libraryUI();
  if(view==='team'&&!ORG.active)view='overview';                       // an old way back to a personal Team page
- if(view==='team'){
-  view='settings';ORG.view='members';
- }else if(view==='settings'&&ORG.active&&ORG.view==='members')ORG.view='general';
  Object.assign(ui,{view,collectionId:null,folderId:null,query:''});
  ui.selection.clear();menu=null;
  if(ORG.active){
   ORG.reading=null;ORG.readText=null;
-  if(view==='settings'&&ORG.view==='members'&&!ORG.members)void orgLoadMembers().then(render);
+  if(view==='team'&&ORG.active)void orgLoadMembers().then(render);      // read on every visit: an invitation may have been accepted
  }
  if(matchMedia('(max-width:760px)').matches)sideCollapsed=true;
  render();
