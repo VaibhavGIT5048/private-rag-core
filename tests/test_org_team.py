@@ -5,10 +5,10 @@ from unittest.mock import patch
 from starlette.websockets import WebSocketDisconnect
 
 from APP import db, org_live
-from tests.test_org_live import LiveTickets
+from tests.test_org_live import LiveBase
 
 
-class Team(LiveTickets):
+class Team(LiveBase):
     def get(self, path, person):
         return self.client.get(path, headers=self.headers(person))
 
@@ -91,6 +91,3 @@ class Team(LiveTickets):
         mine = self.client.patch(path + self.owner["id"], headers=self.headers(self.owner), json={"role": "reader"})
         self.assertEqual(mine.status_code, 409, mine.text)
         self.assertEqual(self.client.patch(path + self.reader["id"], headers=self.headers(self.owner), json={"role": "owner"}).status_code, 422)
-
-
-del LiveTickets          # its own tests run from tests.test_org_live, not a second time here

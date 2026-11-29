@@ -4,10 +4,12 @@ import uuid
 from datetime import datetime, timedelta
 
 from APP import db
-from tests.test_org_live import LiveTickets
+from tests.test_org_live import LiveBase
 
 
-class QuickNotes(LiveTickets):
+class QuickNoteBase(LiveBase):
+    """Posting and reading quick notes; no tests of its own."""
+
     def url(self, tail=""):
         return f"/orgs/{self.org}/quick-notes{tail}"
 
@@ -22,6 +24,8 @@ class QuickNotes(LiveTickets):
         self.assertEqual(answer.status_code, 200, answer.text)
         return answer.json()["notes"]
 
+
+class QuickNotes(QuickNoteBase):
     def test_post_for_everyone_lives_24_hours_and_a_new_post_replaces_it(self):
         first = self.put(self.reader, "First")                                     # a read-only member may post too
         self.assertEqual(first.status_code, 200, first.text)
@@ -120,5 +124,3 @@ class QuickNotes(LiveTickets):
         codes = [self.put(self.editor, f"n{i}").status_code for i in range(14)]
         self.assertIn(429, codes)
 
-
-del LiveTickets
