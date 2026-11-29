@@ -181,3 +181,57 @@ test('opening a PDF trips no Content-Security-Policy violation (pdf.js must not 
   await expect(viewer(page).locator('section.pdf-page').nth(0).locator('.pdf-text')).toContainText('Enterprise sales led the growth.');
   expect(await page.evaluate(() => (window as any).__violations)).toEqual([]);
 });
+
+/** P4: zooming works in place, like a desktop PDF viewer: nothing is rebuilt or fetched, the view stays where it was, and the
+ *  pages are redrawn sharper once the zoom settles. */
+const zoomState = (page: Page) => page.evaluate(() => {
+  const sec = document.querySelectorAll<HTMLElement>('.original-pdf section.pdf-page')[1], canvas = sec.querySelector('canvas');
+  return {kept: (sec as any).__same === true, sameCanvasPresent: !!canvas, width: sec.getBoundingClientRect().width, pixels: canvas?.width || 0,
+    pagesWithoutPicture: [...document.querySelectorAll('.original-pdf section.pdf-page')].slice(0, 2).filter(s => !s.querySelector('canvas')).length};
+});
+
+test('zooming keeps the pages on screen, fetches nothing, holds the place and sharpens the picture', async ({page}) => {
+  const state = await setup(page);
+  await page.setViewportSize({width: 1440, height: 900});
+  await open(page, state);
+  await page.locator('[data-citation="t2"]').last().click();                         // look at page 2
+  await expect(page.locator('.original-pdf mark.current-citation').first()).toBeInViewport();
+  await expect.poll(async () => (await zoomState(page)).sameCanvasPresent).toBe(true);
+  await page.evaluate(() => { document.querySelectorAll<any>('.original-pdf section.pdf-page')[1].__same = true; (window as any).__app = document.querySelector('.pdesk'); });
+  const before = await zoomState(page);
+  const requests: string[] = []; page.on('request', r => requests.push(r.url()));
+  await page.locator('[data-dx-pop="tools"]').click();
+  for (let i = 0; i < 5; i++) await page.locator('[data-zoom="10"]').click();
+  await expect(page.locator('.zoom-control output')).toHaveText('150%');
+  expect(await page.evaluate(() => (window as any).__app === document.querySelector('.pdesk'))).toBe(true);   // the desk was not rebuilt
+  const during = await zoomState(page);
+  expect(during.kept).toBe(true);
+  expect(during.pagesWithoutPicture).toBe(0);                                       // never a blank frame
+  expect(during.width / before.width).toBeGreaterThan(1.35);                        // visibly bigger
+  await expect.poll(async () => (await zoomState(page)).pixels).toBeGreaterThan(before.pixels);   // redrawn sharper once settled
+  expect((await zoomState(page)).pagesWithoutPicture).toBe(0);
+  await expect(page.locator('.page-control span')).toContainText('2 / 3');
+  await expect(page.locator('.original-pdf mark.current-citation').first()).toBeInViewport();
+  expect(requests.filter(u => /127\.0\.0\.1:8000/.test(u))).toEqual([]);
+  expect(state.errors).toEqual([]);
+});
+
+test('a trackpad pinch and the keyboard zoom the document, within its limits', async ({page}) => {
+  const state = await setup(page);
+  await open(page, state);
+  const out = () => page.evaluate(() => document.querySelector('.zoom-control output')!.textContent);
+  const box = (await page.locator('#paper-viewport').boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.keyboard.down('Control'); await page.mouse.wheel(0, -20); await page.keyboard.up('Control');   // how a browser reports a pinch
+  await expect.poll(out).not.toBe('100%');
+  expect(parseInt((await out())!, 10)).toBeGreaterThan(100);
+  await page.keyboard.press('ControlOrMeta+0'); await expect.poll(out).toBe('100%');
+  await page.keyboard.press('ControlOrMeta+Equal'); await expect.poll(out).toBe('110%');
+  await page.keyboard.press('ControlOrMeta+Minus'); await expect.poll(out).toBe('100%');
+  for (let i = 0; i < 12; i++) await page.keyboard.press('ControlOrMeta+Equal');
+  await expect.poll(out).toBe('180%');
+  for (let i = 0; i < 20; i++) await page.keyboard.press('ControlOrMeta+Minus');
+  await expect.poll(out).toBe('50%');
+  await expect(page.locator('#save-state')).toContainText('Unsaved changes');          // the zoom is still saved with the document
+  expect(state.errors).toEqual([]);
+});

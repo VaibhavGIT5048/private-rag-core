@@ -31,6 +31,8 @@ interface State {
   drawing: Set<number>;
   observer?: IntersectionObserver;
   resize?: ResizeObserver;
+  zoom: number;                          // the workspace's zoom: pictures are drawn sharp enough for it
+  sharpen?: number;
 }
 const states = new WeakMap<HTMLElement, State>();
 
@@ -52,7 +54,7 @@ export async function render(data: ArrayBuffer): Promise<HTMLElement> {
   const pdf = await open(data);
   const root = document.createElement('div');
   root.className = 'original-pdf';
-  const state: State = { pdf, pages: new Map(), drawn: [], drawing: new Set() };
+  const state: State = { pdf, pages: new Map(), drawn: [], drawing: new Set(), zoom: 1 };
   states.set(root, state);
 
   const numbers = Array.from({ length: pdf.numPages }, (_, i) => i + 1);
@@ -100,20 +102,52 @@ async function draw(root: HTMLElement, n: number) {
   if (!section || !page) return;
   state.drawing.add(n);
   try {
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const viewport = page.getViewport({ scale: SCALE });
-    const canvas = document.createElement('canvas');
-    canvas.className = 'pdf-canvas';
-    canvas.width = Math.floor(viewport.width * dpr);
-    canvas.height = Math.floor(viewport.height * dpr);
-    canvas.setAttribute('aria-hidden', 'true');
-    await page.render({ canvas, viewport, transform: dpr === 1 ? undefined : [dpr, 0, 0, dpr, 0, 0] }).promise;
+    const canvas = await picture(state, page);
     section.prepend(canvas);
     state.drawn.push(n);
     // Release the oldest pictures: a long document must not hold them all.
     while (state.drawn.length > MAX_DRAWN) release(root, state.drawn.shift()!);
   } catch { /* a page that cannot be drawn keeps its text layer */ }
   finally { state.drawing.delete(n); }
+}
+
+/** How many canvas pixels a page needs for each CSS pixel: the screen's density, and more when zoomed in. */
+const wantedResolution = (state: State) => Math.min(4, Math.min(2, window.devicePixelRatio || 1) * Math.max(1, state.zoom));
+
+/** One page's picture, drawn finely enough for the screen and the zoom it is seen at. */
+async function picture(state: State, page: pdfjs.PDFPageProxy) {
+  const res = wantedResolution(state);
+  const viewport = page.getViewport({ scale: SCALE });
+  const canvas = document.createElement('canvas');
+  canvas.className = 'pdf-canvas';
+  canvas.width = Math.floor(viewport.width * res);
+  canvas.height = Math.floor(viewport.height * res);
+  canvas.dataset.res = String(res);
+  canvas.setAttribute('aria-hidden', 'true');
+  await page.render({ canvas, viewport, transform: res === 1 ? undefined : [res, 0, 0, res, 0, 0] }).promise;
+  return canvas;
+}
+
+async function redraw(root: HTMLElement, state: State, n: number) {
+  const old = root.querySelector<HTMLCanvasElement>(`section.pdf-page[data-page="${n}"] > canvas.pdf-canvas`);
+  const page = state.pages.get(n);
+  if (!old || !page || state.drawing.has(n) || Number(old.dataset.res) >= wantedResolution(state)) return;
+  state.drawing.add(n);
+  try {
+    const sharp = await picture(state, page);
+    if (old.isConnected) { old.replaceWith(sharp); old.width = old.height = 0; }
+  } catch { /* the coarser picture stays on screen */ }
+  finally { state.drawing.delete(n); }
+}
+
+/** Zooming scales the pictures already on screen at once (the workspace's CSS does that). Once the zoom has been still for a
+ *  moment, pictures too coarse for it are drawn again and swapped in, so a page is never blank. */
+export function setZoom(root: HTMLElement, zoom: number) {
+  const state = states.get(root);
+  if (!state || Math.abs(state.zoom - zoom) < 0.001) return;
+  state.zoom = zoom;
+  window.clearTimeout(state.sharpen);
+  state.sharpen = window.setTimeout(() => { for (const n of [...state.drawn]) void redraw(root, state, n); }, 250);
 }
 
 function release(root: HTMLElement, n: number) {
@@ -139,7 +173,9 @@ export function attached(root: HTMLElement) {
     const host = root.parentElement;
     if (!host) return;
     const widest = Math.max(...pages(root).map(p => parseFloat(p.style.width) || 0), 1);
-    root.style.setProperty('--pdf-fit', String(Math.min(1, Math.max(0.3, (host.clientWidth - 24) / widest))));
+    // The pane's width as it is at 100%: the host sits inside the zoomed paper, so its own width shrinks as the zoom grows,
+    // and fitting to that would cancel the zoom.
+    root.style.setProperty('--pdf-fit', String(Math.min(1, Math.max(0.3, (host.clientWidth * state.zoom - 24) / widest))));
   };
   fit();
   state.resize = new ResizeObserver(fit);
