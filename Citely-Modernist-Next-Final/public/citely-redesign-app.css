@@ -278,3 +278,6 @@ html[data-motion=reduced] .rd .chat-buddy[data-look=thinking] .cb-face svg,html[
 @media (max-width:400px){.rd .qn-palette{padding:3px;gap:0}.rd .qn-palette button{width:28px}}
 .rd .qn-palette.closing{animation:qn-leave var(--dur-exit) var(--ease-exit) forwards;pointer-events:none}
 @keyframes qn-leave{to{opacity:0;transform:scale(.9)}}
+/* A card that animates in and also lifts on hover keeps its entrance's start only before it plays: an entrance that held its end
+   state ("both") overrode the hover transform, so these cards never lifted. */
+.rd .fcard,.rd .gcard,.rd .av-tile{animation-fill-mode:backwards}
