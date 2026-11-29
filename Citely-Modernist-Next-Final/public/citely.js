@@ -409,29 +409,31 @@ function applyMotion(){document.documentElement.dataset.motion=motionReduced()?'
 const nf=v=>Number(v).toLocaleString('en-GB'),mbText=v=>v>=1024?(Math.round(v/102.4)/10)+' GB':nf(v)+' MB';
 function allowRows(d){const rows=[],q=d.questions||{};
  const pctRow=(k,label,noun)=>{const m=q[k];if(!m)return;const pct=m.used_percent,st=pct>=100?'full':pct>=80?'warn':'ok',when=resetPhrase(m.resets_at);
-  rows.push({label,st,pct,num:`<strong>${pct}%</strong><span>used</span>`,sub:`Questions${when?' · resets '+when:''}`,
+  rows.push({label,st,pct,num:pctText(pct),sub:pct==null?'Questions · no limit':`Questions${when?' · resets '+when:''}`,
    hint:st==='full'?questionFull(k,m):st==='warn'?`Close to ${noun} question limit.${when?' It resets '+when+'.':''}`:''})};
  if(q.five_hour)pctRow('five_hour','5-hour limit','your 5-hour');
  else pctRow('day','Today',"today's");
  pctRow('week','This week',"this week's");
  const held=(label,used,limit,fmt,note,warn,full)=>{if(limit==null)return;const pct=limit<=0?100:Math.min(100,Math.floor(used/limit*100)),st=pct>=100?'full':pct>=80?'warn':'ok',left=Math.max(0,limit-used);
-  rows.push({label,st,pct,num:`<strong>${fmt(used)}</strong><span>of ${fmt(limit)}</span>`,sub:`${fmt(left)} left · ${note}`,hint:st==='full'?full:st==='warn'?warn(left):''})};
+  rows.push({label,st,pct,num:`${fmt(used)}<small> of ${fmt(limit)}</small>`,sub:`${fmt(left)} left · ${note}`,hint:st==='full'?full:st==='warn'?warn(left):''})};
  held('Documents',d.documents.used,d.documents.limit,nf,'Delete one to free a place',l=>`${l} more ${l===1?'document':'documents'} allowed on ${d.plan.name}.`,docsFull(d));
  held('Pages held',d.pages.used,d.pages.limit,nf,'Across all your documents',l=>`${nf(l)} pages left. Delete a document to make room.`,'No pages left. Delete a document to make room.');
  held('Storage',d.storage.used_mb,d.storage.limit_mb,mbText,'Original files you uploaded',l=>`${mbText(l)} left. Delete a document to free space.`,'Storage is full. Delete a document to free space.');
  return rows}
-const allowRowHTML=r=>`<li class="allow-row is-${r.st}"><span class="allow-label">${esc(r.label)}</span><div class="allow-num">${r.num}</div><div class="allow-bar" aria-hidden="true"><i style="width:${r.pct}%"></i></div><small>${esc(r.sub)}</small>${r.hint?`<p class="allow-hint">${ico(r.st==='full'?'lock':'warn')}<span>${esc(r.hint)}</span></p>`:''}</li>`;
-function allowPanelHTML(embedded=false,id='allow'){const d=allow.data,ph=allow.phase,retry=`<button class="button" type="button" data-allow-retry>${ico('refresh')}Try again</button>`;
- const title=d&&d.workspace.kind!=='personal'?'Workspace allowance':'Your allowance';
- const meta=ph==='loading'?`<div class="allow-meta"><span class="skel" style="--sw:70px" aria-hidden="true"></span></div>`:!d?'<div class="allow-meta"><span>Plan unknown</span></div>':embedded?'':`<div class="allow-meta"><span class="plan-chip">${esc(d.plan.name)} plan</span></div>`;
- const side=ph==='stale'?'<span class="tag-last">Last known numbers</span>':d&&!embedded&&d.upgrade?.interest_form?`<button class="button" type="button" data-upgrade="panel">Upgrade</button>`:'';
- const body=ph==='loading'?`<p class="sr-only" role="status">Loading your allowance…</p><ul class="allow-rows" aria-hidden="true">${[0,1,2,3,4].map(()=>'<li class="allow-skel"><span class="skel" style="--sw:60%"></span><span class="skel big"></span><span class="allow-bar"></span></li>').join('')}</ul>`
-  :!d?`<div class="allow-banner" role="status">${ico('warn')}<span>${esc(USAGE_UNKNOWN)}</span>${retry}</div>`
-  :`${ph==='stale'?`<div class="allow-banner" role="status">${ico('warn')}<span>Couldn't refresh, showing last known numbers. Limits still apply.</span>${retry}</div>`:''}<ul class="allow-rows" style="--cols:${Math.min(5,Math.max(1,allowRows(d).length))}">${allowRows(d).map(allowRowHTML).join('')}</ul><p class="allow-fine">Longer questions and answers use more of your limit.</p>`;
- return `<section class="allow" aria-labelledby="${id}-h"${ph==='loading'?' aria-busy="true"':''}><header class="allow-head"><div><h2 id="${id}-h">${title}</h2>${meta}</div>${side}</header>${body}</section>`}
+// A percentage, or "Unlimited" when the plan sets no limit (the API sends null then). Never prints "null".
+const pctText=v=>v==null?'Unlimited':v+'%';
+const allowRowHTML=(r,i)=>`<li class="allow-row meter is-${r.st}" style="--i:${i}"><div class="meter-head"><span class="allow-label">${esc(r.label)}</span><strong class="allow-num">${r.num}</strong></div>${r.pct==null?'':`<div class="bar" aria-hidden="true"><i style="--p:${r.pct/100}"></i></div>`}<small>${esc(r.sub)}</small>${r.hint?`<p class="allow-hint">${ico(r.st==='full'?'lock':'warn')}<span>${esc(r.hint)}</span></p>`:''}</li>`;
+function allowPanelHTML(labelId){const d=allow.data,ph=allow.phase,retry=`<button class="btn" type="button" data-allow-retry>${ico('refresh')}Try again</button>`;
+ const body=ph==='loading'?`<p class="sr-only" role="status">Loading your allowance…</p><ul class="allow-rows meters" aria-hidden="true">${[0,1].map(()=>'<li class="meter allow-skel"><span class="skel" style="--sw:60%"></span><span class="skel big"></span></li>').join('')}</ul>`
+  :!d?`<div class="allow-banner callout" role="status">${ico('warn')}<span>${esc(USAGE_UNKNOWN)}</span>${retry}</div>`
+  :`${ph==='stale'?`<div class="allow-banner callout" role="status">${ico('warn')}<span>Couldn't refresh, showing last known numbers. Limits still apply.</span>${retry}</div><span class="tag grey tag-last">Last known numbers</span>`:''}<ul class="allow-rows meters">${allowRows(d).map(allowRowHTML).join('')}</ul>`;
+ return `<section class="allow" aria-labelledby="${labelId}"${ph==='loading'?' aria-busy="true"':''}>${body}</section>`}
 function billingHTML(){const d=allow.data,lim=v=>v==null?'No limit':nf(v);
- const items=d?[['Questions','A daily and a weekly limit'],['Documents',lim(d.documents.limit)],['Pages held',lim(d.pages.limit)],['Storage',d.storage.limit_mb==null?'No limit':mbText(d.storage.limit_mb)],['Questions per document',lim(d.questions_per_document?.limit)],['Members',lim(d.members?.limit)]]:[];
- return `<h2>Plan and allowance</h2>${d?`<div class="allow-meta"><span class="plan-chip">${esc(d.plan.name)} plan</span></div>`:''}<p>See your plan and usage. Tell us what you would want from a paid plan.</p><div class="inline-row"><span class="original-badge">Paid plans · Coming soon</span><button class="button primary" type="button" id="billing-upgrade" data-upgrade="billing">Upgrade</button></div>${d?`<h3>What your plan includes</h3><dl class="plan-limits">${items.map(([k,v])=>`<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>`:''}${allowPanelHTML(true,'allow-bill')}`}
+ const items=d?[['Questions','A 5-hour and a weekly limit'],['Documents',lim(d.documents.limit)],['Pages held',lim(d.pages.limit)],['Storage',d.storage.limit_mb==null?'No limit':mbText(d.storage.limit_mb)],['Questions per document',lim(d.questions_per_document?.limit)],['Members',lim(d.members?.limit)]]:[];
+ const row=(label,hint,inner,id)=>`<div class="form-row"><div class="l"><strong${id?` id="${id}" role="heading" aria-level="2"`:''}>${label}</strong><small>${hint}</small></div>${inner}</div>`;
+ return row('Plan','Paid plans are on their way.',`<div class="plan-line">${d?`<span class="tag free plan-chip">${esc(d.plan.name)} plan</span>`:''}<span class="tag grey">Paid plans · Coming soon</span><button class="btn primary" type="button" id="billing-upgrade" data-upgrade="billing">Upgrade</button></div>`)
+  +row('Your allowance','Longer questions and answers use more of your limit.',allowPanelHTML('allow-bill-h'),'allow-bill-h')
+  +(d?row('What your plan includes','The limits on your plan.',`<div class="limits plan-limits">${items.map(([k,v])=>`<div class="lrow"><span>${k}</span><strong>${esc(v)}</strong></div>`).join('')}</div>`):'')}
 // The Plus interest form (docs/previews/3.2-ui-preview.html): what they found useful, what they would pay for, and whether to email them.
 // The server mails each new submission to the admin address once; here a retry of the same words keeps the same submission id.
 const UPGRADE_CHOICES=[['documents','More documents and pages'],['questions','Higher question limits'],['files','Bigger files'],['team','A shared team workspace']];
@@ -601,7 +603,7 @@ function refreshWorkspacePassages(){const id=currentSpace,w=space(),key=id+':'+[
 function meterRows(){const org=ORG.active,q=org?ORG.allow?.organization?.questions:allow.data?.questions;if(!q)return [];
  const n=ORG.allow?.organization?.members,who=org?'Organization':'My';
  return [[`${who} 5-hour limit`,q.five_hour||q.day,org&&n?`Shared by ${n} active members`:'' ],[`${who} weekly limit`,q.week,'']].filter(r=>r[1]).map(([title,m,note])=>{const when=resetPhrase(m.resets_at);return {title,pct:m.used_percent,note:[note,when?'Resets '+when:''].filter(Boolean).join(' · ')}})}
-function metersHTML2(){const rows=meterRows();if(!rows.length)return '';return `<div class="meters two lx-meters" data-key="meters">${rows.map((r,i)=>`<div class="meter" style="--i:${i}"><div class="meter-head"><span>${esc(r.title)}</span><strong>${r.pct==null?'No limit':r.pct+'%'}</strong></div><div class="bar" role="meter" aria-label="${esc(r.title)}" aria-valuenow="${r.pct??0}" aria-valuemin="0" aria-valuemax="100"><i style="--p:${(r.pct||0)/100}"></i></div><small>${esc(r.note)}</small></div>`).join('')}</div>`}
+function metersHTML2(){const rows=meterRows();if(!rows.length)return '';return `<div class="meters two lx-meters" data-key="meters">${rows.map((r,i)=>`<div class="meter" style="--i:${i}"><div class="meter-head"><span>${esc(r.title)}</span><strong>${pctText(r.pct)}</strong></div>${r.pct==null?'':`<div class="bar" role="meter" aria-label="${esc(r.title)}" aria-valuenow="${r.pct}" aria-valuemin="0" aria-valuemax="100"><i style="--p:${r.pct/100}"></i></div>`}<small>${esc(r.note)}</small></div>`).join('')}</div>`}
 function overviewHTML(){const w=librarySpace(),recent=recentDocs()[0]||w.docs.find(d=>d.status==='Ready'),key=currentSpace+':'+[...w.docs,...w.folders].map(d=>d.id).join(',');if(!ORG.active)refreshWorkspacePassages();
  const legacy=!ORG.active&&allow.phase==='legacy';
  return `<div class="ovw lx-ov" data-key="ov">${workspaceHeading('Research starts here.')}<div class="ov original-dashboard-top"><button class="cont original-continue-card" ${recent?`data-open="${esc(recent.id)}"`:ORG.active&&orgUploadBlock()?'disabled aria-describedby="org-upload-why"':'data-upload'}><span class="pill original-badge">${recent?'Continue your thinking':'Start with a source'}</span><h3>${recent?esc(recent.name):'A place for your next question.'}</h3><p class="muted">${recent?(ORG.active?'Open file':'Open research conversation'):'Upload a source to begin'}</p><span class="go">${RD.ico('arrow')}</span></button><section class="stats original-stats"><span class="eyebrow">${ORG.active?'THIS ORGANIZATION':'YOUR WORKSPACE'}</span><div><strong>${w.docs.length}</strong><small>sources collected</small></div>${ORG.active?'':`<div><strong>${workspacePassages.get(key)??'—'}</strong><small>passages kept</small></div>`}</section></div>${legacy?`<div class="rd-legacy">${allowancePanelHTML()}</div>`:metersHTML2()}${filesHTML(true)}</div>`}
@@ -740,7 +742,8 @@ function qWhyHTML(){const wrap=(c,i,t)=>`<p class="q-why${c?' exhausted':''}" id
  const quota=paidQuestionLimit();if(quota)return wrap(1,'lock',esc(quota)+' Repeat a question to check for a saved answer.');
  if(notice)return wrap(0,'info',esc(notice));
  const d=allow.data,q=d?.questions;
- if(d)return wrap(0,'',[q?.five_hour?`5-hour limit ${q.five_hour.used_percent}% used`:q?.day&&`Today ${q.day.used_percent}% used`,q?.week&&`This week ${q.week.used_percent}% used`].filter(Boolean).map(esc).join(' · '));
+ const used=(label,m)=>m&&(m.used_percent==null?`${label} Unlimited`:`${label} ${m.used_percent}% used`);
+ if(d)return wrap(0,'',[q?.five_hour?used('5-hour limit',q.five_hour):used('Today',q?.day),used('This week',q?.week)].filter(Boolean).map(esc).join(' · '));
  return wrap(0,'',allow.phase==='unknown'?esc(USAGE_UNKNOWN):'')}
 // An answer that a limit cut short: the text so far, marked incomplete, and one line saying what happened. Nothing is saved.
 function stoppedHTML(){if(!stopped||stopped.where!==workKey())return '';
