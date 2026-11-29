@@ -2378,7 +2378,9 @@ def org_quick_post(org_id: str, actor: str, client_id: str, text: str, audience:
                 raise OrgError("bad_recipients", "Choose teammates from this organization.")
         now = datetime.now(timezone.utc)
         conn.execute("DELETE FROM org_quick_notes WHERE tenant_id = ? AND expires_at <= ?", (org_id, now))          # cleared by age
-        mine = conn.execute("SELECT id, client_id FROM org_quick_notes WHERE tenant_id = ? AND author_id = ?", (org_id, actor)).fetchone()
+        mine = conn.execute("SELECT id, client_id, body, audience, recipients FROM org_quick_notes WHERE tenant_id = ? AND author_id = ?", (org_id, actor)).fetchone()
+        if mine is not None and mine["client_id"] == client_id and (mine["body"], mine["audience"], json.loads(mine["recipients"])) != (text, audience, chosen):
+            raise OrgError("id_reused", "This note ID was already used for a different note.")          # a retry must be the same note
         if mine is None or mine["client_id"] != client_id:
             conn.execute("DELETE FROM org_quick_notes WHERE tenant_id = ? AND author_id = ?", (org_id, actor))
             note_id = _new_id()

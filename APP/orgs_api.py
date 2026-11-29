@@ -473,8 +473,24 @@ def _quick(note: dict) -> dict:
     return {**note, "created_at": iso(note["created_at"]), "expires_at": iso(note["expires_at"])}
 
 
+# A note is plain text a teammate reads. Refused, never quietly stripped: control and line-break characters and every invisible
+# format character (direction overrides and isolates among them), except the zero-width joiner and the emoji tag characters that
+# build emoji such as families and flags. A note with nothing visible in it is empty.
+_EMOJI_FORMAT = {0x200D, *range(0xE0020, 0xE0080)}
+
+
+def quick_note_problem(text: str) -> str | None:
+    if any(unicodedata.category(c) in ("Cc", "Zl", "Zp") or (unicodedata.category(c) == "Cf" and ord(c) not in _EMOJI_FORMAT) for c in text):
+        return "Use plain text: hidden or direction-changing characters are not allowed."
+    if not any(not c.isspace() and unicodedata.category(c) not in ("Cf", "Mn") for c in text):
+        return "Write something first."
+    return None
+
+
 @router.get("/orgs/{org_id}/quick-notes", dependencies=[Depends(authorized_org("list_documents"))])
 def quick_notes(org_id: str = OrgId, current_user=Depends(get_current_user)):
+    if (slow := too_fast("120/minute", "org-quick-note-read", current_user["id"])) is not None:   # two tabs polling and on focus stay far below
+        return slow
     try:
         return {"notes": [_quick(n) for n in db.org_quick_notes(org_id, current_user["id"])]}
     except db.OrgError as error:
@@ -484,8 +500,8 @@ def quick_notes(org_id: str = OrgId, current_user=Depends(get_current_user)):
 @router.put("/orgs/{org_id}/quick-notes/mine", dependencies=[Depends(authorized_org("list_documents"))])
 def post_quick_note(body: QuickNoteBody, org_id: str = OrgId, current_user=Depends(get_current_user)):
     text = body.text.strip()
-    if not text:
-        return JSONResponse(status_code=422, content={"detail": "Write something first.", "code": "empty"})
+    if (problem := quick_note_problem(text)) is not None:
+        return JSONResponse(status_code=422, content={"detail": problem, "code": "empty" if problem.startswith("Write") else "not_plain"})
     if (slow := too_fast("10/minute", "org-quick-note", current_user["id"])) is not None:
         return slow
     try:
@@ -496,6 +512,8 @@ def post_quick_note(body: QuickNoteBody, org_id: str = OrgId, current_user=Depen
 
 @router.delete("/orgs/{org_id}/quick-notes/{note_id}", dependencies=[Depends(authorized_org("list_documents"))])
 def delete_quick_note(note_id: NoteId, org_id: str = OrgId, current_user=Depends(get_current_user)):
+    if (slow := too_fast("20/minute", "org-quick-note-delete", current_user["id"])) is not None:
+        return slow
     try:
         db.org_quick_delete(org_id, current_user["id"], note_id)
     except db.OrgError as error:

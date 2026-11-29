@@ -152,3 +152,21 @@ test('the quick notes fit a phone', async ({page}) => {
   await expect(page.locator('.mem-card[data-member="u-priya"] .qn-text')).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
+
+test('a note the server refuses shows the server\'s own sentence and keeps the words', async ({page}) => {
+  await team(page, 'editor', {fail: {'PUT /orgs/org-sg/quick-notes/mine': {status: 422, code: 'not_plain', detail: 'Use plain text: hidden or direction-changing characters are not allowed.', times: 1}}});
+  await page.locator('[data-qn-text]').fill('ok‮gnp.exe');
+  await page.locator('[data-qn-post]').click();
+  await expect(page.locator('.qn-compose .form-error')).toHaveText('Use plain text: hidden or direction-changing characters are not allowed.');
+  await expect(page.locator('[data-qn-text]')).toHaveValue('ok‮gnp.exe');
+});
+
+test('a refused read (too many) keeps the notes already shown', async ({page}) => {
+  const api = await team(page, 'reader', {quickNotes: [priya()]});
+  await expect(page.locator('.mem-card[data-member="u-priya"] .qn-text')).toBeVisible();
+  await page.route('**/orgs/org-sg/quick-notes', route => route.request().method() === 'GET'
+    ? route.fulfill({status: 429, json: {detail: 'Too many requests. Try again later.', code: 'too_many'}}) : route.fallback());
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(page.locator('.qn-compose .qn-failed')).toBeVisible();
+  await expect(page.locator('.mem-card[data-member="u-priya"] .qn-text')).toHaveText('In the library till 3');
+});
