@@ -242,6 +242,7 @@ test('a zoom saved with the document applies when it is opened again', async ({p
   await open(page, state);
   const width = async () => (await page.locator('.original-pdf section.pdf-page').first().boundingBox())!.width;
   const at100 = await width();
+  await page.locator('#paper-viewport').focus();                                       // the zoom keys belong to the document when you are on it
   for (let i = 0; i < 5; i++) await page.keyboard.press('ControlOrMeta+Equal');
   await expect.poll(async () => (await width()) / at100).toBeGreaterThan(1.35);
   await page.evaluate(() => (window as any).render());                                 // the desk is redrawn around the kept viewer

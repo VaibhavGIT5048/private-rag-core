@@ -795,7 +795,7 @@ function deskHTML(){
    ${highlightTool?`<button class="chip hl-chip" data-dx-hl aria-label="Turn the highlighter off">${RD.ico('pen','i i-sm')}Highlighting · select text${RD.ico('close','i i-sm')}</button>`:n>1||docFilter==='cited'?`<button class="chip dx-file" data-dx-pop="sources" aria-haspopup="true" aria-expanded="false" aria-label="Sources">${ad?`<span class="ext" style="background:${kind[1]}">${esc(kind[0])}</span><span class="dx-fn">${esc(ad.name)}</span>`:'<span class="dx-fn">No source</span>'}${RD.ico('chev','i i-sm')}</button>`:'<span></span>'}
    <span class="pager page-control"><button class="ibtn sm" data-page="-1" aria-label="Previous ${ad?pageWord(ad).toLowerCase():'page'}">${RD.ico('chevl')}</button> <span>${currentPage} <em>/ ${total}</em></span> <button class="ibtn sm" data-page="1" aria-label="Next ${ad?pageWord(ad).toLowerCase():'page'}">${RD.ico('chevr')}</button></span>
    <span class="tools-wrap"><button class="ibtn sm" data-dx-pop="tools" aria-haspopup="menu" aria-expanded="false" aria-label="Tools">${tico('grip')}</button></span></div>
-   <div class="canvas dx-stage${highlightTool?' hlmode':''}"><div class="highlight-hint dx-hlnote" id="highlight-hint" role="status">${hint}</div><div class="paper-viewport rd-legacy" id="paper-viewport">${paperHTML()}</div></div></section>
+   <div class="canvas dx-stage${highlightTool?' hlmode':''}"><div class="highlight-hint dx-hlnote" id="highlight-hint" role="status">${hint}</div><div class="paper-viewport rd-legacy" id="paper-viewport" tabindex="0" aria-label="Document">${paperHTML()}</div></div></section>
   <aside class="notes dx-notes notes-pane" aria-label="Notes and highlights"><div class="notes-tabs" role="tablist"><button role="tab" class="dx-tab${tab==='notes'?' on':''}" data-dx-tab="notes" aria-selected="${tab==='notes'}">Notes <span class="n">${savedNotes().length}</span></button><button role="tab" class="dx-tab${tab==='hls'?' on':''}" data-dx-tab="hls" aria-selected="${tab==='hls'}">Highlights <span class="n">${savedAnnotations.length}</span></button></div>
    <div class="notes-body"><div class="dx-npane" ${tab==='notes'?'':'hidden'}>${dxNotesHTML()}</div><div class="dx-npane saved-highlights" ${tab==='hls'?'':'hidden'}><div id="highlight-list">${highlightsHTML()}</div></div></div></aside>
  </div></div>
@@ -1197,7 +1197,11 @@ function bindZoomGestures(){
   clearTimeout(pinchTimer);pinchTimer=setTimeout(()=>{pinchZoom=null},300);
   applyZoom(pinchZoom,{x:e.clientX,y:e.clientY})},{passive:false});
 }
-document.addEventListener('keydown',e=>{if(!deskId||$('#modal')?.open||!(e.metaKey||e.ctrlKey)||e.altKey||!$('#paper'))return;
+// The zoom keys are the document's only while you are on it: focus inside the document pane, or the pointer over it while you are
+// not typing somewhere. Anywhere else they stay the browser's page zoom, which people who enlarge the page to read rely on.
+const typingIn=el=>!!el?.matches?.('input,textarea,select,[contenteditable=""],[contenteditable="true"]');
+const onDocument=e=>!!e.target.closest?.('#paper-viewport')||(!!$('#paper-viewport:hover')&&!typingIn(document.activeElement));
+document.addEventListener('keydown',e=>{if(!deskId||$('#modal')?.open||!(e.metaKey||e.ctrlKey)||e.altKey||!$('#paper')||!onDocument(e))return;
  const step=e.key==='='||e.key==='+'?10:e.key==='-'?-10:e.key==='0'?0:null;if(step===null)return;
  e.preventDefault();applyZoom(step?zoom+step:100)});
 function updatePreviewSettings(){if(!activeDoc())return;annotationRecords[activeDocId]={...annotations(activeDocId),layout:landscape?'landscape':'portrait',zoom};dirtyAnn.add(activeDocId);markDirty();render()}

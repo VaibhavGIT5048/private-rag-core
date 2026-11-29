@@ -35,9 +35,40 @@ test('a text page zooms in place: the page element stays (P4)', async ({page}) =
   await expect(page.locator('#paper [data-page-text]')).toBeVisible();
   await page.waitForTimeout(600);                                                      // the desk's first loads have drawn
   await page.evaluate(() => { (document.querySelector('#paper') as any).__same = true; });
+  await page.locator('#paper-viewport').focus();                                       // the zoom keys belong to the document when you are on it
   const tall = async () => (await page.locator('#paper h1').boundingBox())!.height;      // the page fits its pane; the zoom scales what is on it
   const before = await tall();
   await page.keyboard.press('ControlOrMeta+Equal'); await page.keyboard.press('ControlOrMeta+Equal');
   expect(await page.evaluate(() => (document.querySelector('#paper') as any).__same)).toBe(true);
   expect(await tall()).toBeGreaterThan(before);
+});
+
+/** Improvement A: Cmd/Ctrl with plus, minus or zero zooms the document only when you are on the document (pointer over it or focus
+ *  in it). Anywhere else the browser's own page zoom works, so people who enlarge the page to read can still do it. */
+test('the zoom keys belong to the document only when you are on it', async ({page}) => {
+  await signedIn(page); await mockApi(page);
+  await page.goto('studio.html?space=org');
+  await page.locator('button.lx-name[data-open="doc1"]').click();
+  await expect(page.locator('#paper [data-page-text]')).toBeVisible();
+  await page.evaluate(() => { (window as any).__kept = []; window.addEventListener('keydown', e => { if (e.key === '=' || e.key === '+') (window as any).__kept.push(e.defaultPrevented); }); });
+  const out = () => page.evaluate(() => document.querySelector('.zoom-control output')?.textContent || (document.querySelector('#paper') as HTMLElement).style.getPropertyValue('--zoom'));
+  const before = await out();
+  await page.locator('#message-input').focus();
+  await page.mouse.move(5, 5);
+  await page.keyboard.press('ControlOrMeta+Equal');
+  expect(await out()).toBe(before);                                                  // the page's zoom is left to the browser
+  await page.locator('#paper-viewport').focus();
+  await expect(page.locator('#paper-viewport')).toHaveAttribute('aria-label', /document/i);
+  await page.keyboard.press('ControlOrMeta+Equal');
+  await expect.poll(out).not.toBe(before);
+  await page.locator('#message-input').focus();
+  const box = (await page.locator('#paper-viewport').boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  const mid = await out();
+  await page.keyboard.press('ControlOrMeta+Equal');                                 // typing focus in the chat box wins over the pointer
+  expect(await out()).toBe(mid);
+  await page.locator('#paper-viewport').click({position: {x: 5, y: 5}});
+  await page.keyboard.press('ControlOrMeta+Equal');
+  await expect.poll(out).not.toBe(mid);
+  expect(await page.evaluate(() => (window as any).__kept)).toEqual([false, true, false, true]);
 });
