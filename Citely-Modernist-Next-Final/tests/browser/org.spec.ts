@@ -196,7 +196,7 @@ test.describe('organizations', () => {
   test('organization library shares the personal navigation, search, filters and view controls', async ({page}) => {
     await inOrg(page, 'owner');
     const nav = page.getByRole('navigation', {name: 'Sections'});
-    for (const name of ['Overview', 'Library', 'Folders', 'Collections', 'Team', 'Settings']) {
+    for (const name of ['Overview', 'Library', 'Folders', 'Collections', 'Citations', 'Team', 'Settings']) {
       await expect(nav.getByRole('button', {name: new RegExp(name)})).toBeVisible();
     }
     const panel = orgPage(page, 'library').getByRole('region', {name: 'Sources'});

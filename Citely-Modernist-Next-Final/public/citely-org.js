@@ -144,6 +144,7 @@ function orgMainHTML(){
   if(orgSuspended())return orgSuspendedHTML();
   if(ORG.reading)return orgReaderHTML();
   if(view==='settings')return orgSettingsHTML();
+  if(view==='citations')return comingSoonHTML(view);
   if(ORG.libState==='failed')return `<section class="org-page" data-org-page="library"><div class="org-failed" role="alert"><p>The library could not be loaded.</p><button class="button" data-org-retry>Try again</button></div></section>`;
   if(ORG.libState==='loading')return '<p class="org-muted" role="status">Loading library…</p>';
   const page=view==='home'?'library':view;
