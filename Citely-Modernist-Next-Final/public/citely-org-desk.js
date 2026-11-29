@@ -54,6 +54,7 @@
     OD.org = ORG.id; OD.id = id; OD.filename = (ORG.lib || []).find(d => d.id === id)?.filename || 'File';
     OD.load.history = speaks() ? 'loading' : 'idle'; OD.load.notes = speaks() ? 'loading' : 'idle'; OD.tab = speaks() ? 'mine' : 'hls';
     render();
+    void OrgNotes.load();                                       // quick notes show beside people in the presence list
     const signal = OD.ctl.signal, stale = () => mine !== epoch;
     const tasks = [loadPages(signal, stale), loadHighlights(signal, stale)];
     if (speaks()) tasks.push(loadHistory(signal, stale), loadNotes(signal, stale));
@@ -158,7 +159,7 @@
   };
   const stoppedWord = s => ({replaced: 'Open in another window', not_allowed: 'Not allowed', closed: 'Organization closed', too_large: 'Message too large', auth: 'Sign-in needed'}[s.reason] || 'Stopped');
   const meterChip = () => { const q = ORG.allow?.organization?.questions, m = q && (q.five_hour || q.day); if (!m || m.used_percent == null) return ''; return `<span class="meter-chip" title="Organization 5-hour limit">5-hour limit <b>${m.used_percent}%</b><span class="mini-bar"><i style="width:${Math.min(100, m.used_percent)}%"></i></span></span>`; };
-  const presenceHTML = () => { const ids = [...OD.present].filter(id => OD.members.some(m => m.id === id)); return `<span class="av-group" aria-label="${ids.length} ${ids.length === 1 ? 'person' : 'people'} here">${ids.slice(0, 5).map(id => authorAv(id, nameOf(id))).join('')}${ids.length > 5 ? `<span class="more">+${ids.length - 5}</span>` : ''}</span>`; };
+  const presenceHTML = () => { const ids = [...OD.present].filter(id => OD.members.some(m => m.id === id)); return `<span class="av-group" aria-label="${ids.length} ${ids.length === 1 ? 'person' : 'people'} here">${ids.slice(0, 5).map(id => OrgNotes.presenceWrap(id, nameOf(id), authorAv(id, nameOf(id)))).join('')}${ids.length > 5 ? `<span class="more">+${ids.length - 5}</span>` : ''}</span>`; };
   const mentionHTML = t => esc(t).replace(/(^|[^\w@])(@citely)(?![\w@])/gi, '$1<span class="mention">$2</span>');
   const citedHTML = (m) => {
     const src = Array.isArray(m.sources) ? m.sources : [];
@@ -475,5 +476,5 @@
   function refresh() { paintConn(); paintPresence(); const m = q('#meter'); if (m) m.innerHTML = meterChip(); paintBanner(); }
 
   const mounted = () => document.querySelector('.org-desk')?.dataset.epoch === String(epoch);
-  window.OrgDesk = {open, leave, html, bind, active, refresh, mounted, state: OD, paintBanner};
+  window.OrgDesk = {open, leave, html, bind, active, refresh, mounted, state: OD, paintBanner, paintPresence};
 })();

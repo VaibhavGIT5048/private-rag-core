@@ -30,7 +30,6 @@
 .rd .org-library-history .org-forward svg{transform:rotate(180deg)}
 .rd .org-library-history .icon-button{width:28px;height:28px;border-radius:var(--r-el);display:inline-flex;align-items:center;justify-content:center;color:var(--muted)}
 .rd .org-library-history .icon-button:disabled{opacity:.35;cursor:default}
-
 /* wrappers the existing code adds around what the design draws as siblings: they pass through */
 .rd .ovw,.rd .lx-files,.rd .org-page,.rd .org-library-page,.rd .lx-ov{display:contents}
 .rd .wbody{display:grid;gap:20px;align-content:start}
@@ -77,11 +76,9 @@
 .rd .ov .cont.original-continue-card{text-align:left;color:inherit;width:100%}
 .rd .meters.two{grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr))}
 .rd .ibtn.icon-button{width:var(--h-sm);height:var(--h-sm)}
-
 /* legacy .lx-search svg is absolutely placed; the design lays the icon out in the flex row */
 .rd .tools .search svg{position:static;left:auto;width:16px;height:16px;color:var(--muted)}
 .rd .acct{text-align:left;width:100%}
-
 [data-motion=reduced] *,[data-motion=reduced] *::before,[data-motion=reduced] *::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}
 .rd .settings-page .tabs{margin-bottom:16px}
 .rd .original-content>.whead{margin-bottom:22px}
@@ -117,7 +114,6 @@ dialog.rd .dz label.btn{cursor:pointer}
 .rd.org-desk .notes-tabs button{white-space:nowrap;padding-inline:var(--s3)}
 /* a field with its button (invite, rename, profile name): its grid column may shrink, so the row wraps on a phone instead of running past the edge */
 .rd form.field{grid-template-columns:minmax(0,1fr)}
-
 /* The personal desk in the saved design's structure: it fills the window; the document viewers keep their own (legacy) look inside the canvas */
 .rd.desk.pdesk{height:100dvh;min-height:0;width:100%}
 .rd.pdesk .canvas{align-items:stretch;padding:0;overflow:hidden}
@@ -147,7 +143,6 @@ dialog.rd .dz label.btn{cursor:pointer}
 .rd.pdesk .q-why.exhausted{color:var(--red)}
 .rd.pdesk .dx-pop[hidden]{display:none}
 .rd.pdesk .crow .send{margin-left:auto}
-
 @media (max-width:767px){.rd.desk.pdesk{grid-template-rows:auto minmax(0,1fr);height:100dvh}}
 .rd.pdesk .msgs,.rd.pdesk #paper-viewport{position:relative}
 .rd.pdesk .dx-evidence-preview{pointer-events:none;top:auto;bottom:calc(100% + 6px)}
@@ -223,3 +218,25 @@ html[data-motion=reduced] .rd .chat-buddy *{animation:none!important}
 .rd .team-grid .mem-card:active{transform:translateY(-1px) scale(.995);transition-duration:var(--dur-flash)}
 .rd .person-panel .lrow{animation:row-in .4s var(--ease-row) both;animation-delay:calc(60ms + var(--i,0)*40ms)}
 @media (prefers-reduced-motion:reduce) and (pointer:coarse){.rd .team-grid .mem-card.enter,.rd .person-panel .lrow{animation-name:fade-only!important}.rd .team-grid .mem-card:hover,.rd .team-grid .mem-card:focus-within{transform:none}}
+/* Quick notes (P8): the compose card, the note on a member's card with its reactions, and the dot in the desk's presence list. */
+.rd .qn-compose{display:grid;gap:10px}.rd .qn-compose .qn-hint{margin:0;font-size:12.5px;color:var(--muted)}.rd .qn-compose .qn-failed{margin:0;font-size:13px;color:var(--red)}
+.rd .qn-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.rd .qn-row .input{flex:1 1 220px;min-width:0;height:var(--h-md)}.rd .qn-row .input input{width:100%}.rd .qn-count{font-size:11.5px;color:var(--muted);font-variant-numeric:tabular-nums}.rd .qn-row .btn{margin-left:auto}
+.rd .qn-people{border:1px solid var(--rule);border-radius:var(--r-box);padding:8px 12px;display:flex;flex-wrap:wrap;gap:6px 16px;margin:0}.rd .qn-people legend{font-size:12px;color:var(--muted);padding:0 4px}.rd .qn-people label{display:inline-flex;gap:6px;align-items:center;font-size:13px}.rd .qn-compose .form-error:empty{display:none}
+.rd .qn-slot{grid-column:1/-1;min-width:0}.rd .qn-slot:empty{display:none}
+.rd .qn-meta{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:11.5px;color:var(--muted)}.rd .qn-meta .link{margin-left:auto}
+.rd .qn-who{position:relative;display:inline-flex;margin-left:-6px}.rd .av-group .qn-who .av{margin-left:0}.rd .qn-who .qn-dot{position:absolute;top:-2px;right:-2px;width:9px;height:9px;border-radius:999px;background:var(--fill);box-shadow:0 0 0 2px var(--col)}
+.rd .team-grid .mem-card{align-content:start}
+.rd .qn-note{position:relative;animation:msg-in var(--dur-enter) var(--ease-entrance) backwards}.rd .qn-note.reacted{margin-bottom:12px}
+.rd .qn-bubble{position:relative;display:grid;gap:6px;padding:10px 12px;border-radius:var(--r-box);background:var(--tint)}.rd .qn-text{margin:0;font-size:13.5px;line-height:1.45;overflow-wrap:anywhere}
+.rd .qn-pill{position:absolute;left:10px;bottom:-11px;display:inline-flex;align-items:center;gap:2px;height:22px;padding:0 6px;border:1px solid var(--rule);border-radius:999px;background:var(--raised);box-shadow:var(--shadow-low);font-size:11px;font-weight:600;color:var(--muted);animation:pop-in var(--dur-quick) var(--spring-quick) backwards;transition:transform var(--dur-quick) var(--spring-quick)}
+.rd .qn-pill span{margin-left:2px;font-variant-numeric:tabular-nums}.rd .qn-pill.mine{border-color:color-mix(in srgb,var(--fill) 45%,var(--rule))}.rd .qn-pill:active{transform:scale(.94)}
+.rd .qn-pill img{width:13px;height:13px;flex:none}
+.rd .qn-react-btn{position:absolute;right:8px;bottom:-11px;width:24px;height:24px;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--rule);border-radius:999px;background:var(--raised);color:var(--muted);box-shadow:var(--shadow-low);opacity:0;transition:opacity var(--dur-state) var(--ease-move),color var(--dur-state) var(--ease-move)}
+.rd .qn-react-btn svg{width:14px;height:14px}.rd .qn-react-btn:hover{color:var(--text)}
+.rd .team-grid .mem-card:hover .qn-react-btn,.rd .qn-note:focus-within .qn-react-btn,.rd .qn-react-btn[aria-expanded=true]{opacity:1}
+@media (hover:none){.rd .qn-react-btn{opacity:1}}
+.rd .qn-palette{position:absolute;right:0;bottom:calc(100% + 4px);z-index:5;display:flex;gap:2px;padding:3px 5px;border:1px solid var(--rule);border-radius:999px;background:var(--raised);box-shadow:var(--shadow-med);animation:pop-in var(--dur-quick) var(--spring-quick) backwards;transform-origin:bottom right}
+.rd .qn-palette button{width:30px;height:30px;display:inline-flex;align-items:center;justify-content:center;border-radius:999px;transition:background var(--dur-highlight-out) var(--ease-move),transform var(--dur-quick) var(--spring-quick)}
+.rd .qn-palette button:hover{background:var(--hover);transform:translateY(-2px) scale(1.12)}.rd .qn-palette button[aria-pressed=true]{background:var(--hover)}
+.rd .qn-palette img{width:19px;height:19px}
+.rd .qn-bubble{padding-bottom:16px}

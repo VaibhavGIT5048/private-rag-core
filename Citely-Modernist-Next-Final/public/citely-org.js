@@ -86,6 +86,7 @@ async function orgLoadMembers(){
 // A 404 on an organization route means it is closed or this person was removed: back to Personal, with the reason.
 async function orgGone(e){
   if(e?.status!==404)return false;
+  if(!ORG.active)return true;                          // another read already took us back and said why
   const name=curOrg()?.name||'That organization';
   orgLeaveView();await orgLoad();render();toast(`${name} is no longer available to you.`);return true;
 }
@@ -298,7 +299,7 @@ function orgTeamHTML(){
   const seen=ORG.teamSeen||=new Set(),arrives=key=>seen.has(key)?'':(seen.add(key),' enter');
   const people=m.members.map((x,i)=>{
     const you=x.id===me,shown=orgPersonName(x);
-    return `<article class="mem-card mem-row${arrives('m'+x.id)}" data-member="${esc(x.id)}" style="--i:${i}">${RD.personAv(k.colourOf(x.id),k.initialsOf(shown))}<div class="t mem-who"><strong>${esc(shown)}${you?' (you)':''}</strong>${x.name&&x.email?`<small>${esc(x.email)}</small>`:''}<small>Joined ${esc(orgDate(x.joined_at))}</small></div><div class="mem-acts">${orgRoleControl(x,owner)}<button class="btn sm ghost" type="button" data-person="${esc(x.id)}" aria-label="Details of ${esc(shown)}">Details</button>${owner&&x.role!=='owner'?`<button class="btn sm danger" data-remove-member="${esc(x.id)}">Remove</button>`:''}</div></article>`}).join('');
+    return `<article class="mem-card mem-row${arrives('m'+x.id)}" data-member="${esc(x.id)}" style="--i:${i}">${RD.personAv(k.colourOf(x.id),k.initialsOf(shown))}<div class="t mem-who"><strong>${esc(shown)}${you?' (you)':''}</strong>${x.name&&x.email?`<small>${esc(x.email)}</small>`:''}<small>Joined ${esc(orgDate(x.joined_at))}</small></div>${OrgNotes.slotHTML(x.id)}<div class="mem-acts">${orgRoleControl(x,owner)}<button class="btn sm ghost" type="button" data-person="${esc(x.id)}" aria-label="Details of ${esc(shown)}">Details</button>${owner&&x.role!=='owner'?`<button class="btn sm danger" data-remove-member="${esc(x.id)}">Remove</button>`:''}</div></article>`}).join('');
   const invs=invitations.map((v,j)=>`<article class="mem-card mem-row pending${arrives('i'+v.id)}" data-invitation="${esc(v.id)}" style="--i:${m.members.length+j}"><span class="av former">…</span><div class="t"><strong>${esc(v.email)}</strong><small>Invited as ${v.role==='editor'?'editor':'read-only'} · ${esc(k.expiresText(v.expires_at))}</small></div><div class="mem-acts"><span class="tag amber">Pending</span><button class="btn sm ghost" data-resend="${esc(v.id)}">${RD.ico('refresh')}Send again</button><button class="btn sm danger" data-revoke="${esc(v.id)}">Revoke</button></div></article>`).join('');
   let top='',form='';
   if(owner&&m.seats){
@@ -309,7 +310,7 @@ function orgTeamHTML(){
   }
   const mine=m.members.find(x=>x.id===me)?.role||(owner?'owner':'reader');
   const alone=owner&&m.members.length===1&&!invitations.length?'<p class="team-alone">It is only you so far. Invite someone to work together.</p>':'';
-  return page(`<p class="team-counts">${count(m.members.length,'member')}${owner&&invitations.length?` · ${count(invitations.length,'invitation')} pending`:''}</p><p class="team-role">${ORG_ROLE_NOTE[mine]||ORG_ROLE_NOTE.reader}</p>${orgNameAskHTML()}${top}${form}${alone}<div class="team-grid org-members">${people}${invs}</div>${owner?'':`<div class="org-leave"><button class="btn danger" data-org-leave>${RD.ico('trash')}Leave organization</button></div>`}`);
+  return page(`<p class="team-counts">${count(m.members.length,'member')}${owner&&invitations.length?` · ${count(invitations.length,'invitation')} pending`:''}</p><p class="team-role">${ORG_ROLE_NOTE[mine]||ORG_ROLE_NOTE.reader}</p>${orgNameAskHTML()}${OrgNotes.composeHTML()}${top}${form}${alone}<div class="team-grid org-members">${people}${invs}</div>${owner?'':`<div class="org-leave"><button class="btn danger" data-org-leave>${RD.ico('trash')}Leave organization</button></div>`}`);
 }
 function orgPersonModal(userId){
   const x=ORG.members?.members.find(m=>m.id===userId);if(!x)return;
