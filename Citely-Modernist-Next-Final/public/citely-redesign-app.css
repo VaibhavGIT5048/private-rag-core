@@ -99,26 +99,6 @@ dialog.rd .dhead h2{font-size:18px;font-weight:700;letter-spacing:-.015em;margin
 dialog.rd .dhead .modal-eyebrow{display:block;margin-bottom:4px;font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
 dialog.rd .dz label.btn{cursor:pointer}
 @media(max-width:767px){.rd .trow>.cat{display:flex;grid-column:1}}
-/* Personal desk: the layout stays (it carries the drawers, resize handles and viewers); colours, corners and chat shapes follow the saved design.
-   The desk's own --dx-* tokens take the design's AA-corrected values; soft corners come from the Astryx radius scale. */
-body[data-theme] .dx-shell{--dx-muted:#62625d;--dx-faint:#8e8e88;--dx-accent:#b3321f;--dx-fill:#C93A26;--dx-fillh:#b3321f;--dx-amber:#8a5a00;--dx-blue:#2459c4;--dx-blueT:rgba(36,89,196,.1);--dx-tint:rgba(239,77,56,.09);--dx-dot:rgba(0,0,0,.065)}
-body[data-theme][data-mode=dark] .dx-shell{--dx-muted:#a4a49e;--dx-faint:#76766f;--dx-accent:#FF6A55;--dx-fill:#FF6A55;--dx-fillh:#e5543d;--dx-amber:#F2B33D;--dx-blue:#7ea6ff;--dx-blueT:rgba(126,166,255,.14);--dx-rule:#313130;--dx-tint:rgba(255,106,85,.13)}
-body[data-theme] .dx-shell .message.own{background:var(--dx-fill);color:#fff;padding:10px 14px;border-radius:16px 16px 4px 16px;line-height:1.55;font-size:14.5px}
-body[data-theme][data-mode=dark] .dx-shell .message.own{color:#161616}
-body[data-theme] .dx-shell .message.peer{border-radius:16px 16px 16px 4px;box-shadow:0 1px 2px rgba(20,20,18,.08),0 0 0 1px rgba(20,20,18,.04)}
-body[data-theme] .dx-shell .message-body{line-height:1.55}
-body[data-theme] .dx-shell .dx-who strong{font-size:12px;font-weight:700;letter-spacing:0;text-transform:none}
-body[data-theme] .dx-shell .dx-cite{border-radius:4px;height:20px;min-width:22px;justify-content:center;font-size:11.5px;font-weight:700}
-body[data-theme] .dx-shell .dx-box{border-radius:12px;box-shadow:0 1px 2px rgba(20,20,18,.08),0 0 0 1px rgba(20,20,18,.04)}
-body[data-theme] .dx-shell .dx-b,body[data-theme] .dx-shell .dx-tg,body[data-theme] .dx-shell .dx-file{border-radius:8px}
-body[data-theme] .dx-shell .dx-i{border-radius:8px}
-body[data-theme] .dx-shell .dx-wn{border:1px solid var(--dx-rule);border-radius:12px;background:var(--dx-raised);padding:12px;box-shadow:0 1px 2px rgba(20,20,18,.08)}
-body[data-theme] .dx-shell .highlight-card,body[data-theme] .dx-shell .dx-note-card,body[data-theme] .dx-shell .dx-sn{border-radius:12px;background:var(--dx-raised);border:1px solid var(--dx-rule);box-shadow:0 1px 2px rgba(20,20,18,.08)}
-body[data-theme] .dx-shell .dx-pop{border-radius:12px}
-body[data-theme] .dx-shell .dx-mi{border-radius:8px}
-body[data-theme] .dx-shell .dx-saved{border-radius:999px}
-body[data-theme] .dx-shell .paper-viewport{border-radius:0}
-body[data-theme].desk-body dialog{border-radius:20px}
 /* The shared desk of an organization file (public/citely-org-desk.js): the design's desk fills the window; page text keeps its line breaks so selections map onto the server's offsets. */
 .rd.desk.org-desk{height:100dvh;min-height:0;width:100%}
 .rd.org-desk .rail-brand{text-decoration:none;color:var(--text)}
@@ -137,3 +117,40 @@ body[data-theme].desk-body dialog{border-radius:20px}
 .rd.org-desk .notes-tabs button{white-space:nowrap;padding-inline:var(--s3)}
 /* a field with its button (invite, rename, profile name): its grid column may shrink, so the row wraps on a phone instead of running past the edge */
 .rd form.field{grid-template-columns:minmax(0,1fr)}
+
+/* The personal desk in the saved design's structure: it fills the window; the document viewers keep their own (legacy) look inside the canvas */
+.rd.desk.pdesk{height:100dvh;min-height:0;width:100%}
+.rd.pdesk .canvas{align-items:stretch;padding:0;overflow:hidden}
+.rd.pdesk #paper-viewport{flex:1;min-width:0;min-height:0;overflow:auto;width:100%;background:var(--canvas)}
+.rd.pdesk .dx-welcome{margin-top:0}
+.rd.pdesk .msgs{padding-top:var(--s2)}
+.rd.pdesk .saved-pill.dirty i{background:var(--amber)}
+.rd.pdesk .highlight-hint{position:absolute;left:50%;transform:translateX(-50%);top:8px;z-index:3;font-size:12.5px;color:var(--muted);background:var(--raised);padding:2px 10px;border-radius:99px;pointer-events:none}
+.rd.pdesk .highlight-hint:empty{display:none}
+.rd.pdesk .canvas{position:relative}
+.rd.pdesk .dx-evidence{position:relative;display:inline-block}
+.rd.pdesk .dx-evidence-preview{display:none;position:absolute;left:0;top:calc(100% + 6px);z-index:20;width:280px;padding:var(--s3);border-radius:var(--r-box);background:var(--raised);box-shadow:var(--shadow-med);font-size:12.5px;color:var(--muted);text-align:left}
+.rd.pdesk .dx-evidence-preview strong{display:block;color:var(--text);margin-bottom:4px}
+.rd.pdesk .dx-evidence:hover .dx-evidence-preview,.rd.pdesk .dx-evidence:focus-within .dx-evidence-preview{display:block}
+.rd.pdesk .tools-wrap{position:relative}
+.rd.pdesk .dx-pop{position:fixed;z-index:60;min-width:240px;max-width:320px;max-height:calc(100dvh - 24px);overflow:auto}
+.rd.pdesk .dx-mi.on,.rd.pdesk .dx-mi[aria-pressed="true"]{background:var(--hover)}
+.rd.pdesk .dx-danger{color:var(--red)}
+.rd.pdesk .zoom-control output{min-width:44px;text-align:center;font-variant-numeric:tabular-nums}
+.rd.pdesk .zoom-control .t{flex:1}
+.rd.pdesk .dx-row:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.rd.pdesk .dx-composer{display:grid;gap:var(--s2)}
+.rd.pdesk .dx-composer textarea{min-height:90px}
+.rd.pdesk .send.dx-send{flex:none}
+.rd.pdesk .q-why{font-size:12px;color:var(--muted);margin:6px 2px 0;display:flex;gap:6px;align-items:flex-start}
+.rd.pdesk .q-why svg{width:14px;height:14px;flex:none;margin-top:2px}
+.rd.pdesk .q-why.exhausted{color:var(--red)}
+.rd.pdesk .dx-pop[hidden]{display:none}
+.rd.pdesk .crow .send{margin-left:auto}
+
+@media (max-width:767px){.rd.desk.pdesk{grid-template-rows:auto minmax(0,1fr);height:100dvh}}
+.rd.pdesk .msgs,.rd.pdesk #paper-viewport{position:relative}
+.rd.pdesk .dx-evidence-preview{pointer-events:none;top:auto;bottom:calc(100% + 6px)}
+.rd.pdesk .msgs,.rd.pdesk #paper-viewport{scroll-behavior:auto}
+@media (min-width:768px) and (max-width:1100px){.rd.pdesk .chat{width:300px}.rd.pdesk .notes{width:260px}}
+@media (min-width:768px) and (max-width:1100px){.rd.pdesk .topbar .crumb,.rd.pdesk .topbar .crumb-sep{display:none}.rd.pdesk .topbar .doc-title{min-width:0;flex:1 1 0}}

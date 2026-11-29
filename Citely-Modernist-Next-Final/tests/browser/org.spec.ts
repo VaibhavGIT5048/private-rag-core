@@ -767,7 +767,7 @@ test.describe('organizations: the review page', () => {
     await mockApi(page, {account: {status: 'pending'}});
     const api = await orgApi(page, {invitations: [{id: 'i1', org_name: 'Design Club', invited_by: 'priya.shah@example.com', role: 'editor', expires_at: new Date(Date.now() + 5 * 86400_000).toISOString()}]});
     await page.goto('review/');
-    const card = page.locator('.org-review-invite');
+    const card = page.locator('.auth-card .card');
     await expect(card).toContainText('Design Club');
     await expect(card).toContainText('Invited by priya.shah@example.com');
     await card.getByRole('button', {name: 'Accept'}).dblclick();
@@ -779,8 +779,8 @@ test.describe('organizations: the review page', () => {
     await mockApi(page, {account: {status: 'pending'}});
     await orgApi(page, {invitations: [{id: 'i1', org_name: 'Design Club', invited_by: 'priya.shah@example.com', role: 'editor', expires_at: new Date(Date.now() + 86400_000).toISOString(), outcome: 'wrong_email'}]});
     await page.goto('review/');
-    await page.locator('.org-review-invite').getByRole('button', {name: 'Accept'}).click();
-    await expect(page.locator('.org-review-invite [role=alert]')).toContainText('This invitation is for another address');
+    await page.locator('.auth-card .card').getByRole('button', {name: 'Accept'}).click();
+    await expect(page.locator('.auth-card .card [role=alert]')).toContainText('This invitation is for another address');
   });
   test('an invited member (member_only) is not held on the review page', async ({page}) => {
     await mockApi(page, {account: {status: 'member_only' as any}});

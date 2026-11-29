@@ -16,7 +16,7 @@ test('signing in stores no token, and API calls carry no Authorization header', 
   await page.goto('signin/');
   await page.getByLabel('Email').fill('test@example.com');
   await page.locator('input[type=password]').first().fill('Velvet-Harbor-73x');
-  await page.getByRole('button', {name: /Log in/}).click();
+  await page.locator('button.submit-button').click();
   await page.waitForURL(/studio\.html/);
   await expect(page.locator('#file-search')).toBeVisible();
   expect(await page.evaluate(() => localStorage.getItem('rag.jwt'))).toBeNull();

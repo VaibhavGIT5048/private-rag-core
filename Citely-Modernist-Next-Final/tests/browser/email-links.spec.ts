@@ -25,7 +25,7 @@ test.describe('sign-up by emailed link', () => {
     const api = await mockApi(page);
     await page.goto('signin/?mode=signup');
     await page.locator('#email').fill('judge@acme-corp.example');
-    await page.evaluate(() => { const f = document.querySelector('form')!; for (let i = 0; i < 4; i++) f.requestSubmit(); });
+    await page.locator('form').evaluate(f => { for (let i = 0; i < 4; i++) (f as HTMLFormElement).requestSubmit(); });
     await expect(page.getByRole('heading', {name: 'Check your inbox.'})).toBeVisible();
     expect(api.log.filter((r: any) => r.path === '/auth/signup')).toHaveLength(1);
   });
@@ -70,7 +70,7 @@ test.describe('sign-up by emailed link', () => {
     for (const url of ['complete-signup/#token=bad' + 'x'.repeat(40), 'complete-signup/', 'complete-signup/?token=' + TOKEN]) {
       await page.goto(url);
       await expect(page.getByRole('heading', {name: 'This link is invalid or has expired.'})).toBeVisible();
-      await expect(page.getByRole('link', {name: 'Ask for a new link'})).toHaveAttribute('href', /mode=signup/);
+      await expect(page.getByRole('link', {name: 'Request a new link'})).toHaveAttribute('href', /mode=signup/);
       await expect(page.locator('#password')).toHaveCount(0);
     }
     expect(api.log.filter((r: any) => r.body?.token === TOKEN)).toEqual([]);              // a token in the query is never used

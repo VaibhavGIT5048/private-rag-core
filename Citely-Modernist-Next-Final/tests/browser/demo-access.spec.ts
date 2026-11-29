@@ -35,7 +35,7 @@ for (const width of [1440,390]) for (const theme of ['light','dark']) {
     } else { await expect(page.getByRole('heading',{name:'Thanks for the context.'})).toBeVisible(); expect(sends).toBe(1); }
     await page.screenshot({path:`/tmp/citely-demo-preview/confirmation-${width}-${theme}.png`,fullPage:true});
     await page.goto(new URL('signin/?mode=signin',baseURL!).href);
-    await expect(page.getByRole('button',{name:/^Log in/})).toBeVisible();
+    await expect(page.locator('button.submit-button')).toContainText('Sign in');
     await expect(page.getByRole('tab',{name:'Sign up'})).toHaveCount(0);
     await page.screenshot({path:`/tmp/citely-demo-preview/signin-${width}-${theme}.png`,fullPage:true});
     await page.goto(new URL('signin/?mode=signup',baseURL!).href);

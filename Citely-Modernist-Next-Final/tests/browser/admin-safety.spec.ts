@@ -121,7 +121,7 @@ test.describe('Safety section', () => {
     const api = await adminApi(page, {safety: 'slow'});
     await signedIn(page);
     await page.goto('admin/#this/safety');
-    await expect(page.getByRole('status').filter({hasText: 'Loading'})).toBeVisible();
+    await expect(page.getByRole('status').filter({hasText: 'Loading'}).first()).toBeVisible();   // the page can show more than one Loading status while it waits
     await expect(block(page, 'Budget')).toBeVisible();
     api.ctl.safety = 'error';
     await page.reload();

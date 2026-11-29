@@ -32,7 +32,7 @@ test('folders keep chats while collections group sources without moving them',as
  await page.reload();await expect(page.locator('#file-search')).toBeVisible();await page.locator('[data-view="collections"]').click();await page.locator('[data-collection]').filter({hasText:'Reading list'}).click();await expect(page.locator('[data-file-id]')).toHaveCount(1);
  await page.locator('[data-edit-collection]').click();await page.locator('input[name="collection-source"][value="doc2"]').check();await page.getByRole('button',{name:'Save sources'}).click();await expect(page.locator('#modal')).not.toBeVisible();await expect(page.locator('[data-file-id]')).toHaveCount(2);
  await page.locator('[data-delete-collection]').click();await page.locator('#remove-collection-form button').click();await expect(page.locator('#modal')).not.toBeVisible();expect(w().collections).toHaveLength(1);expect(w().docs).toHaveLength(2);expect(w().folders[0].id).toBe(folder.id);expect(w().docs[0].folder).toBe(folder.id);
- await page.locator(`.lx-place[data-folder="${folder.id}"]`).click();await page.getByRole('button',{name:'Chat with folder',exact:true}).click();await expect(page.locator('.desk-identity strong')).toContainText('Retrieval & reasoning');
+ await page.locator(`.lx-place[data-folder="${folder.id}"]`).click();await page.getByRole('button',{name:'Chat with folder',exact:true}).click();await expect(page.locator('.doc-title span:last-child')).toContainText('Retrieval & reasoning');
 });
 
 test('profile and appearance settings save and survive reload',async({page})=>{
@@ -65,11 +65,14 @@ test('failed category save reports error and rolls back',async({page})=>{
 for(const width of [320,390,768,1440,1920,2560])test(`workspace navigation and layout at ${width}px`,async({page})=>{
  await page.setViewportSize({width,height:1000});const api=await mockApi(page);const w=api.records.get('catalog')!.value.orgs[0].spaces[0];w.folders=[{id:'retrieval',name:'Retrieval & reasoning'},{id:'language',name:'Language models'},{id:'product',name:'Product research'}];w.docs[0].folder='retrieval';
  await page.goto('studio.html');await expect(page.locator('#file-search')).toBeVisible();
- for(const name of ['team','citations']){
-  if(width<760)await page.locator('.original-mobile-toggle').click();
-  await page.locator(`[data-view="${name}"]`).click();await expect(page.locator('.original-empty')).toContainText('Coming soon');
- }
- if(width<760)await page.locator('.original-mobile-toggle').click();await page.locator('[data-view="overview"]').click();
+ if(width<760)await page.locator('.original-mobile-toggle').click();
+ await page.locator('[data-view="citations"]').click();await expect(page.locator('.original-empty')).toContainText('Coming soon');
+ // Team is where the people are: from the personal workspace it opens the workspace menu (open or create an organization)
+ if(width<760)await page.locator('.original-mobile-toggle').click();
+ await page.locator('[data-view="team"]').click();await expect(page.locator('[data-menu="ws"]').first()).toHaveAttribute('aria-expanded','true');
+ await page.locator('[data-close-menus]').first().click({force:true});
+ // the workspace menu leaves the phone's side drawer open, so only open it when it is shut
+ if(width<760&&!(await page.locator('[data-view="overview"]').first().isVisible()))await page.locator('.original-mobile-toggle').click();await page.locator('[data-view="overview"]').click();
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
  await page.screenshot({path:`/tmp/citely-workspace-${width}.png`,fullPage:true});
  if(width<760)await page.locator('.original-mobile-toggle').click();await page.locator('[data-view="home"]').click();await expect(page.locator('[data-category-doc="doc1"]')).toBeVisible();await page.screenshot({path:`/tmp/citely-library-${width}.png`,fullPage:true});await expect(page.locator('[data-new-folder]')).toBeVisible();
