@@ -151,7 +151,8 @@ function orgMainHTML(){
   return `<section class="org-page org-library-page" data-org-page="${page}">${content}</section>`;
 }
 const orgDate=iso=>{const t=Date.parse(iso);return Number.isNaN(t)?'':new Date(t).toLocaleDateString([],{day:'numeric',month:'short',year:'numeric'})};
-function orgAvatar(by,size=''){const k=orgKit();return RD.personAv(k.colourOf(by?.id),by&&!by.former&&(by.name||by.email)?k.initialsOf(by.name||by.email):'–',size,!by||by.former||!(by.name||by.email))}
+function orgAvatar(by,size=''){const k=orgKit();return orgAvatarClass(RD.personAv(k.colourOf(by?.id),by&&!by.former&&(by.name||by.email)?k.initialsOf(by.name||by.email):'–',size,!by||by.former||!(by.name||by.email)))}
+const orgAvatarClass=html=>html.replace('class="av ','class="av org-av ')
 function orgLimit(key){return ORG.allow?.[key]?.limit}
 function orgUploadBlock(){
   const up=orgCan('upload');if(!up.allowed)return up.reason||'Only editors and the owner can upload.';
@@ -186,9 +187,9 @@ function orgBulkDeleteAttrs(selection){
 }
 function orgColumnsHTML(d){
   const owner=orgCan('view_activity').allowed;
-  if(!d)return `<span>Uploaded by</span>${owner?'<span>Last viewed (only you)</span>':'<span></span>'}<span>Status</span>`;
+  if(!d)return `<span>Category</span><span>Uploaded by</span>${owner?'<span>Last viewed (only you)</span>':'<span></span>'}<span>Status</span>`;
   const a=d.activity,by=a?.uploaded_by;
-  return `<span class="fcell org-by">${by?orgAvatar(by,'sm'):''}<span class="t org-uploader">${by?(by.former||!by.email?'<strong>Former member</strong>':orgPersonHTML(by.name,by.email)):'<strong>—</strong>'}</span></span>${owner?`<span class="cat org-viewed"><strong>${esc(a?orgKit().viewedText(a.last_viewed_at,a.last_viewer_name||a.last_viewer):'—')}</strong></span>`:'<span></span>'}`;
+  return `<span class="cat lx-type original-source-labels">${categoryHTML(d)}</span><span class="fcell org-by">${by?orgAvatar(by,'sm'):''}<span class="t org-uploader">${by?(by.former||!by.email?'<strong>Former member</strong>':orgPersonHTML(by.name,by.email)):'<strong>—</strong>'}</span></span>${owner?`<span class="cat org-viewed"><strong>${esc(a?orgKit().viewedText(a.last_viewed_at,a.last_viewer_name||a.last_viewer):'—')}</strong></span>`:'<span></span>'}`;
 }
 function orgRowDeleteHTML(d){
   if(d.status!=='Ready')return '';
@@ -230,9 +231,9 @@ function orgSettingsHTML(){
 }
 function orgLimitsListHTML(){
   const a=ORG.allow;if(!a)return `<p class="org-muted">The limits could not be read right now.</p>`;
-  const line=(n,v)=>v?`<div class="org-limit"><span>${n}</span><strong>${v}</strong></div>`:'';
+  const line=(n,v)=>v?`<div class="org-limit lrow"><span>${n}</span><strong>${v}</strong></div>`:'';
   const pair=(x,u='')=>x&&x.limit!=null?`${x.used??0}${u} of ${x.limit}${u}`:'';
-  return `<div class="plan-limits">${orgQuestionUsageHTML('org-limit')}${line('Documents',pair(a.documents))}${line('Pages',pair(a.pages))}${line('Storage',a.storage?`${a.storage.used_mb} MB of ${a.storage.limit_mb} MB`:'')}${line('Members',pair(a.members))}</div>`;
+  return `<div class="limits plan-limits">${orgQuestionUsageHTML('org-limit lrow')}${line('Documents',pair(a.documents))}${line('Pages',pair(a.pages))}${line('Storage',a.storage?`${a.storage.used_mb} MB of ${a.storage.limit_mb} MB`:'')}${line('Members',pair(a.members))}</div>`;
 }
 // The organization icon picker (saved design): icons from the Lucide sets, initials on a colour, or an uploaded logo. Every change is one server call; the server checks it again.
 const orgIconUi={tab:'icons',set:'Study'};
@@ -248,7 +249,7 @@ function orgIconPickerHTML(){
 function orgGeneralHTML(){
   const o=curOrg(),owner=orgIsOwner();
   const lock=`<p class="org-general-lock" role="status">${RD.ico('lock')}<span>${esc(orgCan('manage_workspace').reason||'Only the owner can do this.')}</span></p>`;
-  const name=`<div class="card"><h4>Organization name</h4><form id="org-rename-form" class="field" novalidate><div class="inline"><div class="input"><input id="org-rename-input" maxlength="40" aria-label="Organization name" value="${esc(o.name)}" ${owner?'':'disabled'}></div><button class="btn primary" data-org-rename type="submit" ${owner?'':'disabled'}>Save name</button></div>${owner?'':lock}<p class="form-error" id="org-rename-error" role="alert"></p></form></div>`;
+  const name=`<div class="card"><h4>Organization name</h4><form id="org-rename-form" class="field" novalidate><div class="inline org-inline"><div class="input"><input id="org-rename-input" maxlength="40" aria-label="Organization name" value="${esc(o.name)}" ${owner?'':'disabled'}></div><button class="btn primary" data-org-rename type="submit" ${owner?'':'disabled'}>Save name</button></div>${owner?'':lock}<p class="form-error" id="org-rename-error" role="alert"></p></form></div>`;
   const icon=`<div class="card"><h4>Organization icon</h4><p>Shown in the switcher and on invitations.${owner?'':' Only the owner can change it.'}</p>${owner?orgIconPickerHTML():RD.orgIcon(o.icon,64,o.name,o.id)}</div>`;
   const limits=`<div class="card"><h4>Limits</h4>${orgLimitsListHTML()}</div>`;
   const end=owner?`<div class="card"><h4>Delete this organization</h4><p>This removes the organization, every file in it and every membership. It can’t be undone.</p><div><button class="btn danger" data-org-delete-open>${RD.ico('trash')}Delete organization</button></div></div>`
@@ -257,7 +258,7 @@ function orgGeneralHTML(){
 }
 function orgProfileHTML(){
   const me=directory[0];
-  return `<div class="card"><h4>Avatar</h4>${RDAV.pickerHTML(catalog.profile?.avatar,me.name)}</div><div class="card"><form id="org-profile-form" class="field" novalidate><h4>Your name</h4><p>The same name everywhere in Citely.</p><div class="inline"><div class="input"><input id="org-profile-name" maxlength="60" autocomplete="name" aria-label="Your name" placeholder="Shown to the people in your organization" value="${esc(me.hasName?me.name:'')}"></div><button class="btn primary" type="submit">Save name</button></div><p class="form-error" id="org-profile-error" role="alert"></p><h4 style="margin-top:6px">Email</h4><div class="inline"><div class="input" style="background:var(--hover)"><input id="org-profile-email" value="${esc(me.email)}" disabled aria-label="Email" aria-describedby="org-profile-email-why"></div><span class="ro" id="org-profile-email-why">${RD.ico('lock','i i-sm')}Comes from how you sign in</span></div></form></div>`;
+  return `<div class="card"><h4>Avatar</h4>${RDAV.pickerHTML(catalog.profile?.avatar,me.name)}</div><div class="card"><form id="org-profile-form" class="field" novalidate><h4>Your name</h4><p>The same name everywhere in Citely.</p><div class="inline org-inline"><div class="input"><input id="org-profile-name" maxlength="60" autocomplete="name" aria-label="Your name" placeholder="Shown to the people in your organization" value="${esc(me.hasName?me.name:'')}"></div><button class="btn primary" type="submit">Save name</button></div><p class="form-error" id="org-profile-error" role="alert"></p><h4 style="margin-top:6px">Email</h4><div class="inline"><div class="input" style="background:var(--hover)"><input id="org-profile-email" value="${esc(me.email)}" disabled aria-label="Email" aria-describedby="org-profile-email-why"></div><span class="ro" id="org-profile-email-why">${RD.ico('lock','i i-sm')}Comes from how you sign in</span></div></form></div>`;
 }
 function orgDocumentsHTML(){return `<h2>Documents</h2>${(ORG.lib||[]).length?`<div class="org-panel"><div class="org-table" data-cols="5" role="table">${orgRowsHTML(false)}</div></div>`:'<p class="org-muted">No documents yet.</p>'}`}
 function orgLimitsHTML(){return `<h2>Limits</h2>${orgLimitsListHTML()}<p class="org-muted">Questions inside an organization come with the shared workspace. Until then, asking happens in your own workspace, and files here cost nothing from your own allowance.</p>`}
@@ -266,18 +267,18 @@ function orgMembersHTML(){
   if(ORG.memState==='failed')return `<div class="card"><h4>Members</h4><div class="org-failed" role="alert"><p>The members could not be loaded.</p><button class="btn" data-org-members-retry>Try again</button></div></div>`;
   if(!m)return `<div class="card"><h4>Members</h4><p class="org-reading">Loading…</p></div>`;
   const people=m.members.map(x=>{
-    const you=x.id===me,role=x.role==='owner'||!owner?`<span class="tag grey">${x.role==='owner'?'Owner':x.role==='editor'?'Editor':'Read-only'}</span>`:`<select class="rolesel" data-role-of="${esc(x.id)}" aria-label="Role of ${esc(x.email)}"><option value="editor" ${x.role==='editor'?'selected':''}>Editor</option><option value="reader" ${x.role!=='editor'?'selected':''}>Read-only</option></select>`;
-    return `<div class="mrow" data-member="${esc(x.id)}">${RD.personAv(k.colourOf(x.id),k.initialsOf(x.name||x.email))}<span class="t">${orgPersonHTML(x.name,x.email,you?' (you)':'')}<small>Joined ${esc(orgDate(x.joined_at))}</small></span>${role}${owner&&x.role!=='owner'?`<button class="btn sm danger" data-remove-member="${esc(x.id)}">Remove</button>`:'<span></span>'}</div>`}).join('');
-  const invs=(m.invitations||[]).map(i=>`<div class="mrow" data-invitation="${esc(i.id)}"><span class="av former">…</span><span class="t"><strong>${esc(i.email)}</strong><small>Invited as ${i.role==='editor'?'editor':'read-only'} · ${esc(k.expiresText(i.expires_at))}</small></span>${owner?`<button class="btn sm ghost" data-resend="${esc(i.id)}">${RD.ico('refresh')}Send again</button><button class="btn sm danger" data-revoke="${esc(i.id)}">Revoke</button>`:'<span class="tag grey">Invited</span><span></span>'}</div>`).join('');
+    const you=x.id===me,role=x.role==='owner'?`<span class="tag grey org-chip">Owner</span>`:`<select class="rolesel" data-role-of="${esc(x.id)}" aria-label="Role of ${esc(x.email)}" ${owner?'':'disabled'}><option value="editor" ${x.role==='editor'?'selected':''}>Editor</option><option value="reader" ${x.role!=='editor'?'selected':''}>Read-only</option></select>`;
+    return `<div class="mrow mem-row" data-member="${esc(x.id)}">${RD.personAv(k.colourOf(x.id),k.initialsOf(x.name||x.email))}<span class="t mem-who">${orgPersonHTML(x.name,x.email,you?' (you)':'')}<small>Joined ${esc(orgDate(x.joined_at))}</small></span>${role}${owner&&x.role!=='owner'?`<button class="btn sm danger" data-remove-member="${esc(x.id)}">Remove</button>`:'<span></span>'}</div>`}).join('');
+  const invs=(m.invitations||[]).map(i=>`<div class="mrow mem-row" data-invitation="${esc(i.id)}"><span class="av former">…</span><span class="t"><strong>${esc(i.email)}</strong><small>Invited as ${i.role==='editor'?'editor':'read-only'} · ${esc(k.expiresText(i.expires_at))}</small></span>${owner?`<button class="btn sm ghost" data-resend="${esc(i.id)}">${RD.ico('refresh')}Send again</button><button class="btn sm danger" data-revoke="${esc(i.id)}">Revoke</button>`:'<span class="tag grey">Invited</span><span></span>'}</div>`).join('');
   let top='',form='';
   if(owner&&m.seats){
     const s=m.seats;
-    top=`<div class="card"><h4>Places</h4><p class="seat-line">${s.used} of ${s.limit} places used</p><div class="seats" aria-hidden="true">${k.seatCells(s).map(c=>`<i class="${c}"></i>`).join('')}</div></div>`;
+    top=`<div class="card"><h4>Places</h4><p class="seat-line">${s.used} of ${s.limit} places used</p><div class="seats seat-bar" aria-hidden="true">${k.seatCells(s).map(c=>`<i class="${c==='member'?'m member':c==='held'?'h held':c}"></i>`).join('')}</div></div>`;
     form=s.used>=s.limit?`<div class="notice">${RD.ico('info')}<div class="org-invite-full">All ${s.limit} places are in use (${s.members} ${s.members===1?'member':'members'}, ${s.invitations} ${s.invitations===1?'invitation':'invitations'}). Revoke an invitation or remove someone to invite again.</div></div>`
-      :`<div class="card"><h4>Invite by email</h4><form id="org-invite-form" class="field" novalidate><div class="inline"><div class="input"><input id="org-invite-email" type="email" autocomplete="off" aria-label="Email to invite" placeholder="name@example.com" ${ORG.inviteMsg?'aria-invalid="true" aria-describedby="org-invite-msg"':''}></div><select class="rolesel" id="org-invite-role" aria-label="Role" style="height:var(--h-md)"><option value="editor">Editor</option><option value="reader">Read-only</option></select><button class="btn primary" type="submit">${RD.ico('send')}Send invitation</button></div><p class="form-error" id="org-invite-msg" role="alert">${esc(ORG.inviteMsg||'')}</p></form></div>`;
+      :`<div class="card"><h4>Invite by email</h4><form id="org-invite-form" class="field" novalidate><div class="inline org-inline"><div class="input"><input id="org-invite-email" type="email" autocomplete="off" aria-label="Email to invite" placeholder="name@example.com" ${ORG.inviteMsg?'aria-invalid="true" aria-describedby="org-invite-msg"':''}></div><select class="rolesel" id="org-invite-role" aria-label="Role" style="height:var(--h-md)"><option value="editor">Editor</option><option value="reader">Read-only</option></select><button class="btn primary" type="submit">${RD.ico('send')}Send invitation</button></div><p class="form-error" id="org-invite-msg" role="alert">${esc(ORG.inviteMsg||'')}</p></form></div>`;
   }
   const lock=owner?'':`<div class="notice org-members-lock" role="status">${RD.ico('info')}<div>Only the owner can invite people or change roles.</div></div>`;
-  return `${top}${lock}${form}<div class="card org-members" style="gap:0">${people}${invs}</div>`;
+  return `${top}${lock}${form}<div class="card org-members" style="gap:0">${people}${invs}</div>${owner?'':`<div class="org-leave"><button class="btn danger" data-org-leave>${RD.ico('trash')}Leave organization</button></div>`}`;
 }
 
 // ---- actions ----

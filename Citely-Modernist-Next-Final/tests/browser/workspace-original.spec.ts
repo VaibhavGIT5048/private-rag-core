@@ -37,12 +37,12 @@ test('folders keep chats while collections group sources without moving them',as
 
 test('profile and appearance settings save and survive reload',async({page})=>{
  const api=await mockApi(page);await page.goto('studio.html');await expect(page.locator('#file-search')).toBeVisible();await page.locator('[data-view="settings"]').click();
- await expect(page.getByRole('heading',{name:'Your profile'})).toBeVisible();await expect(page.getByLabel('Email',{exact:true})).toHaveAttribute('readonly','');
- await page.getByLabel('Display name',{exact:true}).fill('Researcher');await page.getByLabel('Workspace',{exact:true}).fill('My research desk');await page.getByRole('button',{name:'Save changes',exact:true}).click();await expect(page.locator('#toast')).toHaveText('Settings saved.');
- await page.locator('[data-settings-tab="Appearance"]').click();await page.locator('[data-theme-choice="dark"]').click();await page.getByLabel('Compact library rows').check();await page.getByRole('button',{name:'Save changes',exact:true}).click();await expect.poll(()=>api.records.get('catalog')!.value.profile.compact).toBe(true);
- await page.reload();await expect(page.locator('#file-search')).toBeVisible();await page.locator('[data-view="settings"]').click();await expect(page.getByLabel('Display name',{exact:true})).toHaveValue('Researcher');await expect(page.getByLabel('Workspace',{exact:true})).toHaveValue('My research desk');await expect(page.locator('.lx-shell')).toHaveClass(/compact-library/);
+ await expect(page.getByRole('heading',{name:'Settings',exact:true})).toBeVisible();await expect(page.getByLabel('Email',{exact:true})).toBeDisabled();
+ await page.getByLabel('Display name',{exact:true}).fill('Researcher');await page.getByLabel('Workspace name',{exact:true}).fill('My research desk');await page.getByRole('button',{name:'Save changes',exact:true}).click();await expect(page.locator('#toast')).toHaveText('Settings saved.');
+ await page.locator('[data-settings-tab="Appearance"]').click();await page.locator('[data-theme-choice="dark"]').click();await page.getByRole('switch',{name:'Compact rows'}).click();await expect.poll(()=>api.records.get('catalog')!.value.profile.compact).toBe(true);
+ await page.reload();await expect(page.locator('#file-search')).toBeVisible();await page.locator('[data-view="settings"]').click();await expect(page.getByLabel('Display name',{exact:true})).toHaveValue('Researcher');await expect(page.getByLabel('Workspace name',{exact:true})).toHaveValue('My research desk');await expect(page.locator('.lx-shell')).toHaveClass(/compact-library/);
  await page.screenshot({path:'/tmp/citely-refined-settings.png',fullPage:true});
- for(const tab of ['Notifications','Data & privacy','Billing']){await page.locator(`[data-settings-tab="${tab}"]`).click();await expect(page.locator('.settings-panel')).toBeVisible()}
+ for(const tab of ['Notifications','Data & privacy','Billing']){await page.locator(`[data-settings-tab="${tab}"]`).click();await expect(page.locator('.settings-page .panel')).toBeVisible()}
 });
 
 test('allowance includes storage and the toolbar and sidebar control stay compact',async({page})=>{
@@ -51,7 +51,7 @@ test('allowance includes storage and the toolbar and sidebar control stay compac
  expect((await panel.boundingBox())!.height).toBeLessThan(230);expect((await page.locator('.lx-toolbar').boundingBox())!.height).toBeLessThan(65);
  await expect(page.locator('.original-brand-row [data-toggle-side]')).toHaveCount(0);
  await page.keyboard.press('Control+Backslash');await expect(page.locator('.lx-shell')).toHaveClass(/side-collapsed/);await page.keyboard.press('Control+Backslash');await expect(page.locator('.lx-shell')).not.toHaveClass(/side-collapsed/);
- await page.locator('.lx-side').hover();await expect(page.locator('.lx-shell>.lx-side-toggle')).toHaveCSS('opacity','1');
+ await expect(page.locator('.lx-top .lx-side-toggle')).toBeVisible();      // the design keeps the sidebar toggle in the top bar, always visible
  await page.screenshot({path:'/tmp/citely-refined-overview.png',fullPage:true});
 });
 
@@ -71,7 +71,7 @@ for(const width of [320,390,768,1440,1920,2560])test(`workspace navigation and l
  }
  if(width<760)await page.locator('.original-mobile-toggle').click();await page.locator('[data-view="overview"]').click();
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
- await page.locator('button[data-mode]').click();await page.screenshot({path:`/tmp/citely-workspace-${width}.png`,fullPage:true});
+ await page.screenshot({path:`/tmp/citely-workspace-${width}.png`,fullPage:true});
  if(width<760)await page.locator('.original-mobile-toggle').click();await page.locator('[data-view="home"]').click();await expect(page.locator('[data-category-doc="doc1"]')).toBeVisible();await page.screenshot({path:`/tmp/citely-library-${width}.png`,fullPage:true});await expect(page.locator('[data-new-folder]')).toBeVisible();
  if(width<760)await page.locator('.original-mobile-toggle').click();await page.locator('[data-view="settings"]').click();await expect(page.locator('#profile-form')).toBeVisible();expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
 });

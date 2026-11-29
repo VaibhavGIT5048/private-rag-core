@@ -79,7 +79,7 @@ export async function orgApi(page: Page, opts: OrgMockOptions = {}) {
   const orgs: MockOrg[] = (opts.orgs || []).map(o => ({state: 'active', invitations: [], docs: [], limit: 6, docLimit: 10, ...o}));
   let invitations: InvitationForMe[] = [...(opts.invitations || [])];
   /** Every organization request the page made, in order. */
-  const calls: {method: string; path: string; body: any; workspace?: string}[] = [];
+  const calls: {method: string; path: string; body: any; workspace?: string; contentType?: string}[] = [];
   const counts = new Map<string, number>();
   const catalogs = new Map<string, {
     folders: {id: string; name: string}[];
@@ -101,7 +101,7 @@ export async function orgApi(page: Page, opts: OrgMockOptions = {}) {
     const isOrgJob = path.startsWith('/ingest/jobs/') && jobs.has(path.slice('/ingest/jobs/'.length));
     if (!isOrgRoute && !wsOrg && !isOrgJob) return route.fallback();
     let body: any; try { body = req.postDataJSON(); } catch { body = undefined; }
-    calls.push({method, path, body, workspace: ws});
+    calls.push({method, path, body, workspace: ws, contentType: req.headers()['content-type']});
     const key = `${method} ${path}`;
     const delay = opts.delayMs?.[key]; if (delay) await new Promise(r => setTimeout(r, delay));
     const n = (counts.get(key) || 0) + 1; counts.set(key, n);

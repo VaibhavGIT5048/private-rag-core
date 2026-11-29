@@ -85,3 +85,17 @@
 [data-motion=reduced] *,[data-motion=reduced] *::before,[data-motion=reduced] *::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}
 .rd .settings-page .tabs{margin-bottom:16px}
 .rd .original-content>.whead{margin-bottom:22px}
+.rd .thead.org-head,.rd .trow.org-row{grid-template-columns:36px minmax(0,2.2fr) minmax(0,1.1fr) minmax(0,1.2fr) minmax(0,1fr) minmax(0,.8fr) 120px}
+.rd .set-main .org-page{display:block;min-width:0}
+.rd .set-main .org-page .inline{flex-wrap:nowrap}
+.rd .set-main .org-page .inline .input{flex:1 1 0;min-width:0}
+@media(max-width:760px){.rd.shell{grid-template-columns:minmax(0,1fr)}.rd.shell:not(.side-collapsed) .side{display:flex;position:fixed;inset:0 auto 0 0;width:260px;max-width:86vw;height:100dvh;z-index:30;overflow-y:auto;box-shadow:0 0 0 100vmax rgba(0,0,0,.28)}}
+/* Dialogs: the design's dialog frame on the native <dialog id="modal"> (tokens come from the rd class on the dialog itself) */
+dialog.rd{background:var(--raised);color:var(--text);border:0;border-radius:var(--r-page);box-shadow:var(--shadow-high);padding:var(--s6);width:min(480px,calc(100% - 32px));max-width:none;max-height:calc(100dvh - 48px)}
+dialog.rd.wide{width:min(760px,calc(100% - 32px))}
+dialog.rd::backdrop{background:var(--scrim);backdrop-filter:none}
+dialog.rd .dhead{display:flex;justify-content:space-between;align-items:flex-start;gap:var(--s3);margin-bottom:var(--s3)}
+dialog.rd .dhead h2{font-size:18px;font-weight:700;letter-spacing:-.015em;margin:0}
+dialog.rd .dhead .modal-eyebrow{display:block;margin-bottom:4px;font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+dialog.rd .dz label.btn{cursor:pointer}
+@media(max-width:767px){.rd .trow>.cat{display:flex;grid-column:1}}
