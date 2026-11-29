@@ -99,3 +99,23 @@ dialog.rd .dhead h2{font-size:18px;font-weight:700;letter-spacing:-.015em;margin
 dialog.rd .dhead .modal-eyebrow{display:block;margin-bottom:4px;font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
 dialog.rd .dz label.btn{cursor:pointer}
 @media(max-width:767px){.rd .trow>.cat{display:flex;grid-column:1}}
+/* Personal desk: the layout stays (it carries the drawers, resize handles and viewers); colours, corners and chat shapes follow the saved design.
+   The desk's own --dx-* tokens take the design's AA-corrected values; soft corners come from the Astryx radius scale. */
+body[data-theme] .dx-shell{--dx-muted:#62625d;--dx-faint:#8e8e88;--dx-accent:#b3321f;--dx-fill:#C93A26;--dx-fillh:#b3321f;--dx-amber:#8a5a00;--dx-blue:#2459c4;--dx-blueT:rgba(36,89,196,.1);--dx-tint:rgba(239,77,56,.09);--dx-dot:rgba(0,0,0,.065)}
+body[data-theme][data-mode=dark] .dx-shell{--dx-muted:#a4a49e;--dx-faint:#76766f;--dx-accent:#FF6A55;--dx-fill:#FF6A55;--dx-fillh:#e5543d;--dx-amber:#F2B33D;--dx-blue:#7ea6ff;--dx-blueT:rgba(126,166,255,.14);--dx-rule:#313130;--dx-tint:rgba(255,106,85,.13)}
+body[data-theme] .dx-shell .message.own{background:var(--dx-fill);color:#fff;padding:10px 14px;border-radius:16px 16px 4px 16px;line-height:1.55;font-size:14.5px}
+body[data-theme][data-mode=dark] .dx-shell .message.own{color:#161616}
+body[data-theme] .dx-shell .message.peer{border-radius:16px 16px 16px 4px;box-shadow:0 1px 2px rgba(20,20,18,.08),0 0 0 1px rgba(20,20,18,.04)}
+body[data-theme] .dx-shell .message-body{line-height:1.55}
+body[data-theme] .dx-shell .dx-who strong{font-size:12px;font-weight:700;letter-spacing:0;text-transform:none}
+body[data-theme] .dx-shell .dx-cite{border-radius:4px;height:20px;min-width:22px;justify-content:center;font-size:11.5px;font-weight:700}
+body[data-theme] .dx-shell .dx-box{border-radius:12px;box-shadow:0 1px 2px rgba(20,20,18,.08),0 0 0 1px rgba(20,20,18,.04)}
+body[data-theme] .dx-shell .dx-b,body[data-theme] .dx-shell .dx-tg,body[data-theme] .dx-shell .dx-file{border-radius:8px}
+body[data-theme] .dx-shell .dx-i{border-radius:8px}
+body[data-theme] .dx-shell .dx-wn{border:1px solid var(--dx-rule);border-radius:12px;background:var(--dx-raised);padding:12px;box-shadow:0 1px 2px rgba(20,20,18,.08)}
+body[data-theme] .dx-shell .highlight-card,body[data-theme] .dx-shell .dx-note-card,body[data-theme] .dx-shell .dx-sn{border-radius:12px;background:var(--dx-raised);border:1px solid var(--dx-rule);box-shadow:0 1px 2px rgba(20,20,18,.08)}
+body[data-theme] .dx-shell .dx-pop{border-radius:12px}
+body[data-theme] .dx-shell .dx-mi{border-radius:8px}
+body[data-theme] .dx-shell .dx-saved{border-radius:999px}
+body[data-theme] .dx-shell .paper-viewport{border-radius:0}
+body[data-theme].desk-body dialog{border-radius:20px}
