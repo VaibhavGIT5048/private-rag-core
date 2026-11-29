@@ -39,7 +39,7 @@ for (const width of [390, 1440]) {
     await ask(page, 'Go');
     const row = page.locator('#messages .m.citely.message:not(.message-thinking)').last();
     await expect(row.locator('.chat-buddy')).toHaveAttribute('aria-hidden', 'true');
-    await expect(row.locator('.chat-buddy svg')).toBeVisible();
+    await expect(row.locator('.chat-buddy .cb-face svg').first()).toBeVisible();
     const a = (await row.locator('.chat-buddy').boundingBox())!, b = (await row.locator('.bubble').boundingBox())!;
     expect(a.x + a.width).toBeLessThanOrEqual(b.x);
     expect(b.x - (a.x + a.width)).toBeLessThanOrEqual(8);      // close to the answer: no stray margin

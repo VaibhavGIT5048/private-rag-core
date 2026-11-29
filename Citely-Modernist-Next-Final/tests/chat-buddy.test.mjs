@@ -22,8 +22,10 @@ test('the look is read from the chat facts, failure first', () => {
 test('each look is its own drawing, decorative, and the same input always draws the same thing', () => {
   const drawn = ['idle', 'thinking', 'happy', 'sad'].map(l => B.html(l));
   assert.equal(new Set(drawn.map(h => h.replace(/data-look="[a-z]+"/, ''))).size, 4);
-  for (const h of drawn) { assert.match(h, /^<span class="av citely sm chat-buddy" data-look="(idle|thinking|happy|sad)" aria-hidden="true"><svg /); assert.match(h, /<\/svg><\/span>$/); }
+  for (const h of drawn) { assert.match(h, /^<span class="av citely sm chat-buddy" data-look="(idle|thinking|happy|sad)" aria-hidden="true"><span class="cb-face"><svg /); assert.match(h, /<\/span><\/span>$/); }
   assert.equal(B.html('happy'), B.html('happy'));
+  assert.equal(B.html('thinking').match(/<svg viewBox="0 0 100 100"/g).length, 3);      // searching: three faces take turns
+  assert.match(B.quips('thinking'), /^<span class="cb-quips" aria-hidden="true"><span>Searching your pages/);
 });
 
 test('an unknown look falls back to idle, and nothing from it reaches the markup', () => {

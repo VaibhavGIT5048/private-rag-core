@@ -174,15 +174,47 @@ dialog.rd .dz label.btn{cursor:pointer}
 @media (hover:none){.rd .side-handle{opacity:1}}
 @media (min-width:761px){.rd.shell{position:relative}.rd.shell .wtop .lx-side-toggle{display:none}}
 @media (max-width:760px){.rd .side-edge{display:none}}
-/* The chat buddy (P2): the design's coral behind the white buddy, close beside the answer with no extra margin. */
-.rd .m .av.chat-buddy,.rd .message-meta .av.chat-buddy{width:32px;height:32px;background:var(--fill);overflow:hidden;flex:none;align-self:flex-start}
-.rd .m .av.chat-buddy svg,.rd .message-meta .av.chat-buddy svg{width:100%;height:100%}
-.rd .m.citely .av.chat-buddy{margin-top:18px}
+/* The chat buddy (P2, made lively on 2026-11-30): a white face on a round tile beside the answer. Faces and lines take turns in
+   CSS only; each mood has its own tile colour and badge so it reads at a glance; hovering shows a short line. */
+.rd .m .av.chat-buddy,.rd .message-meta .av.chat-buddy{position:relative;width:38px;height:38px;background:transparent;overflow:visible;flex:none;align-self:flex-start}
+.rd .m.citely .av.chat-buddy{margin-top:16px}
 .rd .tmenu .av.chat-buddy{width:28px;height:28px;margin:0}
-.rd .m.citely .body{max-width:calc(100% - 40px)}
+.rd .chat-buddy .cb-face{position:absolute;inset:0;border-radius:999px;background:var(--fill);overflow:hidden;transition:transform var(--dur-quick) var(--spring-quick)}
+.rd .av.chat-buddy .cb-face svg{position:absolute;inset:0;width:100%;height:100%}
+.rd .chat-buddy[data-look=sad] .cb-face{background:var(--amber)}
+.rd .chat-buddy .cb-badge{position:absolute;right:-4px;bottom:-3px;width:17px;height:17px;display:flex;align-items:center;justify-content:center;border-radius:999px;background:var(--raised);color:var(--text);box-shadow:var(--shadow-low)}
+.rd .av.chat-buddy .cb-badge svg{width:11px;height:11px}
+.rd .chat-buddy .cb-say{position:absolute;left:-2px;bottom:calc(100% + 6px);z-index:6;width:max-content;max-width:220px;padding:6px 10px;border:1px solid var(--rule);border-radius:12px 12px 12px 4px;background:var(--raised);color:var(--text);box-shadow:var(--shadow-med);font-size:12px;font-weight:600;line-height:1.35;letter-spacing:0;text-align:left;white-space:normal;opacity:0;pointer-events:none;transform:translateY(4px) scale(.94);transform-origin:bottom left;transition:opacity var(--dur-state) var(--ease-move),transform var(--dur-quick) var(--spring-quick)}
+.rd .chat-buddy:hover .cb-say{opacity:1;transform:none}
+.rd .chat-buddy:hover .cb-face{transform:rotate(-8deg) scale(1.1)}
+/* thinking: the tile bobs, three faces take turns, the glass searches round, and the lines change */
+.rd .chat-buddy[data-look=thinking] .cb-face{animation:cb-bob 1.5s var(--ease-move) infinite}
+.rd .chat-buddy[data-look=thinking] .cb-face svg{opacity:0;animation:cb-turn3 4.8s linear infinite}
+.rd .chat-buddy[data-look=thinking] .cb-face svg:nth-child(2){animation-delay:1.6s}.rd .chat-buddy[data-look=thinking] .cb-face svg:nth-child(3){animation-delay:3.2s}
+.rd .chat-buddy .cb-badge[data-badge=search] svg{animation:cb-search 1.8s var(--ease-move) infinite}
+.rd .cb-quips{display:grid;flex-basis:100%;font-size:12px;color:var(--muted);margin-top:2px}
+.rd .cb-quips span{grid-area:1/1;opacity:0;animation:cb-turn4 9.6s linear infinite}
+.rd .cb-quips span:nth-child(2){animation-delay:2.4s}.rd .cb-quips span:nth-child(3){animation-delay:4.8s}.rd .cb-quips span:nth-child(4){animation-delay:7.2s}
+.rd .message-thinking .message-body{flex-wrap:wrap}
+/* happy lands with a little jump and a twinkle; sad sags */
+.rd .chat-buddy[data-look=happy] .cb-face{animation:cb-jump .8s var(--ease-move) backwards}
+.rd .chat-buddy .cb-badge[data-badge=sparkle]{color:var(--accent)}
+.rd .chat-buddy .cb-badge[data-badge=sparkle] svg{animation:cb-twinkle 2.2s var(--ease-move) infinite}
+.rd .chat-buddy[data-look=sad] .cb-face{animation:cb-sag .9s var(--ease-move) backwards}
+@keyframes cb-turn3{0%,30%{opacity:1}34%,96%{opacity:0}100%{opacity:1}}
+@keyframes cb-turn4{0%{opacity:0;transform:translateY(5px)}3%,22%{opacity:1;transform:none}25%,100%{opacity:0;transform:translateY(-5px)}}
+@keyframes cb-bob{0%,100%{transform:translateY(0) rotate(0)}25%{transform:translateY(-3px) rotate(-6deg)}75%{transform:translateY(-1px) rotate(6deg)}}
+@keyframes cb-search{0%,100%{transform:translate(0,0) rotate(0)}33%{transform:translate(1.5px,-1.5px) rotate(18deg)}66%{transform:translate(-1.5px,1px) rotate(-18deg)}}
+@keyframes cb-jump{0%{transform:scale(.7)}35%{transform:translateY(-7px) scale(1.08)}60%{transform:translateY(0) scale(.96,1.04)}80%{transform:translateY(-2px)}100%{transform:none}}
+@keyframes cb-twinkle{0%,100%{transform:scale(1) rotate(0)}50%{transform:scale(1.3) rotate(45deg)}}
+@keyframes cb-sag{0%{transform:none}40%{transform:translateY(3px) scale(1.05,.9)}70%{transform:rotate(-6deg)}100%{transform:none}}
+.rd .m.citely .body{max-width:calc(100% - 46px)}
 .rd .m.message-thinking{margin:0;padding:0;border:0}
-html[data-motion=reduced] .rd .chat-buddy *{animation:none!important}
-@media (prefers-reduced-motion:reduce){.rd .chat-buddy *{animation:none!important}}
+/* reduced motion: one face, one line, nothing moves */
+html[data-motion=reduced] .rd .chat-buddy *,html[data-motion=reduced] .rd .cb-quips span{animation:none!important;transition:none!important}
+html[data-motion=reduced] .rd .chat-buddy .cb-face svg:not(:first-child),html[data-motion=reduced] .rd .cb-quips span:not(:first-child){display:none}
+html[data-motion=reduced] .rd .chat-buddy[data-look=thinking] .cb-face svg,html[data-motion=reduced] .rd .cb-quips span{opacity:1}
+@media (prefers-reduced-motion:reduce){.rd .chat-buddy *,.rd .cb-quips span{animation:none!important;transition:none!important}.rd .chat-buddy .cb-face svg:not(:first-child),.rd .cb-quips span:not(:first-child){display:none}.rd .chat-buddy[data-look=thinking] .cb-face svg,.rd .cb-quips span{opacity:1}}
 /* Answers (P9): both desks draw the same markdown. A table keeps natural columns and whole words and scrolls inside its own box. */
 .rd .bubble.md p{margin:0 0 .6em}.rd .bubble.md p:last-child{margin:0}
 .rd .bubble.md ul,.rd .bubble.md ol{margin:.3em 0 .6em;padding-left:1.3em}.rd .bubble.md ul{list-style:disc}.rd .bubble.md ol{list-style:decimal}.rd .bubble.md ol[type=a]{list-style:lower-alpha}.rd .bubble.md ol[type=i]{list-style:lower-roman}

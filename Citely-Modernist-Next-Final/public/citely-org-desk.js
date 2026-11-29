@@ -191,7 +191,7 @@
     const status = p.state === 'failed' ? `<span class="err">${RD.ico('alert', 'i i-sm')}${esc(p.error || 'Not sent')}</span><button class="link" data-act="resend" data-key="${esc(p.key)}">Retry</button>` : `<span>${RD.ico('clock', 'i i-sm')}</span>Sending`;
     return `<div class="m own" data-key="${esc(p.key)}"><div class="body"><div class="bubble">${mentionHTML(p.body)}</div><div class="meta"><time>${hhmm(p.at)}</time>${status}</div></div></div>`;
   }
-  const answeringHTML = id => `<div class="m citely" data-asking="${esc(id)}">${citelyAv('thinking')}<div class="body"><div class="who">Citely <span class="role">Assistant</span></div><div class="state-row"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>Citely is answering…</div></div></div>`;
+  const answeringHTML = id => `<div class="m citely" data-asking="${esc(id)}">${citelyAv('thinking')}<div class="body"><div class="who">Citely <span class="role">Assistant</span></div><div class="state-row"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>Citely is answering…</div>${CitelyChatBuddy.quips('thinking')}</div></div>`;
   function chatListHTML() {
     if (OD.load.history === 'loading') return '<p class="pop-empty" role="status">Loading the conversation…</p>';
     if (OD.load.history === 'failed') return `<div class="notice err" role="alert">${RD.ico('alert')}<div><strong>The conversation could not be loaded.</strong><div class="actions"><button class="btn sm" data-act="retry-history">${RD.ico('refresh')}Try again</button></div></div></div>`;

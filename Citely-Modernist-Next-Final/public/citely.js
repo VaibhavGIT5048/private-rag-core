@@ -1138,7 +1138,7 @@ document.addEventListener('click',e=>{if(e.target.closest?.('[data-stop-question
 const THINKING=[[0,'Finding evidence in your sources…'],[7,'Reading the passages…'],[16,'Checking the answer against the sources…'],[40,'Still working. Long documents take a little longer…']];
 let thinkingTimer=0;
 function showThinking(){hideThinking();const region=$('#messages');if(!region)return;
- region.insertAdjacentHTML('beforeend',`<article class="m citely message assistant message-thinking" id="thinking" role="status" aria-live="polite">${CitelyChatBuddy.html('thinking')}<div class="body"><div class="who message-meta dx-who">Citely <span class="role">Assistant</span></div><div class="bubble md message-body"><span class="thinking-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="thinking-text">${THINKING[0][1]}</span></div></div></article>`);
+ region.insertAdjacentHTML('beforeend',`<article class="m citely message assistant message-thinking" id="thinking" role="status" aria-live="polite">${CitelyChatBuddy.html('thinking')}<div class="body"><div class="who message-meta dx-who">Citely <span class="role">Assistant</span></div><div class="bubble md message-body"><span class="thinking-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="thinking-text">${THINKING[0][1]}</span>${CitelyChatBuddy.quips('thinking')}</div></div></article>`);
  region.scrollTop=region.scrollHeight;const t0=Date.now();
  thinkingTimer=setInterval(()=>{const el=$('#thinking .thinking-text');if(!el){hideThinking();return}const s=(Date.now()-t0)/1000;const line=[...THINKING].reverse().find(([from])=>s>=from)[1];if(el.textContent!==line)el.textContent=line},1000)}
 function hideThinking(){clearInterval(thinkingTimer);thinkingTimer=0;$('#thinking')?.remove()}
