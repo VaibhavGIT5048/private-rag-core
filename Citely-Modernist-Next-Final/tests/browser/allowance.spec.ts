@@ -150,7 +150,11 @@ test.describe('the allowance panel', () => {
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
     await expect.poll(() => reads(api)).toBeGreaterThan(seen);
     seen = reads(api);
-    await page.locator('[data-delete-doc="doc2"]').click({force: true});
+    // the page redraws when the read above answers; a click that lands during the redraw hits the old button, so it is repeated until the dialog opens
+    await expect(async () => {
+      await page.locator('[data-delete-doc="doc2"]').click({force: true});
+      await expect(page.locator('#delete-confirm')).toBeVisible({timeout: 1500});
+    }).toPass({timeout: 15000});
     await page.locator('#delete-confirm').click();
     await expect.poll(() => reads(api)).toBeGreaterThan(seen);
     seen = reads(api);
