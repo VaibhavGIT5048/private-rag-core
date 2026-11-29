@@ -21,16 +21,16 @@ test('an approved account confirms sign-in with the emailed code, and can trust 
   const api = await mockApi(page, {account: {codeRequired: true}});
   await page.goto('signin/');
   await signIn(page);
-  await expect(page.getByRole('heading', {name: 'Check your inbox.'})).toBeVisible();
+  await expect(page.getByRole('heading', {name: 'Enter your code.'})).toBeVisible();
   await expect(page.locator('.code-step')).toContainText('t••••@example.com');
   const trust = page.getByLabel('Trust this browser for 30 days');
   await expect(trust).not.toBeChecked();                              // never trusted unless asked: it may be a shared computer
   await trust.check();
   await page.getByLabel('Sign-in code').fill('000000');
-  await page.getByRole('button', {name: /Verify and sign in/}).click();
+  await page.getByRole('button', {name: /^Verify/}).click();
   await expect(page.locator('.code-step [role=alert]')).toContainText("That code isn't right");
   await page.getByLabel('Sign-in code').fill('123456');
-  await page.getByRole('button', {name: /Verify and sign in/}).click();
+  await page.getByRole('button', {name: /^Verify/}).click();
   await arrived(page);
   const sent = api.log.find((r: any) => r.path === '/auth/login-code')!.body;
   expect(sent.trust_browser).toBe(true);
@@ -49,13 +49,13 @@ test('without ticking trust nothing is kept on this browser; resend and "differe
   const api = await mockApi(page, {account: {codeRequired: true}});
   await page.goto('signin/');
   await signIn(page);
-  await expect(page.getByRole('button', {name: /Resend in \d+s/})).toBeDisabled();
-  await page.getByRole('button', {name: 'Use a different account'}).click();
+  await expect(page.getByRole('button', {name: /Send a new code in \d+s/})).toBeDisabled();
+  await page.getByRole('button', {name: 'Use another account'}).click();
   await expect(page.getByRole('heading', {name: 'Back to better thinking.'})).toBeVisible();
   await signIn(page);
   await expect(page.getByLabel('Trust this browser for 30 days')).not.toBeChecked();
   await page.getByLabel('Sign-in code').fill('123456');
-  await page.getByRole('button', {name: /Verify and sign in/}).click();
+  await page.getByRole('button', {name: /^Verify/}).click();
   await arrived(page);
   expect(api.log.find((r: any) => r.path === '/auth/login-code')!.body.trust_browser).toBe(false);
   expect(await page.evaluate(() => localStorage.getItem('citely.trusted-browsers.v1'))).toBeNull();
@@ -65,7 +65,7 @@ test('Google sign-in asks for the code on the callback page when needed', async 
   await mockApi(page, {account: {codeRequired: true}});
   await page.addInitScript(() => sessionStorage.setItem('rag.oauthState', 'google:abc'));
   await page.goto('auth/callback/?code=one-time-code&state=google:abc');
-  await expect(page.getByRole('heading', {name: 'Check your inbox.'})).toBeVisible();
+  await expect(page.getByRole('heading', {name: 'Enter your code.'})).toBeVisible();
   await expect(page.locator('.code-step')).toContainText('o••••@example.com');
 });
 

@@ -184,13 +184,13 @@ export function CodeStep({ challenge, onDone, onCancel }: {
   return (
     <div className="code-step">
       <span className="tiny-label form-eyebrow">CONFIRM IT&rsquo;S YOU.</span>
-      <h2>Check your inbox.</h2>
+      <h2>Enter your code.</h2>
       <p className="auth-subtitle">Enter the 6-digit code we sent to <strong>{sentTo}</strong>.</p>
       <form onSubmit={submit}>
         <fieldset disabled={busy}>
           <div className="field">
             <label htmlFor="login-code">Sign-in code</label>
-            <input id="login-code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} required autoFocus
+            <input id="login-code" className="otp-input" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} required autoFocus
               value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))} />
           </div>
           <label className="trust-check">
@@ -199,15 +199,15 @@ export function CodeStep({ challenge, onDone, onCancel }: {
           </label>
           <p className="notice">Don&rsquo;t tick this on a shared or public computer. No email yet? Check your spam folder.</p>
           <button type="submit" className="btn primary submit-button" disabled={code.length !== 6}>
-            {busy ? "Please wait…" : "Verify and sign in"} <span>↗</span>
+            {busy ? "Please wait…" : "Verify"} <span>↗</span>
           </button>
         </fieldset>
       </form>
       <ErrorMessage error={error} />
       <button className="switch-mode" disabled={busy || cooldown > 0} onClick={resend} aria-live="polite">
-        {cooldown ? "Resend in " + cooldown + "s" : "Resend code"}
+        {cooldown ? "Send a new code in " + cooldown + "s" : "Send a new code"}
       </button>
-      <button className="switch-mode" disabled={busy} onClick={onCancel}>Use a different account</button>
+      <button className="switch-mode" disabled={busy} onClick={onCancel}>Use another account</button>
     </div>
   );
 }
@@ -464,14 +464,15 @@ export function SignIn() {
             {challenge ? (
               <CodeStep challenge={challenge} onDone={arrive} onCancel={() => { setChallenge(null); setPassword(""); }} />
             ) : linkAskedFor ? (
-              <div className="code-step">
+              <div className="code-step inbox-step">
+                <span className="mailglyph" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><path d="M3 6h18v12H3zM3 7l9 6 9-6" /></svg></span>
                 <span className="tiny-label form-eyebrow">ONE MORE STEP.</span>
                 <h2>Check your inbox.</h2>
                 <p className="auth-subtitle">
                   If <strong>{linkAskedFor}</strong> can sign up, we sent a link to finish creating your account. Open it on any
                   device and choose your password. It expires in 30 minutes.
                 </p>
-                <p className="notice">No email yet? Check your spam folder. Earlier links keep working until they expire.</p>
+                <p className="notice callout">No email yet? Check your spam folder. Earlier links keep working until they expire.</p>
                 <button className="switch-mode" onClick={() => setLinkAskedFor("")}>Use a different address</button>
               </div>
             ) : (<>

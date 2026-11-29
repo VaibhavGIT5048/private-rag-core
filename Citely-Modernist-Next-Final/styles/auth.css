@@ -630,3 +630,8 @@
 @media (prefers-reduced-motion:reduce){.auth-editorial .bd-actor{transition:none}.auth-form-wrap .mode .knob{transition:none}}
 /* the account pages inside the sign-in frame: their own section no longer centres itself on the page */
 .auth-form-wrap.framed .account-simple { max-width: none; margin: 0; padding: 0; }
+/* code check and inbox, as in the saved design */
+.auth-form-wrap .otp-input { text-align: center; font-size: 26px; font-weight: 700; letter-spacing: .55em; padding-left: .55em; font-variant-numeric: tabular-nums; border-radius: 8px; }
+.auth-form-wrap .mailglyph { display: inline-flex; width: 48px; height: 48px; align-items: center; justify-content: center; border-radius: 12px; background: color-mix(in srgb, var(--accent, #c93a26) 12%, transparent); color: var(--accent, #c93a26); margin-bottom: 14px; }
+.auth-form-wrap .mailglyph svg { width: 24px; height: 24px; }
+.auth-form-wrap .callout { border-radius: 10px; border-left-width: 0; background: color-mix(in srgb, currentColor 6%, transparent); }
