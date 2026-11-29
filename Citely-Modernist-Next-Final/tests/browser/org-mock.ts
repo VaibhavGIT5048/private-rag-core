@@ -52,6 +52,8 @@ export function actionsFor(role: Role) {
     organize: ok(owner || editor, owner || editor ? null : REASONS.organize),
     manage_members: ok(owner, owner ? null : REASONS.owner), manage_workspace: ok(owner, owner ? null : REASONS.owner),
     view_activity: ok(owner, owner ? null : REASONS.activity), ask: ok(false, REASONS.ask), leave_organization: ok(true),
+    chat_read: ok(owner || editor, owner || editor ? null : 'Only editors and the owner can use the group chat.'), chat_post: ok(owner || editor, owner || editor ? null : 'Only editors and the owner can use the group chat.'),
+    export: ok(owner, owner ? null : REASONS.owner),
   };
 }
 /** A suspended organization is closed to everything but leaving it (the server's rule). */

@@ -52,6 +52,7 @@ async function orgFetchLibrary(id,ui,{loading=true}={}){
       orgApi().library(id,signal),window.CitelyAPI.catalog(id,signal),window.CitelyAPI.documents(id,signal)
     ]),signal);
     if(ORG.ui!==ui)return false;
+    ORG.inactivity=r.inactivity||null;   // the server's warning (deadline, and whether this member holds Keep, Export and Delete now)
     if(reply.mode!=='server')throw Error('The organization catalog could not be read.');
     const docs=new Map((r.documents||[]).map(d=>[d.id,d]));
     const metadata=new Map(details.map(d=>[d.id,d]));
@@ -88,7 +89,7 @@ async function orgGone(e){
   const name=curOrg()?.name||'That organization';
   orgLeaveView();await orgLoad();render();toast(`${name} is no longer available to you.`);return true;
 }
-function orgLeaveView(){ORG.ui?.controller.abort();ORG.active=false;ORG.id=null;ORG.reading=null;ORG.ui=null;ORG.catalog=null;ORG.lib=null;ORG.members=null;ORG.allow=null;orgSetUrl(null);menu=null}
+function orgLeaveView(){OrgDesk.leave();ORG.ui?.controller.abort();ORG.active=false;ORG.id=null;ORG.reading=null;ORG.ui=null;ORG.catalog=null;ORG.lib=null;ORG.members=null;ORG.allow=null;orgSetUrl(null);menu=null}
 async function orgEnter(id){
   ORG.ui?.controller.abort();
   Object.assign(ORG,{active:true,id,view:'general',reading:null,readText:null,ui:{...makeLibraryUI(),view:'home',controller:new AbortController()},catalog:null,lib:null,members:null,allow:null,inviteMsg:null,libState:'loading',memState:'idle'});
@@ -332,15 +333,8 @@ async function orgDecline(id){
 async function orgOpen(id){
   if(!ORG.lib?.some(d=>d.id===id))return;
   const ui=ORG.ui,view={id};
-  noteOpened(id);ORG.reading=id;ORG.readText=null;ORG.readerRequest=view;render();
-  try{
-    const pages=await window.CitelyAPI.loadPages(id,undefined,ORG.id);
-    if(ORG.ui===ui&&ORG.readerRequest===view&&ORG.reading===id){ORG.readText={pages};render()}
-  }catch(e){
-    if(ORG.ui!==ui||ORG.readerRequest!==view||ORG.reading!==id)return;
-    if(await orgGone(e))return;
-    ORG.readText={failed:e?.message||'This file could not be opened.'};render();
-  }
+  noteOpened(id);ORG.reading=id;ORG.readText=null;ORG.readerRequest=view;
+  void ui;await OrgDesk.open(id);   // the shared desk (public/citely-org-desk.js): history, notes, highlights and the live channel
 }
 async function orgUpload(files){
   const blocked=orgUploadBlock();
@@ -462,7 +456,7 @@ function bindOrg(){
   $$('[data-org-members-retry]').forEach(b=>b.onclick=()=>void orgRefreshMembers());
   $$('[data-org-upload]').forEach(b=>b.onclick=uploadModal);
   $$('[data-org-open]').forEach(b=>b.onclick=()=>void orgOpen(b.dataset.orgOpen));
-  $$('[data-org-back]').forEach(b=>b.onclick=()=>{ORG.reading=null;ORG.readText=null;render();void orgLoadLibrary({loading:false}).then(render)});
+  $$('[data-org-back]').forEach(b=>b.onclick=()=>{OrgDesk.leave();ORG.reading=null;ORG.readText=null;render();void orgLoadLibrary({loading:false}).then(render)});
   $$('[data-org-delete]').forEach(b=>b.onclick=()=>orgDeleteDocsModal([b.dataset.orgDelete]));
   $$('[data-remove-member]').forEach(b=>b.onclick=()=>orgRemoveModal(b.dataset.removeMember));
   $$('[data-org-leave]').forEach(b=>b.onclick=orgLeaveModal);

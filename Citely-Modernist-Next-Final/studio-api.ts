@@ -120,6 +120,30 @@ const bridge = {
   removeLogo: (id: string) => trackWrite(api.deleteOrgLogo(id)),
   logo: (id: string, signal?: AbortSignal) => api.fetchOrgLogo(id, signal),
   invitationLogo: (invitationId: string, signal?: AbortSignal) => api.fetchInvitationLogo(invitationId, signal),
+  chat: {
+   history: (orgId: string, docId: string, after?: number, signal?: AbortSignal) => api.orgChatHistory(orgId, docId, after, signal),
+   post: (orgId: string, docId: string, clientMessageId: string, body: string) => trackWrite(api.orgPostMessage(orgId, docId, clientMessageId, body)),
+   retry: (orgId: string, docId: string, messageId: string) => trackWrite(api.orgRetryAnswer(orgId, docId, messageId)),
+   ticket: (orgId: string, docId: string) => api.orgLiveTicket(orgId, docId),
+   url: () => api.orgLiveUrl(),
+  },
+  notes: {
+   list: (orgId: string, docId: string, signal?: AbortSignal) => api.orgNotes(orgId, docId, signal),
+   revisions: (orgId: string, docId: string, noteId: string) => api.orgNoteRevisions(orgId, docId, noteId),
+   saveMine: (orgId: string, docId: string, content: string, expectedRevision: number) => trackWrite(api.orgSaveMyNote(orgId, docId, content, expectedRevision)),
+   remove: (orgId: string, docId: string, noteId: string) => trackWrite(api.orgDeleteNote(orgId, docId, noteId)),
+  },
+  highlights: {
+   list: (orgId: string, docId: string, signal?: AbortSignal) => api.orgHighlights(orgId, docId, signal),
+   add: (orgId: string, docId: string, highlight: Parameters<typeof api.orgAddHighlight>[2]) => trackWrite(api.orgAddHighlight(orgId, docId, highlight)),
+   remove: (orgId: string, highlightId: string) => trackWrite(api.orgDeleteHighlight(orgId, highlightId)),
+  },
+  exports: {
+   create: (orgId: string, clientId: string) => trackWrite(api.createOrgExport(orgId, clientId)),
+   list: (signal?: AbortSignal) => api.listMyExports(signal),
+   download: (exportId: string) => api.fetchExportZip(exportId),
+  },
+  keep: (orgId: string) => trackWrite(api.keepOrg(orgId)),
  },
  async init() {
   const session = await adapter.session();

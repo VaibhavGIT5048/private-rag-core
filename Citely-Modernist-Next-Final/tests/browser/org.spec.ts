@@ -1,5 +1,6 @@
 import {test, expect, Page} from '@playwright/test';
 import {mockApi, signedIn} from './mock-api';
+import {liveApi} from './live-mock';
 import {orgApi, studyGroup, ME, doc, OrgMockOptions, Role} from './org-mock';
 
 // Story A (personal organizations; docs/EPIC3-ORG-STORY-A-DESIGN.md, section 10): the switcher, creating and joining, the shared
@@ -344,10 +345,11 @@ test.describe('organizations', () => {
     const file = row(page, 'od2');
     await expect(file.locator('.has-thumb')).toBeVisible();
     await expect(file.locator('.org-viewed')).toHaveText('Never opened');
+    await liveApi(page, {role: 'owner', doc: 'od2'});
     await file.locator('[data-org-open]').click();
-    await expect(orgPage(page, 'file')).toBeVisible();
-    await expect(page.locator('#paper-viewport')).toContainText('Lab report draft');
-    await page.locator('[data-org-back]').click();
+    await expect(page.locator('.org-desk')).toBeVisible();
+    await expect(page.locator('.page')).toContainText('Lab report draft');
+    await page.locator('[data-od-go="home"]').click();
     await expect(file.locator('.org-viewed')).toContainText(ME.email);
   });
 
@@ -441,20 +443,22 @@ test.describe('organizations', () => {
     expect(deletes[0].workspace).toBe('org-sg');
   });
 
-  test('opening a file shows it to read, with no chat, notes or highlights, and asks nothing private', async ({page}) => {
+  test('opening a file as a read-only member shows the document and a locked composer, and asks nothing private or shared-for-editors', async ({page}) => {
     const api = await inOrg(page, 'reader');
+    await liveApi(page, {role: 'reader', pages: [{page: 1, text: 'Reversible processes pass through equilibrium states.', extraction_version: 'v1'}]});
     const mark = api.calls.length;
     const log: string[] = [];
     page.on('request', r => { const p = new URL(r.url()).pathname; if (r.url().includes('127.0.0.1:8000')) log.push(r.method() + ' ' + p); });
     await page.locator('[data-org-open="od1"]').click();
-    await expect(page.locator('.org-no-ask')).toHaveText(/Asking and the group chat come next\. For now you can read this file\./);
-    await expect(page.locator('#paper-viewport')).toContainText('Page text of Chapter 4 - Thermodynamics.pdf.');
+    await expect(page.locator('.org-desk')).toBeVisible();
+    await expect(page.locator('.composer .locked')).toContainText("You're watching this conversation");
+    await expect(page.locator('.page')).toContainText('Reversible processes pass through equilibrium states.');
     await expect(page.locator('#message-input')).toHaveCount(0);
     await expect(page.locator('.dx-notes')).toHaveCount(0);
     await expect(page.locator('#save-changes')).toHaveCount(0);
-    expect(log.filter(l => /\/query|\/turns|\/notes|\/annotations|\/state\/chat|\/history/.test(l))).toEqual([]);
+    expect(log.filter(l => /\/query|\/turns|\/notes|\/chat|\/annotations|\/state\/chat|\/history/.test(l))).toEqual([]);
     expect(api.calls.slice(mark).every(c => !c.path.startsWith('/documents/') || c.workspace === 'org-sg')).toBe(true);
-    await page.locator('.desk-back-home').click();
+    await page.locator('[data-od-go="home"]').click();
     await expect(orgPage(page, 'library')).toBeVisible();
   });
 
