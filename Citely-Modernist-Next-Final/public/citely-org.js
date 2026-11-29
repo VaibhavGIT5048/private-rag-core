@@ -294,10 +294,12 @@ function orgTeamHTML(){
   if(ORG.memState==='failed')return page('<div class="card"><div class="org-failed" role="alert"><p>The members could not be loaded.</p><button class="btn" data-org-members-retry>Try again</button></div></div>');
   if(!m)return page('<div class="card"><p class="org-reading" role="status">Loading…</p></div>');
   const invitations=m.invitations||[],count=(n,one)=>`${n} ${one}${n===1?'':'s'}`;
+  // A card rises in the first time it is drawn on this visit (a new member, an accepted invitation), never again on a redraw.
+  const seen=ORG.teamSeen||=new Set(),arrives=key=>seen.has(key)?'':(seen.add(key),' enter');
   const people=m.members.map((x,i)=>{
     const you=x.id===me,shown=orgPersonName(x);
-    return `<article class="mem-card mem-row" data-member="${esc(x.id)}" style="--i:${i}">${RD.personAv(k.colourOf(x.id),k.initialsOf(shown))}<div class="t mem-who"><strong>${esc(shown)}${you?' (you)':''}</strong>${x.name&&x.email?`<small>${esc(x.email)}</small>`:''}<small>Joined ${esc(orgDate(x.joined_at))}</small></div><div class="mem-acts">${orgRoleControl(x,owner)}<button class="btn sm ghost" type="button" data-person="${esc(x.id)}" aria-label="Details of ${esc(shown)}">Details</button>${owner&&x.role!=='owner'?`<button class="btn sm danger" data-remove-member="${esc(x.id)}">Remove</button>`:''}</div></article>`}).join('');
-  const invs=invitations.map(v=>`<article class="mem-card mem-row pending" data-invitation="${esc(v.id)}"><span class="av former">…</span><div class="t"><strong>${esc(v.email)}</strong><small>Invited as ${v.role==='editor'?'editor':'read-only'} · ${esc(k.expiresText(v.expires_at))}</small></div><div class="mem-acts"><span class="tag amber">Pending</span><button class="btn sm ghost" data-resend="${esc(v.id)}">${RD.ico('refresh')}Send again</button><button class="btn sm danger" data-revoke="${esc(v.id)}">Revoke</button></div></article>`).join('');
+    return `<article class="mem-card mem-row${arrives('m'+x.id)}" data-member="${esc(x.id)}" style="--i:${i}">${RD.personAv(k.colourOf(x.id),k.initialsOf(shown))}<div class="t mem-who"><strong>${esc(shown)}${you?' (you)':''}</strong>${x.name&&x.email?`<small>${esc(x.email)}</small>`:''}<small>Joined ${esc(orgDate(x.joined_at))}</small></div><div class="mem-acts">${orgRoleControl(x,owner)}<button class="btn sm ghost" type="button" data-person="${esc(x.id)}" aria-label="Details of ${esc(shown)}">Details</button>${owner&&x.role!=='owner'?`<button class="btn sm danger" data-remove-member="${esc(x.id)}">Remove</button>`:''}</div></article>`}).join('');
+  const invs=invitations.map((v,j)=>`<article class="mem-card mem-row pending${arrives('i'+v.id)}" data-invitation="${esc(v.id)}" style="--i:${m.members.length+j}"><span class="av former">…</span><div class="t"><strong>${esc(v.email)}</strong><small>Invited as ${v.role==='editor'?'editor':'read-only'} · ${esc(k.expiresText(v.expires_at))}</small></div><div class="mem-acts"><span class="tag amber">Pending</span><button class="btn sm ghost" data-resend="${esc(v.id)}">${RD.ico('refresh')}Send again</button><button class="btn sm danger" data-revoke="${esc(v.id)}">Revoke</button></div></article>`).join('');
   let top='',form='';
   if(owner&&m.seats){
     const s=m.seats;
@@ -311,7 +313,7 @@ function orgTeamHTML(){
 }
 function orgPersonModal(userId){
   const x=ORG.members?.members.find(m=>m.id===userId);if(!x)return;
-  const row=(k,v)=>`<div class="lrow"><span>${k}</span><strong>${esc(v)}</strong></div>`;
+  let n=0;const row=(k,v)=>`<div class="lrow" style="--i:${n++}"><span>${k}</span><strong>${esc(v)}</strong></div>`;
   orgModal(esc(orgPersonName(x)),`<div class="rd"><div class="limits person-panel">${row('Name',x.name||'Not set')}${x.email?row('Email',x.email):''}${row('Role',x.role==='owner'?'Owner':x.role==='editor'?'Editor':'Read-only')}${row('Joined',orgDate(x.joined_at))}</div></div>`);
 }
 // Every role change is confirmed first; closing the question leaves the person as they were.

@@ -82,3 +82,55 @@ test('an open desk follows a role change told by the server: a demoted editor lo
   await expect(page.locator('.composer .locked')).toContainText("You're watching this conversation");
   await expect(page.locator('#msg')).toHaveCount(0);
 });
+
+/** Card motion (owner, 2026-11-30), the design's own card pattern: cards rise in one after another on arrival, lift on hover,
+ *  a redraw never replays the entrance, and reduced motion keeps everything still. */
+test.describe('with motion on', () => {
+  test.use({reducedMotion: 'no-preference'});                                    // the suite runs with reduced motion by default (playwright.config.ts)
+
+test('Team cards rise in once, one after another, and a redraw does not replay it', async ({page}) => {
+  await team(page, 'owner');
+  const cards = page.locator('.team-grid .mem-card');
+  await expect(cards.first()).toHaveClass(/\benter\b/);
+  const motion = await cards.evaluateAll(els => els.map(e => [getComputedStyle(e).animationName, getComputedStyle(e).animationDelay]));
+  expect(motion.every(([name]) => name === 'row-in')).toBe(true);
+  expect(motion.map(([, d]) => parseFloat(d))).toEqual([0, 0.055, 0.11, 0.165]);   // the pending invitation comes last
+  await page.evaluate(() => (window as any).render());
+  await expect(cards.first()).not.toHaveClass(/\benter\b/);
+  await page.locator('[data-org-tab="library"]').click();
+  await page.locator('[data-org-tab="team"]').click();
+  await expect(cards.first()).toHaveClass(/\benter\b/);                            // a new visit greets again
+});
+
+test('a card lifts on hover and on keyboard focus, and settles back', async ({page}) => {
+  await team(page, 'owner');
+  await page.waitForTimeout(800);                                                 // the entrance has finished
+  const card = page.locator('.mem-card[data-member="u-priya"]');
+  const lift = () => card.evaluate(e => new DOMMatrix(getComputedStyle(e).transform).m42);
+  await card.hover();
+  await expect.poll(lift).toBeLessThan(-1);
+  await page.mouse.move(5, 5);
+  await expect.poll(lift).toBe(0);
+  await card.locator('[data-person]').focus();
+  await expect.poll(lift).toBeLessThan(-1);
+});
+
+test('the details panel rows arrive in turn', async ({page}) => {
+  await team(page, 'owner');
+  await page.locator('.mem-card[data-member="u-priya"] [data-person]').click();
+  const delays = await page.locator('#modal .person-panel .lrow').evaluateAll(els => els.map(e => parseFloat(getComputedStyle(e).animationDelay)));
+  expect(delays.length).toBeGreaterThan(2);
+  expect(delays).toEqual([...delays].sort((a, b) => a - b));
+  expect(delays.at(-1)!).toBeGreaterThan(0);
+});
+
+});
+
+test('with reduced motion nothing moves', async ({page}) => {
+  await page.emulateMedia({reducedMotion: 'reduce'});
+  await team(page, 'owner');
+  const card = page.locator('.mem-card[data-member="u-priya"]');
+  expect(await card.evaluate(e => getComputedStyle(e).animationName)).toBe('none');
+  await card.hover();
+  expect(await card.evaluate(e => getComputedStyle(e).transitionDuration)).toBe('0s');
+});

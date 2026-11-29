@@ -215,3 +215,11 @@ html[data-motion=reduced] .rd .chat-buddy *{animation:none!important}
 /* Owner decision b: the question for a name, on the library and the Team page. */
 .rd .name-ask{align-items:flex-start}.rd .name-ask .t{display:grid;gap:6px;flex:1;min-width:0}.rd .name-ask small{color:var(--muted);font-size:12.5px}.rd .name-ask .org-inline{flex-wrap:wrap}.rd .name-ask .input{flex:1 1 200px}
 .rd .org-page .name-ask,.rd .lx-main>.original-content .name-ask{margin:var(--s3) 0}
+/* Team card motion (owner, 2026-11-30): the design's card pattern (.fcard). Cards rise in one after another on arrival, lift on hover
+   or keyboard focus, and the details rows arrive in turn. The global reduced-motion plan keeps them still (mouse) or fades (touch). */
+.rd .team-grid .mem-card{transition:transform var(--dur-state) var(--ease-move),box-shadow var(--dur-state) var(--ease-move),border-color var(--dur-state) var(--ease-move)}
+.rd .team-grid .mem-card.enter{animation:row-in .55s var(--ease-row) backwards;animation-delay:calc(var(--i,0)*55ms)}
+.rd .team-grid .mem-card:hover,.rd .team-grid .mem-card:focus-within{transform:translateY(-2px);box-shadow:var(--shadow-med)}
+.rd .team-grid .mem-card:active{transform:translateY(-1px) scale(.995);transition-duration:var(--dur-flash)}
+.rd .person-panel .lrow{animation:row-in .4s var(--ease-row) both;animation-delay:calc(60ms + var(--i,0)*40ms)}
+@media (prefers-reduced-motion:reduce) and (pointer:coarse){.rd .team-grid .mem-card.enter,.rd .person-panel .lrow{animation-name:fade-only!important}.rd .team-grid .mem-card:hover,.rd .team-grid .mem-card:focus-within{transform:none}}

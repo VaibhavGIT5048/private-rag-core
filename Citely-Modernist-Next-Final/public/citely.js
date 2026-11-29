@@ -986,7 +986,8 @@ function selectLibraryView(view){
  ui.selection.clear();menu=null;
  if(ORG.active){
   ORG.reading=null;ORG.readText=null;
-  if(view==='team'&&ORG.active)void orgLoadMembers().then(render);      // read on every visit: an invitation may have been accepted
+  if(view==='team'){ORG.teamSeen=new Set();const had=JSON.stringify(ORG.members);   // read on every visit (an invitation may have been accepted); the cards greet again
+   void orgLoadMembers().then(()=>{if(JSON.stringify(ORG.members)!==had||ORG.memState!=='ready')render()})}                // an unchanged list is not redrawn: a redraw would cut the entrance short
  }
  if(matchMedia('(max-width:760px)').matches)sideCollapsed=true;
  render();
