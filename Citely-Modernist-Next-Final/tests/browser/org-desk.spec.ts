@@ -188,3 +188,171 @@ test.describe('the shared desk: chat and the live connection', () => {
     await expect(page.locator('.pager')).toContainText('2');
   });
 });
+
+const note = (id: string, by: string, name: string, content: string, revision = 1) => ({id, document_id: 'od1', author_id: by, author_name: name, revision, content, updated_at: new Date(Date.now() - 600_000).toISOString()});
+const hl = (id: string, by: string, name: string, quote: string, start: number, page = 1) => ({id, document_id: 'od1', author_id: by, author_name: name, created_at: new Date().toISOString(), page_number: page, quote, page_char_start: start, page_char_end: start + quote.length, extraction_version: 'v1'});
+const notesPane = (page: Page) => page.locator('#notes');
+const tab = (page: Page, key: string) => page.locator(`#notes [data-act="notes-tab"][data-tab="${key}"]`).click();
+// A real mouse drag across the text that starts at `from` in the page text and is `text` long.
+async function dragText(page: Page, text: string) {
+  const box = await page.evaluate((t) => {
+    const root = document.querySelector('#pgtext') as HTMLElement, full = root.textContent || '', at = full.indexOf(t);
+    const find = (target: number) => { const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); let p = 0, n: Node | null; while ((n = w.nextNode())) { const len = (n.textContent || '').length; if (target <= p + len) return {n: n!, o: target - p}; p += len; } return null; };
+    const a = find(at)!, b = find(at + t.length)!, r = document.createRange(); r.setStart(a.n, a.o); r.setEnd(b.n, b.o);
+    const rs = [...r.getClientRects()].filter(x => x.width > 2); const f = rs[0], l = rs[rs.length - 1];
+    return {x1: f.left + 1, y1: f.top + f.height / 2, x2: l.right - 1, y2: l.top + l.height / 2};
+  }, text);
+  await page.mouse.move(box.x1, box.y1); await page.mouse.down(); await page.mouse.move((box.x1 + box.x2) / 2, box.y2, {steps: 4}); await page.mouse.move(box.x2, box.y2, {steps: 4}); await page.mouse.up();
+}
+
+test.describe('the shared desk: notes', () => {
+  test.beforeEach(async ({page}) => { await signedIn(page); });
+
+  test('my note is saved with the revision I last saw, and the next save carries the new one', async ({page}) => {
+    const {live} = await openDesk(page);
+    await page.locator('#my-note').fill('Reversible = undone with no net change.');
+    await expect(page.locator('#note-saved')).toContainText('Saved · revision 1');
+    await page.locator('#my-note').fill('Reversible = undone with no net change. Irreversible = entropy up.');
+    await expect(page.locator('#note-saved')).toContainText('Saved · revision 2');
+    const puts = live.on('PUT', '/notes/mine');
+    expect(puts.map(c => c.body.expected_revision)).toEqual([0, 1]);
+    expect(puts[1].body.content).toContain('Irreversible');
+  });
+
+  test('a note changed somewhere else is never overwritten: it says so, keeps my text, and loads the latest on request', async ({page}) => {
+    const {live} = await openDesk(page, 'owner', {notes: [note('n-me', 'u1', 'Test User', 'Version two', 2)]});
+    await expect(page.locator('#my-note')).toHaveValue('Version two');
+    live.notes[0].revision = 5; live.notes[0].content = 'Written in another tab';
+    await page.locator('#my-note').fill('My newer words');
+    await expect(page.locator('#note-saved')).toContainText('Changed elsewhere');
+    await expect(page.locator('#my-note')).toHaveValue('My newer words');
+    await page.locator('[data-act="note-reload"]').click();
+    await expect(page.locator('#my-note')).toHaveValue('Written in another tab');
+    await expect(page.locator('#note-saved')).toContainText('revision 5');
+  });
+
+  test("everyone's notes are read-only; only the owner can delete one, after a confirmation", async ({page}) => {
+    const {live} = await openDesk(page, 'owner', {notes: [note('n1', 'u-asha', 'Asha Rao', 'Key formulas: dS = dQ/T.'), note('n2', 'u-priya', 'Priya Shah', 'Free expansion is irreversible.')]});
+    await tab(page, 'all');
+    await expect(notesPane(page).locator('.ncard')).toHaveCount(2);
+    await expect(notesPane(page).locator('.ro').first()).toContainText('Read-only');
+    await expect(notesPane(page).locator('textarea')).toHaveCount(0);
+    await notesPane(page).locator('[data-act="note-delete"]').first().click();
+    await expect(page.locator('#modal')).toContainText('Delete this note for everyone?');
+    await page.locator('#od-confirm').click();
+    await expect(notesPane(page).locator('.ncard')).toHaveCount(1);
+    expect(live.on('DELETE', '/notes/n1')).toHaveLength(1);
+  });
+
+  test('an editor cannot delete anyone’s note; a note from another member arrives live and a deleted one goes', async ({page}) => {
+    const {live} = await openDesk(page, 'editor', {notes: [note('n1', 'u-asha', 'Asha Rao', 'Key formulas.')]});
+    await tab(page, 'all');
+    await expect(notesPane(page).locator('[data-act="note-delete"]')).toHaveCount(0);
+    live.push({t: 'note', note: note('n9', 'u-priya', 'Priya Shah', 'Written just now.')});
+    await expect(notesPane(page).locator('.ncard', {hasText: 'Written just now.'})).toHaveCount(1);
+    live.push({t: 'note_deleted', id: 'n1'});
+    await expect(notesPane(page).locator('.ncard', {hasText: 'Key formulas.'})).toHaveCount(0);
+  });
+
+  test('revision history lists my revisions; restoring one saves it as a new revision', async ({page}) => {
+    const {live} = await openDesk(page, 'owner', {notes: [note('n-me', 'u1', 'Test User', 'Third text', 3)]});
+    await page.locator('[data-act="history"]').click();
+    await expect(page.locator('#drawer .rev')).toHaveCount(3);
+    await expect(page.locator('#drawer')).toContainText('Revision 3 · current');
+    await page.locator('#drawer [data-act="restore"][data-rev="2"]').click();
+    await expect(page.locator('#note-saved')).toContainText('revision 4');
+    expect(live.on('PUT', '/notes/mine').at(-1)!.body).toEqual({content: 'Earlier text 2', expected_revision: 3});
+  });
+
+  test('note text and names are shown as text, never HTML', async ({page}) => {
+    await openDesk(page, 'owner', {notes: [note('n1', 'u-asha', '<b>Asha</b>', '<img src=x onerror="window.__pwned=3">')]});
+    await tab(page, 'all');
+    await expect(notesPane(page).locator('.ncard')).toContainText('<img src=x onerror="window.__pwned=3">');
+    await expect(notesPane(page).locator('.ncard')).toContainText('<b>Asha</b>');
+    expect(await page.evaluate(() => (window as any).__pwned)).toBeUndefined();
+    expect(await notesPane(page).locator('img, b').count()).toBe(0);
+  });
+});
+
+test.describe('the shared desk: highlights', () => {
+  test.beforeEach(async ({page}) => { await signedIn(page); });
+
+  test('a real mouse drag with the highlighter on saves one highlight with the exact offsets; clicking it removes it', async ({page}) => {
+    const {live} = await openDesk(page);
+    await page.locator('[data-act="hl-tool"]').click();
+    await dragText(page, 'equilibrium states');
+    await expect(page.locator('.page .hl.mine')).toHaveText('equilibrium states');
+    const posts = live.on('POST', '/highlights');
+    expect(posts).toHaveLength(1);
+    const at = PAGE1.indexOf('equilibrium states');
+    expect(posts[0].body).toMatchObject({page_number: 1, quote: 'equilibrium states', page_char_start: at, page_char_end: at + 18, extraction_version: 'v1'});
+    expect(posts[0].body.client_id).toMatch(/^[A-Za-z0-9_-]{8,64}$/);
+    await page.locator('[data-act="hl-tool"]').click();
+    await page.locator('.page .hl.mine').click();
+    await expect(page.locator('.page .hl')).toHaveCount(0);
+    expect(live.on('DELETE', '/highlights/h1')).toHaveLength(1);
+  });
+
+  test('a drag across the line break keeps the exact characters, newline included', async ({page}) => {
+    const {live} = await openDesk(page);
+    await page.locator('[data-act="hl-tool"]').click();
+    await dragText(page, 'states.\nIrreversible');
+    await expect.poll(() => live.on('POST', '/highlights').length).toBe(1);
+    const body = live.on('POST', '/highlights')[0].body;
+    expect(body.quote).toBe('states.\nIrreversible');
+    expect(PAGE1.slice(body.page_char_start, body.page_char_end)).toBe(body.quote);
+  });
+
+  test('without the highlighter, selecting text saves nothing', async ({page}) => {
+    const {live} = await openDesk(page);
+    await dragText(page, 'equilibrium states');
+    await page.waitForTimeout(300);
+    expect(live.on('POST', '/highlights')).toHaveLength(0);
+  });
+
+  test('other members’ highlights show their author and come and go live; an editor cannot remove them, the owner can', async ({page}) => {
+    const {live} = await openDesk(page, 'editor', {highlights: [hl('hx', 'u-asha', 'Asha Rao', 'equilibrium states', PAGE1.indexOf('equilibrium states'))]});
+    await expect(page.locator('.page .hl')).toHaveText('equilibrium states');
+    await expect(page.locator('.page .hl')).toHaveAttribute('title', 'Asha Rao');
+    await page.locator('.page .hl').click();
+    await page.waitForTimeout(200);
+    expect(live.on('DELETE', '/highlights/hx')).toHaveLength(0);
+    live.push({t: 'highlight', highlight: hl('hy', 'u-priya', 'Priya Shah', 'generate entropy', PAGE1.indexOf('generate entropy'))});
+    await expect(page.locator('.page .hl', {hasText: 'generate entropy'})).toHaveCount(1);
+    live.push({t: 'highlight_deleted', id: 'hx'});
+    await expect(page.locator('.page .hl', {hasText: 'equilibrium states'})).toHaveCount(0);
+  });
+
+  test('the owner can remove anyone’s highlight', async ({page}) => {
+    const {live} = await openDesk(page, 'owner', {highlights: [hl('hx', 'u-asha', 'Asha Rao', 'equilibrium states', PAGE1.indexOf('equilibrium states'))]});
+    await page.locator('.page .hl').click();
+    await expect.poll(() => live.on('DELETE', '/highlights/hx').length).toBe(1);
+  });
+
+  test('a read-only member can highlight, sees everyone’s highlights, and still has no chat or notes requests', async ({page}) => {
+    const {live} = await openDesk(page, 'reader', {highlights: [hl('hx', 'u-asha', 'Asha Rao', 'generate entropy', PAGE1.indexOf('generate entropy'))]});
+    await expect(page.locator('.page .hl')).toHaveText('generate entropy');
+    await page.locator('[data-act="hl-tool"]').click();
+    await dragText(page, 'equilibrium states');
+    await expect(page.locator('.page .hl.mine')).toHaveText('equilibrium states');
+    await expect(page.locator('#notes [data-act="notes-tab"]')).toHaveCount(1);
+    expect(live.calls.filter(c => /\/(chat|notes)/.test(c.path))).toHaveLength(0);
+  });
+
+  test('the Highlights tab lists them with the author, goes to the page, and removes my own', async ({page}) => {
+    const {live} = await openDesk(page, 'owner', {highlights: [hl('hm', 'u1', 'Test User', 'The second law', 0, 2), hl('hx', 'u-asha', 'Asha Rao', 'equilibrium states', PAGE1.indexOf('equilibrium states'))]});
+    await tab(page, 'hls');
+    await expect(notesPane(page).locator('.ncard')).toHaveCount(2);
+    await expect(notesPane(page).locator('.ncard', {hasText: 'Your highlight'})).toContainText('Page 2');
+    await notesPane(page).locator('.ncard', {hasText: 'Your highlight'}).locator('[data-act="go-hl"]').click();
+    await expect(page.locator('.pager')).toContainText('2');
+    await notesPane(page).locator('.ncard', {hasText: 'Your highlight'}).locator('[data-act="hl-del"]').click();
+    await expect.poll(() => live.on('DELETE', '/highlights/hm').length).toBe(1);
+    await expect(notesPane(page).locator('.ncard')).toHaveCount(1);
+  });
+
+  test('a saved highlight whose text no longer matches the page is not painted', async ({page}) => {
+    await openDesk(page, 'owner', {highlights: [{...hl('hz', 'u-asha', 'Asha Rao', 'equilibrium states', PAGE1.indexOf('equilibrium states')), quote: 'something else entirely'}]});
+    await expect(page.locator('.page .hl')).toHaveCount(0);
+  });
+});

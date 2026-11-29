@@ -426,7 +426,7 @@
       }
       if (e.key === 'Escape' && OD.histOpen) { OD.histOpen = false; paintDrawer(); }
     };
-    root.onmouseup = () => setTimeout(onSelect, 0);
+    root.onmouseup = () => onSelect();
     root.ontouchend = () => setTimeout(onSelect, 50);
     root.onclick = e => {
       const hl = e.target.closest('.hl[data-hid]');
