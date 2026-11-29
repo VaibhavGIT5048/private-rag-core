@@ -59,3 +59,21 @@ test('the owner still sees an unnamed member by email', async ({page}) => {
   await enter(page, 'owner', 'Test Owner', 'team');
   await expect(page.locator('.mem-card[data-member="u-arjun"] .mem-who strong')).toHaveText('arjun@example.com');
 });
+
+for (const width of [390, 768, 1440]) {
+  test(`the name question never covers the file list: a file still opens at ${width}px`, async ({page}) => {
+    await page.setViewportSize({width, height: 900});
+    await enter(page, 'owner');
+    await expect(page.locator('[data-name-ask]')).toBeVisible();
+    await expect(page.locator('[data-citely-loader]')).toHaveCount(0);
+    const covered = await page.evaluate(() => {
+      const ask = document.querySelector('[data-name-ask]')!.getBoundingClientRect();
+      return [...document.querySelectorAll('.org-row, .lx-toolbar, [data-org-open]')].filter(el => {
+        const b = el.getBoundingClientRect(); return b.height > 0 && b.top < ask.bottom - 1 && b.bottom > ask.top + 1 && b.left < ask.right && b.right > ask.left;
+      }).map(el => el.className.toString());
+    });
+    expect(covered).toEqual([]);
+    await page.locator('[data-org-open="od1"]').first().click({timeout: 6000});
+    await expect(page.locator('.org-desk, .org-reader').first()).toBeVisible();
+  });
+}

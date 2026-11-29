@@ -235,8 +235,12 @@ html[data-motion=reduced] .rd .chat-buddy *{animation:none!important}
 .rd .qn-react-btn svg{width:14px;height:14px}.rd .qn-react-btn:hover{color:var(--text)}
 .rd .team-grid .mem-card:hover .qn-react-btn,.rd .qn-note:focus-within .qn-react-btn,.rd .qn-react-btn[aria-expanded=true]{opacity:1}
 @media (hover:none){.rd .qn-react-btn{opacity:1}}
-.rd .qn-palette{position:absolute;right:0;bottom:calc(100% + 4px);z-index:5;display:flex;gap:2px;padding:3px 5px;border:1px solid var(--rule);border-radius:999px;background:var(--raised);box-shadow:var(--shadow-med);animation:pop-in var(--dur-quick) var(--spring-quick) backwards;transform-origin:bottom right}
+.rd .qn-palette{position:absolute;right:38px;bottom:-18px;z-index:5;display:flex;gap:2px;padding:3px 5px;border:1px solid var(--rule);border-radius:999px;background:var(--raised);box-shadow:var(--shadow-med);animation:pop-in var(--dur-quick) var(--spring-quick) backwards;transform-origin:right center}
 .rd .qn-palette button{width:30px;height:30px;display:inline-flex;align-items:center;justify-content:center;border-radius:999px;transition:background var(--dur-highlight-out) var(--ease-move),transform var(--dur-quick) var(--spring-quick)}
 .rd .qn-palette button:hover{background:var(--hover);transform:translateY(-2px) scale(1.12)}.rd .qn-palette button[aria-pressed=true]{background:var(--hover)}
 .rd .qn-palette img{width:19px;height:19px}
 .rd .qn-bubble{padding-bottom:16px}
+.rd .org-intro{display:grid;gap:var(--s3);min-width:0}
+/* A page row never shrinks below its content: the library's file list sat in a row that could collapse to 2px on a phone and spill behind the rows above. */
+.rd .wbody{grid-auto-rows:max-content}
+@media (max-width:400px){.rd .qn-palette{padding:3px;gap:0}.rd .qn-palette button{width:28px}}

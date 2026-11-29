@@ -80,6 +80,10 @@ test('reactions are subtle, like WhatsApp: a floating row of six, and one small 
   await expect(row.locator('button')).toHaveCount(6);
   expect((await card.boundingBox())!.height).toBe(tall);                                 // the row floats: nothing is pushed down
   expect((await row.boundingBox())!.height).toBeLessThanOrEqual(40);
+  await expect.poll(async () => {                                                      // beside the smiley, on its line, not above the note
+    const r = (await row.boundingBox())!, s = (await card.locator('.qn-react-btn').boundingBox())!, own = (await card.boundingBox())!;
+    return [Math.abs(r.y + r.height / 2 - s.y - s.height / 2) <= 4, r.x + r.width <= s.x + 1, s.x - (r.x + r.width) <= 12, r.x >= own.x];
+  }).toEqual([true, true, true, true]);
   for (const image of await row.locator('img').all()) {
     expect((await image.boundingBox())!.width).toBeLessThanOrEqual(20);
     expect(await image.evaluate((i: HTMLImageElement) => i.naturalWidth)).toBeGreaterThan(0);
