@@ -210,8 +210,8 @@ test('an old ticket from before tickets expired is kept, and one older than 30 d
   await requestApi(page);
   await page.addInitScript(() => localStorage.setItem('citely.demoRequest', JSON.stringify({id: 'r1', token: 'tok-1', email: 'visitor@example.com', at: Date.now() - 31 * 86_400_000})));
   await page.goto('try-demo/');
-  await expect(page.getByRole('button', {name: 'Request demo access'})).toBeVisible();     // expired: back to the form
-  expect(await page.evaluate(() => localStorage.getItem('citely.demoRequest'))).toBeNull();
+  await expect(page.getByRole('button', {name: 'Request demo access'})).toBeVisible();     // the form shows first; the stored ticket is read once the page has loaded
+  await expect.poll(() => page.evaluate(() => localStorage.getItem('citely.demoRequest'))).toBeNull();   // expired: dropped
 });
 
 test('a success without ids shows "sent" and stores nothing to track', async ({page}) => {

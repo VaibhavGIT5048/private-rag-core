@@ -221,49 +221,39 @@ jobs:
             exit 1
           fi
 
-  frontend-checks:
-    name: Frontend typecheck + build
+  # The browser tests are split over four machines (Playwright's --shard), each building the site itself, so the slowest
+  # part of the pull request check runs a quarter at a time. The check named "Frontend typecheck + build" below stays the
+  # one the branch protection and the deploy wait for: it passes only when every shard and the unit and admin job did.
+  frontend-shards:
+    name: Frontend browser shard ${{ matrix.shard }}
     needs: changes
-    # Left out on a merge with nothing to check (see the backend gate).
     if: >-
-      always() && (github.event_name != 'push' || needs.changes.result != 'success'
-      || (needs.changes.outputs.frontend == 'true' && needs.changes.outputs.verified != 'true'))
+      needs.changes.result == 'success' && needs.changes.outputs.frontend == 'true'
+      && needs.changes.outputs.verified != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    env:
-      RUN: ${{ needs.changes.outputs.frontend == 'true' && needs.changes.outputs.verified != 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     defaults:
       run:
         working-directory: Citely-Modernist-Next-Final
     steps:
-      - name: Change detection and secret scan passed
-        if: needs.changes.result != 'success'
-        working-directory: .
-        run: echo "::error::Detect changes failed (see that job, e.g. a secret found)"; exit 1
-
-      - name: Nothing to check
-        if: env.RUN != 'true'
-        working-directory: .
-        run: echo "No frontend changes (or already checked on the pull request)"
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        if: env.RUN == 'true'
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
-        if: env.RUN == 'true'
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: Citely-Modernist-Next-Final/package-lock.json
 
-      - if: env.RUN == 'true'
-        run: npm ci
+      - run: npm ci
 
       # Next.js keeps its compiler cache here; restoring it makes the build incremental. A cache
       # hit never changes the output, only how much is recompiled. Keyed by the lockfile, with the
       # newest cache for the same lockfile as the fallback.
       - name: Restore the Next.js build cache
-        if: env.RUN == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: Citely-Modernist-Next-Final/.next/cache
@@ -274,21 +264,12 @@ jobs:
       # The test browser is downloaded once per Playwright version (the lockfile names it); the
       # install step below then only adds the system packages.
       - name: Restore the test browser
-        if: env.RUN == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('Citely-Modernist-Next-Final/package-lock.json') }}
 
-      - if: env.RUN == 'true'
-        run: npm test
-
-      - name: Typecheck
-        if: env.RUN == 'true'
-        run: npm run typecheck
-
       - name: Build static export
-        if: env.RUN == 'true'
         run: npm run build
         env:
           NEXT_PUBLIC_API_BASE_URL: http://127.0.0.1:8000
@@ -310,26 +291,71 @@ jobs:
       # download (the step normally takes about 25 seconds). A stalled connection must end and be
       # retried by apt itself, not by killing the install halfway, which leaves apt half-configured.
       - name: Make package downloads give up on a stalled connection and retry
-        if: env.RUN == 'true'
         run: |
           printf '%s\n' 'Acquire::http::Timeout "30";' 'Acquire::https::Timeout "30";' 'Acquire::Retries "5";' \
             | sudo tee /etc/apt/apt.conf.d/99ci-network >/dev/null
 
       - name: Install browser for citation tests
-        if: env.RUN == 'true'
         timeout-minutes: 10     # only a backstop: a hung step must end the job, never hold it for hours
         run: npx playwright install --with-deps chromium
 
-      - name: Citation and notes browser tests
-        if: env.RUN == 'true'
-        run: npm run test:browser
+      - name: Citation and notes browser tests (shard ${{ matrix.shard }} of 4)
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: npx playwright test --shard="$SHARD/4"
+
+  frontend-unit-admin:
+    name: Frontend unit tests, typecheck and admin console
+    needs: changes
+    if: >-
+      needs.changes.result == 'success' && needs.changes.outputs.frontend == 'true'
+      && needs.changes.outputs.verified != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: Citely-Modernist-Next-Final
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: Citely-Modernist-Next-Final/package-lock.json
+
+      - run: npm ci
+
+      # The test browser is downloaded once per Playwright version (the lockfile names it); the
+      # install step below then only adds the system packages.
+      - name: Restore the test browser
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('Citely-Modernist-Next-Final/package-lock.json') }}
+
+      - run: npm test
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      # The browser's system packages come from Ubuntu's mirror, which now and then stalls on a
+      # download (the step normally takes about 25 seconds). A stalled connection must end and be
+      # retried by apt itself, not by killing the install halfway, which leaves apt half-configured.
+      - name: Make package downloads give up on a stalled connection and retry
+        run: |
+          printf '%s\n' 'Acquire::http::Timeout "30";' 'Acquire::https::Timeout "30";' 'Acquire::Retries "5";' \
+            | sudo tee /etc/apt/apt.conf.d/99ci-network >/dev/null
+
+      - name: Install browser for citation tests
+        timeout-minutes: 10     # only a backstop: a hung step must end the job, never hold it for hours
+        run: npx playwright install --with-deps chromium
 
       - name: Admin console build, with its Content-Security-Policy
         # The admin site is the same code built a second time (deploy-frontend.yml). Its pages get a
         # policy with the hashes of their inline scripts; this build fails if one is not covered, and
         # the browser test opens every section and fails on any violation. Same out/ folder, so it
         # runs after the tests above. The two API addresses are answered by the test.
-        if: env.RUN == 'true'
         run: |
           npm run build
           npm run test:browser:admin
@@ -341,6 +367,37 @@ jobs:
           BASE_PATH: /dev
           NEXT_PUBLIC_NOINDEX: 'true'
           NEXT_PUBLIC_GOOGLE_CLIENT_ID: test-client
+
+  frontend-checks:
+    name: Frontend typecheck + build
+    needs: [changes, frontend-shards, frontend-unit-admin]
+    # Always report on PRs. On main this check may be left out only when there is nothing to check or the same tree already passed.
+    if: >-
+      always() && (github.event_name != 'push' || needs.changes.result != 'success'
+      || (needs.changes.outputs.frontend == 'true' && needs.changes.outputs.verified != 'true'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every frontend job
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          FRONTEND: ${{ needs.changes.outputs.frontend }}
+          VERIFIED: ${{ needs.changes.outputs.verified }}
+          SHARDS_RESULT: ${{ needs.frontend-shards.result }}
+          UNIT_RESULT: ${{ needs.frontend-unit-admin.result }}
+        run: |
+          if [ "$CHANGES_RESULT" != success ]; then
+            echo "::error::Detect changes did not succeed (see that job, e.g. a secret found)"
+            exit 1
+          fi
+          if [ "$FRONTEND" = false ] || [ "$VERIFIED" = true ]; then
+            echo "No frontend changes (or already checked on the pull request)"
+            exit 0
+          fi
+          if [ "$FRONTEND" != true ] || [ "$SHARDS_RESULT" != success ] || [ "$UNIT_RESULT" != success ]; then
+            echo "::error::Frontend jobs did not all succeed (browser shards: $SHARDS_RESULT, unit tests, typecheck and admin console: $UNIT_RESULT)"
+            exit 1
+          fi
 
   dependency-audit:
     # Known-vulnerable packages, Python and Node. A finding must be fixed or accepted in
