@@ -340,3 +340,8 @@ html[data-motion=reduced] .rd .chat-buddy[data-look=thinking] .cb-face svg,html[
 .rd .m.citely>.body>:not(.who){grid-column:1/-1;min-width:0;padding-left:0}
 .rd .m.citely .bubble{padding:0}
 .rd .m.citely>.body>.meta{margin-top:-2px}
+.rd .original-xlsx .xl-rownum .ag-cell-wrapper,.rd .original-xlsx .ag-cell.xl-rownum{overflow:visible}
+.rd .original-xlsx .xl-row-resize{position:absolute;left:0;right:0;bottom:0;height:6px;cursor:row-resize}
+.rd .original-xlsx .xl-row-resize:hover{background:color-mix(in srgb,var(--accent) 40%,transparent)}
+.rd .original-xlsx .ag-header-cell-resize{cursor:col-resize}
+.rd .original-xlsx .ag-header-cell-resize:hover{background:color-mix(in srgb,var(--accent) 40%,transparent)}

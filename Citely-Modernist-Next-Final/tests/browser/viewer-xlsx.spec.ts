@@ -94,6 +94,42 @@ test('sheet tabs look like tabs, sit below the grid, and the sheet fills the pan
   expect(frame.width).toBeGreaterThanOrEqual(pane.width - 40);
 });
 
+// Issue 21 (#44): read-only like a spreadsheet — resize columns and rows, select cells, copy them. No editing, no cut.
+const ready = async (page: Page, doc: string) => { await open(page, doc); await expect(page.locator('[data-citely-loader]')).toHaveCount(0); };
+const cellBox = async (page: Page, r: number, col: string) => (await grid(page).locator(`.ag-row[row-index="${r}"] .ag-cell[col-id="${col}"]`).first().boundingBox())!;
+const drag = async (page: Page, x: number, y: number, dx: number, dy: number) => { await page.mouse.move(x, y); await page.mouse.down(); await page.mouse.move(x + dx, y + dy, {steps: 6}); await page.mouse.up(); };
+
+test('a column edge can be dragged wider, and the width stays after switching sheets', async ({page}) => {
+  await setup(page); await ready(page, 'doc1');
+  const head = grid(page).locator('.ag-header-cell[col-id="c0"]'), before = (await head.boundingBox())!;
+  const handle = (await head.locator('.ag-header-cell-resize').boundingBox())!;
+  await drag(page, handle.x + handle.width / 2, handle.y + handle.height / 2, 90, 0);
+  await expect.poll(async () => Math.round((await head.boundingBox())!.width)).toBeGreaterThanOrEqual(Math.round(before.width) + 80);
+  await tab(page, 'Wide').click(); await tab(page, 'Summary').click();
+  await expect.poll(async () => Math.round((await head.boundingBox())!.width)).toBeGreaterThanOrEqual(Math.round(before.width) + 80);
+});
+
+test('a row number edge can be dragged taller', async ({page}) => {
+  await setup(page); await ready(page, 'doc1');
+  const before = (await cellBox(page, 1, 'c0')).height;
+  const handle = (await grid(page).locator('.ag-row[row-index="1"] .xl-row-resize').boundingBox())!;
+  await drag(page, handle.x + handle.width / 2, handle.y + handle.height / 2, 0, 40);
+  await expect.poll(async () => Math.round((await cellBox(page, 1, 'c0')).height)).toBeGreaterThanOrEqual(Math.round(before) + 34);
+});
+
+test('selected cells copy as tab-separated text, and cut changes nothing', async ({page, context}) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await setup(page); await ready(page, 'doc1');
+  const text = async (r: number, col: string) => (await grid(page).locator(`.ag-row[row-index="${r}"] .ag-cell[col-id="${col}"]`).first().innerText()).trim();
+  const want = `${await text(2, 'c0')}\t${await text(2, 'c1')}\n${await text(3, 'c0')}\t${await text(3, 'c1')}`;
+  const a = await cellBox(page, 2, 'c0'), b = await cellBox(page, 3, 'c1');
+  await drag(page, a.x + a.width / 2, a.y + a.height / 2, b.x + b.width / 2 - a.x - a.width / 2, b.y + b.height / 2 - a.y - a.height / 2);
+  await page.keyboard.press('ControlOrMeta+c');
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(want);
+  await page.keyboard.press('ControlOrMeta+x');
+  expect(`${await text(2, 'c0')}\t${await text(2, 'c1')}`).toBe(want.split('\n')[0]);
+});
+
 // The same blanket rule stripped dialog buttons (#51, #74): a primary button in a dialog must look like one.
 test('a dialog primary button keeps its button look', async ({page}) => {
   await setup(page);
