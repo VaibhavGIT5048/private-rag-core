@@ -8,7 +8,7 @@ from __future__ import annotations
 import time
 import unicodedata
 from datetime import datetime, timezone
-from typing import Literal
+from typing import Annotated, Literal
 
 import jwt
 import redis
@@ -34,7 +34,7 @@ DocId = Path(pattern=r"^[^\x00]{1,64}$")
 STATUS = {"name_invalid": 422, "email_invalid": 422, "bad_role": 422, "bad_action": 400, "not_approved": 403, "already_owner": 409,
           "already_member": 409, "already_invited": 409, "org_full": 409, "last_owner": 409, "closed": 404, "unavailable": 409,
           "not_found": 404, "too_many": 429, "used": 409, "revoked": 409, "expired": 410, "wrong_email": 403, "email_unverified": 403,
-          "not_allowed": 403, "not_closed": 409, "owns_organization": 409, "unlock_limit": 403, "id_reused": 409, "export_active": 409}
+          "not_allowed": 403, "not_closed": 409, "owns_organization": 409, "unlock_limit": 403, "id_reused": 409, "export_active": 409, "bad_recipients": 422}
 ROLE_LABEL = {"owner": "owner", "content_manager": "editor", "member": "reader"}
 LOCKS = ("list_documents", "upload", "delete_document", "organize", "manage_members", "manage_workspace", "view_activity", "ask", "leave_organization", "chat_read", "chat_post")
 OWNER_ONLY = {"manage_members": "Only the owner can do this.", "manage_workspace": "Only the owner can do this.",
@@ -86,6 +86,13 @@ class MessageBody(Body):
 class SharedNoteBody(Body):
     content: StrictStr = Field(max_length=20_000, pattern=r"^[^\x00]*$")
     expected_revision: int = Field(ge=0, le=2**63 - 1, strict=True)
+
+
+class QuickNoteBody(Body):
+    text: StrictStr = Field(max_length=120, pattern=r"^[^\x00]*$")
+    audience: Literal["everyone", "chosen"]
+    recipients: list[Annotated[StrictStr, Field(max_length=64)]] = Field(default_factory=list, max_length=50)
+    client_id: StrictStr = Field(pattern=r"^[A-Za-z0-9-]{8,64}$")
 
 
 class HighlightBoundingBox(BoundingBox):
@@ -304,8 +311,10 @@ def leave_organization(org_id: str = OrgId, current_user=Depends(get_current_use
 
 @router.get("/orgs/{org_id}/members", dependencies=[Depends(authorized_org("list_documents"))])
 def organization_members(org_id: str = OrgId, current_user=Depends(get_current_user)) -> dict:
-    out = {"members": [{"id": m["id"], "email": m["email"], "name": m["name"], "role": ROLE_LABEL[m["role"]], "joined_at": iso(m["joined_at"])} for m in db.org_members(org_id)]}
-    if authz.authorize(current_user["id"], "manage_members", tenant_id=org_id, record=False).allowed:       # the owner's extras
+    owner = authz.authorize(current_user["id"], "manage_members", tenant_id=org_id, record=False).allowed
+    out = {"members": [{"id": m["id"], **({"email": m["email"]} if owner else {}), "name": m["name"], "role": ROLE_LABEL[m["role"]],
+                        "joined_at": iso(m["joined_at"])} for m in db.org_members(org_id)]}
+    if owner:                                                                                              # the owner's extras
         out["invitations"] = [{**i, "created_at": iso(i["created_at"]), "expires_at": iso(i["expires_at"])} for i in db.org_invitations(org_id)]
         out["seats"] = db.org_seats(org_id)
     return out
@@ -394,6 +403,9 @@ def _documents(org_id: str, with_activity: bool) -> dict:
 def library(org_id: str = OrgId, current_user=Depends(get_current_user)) -> dict:
     owner = authz.authorize(current_user["id"], "view_activity", tenant_id=org_id, record=False).allowed
     body = _documents(org_id, owner)                    # last viewed goes to the owner only
+    if not owner:                                       # members' email addresses are the owner's to see
+        for item in body["documents"]:
+            item["uploaded_by"]["email"] = None      # the field stays, empty: the shape is the same for everyone
     notice = db.org_inactivity_notice(org_id, time.time())
     if notice:                                          # every member sees the warning; only the owner gets Keep, Export and Delete now
         body["inactivity"] = {"deadline": datetime.fromtimestamp(notice["deadline"], timezone.utc).isoformat(), "controls": owner}
@@ -451,6 +463,83 @@ def document_live_ticket(request: Request, org_id: str = OrgId, doc_id: str = Do
     return JSONResponse(content={"ticket": ticket, "expires_in": org_live.TICKET_SECONDS},
                         headers={"Cache-Control": "no-store"})
 
+
+
+# ---- quick notes (P8): any active member of the organization; who may see which note is decided in db._visible_quick_note ----
+NoteId = Annotated[str, Path(pattern=r"^[0-9a-fA-F-]{36}$")]
+
+
+def _quick(note: dict) -> dict:
+    return {**note, "created_at": iso(note["created_at"]), "expires_at": iso(note["expires_at"])}
+
+
+# A note is plain text a teammate reads. Refused, never quietly stripped: control and line-break characters and every invisible
+# format character (direction overrides and isolates among them), except the zero-width joiner and the emoji tag characters that
+# build emoji such as families and flags. A note with nothing visible in it is empty.
+_EMOJI_FORMAT = {0x200D, *range(0xE0020, 0xE0080)}
+
+
+def quick_note_problem(text: str) -> str | None:
+    if any(unicodedata.category(c) in ("Cc", "Zl", "Zp") or (unicodedata.category(c) == "Cf" and ord(c) not in _EMOJI_FORMAT) for c in text):
+        return "Use plain text: hidden or direction-changing characters are not allowed."
+    if not any(not c.isspace() and unicodedata.category(c) not in ("Cf", "Mn") for c in text):
+        return "Write something first."
+    return None
+
+
+@router.get("/orgs/{org_id}/quick-notes", dependencies=[Depends(authorized_org("list_documents"))])
+def quick_notes(org_id: str = OrgId, current_user=Depends(get_current_user)):
+    if (slow := too_fast("120/minute", "org-quick-note-read", current_user["id"])) is not None:   # two tabs polling and on focus stay far below
+        return slow
+    try:
+        return {"notes": [_quick(n) for n in db.org_quick_notes(org_id, current_user["id"])]}
+    except db.OrgError as error:
+        return refuse(error)
+
+
+@router.put("/orgs/{org_id}/quick-notes/mine", dependencies=[Depends(authorized_org("list_documents"))])
+def post_quick_note(body: QuickNoteBody, org_id: str = OrgId, current_user=Depends(get_current_user)):
+    text = body.text.strip()
+    if (problem := quick_note_problem(text)) is not None:
+        return JSONResponse(status_code=422, content={"detail": problem, "code": "empty" if problem.startswith("Write") else "not_plain"})
+    if (slow := too_fast("10/minute", "org-quick-note", current_user["id"])) is not None:
+        return slow
+    try:
+        return {"note": _quick(db.org_quick_post(org_id, current_user["id"], body.client_id, text, body.audience, body.recipients))}
+    except db.OrgError as error:
+        return refuse(error)
+
+
+@router.delete("/orgs/{org_id}/quick-notes/{note_id}", dependencies=[Depends(authorized_org("list_documents"))])
+def delete_quick_note(note_id: NoteId, org_id: str = OrgId, current_user=Depends(get_current_user)):
+    if (slow := too_fast("20/minute", "org-quick-note-delete", current_user["id"])) is not None:
+        return slow
+    try:
+        db.org_quick_delete(org_id, current_user["id"], note_id)
+    except db.OrgError as error:
+        return refuse(error)
+    return {"deleted": True}
+
+
+def _react(org_id: str, note_id: str, emoji: str, actor: str, on: bool):
+    if emoji not in db.QUICK_REACTIONS:
+        return JSONResponse(status_code=422, content={"detail": "That reaction is not available.", "code": "bad_reaction"})
+    if (slow := too_fast("60/minute", "org-quick-reaction", actor)) is not None:
+        return slow
+    try:
+        return {"reactions": db.org_quick_react(org_id, actor, note_id, emoji, on)}
+    except db.OrgError as error:
+        return refuse(error)
+
+
+@router.put("/orgs/{org_id}/quick-notes/{note_id}/reactions/{emoji}", dependencies=[Depends(authorized_org("list_documents"))])
+def add_quick_reaction(note_id: NoteId, emoji: Annotated[str, Path(max_length=32)], org_id: str = OrgId, current_user=Depends(get_current_user)):
+    return _react(org_id, note_id, emoji, current_user["id"], True)
+
+
+@router.delete("/orgs/{org_id}/quick-notes/{note_id}/reactions/{emoji}", dependencies=[Depends(authorized_org("list_documents"))])
+def remove_quick_reaction(note_id: NoteId, emoji: Annotated[str, Path(max_length=32)], org_id: str = OrgId, current_user=Depends(get_current_user)):
+    return _react(org_id, note_id, emoji, current_user["id"], False)
 
 
 @router.get("/orgs/{org_id}/documents/{doc_id}/highlights", dependencies=[Depends(authorized_org("read_document"))])

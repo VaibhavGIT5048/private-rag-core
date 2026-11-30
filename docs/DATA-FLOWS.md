@@ -155,6 +155,8 @@ PostgreSQL, one database per environment on the VM. Every row below is keyed by 
 | `annotations` | Highlights anchored in a document |
 | `notes` | Each conversation's notes |
 | `note_revisions` | Earlier versions of notes |
+| `org_quick_notes` | A member's short status note in one organization (up to 120 characters, who it is for, when it expires, at most 24 hours). One per member; a new one replaces it; deleted with the membership or the organization (keyed by author and organization) |
+| `org_quick_note_reactions` | Which of the fixed reactions each member put on a quick note |
 | `user_state` | Workspace state: folders, conversations, settings |
 | `storage_ledger` | Bytes each owner has stored |
 | `storage_reservations` | Bytes held for uploads in progress |

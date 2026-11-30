@@ -67,6 +67,7 @@
       case 'note': return noteOk(f.note);
       case 'presence': return Array.isArray(f.users) && f.users.every(idName);
       case 'typing': return idName(f.user);
+      case 'role': return ['owner', 'editor', 'reader'].includes(f.role);
       default: return false;
     }
   }
@@ -101,6 +102,7 @@
         case 'note_deleted': on.note_deleted?.(frame.id); break;
         case 'presence': on.presence?.(frame.users); break;
         case 'typing': on.typing?.(frame); break;
+        case 'role': on.role?.(frame.role); break;
         default: break;
       }
     }

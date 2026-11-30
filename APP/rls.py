@@ -66,6 +66,9 @@ GATED = {
     # Who opened which organization file: the owner reads it through a named function; a request never does.
     "document_views": "false",
     "org_warning_outbox": "false",
+    # Quick notes (P8): who may see one depends on its audience, decided in one place (db._visible_quick_note); requests never read.
+    "org_quick_notes": "false",
+    "org_quick_note_reactions": "false",
     "org_exports": f"owner_id = {_ACTING} AND owner_id = current_setting('app.tenant_id', true)",
     "org_highlights": (
         "tenant_id = current_setting('app.tenant_id', true) AND "

@@ -30,7 +30,6 @@
 .rd .org-library-history .org-forward svg{transform:rotate(180deg)}
 .rd .org-library-history .icon-button{width:28px;height:28px;border-radius:var(--r-el);display:inline-flex;align-items:center;justify-content:center;color:var(--muted)}
 .rd .org-library-history .icon-button:disabled{opacity:.35;cursor:default}
-
 /* wrappers the existing code adds around what the design draws as siblings: they pass through */
 .rd .ovw,.rd .lx-files,.rd .org-page,.rd .org-library-page,.rd .lx-ov{display:contents}
 .rd .wbody{display:grid;gap:20px;align-content:start}
@@ -77,11 +76,9 @@
 .rd .ov .cont.original-continue-card{text-align:left;color:inherit;width:100%}
 .rd .meters.two{grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr))}
 .rd .ibtn.icon-button{width:var(--h-sm);height:var(--h-sm)}
-
 /* legacy .lx-search svg is absolutely placed; the design lays the icon out in the flex row */
 .rd .tools .search svg{position:static;left:auto;width:16px;height:16px;color:var(--muted)}
 .rd .acct{text-align:left;width:100%}
-
 [data-motion=reduced] *,[data-motion=reduced] *::before,[data-motion=reduced] *::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}
 .rd .settings-page .tabs{margin-bottom:16px}
 .rd .original-content>.whead{margin-bottom:22px}
@@ -91,7 +88,7 @@
 .rd .set-main .org-page .inline .input{flex:1 1 0;min-width:0}
 @media(max-width:760px){.rd.shell{grid-template-columns:minmax(0,1fr)}.rd.shell:not(.side-collapsed) .side{display:flex;position:fixed;inset:0 auto 0 0;width:260px;max-width:86vw;height:100dvh;z-index:30;overflow-y:auto;box-shadow:0 0 0 100vmax rgba(0,0,0,.28)}}
 /* Dialogs: the design's dialog frame on the native <dialog id="modal"> (tokens come from the rd class on the dialog itself) */
-dialog.rd{background:var(--raised);color:var(--text);border:0;border-radius:var(--r-page);box-shadow:var(--shadow-high);padding:var(--s6);width:min(480px,calc(100% - 32px));max-width:none;max-height:calc(100dvh - 48px)}
+dialog.rd{box-sizing:border-box;position:fixed;inset:0;margin:auto;height:fit-content;overflow:auto;background:var(--raised);color:var(--text);border:0;border-radius:var(--r-page);box-shadow:var(--shadow-high);padding:var(--s6);width:min(480px,calc(100% - 32px));max-width:none;max-height:calc(100dvh - 48px)}
 dialog.rd.wide{width:min(760px,calc(100% - 32px))}
 dialog.rd::backdrop{background:var(--scrim);backdrop-filter:none}
 dialog.rd .dhead{display:flex;justify-content:space-between;align-items:flex-start;gap:var(--s3);margin-bottom:var(--s3)}
@@ -117,7 +114,6 @@ dialog.rd .dz label.btn{cursor:pointer}
 .rd.org-desk .notes-tabs button{white-space:nowrap;padding-inline:var(--s3)}
 /* a field with its button (invite, rename, profile name): its grid column may shrink, so the row wraps on a phone instead of running past the edge */
 .rd form.field{grid-template-columns:minmax(0,1fr)}
-
 /* The personal desk in the saved design's structure: it fills the window; the document viewers keep their own (legacy) look inside the canvas */
 .rd.desk.pdesk{height:100dvh;min-height:0;width:100%}
 .rd.pdesk .canvas{align-items:stretch;padding:0;overflow:hidden}
@@ -147,10 +143,150 @@ dialog.rd .dz label.btn{cursor:pointer}
 .rd.pdesk .q-why.exhausted{color:var(--red)}
 .rd.pdesk .dx-pop[hidden]{display:none}
 .rd.pdesk .crow .send{margin-left:auto}
-
 @media (max-width:767px){.rd.desk.pdesk{grid-template-rows:auto minmax(0,1fr);height:100dvh}}
 .rd.pdesk .msgs,.rd.pdesk #paper-viewport{position:relative}
 .rd.pdesk .dx-evidence-preview{pointer-events:none;top:auto;bottom:calc(100% + 6px)}
 .rd.pdesk .msgs,.rd.pdesk #paper-viewport{scroll-behavior:auto}
 @media (min-width:768px) and (max-width:1100px){.rd.pdesk .chat{width:300px}.rd.pdesk .notes{width:260px}}
 @media (min-width:768px) and (max-width:1100px){.rd.pdesk .topbar .crumb,.rd.pdesk .topbar .crumb-sep{display:none}.rd.pdesk .topbar .doc-title{min-width:0;flex:1 1 0}}
+/* Settings, Billing (P1): the design's labelled rows hold the plan tags, the meter cards and the limits list. */
+.rd .plan-line{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+@media (min-width:1101px){.rd .plan-line .btn{margin-left:auto}}
+/* Below a wide desktop the Billing rows stack, so the cards and the limits list get the panel's whole width. */
+@media (max-width:1100px){.rd .settings-page .form-row:has(.plan-line,.allow,.plan-limits){grid-template-columns:minmax(0,1fr);gap:10px}}
+.rd .plan-limits .lrow strong{text-align:right}
+.rd ul.meters{list-style:none;margin:0;padding:0}
+/* The Team page (P7): a card for each member and pending invitation. */
+.rd .team-page{display:grid;gap:var(--s4);grid-template-columns:minmax(0,1fr)}
+.rd .team-counts{margin:0;font-weight:700}.rd .team-role,.rd .team-alone{margin:0;font-size:13px;color:var(--muted)}
+.rd .team-grid{display:grid;gap:var(--s3);grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr))}
+.rd .team-grid .mem-card{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px 12px;align-items:start;padding:var(--s4);border:1px solid var(--rule);border-radius:var(--r-box);background:var(--raised)}
+.rd .team-grid .mem-card .t{display:grid;gap:2px;min-width:0;overflow-wrap:anywhere}.rd .team-grid .mem-card small{color:var(--muted);font-size:12px}
+.rd .team-grid .mem-card.pending{border-style:dashed}
+.rd .team-grid .mem-acts{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+/* The sidebar's edge handle (P3, desktop): a strip on the sidebar's edge; the control shows on hover or keyboard focus. The phone
+   keeps its top bar button, and a touch screen (no hover) always shows the handle. */
+.rd .side-edge{position:absolute;top:0;bottom:0;left:229px;width:22px;z-index:25;display:flex;align-items:center;justify-content:center}
+.rd.shell.side-collapsed .side-edge{left:0;justify-content:flex-start}
+.rd .side-handle{width:22px;height:52px;display:flex;align-items:center;justify-content:center;border:1px solid var(--rule);border-radius:10px;background:var(--raised);color:var(--muted);box-shadow:var(--shadow-med);opacity:0;transition:opacity var(--dur-state) var(--ease-move)}
+.rd .side-edge:hover .side-handle,.rd .side:hover+.side-edge .side-handle,.rd .side-handle:focus-visible{opacity:1}
+.rd .side-handle:hover{color:var(--text)}
+@media (hover:none){.rd .side-handle{opacity:1}}
+@media (min-width:761px){.rd.shell{position:relative}.rd.shell .wtop .lx-side-toggle{display:none}}
+@media (max-width:760px){.rd .side-edge{display:none}}
+/* The chat buddy (P2, made lively on 2026-11-30): a white face on a round tile beside the answer. Faces and lines take turns in
+   CSS only; each mood has its own tile colour and badge so it reads at a glance; hovering shows a short line. */
+.rd .m .av.chat-buddy,.rd .message-meta .av.chat-buddy{position:relative;width:38px;height:38px;background:transparent;overflow:visible;flex:none;align-self:flex-start}
+.rd .m.citely .av.chat-buddy{margin-top:16px}
+.rd .tmenu .av.chat-buddy{width:28px;height:28px;margin:0}
+.rd .chat-buddy .cb-face{position:absolute;inset:0;border-radius:999px;background:var(--fill);overflow:hidden;transition:transform var(--dur-quick) var(--spring-quick)}
+.rd .av.chat-buddy .cb-face svg{position:absolute;inset:0;width:100%;height:100%}
+.rd .chat-buddy[data-look=sad] .cb-face{background:var(--amber)}
+.rd .chat-buddy .cb-badge{position:absolute;right:-4px;bottom:-3px;width:17px;height:17px;display:flex;align-items:center;justify-content:center;border-radius:999px;background:var(--raised);color:var(--text);box-shadow:var(--shadow-low)}
+.rd .av.chat-buddy .cb-badge svg{width:11px;height:11px}
+.rd .chat-buddy .cb-say{position:absolute;left:-2px;bottom:calc(100% + 6px);z-index:6;width:max-content;max-width:220px;padding:6px 10px;border:1px solid var(--rule);border-radius:12px 12px 12px 4px;background:var(--raised);color:var(--text);box-shadow:var(--shadow-med);font-size:12px;font-weight:600;line-height:1.35;letter-spacing:0;text-align:left;white-space:normal;opacity:0;pointer-events:none;transform:translateY(4px) scale(.94);transform-origin:bottom left;transition:opacity var(--dur-state) var(--ease-move),transform var(--dur-quick) var(--spring-quick)}
+.rd .chat-buddy:hover .cb-say{opacity:1;transform:none}
+.rd .chat-buddy:hover .cb-face{transform:rotate(-8deg) scale(1.1)}
+/* thinking: the tile bobs, three faces take turns, the glass searches round, and the lines change */
+.rd .chat-buddy[data-look=thinking] .cb-face{animation:cb-bob 1.5s var(--ease-move) infinite}
+.rd .chat-buddy[data-look=thinking] .cb-face svg{opacity:0;animation:cb-turn3 4.8s linear infinite}
+.rd .chat-buddy[data-look=thinking] .cb-face svg:nth-child(2){animation-delay:1.6s}.rd .chat-buddy[data-look=thinking] .cb-face svg:nth-child(3){animation-delay:3.2s}
+.rd .chat-buddy .cb-badge[data-badge=search] svg{animation:cb-search 1.8s var(--ease-move) infinite}
+.rd .cb-quips{display:grid;flex-basis:100%;font-size:12px;color:var(--muted);margin-top:2px}
+.rd .cb-quips span{grid-area:1/1;opacity:0;animation:cb-turn4 9.6s linear infinite}
+.rd .cb-quips span:nth-child(2){animation-delay:2.4s}.rd .cb-quips span:nth-child(3){animation-delay:4.8s}.rd .cb-quips span:nth-child(4){animation-delay:7.2s}
+.rd .message-thinking .message-body{flex-wrap:wrap}
+/* happy lands with a little jump and a twinkle; sad sags */
+.rd .chat-buddy[data-look=happy] .cb-face{animation:cb-jump .8s var(--ease-move) backwards}
+.rd .chat-buddy .cb-badge[data-badge=sparkle]{color:var(--accent)}
+.rd .chat-buddy .cb-badge[data-badge=sparkle] svg{animation:cb-twinkle 2.2s var(--ease-move) infinite}
+.rd .chat-buddy[data-look=sad] .cb-face{animation:cb-sag .9s var(--ease-move) backwards}
+@keyframes cb-turn3{0%,30%{opacity:1}34%,96%{opacity:0}100%{opacity:1}}
+@keyframes cb-turn4{0%{opacity:0;transform:translateY(5px)}3%,22%{opacity:1;transform:none}25%,100%{opacity:0;transform:translateY(-5px)}}
+@keyframes cb-bob{0%,100%{transform:translateY(0) rotate(0)}25%{transform:translateY(-3px) rotate(-6deg)}75%{transform:translateY(-1px) rotate(6deg)}}
+@keyframes cb-search{0%,100%{transform:translate(0,0) rotate(0)}33%{transform:translate(1.5px,-1.5px) rotate(18deg)}66%{transform:translate(-1.5px,1px) rotate(-18deg)}}
+@keyframes cb-jump{0%{transform:scale(.7)}35%{transform:translateY(-7px) scale(1.08)}60%{transform:translateY(0) scale(.96,1.04)}80%{transform:translateY(-2px)}100%{transform:none}}
+@keyframes cb-twinkle{0%,100%{transform:scale(1) rotate(0)}50%{transform:scale(1.3) rotate(45deg)}}
+@keyframes cb-sag{0%{transform:none}40%{transform:translateY(3px) scale(1.05,.9)}70%{transform:rotate(-6deg)}100%{transform:none}}
+.rd .m.citely .body{max-width:calc(100% - 46px)}
+.rd .m.message-thinking{margin:0;padding:0;border:0}
+/* reduced motion: one face, one line, nothing moves */
+html[data-motion=reduced] .rd .chat-buddy *,html[data-motion=reduced] .rd .cb-quips span{animation:none!important;transition:none!important}
+html[data-motion=reduced] .rd .chat-buddy .cb-face svg:not(:first-child),html[data-motion=reduced] .rd .cb-quips span:not(:first-child){display:none}
+html[data-motion=reduced] .rd .chat-buddy[data-look=thinking] .cb-face svg,html[data-motion=reduced] .rd .cb-quips span{opacity:1}
+@media (prefers-reduced-motion:reduce){.rd .chat-buddy *,.rd .cb-quips span{animation:none!important;transition:none!important}.rd .chat-buddy .cb-face svg:not(:first-child),.rd .cb-quips span:not(:first-child){display:none}.rd .chat-buddy[data-look=thinking] .cb-face svg,.rd .cb-quips span{opacity:1}}
+/* Answers (P9): both desks draw the same markdown. A table keeps natural columns and whole words and scrolls inside its own box. */
+.rd .bubble.md p{margin:0 0 .6em}.rd .bubble.md p:last-child{margin:0}
+.rd .bubble.md ul,.rd .bubble.md ol{margin:.3em 0 .6em;padding-left:1.3em}.rd .bubble.md ul{list-style:disc}.rd .bubble.md ol{list-style:decimal}.rd .bubble.md ol[type=a]{list-style:lower-alpha}.rd .bubble.md ol[type=i]{list-style:lower-roman}
+.rd .bubble.md h4{margin:.7em 0 .35em;font-size:14.5px}
+.rd .m.citely .body:has(.md-table){align-self:stretch;max-width:100%;flex:1 1 0}
+.rd .bubble .md-table{max-width:100%;max-height:min(60vh,460px);overflow:auto;margin:.5em 0;border:1px solid var(--rule);border-radius:var(--r-inner)}
+.rd .bubble .md-table table{width:max-content;min-width:100%;border-collapse:separate;border-spacing:0;font-size:13px;line-height:1.45;overflow-wrap:normal;word-break:normal}
+.rd .bubble .md-table th,.rd .bubble .md-table td{min-width:6ch;max-width:28ch;padding:7px 10px;text-align:left;vertical-align:top;overflow-wrap:normal;word-break:normal;white-space:normal;hyphens:manual;border-bottom:1px solid var(--rule);border-right:1px solid var(--rule)}
+.rd .bubble .md-table tr>:last-child{border-right:0}.rd .bubble .md-table tbody tr:last-child td{border-bottom:0}
+.rd .bubble .md-table thead th{position:sticky;top:0;z-index:1;background:var(--raised);font-weight:700}
+.rd .bubble .md-cut{font-size:12px;color:var(--muted)}
+.rd ul.meters .meter{align-content:start}
+.rd .meter-head strong small{font-size:13px;font-weight:500;letter-spacing:0;color:var(--muted)}
+.rd .meter.is-warn .bar i{background:var(--amber)}
+.rd .meter.is-full .bar i{background:var(--red)}
+.rd .allow-hint{display:flex;align-items:flex-start;gap:6px;margin:0;font-size:12px;line-height:1.45;color:var(--amber)}
+.rd .is-full .allow-hint{color:var(--red)}
+.rd .allow-hint .i{flex:none;margin-top:1px}
+.rd .allow-banner{align-items:center;flex-wrap:wrap;margin-bottom:var(--s3)}
+.rd .allow-banner .btn{margin-left:auto}
+.rd .allow .tag-last{margin-bottom:var(--s3)}
+.rd .allow-skel .skel.big{height:22px;width:40%}
+.rd .team-page .org-inline{flex-wrap:nowrap}.rd .team-page .org-inline>.input{flex:1 1 0;min-width:0}.rd .team-page .org-inline input{width:100%;min-width:0}
+@media (max-width:500px){.rd .team-page .org-inline .btn{padding:0 10px;font-size:12.5px;white-space:nowrap}.rd .team-page .org-inline .btn .i{display:none}.rd .team-page .org-inline .rolesel{max-width:96px}}
+/* Owner decision b: the question for a name, on the library and the Team page. */
+.rd .name-ask{align-items:flex-start}.rd .name-ask .t{display:grid;gap:6px;flex:1;min-width:0}.rd .name-ask small{color:var(--muted);font-size:12.5px}.rd .name-ask .org-inline{flex-wrap:wrap}.rd .name-ask .input{flex:1 1 200px}
+.rd .org-page .name-ask,.rd .lx-main>.original-content .name-ask{margin:var(--s3) 0}
+/* Team card motion (owner, 2026-11-30): the design's card pattern (.fcard). Cards rise in one after another on arrival, lift on hover
+   or keyboard focus, and the details rows arrive in turn. The global reduced-motion plan keeps them still (mouse) or fades (touch). */
+.rd .team-grid .mem-card{transition:transform var(--dur-state) var(--ease-move),box-shadow var(--dur-state) var(--ease-move),border-color var(--dur-state) var(--ease-move)}
+.rd .team-grid .mem-card.enter{animation:row-in .55s var(--ease-row) backwards;animation-delay:calc(var(--i,0)*55ms)}
+.rd .team-grid .mem-card:hover,.rd .team-grid .mem-card:focus-within{transform:translateY(-2px);box-shadow:var(--shadow-med)}
+.rd .team-grid .mem-card:active{transform:translateY(-1px) scale(.995);transition-duration:var(--dur-flash)}
+.rd .person-panel .lrow{animation:row-in .4s var(--ease-row) both;animation-delay:calc(60ms + var(--i,0)*40ms)}
+@media (prefers-reduced-motion:reduce) and (pointer:coarse){.rd .team-grid .mem-card.enter,.rd .person-panel .lrow{animation-name:fade-only!important}.rd .team-grid .mem-card:hover,.rd .team-grid .mem-card:focus-within{transform:none}}
+/* Quick notes (P8): the compose card, the note on a member's card with its reactions, and the dot in the desk's presence list. */
+.rd .qn-compose{display:grid;gap:10px}.rd .qn-compose .qn-hint{margin:0;font-size:12.5px;color:var(--muted)}.rd .qn-compose .qn-failed{margin:0;font-size:13px;color:var(--red)}
+.rd .qn-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.rd .qn-row .input{flex:1 1 220px;min-width:0;height:var(--h-md)}.rd .qn-row .input input{width:100%}.rd .qn-count{font-size:11.5px;color:var(--muted);font-variant-numeric:tabular-nums}.rd .qn-row .btn{margin-left:auto}
+.rd .qn-people{border:1px solid var(--rule);border-radius:var(--r-box);padding:8px 12px;display:flex;flex-wrap:wrap;gap:6px 16px;margin:0}.rd .qn-people legend{font-size:12px;color:var(--muted);padding:0 4px}.rd .qn-people label{display:inline-flex;gap:6px;align-items:center;font-size:13px}.rd .qn-compose .form-error:empty{display:none}
+.rd .qn-slot{grid-column:1/-1;min-width:0}.rd .qn-slot:empty{display:none}
+.rd .qn-meta{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:11.5px;color:var(--muted)}.rd .qn-meta .link{margin-left:auto}
+.rd .qn-who{position:relative;display:inline-flex;margin-left:-6px}.rd .av-group .qn-who .av{margin-left:0}.rd .qn-who .qn-dot{position:absolute;top:-2px;right:-2px;width:9px;height:9px;border-radius:999px;background:var(--fill);box-shadow:0 0 0 2px var(--col)}
+.rd .team-grid .mem-card{align-content:start}
+.rd .qn-note{position:relative;transition:margin var(--dur-state) var(--ease-move)}.rd .qn-note.enter{animation:msg-in var(--dur-enter) var(--ease-entrance) backwards}.rd .qn-note.reacted{margin-bottom:12px}
+.rd .qn-bubble{position:relative;display:grid;gap:6px;padding:10px 12px;border-radius:var(--r-box);background:var(--tint)}.rd .qn-text{margin:0;font-size:13.5px;line-height:1.45;overflow-wrap:anywhere}
+.rd .qn-pill{position:absolute;left:10px;bottom:-11px;display:inline-flex;align-items:center;gap:2px;height:22px;padding:0 6px;border:1px solid var(--rule);border-radius:999px;background:var(--raised);box-shadow:var(--shadow-low);font-size:11px;font-weight:600;color:var(--muted);animation:pop-in var(--dur-quick) var(--spring-quick) backwards;transition:transform var(--dur-quick) var(--spring-quick)}
+.rd .qn-pill span{margin-left:2px;font-variant-numeric:tabular-nums}.rd .qn-pill.mine{border-color:color-mix(in srgb,var(--fill) 45%,var(--rule))}.rd .qn-pill:active{transform:scale(.94)}
+.rd .qn-pill img{width:13px;height:13px;flex:none}
+.rd .qn-react-btn{position:absolute;right:8px;bottom:-11px;width:24px;height:24px;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--rule);border-radius:999px;background:var(--raised);color:var(--muted);box-shadow:var(--shadow-low);opacity:0;transition:opacity var(--dur-state) var(--ease-move),color var(--dur-state) var(--ease-move)}
+.rd .qn-react-btn svg{width:14px;height:14px}.rd .qn-react-btn:hover{color:var(--text)}
+.rd .team-grid .mem-card:hover .qn-react-btn,.rd .qn-note:focus-within .qn-react-btn,.rd .qn-react-btn[aria-expanded=true]{opacity:1}
+@media (hover:none){.rd .qn-react-btn{opacity:1}}
+.rd .qn-palette{position:absolute;right:38px;bottom:-18px;z-index:5;display:flex;gap:2px;padding:3px 5px;border:1px solid var(--rule);border-radius:999px;background:var(--raised);box-shadow:var(--shadow-med);animation:pop-in var(--dur-quick) var(--spring-quick) backwards;transform-origin:right center}
+.rd .qn-palette button{width:30px;height:30px;display:inline-flex;align-items:center;justify-content:center;border-radius:999px;transition:background var(--dur-highlight-out) var(--ease-move),transform var(--dur-quick) var(--spring-quick)}
+.rd .qn-palette button:hover{background:var(--hover);transform:translateY(-2px) scale(1.12)}.rd .qn-palette button[aria-pressed=true]{background:var(--hover)}
+.rd .qn-palette img{width:19px;height:19px}
+.rd .qn-bubble{padding-bottom:16px}
+.rd .org-intro{display:grid;gap:var(--s3);min-width:0}
+/* A page row never shrinks below its content: the library's file list sat in a row that could collapse to 2px on a phone and spill behind the rows above. */
+.rd .wbody{grid-auto-rows:max-content}
+@media (max-width:400px){.rd .qn-palette{padding:3px;gap:0}.rd .qn-palette button{width:28px}}
+.rd .qn-palette.closing{animation:qn-leave var(--dur-exit) var(--ease-exit) forwards;pointer-events:none}
+@keyframes qn-leave{to{opacity:0;transform:scale(.9)}}
+/* A card that animates in and also lifts on hover keeps its entrance's start only before it plays: an entrance that held its end
+   state ("both") overrode the hover transform, so these cards never lifted. */
+.rd .fcard,.rd .gcard,.rd .av-tile{animation-fill-mode:backwards}
+/* Improvement D, scroll shadows: a soft shadow sits on each edge of a table's box (fixed to the box); a cover the colour of the
+   bubble travels with the table and hides the shadow on any side with nothing more to see. So the shadow shows exactly where you
+   can scroll, with no script. The sticky header row has its own background, so the shadow shows from the first body row down. */
+.rd .bubble .md-table{background:
+  linear-gradient(to right,var(--raised) 40%,transparent) left center/40px 100% no-repeat local,
+  linear-gradient(to left,var(--raised) 40%,transparent) right center/40px 100% no-repeat local,
+  linear-gradient(to right,color-mix(in srgb,var(--text) 26%,transparent),transparent) left center/18px 100% no-repeat scroll,
+  linear-gradient(to left,color-mix(in srgb,var(--text) 26%,transparent),transparent) right center/18px 100% no-repeat scroll;
+  background-color:var(--raised)}

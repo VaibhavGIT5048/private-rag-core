@@ -912,6 +912,27 @@ _MIGRATIONS += (
            FOREIGN KEY (document_id, tenant_id) REFERENCES documents (id, tenant_id) ON DELETE CASCADE
        )""",
     """CREATE INDEX IF NOT EXISTS org_note_revisions_doc_idx ON org_note_revisions (tenant_id, document_id, id, revision DESC)""",
+    # P8: a member's quick note (one live note each, 24 hours at most) and the reactions to it. No state column: a row exists or
+    # it does not; expiry is `expires_at <= now` in every read.
+    """CREATE TABLE IF NOT EXISTS org_quick_notes (
+           id TEXT PRIMARY KEY,
+           tenant_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+           author_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+           client_id TEXT NOT NULL,
+           body TEXT NOT NULL CHECK (char_length(body) BETWEEN 1 AND 120),
+           audience TEXT NOT NULL CHECK (audience IN ('everyone', 'chosen')),
+           recipients TEXT NOT NULL,
+           created_at TIMESTAMPTZ NOT NULL,
+           expires_at TIMESTAMPTZ NOT NULL,
+           UNIQUE (tenant_id, author_id)
+       )""",
+    """CREATE TABLE IF NOT EXISTS org_quick_note_reactions (
+           note_id TEXT NOT NULL REFERENCES org_quick_notes(id) ON DELETE CASCADE,
+           tenant_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+           user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+           emoji TEXT NOT NULL,
+           PRIMARY KEY (note_id, user_id, emoji)
+       )""",
     """CREATE TABLE IF NOT EXISTS org_highlights (
            id TEXT PRIMARY KEY,
            tenant_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
@@ -1586,7 +1607,7 @@ def org_library(org_id: str, *, with_activity: bool = False) -> list[dict]:
 
 ORG_PURGE_AFTER_MINUTES = 60
 ORG_PURGE_LOCK_NS = 0x4F53
-_ORG_TENANT_TABLES = ("org_note_revisions", "org_highlights", "org_messages", "annotations", "chat_turns", "answer_cache", "notes", "user_state", "storage_reservations", "storage_ledger",
+_ORG_TENANT_TABLES = ("org_quick_note_reactions", "org_quick_notes", "org_note_revisions", "org_highlights", "org_messages", "annotations", "chat_turns", "answer_cache", "notes", "user_state", "storage_reservations", "storage_ledger",
                       "evidence_files", "extraction_cache", "extraction_charges", "ingest_jobs", "question_requests")
 
 
@@ -2264,6 +2285,18 @@ def _membership_end(org_id: str, user_id: str, event: str, actor: str) -> bool:
         if mine["role"] == "owner":
             raise OrgError("last_owner", "The owner cannot leave or be removed. Delete the organization instead.")
         conn.execute("UPDATE memberships SET state = 'removed', removed_at = ? WHERE workspace_id = ? AND user_id = ?", (_now(), org_id, user_id))
+        conn.execute("DELETE FROM org_quick_note_reactions WHERE tenant_id = ? AND user_id = ?", (org_id, user_id))
+        conn.execute("DELETE FROM org_quick_notes WHERE tenant_id = ? AND author_id = ?", (org_id, user_id))      # their reactions go with it
+        # Notes others sent to them by name: they leave the recipient lists, and a note that was only for them goes (with its
+        # reactions), so someone invited back never sees what was sent before. The organization row lock serializes this with posts.
+        for note in conn.execute("SELECT id, recipients FROM org_quick_notes WHERE tenant_id = ? AND audience = 'chosen'", (org_id,)).fetchall():
+            kept = [r for r in json.loads(note["recipients"]) if r != user_id]
+            if len(kept) == len(json.loads(note["recipients"])):
+                continue
+            if kept:
+                conn.execute("UPDATE org_quick_notes SET recipients = ? WHERE id = ?", (json.dumps(kept), note["id"]))
+            else:
+                conn.execute("DELETE FROM org_quick_notes WHERE id = ?", (note["id"],))
         _record_event_in(conn, event, user_id=actor, detail={"org": org_id, "user": user_id})
     return True
 
@@ -2293,6 +2326,104 @@ def membership_set_role(org_id: str, user_id: str, role, *, actor: str) -> bool:
         conn.execute("UPDATE memberships SET role = ? WHERE workspace_id = ? AND user_id = ?", (dbrole, org_id, user_id))
         _record_event_in(conn, "org.member_role", user_id=actor, detail={"org": org_id, "user": user_id, "role": role})
     return True
+
+
+# ---- quick notes (P8) ----
+# Requests never touch these tables (their row-level policy is "false"): these functions are the only way in, so the rule for who
+# may see a note lives in one place, _visible_quick_note.
+QUICK_NOTE_HOURS = 24
+QUICK_REACTIONS = ("thumbs_up", "heart", "party", "joy", "fire", "clap")
+MAX_QUICK_RECIPIENTS = 50
+
+
+def _quick_member(conn, org_id: str, actor: str, *, lock: bool = False) -> str:
+    """The actor's role in this open organization, or not_found."""
+    org = _org_row(conn, org_id, lock=lock)
+    mine = conn.execute("SELECT role FROM memberships WHERE workspace_id = ? AND user_id = ? AND state = 'active'", (org_id, actor)).fetchone()
+    if org["state"] != "active" or mine is None:
+        raise OrgError("not_found", "Not found")
+    return mine["role"]
+
+
+def _visible_quick_note(row, actor: str, role: str) -> bool:
+    return row["author_id"] == actor or role == "owner" or row["audience"] == "everyone" or actor in json.loads(row["recipients"])
+
+
+def _quick_notes_in(conn, org_id: str, actor: str, role: str, note_id: str | None = None) -> list[dict]:
+    rows = conn.execute(
+        "SELECT n.*, u.display_name AS author_name FROM org_quick_notes n JOIN users u ON u.id = n.author_id "
+        "WHERE n.tenant_id = ? AND n.expires_at > ?" + (" AND n.id = ?" if note_id else "") + " ORDER BY n.created_at DESC",
+        (org_id, datetime.now(timezone.utc), *((note_id,) if note_id else ()))).fetchall()
+    rows = [r for r in rows if _visible_quick_note(r, actor, role)]
+    counts: dict[str, dict[str, list]] = {}
+    for r in conn.execute("SELECT note_id, emoji, user_id FROM org_quick_note_reactions WHERE tenant_id = ?", (org_id,)).fetchall():
+        counts.setdefault(r["note_id"], {}).setdefault(r["emoji"], []).append(r["user_id"])
+    out = []
+    for r in rows:
+        note = {"id": r["id"], "author": {"id": r["author_id"], "name": r["author_name"]}, "text": r["body"], "audience": r["audience"],
+                "created_at": r["created_at"], "expires_at": r["expires_at"],
+                "reactions": [{"emoji": e, "count": len(who), "mine": actor in who}
+                              for e in QUICK_REACTIONS if (who := counts.get(r["id"], {}).get(e))]}
+        if r["audience"] == "chosen" and (r["author_id"] == actor or role == "owner"):
+            note["recipients"] = json.loads(r["recipients"])
+        out.append(note)
+    return out
+
+
+def org_quick_notes(org_id: str, actor: str) -> list[dict]:
+    with _connect() as conn:
+        _service_in(conn)
+        return _quick_notes_in(conn, org_id, actor, _quick_member(conn, org_id, actor))
+
+
+def org_quick_post(org_id: str, actor: str, client_id: str, text: str, audience: str, recipients: list[str]) -> dict:
+    """Posts or replaces the actor's one note. The same client_id again answers with the note it made (a retried request)."""
+    with _connect() as conn:
+        _service_in(conn)
+        role = _quick_member(conn, org_id, actor, lock=True)               # the lock puts two posts one after the other
+        chosen = sorted(set(recipients)) if audience == "chosen" else []
+        if audience == "chosen":
+            members = {r["user_id"] for r in conn.execute("SELECT user_id FROM memberships WHERE workspace_id = ? AND state = 'active'", (org_id,)).fetchall()}
+            if not chosen or len(chosen) > MAX_QUICK_RECIPIENTS or any(person not in members or person == actor for person in chosen):
+                raise OrgError("bad_recipients", "Choose teammates from this organization.")
+        now = datetime.now(timezone.utc)
+        conn.execute("DELETE FROM org_quick_notes WHERE tenant_id = ? AND expires_at <= ?", (org_id, now))          # cleared by age
+        mine = conn.execute("SELECT id, client_id, body, audience, recipients FROM org_quick_notes WHERE tenant_id = ? AND author_id = ?", (org_id, actor)).fetchone()
+        if mine is not None and mine["client_id"] == client_id and (mine["body"], mine["audience"], json.loads(mine["recipients"])) != (text, audience, chosen):
+            raise OrgError("id_reused", "This note ID was already used for a different note.")          # a retry must be the same note
+        if mine is None or mine["client_id"] != client_id:
+            conn.execute("DELETE FROM org_quick_notes WHERE tenant_id = ? AND author_id = ?", (org_id, actor))
+            note_id = _new_id()
+            conn.execute("INSERT INTO org_quick_notes (id, tenant_id, author_id, client_id, body, audience, recipients, created_at, expires_at) "
+                         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                         (note_id, org_id, actor, client_id, text, audience, json.dumps(chosen), now, now + timedelta(hours=QUICK_NOTE_HOURS)))
+        else:
+            note_id = mine["id"]
+        return _quick_notes_in(conn, org_id, actor, role, note_id)[0]
+
+
+def org_quick_delete(org_id: str, actor: str, note_id: str) -> None:
+    with _connect() as conn:
+        _service_in(conn)
+        role = _quick_member(conn, org_id, actor)
+        if not conn.execute("DELETE FROM org_quick_notes WHERE tenant_id = ? AND id = ? AND (author_id = ? OR ? = 'owner') RETURNING id",
+                            (org_id, note_id, actor, role)).fetchone():
+            raise OrgError("not_found", "Not found")
+
+
+def org_quick_react(org_id: str, actor: str, note_id: str, emoji: str, on: bool) -> list[dict]:
+    with _connect() as conn:
+        _service_in(conn)
+        role = _quick_member(conn, org_id, actor, lock=True)
+        if not _quick_notes_in(conn, org_id, actor, role, note_id):        # not there, expired, or not for this person
+            raise OrgError("not_found", "Not found")
+        if on:
+            conn.execute("INSERT INTO org_quick_note_reactions (note_id, tenant_id, user_id, emoji) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
+                         (note_id, org_id, actor, emoji))
+        else:
+            conn.execute("DELETE FROM org_quick_note_reactions WHERE note_id = ? AND tenant_id = ? AND user_id = ? AND emoji = ?",
+                         (note_id, org_id, actor, emoji))
+        return _quick_notes_in(conn, org_id, actor, role, note_id)[0]["reactions"]
 
 
 def record_denial(actor_id: str, resource_type: str, action: str, reason: str) -> bool:

@@ -92,6 +92,71 @@ test.describe('the allowance panel', () => {
     await expect(panel(page).locator('.allow-row').filter({hasText: /Documents|Pages held|Storage/})).toHaveCount(0);
   });
 
+  test('an unlimited account (no question limit) reads "Unlimited" everywhere and never "null"', async ({page}) => {
+    const none = {used_percent: null, resets_at: inHours(4)};
+    await mockApi(page, {allowance: allowance({plan: {id: 'internal', name: 'Internal'}, questions: {day: none, five_hour: none, week: {used_percent: null, resets_at: inHours(72)}},
+      documents: {used: 3, limit: null}, pages: {used: 9, limit: null}, storage: {used_mb: 4, limit_mb: null}})});
+    await page.goto('studio.html?space=org');
+    await expect(page.locator('.lx-meters .meter').first()).toContainText('Unlimited');      // Overview
+    await expect(page.locator('main')).not.toContainText('null');
+    await toBilling(page);
+    await expect(rowOf(page, '5-hour limit')).toContainText('Unlimited');
+    await expect(rowOf(page, 'This week')).toContainText('Unlimited');
+    await expect(panel(page)).not.toContainText('null');
+    await expect(rowOf(page, 'This week').locator('.bar')).toHaveCount(0);   // nothing to fill: no bar
+    await expect(panel(page).locator('.plan-limits .lrow').filter({hasText: /^Questions(?! per)/}).locator('strong')).toHaveText('No limit');
+    await expect(rowOf(page, 'This week')).toContainText('Questions · no limit');
+    await expect(rowOf(page, 'This week')).not.toContainText('resets');        // no limit, so nothing resets
+    await page.locator('[data-view="home"]').click();
+    await openDoc(page);
+    await expect(page.locator('#q-why')).toHaveText('5-hour limit Unlimited · This week Unlimited');
+  });
+
+  test('meter percentages at the edges: 0, 50 and 100', async ({page}) => {
+    for (const [pct, shown] of [[0, '0%'], [50, '50%'], [100, '100%']] as const) {
+      await mockApi(page, {allowance: allowance({questions: {day: {used_percent: pct, resets_at: inHours(9)}, week: {used_percent: 10, resets_at: inHours(72)}}})});
+      await page.goto('studio.html?space=org');
+      await toBilling(page);
+      await expect(rowOf(page, 'Today').locator('.allow-num')).toHaveText(shown);
+      await expect(rowOf(page, 'Today').locator('.bar i')).toHaveAttribute('style', `--p:${pct / 100}`);
+    }
+  });
+
+  test('the Billing tab is drawn with the design: labelled rows, meter cards and a limits list', async ({page}) => {
+    await mockApi(page, {allowance: allowance()});
+    await page.goto('studio.html?space=org');
+    await toBilling(page);
+    const p = panel(page);
+    await expect(p.locator('.form-row .l strong')).toHaveText(['Plan', 'Your allowance', 'What your plan includes']);
+    await expect(p.locator('.meters .meter.allow-row')).toHaveCount(5);
+    await expect(p.locator('.limits.plan-limits .lrow')).toHaveCount(6);
+    await expect(p.locator('.tag', {hasText: 'Paid plans · Coming soon'})).toBeVisible();
+    await expect(p.locator('#billing-upgrade')).toHaveClass(/btn primary/);
+    for (const width of [390, 1440]) {
+      await page.setViewportSize({width, height: 900});
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);   // nothing pushes the page sideways
+      const [chip, soon, up] = await Promise.all(['.plan-chip', '.tag.grey', '#billing-upgrade'].map(s => p.locator(s).first().boundingBox()));
+      expect(chip!.x + chip!.width <= soon!.x || chip!.y + chip!.height <= soon!.y).toBe(true);    // the chips and the button never touch
+      expect(soon!.x + soon!.width < up!.x || soon!.y + soon!.height <= up!.y).toBe(true);
+    }
+  });
+
+  test('on a narrow screen the Billing rows use the full width: no squeezed cards, no broken values, Upgrade beside its tags', async ({page}) => {
+    await mockApi(page, {allowance: allowance({plan: {id: 'internal', name: 'Internal'}, questions_per_document: {limit: null}})});
+    await page.goto('studio.html?space=org');
+    await toBilling(page);
+    for (const width of [390, 768]) {
+      await page.setViewportSize({width, height: 900});
+      const p = panel(page), card = (await p.locator('.meters .meter').first().boundingBox())!, whole = (await p.boundingBox())!;
+      expect(card.width).toBeGreaterThan(whole.width * .8);                           // the content has the panel's width
+      for (const value of await p.locator('.plan-limits .lrow strong').all())
+        if ((await value.innerText()) === 'No limit') expect((await value.boundingBox())!.height).toBeLessThan(26);   // one line
+      const up = (await p.locator('#billing-upgrade').boundingBox())!, chip = (await p.locator('.plan-chip').boundingBox())!;
+      expect(up.x - whole.x).toBeLessThan(whole.width * .75);                          // not stranded at the far right
+      expect(up.y - chip.y).toBeLessThan(70);
+    }
+  });
+
   test('loading shows a busy panel, then the numbers', async ({page}) => {
     await mockApi(page, {allowance: allowance(), delayMs: {'/workspace/allowance': 700}});
     await page.goto('studio.html?space=org');
@@ -648,8 +713,8 @@ test.describe('Upgrade feedback', () => {
     const billing = page.locator('.settings-page .panel');
     await expect(billing).toContainText('Paid plans · Coming soon');
     await expect(billing.locator('.plan-chip')).toHaveText('Free plan');
-    await expect(billing.locator('dl.plan-limits')).toContainText('Documents');
-    await expect(billing.locator('dl.plan-limits')).toContainText('300');
+    await expect(billing.locator('.plan-limits')).toContainText('Documents');
+    await expect(billing.locator('.plan-limits')).toContainText('300');
     await expect(billing.locator('section.allow')).toBeVisible();
     await billing.locator('#billing-upgrade').click();
     await expect(page.locator('#modal').getByRole('heading', {name: 'Paid plans are coming soon'})).toBeVisible();

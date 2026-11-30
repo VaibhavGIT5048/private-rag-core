@@ -1,0 +1,448 @@
+/* Blobatar motion layer (github.com/Alain00/blobatar, MIT; see THIRD-PARTY-NOTICES.txt), from the saved preview's vendor copy with
+   its comments removed and no rule changed. The chat buddy needs it: an expression is only numbers until these rules draw it. */
+@property --mo-amp {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+@property --mo-esx {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 1;
+}
+@property --mo-esy {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 1;
+}
+@property --mo-tilt {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+@property --mo-edy {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+@property --mo-edx {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+@property --mo-esx2 {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+@property --mo-esy2 {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+@property --mo-tilt2 {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+@property --mo-edy2 {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+@property --mo-lock {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+@property --mo-shake {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+@property --mo-rock {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+@property --mo-rockp {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 1;
+}
+@property --mo-bdy {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+.mo-root,
+.mo-breathe,
+.mo-bob {
+  transform-box: view-box;
+  transform-origin: center;
+}
+.mo-root {
+  --mo-amp: 0;
+  --mo-morph: calc(400ms * var(--mo-rate, 1));
+  --mo-morph-ease: ease-in-out;
+  --mo-tp: --mo-esx, --mo-esy, --mo-tilt, --mo-edy, --mo-edx, --mo-esx2,
+    --mo-esy2, --mo-tilt2, --mo-edy2, --mo-lock, --mo-shake, --mo-rock,
+    --mo-bdy;
+  --mo-md: var(--mo-morph), var(--mo-morph), var(--mo-morph), var(--mo-morph),
+    var(--mo-morph), var(--mo-morph), var(--mo-morph), var(--mo-morph),
+    var(--mo-morph), var(--mo-morph), var(--mo-morph), var(--mo-morph),
+    var(--mo-morph);
+  --mo-me: var(--mo-morph-ease), var(--mo-morph-ease), var(--mo-morph-ease),
+    var(--mo-morph-ease), var(--mo-morph-ease), var(--mo-morph-ease),
+    var(--mo-morph-ease), var(--mo-morph-ease), var(--mo-morph-ease),
+    var(--mo-morph-ease), var(--mo-morph-ease), var(--mo-morph-ease),
+    var(--mo-morph-ease);
+  transition-property: --mo-amp, transform, var(--mo-tp);
+  transition-duration:
+    calc(400ms * var(--mo-rate, 1)), calc(160ms * var(--mo-rate, 1)),
+    var(--mo-md);
+  transition-timing-function:
+    ease-out, cubic-bezier(0.23, 1, 0.32, 1), var(--mo-me);
+  animation: mo-shake calc(112ms * var(--mo-rate, 1)) linear infinite;
+}
+.mo-bob > g:not(.mo-eyes) {
+  fill: var(--mo-head);
+  transition: fill var(--mo-morph) var(--mo-morph-ease);
+}
+.mo-eyes {
+  fill: var(--mo-eye);
+  transition: fill var(--mo-morph) var(--mo-morph-ease);
+}
+@keyframes mo-shake {
+  0%,
+  100% {
+    translate: calc(0.62px * var(--mo-shake)) calc(-0.34px * var(--mo-shake));
+  }
+  25% {
+    translate: calc(-0.7px * var(--mo-shake)) calc(0.22px * var(--mo-shake));
+  }
+  50% {
+    translate: calc(0.38px * var(--mo-shake)) calc(0.66px * var(--mo-shake));
+  }
+  75% {
+    translate: calc(-0.44px * var(--mo-shake)) calc(-0.6px * var(--mo-shake));
+  }
+}
+.mo-root.mo-expr {
+  --mo-morph: calc(300ms * var(--mo-rate, 1));
+  --mo-morph-ease: cubic-bezier(0.45, 0.05, 0.5, 1);
+}
+.mo-root:hover {
+  --mo-amp: 1;
+  transform: translateY(-1.5px) scale(1.04);
+  transition-duration:
+    calc(400ms * var(--mo-rate, 1)), calc(220ms * var(--mo-rate, 1)),
+    var(--mo-md);
+}
+.mo-root.mo-always {
+  --mo-amp: 1;
+}
+.mo-breathe {
+  animation-name: mo-breathe;
+  animation-duration: calc(2800ms * var(--mo-rate, 1));
+  animation-delay: calc(var(--mo-phase, 0ms) * var(--mo-rate, 1));
+  animation-iteration-count: infinite;
+  animation-direction: alternate;
+  animation-timing-function: ease-in-out;
+}
+@keyframes mo-breathe {
+  to {
+    transform: scaleX(calc(1 + 0.022 * var(--mo-amp)))
+      scaleY(calc(1 - 0.018 * var(--mo-amp)));
+  }
+}
+.mo-bob {
+  translate: 0 calc(var(--mo-bdy) * 1px);
+  animation-name: mo-bob;
+  animation-duration: calc(3400ms * var(--mo-rate, 1));
+  animation-delay: calc(var(--mo-bob-phase, 0ms) * var(--mo-rate, 1));
+  animation-iteration-count: infinite;
+  animation-direction: alternate;
+  animation-timing-function: ease-in-out;
+}
+@keyframes mo-bob {
+  from {
+    transform: translateY(0px);
+  }
+  to {
+    transform: translateY(calc(-1.1px * var(--mo-amp)));
+  }
+}
+.mo-eye {
+  transform-box: view-box;
+  --mo-sel: calc((var(--mo-wrap, 1) + 1) / 2);
+  --mo-x: calc(var(--mo-esx) + var(--mo-esx2) * var(--mo-sel));
+  --mo-y: calc(var(--mo-esy) + var(--mo-esy2) * var(--mo-sel));
+  --mo-t: calc(var(--mo-tilt) + var(--mo-tilt2) * var(--mo-sel));
+  --mo-ph: calc(
+    var(--mo-sel) * (1 - var(--mo-rock)) + var(--mo-rock) *
+      ((1 + var(--mo-wrap, 1) * var(--mo-rockp)) / 2)
+  );
+  translate: calc(var(--mo-edx) * var(--mo-wrap, 1) * 1px)
+    calc((var(--mo-edy) + var(--mo-edy2) * var(--mo-ph)) * 1px);
+  rotate: calc(
+    (var(--mo-t) * var(--mo-wrap, 1) - var(--mo-lean, 0) * var(--mo-lock)) * 1deg
+  );
+  transform: rotate(calc(var(--mo-lean, 0) * 1deg)) scaleX(var(--mo-x))
+    scaleY(var(--mo-y)) rotate(calc(var(--mo-lean, 0) * -1deg));
+  animation-name: mo-rock;
+  animation-duration: calc(900ms * var(--mo-rate, 1));
+  animation-iteration-count: infinite;
+  animation-timing-function: ease-in-out;
+}
+@container style(--mo-rock: 0) {
+  .mo-eye {
+    animation-name: none;
+  }
+}
+@keyframes mo-rock {
+  0%,
+  100% {
+    --mo-rockp: 1;
+  }
+  50% {
+    --mo-rockp: -1;
+  }
+}
+.mo-eye > * {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation-name: mo-blink, mo-wrap;
+  animation-duration:
+    calc(var(--mo-blink, 4800ms) * var(--mo-rate, 1)),
+    calc(var(--mo-saccade, 5600ms) * var(--mo-rate, 1));
+  animation-delay:
+    calc(var(--mo-blink-phase, 0ms) * var(--mo-rate, 1)),
+    calc(var(--mo-saccade-phase, 0ms) * var(--mo-rate, 1));
+  animation-iteration-count: infinite;
+  animation-timing-function: linear;
+}
+@keyframes mo-blink {
+  0%,
+  97.2% {
+    transform: rotate(calc(var(--mo-lean, 0) * 1deg)) scaleY(1)
+      rotate(calc(var(--mo-lean, 0) * -1deg));
+    animation-timing-function: ease-in;
+  }
+  98.6% {
+    transform: rotate(calc(var(--mo-lean, 0) * 1deg))
+      scaleY(calc(1 - 0.92 * var(--mo-amp)))
+      rotate(calc(var(--mo-lean, 0) * -1deg));
+    animation-timing-function: ease-out;
+  }
+  100% {
+    transform: rotate(calc(var(--mo-lean, 0) * 1deg)) scaleY(1)
+      rotate(calc(var(--mo-lean, 0) * -1deg));
+  }
+}
+.mo-eyes {
+  animation-name: mo-saccade;
+  animation-duration: calc(var(--mo-saccade, 5600ms) * var(--mo-rate, 1));
+  animation-delay: calc(var(--mo-saccade-phase, 0ms) * var(--mo-rate, 1));
+  animation-iteration-count: infinite;
+  animation-timing-function: linear;
+}
+@keyframes mo-saccade {
+  0%,
+  15% {
+    translate: 0 0;
+  }
+  16.5%,
+  31% {
+    translate: calc(-0.8px * var(--mo-look-x, 1.4) * var(--mo-amp))
+      calc(-0.9px * var(--mo-look-y, 1.1) * var(--mo-amp));
+  }
+  32.5%,
+  47% {
+    translate: calc(1px * var(--mo-look-x, 1.4) * var(--mo-amp))
+      calc(0.1px * var(--mo-look-y, 1.1) * var(--mo-amp));
+  }
+  48.5%,
+  63% {
+    translate: calc(-0.15px * var(--mo-look-x, 1.4) * var(--mo-amp))
+      calc(0.85px * var(--mo-look-y, 1.1) * var(--mo-amp));
+  }
+  64.5%,
+  79% {
+    translate: calc(0.75px * var(--mo-look-x, 1.4) * var(--mo-amp))
+      calc(-0.8px * var(--mo-look-y, 1.1) * var(--mo-amp));
+  }
+  80.5%,
+  98.5% {
+    translate: calc(-1px * var(--mo-look-x, 1.4) * var(--mo-amp))
+      calc(-0.15px * var(--mo-look-y, 1.1) * var(--mo-amp));
+  }
+  100% {
+    translate: 0 0;
+  }
+}
+@keyframes mo-wrap {
+  0%,
+  15% {
+    scale: 1 1;
+    rotate: 0deg;
+  }
+  16.5%,
+  31% {
+    scale: calc(
+        1 - 0.0176 * var(--mo-look-mx, 1.4) * var(--mo-amp) + 0.008 *
+          var(--mo-look-x, 1.4) * var(--mo-wrap, 1) * var(--mo-amp)
+      )
+      calc(1 - 0.027 * var(--mo-look-my, 1.1) * var(--mo-amp));
+    rotate: calc(
+      0.648deg * var(--mo-look-x, 1.4) * var(--mo-look-y, 1.1) *
+        var(--mo-wrap, 1) * var(--mo-amp)
+    );
+  }
+  32.5%,
+  47% {
+    scale: calc(
+        1 - 0.022 * var(--mo-look-mx, 1.4) * var(--mo-amp) - 0.01 *
+          var(--mo-look-x, 1.4) * var(--mo-wrap, 1) * var(--mo-amp)
+      )
+      calc(1 - 0.003 * var(--mo-look-my, 1.1) * var(--mo-amp));
+    rotate: calc(
+      0.09deg * var(--mo-look-x, 1.4) * var(--mo-look-y, 1.1) *
+        var(--mo-wrap, 1) * var(--mo-amp)
+    );
+  }
+  48.5%,
+  63% {
+    scale: calc(
+        1 - 0.0033 * var(--mo-look-mx, 1.4) * var(--mo-amp) + 0.0015 *
+          var(--mo-look-x, 1.4) * var(--mo-wrap, 1) * var(--mo-amp)
+      )
+      calc(1 - 0.0255 * var(--mo-look-my, 1.1) * var(--mo-amp));
+    rotate: calc(
+      -0.115deg * var(--mo-look-x, 1.4) * var(--mo-look-y, 1.1) *
+        var(--mo-wrap, 1) * var(--mo-amp)
+    );
+  }
+  64.5%,
+  79% {
+    scale: calc(
+        1 - 0.0165 * var(--mo-look-mx, 1.4) * var(--mo-amp) - 0.0075 *
+          var(--mo-look-x, 1.4) * var(--mo-wrap, 1) * var(--mo-amp)
+      )
+      calc(1 - 0.024 * var(--mo-look-my, 1.1) * var(--mo-amp));
+    rotate: calc(
+      -0.54deg * var(--mo-look-x, 1.4) * var(--mo-look-y, 1.1) *
+        var(--mo-wrap, 1) * var(--mo-amp)
+    );
+  }
+  80.5%,
+  98.5% {
+    scale: calc(
+        1 - 0.022 * var(--mo-look-mx, 1.4) * var(--mo-amp) + 0.01 *
+          var(--mo-look-x, 1.4) * var(--mo-wrap, 1) * var(--mo-amp)
+      )
+      calc(1 - 0.0045 * var(--mo-look-my, 1.1) * var(--mo-amp));
+    rotate: calc(
+      0.135deg * var(--mo-look-x, 1.4) * var(--mo-look-y, 1.1) *
+        var(--mo-wrap, 1) * var(--mo-amp)
+    );
+  }
+  100% {
+    scale: 1 1;
+    rotate: 0deg;
+  }
+}
+@media not ((hover: hover) and (pointer: fine)) {
+  .mo-root:hover {
+    --mo-amp: 0;
+    transform: none;
+  }
+  .mo-root.mo-always {
+    --mo-amp: 1;
+  }
+  .mo-root:not(.mo-always),
+  .mo-root:not(.mo-always) * {
+    animation-play-state: paused;
+  }
+  .mo-root.mo-expr:not(.mo-always) .mo-eye {
+    animation-play-state: running;
+  }
+}
+.mo-slow {
+  --mo-rate: 5;
+}
+@media (prefers-reduced-motion: reduce) {
+  .mo-root,
+  .mo-breathe,
+  .mo-bob,
+  .mo-eyes,
+  .mo-eye,
+  .mo-eye > * {
+    animation: none;
+    transition: none;
+  }
+  .mo-bob > g:not(.mo-eyes) {
+    transition: none;
+  }
+}
+@property --mo-track-x {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+@property --mo-track-y {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+@property --mo-track-travel {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
+@property --mo-track-hold {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+.mo-root .mo-eye {
+  --mo-gz-dx: calc(
+    var(--mo-gz-dx1, 0) + (var(--mo-gz-dx2, 0) - var(--mo-gz-dx1, 0)) * var(--mo-sel)
+  );
+  --mo-gz-dy: calc(
+    var(--mo-gz-dy1, 0) + (var(--mo-gz-dy2, 0) - var(--mo-gz-dy1, 0)) * var(--mo-sel)
+  );
+  --mo-gz-sx: calc(
+    var(--mo-gz-sx1, 1) + (var(--mo-gz-sx2, 1) - var(--mo-gz-sx1, 1)) * var(--mo-sel)
+  );
+  --mo-gz-sy: calc(
+    var(--mo-gz-sy1, 1) + (var(--mo-gz-sy2, 1) - var(--mo-gz-sy1, 1)) * var(--mo-sel)
+  );
+  --mo-gz-t: calc(
+    var(--mo-gz-t1, 0) + (var(--mo-gz-t2, 0) - var(--mo-gz-t1, 0)) * var(--mo-sel)
+  );
+  translate: calc((var(--mo-edx) * var(--mo-wrap, 1) + var(--mo-gz-dx)) * 1px)
+    calc((var(--mo-edy) + var(--mo-edy2) * var(--mo-ph) + var(--mo-gz-dy)) * 1px);
+  rotate: calc(
+    (
+        var(--mo-t) * var(--mo-wrap, 1) - var(--mo-lean, 0) * var(--mo-lock) +
+          var(--mo-gz-t)
+      ) * 1deg
+  );
+  transform: rotate(calc(var(--mo-lean, 0) * 1deg))
+    scaleX(calc(var(--mo-x) * var(--mo-gz-sx)))
+    scaleY(calc(var(--mo-y) * var(--mo-gz-sy)))
+    rotate(calc(var(--mo-lean, 0) * -1deg));
+}
+svg:has(> .mo-root) {
+  --mo-look-seed-x: var(--mo-look-x, 1.4);
+  --mo-look-seed-y: var(--mo-look-y, 1.1);
+  --mo-look-seed-mx: var(--mo-look-mx, 1.4);
+  --mo-look-seed-my: var(--mo-look-my, 1.1);
+}
+.mo-root {
+  --mo-look-x: calc(var(--mo-look-seed-x, 1.4) * (1 - var(--mo-track-hold)));
+  --mo-look-y: calc(var(--mo-look-seed-y, 1.1) * (1 - var(--mo-track-hold)));
+  --mo-look-mx: calc(var(--mo-look-seed-mx, 1.4) * (1 - var(--mo-track-hold)));
+  --mo-look-my: calc(var(--mo-look-seed-my, 1.1) * (1 - var(--mo-track-hold)));
+}

@@ -51,7 +51,8 @@ test('allowance includes storage and the toolbar and sidebar control stay compac
  expect((await panel.boundingBox())!.height).toBeLessThan(230);expect((await page.locator('.lx-toolbar').boundingBox())!.height).toBeLessThan(65);
  await expect(page.locator('.original-brand-row [data-toggle-side]')).toHaveCount(0);
  await page.keyboard.press('Control+Backslash');await expect(page.locator('.lx-shell')).toHaveClass(/side-collapsed/);await page.keyboard.press('Control+Backslash');await expect(page.locator('.lx-shell')).not.toHaveClass(/side-collapsed/);
- await expect(page.locator('.lx-top .lx-side-toggle')).toBeVisible();      // the design keeps the sidebar toggle in the top bar, always visible
+ await expect(page.locator('.lx-top .lx-side-toggle')).toBeHidden();       // on a desktop the control sits on the sidebar's edge (sidebar-edge.spec.ts)
+ await expect(page.locator('.side-edge [data-toggle-side]')).toHaveCount(1);
  await page.screenshot({path:'/tmp/citely-refined-overview.png',fullPage:true});
 });
 
@@ -66,12 +67,10 @@ for(const width of [320,390,768,1440,1920,2560])test(`workspace navigation and l
  await page.setViewportSize({width,height:1000});const api=await mockApi(page);const w=api.records.get('catalog')!.value.orgs[0].spaces[0];w.folders=[{id:'retrieval',name:'Retrieval & reasoning'},{id:'language',name:'Language models'},{id:'product',name:'Product research'}];w.docs[0].folder='retrieval';
  await page.goto('studio.html');await expect(page.locator('#file-search')).toBeVisible();
  if(width<760)await page.locator('.original-mobile-toggle').click();
- await page.locator('[data-view="citations"]').click();await expect(page.locator('.original-empty')).toContainText('Coming soon');
- // Team is where the people are: from the personal workspace it opens the workspace menu (open or create an organization)
- if(width<760)await page.locator('.original-mobile-toggle').click();
- await page.locator('[data-view="team"]').click();await expect(page.locator('[data-menu="ws"]').first()).toHaveAttribute('aria-expanded','true');
- await page.locator('[data-close-menus]').first().click({force:true});
- // the workspace menu leaves the phone's side drawer open, so only open it when it is shut
+ await page.locator('[data-view="citations"]').click();await expect(page.locator('.original-empty')).toContainText(/coming soon/i);
+ // Team belongs to organizations only: the personal sidebar has none (personal-nav.spec.ts)
+ await expect(page.locator('[data-view="team"]')).toHaveCount(0);
+ // the Soon page leaves the phone's side drawer shut, so only open it when it is
  if(width<760&&!(await page.locator('[data-view="overview"]').first().isVisible()))await page.locator('.original-mobile-toggle').click();await page.locator('[data-view="overview"]').click();
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
  await page.screenshot({path:`/tmp/citely-workspace-${width}.png`,fullPage:true});

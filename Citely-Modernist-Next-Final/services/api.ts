@@ -790,6 +790,13 @@ const org = (id: string) => '/orgs/' + encodeURIComponent(id)
 export const listMyWorkspaces = (signal?: AbortSignal) => orgCall<{ workspaces: MyWorkspace[]; invitations: InvitationForMe[] }>('GET', '/me/workspaces', undefined, signal)
 /** The person's own name (never the email). An empty name clears it. */
 export const setMyName = (name: string | null) => orgCall<{ name: string | null }>('PATCH', '/me/name', { name })
+/** Quick notes (P8): a member's short status for the whole team or chosen teammates, 24 hours at most. */
+export type QuickReaction = { emoji: string; count: number; mine: boolean }
+export type QuickNote = { id: string; author: { id: string; name: string | null }; text: string; audience: 'everyone' | 'chosen'; recipients?: string[]; created_at: string; expires_at: string; reactions: QuickReaction[] }
+export const quickNotes = (id: string, signal?: AbortSignal) => orgCall<{ notes: QuickNote[] }>('GET', org(id) + '/quick-notes', undefined, signal)
+export const postQuickNote = (id: string, note: { text: string; audience: 'everyone' | 'chosen'; recipients: string[]; client_id: string }) => orgCall<{ note: QuickNote }>('PUT', org(id) + '/quick-notes/mine', note)
+export const deleteQuickNote = (id: string, noteId: string) => orgCall<{ deleted: boolean }>('DELETE', org(id) + '/quick-notes/' + encodeURIComponent(noteId))
+export const reactQuickNote = (id: string, noteId: string, emoji: string, on: boolean) => orgCall<{ reactions: QuickReaction[] }>(on ? 'PUT' : 'DELETE', org(id) + '/quick-notes/' + encodeURIComponent(noteId) + '/reactions/' + encodeURIComponent(emoji))
 /** An organization's icon: a Lucide icon on a colour, or initials on a colour. A logo is only ever set by uploadOrgLogo. */
 export type OrgIconSetting = { kind: 'mono'; color: number } | { kind: 'icon'; set: string; name: string; color: number }
 export type OrgIconValue = OrgIconSetting | { kind: 'photo'; v: string }
