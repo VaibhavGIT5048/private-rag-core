@@ -353,7 +353,7 @@ test.describe('organizations', () => {
     expect(writes.every(c => c.workspace === 'org-sg')).toBe(true);
     await openMenu(page);
     await menu(page).locator('[data-switch="org"]').click();
-    await expect(page.getByRole('heading', {name: 'Your library'})).toBeVisible();
+    await expect(page.getByRole('heading', {name: 'My workspace / Library', level: 1})).toBeVisible();
     await expect(page.locator('[data-file-id="od1"]')).toHaveCount(0);
     await expect(page.locator('.lx-folders')).not.toContainText('Thermodynamics');
   });

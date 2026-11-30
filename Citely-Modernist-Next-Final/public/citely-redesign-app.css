@@ -290,3 +290,53 @@ html[data-motion=reduced] .rd .chat-buddy[data-look=thinking] .cb-face svg,html[
   linear-gradient(to right,color-mix(in srgb,var(--text) 26%,transparent),transparent) left center/18px 100% no-repeat scroll,
   linear-gradient(to left,color-mix(in srgb,var(--text) 26%,transparent),transparent) right center/18px 100% no-repeat scroll;
   background-color:var(--raised)}
+
+/* UI/UX Phase 1, Issues 1–3 (#1–#9). Slots (dimensional drawing): TITLE · HUG | ACTIONS · HUG in the top bar;
+   SEARCH · FILL (2) | type · HUG | CATEGORY · FILL (1) | sort · HUG | clear · HUG | view · HUG | ┆ | actions · HUG in the bar.
+   Every control is --h-md (36) tall on one centre line; gaps are --s2 (8) inside a group, --s3 (12) between groups. */
+.rd .wtop .lx-title{margin:0;font-size:20px;line-height:28px;font-weight:600;letter-spacing:-.01em;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.rd .wtop .lx-title span{color:var(--muted);font-weight:500}
+.rd .wtop .lx-top-actions{margin-left:auto;display:flex;align-items:center;gap:var(--s2);flex:none}
+.rd .wtop .lx-top-actions .blocked-note{display:none}   /* shown beside the disabled button through aria-describedby; the bar has no room for it */
+.rd .tools.lx-toolbar{gap:var(--s2);padding:var(--s3)}
+.rd .tools.lx-toolbar .search{flex:2 1 200px;min-width:160px}
+.rd .tools.lx-toolbar .select{flex:none}
+.rd .tools.lx-toolbar .select:has(#source-category){flex:1 1 140px;min-width:120px}
+.rd .tools.lx-toolbar .select:has(#source-category) select{flex:1;min-width:0;width:100%;overflow:hidden;text-overflow:ellipsis}
+.rd .tools.lx-toolbar>.text-button{flex:none;height:var(--h-md);padding:0 var(--s1);display:inline-flex;align-items:center}
+.rd .tools.lx-toolbar>.text-button[aria-disabled="true"]{color:var(--faint);pointer-events:none}
+.rd .tools.lx-toolbar .vtoggle{flex:none}
+.rd .lx-bar-actions{display:contents}
+.rd .lx-bar-actions::before{content:"";flex:none;width:1px;height:20px;margin:0 var(--s1);background:var(--rule)}
+.rd .lx-bar-actions .btn{flex:none}
+.rd .lx-bar-actions .blocked-note{flex-basis:100%;margin:0}   /* the reason wraps to its own row; Upgrade lives in Settings, Billing */
+/* Grid (#9): wider tracks so names breathe; one 16 px gap inside and around; the footer keeps status and actions apart. */
+.rd .gridv{grid-template-columns:repeat(auto-fill,minmax(min(100%,240px),1fr));gap:var(--s4);padding:var(--s4)}
+.rd .gcard,.rd .gcard .gopen,.rd .gcard .gb{min-width:0}
+.rd .gcard .gb{padding:var(--s3) var(--s3) var(--s2)}
+.rd .gcard .gfoot{gap:var(--s2);padding:0 var(--s3) var(--s3)}
+.rd .gcard .gfoot .racts{flex:none;display:inline-flex;align-items:center;gap:var(--s1)}
+
+/* Root cause (#41, #51, #74): citely-redesign.css's `.rd button{background:none;border:0;padding:0}` is unlayered, so it beat
+   every layered button style, also inside .rd-legacy areas (viewers, dialog bodies) that are meant to keep them. In those
+   areas buttons roll back to their own layered styles. Same specificity as the blanket rule, so .btn and friends still win. */
+.rd :where(.rd-legacy) button{background:revert-layer;border:revert-layer;padding:revert-layer}
+/* Excel (#41–#43): the sheet fills the document pane, and the tabs sit under the grid like a spreadsheet's. */
+.rd.pdesk #paper-viewport:has(.original-sheet){padding:12px}   /* a grid needs the room; page margins are for paper */
+.rd .original-xlsx .xl-frame{order:1}
+.rd .original-xlsx .xl-tabs{order:2;flex:none;border-top:1px solid #d9dce1;border-bottom:0;padding:0 6px 6px;scrollbar-width:thin}
+.rd .original-xlsx .xl-tabs button{flex:none;white-space:nowrap;min-height:30px;padding:5px 12px;border:1px solid transparent;border-top:0;border-radius:0 0 6px 6px;font-size:12.5px;color:#4b5563;cursor:pointer}
+.rd .original-xlsx .xl-tabs button:hover{background:#e9ebef;color:#111827}
+.rd .original-xlsx .xl-tabs button[aria-selected="true"]{background:#fff;border-color:#d9dce1;color:#111827;font-weight:600;margin-top:-1px;box-shadow:inset 0 -2px 0 var(--accent)}
+.rd .original-xlsx .xl-tabs button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+
+/* Chat answers (#19, #20), personal and organization desks. Dimensional slots:
+   Z1 buddy 44 · S5 lead gap 10 · NAME centred on Z1/2 · S3 stack gap 8 · ANSWER · FILL from x0 (no margin column).
+   Header row + full-width answer, as BoardUI's agent chat message does. .body is display:contents so its rows join the grid. */
+.rd .m.citely{display:grid;grid-template-columns:44px minmax(0,1fr);column-gap:10px;row-gap:8px;align-items:center}
+.rd .m.citely>.body{display:contents}
+.rd .m.citely>.av.chat-buddy,.rd .m.citely>.av{grid-column:1;grid-row:1;width:44px;height:44px;margin:0;align-self:center}
+.rd .m.citely>.body>.who{grid-column:2;grid-row:1;padding-left:0;font-size:13px}
+.rd .m.citely>.body>:not(.who){grid-column:1/-1;min-width:0;padding-left:0}
+.rd .m.citely .bubble{padding:0}
+.rd .m.citely>.body>.meta{margin-top:-2px}

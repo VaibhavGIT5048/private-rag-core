@@ -82,6 +82,29 @@ async function open(page: Page, doc: string) {
   await expect(grid(page).locator('.ag-row').first()).toBeVisible();
 }
 
+// UI/UX Phase 1, Issue 21 (#41–#43): the tabs render as tabs below the grid, and the sheet fills the document pane.
+test('sheet tabs look like tabs, sit below the grid, and the sheet fills the pane', async ({page}) => {
+  await setup(page);
+  await open(page, 'doc1');
+  const t = tab(page, 'Wide');
+  expect(parseFloat(await t.evaluate(e => getComputedStyle(e).paddingLeft))).toBeGreaterThanOrEqual(10);
+  const bar = (await grid(page).locator('.xl-tabs').boundingBox())!, frame = (await grid(page).locator('.xl-frame').boundingBox())!;
+  expect(bar.y).toBeGreaterThanOrEqual(frame.y + frame.height - 1);
+  const pane = (await page.locator('#paper-viewport').boundingBox())!;
+  expect(frame.width).toBeGreaterThanOrEqual(pane.width - 40);
+});
+
+// The same blanket rule stripped dialog buttons (#51, #74): a primary button in a dialog must look like one.
+test('a dialog primary button keeps its button look', async ({page}) => {
+  await setup(page);
+  await page.goto('studio.html?space=org');
+  await page.locator('[data-view="folders"]').first().click();
+  await page.locator('[data-new-folder]').first().click();
+  const b = page.locator('#modal .button.primary');
+  expect(await b.evaluate(e => getComputedStyle(e).backgroundColor)).not.toBe('rgba(0, 0, 0, 0)');
+  expect((await b.boundingBox())!.height).toBeGreaterThanOrEqual(32);
+});
+
 test('a spreadsheet original opens as a grid with sheet tabs, column letters and row numbers, lazily', async ({page}) => {
   const state = await setup(page);
   await page.goto('studio.html?desk=doc9&space=org');

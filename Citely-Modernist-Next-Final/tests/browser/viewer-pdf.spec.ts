@@ -154,6 +154,23 @@ test('the page itself never scrolls: only the document pane does, and the top ba
   expect(await page.evaluate(() => Math.round(document.querySelector('.dx-shell')!.getBoundingClientRect().top))).toBe(0);
 });
 
+// UI/UX Phase 1, Issue 19 (#39): the redraw that follows a page click must not put the old scroll position back.
+test('the page arrows move the document page by page and back', async ({page}) => {
+  await setup(page);
+  await page.goto('studio.html?desk=doc1&space=org');
+  const pages = page.locator('.original-pdf [data-page]');
+  await expect(pages).toHaveCount(PAGES.length);
+  const offset = (n: number) => page.evaluate(n => {const v = document.querySelector('#paper-viewport')!, p = document.querySelectorAll('.original-pdf [data-page]')[n - 1]; return Math.round(p.getBoundingClientRect().top - v.getBoundingClientRect().top);}, n);
+  const atTop = async (n: number) => {
+    await expect(page.locator('.page-control span')).toHaveText(new RegExp(`^${n}\\s*/\\s*${PAGES.length}$`));
+    // the page is at the top of the pane, or the pane is scrolled as far as it goes
+    await expect.poll(async () => {const end = await page.evaluate(() => {const v = document.querySelector('#paper-viewport')!; return v.scrollTop >= v.scrollHeight - v.clientHeight - 2;}); return end || Math.abs(await offset(n)) <= 4;}).toBe(true);
+  };
+  await page.setViewportSize({width: 1440, height: 520});   // short pane: each page click has somewhere to scroll to
+  for (const n of [2, 3]) { await page.locator('.page-control button[data-page="1"]').click(); await atTop(n); }
+  for (const n of [2, 1]) { await page.locator('.page-control button[data-page="-1"]').click(); await atTop(n); }
+});
+
 test('the document keeps its place when the workspace redraws', async ({page}) => {
   const state = await setup(page);
   await open(page, state);

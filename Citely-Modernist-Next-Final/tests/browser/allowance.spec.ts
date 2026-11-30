@@ -421,15 +421,15 @@ test.describe('limits that stop an upload', () => {
   test.beforeEach(async ({page}) => { await signedIn(page); });
   const pick = (page: Page, names: string[]) => page.locator('#upload-input').setInputFiles(names.map(n => ({name: n, mimeType: 'text/plain', buffer: Buffer.from('Source. '.repeat(40))})));
 
-  test('10 of 10 documents disables Upload with the reason and offers Upgrade', async ({page}) => {
+  test('10 of 10 documents disables Upload with the reason; Upgrade stays in Settings', async ({page}) => {
     await mockApi(page, {allowance: allowance({documents: {used: 10, limit: 10}})});
     await page.goto('studio.html?space=org');
-    const upload = page.locator('.original-heading-actions [data-upload]');
+    const upload = page.locator('.lx-bar-actions [data-upload]');
     await expect(upload).toHaveAttribute('aria-disabled', 'true');
     await expect(upload).toHaveAttribute('data-exhausted', '');
     await expect(upload).toHaveAttribute('aria-describedby', 'upload-why');
     await expect(page.locator('#upload-why')).toHaveText('You have 10 documents. Delete one to add another, or see Plus (coming soon).');
-    await expect(page.locator('.original-heading-actions').getByRole('button', {name: 'Upgrade'})).toBeVisible();
+    await expect(page.getByRole('button', {name: 'Upgrade'})).toHaveCount(0);   // Upgrade lives in Settings, Billing only (owner, 2026-12-01)
     await expect(page.locator('[data-citely-loader]')).toHaveCount(0);       // the loader no longer covers the page
     await upload.click({force: true});   // aria-disabled keeps the button clickable; Playwright treats it as disabled
     await expect(page.locator('#upload-input')).toHaveCount(0);
@@ -441,7 +441,7 @@ test.describe('limits that stop an upload', () => {
   test('deleting a document re-enables uploads at a full document cap', async ({page}) => {
     const api = await mockApi(page, {allowance: allowance({documents: {used: 10, limit: 10}})});
     await page.goto('studio.html?space=org');
-    const upload = page.locator('.original-heading-actions [data-upload]');
+    const upload = page.locator('.lx-bar-actions [data-upload]');
     await expect(upload).toHaveAttribute('aria-disabled', 'true');
     api.setAllowance(allowance({documents: {used: 9, limit: 10}}));
     await page.locator('[data-file-id="doc2"]').hover();

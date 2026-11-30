@@ -5,7 +5,7 @@ test.beforeEach(async({page})=>{await signedIn(page)});
 test('categories persist, filter and sort independently of collections',async({page})=>{
  const api=await mockApi(page);
  await page.goto('studio.html');await expect(page.locator('#file-search')).toBeVisible();await expect(page.locator('[data-citely-loader]')).toHaveCount(0);
- await expect(page.getByRole('heading',{name:'Research starts here.'})).toBeVisible();
+ await expect(page.getByRole('heading',{name:'My workspace / Overview',level:1})).toBeVisible();
  for(const [id,category] of [['doc1','Zoology'],['doc2','Biology']]){
   await page.locator(`[data-category-doc="${id}"]`).click();await page.locator('#category-name').fill(category);await page.getByRole('button',{name:'Save category',exact:true}).click();await expect(page.locator('#modal')).not.toBeVisible();
  }
