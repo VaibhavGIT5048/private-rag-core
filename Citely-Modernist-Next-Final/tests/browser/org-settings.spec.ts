@@ -12,7 +12,7 @@ async function openGeneral(page: Page, role: Role, over: any = {}): Promise<Api>
   const api = await orgApi(page, {orgs: [studyGroup(role, over)]});
   await page.goto('studio.html?space=org&org=org-sg');
   await expect(page.locator('.lx-shell')).toBeVisible();
-  await page.locator('[data-org-tab="settings"]').click();
+  await page.locator('[data-menu="avatar"]').first().click();await page.locator('[data-org-tab="settings"]').first().click();
   await page.locator('.set-nav [data-org-view="general"]').click();
   await expect(general(page)).toBeVisible();
   return api;

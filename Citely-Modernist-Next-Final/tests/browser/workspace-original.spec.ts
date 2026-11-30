@@ -36,11 +36,11 @@ test('folders keep chats while collections group sources without moving them',as
 });
 
 test('profile and appearance settings save and survive reload',async({page})=>{
- const api=await mockApi(page);await page.goto('studio.html');await expect(page.locator('#file-search')).toBeVisible();await page.locator('[data-view="settings"]').click();
+ const api=await mockApi(page);await page.goto('studio.html');await expect(page.locator('#file-search')).toBeVisible();await page.locator('[data-menu="avatar"]').first().click();await page.locator('[data-view="settings"]').first().click();
  await expect(page.getByRole('heading',{name:'Settings',exact:true})).toBeVisible();await expect(page.getByLabel('Email',{exact:true})).toBeDisabled();
  await page.getByLabel('Display name',{exact:true}).fill('Researcher');await page.getByLabel('Workspace name',{exact:true}).fill('My research desk');await page.getByRole('button',{name:'Save changes',exact:true}).click();await expect(page.locator('#toast')).toHaveText('Settings saved.');
  await page.locator('[data-settings-tab="Appearance"]').click();await page.locator('[data-theme-choice="dark"]').click();await page.getByRole('switch',{name:'Compact rows'}).click();await expect.poll(()=>api.records.get('catalog')!.value.profile.compact).toBe(true);
- await page.reload();await expect(page.locator('#file-search')).toBeVisible();await page.locator('[data-view="settings"]').click();await expect(page.getByLabel('Display name',{exact:true})).toHaveValue('Researcher');await expect(page.getByLabel('Workspace name',{exact:true})).toHaveValue('My research desk');await expect(page.locator('.lx-shell')).toHaveClass(/compact-library/);
+ await page.reload();await expect(page.locator('#file-search')).toBeVisible();await page.locator('[data-menu="avatar"]').first().click();await page.locator('[data-view="settings"]').first().click();await expect(page.getByLabel('Display name',{exact:true})).toHaveValue('Researcher');await expect(page.getByLabel('Workspace name',{exact:true})).toHaveValue('My research desk');await expect(page.locator('.lx-shell')).toHaveClass(/compact-library/);
  await page.screenshot({path:'/tmp/citely-refined-settings.png',fullPage:true});
  for(const tab of ['Notifications','Data & privacy','Billing']){await page.locator(`[data-settings-tab="${tab}"]`).click();await expect(page.locator('.settings-page .panel')).toBeVisible()}
 });
@@ -75,7 +75,7 @@ for(const width of [320,390,768,1440,1920,2560])test(`workspace navigation and l
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
  await page.screenshot({path:`/tmp/citely-workspace-${width}.png`,fullPage:true});
  if(width<760)await page.locator('.original-mobile-toggle').click();await page.locator('[data-view="home"]').click();await expect(page.locator('[data-category-doc="doc1"]')).toBeVisible();await page.screenshot({path:`/tmp/citely-library-${width}.png`,fullPage:true});await expect(page.locator('[data-new-folder]')).toBeVisible();
- if(width<760)await page.locator('.original-mobile-toggle').click();await page.locator('[data-view="settings"]').click();await expect(page.locator('#profile-form')).toBeVisible();expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+ if(width<760)await page.locator('.original-mobile-toggle').click();await page.locator('[data-menu="avatar"]').first().click();await page.locator('[data-view="settings"]').first().click();await expect(page.locator('#profile-form')).toBeVisible();expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
 });
 
 test('uploading into a collection retains membership when the server assigns its file id',async({page})=>{

@@ -60,7 +60,7 @@ for (const role of ['editor', 'reader'] as Role[]) {
 
 test('Settings no longer has a Members tab', async ({page}) => {
   await team(page, 'owner');
-  await page.locator('[data-org-tab="settings"]').click();
+  await page.locator('[data-menu="avatar"]').first().click();await page.locator('[data-org-tab="settings"]').first().click();
   await expect(page.locator('.set-nav [data-org-view]')).toHaveText(['General', 'Profile', 'Documents', 'Limits']);
 });
 

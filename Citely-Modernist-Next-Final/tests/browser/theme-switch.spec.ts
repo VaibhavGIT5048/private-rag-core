@@ -12,7 +12,7 @@ test('choosing a theme in Settings changes the colours at once, in both directio
   const modes = () => page.evaluate(() => [document.documentElement.dataset.mode, document.body.dataset.mode]);
   expect(await modes()).toEqual(['dark', 'dark']);
   const dark = await shell();
-  await page.locator('[data-view="settings"]').click();
+  await page.locator('[data-menu="avatar"]').first().click();await page.locator('[data-view="settings"]').first().click();
   await page.locator('[data-settings-tab="Appearance"]').click();
   await page.locator('[data-theme-choice="light"]').click();
   expect(await modes()).toEqual(['light', 'light']);

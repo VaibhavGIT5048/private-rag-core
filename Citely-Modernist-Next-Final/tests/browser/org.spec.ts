@@ -29,7 +29,7 @@ const inOrg = async (page: Page, role: Role, over: any = {}, opts: OrgMockOption
 };
 const settings = async (page: Page, view: string) => {
   if (view === 'members') { await page.locator('[data-org-tab="team"]').click(); await expect(orgPage(page, view)).toBeVisible(); return; }   // Members moved to the Team page
-  await page.locator('[data-org-tab="settings"]').click(); await page.locator(`.set-nav [data-org-view="${view}"]`).click(); await expect(orgPage(page, view)).toBeVisible(); };
+  await page.locator('[data-menu="avatar"]').first().click();await page.locator('[data-org-tab="settings"]').first().click(); await page.locator(`.set-nav [data-org-view="${view}"]`).click(); await expect(orgPage(page, view)).toBeVisible(); };
 
 test.describe('organizations', () => {
   test.beforeEach(async ({page}) => { await signedIn(page); });
@@ -732,7 +732,7 @@ test.describe('organizations', () => {
     await inOrg(page, 'owner');
     const fits = () => page.evaluate(() => [...document.querySelectorAll('html, .lx-main, .org-page')].every(el => el.scrollWidth <= el.clientWidth + 1));
     expect(await fits()).toBe(true);
-    await page.locator('[data-org-tab="settings"]').click();
+    await page.locator('[data-menu="avatar"]').first().click();await page.locator('[data-org-tab="settings"]').first().click();
     await page.locator('[data-org-tab="team"]').click();
     await expect(orgPage(page, 'members')).toBeVisible();
     expect(await fits()).toBe(true);

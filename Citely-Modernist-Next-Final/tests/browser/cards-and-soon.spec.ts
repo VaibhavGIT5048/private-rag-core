@@ -33,7 +33,7 @@ test.describe('cards lift on hover once they have arrived', () => {
   test('avatar tiles', async ({page}) => {
     await signedIn(page); await mockApi(page);
     await page.goto('studio.html?space=org');
-    await page.locator('[data-view="settings"]').click();
+    await page.locator('[data-menu="avatar"]').first().click();await page.locator('[data-view="settings"]').first().click();
     const tile = page.locator('.av-tile').first(); await tile.waitFor(); await page.waitForTimeout(900);
     await tile.hover(); await expect.poll(() => lift(tile)).toBeLessThan(-1);
   });

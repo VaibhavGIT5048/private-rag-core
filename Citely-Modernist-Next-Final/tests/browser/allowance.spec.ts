@@ -16,7 +16,7 @@ const allowance = (over: any = {}) => ({
 const refusal = (limit_key: string, detail: string, extra: any = {}) => ({detail, limit_key, retry_after_seconds: null, resets_at: null, plan: 'free', ...extra});
 const openDoc = (page: Page) => page.locator('button.lx-name[data-open="doc1"]').click();
 // The design shows two meters on Overview; the full allowance panel (plan, every limit, Upgrade) is in Settings, Billing.
-const toBilling = async (page: Page) => { await page.locator('[data-view="settings"]').click(); await page.locator('[data-settings-tab="Billing"]').click(); };
+const toBilling = async (page: Page) => { await page.locator('[data-menu="avatar"]').first().click();await page.locator('[data-view="settings"]').first().click(); await page.locator('[data-settings-tab="Billing"]').click(); };
 const panel = (page: Page) => page.locator('.settings-page .panel').first();
 const rowOf = (page: Page, name: string) => panel(page).locator('.allow-row').filter({has: page.locator('.allow-label', {hasText: new RegExp('^' + name + '$')})});
 const ask = async (page: Page, text = 'One more question') => { await page.locator('#message-input').fill(text); await page.locator('#message-input').press('Enter'); };
@@ -708,7 +708,7 @@ test.describe('Upgrade feedback', () => {
   test('the Billing tab shows the plan, what it includes, the panel and the same Upgrade', async ({page}) => {
     await mockApi(page, {allowance: allowance()});
     await page.goto('studio.html?space=org');
-    await page.locator('[data-view="settings"]').click();
+    await page.locator('[data-menu="avatar"]').first().click();await page.locator('[data-view="settings"]').first().click();
     await page.locator('[data-settings-tab="Billing"]').click();
     const billing = page.locator('.settings-page .panel');
     await expect(billing).toContainText('Paid plans · Coming soon');
