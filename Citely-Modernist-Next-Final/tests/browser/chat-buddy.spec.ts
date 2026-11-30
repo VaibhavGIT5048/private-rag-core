@@ -41,8 +41,9 @@ for (const width of [390, 1440]) {
     await expect(row.locator('.chat-buddy')).toHaveAttribute('aria-hidden', 'true');
     await expect(row.locator('.chat-buddy .cb-face svg').first()).toBeVisible();
     const a = (await row.locator('.chat-buddy').boundingBox())!, b = (await row.locator('.bubble').boundingBox())!;
-    expect(a.x + a.width).toBeLessThanOrEqual(b.x);
-    expect(b.x - (a.x + a.width)).toBeLessThanOrEqual(8);      // close to the answer: no stray margin
+    expect(a.y + a.height).toBeLessThanOrEqual(b.y + 1);       // the buddy heads the answer, never over it (#19, #20)
+    expect(b.y - (a.y + a.height)).toBeLessThanOrEqual(10);    // close to the answer: no stray gap
+    expect(Math.abs(b.x - a.x)).toBeLessThanOrEqual(1);        // no margin column beside the answer
     expect(a.width).toBeGreaterThanOrEqual(28);
   });
 }

@@ -15,3 +15,61 @@ test('the buddy and "Citely Assistant" share one centre line; the answer starts 
  expect(Math.abs(bubble.y-(b.y+b.height+8))).toBeLessThanOrEqual(1);
  expect(bubble.x+bubble.width).toBeGreaterThanOrEqual(list.x+list.width-40);
 });
+
+// Issues 10, 13, 20, 22, 23 (#25–#29, #40, #45–#49): the chat screen's chrome.
+const desk=async(page:any,id='doc1')=>{await mockApi(page);await page.goto(`studio.html?space=org&desk=${id}`);await expect(page.locator('[data-citely-loader]')).toHaveCount(0);await expect(page.locator('#paper-viewport')).toContainText(`Page text of ${id}`);await page.waitForTimeout(800)};
+
+test('prompt chips: only "Explain this page"; the limit line is readable; the file name always shows',async({page})=>{
+ await desk(page);
+ await expect(page.locator('.prompt-suggestions button')).toHaveText([/^Explain this page$/]);
+ await expect(page.locator('.dx-doc .dbar .dx-file .dx-fn')).toHaveText('Alpha report.txt');
+ const why=page.locator('#q-why');if(await why.count())expect(parseFloat(await why.evaluate(e=>getComputedStyle(e).fontSize))).toBeGreaterThanOrEqual(13);
+});
+
+test('the rail logo is the original mark (black or white with the orange square), not a link; no folders button; a field guide button says Coming soon',async({page})=>{
+ await desk(page);
+ const rail=page.locator('.dx-rail');
+ await expect(rail.locator('a.rail-brand')).toHaveCount(0);
+ // the mark takes the text colour (black in light, white in dark) and keeps its orange square
+ const mark=()=>rail.locator('.rail-brand').evaluate(e=>({body:getComputedStyle(e.querySelector('path')!).fill,square:getComputedStyle(e.querySelector('rect')!).fill}));
+ expect(await mark()).toEqual({body:'rgb(22, 22, 22)',square:'rgb(235, 80, 61)'});
+ await page.evaluate(()=>(window as any).setThemeChoice('dark'));
+ await expect.poll(mark).toEqual({body:'rgb(237, 237, 234)',square:'rgb(235, 80, 61)'});
+ await expect(rail.locator('[data-dx-home="folders"]')).toHaveCount(0);
+ await rail.locator('[data-field-guide]').click();
+ await expect(page.locator('#modal')).toContainText('Coming soon');
+});
+
+test('the gear opens quick settings over the chat; theme changes there; the chat stays open',async({page})=>{
+ await desk(page);const url=page.url();
+ await page.locator('.dx-rail [data-quick-settings]').click();
+ const m=page.locator('#modal');await expect(m).toBeVisible();await expect(m.getByRole('heading',{name:'Quick settings'})).toBeVisible();
+ await m.locator('[data-quick-theme="dark"]').click();
+ await expect(page.locator('body')).toHaveAttribute('data-mode','dark');
+ expect(page.url()).toBe(url);await expect(page.locator('#message-input')).toBeAttached();
+});
+
+test('the account menu has Settings on top and shows the saved avatar, not bare initials',async({page})=>{
+ await desk(page);
+ await expect(page.locator('.dx-rail .dx-avatar .lx-avatar')).toHaveCount(1);
+ await page.locator('.dx-rail .dx-avatar').click();
+ const items=page.locator('#dx-pop-account [role="menuitem"]');
+ await expect(items.first()).toContainText('Settings');
+ await expect(page.locator('#dx-pop-account .lx-avatar')).toHaveCount(1);
+ await items.first().click();await expect(page.locator('#modal').getByRole('heading',{name:'Quick settings'})).toBeVisible();
+});
+
+test('leaving with unsaved changes asks in the app, never with the browser dialog',async({page})=>{
+ let native=0;page.on('dialog',d=>{native++;void d.dismiss()});
+ await desk(page);
+ await page.locator('#message-input').fill('A question I have not sent yet');
+ await page.locator('.dx-doc [data-page="1"]').click().catch(()=>{});
+ await page.evaluate(()=>{(window as any).dirty=true});
+ await page.evaluate('dirty=true;render()');
+ await page.locator('.desk-back-home').click();
+ const m=page.locator('#modal');await expect(m).toContainText('unsaved changes');
+ await m.getByRole('button',{name:'Stay'}).click();await expect(m).not.toBeVisible();await expect(page.locator('#message-input')).toBeVisible();
+ await page.locator('.desk-back-home').click();await m.getByRole('button',{name:'Leave without saving'}).click();
+ await expect(page.locator('#file-search').first()).toBeVisible();
+ expect(native).toBe(0);
+});

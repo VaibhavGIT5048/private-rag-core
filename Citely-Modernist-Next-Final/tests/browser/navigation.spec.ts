@@ -113,15 +113,18 @@ test('unsaved notes: leaving asks first, and staying keeps the conversation', as
   await page.locator('#notes-editor').click();
   await page.keyboard.type('An unsaved thought');
 
-  page.once('dialog', d => { expect(d.type()).toBe('confirm'); d.dismiss(); });
+  let native = 0; page.on('dialog', d => { native++; void d.dismiss(); });   // the app asks; the browser never does (#40)
   await page.locator('.desk-back-home').click();
+  await expect(page.locator('#modal')).toContainText('unsaved changes');
+  await page.getByRole('button', {name: 'Stay'}).click();
   await expect(deskName(page)).toHaveText('Alpha report.txt');
   await expect(page.locator('#notes-editor')).toHaveValue('Notes for ALPHAAn unsaved thought');
   expect(new URL(page.url()).searchParams.get('desk')).toBe('doc1');
 
-  page.once('dialog', d => d.accept());
   await page.locator('.desk-back-home').click();
+  await page.getByRole('button', {name: 'Leave without saving'}).click();
   await expect(page.locator('#file-search')).toBeVisible();
+  expect(native).toBe(0);
 });
 
 test('browser Back with unsaved notes, dismissed, restores the conversation URL', async ({page}) => {
@@ -131,8 +134,9 @@ test('browser Back with unsaved notes, dismissed, restores the conversation URL'
   await expect(page.locator('#notes-editor')).toBeEnabled();
   await page.locator('#notes-editor').click();
   await page.keyboard.type('Keep me');
-  page.once('dialog', d => d.dismiss());
   await page.goBack();
+  await expect(page.locator('#modal')).toContainText('unsaved changes');
+  await page.getByRole('button', {name: 'Stay'}).click();
   await expect(deskName(page)).toHaveText('Alpha report.txt');
   await expect.poll(() => new URL(page.url()).searchParams.get('desk')).toBe('doc1');
   await expect(page.locator('#notes-editor')).toHaveValue('Notes for ALPHAKeep me');
