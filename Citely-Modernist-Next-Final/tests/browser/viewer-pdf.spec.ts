@@ -219,6 +219,7 @@ test('zooming keeps the pages on screen, fetches nothing, holds the place and sh
 test('a trackpad pinch and the keyboard zoom the document, within its limits', async ({page}) => {
   const state = await setup(page);
   await open(page, state);
+  await expect(page.locator('[data-citely-loader]')).toHaveCount(0);                    // the opening loader is gone: a pinch reaches the document
   const out = () => page.evaluate(() => document.querySelector('.zoom-control output')!.textContent);
   const box = (await page.locator('#paper-viewport').boundingBox())!;
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
