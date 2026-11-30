@@ -140,7 +140,10 @@ class ActionsMinutesAreNotWasted(unittest.TestCase):
         self.assertIn(BACKEND_DEPLOY_GUARD, flat(deploy["if"]))
 
     def test_the_frontend_job_restores_the_build_and_browser_caches(self):
-        steps = self.ci["jobs"]["frontend-checks"]["steps"]
+        # The browser tests run in four shard jobs (ci.yml); each shard builds the site itself, so each restores the caches.
+        jobs = self.ci["jobs"]
+        shard = jobs["frontend-shards"]
+        steps = shard["steps"]
         paths = [s["with"]["path"] for s in steps if s.get("uses", "").startswith("actions/cache")]
         self.assertIn("Citely-Modernist-Next-Final/.next/cache", paths)
         self.assertIn("~/.cache/ms-playwright", paths)
@@ -148,6 +151,7 @@ class ActionsMinutesAreNotWasted(unittest.TestCase):
         build = next(i for i, n in enumerate(names) if n == "Build static export")
         restore = next(i for i, n in enumerate(names) if n == "Restore the Next.js build cache")
         self.assertLess(restore, build)
+        self.assertEqual(shard["strategy"]["matrix"]["shard"], [1, 2, 3, 4])
 
     def test_the_websites_rebuild_only_for_changes_to_the_websites(self):
         paths = workflow("deploy-frontend.yml")["on"]["push"]["paths"]
@@ -224,7 +228,8 @@ class DeployToolsRunOnTheirNode(unittest.TestCase):
         self.assertGreaterEqual(self.node_major("deploy-frontend.yml", "dev-sites"), minimum, engines)
 
     def test_ci_checks_the_site_on_the_node_that_deploys_it(self):
-        self.assertEqual(self.node_major("ci.yml", "frontend-checks"), self.node_major("deploy-frontend.yml", "dev-sites"))
+        self.assertEqual(self.node_major("ci.yml", "frontend-shards"), self.node_major("deploy-frontend.yml", "dev-sites"))
+        self.assertEqual(self.node_major("ci.yml", "frontend-unit-admin"), self.node_major("deploy-frontend.yml", "dev-sites"))
         self.assertEqual(self.node_major("prod-site.yml", "build"), self.node_major("deploy-frontend.yml", "dev-sites"))
 
 
@@ -559,10 +564,11 @@ class DependencyAudit(unittest.TestCase):
 
 class AdminConsolePolicy(unittest.TestCase):
     def test_ci_builds_the_admin_site_and_runs_its_browser_test(self):
-        steps = workflow("ci.yml")["jobs"]["frontend-checks"]["steps"]
+        # The admin console build and its browser test run in the unit and admin job (ci.yml).
+        steps = workflow("ci.yml")["jobs"]["frontend-unit-admin"]["steps"]
         step = next(s for s in steps if "test:browser:admin" in str(s.get("run", "")))
         self.assertEqual(step["env"]["NEXT_PUBLIC_ADMIN_SITE"], "true")
-        self.assertLess(next(i for i, s in enumerate(steps) if s.get("run") == "npm run test:browser"), steps.index(step))
+        self.assertLess(next(i for i, s in enumerate(steps) if s.get("run") == "npm run typecheck"), steps.index(step))   # the admin build runs after the typecheck
 
     def test_the_deployed_admin_site_is_built_with_npm_run_build_so_it_gets_the_policy(self):
         jobs = workflow("deploy-frontend.yml")["jobs"]
