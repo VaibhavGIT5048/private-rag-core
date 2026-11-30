@@ -72,3 +72,18 @@ test('the zoom keys belong to the document only when you are on it', async ({pag
   await expect.poll(out).not.toBe(mid);
   expect(await page.evaluate(() => (window as any).__kept)).toEqual([false, true, false, true]);
 });
+
+test('a zoom made while the document is still loading its saved view is kept, not reset when the load lands (P4)', async ({page}) => {
+  await signedIn(page); await mockApi(page, {delayMs: {'/state/view': 1500}});
+  await page.goto('studio.html?space=org');
+  await page.locator('button.lx-name[data-open="doc1"]').click();
+  await expect(page.locator('#paper-viewport')).toBeVisible();
+  const box = (await page.locator('#paper-viewport').boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.keyboard.down('Control'); await page.mouse.wheel(0, -20); await page.keyboard.up('Control');
+  const out = () => page.evaluate(() => document.querySelector('.zoom-control output')!.textContent);
+  await expect.poll(out).toBe('111%');
+  await page.waitForTimeout(2200);                                                       // the saved view has landed by now
+  expect(await out()).toBe('111%');
+  await expect(page.locator('#save-state')).toContainText('Unsaved changes');
+});
