@@ -19,7 +19,7 @@ test('Settings leaves the sidebar and is the first item of the profile menu',asy
 test('the profile picture is larger and has no outer ring',async({page})=>{
  await open(page);
  const a=foot(page).locator('.lx-avatar'),b=(await a.boundingBox())!;
- expect(Math.round(b.width)).toBe(40);expect(Math.round(b.height)).toBe(40);
+ expect(Math.round(b.width)).toBe(44);expect(Math.round(b.height)).toBe(44);
  const pic=(await a.locator(':scope > *').first().boundingBox())!;
  expect(Math.abs(pic.width-b.width)).toBeLessThanOrEqual(1);
  expect(await a.evaluate(e=>[getComputedStyle(e).boxShadow,getComputedStyle(e).borderTopWidth,getComputedStyle(e).paddingTop])).toEqual(['none','0px','0px']);
@@ -46,4 +46,29 @@ test('Data & privacy: three aligned buttons that never overlap; no credits secti
  for(let i=1;i<3;i++)expect(boxes[i].l-boxes[i-1].r).toBeGreaterThanOrEqual(8);
  for(const d of await page.locator('.privacy-acts > * svg').evaluateAll(es=>es.map(s=>{const a=s.getBoundingClientRect(),p=s.parentElement!.getBoundingClientRect();return Math.abs((a.top+a.height/2)-(p.top+p.height/2))})))expect(d).toBeLessThanOrEqual(1);
  await expect(page.locator('main')).not.toContainText('Open-source credits');
+});
+
+test('saved portrait artwork fills the account card and the long-press picture', async ({page}) => {
+ const api = await mockApi(page);
+ api.records.get('catalog')!.value.profile = {avatar: {theme: 'micah', skin: 1, hairColor: 1, bg: 1, parts: {}}};
+ await page.goto('studio.html?space=org');
+ const button = foot(page);
+ await button.click();
+ const portrait = page.locator('.lx-account-card .rd-avatar');
+ async function fits(frame: typeof portrait, minWidth: number) {
+  const box = (await frame.boundingBox())!;
+  const image = (await frame.locator(':scope > svg').boundingBox())!;
+  expect(box.width).toBeGreaterThanOrEqual(minWidth);
+  expect(Math.abs(image.width - box.width)).toBeLessThan(1);
+  expect(Math.abs(image.height - box.height)).toBeLessThan(1);
+ }
+ await fits(portrait, 44);
+ await expect(page.locator('.lx-account-card small')).toBeVisible();
+ await expect(button.locator('small')).toHaveCount(0);
+ await page.locator('[data-close-menus]').click({position:{x:800,y:80}});
+ const box = (await button.locator('.lx-avatar').boundingBox())!;
+ await page.mouse.move(box.x + box.width/2, box.y + box.height/2);
+ await page.mouse.down();
+ try { await expect(page.locator('.avatar-peek')).toBeVisible(); } finally { await page.mouse.up(); }
+ await fits(page.locator('.avatar-peek .rd-avatar'), 240);
 });

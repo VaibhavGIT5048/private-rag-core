@@ -336,7 +336,7 @@
   // #66 The account menu, as on the personal desk.
   function accountMenu() {
     const item = (attr, icon, label) => `<button type="button" class="btn od-account-item" ${attr}>${RD.ico(icon, 'i i-sm')}${label}</button>`;
-    modal('Account', `<div class="rd"><div class="od-account"><div class="od-account-who"><span class="lx-avatar">${RDAV.avatarHTML(catalog.profile?.avatar, 36, displayName())}</span><span><strong>${esc(displayName())}</strong><small>${esc(directory[0].email || '')}</small></span></div>${item('data-quick-settings', 'settings', 'Settings')}${item('data-od-howto', 'info', 'How it works')}${item('data-od-trusted', 'lock', 'Trusted browsers')}${item('data-od-signout', 'logout', 'Sign out')}</div></div>`);
+    modal('Account', `<div class="rd"><div class="od-account"><div class="od-account-who"><span class="lx-avatar">${RDAV.avatarHTML(catalog.profile?.avatar, 48, displayName())}</span><span><strong>${esc(displayName())}</strong><small>${esc(directory[0].email || '')}</small></span></div>${item('data-quick-settings', 'settings', 'Settings')}${item('data-od-howto', 'info', 'How it works')}${item('data-od-trusted', 'lock', 'Trusted browsers')}${item('data-od-signout', 'logout', 'Sign out')}</div></div>`);
     q('[data-od-howto]').onclick = () => { closeModal(); tourModal(0); };
     q('[data-od-trusted]').onclick = () => { closeModal(); void trustedBrowsersModal(); };
     q('[data-od-signout]').onclick = () => window.CitelyAPI.logout();
