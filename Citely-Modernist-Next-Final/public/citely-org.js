@@ -78,10 +78,11 @@ async function orgLoadAllow(){
   try{const allowance=await window.CitelyAPI.allowance(id,ui?.controller.signal);if(ORG.ui===ui)ORG.allow=allowance}
   catch{if(ORG.ui===ui)ORG.allow=null}
 }
-async function orgLoadMembers(){
-  ORG.memState='loading';
+// A background re-read (#73) keeps the last good list when it fails; only a first read with nothing to show says it failed.
+async function orgLoadMembers({background=false}={}){
+  if(!background)ORG.memState='loading';
   try{ORG.members=await orgRead(()=>orgApi().members(ORG.id));ORG.memState='ready'}
-  catch(e){if(await orgGone(e))return;ORG.memState='failed'}
+  catch(e){if(await orgGone(e))return;if(!(background&&ORG.members))ORG.memState='failed'}
 }
 // A 404 on an organization route means it is closed or this person was removed: back to Personal, with the reason.
 async function orgGone(e){
@@ -601,7 +602,7 @@ const TEAM_EVERY_MS=10000;let teamReading=false;
 async function orgTeamTick(){
   if(teamReading||!ORG.active||ORG.ui?.view!=='team'||ORG.reading||document.hidden||!ORG.members)return;
   teamReading=true;const id=ORG.id,had=JSON.stringify(ORG.members);
-  try{await orgLoadMembers()}finally{teamReading=false}
+  try{await orgLoadMembers({background:true})}finally{teamReading=false}
   if(!ORG.active||ORG.id!==id||ORG.ui?.view!=='team'||JSON.stringify(ORG.members)===had)return;
   const typing=document.activeElement?.id==='team-search',at=typing?document.activeElement.selectionStart:0;
   render();

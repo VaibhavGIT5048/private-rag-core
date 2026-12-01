@@ -87,6 +87,18 @@ test.describe('Team page', () => {
     await expect(page.locator('select[data-role-of="u-priya"]')).toHaveValue('reader');
   });
 
+  test('#73 a background re-read that fails keeps the list on screen', async ({page}) => {
+    await page.clock.install();
+    await team(page);
+    await page.route(/\/orgs\/org-sg\/members$/, r => r.fulfill({status: 503, json: {detail: 'Try again'}}));
+    await page.clock.fastForward(11_000);
+    await page.clock.runFor(60_000);                                                     // through the read's own retries
+    await expect.poll(() => page.evaluate('ORG.memState')).not.toBe('loading');
+    await page.locator('#team-search').fill('pri');                                     // any later redraw
+    await expect(page.locator('.mem-card[data-member="u-priya"]')).toBeVisible();
+    await expect(page.locator('.org-failed')).toHaveCount(0);
+  });
+
   test('#76 a refresh stays on Team', async ({page}) => {
     await team(page);
     await expect(page).toHaveURL(/[?&]view=team\b/);
