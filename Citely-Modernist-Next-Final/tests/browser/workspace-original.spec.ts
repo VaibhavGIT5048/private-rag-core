@@ -90,3 +90,15 @@ test('uploading into a collection retains membership when the server assigns its
  await page.route('**/documents/'+await row.getAttribute('data-file-id'),route=>route.request().method()==='DELETE'?route.fulfill({status:200,json:{deleted:true}}):route.fallback());
  await row.locator('[data-delete-doc]').click();await page.locator('#delete-confirm').click();await expect(page.locator('#modal')).not.toBeVisible();expect(workspace().collections[0].documentIds).toEqual([]);
 });
+
+test('refresh keeps the page and notes tab in a personal document conversation',async({page})=>{
+ const api=await mockApi(page);
+ api.records.get('catalog')!.value.orgs[0].spaces[0].docs[0].pages=3;
+ await page.route(/\/documents$/,route=>route.fulfill({json:[{id:'doc1',filename:'Alpha report.txt',pages:3,ingested_at:'2026-10-01'}]}));
+ await page.goto('studio.html?desk=doc1&space=org');
+ await page.locator('[data-page="1"]').click();
+ await expect(page.locator('.page-control')).toContainText('2 / 3');
+ await page.locator('[data-dx-tab="hls"]').click();
+ await page.reload();await expect(page.locator('.page-control')).toContainText('2 / 3');
+ await expect(page.locator('[data-dx-tab="hls"]')).toHaveAttribute('aria-selected','true');
+});

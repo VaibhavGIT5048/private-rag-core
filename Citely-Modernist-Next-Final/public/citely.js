@@ -280,6 +280,26 @@ function newWork(){return {notes:'',members:[directory[0]],invites:[],access:'pr
 // address if any, is on screen underneath; a failure is shown in it, with Retry.
 async function boot(){const loading=window.CitelyAPI.loader?.boot;try{const user=await window.CitelyAPI.init();directory=[{id:user.id,name:user.name,email:user.email,hasName:user.hasName}];const documentsPending=window.CitelyAPI.documents(null);documentsPending.catch(()=>{});const reply=window.CitelyAPI.catalog?await window.CitelyAPI.catalog():{mode:'legacy'};if(reply.mode==='migrating')throw Error('Your folders are being moved to the new version. Reload this page in a moment.');if(reply.mode==='server'){catalogMode='server';catalog=reply.catalog;profileRevision=reply.revision}else{catalog=await readRecord('catalog');if(!catalog){catalog=clone(initialCatalog);try{await saveCatalog()}catch(e){catalog=await readRecord('catalog');if(!catalog)throw e}}}if(window.CitelyAPI.orgs&&!user.hasName&&catalog.profile?.name)directory[0].name=catalog.profile.name;   // an older profile name stands in until the person saves one
  if(!allSpaces().some(w=>w.id===currentSpace))currentSpace=allSpaces()[0].id;await syncDocuments(documentsPending);void refreshUsage();if(deskId)await loadDesk();const wantsOrg=params.get('org');if(wantsOrg)await orgBoot();else restoreLibraryLocation();workspaceLoaded=true;render();loading?.ready();if(!wantsOrg)void orgBoot().then(orgShown).then(inviteArrival);else inviteArrival()}catch(e){if(loading){loading.error(e.message,()=>location.reload());return}$('#root').innerHTML=`<div class="boot">${logo()}<span>${esc(e.message)}</span><button class="button" onclick="location.reload()">Retry</button></div>`}}
+// Keep reading position in this browser tab. Only a reload of the same authorized
+// workspace and document consumes it. Chat, notes and document contents stay out.
+const deskPositionKey='citely.reading-position';
+window.addEventListener('pagehide',()=>{
+ try{
+  const shared=OrgDesk.active()?OrgDesk.state:null;
+  if(!shared&&!(deskId&&work)){sessionStorage.removeItem(deskPositionKey);return}
+  sessionStorage.setItem(deskPositionKey,JSON.stringify({user:directory[0].id,space:libraryId(),org:ORG.active,
+   desk:shared?.id||deskId,source:shared?.id||activeDocId,page:shared?.page||currentPage,pane:shared?.pane||deskPane,tab:shared?.tab||dxTab}));
+ }catch{/* Storage may be disabled. */}
+});
+function takeDeskPosition(id){
+ if(workspaceLoaded||performance.getEntriesByType('navigation')[0]?.type!=='reload')return null;
+ try{
+  const saved=JSON.parse(sessionStorage.getItem(deskPositionKey));
+  sessionStorage.removeItem(deskPositionKey);
+  return saved?.user===directory[0].id&&saved.space===libraryId()&&saved.org===ORG.active&&saved.desk===id
+   &&Number.isSafeInteger(saved.page)&&saved.page>0&&['chat','doc','notes'].includes(saved.pane)?saved:null;
+ }catch{return null}
+}
 async function loadDesk(){
  // Opening another conversation while this one is still loading must not let
  // this load finish into it: every continuation checks it is still current.
@@ -298,6 +318,11 @@ async function loadDesk(){
  chatBase=JSON.stringify(chatSnapshot());annotationRecords={};
  const last=work.messages.filter(m=>m.role==='assistant').at(-1);tempCitations=last?.citations||[];activeMessageId=last?.id||null;
  activeDocId=tempCitations[0]?.docId||scopeDocs()[0]?.id;currentPage=tempCitations[0]?.page||1;setActiveView();docFilter=tempCitations.length?'cited':'all';
+ const saved=takeDeskPosition(deskId);
+ if(saved&&scopeDocs().some(d=>d.id===saved.source)){
+  activeDocId=saved.source;currentPage=saved.page;setActiveView();
+  deskPane=saved.pane;mobilePane='';if(['notes','hls','cites'].includes(saved.tab))dxTab=saved.tab;
+ }
  render();
  await Promise.allSettled([loadNotes(),loadAnnotations(),...[...new Set([...scopeDocs().map(d=>d.id),...tempCitations.map(c=>c.docId)])].map(async id=>{const d={id};try{const view=await readRecord('view:'+d.id);if(stale())return;annotationRecords[d.id]=view||{layout:'portrait',zoom:100}}catch(e){if(!stale())notifyStatus(e.message)}await loadPageText(d.id)})]);if(stale())return;setActiveView();render();
 }

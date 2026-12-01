@@ -58,6 +58,8 @@
     reset();
     OD.org = ORG.id; OD.id = id; OD.filename = (ORG.lib || []).find(d => d.id === id)?.filename || 'File';
     OD.load.history = speaks() ? 'loading' : 'idle'; OD.load.notes = speaks() ? 'loading' : 'idle'; OD.tab = speaks() ? 'mine' : 'hls';
+    const saved=takeDeskPosition(id);
+    if(saved){OD.page=saved.page;OD.pane=saved.pane;if(noteTabs().some(([key])=>key===saved.tab))OD.tab=saved.tab;}
     render();
     const signal = OD.ctl.signal, stale = () => mine !== epoch;
     OD.orig = {state: 'idle'};

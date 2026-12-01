@@ -147,3 +147,12 @@ test('the shared desk has the personal document tools button and restores its fi
   await expect(page.locator('.org-desk .conn')).toHaveAttribute('data-state','live');
   expect(s.wrong).toEqual([]);
 });
+
+test('a shared file reopens at the page and notes tab being reviewed', async ({page}) => {
+  await setup(page); await desk(page);
+  await page.getByRole('button',{name:'Next page'}).click();
+  await page.locator('[data-act="notes-tab"][data-tab="hls"]').click();
+  await page.reload();
+  await expect(page.locator('#pager')).toContainText('2 / 2');
+  await expect(page.locator('[data-act="notes-tab"][data-tab="hls"]')).toHaveAttribute('aria-selected','true');
+});
