@@ -17,7 +17,7 @@ import structlog
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Path, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator, model_validator
 
 from APP import db, org_answers, org_live
 from APP.accounts import authz, avatars, org_exports, org_logos
@@ -26,7 +26,7 @@ from APP.auth import email as mail, email_templates as templates, get_current_us
 from APP.auth.service import session_token
 from APP.ops import metrics, throttle
 from APP.rag.evidence import codepoint_offset
-from APP.schemas import BoundingBox
+from APP.schemas import BoundingBox, PptxAnchor, XlsxAnchor
 
 router = APIRouter(tags=["organizations"])
 log = structlog.get_logger("rag_api")
@@ -96,11 +96,25 @@ class HighlightBoundingBox(BoundingBox):
 class HighlightBody(Body):
     client_id: StrictStr = Field(pattern=r"^[A-Za-z0-9_-]{8,64}$")
     page_number: int = Field(ge=1)
-    quote: StrictStr = Field(min_length=2, max_length=20_000)
-    page_char_start: int = Field(ge=0)
-    page_char_end: int = Field(ge=0)
+    quote: StrictStr = Field(min_length=1, max_length=20_000)
+    # Text highlights carry page offsets; a spreadsheet cell or slide highlight carries its anchor instead, never both.
+    page_char_start: int | None = Field(default=None, ge=0)
+    page_char_end: int | None = Field(default=None, ge=0)
     extraction_version: StrictStr = Field(min_length=1, max_length=100)
     bounding_boxes: list[HighlightBoundingBox] | None = Field(default=None, max_length=500)
+    anchor: Annotated[XlsxAnchor | PptxAnchor, Field(discriminator="format")] | None = None
+
+    @model_validator(mode="after")
+    def _text_or_anchor(self):
+        offsets = (self.page_char_start is not None, self.page_char_end is not None)
+        if self.anchor is None:
+            if not all(offsets) or len(self.quote) < 2:
+                raise ValueError("A highlight needs page offsets and a quote of at least 2 characters, or an anchor.")
+        elif any(offsets) or self.bounding_boxes:
+            raise ValueError("A cell or slide highlight carries its anchor, not page offsets or boxes.")
+        elif self.anchor.format == "pptx" and (self.anchor.row is None) != (self.anchor.col is None):
+            raise ValueError("A table cell needs both row and col.")
+        return self
 
 
 def refuse(error: db.OrgError) -> JSONResponse:
@@ -576,12 +590,21 @@ def add_document_highlight(body: HighlightBody, request: Request, org_id: str = 
     page = next((p for p in pages if p["page"] == body.page_number), None)
     if page is None or page["extraction_version"] != body.extraction_version:
         raise HTTPException(409, "The document extraction changed. Reload the page before highlighting.")
-    start = codepoint_offset(page["text"], body.page_char_start)
-    end = codepoint_offset(page["text"], body.page_char_end)
-    if start is None or end is None or start >= end or page["text"][start:end] != body.quote:
-        raise HTTPException(422, "Highlight range and quote must match the exact page text (UTF-16 offsets).")
+    selection = body.model_dump(exclude={"client_id"})
+    if body.anchor is None:
+        start = codepoint_offset(page["text"], body.page_char_start)
+        end = codepoint_offset(page["text"], body.page_char_end)
+        if start is None or end is None or start >= end or page["text"][start:end] != body.quote:
+            raise HTTPException(422, "Highlight range and quote must match the exact page text (UTF-16 offsets).")
+        del selection["anchor"]
+    else:
+        position = body.anchor.sheet_index if body.anchor.format == "xlsx" else body.anchor.slide_index
+        if body.page_number != position + 1:
+            raise HTTPException(422, "page_number must be the anchor's sheet or slide position + 1")
+        selection = {k: v for k, v in selection.items() if k not in ("page_char_start", "page_char_end", "bounding_boxes")}
+        selection["anchor"] = body.anchor.model_dump(exclude_none=True)
     try:
-        highlight, created = db.org_add_highlight(org_id, doc_id, actor, body.client_id, body.model_dump(exclude={"client_id"}))
+        highlight, created = db.org_add_highlight(org_id, doc_id, actor, body.client_id, selection)
     except db.OrgError as error:
         return refuse(error)
     if created:

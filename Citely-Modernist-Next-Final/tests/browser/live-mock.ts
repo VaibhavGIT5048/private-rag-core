@@ -151,9 +151,11 @@ export async function liveApi(page: Page, opts: LiveOptions = {}) {
       const prior = hlIds.get(body.client_id); if (prior) return answer(200, prior);
       const p = pages.find(x => x.page === body.page_number);
       if (!p || p.extraction_version !== body.extraction_version) return answer(409, {detail: 'The document extraction changed. Reload the page before highlighting.'});
-      if (p.text.slice(body.page_char_start, body.page_char_end) !== body.quote) return answer(422, {detail: 'Highlight range and quote must match the exact page text (UTF-16 offsets).'});
+      // Like the server: a cell or slide highlight carries its anchor and no offsets; a text highlight carries offsets and no anchor.
+      if (body.anchor) { const at = body.anchor.format === 'xlsx' ? body.anchor.sheet_index : body.anchor.slide_index; if (body.page_number !== at + 1 || body.page_char_start != null) return answer(422, {detail: 'page_number must be the anchor\'s sheet or slide position + 1'}); }
+      else if (p.text.slice(body.page_char_start, body.page_char_end) !== body.quote) return answer(422, {detail: 'Highlight range and quote must match the exact page text (UTF-16 offsets).'});
       const h = {id: 'h' + nextHighlight++, document_id: docId, author_id: ME.id, author_name: who[ME.id], created_at: iso(), page_number: body.page_number, quote: body.quote,
-        page_char_start: body.page_char_start, page_char_end: body.page_char_end, extraction_version: body.extraction_version};
+        ...(body.anchor ? {anchor: body.anchor} : {page_char_start: body.page_char_start, page_char_end: body.page_char_end}), extraction_version: body.extraction_version};
       highlights.push(h); hlIds.set(body.client_id, h); push({t: 'highlight', highlight: h});
       return answer(201, h);
     }

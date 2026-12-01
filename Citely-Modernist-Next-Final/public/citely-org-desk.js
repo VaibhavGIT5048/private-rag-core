@@ -113,7 +113,9 @@
         return {mod, root};
       })();
       const {mod, root} = await Promise.race([work, new Promise((_, no) => { timer = setTimeout(() => { late = true; no(new Error('slow')); }, ORIG_TIMEOUT_MS); })]);
-      OD.orig = {state: 'shown', kind, mod, root, compatible: info.original_compatible !== false, shownPage: 0, ocrFor: null};
+      OD.orig = {state: 'shown', kind, mod, root, compatible: info.original_compatible !== false, shownPage: 0, ocrFor: null, revealed: null};
+      if (kind === 'xlsx') root.addEventListener('viewer-select', e => { if (OD.tool && e.detail) saveCellHighlight(root, e.detail); });
+      if (kind === 'xlsx' || kind === 'pptx') root.addEventListener('viewer-page', e => { if (OD.orig?.root === root) OD.orig.shownPage = OD.page = e.detail.index + 1; });
       paintDoc();
     } catch (e) { if (!e?.isCancelled) toText('The original could not be displayed, so the extracted text is shown.'); }
     finally { clearTimeout(timer); }
@@ -141,6 +143,7 @@
       if (o.kind === 'xlsx') mod.showSheet?.(root, OD.page - 1); else if (o.kind === 'pptx') mod.showSlide?.(root, OD.page - 1);
       else scrollCanvasTo(mod.pages?.(root)?.[OD.page - 1], 'start');
     }
+    if (o.kind === 'xlsx' || o.kind === 'pptx') return paintPaged(o);
     if (!mod.paintMarks || !o.compatible) return;
     mod.clearMarks(root); mod.clearRegions?.(root);
     const marks = scopedMarks(mod, o.kind, root), regions = [];   // citely.js: each passage is found on its own page
@@ -157,11 +160,29 @@
       const page = OD.pages.find(p => p.page === h.page_number);
       if (page && h.extraction_version === page.extraction_version) place(h.page_number, h.page_char_start, h.page_char_end, ['permanent-mark', h.author_id === userId() ? 'org-mine' : 'org-theirs']);
     }
-    if (OD.cite) {
+    if (OD.cite && !OD.cite.anchor) {
       if (OD.cite.region && mod.paintRegions) regions.push({page: OD.cite.region.page, box: OD.cite.region.box, classes: ['pdf-region-citation', 'current-citation']});
       else place(OD.cite.page, OD.cite.start, OD.cite.end, ['citation-range', 'current-citation']);
     }
     marks.paint(); mod.paintRegions?.(root, regions);
+  }
+  // Spreadsheets and slides place marks by cell or shape, not by character (the personal desk's paintPaged): a cell or shape anchor counts only
+  // against the extraction it was made on.
+  function anchorTarget(item) {
+    const a = item.anchor, page = OD.pages.find(p => p.page === (item.page_number ?? item.page));
+    return a && a.format === OD.orig.kind && page?.extraction_version && item.extraction_version === page.extraction_version ? {...a} : null;
+  }
+  function paintPaged(o) {
+    const {mod, root} = o, targets = [], actives = []; let missing = false;
+    if (!o.compatible) { mod.setTargets(root, []); return; }
+    const add = (item, classes, active) => { const t = anchorTarget(item); if (!t) { if (active) missing = true; return; } targets.push({...t, classes, active}); actives.push(active); };
+    for (const h of OD.highlights) if (h.anchor) add(h, ['permanent-mark', h.author_id === userId() ? 'org-mine' : 'org-theirs'], false);
+    if (OD.cite?.anchor) add(OD.cite, ['citation-range', 'current-citation'], true);
+    const placed = mod.setTargets(root, targets);
+    placed.forEach((ok, i) => { if (!ok && actives[i]) missing = true; });
+    const active = targets.find((t, i) => t.active && placed[i]);
+    if (active && o.revealed !== OD.cite) { o.revealed = OD.cite; mod.reveal(root, active); }   // once per citation: the reader's own scrolling is never undone
+    if (missing && !OD.cite.told) { OD.cite.told = true; toast(o.kind === 'pptx' ? 'This citation could not be placed on the slide, so it cannot be highlighted here.' : 'This citation has no cell location in this spreadsheet, so it cannot be highlighted here.'); }
   }
   async function loadHighlights(signal, stale) {
     OD.load.highlights = 'loading';
@@ -401,10 +422,16 @@
     catch (e) { toast(e?.message || 'That citation was not deleted.'); }
     finally { OD.keptBusy.delete(id); paintNotes(); }
   }
+  // Where a citation lands: an area of a scan, characters of the page, or (spreadsheet, slide) a cell or shape anchor.
+  function citeAt(src, {start, end}) {
+    const cite = src.region ? {page: OD.page, region: src.region} : Number.isInteger(start) && Number.isInteger(end) ? {page: OD.page, start, end} : null;
+    if (src.anchor?.format && !src.anchor.evidence_region) return {...(cite || {page: OD.page}), anchor: src.anchor, extraction_version: src.extraction_version, page_number: OD.page};
+    return cite;
+  }
   function showPassage(at) {
     OD.page = Math.min(Math.max(1, at.page), Math.max(1, OD.pages.length));
     const region = at.region || (at.anchor?.evidence_region ? {page: Number(at.anchor.page ?? at.page), box: at.anchor.box} : null);
-    OD.cite = region ? {page: OD.page, region} : Number.isInteger(at.start) && Number.isInteger(at.end) ? {page: OD.page, start: at.start, end: at.end} : null;
+    OD.cite = citeAt({...at, region}, {start: at.start, end: at.end});
     paintDoc(); scrollCanvasTo(q('.page .hl.cur') || q('#canvas .current-citation'), 'center');
   }
   const keptHTML = () => OD.kept === 'failed' ? `<p class="pop-empty" role="alert">Your kept citations could not be loaded. <button class="link" data-act="kept-retry">Try again</button></p>`
@@ -460,7 +487,7 @@
     box.dataset.page = String(page.page); box.dataset.ev = page.extraction_version || '';
     const ranges = OD.highlights.filter(h => h.page_number === page.page && h.page_char_end <= page.text.length && page.text.slice(h.page_char_start, h.page_char_end) === h.quote && h.extraction_version === page.extraction_version)
       .map(h => ({s: h.page_char_start, e: h.page_char_end, h}));
-    if (OD.cite && OD.cite.page === page.page) ranges.push({s: OD.cite.start, e: OD.cite.end, cite: true});
+    if (OD.cite && OD.cite.page === page.page && Number.isInteger(OD.cite.start)) ranges.push({s: OD.cite.start, e: OD.cite.end, cite: true});
     const cuts = [...new Set([0, page.text.length, ...ranges.flatMap(r => [r.s, r.e])])].sort((a, b) => a - b);
     for (let i = 0; i < cuts.length - 1; i++) {
       const a = cuts[i], b = cuts[i + 1], text = page.text.slice(a, b), covering = ranges.filter(r => r.s <= a && r.e >= b);
@@ -591,8 +618,15 @@
   }
   // A selection on the original becomes page-text offsets (the personal desk's locateOnPages), so the server keeps one kind of highlight.
   function selectOnOriginal() {
-    const {mod, root, compatible} = OD.orig, sel = window.getSelection();
+    const {mod, root, compatible, kind} = OD.orig, sel = window.getSelection();
+    if (kind === 'xlsx') return;                              // cells arrive as viewer-select, not as text
     if (!sel || sel.rangeCount === 0 || sel.isCollapsed || !root.contains(sel.anchorNode) || !root.contains(sel.focusNode)) return;
+    if (kind === 'pptx') {
+      if (!compatible) { toast('Highlights on this file can be made in its text view only.'); return; }
+      const {anchor, error} = mod.selectionAnchor(root, sel.getRangeAt(0));
+      if (error) { toast(error); return; }
+      return saveAnchored(anchor.slide_index + 1, anchor.quote, anchor, () => sel.removeAllRanges());
+    }
     if (!mod.locateOnPages || !compatible) { toast('Highlights on this file can be made in its text view only.'); return; }
     const anchor = mod.selectionAnchor(root, mod.collectText(root), sel.getRangeAt(0));
     if (!anchor || anchor.quote.trim().length < 2) return;
@@ -601,6 +635,18 @@
     const page = OD.pages.find(p => p.page === spot.page);
     sel.removeAllRanges();
     void saveHighlight({client_id: newKey(), page_number: spot.page, quote: page.text.slice(spot.start, spot.end), page_char_start: spot.start, page_char_end: spot.end, extraction_version: page.extraction_version});
+  }
+  function saveCellHighlight(root, a) {
+    const {mod, compatible} = OD.orig;
+    if (!compatible) { toast('Highlights on this file can be made in its text view only.'); return; }
+    if (!a.quote) { toast('Select cells that contain values to highlight them.'); return; }
+    saveAnchored(a.sheet_index + 1, a.quote.slice(0, 20000), {format: 'xlsx', sheet_name: a.sheet_name, sheet_index: a.sheet_index, range: a.range}, () => mod.clearSelection?.(root));
+  }
+  // A cell or slide highlight is kept with its anchor, against the extraction it was made on, and with no page offsets.
+  function saveAnchored(pageNo, quote, anchor, done) {
+    const page = OD.pages.find(p => p.page === pageNo);
+    if (!page?.extraction_version) { toast('This page is still loading. Select again in a moment.'); return; }
+    done(); void saveHighlight({client_id: newKey(), page_number: pageNo, quote, extraction_version: page.extraction_version, anchor});
   }
   async function saveHighlight(h) {
     try { const saved = await api().highlights.add(OD.org, OD.id, h); if (!OD.highlights.some(x => x.id === saved.id)) OD.highlights.push(saved); paintDoc(); paintNotes(); }
@@ -648,7 +694,8 @@
     const page = Number(s.page) || 1;
     OD.page = Math.min(Math.max(1, page), Math.max(1, OD.pages.length));
     const region = s.anchor?.evidence_region ? {page: Number(s.anchor.page ?? s.page), box: s.anchor.box} : null;
-    OD.cite = region ? {page: OD.page, region} : Number.isInteger(s.page_char_start) && Number.isInteger(s.page_char_end) ? {page: OD.page, start: s.page_char_start, end: s.page_char_end} : null;
+    OD.cite = citeAt({...s, region}, {start: s.page_char_start, end: s.page_char_end});
+    if (!OD.cite && OD.orig?.state === 'shown' && (OD.orig.kind === 'xlsx' || OD.orig.kind === 'pptx')) toast(OD.orig.kind === 'pptx' ? 'This citation could not be placed on the slide, so it cannot be highlighted here.' : 'This citation has no cell location in this spreadsheet, so it cannot be highlighted here.');
     OD.pane = OD.pane === 'chat' ? 'doc' : OD.pane;
     const cols = q('.org-desk .cols'); if (cols && matchMedia('(max-width:767px)').matches) { cols.dataset.pane = 'doc'; document.querySelectorAll('.ptabs [role=tab]').forEach(b => b.setAttribute('aria-selected', String(b.dataset.pane === 'doc'))); }
     paintDoc(); scrollCanvasTo(q('.page .hl.cur') || q('#canvas .current-citation'), 'center');
