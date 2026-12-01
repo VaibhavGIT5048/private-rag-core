@@ -20,6 +20,8 @@ export type LiveOptions = {
   postReplyMs?: number;
   /** Saved profile avatars by member id, sent in hello like the server's member cards. */
   avatars?: Record<string, any>;
+  /** Tickets start with this (default 'tk-'): the local preview tells two files' sockets apart by it. */
+  ticketPrefix?: string;
 };
 
 export const PAGE1 = 'Reversible processes pass through equilibrium states.\nIrreversible processes generate entropy; free expansion is the standard example.';
@@ -119,7 +121,7 @@ export async function liveApi(page: Page, opts: LiveOptions = {}) {
     }
     if (path === `${base}/documents/${docId}/live-ticket` && method === 'POST') {
       if (ticketFails > 0) { ticketFails--; return answer(503, {detail: 'Live updates unavailable'}); }
-      const ticket = 'tk-' + (++ticketN); tickets.add(ticket);
+      const ticket = (opts.ticketPrefix ?? 'tk-') + (++ticketN); tickets.add(ticket);
       return answer(200, {ticket, expires_in: 30});
     }
     if (path === `${base}/documents/${docId}/notes` && method === 'GET') { if (!speaks) return notFound(); return answer(200, {notes}); }

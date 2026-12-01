@@ -132,18 +132,18 @@
     }
     if (!mod.paintMarks || !o.compatible) return;
     mod.clearMarks(root);
-    const collected = mod.collectText(root), targets = [];
+    const marks = scopedMarks(mod, o.kind, root);   // citely.js: each passage is found on its own page
     const place = (pageNo, start, end, classes) => {
       const page = OD.pages.find(p => p.page === pageNo); if (!page || end > page.text.length || end <= start) return;
-      const anchor = mod.anchorFromRaw(page.text, start, end), hit = anchor && mod.locate(collected, anchor);
-      if (hit?.status === 'resolved') targets.push({start: hit.start, end: hit.end, classes});
+      const anchor = mod.anchorFromRaw(page.text, start, end), found = anchor && marks.find(pageNo, anchor);
+      if (found?.hit?.status === 'resolved') found.s.targets.push({start: found.hit.start, end: found.hit.end, classes});
     };
     for (const h of OD.highlights) {
       const page = OD.pages.find(p => p.page === h.page_number);
       if (page && h.extraction_version === page.extraction_version) place(h.page_number, h.page_char_start, h.page_char_end, ['permanent-mark', h.author_id === userId() ? 'org-mine' : 'org-theirs']);
     }
     if (OD.cite) place(OD.cite.page, OD.cite.start, OD.cite.end, ['citation-range', 'current-citation']);
-    mod.paintMarks(root, collected, targets);
+    marks.paint();
   }
   async function loadHighlights(signal, stale) {
     OD.load.highlights = 'loading';

@@ -14,11 +14,15 @@ const QUOTE = 'Enterprise sales led the growth.', AT = PAGES[0].text.indexOf(QUO
 const q = userMsg(1, 'u1', '@citely who led the growth?');
 const ANSWER = citelyMsg(2, q, 'Enterprise sales did [1].', [{citation_id: 'c1', page: 1, quote: QUOTE, page_char_start: AT, page_char_end: AT + QUOTE.length, document_id: 'od1'}]);
 
-async function desk(page: Page, original: 'ok' | 'none' | 'broken') {
+// Page 3 is a picture; its OCR text repeats page 1 word for word (an invoice's header on every page), so a citation must be found on
+// its own page, never searched for across the whole file.
+const REPEAT = PAGES[0].text, WORDS = REPEAT.split(/\s+/);
+const OCR = (() => { let at = 0; return WORDS.map((w, i) => { const start = REPEAT.indexOf(w, at); at = start + w.length; return {text: w, box: [0.1 + (i % 6) * 0.12, 0.2 + Math.floor(i / 6) * 0.05, 0.1, 0.04], start, end: at}; }); })();
+async function desk(page: Page, original: 'ok' | 'none' | 'broken', pages = PAGES) {
   await signedIn(page); await mockApi(page);
   const group = studyGroup('owner'); group.docs![0].filename = 'Quarterly report.pdf';
   await orgApi(page, {orgs: [group]});
-  const live = await liveApi(page, {role: 'owner', messages: [q, ANSWER], pages: PAGES});
+  const live = await liveApi(page, {role: 'owner', messages: [q, ANSWER], pages});
   await page.route(/127\.0\.0\.1:8000\/documents(\/od1\/file)?$/, async route => {
     const req = route.request();
     if (req.headers()['x-citely-workspace'] !== 'org-sg') return route.fallback();
@@ -71,4 +75,13 @@ test('an original that cannot be shown falls back to the text and says why', asy
   await desk(page, 'broken');
   await expect(page.locator('#canvas .pgtext')).toContainText('Quarterly revenue');
   await expect(page.locator('#canvas .orig-note')).toContainText('The original could not be displayed');
+});
+
+test('a citation is found on its own page even when another page repeats it word for word', async ({page}) => {
+  await desk(page, 'ok', [PAGES[0], PAGES[1], {page: 3, text: REPEAT, extraction_version: 'v1', ocr_words: OCR} as any]);
+  await expect(page.locator('#canvas section.pdf-page[data-page="3"] .ocr-text')).toContainText('Enterprise');
+  await page.locator('#msgs .m.citely .cite').first().click();
+  const marks = page.locator('#canvas mark.current-citation');
+  await expect(marks.first()).toBeVisible();
+  expect(await marks.evaluateAll(ms => [...new Set(ms.map(m => m.closest('section.pdf-page')!.getAttribute('data-page')))])).toEqual(['1']);
 });

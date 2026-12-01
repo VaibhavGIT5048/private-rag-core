@@ -1741,6 +1741,15 @@ async function captureRegionHighlight(id,sel){
  catch(e){notifyStatus('Highlight not saved: '+e.message+' Drag across the area again to retry.')}
  finally{annotationBusy=false}
 }
+// A passage is looked for on its own page of a PDF, never across the whole file: an invoice repeats its header on every page,
+// and a search of the whole file could not tell those apart (the citation was then not marked at all). Other formats are one scope.
+// Used by both desks. Returns the element whose text is searched and painted for a page.
+function originalScope(kind,root,pageNo){return kind==='pdf'&&root.querySelector(`section.pdf-page[data-page="${Number(pageNo)}"]`)||root}
+function scopedMarks(mod,kind,root){
+ const scopes=new Map();
+ return {find(pageNo,anchor){const el=originalScope(kind,root,pageNo);let s=scopes.get(el);if(!s)scopes.set(el,s={collected:mod.collectText(el),targets:[]});return {hit:mod.locate(s.collected,anchor),s}},
+  paint(){for(const [el,s] of scopes)if(s.targets.length)mod.paintMarks(el,s.collected,s.targets)}};
+}
 function paintOriginal(id){
  const root=viewerRoots.get(id),mod=viewerModule(id);if(!root||!mod)return;
  if(pagedViewer(viewerKinds.get(id))){
@@ -1752,7 +1761,7 @@ function paintOriginal(id){
  // offsets describe other text. Never move highlights onto it.
  if(!originalInfo.get(id)?.compatible){setHint('Highlights from the extracted text are not shown on this original because it differs from it.');return}
  syncOriginalTools(id,root);
- const collected=mod.collectText(root),targets=[],regions=[];let activeMissing=false;
+ const marks=scopedMarks(mod,viewerKinds.get(id),root),regions=[];let activeMissing=false;
  const place=(item,classes,active)=>{
   // Text read from a picture or a scanned page has no text in the original to find:
   // it is shown as a marked region of its page.
@@ -1760,15 +1769,15 @@ function paintOriginal(id){
   const page=pageFor(id,item.page??item.page_number);if(!page)return;
   const c=R.browserCitation(page,item);
   if(!R.locatable(page,c)){if(active)activeMissing=true;return}
-  const anchor=mod.anchorFromRaw(page.text,c.page_char_start,c.page_char_end),hit=anchor&&mod.locate(collected,anchor);
-  if(hit?.status==='resolved')targets.push({start:hit.start,end:hit.end,classes,id:active?'citation-'+encodeURIComponent(activeCitationId):undefined});
+  const anchor=mod.anchorFromRaw(page.text,c.page_char_start,c.page_char_end),found=anchor&&marks.find(page.page,anchor),hit=found?.hit;
+  if(hit?.status==='resolved')found.s.targets.push({start:hit.start,end:hit.end,classes,id:active?'citation-'+encodeURIComponent(activeCitationId):undefined});
   else if(active)activeMissing=true;
  };
  for(const c of tempCitations.filter(c=>c.docId===id&&(c.evidence_role==='cited'||c.citation_id===activeCitationId))){const active=c.citation_id===activeCitationId;place(c,active?['citation-range','current-citation']:['citation-range'],active)}
  for(const a of savedAnnotations.filter(a=>a.document_id===id)){const active=activeCitationId==='saved:'+a.id,cls=active?['permanent-mark','current-citation']:['permanent-mark'];
   if(a.bounding_boxes?.length&&!Number.isInteger(a.page_char_start)&&mod.paintRegions){regions.push({page:a.page_number,boxes:a.bounding_boxes.map(b=>[b.x,b.y,b.width,b.height]),classes:cls,id:active?'citation-'+encodeURIComponent(activeCitationId):undefined});continue}
   place(a,cls,active)}
- mod.paintMarks(root,collected,targets);mod.paintRegions?.(root,regions);
+ marks.paint();mod.paintRegions?.(root,regions);
  if(activeMissing)setHint('This passage could not be placed precisely in the original. It is highlighted in the extracted text.');
 }
 function setHint(message){statusMessage=message;const hint=$('#highlight-hint');if(hint)hint.textContent=message}
