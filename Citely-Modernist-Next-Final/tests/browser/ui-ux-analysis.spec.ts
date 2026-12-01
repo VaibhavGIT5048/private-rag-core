@@ -94,3 +94,17 @@ test('a long answer that keeps reporting progress is not cut off at two minutes'
   for (let i = 0; i < 40; i++) { await page.clock.runFor(10_000); await page.waitForTimeout(5); }
   await expect(answers(page).last()).toContainText('FINISHED AFTER A LONG RUN');
 });
+
+test('a calculation too large for the plan says why under the box and keeps saying it, with the question kept', async ({page}) => {
+  const words = 'This calculation needs more than your whole 5-hour question allowance, so it cannot run on your plan. Ask about fewer pages, for example “pages 1 to 18”.';
+  const meter = {used_percent: 5, resets_at: new Date(Date.now() + 3 * 3600_000).toISOString()};
+  await desk(page, {queryRefusal: {status: 413, body: {detail: words}}, allowance: {workspace: {id: 'w', name: 'Personal', kind: 'personal'}, plan: {id: 'free', name: 'Free'},
+    questions: {day: meter, five_hour: meter, week: {used_percent: 2, resets_at: new Date(Date.now() + 72 * 3600_000).toISOString()}},
+    documents: {used: 1, limit: 10}, pages: {used: 1, limit: 300}, storage: {used_mb: 1, limit_mb: 100}, questions_per_document: {limit: 10}, members: {limit: 1}, upgrade: {payments: false, interest_form: true}}});
+  await ask(page, 'Total of all invoices');
+  await expect(page.locator('#q-why')).toContainText(words);
+  await page.waitForTimeout(6000);                                       // longer than a toast stays
+  await expect(page.locator('#q-why')).toContainText(words);
+  await expect(page.locator('#message-input')).toHaveValue('Total of all invoices');
+  await expect(page.locator('#message-input')).toBeEnabled();
+});

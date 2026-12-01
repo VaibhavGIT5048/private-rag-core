@@ -1101,7 +1101,7 @@ function highlightsHTML(which='hls'){if(!annotationsReady)return `<p role="statu
  if(!list.length)return cites?'<p class="pop-empty empty-highlights"><b>No kept citations yet.</b> Open an answer\'s citation and choose Keep citations to save the ones you want.</p>':'<p class="pop-empty empty-highlights"><b>A good passage is worth keeping.</b> Turn on the highlighter and select text, or open a citation and choose Keep citations.</p>';
  const bar=`<div class="dx-bulk" role="toolbar" aria-label="${cites?'Kept citations':'Highlights'}"><label class="dx-bulk-all"><input type="checkbox" data-pick-all="${which}" ${picked.length===list.length?'checked':''} aria-label="Select all"><span>${picked.length?picked.length+' selected':'Select'}</span></label>${picked.length?`<button class="btn sm danger" type="button" data-delete-picked="${which}">${RD.ico('trash','i i-sm')}Delete ${picked.length}</button>`:''}</div>`;
  return bar+list.map((a,i)=>{const name=doc(a.document_id)?.name||'Document',where=anchorLabel(a.anchor)||'Page '+a.page_number,busy=deletingAnnotations.has(a.id);
-  return `<article class="ncard highlight-card${cites?' kept-citation':''}${busy?' deleting':''}" style="--i:${i}" data-once="a:${esc(a.id)}"${playedOnce.has('a:'+a.id)?' data-played':''}><div class="ncard-head"><input type="checkbox" class="dx-pick" data-pick-annotation="${esc(a.id)}" ${annotationPick.has(a.id)?'checked':''} aria-label="Select ${cites?'citation':'highlight'} from ${esc(name)}, ${where}">${cites?`<span class="av sm kept-mark" aria-hidden="true">${RD.ico('quote','i i-sm')}</span>`:RD.personAv('#2459c4',initials(directory[0].name),'sm')}<div class="nm"><strong>${cites?'Kept citation':'Your highlight'}</strong><small>${many||cites?esc(name.replace(/\.[a-z]+$/i,''))+' · ':''}${where}</small></div><button class="ibtn sm dx-pg" data-annotation="${esc(a.id)}" title="${esc(name)} · ${where}" aria-label="Go to ${where}">${RD.ico('arrow','i i-sm')}</button><button class="ibtn sm remove-highlight" data-delete-annotation="${esc(a.id)}" aria-label="Delete ${cites?'citation':'highlight'} from ${esc(name)}, page ${a.page_number}" ${busy?'disabled':''}>${RD.ico('trash','i i-sm')}</button></div><p>“${esc(a.quote)}”</p>${annotationUnavailable(a)?'<small class="dx-cnote">Belongs to an older extraction or has no precise location.</small>':''}</article>`}).join('')}
+  return `<article class="ncard highlight-card${cites?' kept-citation':''}${busy?' deleting':''}" style="--i:${i}" data-once="a:${esc(a.id)}"${playedOnce.has('a:'+a.id)?' data-played':''}><div class="ncard-head"><input type="checkbox" class="dx-pick" data-pick-annotation="${esc(a.id)}" ${annotationPick.has(a.id)?'checked':''} aria-label="Select ${cites?'citation':'highlight'} from ${esc(name)}, ${where}">${cites?`<span class="av sm kept-mark" aria-hidden="true">${RD.ico('quote','i i-sm')}</span>`:RD.personAv('#2459c4',initials(directory[0].name),'sm')}<div class="nm"><strong>${cites?'Kept citation':'Your highlight'}</strong><small>${many||cites?esc(name.replace(/\.[a-z]+$/i,''))+' · ':''}${where}</small></div><button class="ibtn sm dx-pg" data-annotation="${esc(a.id)}" title="${esc(name)} · ${where}" aria-label="Go to ${where}">${RD.ico('arrow','i i-sm')}</button><button class="ibtn sm remove-highlight" data-delete-annotation="${esc(a.id)}" aria-label="Delete ${cites?'citation':'highlight'} from ${esc(name)}, page ${a.page_number}" ${busy?'disabled':''}>${RD.ico('trash','i i-sm')}</button></div><p>“${esc(a.quote)}”</p>${cites?citeTagsHTML(a,true):''}${annotationUnavailable(a)?'<small class="dx-cnote">Belongs to an older extraction or has no precise location.</small>':''}</article>`}).join('')}
 
 function markDirty(){editRevision++;dirty=true;const s=$('#save-state');if(s){s.classList.add('dirty');(s.querySelector('span')||s).textContent='Unsaved changes'}}
 async function saveChanges(){
@@ -1306,6 +1306,9 @@ async function sendMessage(other){const again=other&&typeof other.text==='string
   let outcome={t:'failed',id};
   if(e?.isCancelled){outcome={t:'cancelled',id};notifyStatus('Stopped. Asking the same question again shows its answer without counting it twice.')}
   else if(e?.refusal){outcome={t:'refused',id,...refuseQuestion(e,epoch===deskEpoch?partial:'')};void refreshUsage()}
+  // Too large to run (a calculation over the page, size or plan limit): said at once, and the reason stays under the box until
+  // the next question (where an older server sends no allowance, there is no note under the box: the toast is all there is).
+  else if(e?.status===413){toast(e.detail||e.message);outcome={t:'refused',id,notice:e.detail||e.message,cut:null}}
   else if(e?.limit){await refreshUsage();notifyLimit(e.limit.startsWith('question')?'questions':'uploads',e.message)}else fail(e);
   // The question settles only after its effects, as it always has: the working indicator stays until then.
   if(ended())askTo(outcome);
@@ -1925,7 +1928,20 @@ document.addEventListener('click',e=>{const b=e.target.closest?.('[data-delete-p
 // ---- Saved citations (#14, #37; Epic 04 T4.2.2, T4.2.3) ----
 // Owner of the citations: the server (annotations of kind "citation", one list per document conversation). This page only
 // reads them; nothing is stored twice. Bibliographic details are the person's own, kept per document in their record store.
-let citesView={space:null,status:'idle',items:[],sel:null,q:'',fmt:'ieee',bib:{},bibSaving:false},openAfterLoad=null;
+let citesView={space:null,status:'idle',items:[],sel:null,q:'',tag:null,fmt:'ieee',bib:{},bibSaving:false},openAfterLoad=null;
+// Owner, 2026-12-01: a kept citation's folder and file, shown as tags; one tag (or the filter) shows only its citations. Both come
+// from the library the page already holds (the catalog owns folders and files), so nothing is stored for them. tag: 'kind:id'.
+function citeTags(a){const d=doc(a.document_id),f=d?.folder&&librarySpace().folders.find(x=>x.id===d.folder);
+ return [f&&{kind:'folder',id:f.id,name:f.name},{kind:'file',id:a.document_id,name:d?.name||'Document'}].filter(Boolean)}
+const citeTagKey=t=>t.kind+':'+t.id,citeTagWord=t=>t.kind==='folder'?'Folder':'File';
+// Inside a list item (itself a button) a tag is a plain span the click handler reads; on a card it is its own button.
+const citeTagHTML=(t,asButton)=>asButton
+ ?`<button type="button" class="tag cite-tag ${t.kind}" data-cite-goto="${esc(citeTagKey(t))}" aria-label="Show kept citations from ${t.kind} ${esc(t.name)}">${esc(t.name)}</button>`
+ :`<span class="tag cite-tag ${t.kind}" data-cite-tag="${esc(citeTagKey(t))}" title="Show only this ${t.kind}'s kept citations">${esc(t.name)}</span>`;
+const citeTagsHTML=(a,asButton)=>`<span class="cite-tags">${citeTags(a).map(t=>citeTagHTML(t,asButton)).join('')}</span>`;
+function filterCitations(key){citesView.tag=key||null;const shown=citesView.items.filter(citeShown);
+ if(!shown.some(a=>a.id===citesView.sel))citesView.sel=shown[0]?.id||null;render();if(citesView.sel)void selectCitation(citesView.sel)}
+const citeShown=a=>!citesView.tag||citeTags(a).some(t=>citeTagKey(t)===citesView.tag);
 function loadCitationsPage(force=false){
  const orgId=ORG.active?ORG.id:null,id=orgId?'org:'+orgId:currentSpace,w=orgId?null:space();if(!force&&citesView.space===id&&citesView.status!=='idle')return;
  citesView={...citesView,space:id,status:'loading',items:[],error:'',bib:{},bibRev:{}};
@@ -1957,13 +1973,13 @@ function bibEntry(fmt,b,docName,page){
 }
 function citationsPageHTML(){
  loadCitationsPage();
- const v=citesView,q=v.q.toLowerCase(),items=v.items.filter(a=>!q||[a.quote,doc(a.document_id)?.name].join(' ').toLowerCase().includes(q));
+ const v=citesView,q=v.q.toLowerCase(),items=v.items.filter(a=>(!q||[a.quote,doc(a.document_id)?.name].join(' ').toLowerCase().includes(q))&&citeShown(a));
  if(v.status==='loading'||v.status==='idle')return `<div class="cites"><p class="cites-empty" role="status">Loading your kept citations…</p></div>`;
  if(v.status==='failed')return `<div class="cites"><div class="cites-empty" role="alert"><p>${esc(v.error)}</p><button class="btn" data-cites-retry>Try again</button></div></div>`;
  if(!v.items.length)return `<div class="cites"><div class="cites-empty"><span class="eglyph">${RD.ico('quote')}</span><h3>No kept citations yet</h3><p>In a conversation, open an answer's citations and choose <b>Keep citations</b>. Every passage you keep appears here with its file and page.</p></div></div>`;
  const sel=v.items.find(a=>a.id===v.sel);
  const folderOf=a=>{const d=doc(a.document_id),f=d?.folder&&librarySpace().folders.find(f=>f.id===d.folder);return f?f.name:''};
- const list=`<aside class="cites-list" aria-label="Kept citations"><label class="search lx-search">${RD.ico('search')}<input id="cites-search" value="${esc(v.q)}" placeholder="Search kept citations" aria-label="Search kept citations"></label><small class="cites-count">${items.length} of ${v.items.length}</small><div class="cites-items" role="listbox" aria-label="Kept citations">${items.map(a=>{const name=doc(a.document_id)?.name||'Document',f=folderOf(a);return `<button type="button" class="cite-item${a.id===v.sel?' on':''}" role="option" aria-selected="${a.id===v.sel}" data-cite-item="${esc(a.id)}"><span class="cite-q">“${esc(a.quote)}”</span><small>${f?esc(f)+' › ':''}${esc(name)} · Page ${a.page_number}</small></button>`}).join('')||'<p class="cites-empty">No kept citation matches.</p>'}</div></aside>`;
+ const list=`<aside class="cites-list" aria-label="Kept citations"><label class="search lx-search">${RD.ico('search')}<input id="cites-search" value="${esc(v.q)}" placeholder="Search kept citations" aria-label="Search kept citations"></label>${citeFilterHTML()}<small class="cites-count">${items.length} of ${v.items.length}</small><div class="cites-items" role="listbox" aria-label="Kept citations">${items.map(a=>{const name=doc(a.document_id)?.name||'Document',f=folderOf(a);return `<button type="button" class="cite-item${a.id===v.sel?' on':''}" role="option" aria-selected="${a.id===v.sel}" data-cite-item="${esc(a.id)}"><span class="cite-q">“${esc(a.quote)}”</span>${citeTagsHTML(a,false)}<small>${f?esc(f)+' › ':''}${esc(name)} · Page ${a.page_number}</small></button>`}).join('')||'<p class="cites-empty">No kept citation matches.</p>'}</div></aside>`;
  let source='<section class="cites-source"></section>';
  if(sel){const name=doc(sel.document_id)?.name||'Document',page=pageFor(sel.document_id,sel.page_number),f=folderOf(sel),b=v.bib[sel.document_id];
   const stale=page&&sel.extraction_version&&page.extraction_version!==sel.extraction_version,ok=page&&!stale&&Number.isInteger(sel.page_char_start)&&page.text.slice(sel.page_char_start,sel.page_char_end)===sel.quote;
@@ -1973,7 +1989,15 @@ function citationsPageHTML(){
   source=`<section class="cites-source" aria-label="Source"><header class="cites-src-head"><div><small>${f?esc(f)+' › ':''}${esc(name)} · Page ${sel.page_number}</small><h2>${esc(bibName(name))}</h2></div><button type="button" class="btn sm primary" data-cite-open="${esc(sel.id)}">${RD.ico('arrow','i i-sm')}Open in document</button></header>${text}${bib}</section>`}
  return `<div class="cites">${list}${source}</div>`;
 }
+function citeFilterHTML(){const v=citesView,all=new Map();v.items.forEach(a=>citeTags(a).forEach(t=>all.set(citeTagKey(t),t)));
+ const on=v.tag&&all.get(v.tag),list=[...all.values()].sort((a,b)=>a.kind.localeCompare(b.kind)*-1||a.name.localeCompare(b.name));
+ return `<div class="cites-filter">${on?`<span class="tag cite-tag ${on.kind} on">${citeTagWord(on)}: ${esc(on.name)}</span><button type="button" class="link" data-cite-tag-clear aria-label="Show all kept citations">Show all</button>`:''}<select class="bare" id="cites-filter" aria-label="Show kept citations from"><option value="">All files and folders</option>${list.map(t=>`<option value="${esc(citeTagKey(t))}" ${citeTagKey(t)===v.tag?'selected':''}>${citeTagWord(t)}: ${esc(t.name)}</option>`).join('')}</select></div>`}
 function bibFromForm(){const f=$('#bib-form');if(!f)return null;return Object.fromEntries(['title','authors','year','publisher','url'].map(k=>[k,f.elements[k].value.trim()]))}
+document.addEventListener('click',e=>{const tag=e.target.closest?.('[data-cite-tag],[data-cite-tag-clear],[data-cite-goto]');if(!tag)return;e.preventDefault();e.stopPropagation();
+ if(tag.dataset.citeGoto){citesView.tag=tag.dataset.citeGoto;citesView.sel=null;     // from a document's Citations tab: to the page, filtered
+  if(ORG.active)return void OrgDesk.goTo('citations');return void leaveDesk(true,()=>selectLibraryView('citations'))}
+ filterCitations(tag.hasAttribute('data-cite-tag-clear')?null:tag.dataset.citeTag)},true);
+document.addEventListener('change',e=>{if(e.target.id==='cites-filter')filterCitations(e.target.value)});
 document.addEventListener('click',e=>{const t=e.target.closest?.('[data-cite-item],[data-cite-open],[data-cites-retry],[data-bib-copy],[data-bib-download]');if(!t)return;
  if(t.dataset.citeItem)return void selectCitation(t.dataset.citeItem);
  if(t.hasAttribute('data-cites-retry'))return loadCitationsPage(true);

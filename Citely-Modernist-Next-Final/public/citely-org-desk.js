@@ -379,7 +379,7 @@
   }
   const keptHTML = () => OD.kept === 'failed' ? `<p class="pop-empty" role="alert">Your kept citations could not be loaded. <button class="link" data-act="kept-retry">Try again</button></p>`
     : OD.kept === null ? '<p class="pop-empty" role="status">Loading…</p>'
-    : keptHere().length ? keptHere().map(a => `<article class="ncard od-kept"><div class="ncard-head"><div class="nm"><strong>Page ${a.page_number}</strong></div></div><p>${esc(a.quote)}</p><div class="actions"><button class="link" data-act="kept-open" data-id="${esc(a.id)}">Show in document</button><button class="link" data-act="kept-delete" data-id="${esc(a.id)}" ${OD.keptBusy.has(a.id) ? 'disabled' : ''} aria-label="Delete citation from page ${a.page_number}">Delete</button></div></article>`).join('')
+    : keptHere().length ? keptHere().map(a => `<article class="ncard od-kept"><div class="ncard-head"><div class="nm"><strong>Page ${a.page_number}</strong></div></div><p>${esc(a.quote)}</p>${citeTagsHTML(a, true)}<div class="actions"><button class="link" data-act="kept-open" data-id="${esc(a.id)}">Show in document</button><button class="link" data-act="kept-delete" data-id="${esc(a.id)}" ${OD.keptBusy.has(a.id) ? 'disabled' : ''} aria-label="Delete citation from page ${a.page_number}">Delete</button></div></article>`).join('')
     : '<p class="pop-empty">No kept citations for this file yet. Use <b>Keep citations</b> under an answer.</p>';
 
   // ---------- partial repaints (a typed message, a scroll position and a selection survive them) ----------
