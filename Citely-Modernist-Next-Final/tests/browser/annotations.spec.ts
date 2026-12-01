@@ -220,3 +220,12 @@ test('deleting a kept citation does not replay the answer buddy or the other car
  const anim=await page.evaluate(()=>[...document.querySelectorAll('.m.assistant[data-once] .cb-face, #citation-list .ncard')].map(e=>getComputedStyle(e).animationName));
  expect(anim.length).toBeGreaterThan(0);for(const a of anim.filter((_,i)=>i<anim.length))expect(['none','cb-bob']).toContain(a);
 });
+
+// Issue 9 and 30 (#22, #64), Epic 04 T4.2.1: overlapping passages in one document version become one reference; a passage
+// next to them stays its own reference; every claim keeps its chip.
+test('overlapping citations share one number; an adjacent passage keeps its own',async({page})=>{
+ await setup(page,[range('a',0,120),range('b',60,200),range('c',200,300)],text,'Claim one [1]. Claim two [2]. Claim three [3].');
+ const chips=page.locator('.m.assistant [data-citation]');
+ await expect(chips).toHaveText(['1','1','2']);
+ await chips.nth(1).click();await expect(page.locator('.current-citation').first()).toBeVisible();
+});

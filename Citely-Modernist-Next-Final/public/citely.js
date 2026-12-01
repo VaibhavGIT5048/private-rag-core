@@ -928,20 +928,33 @@ function mdBlocks(text){
   if(k!==kind){flush();kind=k}
   buf.push(k==='list'?{kind:item,text:t,depth:Math.floor((raw.match(/^\s*/)[0].replace(/\t/g,'    ').length)/2)}:t)}
  flush();return out.join('')}
+// Epic 04 T4.2.1: citations whose passages overlap in the same document version are one reference (one number); a
+// passage that only sits next to them stays its own, so a nearby qualification is never hidden. Returns, per citation, the
+// reference it belongs to (the first citation of the group) and the references' numbers in order of first appearance.
+function citationReferences(cs){
+ const parent=cs.map((_,i)=>i),root=i=>parent[i]===i?i:(parent[i]=root(parent[i]));
+ const span=c=>Number.isInteger(c.page_char_start)&&Number.isInteger(c.page_char_end)&&c.page_char_end>c.page_char_start;
+ for(let i=0;i<cs.length;i++)for(let j=0;j<i;j++){const a=cs[i],b=cs[j];
+  const same=(a.citation_id&&a.citation_id===b.citation_id)||(a.docId===b.docId&&a.page===b.page&&(a.extraction_version||'')===(b.extraction_version||'')&&span(a)&&span(b)&&a.page_char_start<b.page_char_end&&b.page_char_start<a.page_char_end);
+  if(same)parent[root(i)]=root(j)}
+ const refOf=new Map(),number=new Map();
+ cs.forEach((c,i)=>{const r=cs[root(i)];refOf.set(c,r);if(!number.has(r))number.set(r,number.size+1)});
+ return {refOf,number};
+}
 function messageHTML(m,i){
  if(m.role!=='assistant'){const own=m.name===directory[0].name,txt=esc(m.text).replace(/\n/g,'<br>');return own?`<div class="m own message own" title="${esc(m.name)} · ${esc(m.time)}"><div class="body"><div class="bubble message-body">${txt}</div></div></div>`:`<div class="m other message peer" title="${esc(m.name)} · ${esc(m.time)}">${RD.personAv('#6b6b66',initials(m.name),'sm')}<div class="body"><div class="who">${esc(m.name)} <time>${esc(m.time)}</time></div><div class="bubble message-body">${txt}</div></div></div>`}
- const cs=m.citations||[],used=new Set();
- const chip=c=>{const name=doc(c.docId)?.name||'Source',number=cs.indexOf(c)+1,label=esc(name)+' · '+esc(citeLong(c));return `<span class="dx-evidence"><button class="cite dx-cite" data-citation="${esc(c.citation_id)}" data-turn="${esc(m.id)}" aria-pressed="${activeMessageId===m.id&&activeCitationId===c.citation_id}" aria-label="Open source ${number}: ${label}" title="${label}">${number}</button><span class="dx-evidence-preview"><strong>${label}</strong><span>${esc(c.quote||'Open source for context.')}</span></span></span>`};
+ const cs=m.citations||[],used=new Set(),{refOf,number:refNumber}=citationReferences(cs);
+ const chip=c=>{c=refOf.get(c)||c;const name=doc(c.docId)?.name||'Source',number=refNumber.get(c)||cs.indexOf(c)+1,label=esc(name)+' · '+esc(citeLong(c));return `<span class="dx-evidence"><button class="cite dx-cite" data-citation="${esc(c.citation_id)}" data-turn="${esc(m.id)}" aria-pressed="${activeMessageId===m.id&&activeCitationId===c.citation_id}" aria-label="Open source ${number}: ${label}" title="${label}">${number}</button><span class="dx-evidence-preview"><strong>${label}</strong><span>${esc(c.quote||'Open source for context.')}</span></span></span>`};
  const tokens=[],token=h=>{tokens.push(h);return '\u0001'+(tokens.length-1)+'\u0002'};
  // Deduplicate only within one citation group. Later claims must retain
  // their references, even when they draw on the same source sentence.
  const body=esc(m.text).replace(/\[\d+\](?:[ \t]*\[\d+\])*/g,group=>{
   const seen=new Set();return [...group.matchAll(/\[(\d+)\]/g)].map((match)=>{
-   const c=cs[Number(match[1])-1];if(!c)return match[0];
-   const key=c.citation_id||c;used.add(c);if(seen.has(key))return '';seen.add(key);return token(chip(c));
+   const c=refOf.get(cs[Number(match[1])-1]);if(!c)return match[0];
+   used.add(c);if(seen.has(c))return '';seen.add(c);return token(chip(c));
   }).join(' ');
  });
- const rest=cs.filter(c=>!used.has(c));
+ const rest=[...refNumber.keys()].filter(c=>!used.has(c));
  let blocks=mdBlocks(body).replace(/\u0001(\d+)\u0002/g,(_,n)=>tokens[Number(n)]);
  if(rest.length){const links=`<span class="citation-links">${rest.map(chip).join('')}</span>`;blocks+=used.size?`<details class="dx-answer-sources"><summary>More sources · ${rest.length}</summary>${links}</details>`:`<p class="citation-links-row">${links}</p>`;}
  const notes=[cs.some(c=>c.evidence_role==='legacy-context')?'Retrieved sources for this older answer; passage usage was not recorded.':'',...cs.filter(c=>citationUnavailable(c)).map(c=>`${citeLong(c)}: precise passage location unavailable.`)].filter(Boolean);
