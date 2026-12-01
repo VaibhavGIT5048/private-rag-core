@@ -357,3 +357,13 @@ class RealModelPlans(unittest.TestCase):
         run(chat, [doc(invoices(1))])
         system = pipeline._extract_messages(chat.plan, [(1, (doc(invoices(1)), {"text": "x"}))])[0]["content"]
         self.assertIn("without its label", system)
+
+
+class ImportOrder(unittest.TestCase):
+    def test_each_analysis_module_can_be_imported_first_in_a_fresh_interpreter(self):
+        import subprocess
+        import sys
+        for module in ("APP.analysis.router", "APP.analysis.engine", "APP.analysis.pipeline", "APP.rag.outline"):
+            with self.subTest(module=module):
+                done = subprocess.run([sys.executable, "-c", f"import {module}"], capture_output=True, text=True, timeout=120)
+                self.assertEqual(done.returncode, 0, done.stderr[-600:])

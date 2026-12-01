@@ -332,6 +332,12 @@ def compute(records: list[dict], plan: dict, pages: dict[int, str], unread: dict
         # Copies conflict only when two of them state different amounts. A copy without an amount contradicts nothing: it is a
         # part of the record (on the owner's real invoice, page 1 carries only a page subtotal and page 2 the total).
         stated = [{a[i] for a in map(amounts, same) if a[i] is not None} for i in range(len(money_fields))]
+        # They must also agree on every name and date they both state: one key on two different records is a conflict.
+        kinds = {f["name"]: f["type"] for f in plan.get("fields") or ()}
+        named = [{_text(r["fields"][n]) for r in same if n in r["fields"] and r["fields"][n]["_verified"]}
+                 for n, kind in kinds.items() if kind in ("text", "date")]
+        if len(same) > 1 and any(len(values) > 1 for values in named):
+            stated.append({"disagree", "disagree-too"})
         if len(same) == 1:
             unique.append(same[0])
         elif all(len(values) <= 1 for values in stated):
@@ -347,7 +353,7 @@ def compute(records: list[dict], plan: dict, pages: dict[int, str], unread: dict
         else:
             conflicted = True
             excluded.extend({"record": r["index"], "field": None, "reason": "conflict"} for r in same)
-            note("conflicting_records", "Records with the same key have different amounts. Neither was used.",
+            note("conflicting_records", "Records with the same key disagree on an amount, a name or a date. Neither was used.",
                  records=[r["index"] for r in same], pages=sorted({p for r in same for p in r["pages"]}))
 
     # A record's own lines that do not add up to its stated total (T4.1.6.8).

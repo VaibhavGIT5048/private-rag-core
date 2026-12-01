@@ -5,8 +5,6 @@ from __future__ import annotations
 
 import re
 
-from APP.rag import answer_style
-
 _CALCULATE = re.compile(r"\b(totals?|totall?ed|sum|sums|add(?:ed)?\s+up|add\s+together|combined|aggregate|average|mean|count|how many|highest|lowest|largest|"
                         r"smallest|maximum|minimum|consolidat\w+|break\s?down|tabulate)\b", re.I)
 _RECORDS = re.compile(r"\b(invoices|receipts|bills|transactions|orders|payments|expenses|records|entries|statements|purchases|claims|line items)\b", re.I)
@@ -53,6 +51,8 @@ def strategy(question: str, mode: str = "auto") -> str:
         return "whole_document"
     if mode != "passages" and is_calculation(question):
         return "whole_document"
+    from APP.rag import answer_style      # here: importing APP.rag imports the service, which imports this module
+
     if answer_style.is_overview(question):
         return "overview"
     return "multi_part" if len(parts(question)) > 1 else "passages"

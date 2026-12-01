@@ -144,6 +144,37 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class OnlyTheFilesThatWillBeReadAreUnpacked(unittest.TestCase):
+    """Unpacking an embedded file means decompressing an untrusted stream (up to 75 MB each). Only files that will be read are."""
+    def loads(self, raw):
+        from pypdf.generic import _files
+        real = _files.EmbeddedFile.content.fget
+        seen = []
+
+        def counted(entry):
+            seen.append(entry.name)
+            return real(entry)
+        with patch.object(_files.EmbeddedFile, "content", property(counted)):
+            found = attachments.embedded(raw)
+        return found, seen
+
+    def test_files_past_the_limit_are_never_unpacked(self):
+        files = {f"n{i:03d}.txt": b"note" for i in range(60)}
+        found, seen = self.loads(with_attachments(MAIN, files))
+        self.assertEqual(len(seen), attachments.MAX_ATTACHMENTS)
+        self.assertEqual(sum(a.status == "ok" for a in found), attachments.MAX_ATTACHMENTS)
+
+    def test_a_kind_that_cannot_be_read_is_never_unpacked_and_uses_no_place(self):
+        files = {f"a{i:02d}.exe": b"MZ" for i in range(30)} | {"b-notes.txt": b"note"}
+        found, seen = self.loads(with_attachments(MAIN, files))
+        self.assertEqual(seen, ["b-notes.txt"])
+        self.assertEqual([a.name for a in found if a.status == "ok"], ["b-notes.txt"])
+
+    def test_the_list_of_files_not_read_is_bounded(self):
+        found, _ = self.loads(with_attachments(MAIN, {f"n{i:04d}.exe": b"MZ" for i in range(500)}))
+        self.assertLessEqual(len(found), attachments.MAX_LISTED)
+
+
 class AttachmentAttacks(unittest.TestCase):
     def test_counting_attachment_pages_never_opens_them_in_the_server_process(self):
         raw = with_attachments(MAIN, {"invoice-2.pdf": INVOICE})

@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 
 MAX_ATTACHMENTS = 20
+MAX_LISTED = 100                       # files named in the result, read or not
 MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
 MAX_NAME = 120
 
@@ -45,24 +46,34 @@ def pages(raw: bytes) -> int:
 
 
 def embedded(raw: bytes) -> list[Attachment]:
-    """The files embedded in a PDF, in the order the PDF lists them. A PDF that cannot be opened has none."""
+    """The files embedded in a PDF, in the order the PDF lists them. A PDF that cannot be opened has none.
+
+    Unpacking a file means decompressing an untrusted stream, so only a file that will be read is unpacked: one of a kind that can
+    be read, within the first MAX_ATTACHMENTS of those, and not declaring itself too large (the real size is checked as well)."""
     from pypdf import PdfReader
     from APP.parsers.router import SUPPORTED_EXTENSIONS
 
-    try:
-        found = PdfReader(io.BytesIO(raw)).attachments
-    except Exception:  # noqa: BLE001 — the main parse reports an unreadable PDF; here it just has no attachments
-        return []
     out: list[Attachment] = []
-    for name in found:
-        for data in found[name]:
-            plain = _plain(name, len(out))
-            if len(out) >= MAX_ATTACHMENTS:
-                out.append(Attachment(plain, None, "too_many"))
-            elif len(data) > MAX_ATTACHMENT_BYTES:
-                out.append(Attachment(plain, None, "too_large"))
-            elif PurePosixPath(plain).suffix.lower() not in SUPPORTED_EXTENSIONS:
+    taken = 0
+    try:
+        for entry in PdfReader(io.BytesIO(raw)).attachment_list:
+            if len(out) >= MAX_LISTED:
+                break
+            plain = _plain(entry.name or entry.alternative_name, len(out))
+            if PurePosixPath(plain).suffix.lower() not in SUPPORTED_EXTENSIONS:
                 out.append(Attachment(plain, None, "unsupported"))
+            elif taken >= MAX_ATTACHMENTS:
+                out.append(Attachment(plain, None, "too_many"))
+            elif isinstance(entry.size, int) and entry.size > MAX_ATTACHMENT_BYTES:
+                out.append(Attachment(plain, None, "too_large"))
             else:
-                out.append(Attachment(plain, bytes(data), "ok"))
+                taken += 1                     # counted before unpacking: a file found too large still used one of the places
+                try:
+                    data = bytes(entry.content)
+                except Exception:  # noqa: BLE001 — one broken stream must not cost the others
+                    out.append(Attachment(plain, None, "unreadable"))
+                    continue
+                out.append(Attachment(plain, None, "too_large") if len(data) > MAX_ATTACHMENT_BYTES else Attachment(plain, data, "ok"))
+    except Exception:  # noqa: BLE001 — the main parse reports an unreadable PDF; whatever was listed before it failed is kept
+        pass
     return out

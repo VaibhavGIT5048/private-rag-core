@@ -311,3 +311,28 @@ class RealInvoiceParts(unittest.TestCase):
     def test_two_different_totals_for_one_invoice_are_still_a_conflict(self):
         result = self.compute([self.part(1, total="INR 5.00"), self.part(2, total="INR 7.00")], {1: "LMT-006 INR 5.00", 2: "LMT-006 INR 7.00"})
         self.assertIn("conflicting_records", [w["code"] for w in result["warnings"]])
+
+
+class CopiesThatDisagree(unittest.TestCase):
+    PLAN = {"fields": [{"name": "invoice_number", "type": "text"}, {"name": "vendor", "type": "text"}, {"name": "date", "type": "date"},
+                       {"name": "subtotal", "type": "money"}, {"name": "total", "type": "money"}],
+            "operations": [{"op": "sum", "field": "total"}], "filters": [], "key_fields": ["invoice_number"]}
+
+    def two(self, **second):
+        first = {"invoice_number": "INV-1", "vendor": "Cedar", "date": "03 Nov 2026"}
+        records = [{"fields": {k: {"raw": v, "page": n} for k, v in values.items()}, "pages": [n]}
+                   for n, values in ((1, first), (2, {**first, "total": "INR 5.00", **second}))]
+        pages = {1: "INV-1 Cedar 03 Nov 2026 INR 2.00", 2: "INV-1 Cedar Harbor 03 Nov 2026 04 Nov 2026 INR 5.00 INR 9.00"}
+        return e.compute(records, self.PLAN, pages)
+
+    def test_the_same_vendor_and_date_merge_and_a_different_page_subtotal_does_not_stop_it(self):
+        records = self.two(subtotal="INR 9.00")
+        self.assertEqual([c["value"] for c in records["computations"]], ["5.00"])
+
+    def test_a_different_vendor_or_date_is_a_conflict_even_when_only_one_copy_has_the_amount(self):
+        for name, value in (("vendor", "Harbor"), ("date", "04 Nov 2026")):
+            with self.subTest(name):
+                result = self.two(**{name: value})
+                self.assertIn("conflicting_records", [w["code"] for w in result["warnings"]])
+                self.assertEqual(result["computations"], [])
+                self.assertTrue(result["partial"])
