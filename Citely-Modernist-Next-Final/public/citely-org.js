@@ -216,6 +216,12 @@ function orgLibraryHeading(title){
   return workspaceHeading(title||o.name+' library','ORGANIZATION',`Everyone here can read these files. ${esc(note)} Asking and the group chat come next.`)+
   `<div class="org-intro"><div class="facts org-chips"><span class="org-chip">${RD.ico('doc','i i-sm')}${lim?`${n} of ${lim} documents`:`${n} ${n===1?'document':'documents'}`}</span><span class="org-chip owner">${RD.ico(orgIsOwner()?'shield':'users','i i-sm')}${orgIsOwner()?'You are the owner':esc(orgKit().roleWord(o.role))}</span></div>${orgNameAskHTML()}</div>`;   // one block: the library's grid gives each child its own row
 }
+// The library's facts as quiet text in its results line (#57): documents against the limit, your role, and the delete rule.
+function orgFactsHTML(){
+  const o=curOrg(),del=orgCan('delete_document'),n=(ORG.lib||[]).length,lim=orgLimit('documents');
+  const note=del.allowed?(del.reason||'You can delete any file.'):(del.reason||'');
+  return `<span class="org-chip">${lim?`${n} of ${lim} documents`:`${n} ${n===1?'document':'documents'}`}</span><span class="org-chip owner">${orgIsOwner()?'You are the owner':esc(orgKit().roleWord(o.role))}</span>${note?`<small class="ws-lede">${esc(note)}</small>`:''}`;
+}
 function orgEmptyHTML(){
   return `<div class="empty lx-empty org-empty"><span class="eglyph">${RD.ico('doc')}</span><h3>No documents yet</h3><p>${orgCan('upload').allowed?'Upload the first file to share it with everyone here.':'Nothing has been uploaded yet.'}</p>${orgUploadBlock()?'':'<button class="btn primary" data-org-upload>Upload files</button>'}</div>`;
 }

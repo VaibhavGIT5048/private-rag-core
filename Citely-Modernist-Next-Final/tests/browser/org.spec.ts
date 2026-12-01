@@ -100,7 +100,7 @@ test.describe('organizations', () => {
     await page.locator('#org-create-form button[type=submit]').dblclick();
     await expect(loader(page)).toBeVisible();
     await expect(orgPage(page, 'library')).toBeVisible();
-    await expect(page.locator('.org-page h1')).toHaveText('Study Group library');
+    await expect(page.locator('.wtop h1')).toHaveText('Study Group / Library');
     await expect(toast(page)).toHaveText('Study Group is ready. You are the owner.');
     expect(api.count('POST', '/orgs')).toBe(1);
     expect(api.calls.find(c => c.path === '/orgs')!.body).toEqual({name: 'Study Group'});
@@ -158,7 +158,7 @@ test.describe('organizations', () => {
     await menu(page).locator('[data-inv-accept="i1"]').dblclick();
     await expect(loader(page)).toBeVisible();
     await expect(orgPage(page, 'library')).toBeVisible();
-    await expect(page.locator('.org-page h1')).toHaveText('Design Club library');
+    await expect(page.locator('.wtop h1')).toHaveText('Design Club / Library');
     await expect(toast(page)).toHaveText('You joined Design Club as an editor.');
     expect(api.count('POST', '/invitations/accept')).toBe(1);
     await expect(page.locator('.org-head')).not.toContainText('Last viewed');
@@ -337,7 +337,7 @@ test.describe('organizations', () => {
     await page.getByRole('button', {name: 'Previous library view'}).click();
     await expect(orgPage(page, 'folders')).toBeVisible();
     await page.getByRole('button', {name: 'Next library view'}).click();
-    await expect(orgPage(page, 'library').getByRole('heading', {name: 'Thermodynamics'})).toBeVisible();
+    await expect(page.locator('.wtop h1')).toHaveText('Study Group / Library / Thermodynamics');   // the folder's name is in the title
 
     await chapter.getByRole('button', {name: /Set category/}).click();
     await page.locator('#category-name').fill('Science');
