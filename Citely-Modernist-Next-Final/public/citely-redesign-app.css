@@ -438,3 +438,14 @@ html[data-motion=reduced] .rd .chat-buddy[data-look=thinking] .cb-face svg,html[
 }
 @media (hover:none){.rd .dx-edge-pill{opacity:1}}
 @media (prefers-reduced-motion:reduce){.rd .dx-edge-pill,.rd .dx-edge::before{transition:none}}
+
+/* Folders in the library (#52, #53) and drag and drop (#93, #94): a drop target gets an accent ring; the overlay over the
+   file panel never blocks the rows under it; a new folder glows once. */
+.rd .lx-drop{pointer-events:none}
+.rd .lx-folder-row .lx-name strong,.rd .lx-folder-card .lx-name strong{font-weight:600}
+.rd [data-drop-folder].drop-on,.rd .lx-folders [data-folder].drop-on{outline:2px solid var(--accent);outline-offset:-2px;background:color-mix(in srgb,var(--accent) 8%,transparent)}
+.rd [data-drag-doc]{cursor:grab}.rd [data-drag-doc]:active{cursor:grabbing}
+body.lx-dragging-docs .rd [data-drop-folder],body.lx-dragging-docs .rd .lx-folders [data-folder]{transition:background 120ms var(--ease-move)}
+.rd .lx-arrive{animation:lx-arrive 900ms cubic-bezier(.23,1,.32,1) 1}
+@keyframes lx-arrive{0%{background:color-mix(in srgb,var(--accent) 22%,transparent)}100%{background:transparent}}
+@media (prefers-reduced-motion:reduce){.rd .lx-arrive{animation:none}}
