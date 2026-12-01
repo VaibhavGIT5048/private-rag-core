@@ -138,6 +138,24 @@ function applyOcrLayer(state: State, section: HTMLElement, container: HTMLElemen
     frag.append(span);
   }
   container.append(frag);
+  fitWordsToTheirBoxes(container);
+}
+
+/** The invisible text of a scanned word keeps its natural width, which is rarely the width of the word as printed: bold or wide
+ *  type is wider, so a highlight or a cited passage covered only part of it (65 to 80 percent on a real invoice). Each span is
+ *  stretched sideways to its box, as the text layer of a typed page is. All reads happen before any write, so a page of 200 words
+ *  is laid out twice, not 200 times. Nothing changes where a word has no layout yet (it keeps its box and natural width). */
+function fitWordsToTheirBoxes(container: HTMLElement) {
+  const spans = Array.from(container.children) as HTMLElement[];
+  const box = spans.map(span => span.getBoundingClientRect().width);                  // the word's box, at the zoom it is shown at
+  const own = spans.map(span => span.style.width);
+  for (const span of spans) { span.style.width = 'max-content'; span.style.transformOrigin = '0 0'; }
+  const natural = spans.map(span => span.getBoundingClientRect().width);              // the text's own width, at the same zoom
+  spans.forEach((span, i) => {
+    const ratio = box[i] / natural[i];
+    if (!(box[i] > 0) || !(natural[i] > 0) || !Number.isFinite(ratio)) { span.style.width = own[i]; span.style.transformOrigin = ''; return; }
+    span.style.transform = `scaleX(${Math.min(4, Math.max(0.25, ratio))})`;
+  });
 }
 
 async function buildTextOrOcrLayer(root: HTMLElement, state: State, n: number, epoch: number) {

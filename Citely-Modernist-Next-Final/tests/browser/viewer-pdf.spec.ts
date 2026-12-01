@@ -371,3 +371,25 @@ test('a saved-highlight mark inside the OCR text of a scanned page is drawn in t
   expect(colours.saved).toBe(SAVED);
   expect(colours.cited).toBe('rgba(0, 0, 0, 0)');             // a citation is shown by its flash, not by a lasting colour
 });
+
+// Found on the owner's scanned invoice (2026-12-02): a highlight or a cited passage covered only 65 to 80 percent of each scanned word,
+// because the invisible text kept its natural width instead of being stretched to the word's box.
+test('the text of a scanned word is as wide as the word itself, so a highlight covers all of it', async ({page}) => {
+  const state = await setup(page);
+  state.ocr = [{text: 'Revenue', box: [0.1, 0.2, 0.2, 0.05], start: 0, end: 7}, {text: '10', box: [0.32, 0.2, 0.05, 0.05], start: 8, end: 10}];
+  await open(page, state);
+  await page.locator('.page-control button[data-page="1"]').click();
+  await page.locator('.page-control button[data-page="1"]').click();
+  const scan = viewer(page).locator('section.pdf-page[data-page="3"]');
+  await expect(scan.locator('.ocr-text')).toContainText('Revenue');
+  const fits = await page.evaluate(() => {
+    const section = document.querySelector('.original-pdf section.pdf-page[data-page="3"]') as HTMLElement, page = section.getBoundingClientRect();
+    const wanted = [['Revenue', 0.2], ['10', 0.05]] as const;
+    return wanted.map(([text, share]) => {
+      const span = [...section.querySelectorAll('.ocr-text span')].find(s => s.textContent === text)!;
+      const range = document.createRange(); range.selectNodeContents(span);
+      return {text, textShare: range.getBoundingClientRect().width / page.width, wanted: share};
+    });
+  });
+  for (const f of fits) expect(Math.abs(f.textShare - f.wanted) / f.wanted, JSON.stringify(f)).toBeLessThan(0.06);
+});
