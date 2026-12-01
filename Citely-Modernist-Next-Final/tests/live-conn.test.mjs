@@ -53,7 +53,7 @@ test('repeated authentication failures stop; too many tries end offline with a w
 });
 
 test('refused moves leave the state unchanged', () => {
-  const refused = [['idle', {t: 'hello'}], ['idle', {t: 'timer'}], ['idle', {t: 'close', code: 1006}], ['connecting', {t: 'timer'}], ['live', {t: 'open'}], ['live', {t: 'timer'}],
+  const refused = [['idle', {t: 'hello'}], ['idle', {t: 'timer'}], ['idle', {t: 'close', code: 1006}], ['live', {t: 'open'}], ['live', {t: 'timer'}],
     ['reconnecting', {t: 'hello'}], ['reconnecting', {t: 'open'}], ['offline', {t: 'hello'}], ['stopped', {t: 'timer'}], ['stopped', {t: 'hello'}], ['stopped', {t: 'net', online: true}]];
   for (const [name, event] of refused) { const s = at(name, {code: 4409}); assert.deepEqual(step(s, event), s, name + ' ' + event.t); }
   assert.throws(() => step(initial(), {t: 'bogus'}));
@@ -81,4 +81,46 @@ test('frames from the server are checked before anything uses them: malformed on
     {t: 'highlight', highlight: {id: 'h', page_number: 1, quote: 'q', page_char_start: -1, page_char_end: 1}}, {t: 'highlight_deleted'}, {t: 'highlight_deleted', id: {}}, {t: 'note'}, {t: 'note', note: {id: 'n'}},
     {t: 'note_deleted', id: {}}, {t: 'presence', users: null}, {t: 'presence', users: [null]}, {t: 'typing'}, {t: 'typing', user: null}, {t: 'typing', user: {id: {}}}, {t: 'bogus'}];
   for (const f of bad) assert.equal(frameOk(f), false, JSON.stringify(f));
+});
+
+// #69 "Connecting" for ever: a ticket, socket or hello that never comes must end. connecting now has a timer exit,
+// counted as one failed try (the same backoff and the same MAX_TRIES end offline, with Retry).
+test('#69 connecting ends by its timer: one more try, then the same backoff', () => {
+  const s = step(at('connecting', {tries: 2}), {t: 'timer'});
+  assert.equal(s.name, 'reconnecting'); assert.equal(s.tries, 3); assert.equal(s.delay, BACKOFF_MS[2]);
+  let r = at('connecting');
+  for (let i = 0; i <= MAX_TRIES; i++) { r = step(r, {t: 'timer'}); if (r.name === 'reconnecting') r = step(r, {t: 'timer'}); }
+  assert.equal(r.name, 'offline');
+});
+
+function harness() {
+  const timers = [], sockets = [], events = [];
+  const ctx = {setTimeout: (fn, ms) => { timers.push({fn, ms, live: true}); return timers.length; }, clearTimeout: id => { if (timers[id - 1]) timers[id - 1].live = false; },
+    WebSocket: class { constructor(url) { this.url = url; this.sent = []; sockets.push(this); } send(x) { this.sent.push(x); } close() { this.closed = true; } }};
+  ctx.window = ctx; ctx.globalThis = ctx; vm.createContext(ctx);
+  vm.runInContext(fs.readFileSync(path.join(here, '..', 'public', 'citely-live.js'), 'utf8'), ctx);
+  const fire = ms => { const t = timers.find(x => x.live && x.ms === ms); assert.ok(t, 'a live timer of ' + ms + ' ms'); t.live = false; t.fn(); };
+  return {ctx, timers, sockets, events, fire};
+}
+const tick = () => new Promise(r => setImmediate(r));
+
+test('#69 a socket that never says hello is given up after CONNECT_MS and tried again', async () => {
+  const h = harness();
+  const c = h.ctx.CitelyLive.client({url: 'wss://x/ws/orgs', ticket: async () => 'tk', catchUp: async () => ({messages: []}), on: {state: s => h.events.push(s.name)}});
+  c.open(); await tick();
+  assert.equal(h.sockets.length, 1);
+  h.fire(h.ctx.CitelyLive.CONNECT_MS);
+  assert.equal(c.state().name, 'reconnecting');
+  assert.ok(h.sockets[0].closed, 'the silent socket is closed');
+  h.fire(BACKOFF_MS[0]); await tick();
+  assert.equal(c.state().name, 'connecting'); assert.equal(h.sockets.length, 2);
+});
+
+test('#69 a page callback that throws on hello does not freeze the connection', async () => {
+  const h = harness();
+  const c = h.ctx.CitelyLive.client({url: 'wss://x/ws/orgs', ticket: async () => 'tk', catchUp: async () => ({messages: []}), on: {hello: () => { throw new Error('page bug'); }}});
+  c.open(); await tick();
+  await h.sockets[0].onmessage({data: JSON.stringify({t: 'hello', members: [], presence: []})});
+  assert.equal(c.state().name, 'live');
+  assert.equal(h.timers.filter(t => t.live && t.ms === h.ctx.CitelyLive.CONNECT_MS).length, 0, 'the connect timer is cleared once live');
 });
