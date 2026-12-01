@@ -310,6 +310,7 @@ class ServiceModeIsEnteredOnlyWhereAllowed(unittest.TestCase):
                "org_set_icon",       # the owner's choice of organization icon: the only writer of workspaces.org_icon, owner and open organization checked inside
                "org_icon", "org_logo_versions", "invitation_logo_org",     # read-only: the icon after the route authorized a member, the sweep of logo files, and an invitee's own invitation logo
                "org_inactivity_notice",     # read-only: whether the current warning was accepted and its deadline, after the route authorized a member
+               "org_keep_citations",     # #66 kept citations: takes the organization lock and checks the actor may post (_lock_org_document) before any read or write; every query is bound to that organization, file and actor
                "org_message_react",     # #72 chat reactions: takes the organization lock and checks the actor may post (_lock_org_document) before any write, and every query is bound to that organization and file
                "workspace_holdings"}  # workspace_holdings (T3.2.6b1): a read-only count of a workspace's documents, pages and live upload jobs; the jobs are private to each member, so the count needs service mode; two numbers come out. reserve_storage (T3.2.6): creates a team's storage row, which no member's own id names; the other storage moves run under the workspace rules. The ledger (T3.2.2); the one state mover, _ledger_move, runs inside their transactions; workspace_state reads workspaces.state (T3.2.4)
 

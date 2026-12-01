@@ -6,6 +6,7 @@ moves themselves are in APP/db.py; a refused move answers its stable `code` with
 from __future__ import annotations
 
 import time
+import json
 import unicodedata
 from datetime import datetime, timezone
 from typing import Annotated, Literal
@@ -483,6 +484,74 @@ def add_chat_reaction(emoji: Annotated[str, Path(max_length=32)], org_id: str = 
 def remove_chat_reaction(emoji: Annotated[str, Path(max_length=32)], org_id: str = OrgId, doc_id: str = DocId,
                          message_id: str = Path(pattern=r"^[^\x00]{1,64}$"), current_user=Depends(get_current_user)):
     return _react(org_id, doc_id, message_id, emoji, current_user["id"], False)
+
+
+# ---- kept citations and reference details (#66): private to the member; the people who read the chat ----
+class KeepCitationsBody(Body):
+    message_id: StrictStr = Field(min_length=1, max_length=64, pattern=r"^[^\x00]*$")
+    sources: list[Annotated[int, Field(ge=1, le=50, strict=True)]] = Field(min_length=1, max_length=50)
+
+
+class ReferenceBody(Body):
+    title: StrictStr = Field(max_length=1000, pattern=r"^[^\x00]*$")
+    authors: StrictStr = Field(max_length=1000, pattern=r"^[^\x00]*$")
+    year: StrictStr = Field(max_length=40, pattern=r"^[^\x00]*$")
+    publisher: StrictStr = Field(max_length=1000, pattern=r"^[^\x00]*$")
+    url: StrictStr = Field(max_length=2000, pattern=r"^[^\x00]*$")
+    expected_revision: int = Field(ge=0, le=2**62, strict=True)
+
+
+def _kept(row) -> dict:
+    return {**{k: row[k] for k in ("id", "document_id", "kind", "citation_id", "page_number", "quote", "page_char_start", "page_char_end", "extraction_version")},
+            "anchor": json.loads(row["anchor"]) if row["anchor"] else None, "created_at": iso(row["created_at"])}
+
+
+@router.post("/orgs/{org_id}/documents/{doc_id}/citations", dependencies=[Depends(authorized_org("chat_post"))])
+def keep_citations(body: KeepCitationsBody, org_id: str = OrgId, doc_id: str = DocId, current_user=Depends(get_current_user)):
+    if (slow := too_fast("30/minute", "org-keep-citations", current_user["id"])) is not None:
+        return slow
+    try:
+        added, already = db.org_keep_citations(org_id, doc_id, current_user["id"], body.message_id, body.sources)
+    except db.OrgError as error:
+        if error.code == "bad_source":
+            return JSONResponse(status_code=422, content={"detail": str(error), "code": error.code})
+        return refuse(error)
+    return {"added": added, "already": already}
+
+
+@router.get("/orgs/{org_id}/citations", dependencies=[Depends(authorized_org("chat_read"))])
+def kept_citations(org_id: str = OrgId, current_user=Depends(get_current_user)):
+    return {"citations": [_kept(row) for row in db.org_kept_citations(org_id, current_user["id"])]}
+
+
+@router.delete("/orgs/{org_id}/citations/{citation_row}", dependencies=[Depends(authorized_org("chat_read"))])
+def drop_kept_citation(org_id: str = OrgId, citation_row: str = Path(pattern=r"^[^\x00]{1,64}$"), current_user=Depends(get_current_user)):
+    if not db.org_drop_kept_citation(org_id, current_user["id"], citation_row):
+        return JSONResponse(status_code=404, content={"detail": "Not found"})
+    return {"deleted": True}
+
+
+@router.get("/orgs/{org_id}/documents/{doc_id}/reference", dependencies=[Depends(authorized_org("chat_read"))])
+def read_reference(org_id: str = OrgId, doc_id: str = DocId, current_user=Depends(get_current_user)):
+    with db.as_tenant(org_id, current_user["id"]):
+        if db.get_document(doc_id, current_user["id"]) is None:
+            return JSONResponse(status_code=404, content={"detail": "Not found"})
+        value, revision = db.read_state(current_user["id"], "bib:" + doc_id)
+    return {"reference": json.loads(value) if value else {}, "revision": revision}
+
+
+@router.put("/orgs/{org_id}/documents/{doc_id}/reference", dependencies=[Depends(authorized_org("chat_read"))])
+def save_reference(body: ReferenceBody, org_id: str = OrgId, doc_id: str = DocId, current_user=Depends(get_current_user)):
+    if (slow := too_fast("30/minute", "org-reference", current_user["id"])) is not None:
+        return slow
+    value = {k: v for k, v in body.model_dump().items() if k != "expected_revision"}
+    with db.as_tenant(org_id, current_user["id"]):
+        if db.get_document(doc_id, current_user["id"]) is None:
+            return JSONResponse(status_code=404, content={"detail": "Not found"})
+        revision = db.write_state(current_user["id"], "bib:" + doc_id, json.dumps(value), body.expected_revision)
+    if revision is None:
+        return JSONResponse(status_code=409, content={"detail": "These details were changed somewhere else. Reload and try again.", "code": "revision_conflict"})
+    return {"reference": value, "revision": revision}
 
 
 @router.get("/orgs/{org_id}/documents/{doc_id}/highlights", dependencies=[Depends(authorized_org("read_document"))])

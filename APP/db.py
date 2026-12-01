@@ -2291,6 +2291,8 @@ def _membership_end(org_id: str, user_id: str, event: str, actor: str) -> bool:
             raise OrgError("last_owner", "The owner cannot leave or be removed. Delete the organization instead.")
         conn.execute("UPDATE memberships SET state = 'removed', removed_at = ? WHERE workspace_id = ? AND user_id = ?", (_now(), org_id, user_id))
         conn.execute("DELETE FROM org_message_reactions WHERE tenant_id = ? AND user_id = ?", (org_id, user_id))   # #72: their reactions go with them
+        for table in ("annotations", "user_state"):                      # #66: their kept citations and reference details
+            conn.execute(f"DELETE FROM {table} WHERE tenant_id = ? AND owner_id = ?", (org_id, user_id))
         _record_event_in(conn, event, user_id=actor, detail={"org": org_id, "user": user_id})
     return True
 
@@ -2343,6 +2345,66 @@ def org_message_react(org_id: str, doc_id: str, actor: str, message_id: str, emo
                          (message_id, org_id, doc_id, actor, emoji))
         return [dict(r) for r in conn.execute("SELECT emoji, user_id FROM org_message_reactions WHERE message_id = ? AND tenant_id = ? "
                                               "ORDER BY created_at, user_id, emoji", (message_id, org_id)).fetchall()]
+
+
+# ---- kept citations on the organization desk (#66): each member's own annotation rows, bound to the organization ----
+ORG_KEPT = "org-kept"                      # their conversation_id: one list per member per organization
+
+
+def org_keep_citations(org_id: str, doc_id: str, actor: str, message_id: str, numbers: list[int]) -> tuple[int, int]:
+    """Keeps the numbered sources (1-based) of one of Citely's answers on this file, copied from the stored answer. Returns
+    (added, already kept). not_found for anything that is not such an answer; bad_source for a number it does not have."""
+    with _immediate() as conn:                         # one locked transaction: two clicks cannot keep the same passage twice
+        _service_in(conn)
+        if _lock_org_document(conn, org_id, doc_id, actor) not in {"owner", "content_manager"}:
+            raise OrgError("not_found", "Not found")
+        row = conn.execute("SELECT sources FROM org_messages WHERE id = ? AND tenant_id = ? AND document_id = ? AND reply_to IS NOT NULL",
+                           (message_id, org_id, doc_id)).fetchone()
+        if row is None:
+            raise OrgError("not_found", "Not found")
+        sources = row["sources"] if isinstance(row["sources"], list) else json.loads(row["sources"] or "[]")
+        if any(n > len(sources) for n in numbers):
+            raise OrgError("bad_source", "That answer has no such source.")
+        held = {r["citation_id"] for r in conn.execute(
+            "SELECT citation_id FROM annotations WHERE tenant_id = ? AND owner_id = ? AND conversation_id = ? AND document_id = ?",
+            (org_id, actor, ORG_KEPT, doc_id)).fetchall()}
+        total = conn.execute("SELECT COUNT(*) AS n FROM annotations WHERE tenant_id = ? AND owner_id = ?", (org_id, actor)).fetchone()["n"]
+        added = already = 0
+        for number in sorted(set(numbers)):
+            source = sources[number - 1]
+            citation = source.get("citation_id") or f"{message_id}:{number}"
+            if citation in held:
+                already += 1
+                continue
+            if total + added >= MAX_ANNOTATIONS_PER_CONVERSATION:
+                raise OrgError("too_many_kept", "You have reached the limit of kept citations here. Delete some first.")
+            start, end = source.get("page_char_start"), source.get("page_char_end")
+            now = _now()
+            conn.execute(
+                "INSERT INTO annotations (id, owner_id, tenant_id, workspace_id, conversation_id, document_id, kind, citation_id, page_number,"
+                " quote, page_char_start, page_char_end, extraction_version, anchor, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, 'citation', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (_new_id(), actor, org_id, org_id, ORG_KEPT, doc_id, citation, int(source.get("page") or 1),
+                 str(source.get("quote") or source.get("content") or "")[:20000],
+                 start if isinstance(start, int) and isinstance(end, int) else None, end if isinstance(start, int) and isinstance(end, int) else None,
+                 source.get("extraction_version") or "", json.dumps(source["anchor"]) if source.get("anchor") else None, now, now))
+            held.add(citation)
+            added += 1
+    return added, already
+
+
+def org_kept_citations(org_id: str, actor: str) -> list[Row]:
+    with as_tenant(org_id, actor), _connect() as conn:
+        return conn.execute(
+            "SELECT a.* FROM annotations a JOIN documents d ON d.id = a.document_id AND d.tenant_id = a.tenant_id AND d.status = 'ready' "
+            "WHERE a.tenant_id = ? AND a.owner_id = ? AND a.conversation_id = ? ORDER BY a.document_id, a.page_number, a.page_char_start, a.id LIMIT 1000",
+            (org_id, actor, ORG_KEPT)).fetchall()
+
+
+def org_drop_kept_citation(org_id: str, actor: str, annotation_id: str) -> bool:
+    with as_tenant(org_id, actor), _connect() as conn:
+        return conn.execute("DELETE FROM annotations WHERE id = ? AND tenant_id = ? AND owner_id = ? AND conversation_id = ?",
+                            (annotation_id, org_id, actor, ORG_KEPT)).rowcount > 0
 
 
 def record_denial(actor_id: str, resource_type: str, action: str, reason: str) -> bool:
