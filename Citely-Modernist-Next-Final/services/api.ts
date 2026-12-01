@@ -790,13 +790,6 @@ const org = (id: string) => '/orgs/' + encodeURIComponent(id)
 export const listMyWorkspaces = (signal?: AbortSignal) => orgCall<{ workspaces: MyWorkspace[]; invitations: InvitationForMe[] }>('GET', '/me/workspaces', undefined, signal)
 /** The person's own name (never the email). An empty name clears it. */
 export const setMyName = (name: string | null) => orgCall<{ name: string | null }>('PATCH', '/me/name', { name })
-/** Quick notes (P8): a member's short status for the whole team or chosen teammates, 24 hours at most. */
-export type QuickReaction = { emoji: string; count: number; mine: boolean }
-export type QuickNote = { id: string; author: { id: string; name: string | null }; text: string; audience: 'everyone' | 'chosen'; recipients?: string[]; created_at: string; expires_at: string; reactions: QuickReaction[] }
-export const quickNotes = (id: string, signal?: AbortSignal) => orgCall<{ notes: QuickNote[] }>('GET', org(id) + '/quick-notes', undefined, signal)
-export const postQuickNote = (id: string, note: { text: string; audience: 'everyone' | 'chosen'; recipients: string[]; client_id: string }) => orgCall<{ note: QuickNote }>('PUT', org(id) + '/quick-notes/mine', note)
-export const deleteQuickNote = (id: string, noteId: string) => orgCall<{ deleted: boolean }>('DELETE', org(id) + '/quick-notes/' + encodeURIComponent(noteId))
-export const reactQuickNote = (id: string, noteId: string, emoji: string, on: boolean) => orgCall<{ reactions: QuickReaction[] }>(on ? 'PUT' : 'DELETE', org(id) + '/quick-notes/' + encodeURIComponent(noteId) + '/reactions/' + encodeURIComponent(emoji))
 /** An organization's icon: a Lucide icon on a colour, or initials on a colour. A logo is only ever set by uploadOrgLogo. */
 export type OrgIconSetting = { kind: 'mono'; color: number } | { kind: 'icon'; set: string; name: string; color: number }
 export type OrgIconValue = OrgIconSetting | { kind: 'photo'; v: string }
@@ -847,6 +840,10 @@ export const orgChatHistory = (orgId: string, docId: string, after?: number, sig
   orgCall<{ messages: OrgChatMessage[]; head: number; has_more: boolean }>('GET', doc(orgId, docId) + '/chat' + (after === undefined ? '' : '?after=' + after + '&limit=100'), undefined, signal)
 export const orgPostMessage = (orgId: string, docId: string, clientMessageId: string, body: string) =>
   orgCall<OrgChatMessage>('POST', doc(orgId, docId) + '/chat/messages', { client_message_id: clientMessageId, body })
+/** #72: one reaction (from a fixed set of names) on a chat message; PUT adds, DELETE removes, both idempotent. The message's reactions come back. */
+export type ChatReaction = { emoji: string; user_id: string }
+export const orgReactMessage = (orgId: string, docId: string, messageId: string, emoji: string, on: boolean) =>
+  orgCall<{ message_id: string; reactions: ChatReaction[] }>(on ? 'PUT' : 'DELETE', doc(orgId, docId) + '/chat/messages/' + encodeURIComponent(messageId) + '/reactions/' + encodeURIComponent(emoji))
 export const orgRetryAnswer = (orgId: string, docId: string, messageId: string) =>
   orgCall<{ reply: OrgChatMessage | null }>('POST', doc(orgId, docId) + '/chat/messages/' + encodeURIComponent(messageId) + '/retry')
 export const orgLiveTicket = (orgId: string, docId: string) => orgCall<{ ticket: string; expires_in: number }>('POST', doc(orgId, docId) + '/live-ticket')

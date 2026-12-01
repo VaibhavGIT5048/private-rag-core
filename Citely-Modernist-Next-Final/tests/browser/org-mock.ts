@@ -11,7 +11,7 @@ export type MockOrg = {
   id: string; name: string; state?: string;
   /** What the server keeps: {kind:'mono',color} or {kind:'icon',set,name,color} or {kind:'photo',v}. Default: initials on colour 0. */
   icon?: any;
-  members: {id: string; email: string; name?: string | null; role: Role; joined_at?: string}[];
+  members: {id: string; email: string; name?: string | null; role: Role; joined_at?: string; avatar?: any}[];
   invitations?: {id: string; email: string; role: 'editor' | 'reader'; created_at?: string; expires_at?: string}[];
   docs?: {id: string; filename: string; pages?: number; ingested_at?: string; uploaded_by: {id: string | null; email: string | null; name?: string | null; former: boolean}; last_viewed_at?: string | null; last_viewer?: string | null; last_viewer_name?: string | null}[];
   limit?: number; docLimit?: number; logo?: Buffer; logoCount?: number;
@@ -25,7 +25,6 @@ export type Failure = {status: number; code?: string; detail: string; times?: nu
 export type OrgMockOptions = {
   orgs?: MockOrg[];
   /** Quick notes already posted (P8), in the server's shape plus `to` for the audience check. */
-  quickNotes?: any[];
   /** Both question windows have no limit (used_percent null). */
   unlimitedQuestions?: boolean;
   invitations?: InvitationForMe[];
@@ -288,41 +287,13 @@ export async function orgApi(page: Page, opts: OrgMockOptions = {}) {
     if (rest === '/icon/logo' && method === 'GET') {
       return o.icon?.kind === 'photo' ? route.fulfill({status: 200, contentType: 'image/png', body: o.logo ?? LOGO_PNG}).catch(() => {}) : notFound();
     }
-    // Quick notes (P8): the server's contract. Only recipients, the author and the owner are answered a note.
-    const quick: any[] = ((o as any).quick ||= (opts.quickNotes || []).map(n => ({reactions: [], audience: 'everyone', to: [], ...n})));
-    const view = (n: any) => ({id: n.id, author: n.author, text: n.text, audience: n.audience, created_at: n.created_at, expires_at: n.expires_at, reactions: n.reactions,
-      ...(n.audience === 'chosen' && (n.author.id === ME.id || owner) ? {recipients: n.to} : {})});
-    const sees = (n: any) => Date.parse(n.expires_at) > Date.now() && (owner || n.author.id === ME.id || n.audience === 'everyone' || n.to.includes(ME.id));
-    if (rest === '/quick-notes' && method === 'GET') return answer(200, {notes: quick.filter(sees).map(view)});
-    if (rest === '/quick-notes/mine' && method === 'PUT') {
-      let note = quick.find(n => n.author.id === ME.id && n.client_id === body.client_id);
-      if (!note) {
-        for (let i = quick.length - 1; i >= 0; i--) if (quick[i].author.id === ME.id) quick.splice(i, 1);
-        note = {id: 'qn-' + (quick.length + 1) + '-' + Date.now(), client_id: body.client_id, author: {id: ME.id, name: o.members.find(x => x.id === ME.id)?.name ?? null}, text: body.text, audience: body.audience,
-          to: body.recipients || [], created_at: new Date().toISOString(), expires_at: new Date(Date.now() + 86400_000).toISOString(), reactions: []};
-        quick.unshift(note);
-      }
-      return answer(200, {note: view(note)});
-    }
-    let q: RegExpExecArray | null;
-    if ((q = /^\/quick-notes\/([^/]+)$/.exec(rest)) && method === 'DELETE') {
-      const i = quick.findIndex(n => n.id === q![1] && (owner || n.author.id === ME.id));
-      if (i < 0) return notFound();
-      quick.splice(i, 1); return answer(200, {deleted: true});
-    }
-    if ((q = /^\/quick-notes\/([^/]+)\/reactions\/([a-z_]+)$/.exec(rest))) {
-      const n = quick.find(n => n.id === q![1] && sees(n)); if (!n) return notFound();
-      let r = n.reactions.find((x: any) => x.emoji === q![2]);
-      if (method === 'PUT') { if (!r) n.reactions.push(r = {emoji: q[2], count: 0, mine: false}); if (!r.mine) { r.mine = true; r.count++; } }
-      else if (r?.mine) { r.mine = false; if (!--r.count) n.reactions = n.reactions.filter((x: any) => x !== r); }
-      return answer(200, {reactions: n.reactions});
-    }
+    // Quick notes were dropped (#71): the server has no such routes, so neither does the mock (they fall through to 404).
     if (rest === '/library' && method === 'GET') {
       return answer(200, {documents: o.docs!.map(({last_viewed_at, last_viewer, last_viewer_name, ...d}) => owner ? {...d, last_viewed_at, last_viewer, last_viewer_name: last_viewer_name ?? null} : d),
         ...(o.inactivity ? {inactivity: {deadline: o.inactivity.deadline, controls: owner}} : {})});
     }
     if (rest === '/members' && method === 'GET') {
-      const members = o.members.map(x => ({id: x.id, ...(owner ? {email: x.email} : {}), name: x.name ?? null, role: x.role, joined_at: x.joined_at || '2026-11-12T10:00:00Z'}));
+      const members = o.members.map(x => ({id: x.id, ...(owner ? {email: x.email} : {}), name: x.name ?? null, role: x.role, joined_at: x.joined_at || '2026-11-12T10:00:00Z', avatar: x.avatar ?? null}));
       return answer(200, owner ? {members, invitations: o.invitations, seats: seats(o)} : {members});
     }
     if (!owner) return notFound();

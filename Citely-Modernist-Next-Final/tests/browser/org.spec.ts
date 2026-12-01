@@ -297,7 +297,9 @@ test.describe('organizations', () => {
       await page.locator('[data-org-tab="team"]').click();                    // Members is the Team page now
       await expect(orgPage(page, 'members')).toBeVisible();
       expect(await noOverflow()).toBe(true);
-      await aligned(orgPage(page, 'members').locator('#org-invite-form .org-inline'));
+      await page.locator('[data-invite-open]').click();                       // the invitation is a dialog from the bar now (#84)
+      await aligned(page.locator('#modal #org-invite-form .org-inline'));
+      await page.keyboard.press('Escape');
       await page.locator('[data-org-tab="library"]').click();
       const nav = page.locator('[data-org-tab="library"]');
       await expect(nav.locator('span').first()).toBeVisible();
@@ -490,12 +492,12 @@ test.describe('organizations', () => {
   test('members (owner): the seat bar, invite with its errors, role change, remove, resend and revoke', async ({page}) => {
     const api = await inOrg(page, 'owner');
     await settings(page, 'members');
-    await expect(page.locator('.seat-line')).toContainText('4 of 6 places used');
-    await expect(page.locator('.seat-bar i.member')).toHaveCount(3);
-    await expect(page.locator('.seat-bar i.held')).toHaveCount(1);
+    await expect(page.locator('.team-left')).toHaveText('2 of 6 places left');            // #83 places left in the bar
+    await expect(page.locator('.team-left')).toHaveAttribute('title', '4 of 6 places used (3 members, 1 invitation)');
     await expect(page.locator('.mem-row[data-member="u-priya"]')).toContainText('priya.shah@example.com');
     await expect(page.locator(`.mem-row[data-member="${ME.id}"] .org-chip`)).toHaveText('Owner');
-    // invite: the server's words at the field
+    // invite: the server's words at the field, in the dialog the bar opens (#84)
+    await page.locator('[data-invite-open]').click();
     for (const [email, said] of [['not-an-email', 'Enter a valid email address.'], ['sam@example.com', 'That address already has an invitation.'], ['arjun@example.com', 'That person is already in this organization.']]) {
       await page.locator('#org-invite-email').fill(email);
       await page.locator('#org-invite-form button[type=submit]').click();
@@ -507,7 +509,7 @@ test.describe('organizations', () => {
     await page.locator('#org-invite-form button[type=submit]').dblclick();
     await expect(toast(page)).toHaveText('Invitation sent to rhea@example.com. It holds a place for 7 days.');
     expect(api.calls.filter(c => c.method === 'POST' && c.path === '/orgs/org-sg/invitations' && c.body.email === 'rhea@example.com')).toHaveLength(1);
-    await expect(page.locator('.seat-line')).toContainText('5 of 6 places used');
+    await expect(page.locator('.team-left')).toHaveText('1 of 6 places left');
     // role change
     await page.locator('select[data-role-of="u-arjun"]').selectOption('editor');
     await page.locator('#org-role-confirm').click();                              // every role change is confirmed first
@@ -586,6 +588,7 @@ test.describe('organizations', () => {
   test('inviting when every place is used is locked, and a server refusal (org full, too many) shows at the field', async ({page}) => {
     await inOrg(page, 'owner', {}, {fail: {'POST /orgs/org-sg/invitations': {status: 429, code: 'too_many', detail: 'Too many requests. Try again later.'}}});
     await settings(page, 'members');
+    await page.locator('[data-invite-open]').click();
     await page.locator('#org-invite-email').fill('new@example.com');
     await page.locator('#org-invite-form button[type=submit]').click();
     await expect(page.locator('#org-invite-msg')).toHaveText('Too many requests. Try again later.');
@@ -595,8 +598,9 @@ test.describe('organizations', () => {
     const full = studyGroup('owner'); full.members.push({id: 'u-x', email: 'x@example.com', role: 'reader'}, {id: 'u-y', email: 'y@example.com', role: 'reader'});
     await start(page, {orgs: [full]}, 'studio.html?space=org&org=org-sg');
     await settings(page, 'members');
-    await expect(page.locator('#org-invite-form')).toHaveCount(0);
-    await expect(page.locator('.org-invite-full')).toHaveText('All 6 places are in use (5 members, 1 invitation). Revoke an invitation or remove someone to invite again.');
+    await expect(page.locator('[data-invite-open]')).toBeDisabled();
+    await expect(page.locator('.team-left')).toHaveText('0 of 6 places left');
+    await expect(page.locator('.team-full')).toHaveText('All 6 places are in use. Revoke an invitation or remove someone to invite again.');
   });
 
   test('a read-only member sees members with every owner control locked, and can leave (behind the loader)', async ({page}) => {

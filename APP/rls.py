@@ -66,9 +66,6 @@ GATED = {
     # Who opened which organization file: the owner reads it through a named function; a request never does.
     "document_views": "false",
     "org_warning_outbox": "false",
-    # Quick notes (P8): who may see one depends on its audience, decided in one place (db._visible_quick_note); requests never read.
-    "org_quick_notes": "false",
-    "org_quick_note_reactions": "false",
     "org_exports": f"owner_id = {_ACTING} AND owner_id = current_setting('app.tenant_id', true)",
     "org_highlights": (
         "tenant_id = current_setting('app.tenant_id', true) AND "
@@ -80,6 +77,13 @@ GATED = {
         "tenant_id = current_setting('app.tenant_id', true) AND "
         "EXISTS (SELECT 1 FROM memberships m JOIN workspaces w ON w.id = m.workspace_id "
         f"WHERE m.workspace_id = org_note_revisions.tenant_id AND m.user_id = {_ACTING} "
+        "AND m.state = 'active' AND m.role IN ('owner', 'content_manager') AND w.kind = 'org' AND w.state = 'active')"
+    ),
+    # #72: a reaction is seen by whoever may read the chat it is on (the same rule as org_messages).
+    "org_message_reactions": (
+        "tenant_id = current_setting('app.tenant_id', true) AND "
+        "EXISTS (SELECT 1 FROM memberships m JOIN workspaces w ON w.id = m.workspace_id "
+        f"WHERE m.workspace_id = org_message_reactions.tenant_id AND m.user_id = {_ACTING} "
         "AND m.state = 'active' AND m.role IN ('owner', 'content_manager') AND w.kind = 'org' AND w.state = 'active')"
     ),
     "org_messages": (

@@ -265,7 +265,7 @@ function newWork(){return {notes:'',members:[directory[0]],invites:[],access:'pr
 // The loader (studio-api.ts) plays until the workspace, and the conversation in the
 // address if any, is on screen underneath; a failure is shown in it, with Retry.
 async function boot(){const loading=window.CitelyAPI.loader?.boot;try{const user=await window.CitelyAPI.init();directory=[{id:user.id,name:user.name,email:user.email,hasName:user.hasName}];const documentsPending=window.CitelyAPI.documents(null);documentsPending.catch(()=>{});const reply=window.CitelyAPI.catalog?await window.CitelyAPI.catalog():{mode:'legacy'};if(reply.mode==='migrating')throw Error('Your folders are being moved to the new version. Reload this page in a moment.');if(reply.mode==='server'){catalogMode='server';catalog=reply.catalog;profileRevision=reply.revision}else{catalog=await readRecord('catalog');if(!catalog){catalog=clone(initialCatalog);try{await saveCatalog()}catch(e){catalog=await readRecord('catalog');if(!catalog)throw e}}}if(window.CitelyAPI.orgs&&!user.hasName&&catalog.profile?.name)directory[0].name=catalog.profile.name;   // an older profile name stands in until the person saves one
- if(!allSpaces().some(w=>w.id===currentSpace))currentSpace=allSpaces()[0].id;await syncDocuments(documentsPending);void refreshUsage();if(deskId)await loadDesk();const wantsOrg=params.get('org');if(wantsOrg)await orgBoot();render();loading?.ready();if(!wantsOrg)void orgBoot().then(orgShown)}catch(e){if(loading){loading.error(e.message,()=>location.reload());return}$('#root').innerHTML=`<div class="boot">${logo()}<span>${esc(e.message)}</span><button class="button" onclick="location.reload()">Retry</button></div>`}}
+ if(!allSpaces().some(w=>w.id===currentSpace))currentSpace=allSpaces()[0].id;await syncDocuments(documentsPending);void refreshUsage();if(deskId)await loadDesk();const wantsOrg=params.get('org');{const v=viewFromUrl();if(v&&v!=='team'&&!wantsOrg)personalLibraryUI.view=v}if(wantsOrg)await orgBoot();render();loading?.ready();if(!wantsOrg)void orgBoot().then(orgShown).then(inviteArrival);else inviteArrival()}catch(e){if(loading){loading.error(e.message,()=>location.reload());return}$('#root').innerHTML=`<div class="boot">${logo()}<span>${esc(e.message)}</span><button class="button" onclick="location.reload()">Retry</button></div>`}}
 async function loadDesk(){
  // Opening another conversation while this one is still loading must not let
  // this load finish into it: every continuation checks it is still current.
@@ -360,15 +360,15 @@ function libraryHTML(){const org=ORG.active,o=curOrg()||{name:'Organization',rol
  // Inside a folder or collection its name follows the page name, as the title (the big heading is gone, #1, #57).
  const place=ui.view==='home'&&!(org&&ORG.reading)?(ui.folderId&&ui.filePlace==='all'?w.folders.find(f=>f.id===ui.folderId)?.name:ui.collectionId?collections().find(c=>c.id===ui.collectionId)?.name:''):'';
  // Library, Overview, Folders and Collections have no hero: the breadcrumb is their title. The org library keeps its heading (Issue 27).
- const titled=!(org&&ORG.reading)&&(['overview','folders','collections','home'].includes(ui.view)||ui.view==='citations'&&!org);
+ const titled=!(org&&ORG.reading)&&(['overview','folders','collections','home'].includes(ui.view)||ui.view==='citations'&&!org||ui.view==='team'&&org);
  const searchBtn=`<button class="qs original-quick-search" data-quick-search>${RD.ico('search')}<span>Quick search</span><kbd>⌘ K</kbd></button>`;
  return `<div class="rd ws shell lx-shell${org?" org-mode":""}${menu?' menu-open':''}${sideCollapsed?' side-collapsed':''}${catalog.profile?.compact?' compact-library compact':''}"><aside class="side lx-side" data-key="side" aria-label="Library">
- <a class="brand lx-brand" href="${window.CitelyAPI.asset('/')}" aria-label="Citely website">${logo()}</a>
- <button class="ws-btn lx-ws-btn" data-menu="ws" aria-haspopup="true" aria-expanded="${menu==='ws'}">${wsIcon}<span class="t lx-ws-text"><strong>${esc(org?o.name:w.name)}</strong><small>${org?`Organization · ${esc(orgKit().roleWord(o.role))}`:`${esc(organization().name)} workspace`}</small></span>${RD.ico('chev','i i-sm')}</button>
+ <div class="lx-brand-row"><a class="brand lx-brand" href="${window.CitelyAPI.asset('/')}" aria-label="Citely website">${logo()}</a>${showNav&&org?orgHistoryHTML(ui):''}</div>
+ <button class="ws-btn lx-ws-btn" data-menu="ws" aria-haspopup="true" aria-expanded="${menu==='ws'}"${ORG.invites?.length?` aria-label="${esc(org?o.name:w.name)}. ${ORG.invites.length} invitation${ORG.invites.length===1?'':'s'} waiting"`:''}>${wsIcon}${ORG.invites?.length?`<span class="lx-badge" aria-hidden="true">${ORG.invites.length}</span>`:''}<span class="t lx-ws-text"><strong>${esc(org?o.name:w.name)}</strong><small>${org?`Organization · ${esc(orgKit().roleWord(o.role))}`:`${esc(organization().name)} workspace`}</small></span>${RD.ico('chev','i i-sm')}</button>
  ${showNav?searchBtn:''}
  ${showNav&&!inPageNav?tabs:""}
  ${showNav?folderLinks:""}
- <div class="side-foot lx-side-foot"><button type="button" class="folder lx-place" data-field-guide>${RD.ico('doc','i i-sm')}<span>Field guide</span></button><button class="acct lx-avatar-btn" data-menu="avatar" aria-haspopup="true" aria-expanded="${menu==='avatar'}" aria-label="Account and appearance"><span class="lx-avatar" data-avatar-peek>${RDAV.avatarHTML(catalog.profile?.avatar,40,me.name)}</span><span class="t"><strong>${esc(me.name)}</strong><small>${esc(me.email)}</small></span></button></div></aside>\n <div class="side-edge" data-key="edge"><button class="side-handle" type="button" data-toggle-side aria-label="${sideCollapsed?'Show':'Hide'} the sidebar" aria-expanded="${!sideCollapsed}">${RD.ico('panel','i i-sm')}</button></div>\n <div class="wmain original-main-shell"><header class="wtop lx-top" data-key="top"><button class="ibtn icon-button lx-side-toggle original-mobile-toggle" data-toggle-side aria-label="${sideCollapsed?'Show':'Hide'} the sidebar" aria-expanded="${!sideCollapsed}">${RD.ico('panel')}</button><a class="brand original-compact-brand" href="${window.CitelyAPI.asset('/')}" aria-label="Citely website">${logo()}</a>${titled?`<h1 class="crumb original-breadcrumb lx-title">${esc(org?o.name:w.name)} <span>/ ${esc(crumb)}${place?' / '+esc(place):''}</span></h1>`:`<span class="crumb original-breadcrumb">${esc(org?o.name:w.name)} <span>/ ${esc(crumb)}</span></span>`}${titled&&['folders','collections'].includes(ui.view)?`<div class="end lx-top-actions">${headActionsHTML()}</div>`:''}${showNav&&org?orgHistoryHTML(ui):''}</header><main class="wbody lx-main" data-key="${org?`org-${ui.view}-${ORG.view}-${ORG.reading||""}`:`view-${ui.view}`}">${inPageNav?tabs:""}${inPageNav?searchBtn.replace('class="qs original-quick-search"','class="qs original-quick-search org-collapsed-search"'):""}${rdWrap(org?orgMainHTML():ui.view==='overview'?overviewHTML():ui.view==='collections'?collectionsHTML():ui.view==='folders'?foldersHTML():ui.view==='citations'?(ORG.active?comingSoonHTML():citationsPageHTML()):ui.view==='settings'?settingsHTML():filesHTML())}</main></div>${menu==='ws'?wsMenuHTML():''}${menu==='avatar'?avatarMenuHTML(org):''}</div>`}
+ <div class="side-foot lx-side-foot"><button type="button" class="folder lx-place" data-field-guide>${RD.ico('doc','i i-sm')}<span>Field guide</span></button><button class="acct lx-avatar-btn" data-menu="avatar" aria-haspopup="true" aria-expanded="${menu==='avatar'}" aria-label="Account and appearance"><span class="lx-avatar" data-avatar-peek>${RDAV.avatarHTML(catalog.profile?.avatar,40,me.name)}</span><span class="t"><strong>${esc(me.name)}</strong><small>${esc(me.email)}</small></span></button></div></aside>\n <div class="side-edge" data-key="edge"><button class="side-handle" type="button" data-toggle-side aria-label="${sideCollapsed?'Show':'Hide'} the sidebar" aria-expanded="${!sideCollapsed}">${RD.ico('panel','i i-sm')}</button></div>\n <div class="wmain original-main-shell"><header class="wtop lx-top" data-key="top"><button class="ibtn icon-button lx-side-toggle original-mobile-toggle" data-toggle-side aria-label="${sideCollapsed?'Show':'Hide'} the sidebar" aria-expanded="${!sideCollapsed}">${RD.ico('panel')}</button><a class="brand original-compact-brand" href="${window.CitelyAPI.asset('/')}" aria-label="Citely website">${logo()}</a>${titled?`<h1 class="crumb original-breadcrumb lx-title">${esc(org?o.name:w.name)} <span>/ ${esc(crumb)}${place?' / '+esc(place):''}</span></h1>`:`<span class="crumb original-breadcrumb">${esc(org?o.name:w.name)} <span>/ ${esc(crumb)}</span></span>`}${titled&&['folders','collections'].includes(ui.view)?`<div class="end lx-top-actions">${headActionsHTML()}</div>`:''}</header><main class="wbody lx-main" data-key="${org?`org-${ui.view}-${ORG.view}-${ORG.reading||""}`:`view-${ui.view}`}">${inPageNav?tabs:""}${inPageNav?searchBtn.replace('class="qs original-quick-search"','class="qs original-quick-search org-collapsed-search"'):""}${rdWrap(org?orgMainHTML():ui.view==='overview'?overviewHTML():ui.view==='collections'?collectionsHTML():ui.view==='folders'?foldersHTML():ui.view==='citations'?(ORG.active?comingSoonHTML():citationsPageHTML()):ui.view==='settings'?settingsHTML():filesHTML())}</main></div>${menu==='ws'?wsMenuHTML():''}${menu==='avatar'?avatarMenuHTML(org):''}</div>`}
 function originalIcon(name){const paths={home:'M3 10l9-7 9 7v10H3z M9 20v-8h6v8',quote:'M4 5h6v8H6c0 3-1 5-3 6 M14 5h6v8h-4c0 3-1 5-3 6',users:'M9 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8 M2 21v-2a7 7 0 0 1 14 0v2 M17 4a4 4 0 0 1 0 8 M19 15a6 6 0 0 1 3 6',settings:'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8 M9 3h6l1 3 3 1 2 5-2 5-3 1-1 3H9l-1-3-3-1-2-5 2-5 3-1z'};return paths[name]?`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="${paths[name]}"/></svg>`:ico(name)}
 function workspaceHeading(title,eyebrow='YOUR KNOWLEDGE, IN CONTEXT',description='A place for your sources, and the ideas between them.'){return `<header class="whead original-workspace-heading"><div><span class="eyebrow">${eyebrow}</span><h1>${esc(title)}</h1><p ${ORG.active?'class="ws-lede"':''}>${description}</p></div><div class="acts original-heading-actions">${headActionsHTML()}</div></header>`}
 // New folder (or collection) and Upload: in the org library heading, in the quick-action bar, or in the top bar of Folders and Collections.
@@ -556,6 +556,9 @@ function patchNode(a,b){
  for(const {name} of [...a.attributes])if(!b.hasAttribute(name)&&!(a.tagName==='DETAILS'&&name==='open'))a.removeAttribute(name);
  if(a.tagName==='INPUT'){if(a.type==='checkbox'||a.type==='radio')a.checked=b.hasAttribute('checked');else if(a!==document.activeElement&&a.value!==(b.getAttribute('value')??''))a.value=b.getAttribute('value')??''}
  morphChildren(a,b);
+ // A select's choice is a property, not an attribute: once set by code or a person, a changed `selected` attribute no longer moves
+ // it, so a redraw left the old choice showing (#75: the role select kept the old role after the change was confirmed).
+ if(a.tagName==='SELECT'&&a!==document.activeElement){const want=b.querySelector('option[selected]');if(want&&a.value!==want.value)a.value=want.value}
 }
 
 // ---- Thumbnails ---------------------------------------------------------
@@ -1087,6 +1090,10 @@ function focusLibrarySearch(){
  if(matchMedia('(max-width:760px)').matches)sideCollapsed=true;
  render();$('#file-search')?.focus();
 }
+// #76 A refresh stays on the same page: the library view is kept in the address (replaced, never pushed; Back is the in-page history).
+const URL_VIEWS=['home','overview','folders','collections','citations','team','settings'];
+function viewToUrl(view){try{const u=new URL(location.href);view&&view!=='home'?u.searchParams.set('view',view):u.searchParams.delete('view');history.replaceState(history.state,'',u)}catch{}}
+function viewFromUrl(){const v=new URLSearchParams(location.search).get('view');return URL_VIEWS.includes(v)?v:null}
 function selectLibraryView(view){
  const ui=libraryUI();
  if(view==='team'&&!ORG.active)view='overview';                       // an old way back to a personal Team page
@@ -1094,9 +1101,10 @@ function selectLibraryView(view){
  ui.selection.clear();menu=null;
  if(ORG.active){
   ORG.reading=null;ORG.readText=null;
-  if(view==='team'){void OrgNotes.load();ORG.teamSeen=new Set();const had=JSON.stringify(ORG.members);   // read on every visit (an invitation may have been accepted); the cards greet again
+  if(view==='team'){ORG.teamSeen=new Set();const had=JSON.stringify(ORG.members);   // read on every visit (an invitation may have been accepted); the cards greet again
    void orgLoadMembers().then(()=>{if(JSON.stringify(ORG.members)!==had||ORG.memState!=='ready')render()})}                // an unchanged list is not redrawn: a redraw would cut the entrance short
  }
+ viewToUrl(view);
  if(matchMedia('(max-width:760px)').matches)sideCollapsed=true;
  render();
 }
@@ -1937,3 +1945,16 @@ document.addEventListener('submit',async e=>{if(e.target.id!=='bib-form')return;
 
 window.CitelyPanes={attach:attachPanes};   // the organization desk uses the same edges
 document.addEventListener('click',e=>{if(e.target.closest?.('[data-chat-selected]')){e.preventDefault();collectionModal(true)}});   // chat with chosen files (#55)
+
+// #86 #89 Arriving from an invitation email (/home/?invited=1, kept through sign-in by the home page): say where to answer, once.
+// The mark only asks; the invitations themselves are the server's (no pending invitation, no pop-up).
+function inviteArrival(){
+ let marked=false;
+ try{marked=new URLSearchParams(location.search).get('invited')==='1'||sessionStorage.getItem('citely.invited')==='1';sessionStorage.removeItem('citely.invited')}catch{}
+ if(marked){try{const u=new URL(location.href);u.searchParams.delete('invited');history.replaceState(history.state,'',u)}catch{}}
+ if(!marked||!ORG.invites?.length)return;
+ const names=[...new Set(ORG.invites.map(i=>i.org_name))],list=names.length>2?names.slice(0,-1).join(', ')+' and '+names.at(-1):names.join(' and ');
+ modal('You have an invitation',`<p class="modal-description">You have been invited to ${esc(list)}. Go to Workspace to accept or decline.</p><div class="leave-acts"><button type="button" class="btn" data-close>Later</button><button type="button" class="btn primary" id="inv-show">Show invitation</button></div>`);
+ $('#modal [data-close]')?.addEventListener('click',()=>$('#modal').close());
+ $('#inv-show')?.addEventListener('click',()=>{$('#modal').close();menu='ws';render()});
+}

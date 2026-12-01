@@ -68,6 +68,7 @@
       case 'highlight_deleted': case 'note_deleted': return str(f.id);
       case 'note': return noteOk(f.note);
       case 'presence': return Array.isArray(f.users) && f.users.every(idName);
+      case 'reactions': return str(f.message_id) && Array.isArray(f.reactions) && f.reactions.every(r => isObj(r) && str(r.emoji) && str(r.user_id));   // #72
       case 'typing': return idName(f.user);
       case 'role': return ['owner', 'editor', 'reader'].includes(f.role);
       default: return false;
@@ -78,7 +79,7 @@
        url            wss address of /ws/orgs
        ticket()       -> Promise<string> (a new single-use ticket)
        catchUp(after) -> Promise<{messages:[], head}>  all chat after a cursor over HTTP (pages joined by the caller)
-       on: {state(s), hello(h), message(m), highlight(h), highlight_deleted(id), note(n), note_deleted(id), presence(users), typing(u), history(messages)}
+       on: {state(s), hello(h), message(m), reactions(frame), highlight(h), highlight_deleted(id), note(n), note_deleted(id), presence(users), typing(u), history(messages)}
        Frames that arrive while catching up are held and released in order after the merge, so a message committed between the HTTP read and
        the subscription is not lost. */
   function client(options) {
@@ -105,6 +106,7 @@
         case 'note_deleted': on.note_deleted?.(frame.id); break;
         case 'presence': on.presence?.(frame.users); break;
         case 'typing': on.typing?.(frame); break;
+        case 'reactions': on.reactions?.(frame); break;
         case 'role': on.role?.(frame.role); break;
         default: break;
       }

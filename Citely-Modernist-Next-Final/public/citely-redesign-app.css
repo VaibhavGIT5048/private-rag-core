@@ -250,34 +250,28 @@ html[data-motion=reduced] .rd .chat-buddy[data-look=thinking] .cb-face svg,html[
 .rd .team-grid .mem-card:active{transform:translateY(-1px) scale(.995);transition-duration:var(--dur-flash)}
 .rd .person-panel .lrow{animation:row-in .4s var(--ease-row) both;animation-delay:calc(60ms + var(--i,0)*40ms)}
 @media (prefers-reduced-motion:reduce) and (pointer:coarse){.rd .team-grid .mem-card.enter,.rd .person-panel .lrow{animation-name:fade-only!important}.rd .team-grid .mem-card:hover,.rd .team-grid .mem-card:focus-within{transform:none}}
-/* Quick notes (P8): the compose card, the note on a member's card with its reactions, and the dot in the desk's presence list. */
-.rd .qn-compose{display:grid;gap:10px}.rd .qn-compose .qn-hint{margin:0;font-size:12.5px;color:var(--muted)}.rd .qn-compose .qn-failed{margin:0;font-size:13px;color:var(--red)}
-.rd .qn-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.rd .qn-row .input{flex:1 1 220px;min-width:0;height:var(--h-md)}.rd .qn-row .input input{width:100%}.rd .qn-count{font-size:11.5px;color:var(--muted);font-variant-numeric:tabular-nums}.rd .qn-row .btn{margin-left:auto}
-.rd .qn-people{border:1px solid var(--rule);border-radius:var(--r-box);padding:8px 12px;display:flex;flex-wrap:wrap;gap:6px 16px;margin:0}.rd .qn-people legend{font-size:12px;color:var(--muted);padding:0 4px}.rd .qn-people label{display:inline-flex;gap:6px;align-items:center;font-size:13px}.rd .qn-compose .form-error:empty{display:none}
-.rd .qn-slot{grid-column:1/-1;min-width:0}.rd .qn-slot:empty{display:none}
-.rd .qn-meta{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:11.5px;color:var(--muted)}.rd .qn-meta .link{margin-left:auto}
-.rd .qn-who{position:relative;display:inline-flex;margin-left:-6px}.rd .av-group .qn-who .av{margin-left:0}.rd .qn-who .qn-dot{position:absolute;top:-2px;right:-2px;width:9px;height:9px;border-radius:999px;background:var(--fill);box-shadow:0 0 0 2px var(--col)}
 .rd .team-grid .mem-card{align-content:start}
-.rd .qn-note{position:relative;transition:margin var(--dur-state) var(--ease-move)}.rd .qn-note.enter{animation:msg-in var(--dur-enter) var(--ease-entrance) backwards}.rd .qn-note.reacted{margin-bottom:12px}
-.rd .qn-bubble{position:relative;display:grid;gap:6px;padding:10px 12px;border-radius:var(--r-box);background:var(--tint)}.rd .qn-text{margin:0;font-size:13.5px;line-height:1.45;overflow-wrap:anywhere}
-.rd .qn-pill{position:absolute;left:10px;bottom:-11px;display:inline-flex;align-items:center;gap:2px;height:22px;padding:0 6px;border:1px solid var(--rule);border-radius:999px;background:var(--raised);box-shadow:var(--shadow-low);font-size:11px;font-weight:600;color:var(--muted);animation:pop-in var(--dur-quick) var(--spring-quick) backwards;transition:transform var(--dur-quick) var(--spring-quick)}
-.rd .qn-pill span{margin-left:2px;font-variant-numeric:tabular-nums}.rd .qn-pill.mine{border-color:color-mix(in srgb,var(--fill) 45%,var(--rule))}.rd .qn-pill:active{transform:scale(.94)}
-.rd .qn-pill img{width:13px;height:13px;flex:none}
-.rd .qn-react-btn{position:absolute;right:8px;bottom:-11px;width:24px;height:24px;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--rule);border-radius:999px;background:var(--raised);color:var(--muted);box-shadow:var(--shadow-low);opacity:0;transition:opacity var(--dur-state) var(--ease-move),color var(--dur-state) var(--ease-move)}
-.rd .qn-react-btn svg{width:14px;height:14px}.rd .qn-react-btn:hover{color:var(--text)}
-.rd .team-grid .mem-card:hover .qn-react-btn,.rd .qn-note:focus-within .qn-react-btn,.rd .qn-react-btn[aria-expanded=true]{opacity:1}
-@media (hover:none){.rd .qn-react-btn{opacity:1}}
-.rd .qn-palette{position:absolute;right:38px;bottom:-18px;z-index:5;display:flex;gap:2px;padding:3px 5px;border:1px solid var(--rule);border-radius:999px;background:var(--raised);box-shadow:var(--shadow-med);animation:pop-in var(--dur-quick) var(--spring-quick) backwards;transform-origin:right center}
-.rd .qn-palette button{width:30px;height:30px;display:inline-flex;align-items:center;justify-content:center;border-radius:999px;transition:background var(--dur-highlight-out) var(--ease-move),transform var(--dur-quick) var(--spring-quick)}
-.rd .qn-palette button:hover{background:var(--hover);transform:translateY(-2px) scale(1.12)}.rd .qn-palette button[aria-pressed=true]{background:var(--hover)}
-.rd .qn-palette img{width:19px;height:19px}
-.rd .qn-bubble{padding-bottom:16px}
+/* #72 Reactions on organization chat messages, WhatsApp style: a pill on the bubble's lower edge (emoji and a total), a smile button
+   beside the bubble on hover or focus, and a floating row of six choices that pushes nothing down. */
+.rd .m .bubble{position:relative}
+.rd .m .bubble:has(.rx.reacted){margin-bottom:12px}
+.rd .rx-pill{position:absolute;left:10px;bottom:-14px;z-index:2;display:inline-flex;align-items:center;gap:2px;height:22px;padding:0 6px;border:1px solid var(--rule);border-radius:999px;background:var(--raised);box-shadow:var(--shadow-low);font-size:11px;font-weight:600;color:var(--muted);animation:pop-in var(--dur-quick) var(--spring-quick) backwards;transition:transform var(--dur-quick) var(--spring-quick)}
+.rd .m.own .rx-pill{left:auto;right:10px}
+.rd .rx-pill span{margin-left:2px;font-variant-numeric:tabular-nums}.rd .rx-pill.mine{border-color:color-mix(in srgb,var(--fill) 45%,var(--rule))}.rd .rx-pill:active{transform:scale(.94)}
+.rd .rx-pill img{width:13px;height:13px;flex:none}
+.rd .rx-btn{position:absolute;top:50%;right:-32px;transform:translateY(-50%);width:24px;height:24px;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--rule);border-radius:999px;background:var(--raised);color:var(--muted);box-shadow:var(--shadow-low);opacity:0;transition:opacity var(--dur-state) var(--ease-move),color var(--dur-state) var(--ease-move)}
+.rd .m.own .rx-btn{right:auto;left:-32px}
+.rd .rx-btn svg{width:14px;height:14px}.rd .rx-btn:hover{color:var(--text)}
+.rd .m:hover .rx-btn,.rd .m:focus-within .rx-btn,.rd .rx-btn[aria-expanded=true]{opacity:1}
+@media (hover:none){.rd .rx-btn{opacity:1}}
+.rd .rx-palette{position:absolute;left:0;bottom:calc(100% + 6px);z-index:5;display:flex;gap:2px;padding:3px 5px;border:1px solid var(--rule);border-radius:999px;background:var(--raised);box-shadow:var(--shadow-med);animation:pop-in var(--dur-quick) var(--spring-quick) backwards;transform-origin:left bottom}
+.rd .m.own .rx-palette{left:auto;right:0;transform-origin:right bottom}
+.rd .rx-palette button{width:30px;height:30px;display:inline-flex;align-items:center;justify-content:center;border-radius:999px;transition:background var(--dur-highlight-out) var(--ease-move),transform var(--dur-quick) var(--spring-quick)}
+.rd .rx-palette button:hover{background:var(--hover);transform:translateY(-2px) scale(1.12)}.rd .rx-palette button[aria-pressed=true]{background:var(--hover)}
+.rd .rx-palette img{width:19px;height:19px}
 .rd .org-intro{display:grid;gap:var(--s3);min-width:0}
 /* A page row never shrinks below its content: the library's file list sat in a row that could collapse to 2px on a phone and spill behind the rows above. */
 .rd .wbody{grid-auto-rows:max-content}
-@media (max-width:400px){.rd .qn-palette{padding:3px;gap:0}.rd .qn-palette button{width:28px}}
-.rd .qn-palette.closing{animation:qn-leave var(--dur-exit) var(--ease-exit) forwards;pointer-events:none}
-@keyframes qn-leave{to{opacity:0;transform:scale(.9)}}
 /* A card that animates in and also lifts on hover keeps its entrance's start only before it plays: an entrance that held its end
    state ("both") overrode the hover transform, so these cards never lifted. */
 .rd .fcard,.rd .gcard,.rd .av-tile{animation-fill-mode:backwards}
@@ -460,3 +454,41 @@ body.lx-dragging-docs .rd [data-drop-folder],body.lx-dragging-docs .rd .lx-folde
 .rd .av.pic{background:none;overflow:hidden}
 .rd .av.pic>.mono-ic{width:100%!important;height:100%!important}
 .rd .av.pic>.mono-ic>svg{width:100%;height:100%;display:block}
+
+/* Team, phase 1 (#79-#85). Slots, left to right on one 44 px row: SEARCH fill (min 220) | PLACES LEFT auto | CARDS/LIST seg | INVITE btn.
+   The bar sits on the same 8 px grid as the Library toolbar; the counts line under it is 12.5 px muted, like the results line. */
+.rd .lx-brand-row{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
+.rd .lx-brand-row .org-library-history{margin-left:0}
+.rd .team-page{display:grid;gap:var(--s3)}
+.rd .team-bar{display:flex;align-items:center;gap:var(--s2);flex-wrap:wrap;min-height:44px}
+.rd .team-bar .team-search{flex:1 1 220px;min-width:0}
+.rd .team-bar .team-search input{width:100%}
+.rd .team-bar .team-left{font-size:12.5px;font-weight:600;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.rd .team-bar .team-layout button{padding:0 8px}
+.rd .team-full{display:flex;gap:6px;align-items:center;margin:0;font-size:12.5px;color:var(--muted)}
+.rd .team-counts{margin:0;font-size:12.5px;color:var(--muted)}
+/* List view (#85): one row per person: PICTURE 28 | NAME, EMAIL, JOINED fill | ACTIONS auto. */
+.rd .team-grid.as-list{grid-template-columns:1fr;gap:0;border:1px solid var(--rule);border-radius:var(--r-box);overflow:hidden;background:var(--raised)}
+.rd .team-grid.as-list .mem-card{grid-template-columns:auto minmax(0,1fr) auto;align-items:center;border:0;border-radius:0;border-bottom:1px solid var(--rule);padding:10px var(--s4);box-shadow:none}
+.rd .team-grid.as-list .mem-card:last-child{border-bottom:0}
+.rd .team-grid.as-list .mem-card:hover{transform:none}
+.rd .team-grid.as-list .mem-who{display:flex;flex-wrap:wrap;gap:2px 12px;align-items:baseline}
+.rd .team-grid.as-list .mem-acts{grid-column:auto;justify-content:flex-end;flex-wrap:nowrap}
+/* A member's saved picture (#78) and the profile view's large one (#77). */
+.rd .av.xl{width:112px;height:112px}
+.rd .person-hero{display:grid;justify-items:center;gap:6px;padding:var(--s2) 0 var(--s4);text-align:center}
+.rd .person-hero strong{font-size:18px}
+.rd .person-hero small{color:var(--muted);font-size:12.5px}
+.rd .team-bar .search{display:flex;align-items:center;gap:8px;height:var(--h-md);padding:0 10px;border-radius:var(--r-el);background:var(--col);color:var(--muted)}
+.rd .team-bar .search input{border:0;background:transparent;outline:none;color:var(--text);font:inherit;min-width:0}
+/* #88 The workspace button carries the number of invitations waiting: an 18 px accent dot on the button's right edge. */
+.rd .lx-ws-btn{position:relative}
+.rd .lx-ws-btn .lx-badge{position:absolute;top:-4px;left:22px;min-width:18px;height:18px;padding:0 5px;border-radius:999px;background:var(--accent);color:#fff;font-size:11px;font-weight:700;line-height:18px;text-align:center;box-shadow:0 0 0 2px var(--col);font-variant-numeric:tabular-nums}
+/* The invitation dialog (#84). Row: EMAIL fill | ROLE 132, both var(--h-md) tall, centred on one line; the dialog keeps its own surface. */
+#modal .rd{background:transparent;min-height:0}
+#modal #org-invite-form{display:grid;gap:var(--s3)}
+#modal #org-invite-form .org-inline{display:flex;gap:var(--s2);align-items:center}
+#modal #org-invite-form .org-inline .input{flex:1 1 auto;min-width:0;height:var(--h-md)}
+#modal #org-invite-form .org-inline .rolesel{flex:0 0 132px;height:var(--h-md)}
+#modal #org-invite-form .form-error:empty{display:none}
+#modal #org-invite-form .leave-acts{display:flex;justify-content:flex-end;gap:var(--s2)}

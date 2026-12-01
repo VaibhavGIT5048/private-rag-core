@@ -29,7 +29,7 @@
     Object.assign(OD, {
       org: null, id: null, filename: '', ctl: new AbortController(), client: null, conn: live().initial(),
       load: {pages: 'loading', history: 'idle', notes: 'idle', highlights: 'loading'},
-      pages: [], page: 1, messages: [], pending: [], asking: new Set(), members: [], present: new Set(), typing: new Map(), unseen: 0,
+      pages: [], page: 1, messages: [], pending: [], asking: new Set(), rxOpen: null, rxSending: new Set(), members: [], present: new Set(), typing: new Map(), unseen: 0,
       notes: [], my: {revision: 0, content: '', id: null}, noteState: 'saved', noteError: '', draft: '', histOpen: false, revisions: null,
       highlights: [], newSince: 0, paintQueued: false, tool: false, cite: null, tab: 'mine', pane: 'chat', menuOpen: false, answerErr: '',
     });
@@ -59,7 +59,6 @@
     OD.org = ORG.id; OD.id = id; OD.filename = (ORG.lib || []).find(d => d.id === id)?.filename || 'File';
     OD.load.history = speaks() ? 'loading' : 'idle'; OD.load.notes = speaks() ? 'loading' : 'idle'; OD.tab = speaks() ? 'mine' : 'hls';
     render();
-    void OrgNotes.load();                                       // quick notes show beside people in the presence list
     const signal = OD.ctl.signal, stale = () => mine !== epoch;
     const tasks = [loadPages(signal, stale), loadHighlights(signal, stale)];
     if (speaks()) tasks.push(loadHistory(signal, stale), loadNotes(signal, stale));
@@ -128,6 +127,7 @@
         state: s => { OD.conn = s; paintConn(); },
         hello: h => { OD.members = h.members || []; OD.present = new Set((h.presence || []).map(p => p.id || p)); paintPresence(); paintChat(false); },
         history: list => { if (mine !== epoch) return; dropPending(list); OD.messages = cap(live().mergeMessages(OD.messages, list.filter(live().messageOk))); settleAsking(); paintChat(false); refreshShared(); },
+        reactions: f => { if (mine !== epoch) return; const m = OD.messages.find(x => x.id === f.message_id); if (m && !OD.rxSending.has(m.id)) { m.reactions = f.reactions; paintRx(m.id); } },
         message: m => { if (mine !== epoch) return; dropPending([m]); OD.messages = cap(live().mergeMessages(OD.messages, [m])); settleAsking(); const remote = m.author_id !== userId(); if (remote) OD.newSince++; paintChatSoon(remote); },
         highlight: h => { if (!OD.highlights.some(x => x.id === h.id)) OD.highlights.push(h); paintDoc(); paintNotes(); },
         highlight_deleted: id => { OD.highlights = OD.highlights.filter(h => h.id !== id); paintDoc(); paintNotes(); },
@@ -164,7 +164,7 @@
   };
   const stoppedWord = s => ({replaced: 'Open in another window', not_allowed: 'Not allowed', closed: 'Organization closed', too_large: 'Message too large', auth: 'Sign-in needed'}[s.reason] || 'Stopped');
   const meterChip = () => { const q = ORG.allow?.organization?.questions, m = q && (q.five_hour || q.day), p = m && meterPct(m.used_percent); if (typeof p !== 'number') return ''; return `<span class="meter-chip" title="Organization 5-hour limit">5-hour limit <b>${p}%</b><span class="mini-bar"><i style="width:${p}%"></i></span></span>`; };
-  const presenceHTML = () => { const ids = [...OD.present].filter(id => OD.members.some(m => m.id === id)); return `<span class="av-group" aria-label="${ids.length} ${ids.length === 1 ? 'person' : 'people'} here">${ids.slice(0, 5).map(id => OrgNotes.presenceWrap(id, nameOf(id), authorAv(id, nameOf(id)))).join('')}${ids.length > 5 ? `<span class="more">+${ids.length - 5}</span>` : ''}</span>`; };
+  const presenceHTML = () => { const ids = [...OD.present].filter(id => OD.members.some(m => m.id === id)); return `<span class="av-group" aria-label="${ids.length} ${ids.length === 1 ? 'person' : 'people'} here">${ids.slice(0, 5).map(id => `<span title="${esc(nameOf(id))}">${authorAv(id, nameOf(id))}</span>`).join('')}${ids.length > 5 ? `<span class="more">+${ids.length - 5}</span>` : ''}</span>`; };
   const mentionHTML = t => esc(t).replace(/(^|[^\w@])(@citely)(?![\w@])/gi, '$1<span class="mention">$2</span>');
   const citedHTML = (m) => {
     const src = Array.isArray(m.sources) ? m.sources : [];
@@ -195,8 +195,9 @@
     }
     const own = m.author_id === userId();
     const who = m.author_name || 'Former member';
-    if (own) return `${divider}<div class="m own" data-mid="${esc(m.id)}"><div class="body"><div class="bubble">${mentionHTML(m.body)}</div><div class="meta"><time>${hhmm(m.created_at)}</time><span class="ok">${RD.ico('check', 'i i-sm')}</span>Sent</div></div></div>`;
-    return `${divider}<div class="m other" data-mid="${esc(m.id)}">${authorAv(m.author_id, who)}<div class="body"><div class="who">${esc(who)} <time>${hhmm(m.created_at)}</time></div><div class="bubble">${mentionHTML(m.body)}</div></div></div>`;
+    const rx = OrgReactions.html(m, userId(), OD.rxOpen === m.id);   // #72
+    if (own) return `${divider}<div class="m own" data-mid="${esc(m.id)}"><div class="body"><div class="bubble">${mentionHTML(m.body)}${rx}</div><div class="meta"><time>${hhmm(m.created_at)}</time><span class="ok">${RD.ico('check', 'i i-sm')}</span>Sent</div></div></div>`;
+    return `${divider}<div class="m other" data-mid="${esc(m.id)}">${authorAv(m.author_id, who)}<div class="body"><div class="who">${esc(who)} <time>${hhmm(m.created_at)}</time></div><div class="bubble">${mentionHTML(m.body)}${rx}</div></div></div>`;
   }
   function pendingHTML(p) {
     const status = p.state === 'failed' ? `<span class="err">${RD.ico('alert', 'i i-sm')}${esc(p.error || 'Not sent')}</span><button class="link" data-act="resend" data-key="${esc(p.key)}">Retry</button>` : `<span>${RD.ico('clock', 'i i-sm')}</span>Sending`;
@@ -340,6 +341,34 @@
     if (!mine.size) return;
     OD.pending = OD.pending.filter(p => { const m = mine.get(p.key); if (!m) return true; if (TAG.test(p.body)) OD.asking.add(m.id); return false; });
   }
+  // Only the reaction block of one message is redrawn: the bubble, its text and every other message stay as they are (nothing replays).
+  function paintRx(mid) {
+    const m = mid && OD.messages.find(x => x.id === mid), box = m && q(`#msgs .m[data-mid="${CSS.escape(mid)}"] .rx`);
+    if (!box) return;
+    const t = document.createElement('template'); t.innerHTML = OrgReactions.html(m, userId(), OD.rxOpen === mid);
+    const next = t.content.firstElementChild;
+    // Patched in place: moving an element back into the page would restart its pop-in animation.
+    box.className = next.className;
+    const pill = box.querySelector('.rx-pill'), nextPill = next.querySelector('.rx-pill');
+    if (pill && nextPill) { pill.replaceChildren(...nextPill.childNodes); pill.className = nextPill.className; for (const a of ['aria-label', 'aria-expanded']) pill.setAttribute(a, nextPill.getAttribute(a)); }
+    else if (pill) pill.remove();
+    else if (nextPill) box.prepend(nextPill);
+    box.querySelector('.rx-btn')?.setAttribute('aria-expanded', String(OD.rxOpen === mid));
+    const row = box.querySelector('.rx-palette'), nextRow = next.querySelector('.rx-palette');
+    if (row) row.remove();
+    if (nextRow) box.append(nextRow);
+  }
+  function openRx(mid) { const was = OD.rxOpen; OD.rxOpen = mid; if (was && was !== mid) paintRx(was); paintRx(mid); }
+  // #72 A reaction shows at once and the server's answer settles it; a refusal puts it back and says why. One change at a time
+  // per message, so a quick double tap cannot cross an add with a remove, and a live frame never overwrites a change in flight.
+  async function react(mid, emoji) {
+    const m = OD.messages.find(x => x.id === mid); if (!m || OD.rxSending.has(mid)) return;
+    const before = m.reactions || [], on = !before.some(r => r.emoji === emoji && r.user_id === userId());
+    OD.rxOpen = null; OD.rxSending.add(mid); m.reactions = OrgReactions.toggled(before, emoji, userId(), on); paintRx(mid);
+    try { const r = await api().chat.react(OD.org, OD.id, mid, emoji, on); m.reactions = r.reactions; }
+    catch (e) { m.reactions = before; if (e?.status !== 401) toast(e?.message || 'Your reaction was not saved.'); }
+    finally { OD.rxSending.delete(mid); if (active()) paintRx(mid); }
+  }
   // ---------- doing things (each action has its own failure, and its own retry key) ----------
   async function sendMessage(retryKey) {
     let p = retryKey && OD.pending.find(x => x.key === retryKey);
@@ -453,6 +482,7 @@
         if (open && e.key === 'Escape') { e.preventDefault(); menu(false); return; }
         if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); void sendMessage(); }
       }
+      if (e.key === 'Escape' && OD.rxOpen) { const was = OD.rxOpen; OD.rxOpen = null; paintRx(was); }
       if (e.key === 'Escape' && OD.histOpen) { OD.histOpen = false; paintDrawer(); }
     };
     root.onmouseup = () => onSelect();
@@ -463,6 +493,9 @@
       const go = e.target.closest('[data-od-go]');
       if (go) { goTo(go.dataset.odGo); return; }
       const cite = e.target.closest('.cite'); if (cite) { citeTo(cite.dataset.mid, Number(cite.dataset.cite)); return; }
+      const pick = e.target.closest('[data-rx-pick]'); if (pick) { openRx(OD.rxOpen === pick.dataset.rxPick ? null : pick.dataset.rxPick); if (!OD.rxOpen) paintRx(pick.dataset.rxPick); return; }
+      const rx = e.target.closest('[data-rx-react]'); if (rx) { void react(rx.dataset.mid, rx.dataset.rxReact); return; }
+      if (OD.rxOpen && !e.target.closest('.rx-palette')) { const was = OD.rxOpen; OD.rxOpen = null; paintRx(was); }
       const a = e.target.closest('[data-act]'); if (!a) return;
       const act = a.dataset.act;
       if (act === 'send') void sendMessage();

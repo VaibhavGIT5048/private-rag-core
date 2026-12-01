@@ -6,7 +6,8 @@ import {ME, Role} from './org-mock';
  *  route, and it records every request (`calls`) and every frame the page sent over the socket (`frames`). */
 
 export type Msg = {id: string; seq: number; body: string; author_id: string | null; author_name: string; created_at: string; reply_to: string | null; kind: 'user' | 'citely';
-  greeting?: string | null; sources?: any[]; cache_hit?: boolean; error_code?: string | null; client_message_id?: string | null};
+  greeting?: string | null; sources?: any[]; cache_hit?: boolean; error_code?: string | null; client_message_id?: string | null;
+  reactions?: {emoji: string; user_id: string}[]};
 export type Answer = {body: string; sources?: any[]; error_code?: string | null};
 export type LiveOptions = {
   org?: string; doc?: string; role?: Role;
@@ -95,6 +96,15 @@ export async function liveApi(page: Page, opts: LiveOptions = {}) {
       }
       if (opts.postReplyMs) await new Promise(r => setTimeout(r, opts.postReplyMs));
       return answer(201, msg);
+    }
+    if ((m = new RegExp(`^${chatPath}/messages/([^/]+)/reactions/([^/]+)$`).exec(path)) && (method === 'PUT' || method === 'DELETE')) {   // #72
+      if (!speaks) return notFound();
+      const msg = messages.find(x => x.id === m![1]); if (!msg) return notFound();
+      if (!['thumbs_up', 'heart', 'party', 'joy', 'fire', 'clap'].includes(m[2])) return answer(422, {detail: 'That reaction is not available.'});
+      const rest = (msg.reactions || []).filter(r => !(r.emoji === m![2] && r.user_id === ME.id));
+      msg.reactions = method === 'PUT' ? [...rest, {emoji: m[2], user_id: ME.id}] : rest;
+      pushChat({t: 'reactions', message_id: msg.id, reactions: msg.reactions});
+      return answer(200, {message_id: msg.id, reactions: msg.reactions});
     }
     if ((m = new RegExp(`^${chatPath}/messages/([^/]+)/retry$`).exec(path)) && method === 'POST') {
       if (!speaks) return notFound();

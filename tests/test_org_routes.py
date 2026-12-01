@@ -256,6 +256,18 @@ class MembersAndInvitations(RouteBase):
         r = self.request("DELETE", f"/orgs/{org_id}/members/{self.owner['id']}", self.owner)
         self.assertEqual((r.status_code, r.json()["code"]), (409, "last_owner"))
 
+    def test_the_invitation_email_links_to_the_workspace_with_the_invitation_marked(self):
+        # #86: the link opens the workspace (signed in: straight there; signed out: sign-in first) and the page shows the invitation.
+        from APP.auth import email_templates
+        org_id = self.make_org()
+        invitation = self.post(f"/orgs/{org_id}/invitations", self.owner, {"email": "held@example.org", "role": "editor"}).json()
+        with patch("APP.auth.email.send_message") as send:
+            self.post(f"/orgs/{org_id}/invitations/{invitation['id']}/resend", self.owner)
+        want = email_templates.APP_PUBLIC_URL.rstrip("/") + "/home/?invited=1"
+        text, html = send.call_args.args[2], send.call_args.args[3]
+        self.assertIn(want, text)
+        self.assertIn(want.replace("&", "&amp;"), html)
+
     def test_a_full_organization_refuses_another_invitation_with_the_reason(self):
         org_id = self.make_org()
         for n in range(1, 6):

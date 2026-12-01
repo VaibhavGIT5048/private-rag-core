@@ -132,6 +132,34 @@ test.describe('the shared desk: chat and the live connection', () => {
     expect(bad).toEqual([]);
   });
 
+  test('#72 react to a teammate\'s message: the row of six, a pill at once, the same emoji again takes it back', async ({page}) => {
+    const {live} = await openDesk(page);
+    const asha = page.locator('#msgs .m.other').first();
+    await asha.hover();
+    await asha.locator('.rx-btn').click();
+    await expect(asha.locator('.rx-palette button')).toHaveCount(6);
+    await asha.locator('.rx-palette [data-rx-react="heart"]').click();
+    await expect(asha.locator('.rx-pill')).toHaveAccessibleName('Reactions: Heart 1. You reacted.');
+    await expect(asha.locator('.rx-palette')).toHaveCount(0);
+    expect(live.on('PUT', '/messages/m1/reactions/heart')).toHaveLength(1);
+    await asha.locator('.rx-pill').click();
+    await asha.locator('.rx-palette [data-rx-react="heart"]').click();
+    await expect(asha.locator('.rx-pill')).toHaveCount(0);
+    expect(live.on('DELETE', '/messages/m1/reactions/heart')).toHaveLength(1);
+  });
+
+  test('#72 a teammate\'s reaction arrives live; a refused one is taken back and says so', async ({page}) => {
+    const {live} = await openDesk(page);
+    live.push({t: 'reactions', message_id: 'm2', reactions: [{emoji: 'fire', user_id: 'u-asha'}, {emoji: 'fire', user_id: 'u-priya'}]});
+    const mine = page.locator('#msgs .m.own[data-mid="m2"]');
+    await expect(mine.locator('.rx-pill')).toHaveAccessibleName('Reactions: Fire 2');
+    await page.route(/\/chat\/messages\/m2\/reactions\/clap$/, r => r.fulfill({status: 500, json: {detail: 'Could not save that.'}}));
+    await mine.locator('.rx-pill').click();
+    await mine.locator('.rx-palette [data-rx-react="clap"]').click();
+    await expect(page.locator('#toast')).toContainText('Could not save that.');
+    await expect(mine.locator('.rx-pill')).toHaveAccessibleName('Reactions: Fire 2');
+  });
+
   test('#63 an answer has no "Answered for" line: the answer already greets the person', async ({page}) => {
     await openDesk(page);
     await expect(page.locator('#msgs .m.citely .meta')).toHaveCount(1);
