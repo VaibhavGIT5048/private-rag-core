@@ -19,9 +19,9 @@ test('the buddy and "Citely Assistant" share one centre line; the answer starts 
 // Issues 10, 13, 20, 22, 23 (#25–#29, #40, #45–#49): the chat screen's chrome.
 const desk=async(page:any,id='doc1')=>{await mockApi(page);await page.goto(`studio.html?space=org&desk=${id}`);await expect(page.locator('[data-citely-loader]')).toHaveCount(0);await expect(page.locator('#paper-viewport')).toContainText(`Page text of ${id}`);await page.waitForTimeout(800)};
 
-test('prompt chips: only "Explain this page"; the limit line is readable; the file name always shows',async({page})=>{
+test('#25 (decision 16) no sample question chips; the limit line is readable; the file name always shows',async({page})=>{
  await desk(page);
- await expect(page.locator('.prompt-suggestions button')).toHaveText([/^Explain this page$/]);
+ await expect(page.locator('.sugg, [data-prompt]')).toHaveCount(0);
  await expect(page.locator('.dx-doc .dbar .dx-file .dx-fn')).toHaveText('Alpha report.txt');
  const why=page.locator('#q-why');if(await why.count())expect(parseFloat(await why.evaluate(e=>getComputedStyle(e).fontSize))).toBeGreaterThanOrEqual(13);
 });

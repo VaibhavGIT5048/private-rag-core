@@ -610,3 +610,18 @@ async function orgTeamTick(){
 }
 setInterval(()=>void orgTeamTick(),TEAM_EVERY_MS);
 window.addEventListener('focus',()=>void orgTeamTick());
+
+// #87 #88 An invitation sent, withdrawn or expired shows without a refresh: while the workspace pages are on screen it is read
+// again every 10 seconds and on focus. A read that fails keeps what is shown. Same shortcut as the Team re-read above.
+let inviteReading=false;
+async function orgInviteTick(){
+  if(inviteReading||document.hidden||deskId||!window.CitelyAPI.orgs||window.CitelyAPI.demo||OrgDesk.active()||!document.querySelector('.lx-shell'))return;
+  inviteReading=true;
+  try{
+    const next=(await orgApi().workspaces()).invitations||[];
+    if(JSON.stringify(next)!==JSON.stringify(ORG.invites)){ORG.invites=next;if(!deskId&&!OrgDesk.active())render()}
+  }catch{/* kept: the next tick reads again */}
+  finally{inviteReading=false}
+}
+setInterval(()=>void orgInviteTick(),TEAM_EVERY_MS);
+window.addEventListener('focus',()=>void orgInviteTick());

@@ -412,13 +412,13 @@ html[data-motion=reduced] .rd .chat-buddy[data-look=thinking] .cb-face svg,html[
 .rd .cites-empty{display:grid;justify-items:center;gap:var(--s2);text-align:center;padding:var(--s10) var(--s6);color:var(--muted);grid-column:1/-1}
 .rd .cites-empty h3{margin:0;color:var(--text)}.rd .cites-wait{color:var(--muted);font-size:13px}
 
-/* Pane edges (#23, #24). Slots: CHAT var(--chat-w) | EDGE 12 | DOC fill (min 360) | EDGE 12 | NOTES var(--notes-w).
+/* Pane edges (#23, #24). Slots: CHAT var(--chat-w) | EDGE 8 | DOC fill (min 360) | EDGE 8 | NOTES var(--notes-w).
    The pill is 22 x 52, centred on the edge, shown on hover or focus (same as the library sidebar). */
 @media (min-width:768px){
 .rd .cols>.chat{width:var(--chat-w,400px)}
 .rd .cols>.notes{width:var(--notes-w,320px)}
 .rd .cols>.doc{min-width:360px}
-.rd .dx-edge{position:relative;flex:none;width:12px;margin:0 -6px;z-index:6;cursor:col-resize;display:flex;align-items:center;justify-content:center;touch-action:none;outline:none}
+.rd .dx-edge{position:relative;flex:none;width:8px;margin:0 -4px;z-index:6;cursor:col-resize;display:flex;align-items:center;justify-content:center;touch-action:none;outline:none}
 .rd .dx-edge::before{content:"";position:absolute;top:0;bottom:0;left:50%;width:2px;transform:translateX(-50%);background:transparent;transition:background var(--dur-state) var(--ease-move)}
 .rd .dx-edge:hover::before,.rd .dx-edge:focus-visible::before,.rd .cols.dx-resizing .dx-edge::before{background:color-mix(in srgb,var(--accent) 45%,transparent)}
 .rd .dx-edge-pill{position:relative;width:22px;height:52px;display:flex;align-items:center;justify-content:center;border:1px solid var(--rule);border-radius:10px;background:var(--raised);color:var(--muted);box-shadow:var(--shadow-low);cursor:pointer;opacity:0;transition:opacity 150ms var(--ease-move),color 150ms var(--ease-move)}

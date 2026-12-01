@@ -48,3 +48,27 @@ test('#88 no invitation, no badge and no pop-up even from the email link', async
   await expect(page.locator('.lx-ws-btn .lx-badge')).toHaveCount(0);
   await expect(page.locator('#modal[open]')).toHaveCount(0);
 });
+
+test('#87 #88 an invitation sent while the app is open appears without a refresh, and a failed re-read keeps it', async ({page}) => {
+  await page.clock.install();
+  const api = await open(page, 'studio.html', []);
+  await expect(page.locator('.lx-ws-btn .lx-badge')).toHaveCount(0);
+  api.setInvitations([INVITE]);
+  await page.clock.fastForward(11_000);
+  await expect(page.locator('.lx-ws-btn .lx-badge')).toHaveText('1');
+  await page.route(/\/me\/workspaces$/, r => r.fulfill({status: 503, json: {detail: 'Try again'}}));
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.clock.runFor(60_000);
+  await page.locator('[data-menu="ws"]').first().click();
+  await expect(page.locator('.lx-ws-menu [data-inv-accept="i1"]')).toBeVisible();
+  await expect(page.locator('.org-load-failed')).toHaveCount(0);
+});
+
+test('#87 a withdrawn invitation leaves without a refresh', async ({page}) => {
+  await page.clock.install();
+  const api = await open(page, 'studio.html');
+  await expect(page.locator('.lx-ws-btn .lx-badge')).toHaveText('1');
+  api.setInvitations([]);
+  await page.clock.fastForward(11_000);
+  await expect(page.locator('.lx-ws-btn .lx-badge')).toHaveCount(0);
+});

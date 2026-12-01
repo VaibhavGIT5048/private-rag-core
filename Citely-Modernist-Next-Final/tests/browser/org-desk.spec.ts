@@ -205,6 +205,13 @@ test.describe('the shared desk: chat and the live connection', () => {
     expect(wrong).toEqual([]);
   });
 
+  test('#27 the organization chat has a Field guide button on its rail too: Coming soon, and the chat stays', async ({page}) => {
+    await openDesk(page);
+    await page.locator('.org-desk .rail [data-field-guide]').click();
+    await expect(page.locator('#modal[open]')).toContainText('Coming soon');
+    await expect(page.locator('.rd.desk.org-desk')).toBeVisible();
+  });
+
   test('#63 an answer has no "Answered for" line: the answer already greets the person', async ({page}) => {
     await openDesk(page);
     await expect(page.locator('#msgs .m.citely .meta')).toHaveCount(1);
