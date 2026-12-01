@@ -548,6 +548,10 @@ def _record_question_embedding(call: "gateway.Call", embedded: "embedding_meter.
         logger.exception("question_embedding_not_recorded", request_id=entry["request_id"])
 
 
+# Seconds of silence on a streamed answer before a ping line is written (the proxy cuts a silent connection at about 100).
+HEARTBEAT_S = 15
+
+
 def _answer_metered(manager, call, answer, *args, byo: bool = False, repeat=None, whole_run: int | None = None):
     """Runs the answer with a usage meter, inside the question's reservation, and closes the reservation on every path."""
     used = meter.start()
@@ -1414,8 +1418,15 @@ def create_app() -> FastAPI:
         async def lines():
             task = asyncio.create_task(run())
             try:
+                # A first line at once, then a ping whenever nothing else was written for HEARTBEAT_S: the proxy in front
+                # cuts a connection that is silent for about 100 seconds, and a calculation can be silent for longer.
+                yield json.dumps({"type": "started"}) + "\n"
                 while True:
-                    event = await events.get()
+                    try:
+                        event = await asyncio.wait_for(events.get(), HEARTBEAT_S)
+                    except asyncio.TimeoutError:
+                        yield json.dumps({"type": "ping"}) + "\n"
+                        continue
                     yield json.dumps(event, ensure_ascii=False) + "\n"
                     if event["type"] in ("done", "error"):
                         break

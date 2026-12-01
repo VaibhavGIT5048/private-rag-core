@@ -109,6 +109,32 @@ test('a long answer that keeps reporting progress is not cut off at two minutes'
   await expect(answers(page).last()).toContainText('FINISHED AFTER A LONG RUN');
 });
 
+// The server's own keep-alive: a first "started" line and a "ping" every 15 seconds while a step is silent. The page shows nothing for
+// them, they keep the long run alive, and the answer still arrives.
+test('the keep-alive lines of a long silent run are ignored and the answer still arrives', async ({page}) => {
+  await page.clock.install();
+  await page.addInitScript(() => {
+    const real = window.fetch;
+    window.fetch = ((input: any, init?: any) => {
+      if (!String(input).endsWith('/query/stream')) return real(input, init);
+      const done = {type: 'done', response: {request_id: 'q', answer: 'FINISHED AFTER A SILENT RUN', sources: [], model: 'm', strategy: 'whole_document'}};
+      const body = new ReadableStream({start(controller) {
+        const send = (o: any) => controller.enqueue(new TextEncoder().encode(JSON.stringify(o) + '\n'));
+        send({type: 'started'});
+        for (let n = 1; n <= 26; n++) setTimeout(() => send({type: 'ping'}), n * 15_000);
+        setTimeout(() => { send(done); controller.close(); }, 395_000);
+        init?.signal?.addEventListener('abort', () => controller.error(new DOMException('aborted', 'AbortError')));
+      }});
+      return Promise.resolve(new Response(body, {status: 200, headers: {'content-type': 'application/x-ndjson'}}));
+    }) as typeof fetch;
+  });
+  await desk(page);
+  await ask(page, 'Total of all invoices');
+  for (let i = 0; i < 41; i++) { await page.clock.runFor(10_000); await page.waitForTimeout(5); }
+  await expect(answers(page).last()).toContainText('FINISHED AFTER A SILENT RUN');
+  await expect(page.locator('#messages')).not.toContainText('interrupted');
+});
+
 test('a calculation too large for the plan says why under the box and keeps saying it, with the question kept', async ({page}) => {
   const words = 'This calculation needs more than your whole 5-hour question allowance, so it cannot run on your plan. Ask about fewer pages, for example “pages 1 to 18”.';
   const meter = {used_percent: 5, resets_at: new Date(Date.now() + 3 * 3600_000).toISOString()};
