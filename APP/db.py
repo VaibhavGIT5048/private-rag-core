@@ -2011,9 +2011,19 @@ def org_members(org_id: str) -> list[dict]:
     with _connect() as conn:
         _service_in(conn)
         _org_row(conn, org_id)
-        rows = conn.execute("SELECT u.id, u.email, u.display_name AS name, m.role, m.joined_at FROM memberships m JOIN users u ON u.id = m.user_id "
+        rows = conn.execute("SELECT u.id, u.email, u.display_name AS name, m.role, m.joined_at, p.value AS profile FROM memberships m JOIN users u ON u.id = m.user_id "
+                            "LEFT JOIN person_profile p ON p.owner_id = u.id "
                             "WHERE m.workspace_id = ? AND m.state = 'active' ORDER BY (m.role = 'owner') DESC, m.joined_at", (org_id,)).fetchall()
-    return [dict(r) for r in rows]
+    return [{**{k: r[k] for k in ("id", "email", "name", "role", "joined_at")}, "avatar": _profile_avatar(r["profile"])} for r in rows]
+
+
+def _profile_avatar(profile: str | None) -> dict | None:
+    """The avatar settings a person saved (#67, #78), checked again on the way out: anything the picker could not make is None (initials)."""
+    from APP.accounts import avatars
+    try:
+        return avatars.clean_avatar(json.loads(profile).get("avatar")) if profile else None
+    except (ValueError, AttributeError, avatars.AvatarError):
+        return None
 
 
 def _lock_org_document(conn, org_id: str, doc_id: str, actor: str) -> str:

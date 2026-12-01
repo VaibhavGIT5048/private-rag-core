@@ -41,7 +41,12 @@
   const userId = () => me()?.id;
   const nameOf = id => (OD.members.find(m => m.id === id)?.name) || '';
   const colourOf = id => orgKit().colourOf(id);
-  const authorAv = (id, name, size = 'sm') => RD.personAv(colourOf(id), id ? orgKit().initialsOf(name) : '–', size, !id);
+  // #67 A member's saved avatar (from the server's member cards); initials on their colour when none is saved.
+  const authorAv = (id, name, size = 'sm') => {
+    const cfg = id && OD.members.find(m => m.id === id)?.avatar;
+    if (cfg && !cfg.initials && window.RDAV?.valid(cfg)) return `<span class="av pic ${size}" aria-hidden="true">${RDAV.avatarHTML(cfg, {sm: 22, lg: 36}[size] || 28, name)}</span>`;
+    return RD.personAv(colourOf(id), id ? orgKit().initialsOf(name) : '–', size, !id);
+  };
   const citelyAv = look => CitelyChatBuddy.html(look);                      // the buddy's look comes from the message itself
   const latestCitely = () => { for (let i = OD.messages.length - 1; i >= 0; i--) if (OD.messages[i].kind === 'citely') return OD.messages[i].id; };
   const CITELY_MARK = '<svg viewBox="0 0 256 256" aria-hidden="true"><path fill="currentColor" d="M208 32H108A76 76 0 0 0 32 108V148A76 76 0 0 0 108 224H208V188H112A44 44 0 0 1 68 144V112A44 44 0 0 1 112 68H208Z"/><rect x="172" y="108" width="48" height="40" fill="#EB503D"/></svg>';
@@ -121,7 +126,7 @@
       },
       on: {
         state: s => { OD.conn = s; paintConn(); },
-        hello: h => { OD.members = h.members || []; OD.present = new Set((h.presence || []).map(p => p.id || p)); paintPresence(); },
+        hello: h => { OD.members = h.members || []; OD.present = new Set((h.presence || []).map(p => p.id || p)); paintPresence(); paintChat(false); },
         history: list => { if (mine !== epoch) return; dropPending(list); OD.messages = cap(live().mergeMessages(OD.messages, list.filter(live().messageOk))); settleAsking(); paintChat(false); refreshShared(); },
         message: m => { if (mine !== epoch) return; dropPending([m]); OD.messages = cap(live().mergeMessages(OD.messages, [m])); settleAsking(); const remote = m.author_id !== userId(); if (remote) OD.newSince++; paintChatSoon(remote); },
         highlight: h => { if (!OD.highlights.some(x => x.id === h.id)) OD.highlights.push(h); paintDoc(); paintNotes(); },

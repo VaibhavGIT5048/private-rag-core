@@ -313,7 +313,7 @@ def leave_organization(org_id: str = OrgId, current_user=Depends(get_current_use
 def organization_members(org_id: str = OrgId, current_user=Depends(get_current_user)) -> dict:
     owner = authz.authorize(current_user["id"], "manage_members", tenant_id=org_id, record=False).allowed
     out = {"members": [{"id": m["id"], **({"email": m["email"]} if owner else {}), "name": m["name"], "role": ROLE_LABEL[m["role"]],
-                        "joined_at": iso(m["joined_at"])} for m in db.org_members(org_id)]}
+                        "joined_at": iso(m["joined_at"]), "avatar": m["avatar"]} for m in db.org_members(org_id)]}
     if owner:                                                                                              # the owner's extras
         out["invitations"] = [{**i, "created_at": iso(i["created_at"]), "expires_at": iso(i["expires_at"])} for i in db.org_invitations(org_id)]
         out["seats"] = db.org_seats(org_id)

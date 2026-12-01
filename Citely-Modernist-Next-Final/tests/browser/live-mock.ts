@@ -17,6 +17,8 @@ export type LiveOptions = {
   ticketFails?: number;
   /** Holds the POST reply this long after the live copy is pushed, so the socket echo reaches the page first. */
   postReplyMs?: number;
+  /** Saved profile avatars by member id, sent in hello like the server's member cards. */
+  avatars?: Record<string, any>;
 };
 
 export const PAGE1 = 'Reversible processes pass through equilibrium states.\nIrreversible processes generate entropy; free expansion is the standard example.';
@@ -177,7 +179,7 @@ export async function liveApi(page: Page, opts: LiveOptions = {}) {
         if (hooks.refuseUpgrade > 0) { hooks.refuseUpgrade--; return ws.close({code: 4403}); }
         authed = true; sockets.push(entry);
         const hello = () => {
-          const members = [{id: ME.id, name: who[ME.id]}, {id: 'u-asha', name: who['u-asha']}, {id: 'u-priya', name: who['u-priya']}, {id: 'u-arjun', name: who['u-arjun']}];
+          const members = [ME.id, 'u-asha', 'u-priya', 'u-arjun'].map(id => ({id, name: who[id], avatar: opts.avatars?.[id] ?? null}));
           send({t: 'hello', you: {id: ME.id, name: who[ME.id], role}, members, presence: [{id: ME.id}, {id: 'u-asha'}],
             ...(speaks ? {head: messages.at(-1)?.seq ?? 0, limits: {message_chars: 4000, typing_ms: 5000}} : {})});
           if (hooks.closeAfterHello) { const code = hooks.closeAfterHello; hooks.closeAfterHello = 0; setTimeout(() => entry.close(code), 50); }

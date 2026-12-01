@@ -221,6 +221,25 @@ class MembersAndInvitations(RouteBase):
         member_view = self.get(f"/orgs/{org_id}/members", reader).json()
         self.assertEqual(set(member_view), {"members"})                                              # no invitations, no seat figures
 
+    def test_the_member_list_carries_each_members_saved_avatar(self):
+        # #67, #78: the picture a person set in their profile shows in the organization too (settings, never an image).
+        from APP.accounts import catalog_store
+        org_id = self.make_org()
+        reader = self.person(1)
+        self.join(org_id, reader, "reader")
+        avatar = {"theme": "micah", "skin": 6, "hairColor": 0, "bg": 0, "parts": {"mouth": "smile"}, "initials": False}
+        self.assertEqual(catalog_store.write_profile(reader["id"], {"avatar": avatar}, 0), 1)
+        members = {m["id"]: m for m in self.get(f"/orgs/{org_id}/members", self.owner).json()["members"]}
+        self.assertEqual(members[reader["id"]]["avatar"], avatar)
+        self.assertIsNone(members[self.owner["id"]]["avatar"])                                      # never set: the page draws initials
+        with self.subTest("a stored value the picker could not make is not served"):
+            from APP import db
+            with db._connect() as conn:
+                db._service_in(conn)
+                conn.execute("UPDATE person_profile SET value = ? WHERE owner_id = ?", ('{"avatar": {"theme": "orks"}}', reader["id"]))
+            members = {m["id"]: m for m in self.get(f"/orgs/{org_id}/members", reader).json()["members"]}
+            self.assertIsNone(members[reader["id"]]["avatar"])
+
     def test_the_owner_changes_a_role_removes_a_member_and_resends_or_revokes(self):
         org_id = self.make_org()
         reader = self.person(1)

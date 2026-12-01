@@ -110,6 +110,14 @@ test.describe('the shared desk: chat and the live connection', () => {
     await expect(page.locator('.page .hl.cur')).toHaveText('Reversible processes pass through equilibrium states.');
   });
 
+  test('#67 a member who saved an avatar shows it in the chat; one who did not shows initials', async ({page}) => {
+    const avatar = {theme: 'micah', skin: 6, hairColor: 0, bg: 0, parts: {mouth: 'smile'}, initials: false};
+    await openDesk(page, 'owner', {avatars: {'u-asha': avatar}});
+    const asha = page.locator('#msgs .m.other').first();
+    await expect(asha.locator('.av.pic > .mono-ic > svg')).toBeVisible();
+    await expect(page.locator('.av-group .av.pic')).toHaveCount(1);   // presence: Asha's picture, my initials
+  });
+
   test('#63 an answer has no "Answered for" line: the answer already greets the person', async ({page}) => {
     await openDesk(page);
     await expect(page.locator('#msgs .m.citely .meta')).toHaveCount(1);
