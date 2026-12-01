@@ -309,7 +309,7 @@
       <div class="typing${OD.typing.size ? ' on' : ''}" id="typing" aria-live="polite">${typingHTML()}</div>
       <button class="new-pill" data-act="jump" id="newpill">${RD.ico('down', 'i i-sm')}<span>New messages</span></button>
       <div id="composer">${composerHTML()}</div></section>
-    <section class="doc" aria-label="Document"><div class="dbar"><span class="hl-slot" id="hl-slot"></span><span id="legend">${legendHTML()}</span><span class="pager" id="pager">${pagerHTML()}</span><span class="od-zoom" id="od-zoom">${zoomHTML()}</span><span class="tools-wrap"><button class="chip${OD.tool ? ' hl-chip' : ''}" data-act="hl-tool" aria-pressed="${OD.tool}" aria-label="Highlighter">${RD.ico('pen', 'i i-sm')}${OD.tool ? 'Highlighting · select text' : 'Highlighter'}</button></span></div><div class="canvas" id="canvas"></div></section>
+    <section class="doc" aria-label="Document"><div class="dbar"><span class="hl-slot" id="hl-slot"></span><span id="legend">${legendHTML()}</span><span class="pager" id="pager">${pagerHTML()}</span><span class="od-zoom" id="od-zoom">${zoomHTML()}</span><span class="tools-wrap"><button class="chip${OD.tool ? ' hl-chip' : ''}" data-act="hl-tool" aria-pressed="${OD.tool}" aria-label="Highlighter">${RD.ico('pen', 'i i-sm')}${OD.tool ? 'Highlighting · select text' : 'Highlighter'}</button><button class="ibtn sm" data-act="outline" aria-haspopup="menu" aria-expanded="false" aria-label="Outline">${RD.ico('list')}</button><div class="pop od-outline" id="od-outline" role="menu" hidden></div></span></div><div class="canvas" id="canvas"></div></section>
     <aside class="notes" id="notes" aria-label="Notes and highlights"></aside>
     <div class="drawer-scrim" data-act="close-drawer"></div><aside class="drawer" id="drawer" aria-label="Revision history" aria-hidden="true"></aside>
   </div></div></div>`;
@@ -401,6 +401,11 @@
 
   // The page text is built from DOM text nodes (never HTML), so the offsets a selection gives are the offsets in the server's page text.
   function paintDoc() { paintDocBody(); applyView(); }
+  // The outline: the personal desk's menu (public/citely.js outlineMenuHTML), opened under its button.
+  const outlinePop = () => q('#od-outline');
+  function paintOutline() { const pop = outlinePop(); if (pop) pop.innerHTML = outlineMenuHTML({id: OD.id}); }
+  function showOutline(open) { const pop = outlinePop(), b = q('[data-act="outline"]'); if (!pop) return;
+    pop.hidden = !open; b?.setAttribute('aria-expanded', String(open)); if (open) { loadOutline(OD.id, paintOutline); paintOutline(); } }
   function paintDocBody() {
     const canvas = q('#canvas'); if (!canvas) return;
     const pg = q('#pager'); if (pg) pg.innerHTML = pagerHTML();
@@ -409,9 +414,11 @@
     if (OD.load.pages === 'failed') { canvas.innerHTML = `<div class="notice err" role="alert">${RD.ico('alert')}<div><strong>${esc(OD.pagesError)}</strong><div class="actions"><button class="btn sm" data-act="retry-pages">${RD.ico('refresh')}Try again</button></div></div></div>`; return; }
     canvas.classList.remove('orig-on');
     if (OD.orig?.state === 'loading') { canvas.innerHTML = '<p class="pop-empty" role="status">Opening the original…</p>'; return; }
-    if (OD.orig?.state === 'shown') { paintOriginal(canvas); return; }
     const page = OD.pages.find(p => p.page === OD.page) || OD.pages[0];
-    canvas.innerHTML = `${OD.orig?.note ? `<p class="orig-note" role="status">${RD.ico('info', 'i i-sm')}${esc(OD.orig.note)}</p>` : ''}<article class="page${OD.tool ? ' hl-on' : ''}" aria-label="Page ${OD.page} of ${esc(OD.filename)}"><small>PAGE ${OD.page}</small><div class="pgtext" id="pgtext"></div></article>`;
+    // Epic 04 T4.1.6.1: a page from a file attached inside the PDF is not in the original, so it is shown as its text, labelled.
+    const attached = page?.attachment;
+    if (OD.orig?.state === 'shown') { if (!attached) { paintOriginal(canvas); return; } OD.orig.shownPage = 0; }
+    canvas.innerHTML = `${OD.orig?.note ? `<p class="orig-note" role="status">${RD.ico('info', 'i i-sm')}${esc(OD.orig.note)}</p>` : ''}<article class="page${OD.tool ? ' hl-on' : ''}" aria-label="Page ${OD.page} of ${esc(OD.filename)}"><small>${attached ? `ATTACHED FILE · ${esc(String(attached.name).toUpperCase())} · PAGE ${Number(attached.page)} OF ${Number(attached.pages)}` : `PAGE ${OD.page}`}</small><div class="pgtext" id="pgtext"></div></article>`;
     const box = q('#pgtext');
     if (!page) { box.textContent = 'This file has no text to show.'; return; }
     box.dataset.page = String(page.page); box.dataset.ev = page.extraction_version || '';
@@ -647,8 +654,15 @@
       const pick = e.target.closest('[data-rx-pick]'); if (pick) { openRx(OD.rxOpen === pick.dataset.rxPick ? null : pick.dataset.rxPick); if (!OD.rxOpen) paintRx(pick.dataset.rxPick); return; }
       const rx = e.target.closest('[data-rx-react]'); if (rx) { void react(rx.dataset.mid, rx.dataset.rxReact); return; }
       if (OD.rxOpen && !e.target.closest('.rx-palette')) { const was = OD.rxOpen; OD.rxOpen = null; paintRx(was); }
+      const entry = e.target.closest('[data-outline-page]');
+      if (entry) { showOutline(false); OD.page = Math.min(Math.max(1, Number(entry.dataset.outlinePage)), Math.max(1, OD.pages.length)); OD.cite = null; OD.pane = 'doc'; paintDoc(); return; }
+      const again = e.target.closest('[data-outline-retry]');
+      // Repainted after this click is handled, so the click-outside check below still finds the button inside the menu.
+      if (again) { outlines.delete(OD.id); loadOutline(OD.id, paintOutline); setTimeout(paintOutline); return; }
+      if (outlinePop() && !outlinePop().hidden && !e.target.closest('#od-outline,[data-act="outline"]')) showOutline(false);
       const a = e.target.closest('[data-act]'); if (!a) return;
       const act = a.dataset.act;
+      if (act === 'outline') { showOutline(outlinePop()?.hidden !== false); return; }
       if (act === 'send') void sendMessage();
       else if (act === 'resend') void sendMessage(a.dataset.key);
       else if (act === 'keep') keepPickerFor(a.dataset.mid);

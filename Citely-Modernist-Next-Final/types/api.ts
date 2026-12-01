@@ -172,7 +172,12 @@ export interface IngestJobStatus {
 }
 
 // Mirrors APP.schemas; do not reduce precise ranges to paragraph identities.
-export interface DocumentPage { page: number; text: string; extraction_version: string }
+/** A page that came from a file attached inside the PDF (Epic 04 T4.1.6.1): which file, and which of its pages. */
+export interface PageAttachment { name: string; page: number; pages: number }
+export interface DocumentPage { page: number; text: string; extraction_version: string; attachment?: PageAttachment }
+export interface OutlineEntry { title: string; page: number; kind: 'heading' | 'table' | 'attachment' }
+export type OutlineAttachment = { name: string; first_page: number; pages: number; read: true } | { name: string; read: false; reason: string }
+export interface DocumentOutline { sections: OutlineEntry[]; attachments: OutlineAttachment[] }
 export interface AnnotationCreate {
   document_id: string; workspace_id: string; kind: 'citation' | 'manual-highlight';
   page_number: number; quote: string; citation_id?: string | null;

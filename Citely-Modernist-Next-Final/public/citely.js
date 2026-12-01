@@ -898,13 +898,14 @@ function deskHTML(){
   <section class="doc dx-doc document-pane" aria-label="Document"><div class="dbar">
    ${highlightTool?`<button class="chip hl-chip" data-dx-hl aria-label="Turn the highlighter off">${RD.ico('pen','i i-sm')}Highlighting · select text${RD.ico('close','i i-sm')}</button>`:n>1||docFilter==='cited'?`<button class="chip dx-file" data-dx-pop="sources" aria-haspopup="true" aria-expanded="false" aria-label="Sources">${ad?`<span class="ext" style="background:${kind[1]}">${esc(kind[0])}</span><span class="dx-fn">${esc(ad.name)}</span>`:'<span class="dx-fn">No source</span>'}${RD.ico('chev','i i-sm')}</button>`:ad?`<span class="chip dx-file dx-file-static"><span class="ext" style="background:${kind[1]}">${esc(kind[0])}</span><span class="dx-fn">${esc(ad.name)}</span></span>`:'<span></span>'}
    <span class="pager page-control"><button class="ibtn sm" data-page="-1" aria-label="Previous ${ad?pageWord(ad).toLowerCase():'page'}">${RD.ico('chevl')}</button> <span>${currentPage} <em>/ ${total}</em></span> <button class="ibtn sm" data-page="1" aria-label="Next ${ad?pageWord(ad).toLowerCase():'page'}">${RD.ico('chevr')}</button></span>
-   <span class="tools-wrap"><button class="ibtn sm" data-dx-pop="tools" aria-haspopup="menu" aria-expanded="false" aria-label="Tools">${tico('grip')}</button></span></div>
+   <span class="tools-wrap">${ad&&window.CitelyAPI.outline?`<button class="ibtn sm" data-dx-pop="outline" aria-haspopup="menu" aria-expanded="false" aria-label="Outline" data-tip="Outline">${RD.ico('list')}</button>`:''}<button class="ibtn sm" data-dx-pop="tools" aria-haspopup="menu" aria-expanded="false" aria-label="Tools">${tico('grip')}</button></span></div>
    <div class="canvas dx-stage${highlightTool?' hlmode':''}"><div class="highlight-hint dx-hlnote" id="highlight-hint" role="status">${hint}</div><div class="paper-viewport rd-legacy" id="paper-viewport" tabindex="0" aria-label="Document">${paperHTML()}</div></div></section>
   <aside class="notes dx-notes notes-pane" aria-label="Notes and highlights"><div class="notes-tabs" role="tablist"><button role="tab" class="dx-tab${tab==='notes'?' on':''}" data-dx-tab="notes" aria-selected="${tab==='notes'}">Notes <span class="n">${savedNotes().length}</span></button><button role="tab" class="dx-tab${tab==='hls'?' on':''}" data-dx-tab="hls" aria-selected="${tab==='hls'}">Highlights <span class="n">${ownHighlights().length}</span></button><button role="tab" class="dx-tab${tab==='cites'?' on':''}" data-dx-tab="cites" aria-selected="${tab==='cites'}">Citations <span class="n">${keptCitations().length}</span></button></div>
    <div class="notes-body"><div class="dx-npane" ${tab==='notes'?'':'hidden'}>${dxNotesHTML()}</div><div class="dx-npane saved-highlights" ${tab==='hls'?'':'hidden'}><div id="highlight-list">${highlightsHTML('hls')}</div></div><div class="dx-npane saved-citations" ${tab==='cites'?'':'hidden'}><div id="citation-list">${highlightsHTML('cites')}</div></div></div></aside>
  </div></div>
  ${pop('account',`<div class="mi" style="cursor:default"><span class="lx-avatar">${RDAV.avatarHTML(catalog.profile?.avatar,36,me.name)}</span><span class="t"><strong>${esc(me.name)}</strong><small>${esc(me.email)}</small></span></div><hr>${mi('data-quick-settings',RD.ico('settings'),'Settings')}${mi('data-dx-howto',RD.ico('info'),'How it works')}${demo?'':mi('data-trusted',RD.ico('lock'),'Trusted browsers')}${leave}`)}
  ${pop('sources',`<div class="source-filter"><button class="mi dx-mi${docFilter!=='cited'?' on':''}" role="menuitem" data-source-filter="all">${RD.ico('folder')}<span class="t"><strong>All files</strong></span></button><button class="mi dx-mi${docFilter==='cited'?' on':''}" role="menuitem" data-source-filter="cited" ${!cited?'disabled':''}>${RD.ico('quote')}<span class="t"><strong>Cited in this chat</strong></span></button></div><hr><div class="rd-legacy"><div class="source-tabs dx-sources">${sourceTabs()}</div></div>`)}
+ ${ad&&window.CitelyAPI.outline?(loadOutline(ad.id),pop('outline',outlineMenuHTML(ad))):''}
  ${pop('tools',`<button class="mi dx-mi${highlightTool?' on':''}" role="menuitemcheckbox" id="highlight-tool" aria-pressed="${highlightTool}" aria-checked="${highlightTool}">${tico('highlighter')}<span class="t"><strong>Highlighter</strong><small>${highlightTool?'On · select text to highlight':'Select text to highlight it'}</small></span>${highlightTool?RD.ico('check','i i-sm'):''}</button>
   <div class="mi zoom-control dx-zrow" style="cursor:default">${tico('zoom-in')}<span class="t"><strong>Zoom</strong></span><button class="ibtn sm" data-zoom="-10" aria-label="Zoom out">${tico('zoom-out')}</button><output>${zoom}%</output><button class="ibtn sm" data-zoom="10" aria-label="Zoom in">${tico('zoom-in')}</button><button class="ibtn sm" id="zoom-reset" aria-label="Reset zoom">${RD.ico('refresh')}</button></div>
   <button class="mi dx-mi${landscape?' on':''}" role="menuitem" data-layout="landscape">${RD.ico('doc')}<span class="t"><strong>Landscape page</strong></span>${landscape?RD.ico('check','i i-sm'):''}</button><button class="mi dx-mi${!landscape?' on':''}" role="menuitem" data-layout="portrait">${RD.ico('doc')}<span class="t"><strong>Portrait page</strong></span>${!landscape?RD.ico('check','i i-sm'):''}</button><hr>
@@ -964,7 +965,7 @@ function bindDx(){
  const input=$('#message-input'),send=$('.dx-send'),fit=()=>{input.style.height='auto';input.style.height=Math.min(input.scrollHeight,140)+'px'};
  if(input){fit();input.addEventListener('input',()=>{fit();if(send&&!outOf('questions'))send.disabled=!input.value.trim()})}
  $('#notes-history')?.addEventListener('click',e=>{e.stopPropagation();dxHistory(e.currentTarget)});
- $$('.dx-pop button,.dx-pop a').forEach(b=>b.addEventListener('click',()=>{if(!b.matches('[data-zoom],[data-layout],[data-theme-choice],#zoom-reset,[data-source-filter],[data-history-retry]'))dxClosePop()}));
+ $$('.dx-pop button,.dx-pop a').forEach(b=>b.addEventListener('click',()=>{if(!b.matches('[data-zoom],[data-layout],[data-theme-choice],#zoom-reset,[data-source-filter],[data-history-retry],[data-outline-retry]'))dxClosePop()}));
  $$('[data-tool-soon]').forEach(b=>b.onclick=()=>{dxClosePop();const [t,d]=COMING_SOON[b.dataset.toolSoon];modal(t,`<p class="modal-description">${esc(d)}</p>`,'COMING SOON')});
  $$('[data-pane-tab]').forEach(b=>b.onclick=()=>{deskPane=b.dataset.paneTab;$$('.pdesk .cols').forEach(c=>c.dataset.pane=deskPane);$$('.ptabs [role=tab]').forEach(x=>x.setAttribute('aria-selected',String(x===b)))});
  $$('[data-dx-pop="tools"],#dx-pop-tools button').forEach(b=>b.addEventListener('pointerdown',e=>e.preventDefault()));
@@ -1085,14 +1086,38 @@ const viewerModule=id=>viewerModules[viewerKinds.get(id)];
 // Spreadsheets and decks address their own units (cells, shapes) and scroll
 // themselves; documents are text ranges inside the paper.
 const pagedViewer=kind=>kind==='xlsx'||kind==='pptx';
+// Epic 04 T4.1.6.1: a document's outline (sections, tables, attached files), read from the server once per document and kept
+// for this page only; the server works it out from the page text, so there is nothing here to keep in step.
+const outlines=new Map();     // document id -> {state: 'loading'|'ready'|'failed', data}
+// Asked once per document; a failure stays failed (and said) until the person chooses Try again, so a redraw never asks again.
+// Only where an outline can be had (the guided demo has no server to work one out).
+function loadOutline(id,done){if(!window.CitelyAPI.outline||outlines.has(id))return;outlines.set(id,{state:'loading'});
+ window.CitelyAPI.outline(id).then(data=>outlines.set(id,{state:'ready',data}),()=>outlines.set(id,{state:'failed'})).finally(()=>{if(done)done();else if(activeDoc()?.id===id)render()})}
+const OUTLINE_REASON={unsupported:'this kind of file cannot be read',too_large:'it is larger than 25 MB',too_many:'only the first 20 attached files are read',
+ no_text:'it has no readable text',unreadable:'it could not be opened'};
+function outlineMenuHTML(d){if(!d)return '';const o=outlines.get(d.id);
+ if(!o||o.state==='loading')return '<div class="dx-pmsg" role="status">Loading the outline…</div>';
+ if(o.state==='failed')return `<div class="dx-pmsg" role="alert">The outline could not be loaded. <button type="button" class="text-button" data-outline-retry="${esc(d.id)}">Try again</button></div>`;
+ const items=o.data.sections.map(s=>`<button class="mi dx-mi" role="menuitem" data-outline-page="${Number(s.page)}">${RD.ico(s.kind==='attachment'?'ext':s.kind==='table'?'grid':'list','i i-sm')}<span class="t"><strong>${esc(s.title)}</strong><small>${s.kind==='attachment'?'Attached file · page ':'Page '}${Number(s.page)}</small></span></button>`).join('');
+ return (items||'<div class="dx-pmsg">No sections were found in this document.</div>')
+  +o.data.attachments.filter(a=>!a.read).map(a=>`<div class="dx-pmsg dx-unread">Not read: ${esc(a.name)} — ${OUTLINE_REASON[a.reason]||'it could not be read'}.</div>`).join('')}
+// The organization desk uses the same menu and handles its own clicks (public/citely-org-desk.js).
+document.addEventListener('click',e=>{const t=e.target.closest?.('[data-outline-page],[data-outline-retry]');if(!t||t.closest('.org-desk'))return;
+ // Try again keeps the menu open: nothing is replaced while this click is still being handled (the menu's own outside-click
+ // check would then find the button gone and close it); the menu says it is loading next, and the outline's arrival redraws it.
+ if(t.dataset.outlineRetry){const id=t.dataset.outlineRetry;outlines.delete(id);loadOutline(id);
+  setTimeout(()=>{const pop=document.getElementById('dx-pop-outline');if(pop&&outlines.get(id)?.state==='loading')pop.innerHTML=outlineMenuHTML(doc(id))});return}
+ currentPage=Math.max(1,Math.min(activeDoc()?.pages||1,Number(t.dataset.outlinePage)));dxClosePop();render()});
 function paperHTML(){
  const d=activeDoc();if(!d)return '<div class="empty"><h3>No source files yet.</h3><p>Add ready files to this folder to begin.</p></div>';
- const kind=viewerKind(d);
+ // A page from a file attached inside the PDF is not in the original: it is shown as its text, labelled (T4.1.6.1). The page
+ // text (read for every file when the desk opens) says which pages those are.
+ const attached=pageFor(d.id,currentPage)?.attachment,kind=attached?null:viewerKind(d);
  // Spreadsheets and decks scale themselves (CSS zoom would skew their geometry).
  if(kind)return `<div class="original-paper${kind==='xlsx'?' original-sheet':kind==='pptx'?' original-slides':''}${flashClass()}" id="paper"${flashAttrs().replace('style="',pagedViewer(kind)?'style="':`style="--zoom:${zoom/100};`)}><div class="original-host" data-original-host data-viewer-kind="${kind}" data-document-id="${esc(d.id)}">${viewerRoots.has(d.id)?'':'<p role="status" class="original-status">Opening the original document…</p>'}</div></div>`;
  const page=pageFor(d.id,currentPage);
  let text=page?`<p class="page-text" data-page-text data-document-id="${esc(d.id)}" data-page-number="${currentPage}"></p>`:`<p role="status">${pageLoading.has(d.id)?'Loading page text…':esc(pageErrors.get(d.id)||'Page text unavailable.')} ${pageLoading.has(d.id)?'':`<button class="text-button" data-retry-page="${esc(d.id)}">Retry</button>`}</p>`;
- return `<article class="paper ${landscape?'landscape':''} ${highlightTool?'highlight-enabled':''}${flashClass()}" id="paper"${flashAttrs().replace('style="',`style="--zoom:${zoom/100};`)}><header class="paper-brand"><strong>Citely</strong><span>${esc(d.name.replace('.pdf','').toUpperCase())}</span></header><div class="paper-kicker">${String(currentPage).padStart(2,'0')} / EXTRACTED DOCUMENT TEXT</div><h1>${esc(d.name)}</h1><div class="paper-rule"></div>${viewerFor(d)&&originalInfo.get(d.id)?.has&&viewerFailed.has(d.id)?`<p role="status" class="original-failed">The original could not be displayed, so the extracted text is shown. <button class="text-button" data-retry-viewer="${esc(d.id)}">Try the original again</button></p>`:''}<h3>Extracted document text</h3>${text}<div class="paper-foot"><span>EXTRACTED SOURCE TEXT</span><b>${currentPage}</b></div></article>`;
+ return `<article class="paper ${landscape?'landscape':''} ${highlightTool?'highlight-enabled':''}${flashClass()}" id="paper"${flashAttrs().replace('style="',`style="--zoom:${zoom/100};`)}><header class="paper-brand"><strong>Citely</strong><span>${esc(d.name.replace('.pdf','').toUpperCase())}</span></header><div class="paper-kicker">${attached?`ATTACHED FILE · PAGE ${Number(attached.page)} OF ${Number(attached.pages)}`:`${String(currentPage).padStart(2,'0')} / EXTRACTED DOCUMENT TEXT`}</div><h1>${esc(attached?attached.name:d.name)}</h1><div class="paper-rule"></div>${attached?`<p class="paper-attached" role="note">${RD.ico('ext','i i-sm')}Attached inside ${esc(d.name)}. Its pages follow the document’s own pages${viewerKind(d)?`; the other pages show ${esc(d.name)} itself`:''}.</p>`:''}${viewerFor(d)&&originalInfo.get(d.id)?.has&&viewerFailed.has(d.id)?`<p role="status" class="original-failed">The original could not be displayed, so the extracted text is shown. <button class="text-button" data-retry-viewer="${esc(d.id)}">Try the original again</button></p>`:''}<h3>Extracted document text</h3>${text}<div class="paper-foot"><span>EXTRACTED SOURCE TEXT</span><b>${currentPage}</b></div></article>`;
 }
 const ownHighlights=()=>savedAnnotations.filter(a=>a.kind!=='citation'),keptCitations=()=>savedAnnotations.filter(a=>a.kind==='citation');
 let annotationPick=new Set(),deletingAnnotations=new Set();   // screen state only: which cards are ticked, which are being removed
@@ -1853,11 +1878,12 @@ function citationUnavailable(c){const page=pageFor(c.docId,c.page);if(c.anchor?.
 function annotationUnavailable(a){const page=pageFor(a.document_id,a.page_number);if(a.anchor)return !!page&&page.extraction_version!==a.extraction_version;return page&&!R.locatable(page,a)}
 // Epic 04 T4.2.2: the server answered that this document cannot be read by this person (removed, or access changed).
 const pageGone=new Set(),SOURCE_GONE='This source is no longer available to you. It may have been removed, or your access changed.';
+// The request is recorded before the page is redrawn, so a redraw that asks for the same text joins it instead of starting another.
 function loadPageText(id){
  if(pageRequests.has(id))return pageRequests.get(id);
- const pending=(async()=>{pageLoading.add(id);pageErrors.delete(id);pageGone.delete(id);render();
- try{await window.CitelyAPI.loadPages(id)}catch(e){pageErrors.set(id,e.message);if(e?.status===404||e?.status===403)pageGone.add(id);notifyStatus('Page text could not be loaded. Retry in the reader.')}finally{pageLoading.delete(id);pageRequests.delete(id);render()}})();
- pageRequests.set(id,pending);return pending;
+ pageLoading.add(id);pageErrors.delete(id);pageGone.delete(id);
+ const pending=(async()=>{try{await window.CitelyAPI.loadPages(id)}catch(e){pageErrors.set(id,e.message);if(e?.status===404||e?.status===403)pageGone.add(id);notifyStatus('Page text could not be loaded. Retry in the reader.')}finally{pageLoading.delete(id);pageRequests.delete(id);render()}})();
+ pageRequests.set(id,pending);render();return pending;
 }
 async function loadAnnotations(){
  const epoch=deskEpoch;annotationsReady=false;annotationError='';render();

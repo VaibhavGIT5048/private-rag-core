@@ -57,6 +57,7 @@ async function setup(page: Page, o: Opts = {}) {
     if (p.endsWith('/notes')) return json({conversation_id: 'org:doc1', workspace_id: 'org', content: '', revision: 0});
     if (p === '/me') return json({id: 'test-owner', email: 'test@example.com', name: null, status: 'approved', is_admin: false, privacy_policy_accepted: true, privacy_policy_version: '1.4', accepted_privacy_policy_version: '1.4'});
     if (p === '/me/workspaces') return json({workspaces: [], invitations: []});   // answered as the Story A backend does, so the browser logs no 404 for it
+    if (p.endsWith('/outline')) return json({sections: [], attachments: []});   // Epic 04 T4.1.6.1, as the backend answers
     return json({detail: 'unexpected ' + p}, 404);
   });
   return state;

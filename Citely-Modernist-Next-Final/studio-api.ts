@@ -2,7 +2,7 @@ import * as api from './services/api';
 import { adapter } from './lib/adapter';
 import { asset, INGEST_DEFAULTS, TIMEOUTS } from './config';
 const pendingFiles = new Map<string, File>();
-import type { DocumentPage, Annotation, AnnotationCreate, Note, NoteRevision, ChatTurnSummary } from './types/api';
+import type { DocumentPage, DocumentOutline, Annotation, AnnotationCreate, Note, NoteRevision, ChatTurnSummary } from './types/api';
 import * as ranges from './lib/ranges.mjs';
 import * as orgKit from './lib/org-people.mjs';
 import {pollUpload} from './lib/upload-poll.mjs';
@@ -40,6 +40,7 @@ function showLoader(kind: LoaderKind, graceMs = 0) {
 // workspace (and the conversation in the address, if any) is on screen.
 const bootLoader = showLoader(new URLSearchParams(location.search).get('desk') ? 'document' : 'workspace');
 const pages = new Map<string, DocumentPage[]>();
+const pagesInFlight = new Map<string, Promise<DocumentPage[]>>();
 // Writes (and answers being generated) currently in flight. The workspace only
 // swaps views in-page when this is zero: a write's continuation updates local
 // bookkeeping for the view that started it, so it must not outlive that view.
@@ -223,7 +224,15 @@ const bridge = {
  documents: (workspace?: string | null, signal?:AbortSignal) => retryRead(() => api.listDocuments(signal, workspace), signal),
  deleteDocument: api.deleteDocument,
  previewPage: (id:string, workspace:string) => request<DocumentPage[]>('/documents/' + enc(id) + '/pages?preview=true', 'GET', undefined, undefined, api.workspaceHeader(workspace)),
- async loadPages(id:string, signal?:AbortSignal, workspace?:string) { pages.set(id,await request<DocumentPage[]>('/documents/'+encodeURIComponent(id)+'/pages','GET',undefined,signal,workspace?api.workspaceHeader(workspace):scopedFor(id))); return pages.get(id)!; },
+ /** Epic 04 T4.1.6.1: the document's sections, tables and attached files, and the attached files read or not. */
+ outline: (id:string) => request<DocumentOutline>('/documents/'+encodeURIComponent(id)+'/outline','GET',undefined,undefined,scopedFor(id)),
+ // One request per document's page text at a time: a reader, a thumbnail and a citation asking together share it. A caller with
+ // its own abort signal gets its own request, so cancelling it never cancels anyone else's.
+ loadPages(id:string, signal?:AbortSignal, workspace?:string): Promise<DocumentPage[]> {
+  const key=id+'|'+(workspace||''),shared=!signal&&pagesInFlight.get(key);if(shared)return shared;
+  const p=(async()=>{ pages.set(id,await request<DocumentPage[]>('/documents/'+encodeURIComponent(id)+'/pages','GET',undefined,signal,workspace?api.workspaceHeader(workspace):scopedFor(id))); return pages.get(id)!; })();
+  if(!signal){pagesInFlight.set(key,p);p.then(()=>pagesInFlight.delete(key),()=>pagesInFlight.delete(key))}
+  return p; },
  annotations: (conversation:string) => request<Annotation[]>('/conversations/'+encodeURIComponent(conversation)+'/annotations','GET',undefined,undefined,scoped()),
  createAnnotation: (conversation:string, value:AnnotationCreate) => request<Annotation>('/conversations/'+encodeURIComponent(conversation)+'/annotations','POST',value,undefined,scoped()),
  deleteAnnotation: (id:string) => request('/annotations/'+encodeURIComponent(id),'DELETE',undefined,undefined,scoped()),

@@ -220,6 +220,7 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
     }
     else if (path === '/documents') data = opts.documentOwners ? docs.filter(d => (opts.documentOwners![d.id] || '') === (req.headers()['x-citely-workspace'] || '')) : docs;
     else if (path.endsWith('/pages')) { const id = path.split('/')[2]; data = [{page: 1, text: `Page text of ${id}.`, extraction_version: 'v1'}]; }
+    else if (path.endsWith('/outline')) data = {sections: [], attachments: []};          // Epic 04 T4.1.6.1: a document with no sections
     else if (path.endsWith('/history')) data = [];
     else if (path.startsWith('/state/')) {
       const key = path.slice(7), rec = records.get(key) || {value: null, revision: 0};

@@ -62,6 +62,7 @@ async function setup(page: Page) {
     }
     if (p.endsWith('/notes/versions')) return json([]);
     if (p.endsWith('/notes')) return json({conversation_id: 'x', workspace_id: 'org', content: '', revision: 0});
+    if (p.endsWith('/outline')) return json({sections: [], attachments: []});   // Epic 04 T4.1.6.1, as the backend answers
     return json({detail: 'unexpected ' + p}, 404);
   });
   return state;

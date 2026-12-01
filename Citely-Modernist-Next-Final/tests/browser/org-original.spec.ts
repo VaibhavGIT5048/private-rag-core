@@ -85,3 +85,21 @@ test('a citation is found on its own page even when another page repeats it word
   await expect(marks.first()).toBeVisible();
   expect(await marks.evaluateAll(ms => [...new Set(ms.map(m => m.closest('section.pdf-page')!.getAttribute('data-page')))])).toEqual(['1']);
 });
+
+// Epic 04 T4.1.6.1 in an organization: a page from a file attached inside the PDF shows as its text under a label, and the desk has
+// the same outline as the personal one.
+test('an attached file’s page shows as labelled text, and the outline goes to it', async ({page}) => {
+  const withAttachment = [...PAGES, {page: 4, text: 'Invoice LMT-009\nTotal INR 9.00', extraction_version: 'v1', attachment: {name: 'invoice-9.pdf', page: 1, pages: 1}}];
+  await desk(page, 'ok', withAttachment);
+  const asked: (string | undefined)[] = [];                                                    // registered after the desk's own routes
+  await page.route(/127\.0\.0\.1:8000\/documents\/od1\/outline$/, r => { asked.push(r.request().headers()['x-citely-workspace']); return r.fulfill({json: {sections: [{title: 'QUARTERLY RESULTS', page: 1, kind: 'heading'},
+    {title: 'invoice-9.pdf', page: 4, kind: 'attachment'}], attachments: [{name: 'invoice-9.pdf', first_page: 4, pages: 1, read: true}]}}); });
+  await expect(page.locator('#canvas section.pdf-page')).toHaveCount(3);
+  await page.getByRole('button', {name: 'Outline'}).click();
+  await page.locator('#od-outline').getByRole('menuitem', {name: /invoice-9\.pdf/}).click();
+  await expect(page.locator('#canvas .page small')).toHaveText('ATTACHED FILE · INVOICE-9.PDF · PAGE 1 OF 1');
+  await expect(page.locator('#canvas .pgtext')).toContainText('Total INR 9.00');
+  await page.getByRole('button', {name: 'Previous page'}).click();
+  await expect(page.locator('#canvas section.pdf-page')).toHaveCount(3);
+  expect(asked).toEqual(['org-sg']);                                                          // read once, in the organization's workspace
+});
