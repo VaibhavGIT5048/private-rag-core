@@ -62,6 +62,15 @@ test('DOM selections cross adjacent spans on one page; cross-page selections are
  const R=(window as any).CitelyAPI.ranges,host=document.createElement('div');host.innerHTML='<p data-page-text><span>Alpha </span><mark>beta</mark><span> gamma</span></p><p data-page-text>Other page</p>';document.body.append(host);const [one,two]=host.children;const r=document.createRange();r.setStart(one.firstChild!.firstChild!,2);r.setEnd(one.lastChild!.firstChild!,4);const same=R.rangeToPageOffsets(one,r);r.setEnd(two.firstChild!,4);const cross=R.rangeToPageOffsets(one,r);host.remove();return {same,cross};});
  expect(result.same).toEqual({start:2,end:14,quote:'pha beta gam'});expect(result.cross).toBeNull();
 });
+test('Cancel in Keep citations closes it, like the cross does, and keeps nothing',async({page})=>{
+ const {state}=await setup(page);
+ for(const way of ['Cancel','Close'] as const){
+  await page.locator('#keep-citations').click();await expect(page.locator('#modal')).toBeVisible();
+  await page.locator('#modal').getByRole('button',{name:way,exact:true}).click();
+  await expect(page.locator('#modal')).toBeHidden();
+ }
+ expect(state.annotations).toHaveLength(0);
+});
 test('kept citations persist, deduplicate, and deletion remains deleted after reload',async({page})=>{
  const {state}=await setup(page);await page.locator('#keep-citations').click();await page.locator('#keep-go').click();await expect(page.locator('.highlight-card')).toHaveCount(2);expect(state.creates).toBe(2);expect(state.annotations.map((a:any)=>[a.page_char_start,a.page_char_end])).toEqual([[0,327],[328,528]]);
  await page.locator('#keep-citations').click();await expect(page.locator('#keep-form .keep-item.done')).toHaveCount(2);await expect(page.locator('#keep-go')).toBeDisabled();await page.locator('#keep-form [data-close]').click();expect(state.creates).toBe(2);
