@@ -32,6 +32,7 @@ BATCH_CHARS = 14000
 PLAN_TOKENS = 900
 EXTRACT_TOKENS = 4000
 MAX_ROWS_SHOWN = 200
+PAGE_OUTPUT_TOKENS = 120
 _PAGE_RANGE = re.compile(r"\bpages?\s+(\d{1,4})\s*(?:to|-|–|through)\s*(\d{1,4})\b", re.I)
 _CODES = "|".join(engine._CODES)
 _RATE = re.compile(rf"\b1\s*({_CODES})\s*(?:=|is|equals|:)\s*(\d+(?:\.\d+)?)\s*({_CODES})\b", re.I)
@@ -71,14 +72,15 @@ def _scope(docs: list[Doc], question: str) -> tuple[list[tuple[Doc, dict]], tupl
 
 
 def estimate(docs: list[Doc], question: str) -> int:
-    """The points a run reserves, as an upper bound from the text to be read: batches overlap by a page, each carries
-    instructions, and a failed batch is asked once more."""
+    """The points a run reserves: an upper estimate from the text to be read. Input is the text (a page is repeated where
+    batches overlap) plus each batch's instructions; output is mostly the extracted records, about PAGE_OUTPUT_TOKENS a page.
+    The run is charged what it really used, never more than this."""
     chosen, _ = _scope(docs, question)
     text = sum(len(p["text"]) for _, p in chosen) // 3          # characters per token, on the generous side
     batches = max(1, len(_batches(list(enumerate(chosen, 1)))))
-    input_tokens = int(text * 1.5) + 700 * (batches + 2) + 1500
-    output_tokens = min(EXTRACT_TOKENS * batches, text + 250 * len(chosen)) + PLAN_TOKENS
-    return credits.analysis_points(input_tokens, int(output_tokens * 1.25))
+    input_tokens = int(text * 1.3) + 450 * batches + 700
+    output_tokens = min(EXTRACT_TOKENS * batches, max(text // 2, PAGE_OUTPUT_TOKENS * len(chosen))) + 400
+    return credits.analysis_points(input_tokens, int(output_tokens * 1.2))
 
 
 def _batches(numbered: list) -> list[list]:

@@ -17,6 +17,8 @@ from qdrant_client import QdrantClient
 from qdrant_client import models as qdrant_models
 
 from APP import db
+from APP.analysis import pipeline as analysis_pipeline
+from APP.analysis import router as analysis_router
 from APP.parsers import ocr_words
 from APP.accounts import usage
 from APP.rag import cache as doc_cache
@@ -131,6 +133,19 @@ def merge_overlapping_citations(sources: list[SourceChunk]) -> list[SourceChunk]
         else:
             merged.append(source)
     return merged
+
+
+def _take_turns(ranked: list[list]) -> list:
+    """Each search's results in turn, a passage once."""
+    out, seen = [], set()
+    for rank in range(max(map(len, ranked), default=0)):
+        for results in ranked:
+            if rank < len(results):
+                key = (results[rank][0].page_content, str(results[rank][0].metadata.get("page")))
+                if key not in seen:
+                    seen.add(key)
+                    out.append(results[rank])
+    return out
 
 
 @dataclass(slots=True)
@@ -745,7 +760,7 @@ class RAGService:
         return "\n\n".join(contexts), kept
 
     def answer(self, owner_id: str, request: QueryRequest, byo_openai_key: str | None = None, on_event=None,
-               *, shared: bool = False) -> QueryResponse:
+               *, shared: bool = False, persist: bool = True) -> QueryResponse:
         """The answer to one question. With on_event, progress is reported as
         it happens: on_event("delta", text) with the answer so far (checked,
         whole lines only), and on_event("reset", None) when that text is set
@@ -834,6 +849,16 @@ class RAGService:
         # A question about the document as a whole is answered from passages
         # read across all of it, and written as a summary, not looked up.
         overview = answer_style.is_overview(clean_question)
+        # T4.1.6.10, decided from the person's own words (the route sized and priced the same decision). Organization chat
+        # keeps the passage path for now: the whole-document path is personal only.
+        strategy = analysis_router.strategy(request.question, request.mode)
+        if strategy == "whole_document" and shared:
+            strategy = "overview" if overview else "passages"
+        if strategy == "whole_document":
+            return self._answer_by_analysis(owner_id, request, [a[0] for a in artifacts], chat_provider, byo_openai_key, on_event)
+        if request.mode == "passages":
+            overview = False if strategy != "overview" else overview
+        searches = analysis_router.parts(clean_question) if strategy == "multi_part" and question == clean_question else [question]
         cache_key = self._summary_cache_key(owner_id, [a[0] for a in artifacts], clean_question) \
             if not shared and overview and question == clean_question and not byo_openai_key else None
         if cache_key:
@@ -858,13 +883,9 @@ class RAGService:
                 # start to the end of the document instead.
                 scored = self._sample_whole_document(chunks, MAX_CONTEXT_TOKENS // len(artifacts))
             else:
-                results = hybrid_retrieve(
-                    query=question,
-                    vectorstore=vectorstore,
-                    bm25=bm25,
-                    chunks=chunks,
-                    top_n=top_n,
-                )
+                # Several questions in one message are each searched for, and their best passages take turns.
+                found = [hybrid_retrieve(query=each, vectorstore=vectorstore, bm25=bm25, chunks=chunks, top_n=top_n) for each in searches]
+                results = found[0] if len(found) == 1 else _take_turns(found)
                 scored = expand_with_neighbors_scored(results=results, chunks=chunks, window=1)
             per_document = []
             for doc, score in scored:
@@ -967,7 +988,7 @@ class RAGService:
         answer = re.sub(r'\[E(\d+)\]', lambda m: ''.join(f'[{n}]' for n in replacements.get('e' + m[1], [])), answer)
         sources_json = json.dumps([s.model_dump() for s in sources])
         self._still_allowed_to_ask(owner_id, shared=shared)
-        turn_id = None if shared else self._save_turn(owner_id, request, answer, sources_json)
+        turn_id = None if shared or not persist else self._save_turn(owner_id, request, answer, sources_json, strategy)
         if cache_key and validation_reason == 'accepted' and sources:
             db.remember_answer(cache_key, owner_id, [a[0] for a in artifacts], answer, sources_json)
         logger.info(
@@ -985,10 +1006,47 @@ class RAGService:
             request_id=str(uuid4()),
             turn_id=turn_id,
             answer=answer,
+            strategy=strategy,
             sources=sources,
             model=chat_provider.chat_model,
             collection_name=self.settings.qdrant_collection,
         )
+
+    def analysis_docs(self, owner_id: str, document_ids: list[str]) -> list:
+        """The files of a whole-document calculation, with every stored page. Raises FileNotFoundError for one the person may
+        not read (the same ordinary "not found" as every question)."""
+        docs = []
+        for ident in dict.fromkeys(document_ids):
+            row = db.get_document(ident, owner_id)
+            if row is None:
+                raise FileNotFoundError("Not found")
+            docs.append(analysis_pipeline.Doc(ident, row["filename"], self.get_document_pages(ident, owner_id) or []))
+        return docs
+
+    def _answer_by_analysis(self, owner_id: str, request: QueryRequest, document_ids: list[str], chat_provider, byo_openai_key, on_event) -> QueryResponse:
+        """Epic 04 T4.1.6: every page, records checked against their pages, sums done in code. Other questions asked in the
+        same message are answered from passages and added below (the two workflows combined), under one saved turn."""
+        def still_allowed() -> None:
+            self._still_allowed_to_ask(owner_id)
+            if any(db.get_document(ident, owner_id) is None for ident in document_ids):
+                raise FileNotFoundError("Not found")
+        result = analysis_pipeline.run(request.question, self.analysis_docs(owner_id, document_ids), chat_provider,
+                                       on_progress=(lambda text: on_event("delta", text)) if on_event else None, check_access=still_allowed)
+        answer, sources, strategy = result.answer, list(result.sources), "whole_document"
+        _, other = analysis_router.split_for_calculation(request.question)
+        if other:
+            if on_event is not None:
+                on_event("delta", answer)
+            rest = self.answer(owner_id, request.model_copy(update={"question": other, "mode": "passages"}), byo_openai_key, None, persist=False)
+            offset = len(sources)
+            added = re.sub(r"\[(\d+)\]", lambda m: f"[{int(m[1]) + offset}]", rest.answer)
+            answer, sources, strategy = f"{answer}\n\n**Your other question**\n\n{added}", sources + list(rest.sources), "combined"
+        still_allowed()
+        turn_id = self._save_turn(owner_id, request, answer, json.dumps([s.model_dump() for s in sources]), strategy)
+        logger.info("analysis_answered", document_id=request.document_id, files=len(document_ids), strategy=strategy,
+                    records=len(result.data.get("records") or []), partial=bool(result.data.get("partial")))
+        return QueryResponse(request_id=str(uuid4()), turn_id=turn_id, answer=answer, sources=sources, strategy=strategy,
+                             model=chat_provider.chat_model, collection_name=self.settings.qdrant_collection)
 
     @staticmethod
     def _still_allowed_to_ask(owner_id: str, *, shared: bool = False) -> None:
@@ -1095,15 +1153,15 @@ class RAGService:
         return [{"page": p, "text": text, "extraction_version": version} for p, text in preview.items()]
 
     @staticmethod
-    def _save_turn(owner_id: str, request: QueryRequest, answer: str, sources_json: str) -> str:
+    def _save_turn(owner_id: str, request: QueryRequest, answer: str, sources_json: str, strategy: str = "") -> str:
         return db.create_chat_turn(request.document_id, owner_id, request.question, answer, sources_json,
-                                   conversation_id=request.conversation_id, client_question_id=request.client_question_id)
+                                   conversation_id=request.conversation_id, client_question_id=request.client_question_id, strategy=strategy)
 
     @staticmethod
     def turn_summary(row) -> ChatTurnSummary:
         return ChatTurnSummary(id=row["id"], client_question_id=row["client_question_id"], question=row["question"],
                                answer=row["answer"], sources=[SourceChunk(**s) for s in json.loads(row["sources_json"] or "[]")],
-                               created_at=row["created_at"])
+                               created_at=row["created_at"], strategy=row["strategy"] or "")
 
     def get_chat_history(self, document_id: str, owner_id: str, limit: int | None = None, offset: int = 0) -> list[ChatTurnSummary]:
         """A document's turns from before conversations were named (newer ones belong to their conversation)."""

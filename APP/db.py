@@ -948,6 +948,8 @@ _MIGRATIONS += (
        )""",
     """CREATE INDEX IF NOT EXISTS org_messages_cache_idx ON org_messages
        (tenant_id, document_id, cache_key, updated_at DESC) WHERE cache_key IS NOT NULL AND NOT cache_hit""",
+    # Epic 04 T4.1.6.10: how a saved answer was made, so the page can say so and offer the other way. '' for older turns.
+    "ALTER TABLE chat_turns ADD COLUMN strategy TEXT NOT NULL DEFAULT ''",
     # #71 (owner decision 3, 2026-12-01): the 24-hour Team quick note is dropped and its saved data deleted (back up first).
     "DROP TABLE IF EXISTS org_quick_note_reactions",
     "DROP TABLE IF EXISTS org_quick_notes",
@@ -3168,14 +3170,15 @@ def remember_answer(cache_key: str, owner_id: str, document_ids: list[str], answ
 # --------------------------------------------------------------------------- #
 
 def create_chat_turn(document_id: str, owner_id: str, question: str, answer: str, sources_json: str, *,
-                     conversation_id: str | None = None, client_question_id: str | None = None, tenant_id: str | None = None) -> str:
+                     conversation_id: str | None = None, client_question_id: str | None = None, tenant_id: str | None = None,
+                     strategy: str = "") -> str:
     """The only writer of chat history: one answered question of one conversation."""
     turn_id = _new_id()
     with _connect() as conn:
         conn.execute(
             "INSERT INTO chat_turns (id, document_id, owner_id, tenant_id, question, answer, sources_json, created_at, conversation_id, "
-            "client_question_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (turn_id, document_id, owner_id, tenant_id or _ws(owner_id), question, answer, sources_json, _now(), conversation_id, client_question_id),
+            "client_question_id, strategy) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (turn_id, document_id, owner_id, tenant_id or _ws(owner_id), question, answer, sources_json, _now(), conversation_id, client_question_id, strategy),
         )
     return turn_id
 

@@ -139,6 +139,8 @@ class QueryRequest(BaseModel):
     # The conversation this question belongs to (the workspace's "<space>:<desk>"): its turn is saved there, and
     # the question is read in that conversation's context. The server is the only writer of chat history.
     conversation_id: str | None = Field(default=None, pattern=CONVERSATION_ID_PATTERN)
+    # How to answer (Epic 04 T4.1.6.10). "auto" lets Citely decide; the person can ask for the other way.
+    mode: Literal["auto", "passages", "whole_document"] = "auto"
 
 
 class QueryResponse(BaseModel):
@@ -148,6 +150,8 @@ class QueryResponse(BaseModel):
     sources: list[SourceChunk] = Field(default_factory=list)
     model: str
     collection_name: str
+    # How it was answered: passages, multi_part, overview, whole_document or combined.
+    strategy: str = "passages"
 
 
 # --------------------------------------------------------------------------- #
@@ -285,6 +289,7 @@ class DocumentSummary(BaseModel):
 
 
 class ChatTurnSummary(BaseModel):
+    strategy: str = ""
     id: str
     client_question_id: str | None = None
     question: str

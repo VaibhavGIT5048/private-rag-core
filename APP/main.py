@@ -31,6 +31,8 @@ from slowapi.errors import RateLimitExceeded
 
 
 from APP.accounts import access_control as ac
+from APP.analysis import pipeline as analysis_pipeline
+from APP.analysis import router as analysis_router
 from APP.accounts import account_access as access
 from APP import auth, db
 from APP.ops import activity, alerts, jobs, metrics, request_guard, throttle
@@ -219,7 +221,10 @@ def _signed_in(scope) -> bool:
 def question_fingerprint(payload: QueryRequest) -> str:
     """What a question asks (its documents, in any order, and its text), so a question id names one question only."""
     docs = sorted({payload.document_id, *payload.document_ids})
-    return hashlib.sha256(json.dumps([payload.document_id, docs, payload.question, payload.top_k]).encode()).hexdigest()
+    asked = [payload.document_id, docs, payload.question, payload.top_k]
+    if payload.mode != "auto":                     # another way of answering is another question; "auto" keeps older fingerprints
+        asked.append(payload.mode)
+    return hashlib.sha256(json.dumps(asked).encode()).hexdigest()
 
 
 def _checked_upload_size(file: UploadFile) -> None:
@@ -435,14 +440,15 @@ def _refusal_parts(refused: "gateway.Refused", workspace_id: str, now: datetime 
     return _REFUSAL_STATUS.get(refused.key, 429), body, headers
 
 
-def _open_question(workspace_id: str, user_id: str, request_key: str, document_ids: tuple, site_limited: bool):
+def _open_question(workspace_id: str, user_id: str, request_key: str, document_ids: tuple, site_limited: bool, whole_run: int | None = None):
     """Reserves a question in the gateway (up to the ceiling, shrinking to any positive balance). Returns the
     entered context manager and its call; raises gateway.Refused before anything is reserved. A retry of the same request
     after a failure is its own attempt (the next call_seq): the question claim lets only one attempt run at a time."""
     attempt = db.ledger_attempts(workspace_id, request_key)
     ctx = gateway.Context(workspace_id, user_id, request_key, attempt, document_ids=tuple(sorted(document_ids)))
-    manager = gateway.call(ctx, "question", points=credits.CEILING,
-                           min_points=1, ttl_seconds=QUESTION_RESERVATION_SECONDS, site_limited=site_limited)
+    # A whole-document calculation reserves its own estimate and may not shrink: a run that cannot be paid for does not start.
+    manager = gateway.call(ctx, "question", points=whole_run or credits.CEILING,
+                           min_points=whole_run or 1, ttl_seconds=QUESTION_RESERVATION_SECONDS, site_limited=site_limited)
     return manager, manager.__enter__()
 
 
@@ -491,7 +497,9 @@ def _record_question(call: "gateway.Call", used: "meter.Meter") -> None:
     everything = used.totals(meter.PURPOSES)
     charged = used.totals(("answer", "rewrite"))
     asked = any(r.purpose in ("answer", "rewrite") for r in used.records)
-    points = 0 if used.byo or not asked else credits.question_points(charged.prompt_tokens, charged.completion_tokens)
+    run = getattr(used, "whole_run", None)
+    price = (lambda i, o: min(credits.analysis_points(i, o), run)) if run else credits.question_points
+    points = 0 if used.byo or not asked else price(charged.prompt_tokens, charged.completion_tokens)
     call.settle(input_tokens=everything.prompt_tokens, output_tokens=everything.completion_tokens, charged_points=points,
                 measured=everything.measured)
 
@@ -523,10 +531,11 @@ def _record_question_embedding(call: "gateway.Call", embedded: "embedding_meter.
         logger.exception("question_embedding_not_recorded", request_id=entry["request_id"])
 
 
-def _answer_metered(manager, call, answer, *args, byo: bool = False, repeat=None):
+def _answer_metered(manager, call, answer, *args, byo: bool = False, repeat=None, whole_run: int | None = None):
     """Runs the answer with a usage meter, inside the question's reservation, and closes the reservation on every path."""
     used = meter.start()
     used.byo = byo
+    used.whole_run = whole_run
     try:
         usage.track(on_paid=call.paid)
         with azure_cost.scope(call.entry['workspace_id'], call.entry['user_id'], 'question'), embedding_meter.watch(on_start=_embedding_gate(call.entry['workspace_id'], call.entry['user_id'], call.entry['request_id'])) as embedded:       # the question's own embedding reports here, on this thread
@@ -1202,7 +1211,9 @@ def create_app() -> FastAPI:
     def _repeat_answer(payload: QueryRequest, current_user, provider_key: str | None):
         user_id = current_user["id"]
         try:
-            repeat = answer_cache.Repeat(user_id, payload, enabled=not provider_key, timeout=QUESTION_RESERVATION_SECONDS)
+            # A whole-document calculation is never answered from (or kept in) the repeat cache: it is sized and priced as a run.
+            repeat = answer_cache.Repeat(user_id, payload, enabled=not provider_key and analysis_router.strategy(payload.question, payload.mode) != "whole_document",
+                                         timeout=QUESTION_RESERVATION_SECONDS)
             if repeat.busy:
                 raise HTTPException(status_code=409, detail="This question is still being answered. Try again shortly.")
             if repeat.answer is not None:
@@ -1224,6 +1235,20 @@ def create_app() -> FastAPI:
     async def _refusal_response(refused: gateway.Refused, workspace: str) -> JSONResponse:
         status, body, headers = await asyncio.to_thread(_refusal_parts, refused, workspace)
         return JSONResponse(status_code=status, content=body, headers=headers)
+
+    def _whole_run_estimate(service, payload: QueryRequest, current_user) -> int | None:
+        """The points a whole-document calculation reserves, or None for any other question. Over the page or file limit it
+        is refused here, before anything is reserved or read by a model."""
+        if analysis_router.strategy(payload.question, payload.mode) != "whole_document":
+            return None
+        try:
+            docs = service.analysis_docs(current_user["id"], [payload.document_id, *payload.document_ids])
+            points = analysis_pipeline.estimate(docs, payload.question)
+        except analysis_pipeline.TooLarge as exc:
+            raise HTTPException(status_code=413, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="Not found") from exc
+        return points + (credits.CEILING if analysis_router.split_for_calculation(payload.question)[1] else 0)
 
     def _question_key(user_id: str, payload: QueryRequest) -> str:
         """One actor's billing identity for a named question. Unnamed questions each get their own server key."""
@@ -1251,8 +1276,9 @@ def create_app() -> FastAPI:
             return replay.model_copy(update={"request_id": getattr(request.state, "request_id", replay.request_id)})
         workspace, request_key = db._ws(current_user["id"]), _question_key(current_user["id"], payload)   # the workspace authorized('ask') bound
         try:
+            whole_run = await asyncio.to_thread(_whole_run_estimate, service, payload, current_user)
             manager, call = await asyncio.to_thread(_open_question, workspace, current_user["id"], request_key,
-                                                   {payload.document_id, *payload.document_ids}, usage.is_limited(current_user))
+                                                   {payload.document_id, *payload.document_ids}, usage.is_limited(current_user), whole_run)
         except BaseException as exc:
             await asyncio.to_thread(repeat.close)
             await asyncio.to_thread(_forget_question, payload, current_user)
@@ -1261,7 +1287,7 @@ def create_app() -> FastAPI:
             raise
         try:
             response = await asyncio.to_thread(_answer_metered, manager, call, service.answer, current_user["id"], payload,
-                                               x_openai_api_key, byo=bool(x_openai_api_key), repeat=repeat)
+                                               x_openai_api_key, byo=bool(x_openai_api_key), repeat=repeat, whole_run=whole_run)
         except BaseException as exc:
             await asyncio.to_thread(_forget_question, payload, current_user)
             if isinstance(exc, gateway.Refused):
@@ -1305,8 +1331,9 @@ def create_app() -> FastAPI:
                                      headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"})
         workspace, request_key = db._ws(current_user["id"]), _question_key(current_user["id"], payload)   # the workspace authorized('ask') bound
         try:
+            whole_run = await asyncio.to_thread(_whole_run_estimate, service, payload, current_user)
             manager, call = await asyncio.to_thread(_open_question, workspace, current_user["id"], request_key,
-                                                   {payload.document_id, *payload.document_ids}, usage.is_limited(current_user))
+                                                   {payload.document_id, *payload.document_ids}, usage.is_limited(current_user), whole_run)
         except BaseException as exc:
             await asyncio.to_thread(repeat.close)
             await asyncio.to_thread(_forget_question, payload, current_user)
@@ -1322,7 +1349,7 @@ def create_app() -> FastAPI:
         async def run() -> None:
             try:
                 response = await asyncio.to_thread(_answer_metered, manager, call, service.answer, current_user["id"], payload,
-                                                   x_openai_api_key, on_event, byo=bool(x_openai_api_key), repeat=repeat)
+                                                   x_openai_api_key, on_event, byo=bool(x_openai_api_key), repeat=repeat, whole_run=whole_run)
             except BaseException as exc:  # noqa: BLE001 — reported in the stream, never swallowed
                 await asyncio.to_thread(_forget_question, payload, current_user)
                 if isinstance(exc, gateway.Refused):    # after the stream started: one error line in the contract's shape
