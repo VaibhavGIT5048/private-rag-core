@@ -492,3 +492,11 @@ body.lx-dragging-docs .rd [data-drop-folder],body.lx-dragging-docs .rd .lx-folde
 #modal #org-invite-form .org-inline .rolesel{flex:0 0 132px;height:var(--h-md)}
 #modal #org-invite-form .form-error:empty{display:none}
 #modal #org-invite-form .leave-acts{display:flex;justify-content:flex-end;gap:var(--s2)}
+
+/* #60 #65 #66 The original file on the organization desk: the viewer fills the canvas and scrolls itself, like the personal desk.
+   A shared highlight uses the personal marks; mine reads a little stronger. The text fallback says why it is shown. */
+.rd.org-desk .canvas.orig-on{padding:0;align-items:stretch;justify-content:stretch}
+.rd.org-desk .canvas.orig-on>.orig-viewport{flex:1;min-width:0;height:100%;overflow:auto;background:var(--canvas)}
+.rd.org-desk .canvas .org-mine{background:color-mix(in srgb,var(--accent) 22%,transparent)}
+.rd.org-desk .orig-note{display:flex;gap:6px;align-items:center;margin:0 0 var(--s3);font-size:12.5px;color:var(--muted)}
+.rd.org-desk .canvas:has(.orig-note){flex-direction:column;align-items:center}

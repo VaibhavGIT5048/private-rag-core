@@ -60,7 +60,8 @@
     OD.load.history = speaks() ? 'loading' : 'idle'; OD.load.notes = speaks() ? 'loading' : 'idle'; OD.tab = speaks() ? 'mine' : 'hls';
     render();
     const signal = OD.ctl.signal, stale = () => mine !== epoch;
-    const tasks = [loadPages(signal, stale), loadHighlights(signal, stale)];
+    OD.orig = {state: 'idle'};
+    const tasks = [loadPages(signal, stale), loadHighlights(signal, stale), loadOriginal(signal, stale)];
     if (speaks()) tasks.push(loadHistory(signal, stale), loadNotes(signal, stale));
     await Promise.allSettled(tasks);
     if (stale()) return;
@@ -70,6 +71,7 @@
     ++epoch;
     OD.client?.leave(); OD.client = null;
     OD.ctl?.abort();
+    if (OD.orig?.root) { OD.orig.mod?.destroy?.(OD.orig.root); } OD.orig = {state: 'idle'};
     listeners.forEach(([t, e, f]) => t.removeEventListener(e, f)); listeners = [];
     clearTimeout(noteTimer);
     typingTimers.forEach(t => clearTimeout(t)); typingTimers = new Map();
@@ -84,6 +86,64 @@
     try { const pages = await window.CitelyAPI.loadPages(OD.id, undefined, OD.org); if (stale()) return; OD.pages = pages || []; OD.load.pages = 'ready'; OD.page = Math.min(OD.page, Math.max(1, OD.pages.length)); }
     catch (e) { if (stale()) return; if (await orgGone(e)) return; OD.load.pages = 'failed'; OD.pagesError = e?.message || 'This file could not be opened.'; }
     if (!stale()) paintDoc();
+  }
+  // #60 #65 #66 The original file, as on the personal desk (same viewers, same text mapping). One machine per desk:
+  //   OD.orig.state: idle (not a viewer type) | loading | shown | text (the extracted-text fallback; OD.orig.note says why)
+  //   Moves only here: idle -> loading -> shown or text. The desk epoch drops a late result (and destroys a late viewer);
+  //   leaving aborts the download; a load that never settles ends as text after ORIG_TIMEOUT_MS.
+  const ORIG_TIMEOUT_MS = 30000;
+  const viewerKind = name => { const v = window.CitelyAPI.viewers || {}, n = name || ''; return v.pdf && /\.pdf$/i.test(n) ? 'pdf' : v.docx && /\.docx$/i.test(n) ? 'docx' : v.xlsx && /\.xlsx$/i.test(n) ? 'xlsx' : v.pptx && /\.pptx$/i.test(n) ? 'pptx' : null; };
+  async function loadOriginal(signal, stale) {
+    const kind = viewerKind(OD.filename); if (!kind || !window.CitelyAPI.originalFile) return;
+    OD.orig = {state: 'loading', kind}; paintDoc();
+    const toText = note => { if (stale()) return; OD.orig = {state: 'text', kind, note}; paintDoc(); };
+    let timer;
+    try {
+      const info = (await window.CitelyAPI.documents()).find(d => d.id === OD.id);
+      if (stale()) return;
+      if (!info?.has_original) return toText('');
+      let late = false;
+      const work = (async () => {
+        const [mod, data] = await Promise.all([window.CitelyAPI.loadViewer(kind), window.CitelyAPI.originalFile(OD.id, signal, OD.org)]);
+        const root = await mod.render(data, kind === 'pdf' ? {pages: OD.pages} : undefined);
+        if (late || stale()) { mod.destroy?.(root); throw Object.assign(new Error('late'), {isCancelled: true}); }
+        return {mod, root};
+      })();
+      const {mod, root} = await Promise.race([work, new Promise((_, no) => { timer = setTimeout(() => { late = true; no(new Error('slow')); }, ORIG_TIMEOUT_MS); })]);
+      OD.orig = {state: 'shown', kind, mod, root, compatible: info.original_compatible !== false, shownPage: 0, ocrFor: null};
+      paintDoc();
+    } catch (e) { if (!e?.isCancelled) toText('The original could not be displayed, so the extracted text is shown.'); }
+    finally { clearTimeout(timer); }
+  }
+  // The viewer stays mounted across paints; only its marks change. Shared highlights and the open citation are placed with the
+  // personal desk's mapping (anchorFromRaw, then locate in the original's own text).
+  function paintOriginal(canvas) {
+    const o = OD.orig, {mod, root} = o;
+    // Inside .rd-legacy, like the personal desk's paper: the viewers' own styles (annotations.css) sit in the legacy layer.
+    let host = canvas.querySelector(':scope>.orig-viewport>.original-paper');
+    if (!host) { canvas.innerHTML = `<div class="orig-viewport rd-legacy"><div class="original-paper${o.kind === 'xlsx' ? ' original-sheet' : o.kind === 'pptx' ? ' original-slides' : ''}"></div></div>`; host = canvas.querySelector('.original-paper'); }
+    if (root.parentNode !== host) { host.replaceChildren(root); mod.attached?.(root); }
+    canvas.classList.add('orig-on'); canvas.classList.toggle('hl-on', !!OD.tool);
+    if (mod.setOcrLayout && OD.pages.length && o.ocrFor !== OD.pages) { o.ocrFor = OD.pages; mod.setOcrLayout(root, OD.pages); }
+    if (o.shownPage !== OD.page) {
+      o.shownPage = OD.page;
+      if (o.kind === 'xlsx') mod.showSheet?.(root, OD.page - 1); else if (o.kind === 'pptx') mod.showSlide?.(root, OD.page - 1);
+      else mod.pages?.(root)?.[OD.page - 1]?.scrollIntoView({block: 'start'});
+    }
+    if (!mod.paintMarks || !o.compatible) return;
+    mod.clearMarks(root);
+    const collected = mod.collectText(root), targets = [];
+    const place = (pageNo, start, end, classes) => {
+      const page = OD.pages.find(p => p.page === pageNo); if (!page || end > page.text.length || end <= start) return;
+      const anchor = mod.anchorFromRaw(page.text, start, end), hit = anchor && mod.locate(collected, anchor);
+      if (hit?.status === 'resolved') targets.push({start: hit.start, end: hit.end, classes});
+    };
+    for (const h of OD.highlights) {
+      const page = OD.pages.find(p => p.page === h.page_number);
+      if (page && h.extraction_version === page.extraction_version) place(h.page_number, h.page_char_start, h.page_char_end, ['permanent-mark', h.author_id === userId() ? 'org-mine' : 'org-theirs']);
+    }
+    if (OD.cite) place(OD.cite.page, OD.cite.start, OD.cite.end, ['citation-range', 'current-citation']);
+    mod.paintMarks(root, collected, targets);
   }
   async function loadHighlights(signal, stale) {
     OD.load.highlights = 'loading';
@@ -278,8 +338,11 @@
     const lg = q('#legend'); if (lg) lg.innerHTML = legendHTML();
     if (OD.load.pages === 'loading') { canvas.innerHTML = '<p class="pop-empty" role="status">Opening…</p>'; return; }
     if (OD.load.pages === 'failed') { canvas.innerHTML = `<div class="notice err" role="alert">${RD.ico('alert')}<div><strong>${esc(OD.pagesError)}</strong><div class="actions"><button class="btn sm" data-act="retry-pages">${RD.ico('refresh')}Try again</button></div></div></div>`; return; }
+    canvas.classList.remove('orig-on');
+    if (OD.orig?.state === 'loading') { canvas.innerHTML = '<p class="pop-empty" role="status">Opening the original…</p>'; return; }
+    if (OD.orig?.state === 'shown') { paintOriginal(canvas); return; }
     const page = OD.pages.find(p => p.page === OD.page) || OD.pages[0];
-    canvas.innerHTML = `<article class="page${OD.tool ? ' hl-on' : ''}" aria-label="Page ${OD.page} of ${esc(OD.filename)}"><small>PAGE ${OD.page}</small><div class="pgtext" id="pgtext"></div></article>`;
+    canvas.innerHTML = `${OD.orig?.note ? `<p class="orig-note" role="status">${RD.ico('info', 'i i-sm')}${esc(OD.orig.note)}</p>` : ''}<article class="page${OD.tool ? ' hl-on' : ''}" aria-label="Page ${OD.page} of ${esc(OD.filename)}"><small>PAGE ${OD.page}</small><div class="pgtext" id="pgtext"></div></article>`;
     const box = q('#pgtext');
     if (!page) { box.textContent = 'This file has no text to show.'; return; }
     box.dataset.page = String(page.page); box.dataset.ev = page.extraction_version || '';
@@ -399,6 +462,7 @@
   }
   function onSelect() {
     if (!OD.tool) return;
+    if (OD.orig?.state === 'shown') return selectOnOriginal();
     const sel = window.getSelection(), box = q('#pgtext');
     if (!sel || sel.rangeCount === 0 || sel.isCollapsed || !box || !box.contains(sel.anchorNode) || !box.contains(sel.focusNode)) return;
     const r = sel.getRangeAt(0), pre = document.createRange();
@@ -410,6 +474,19 @@
     if (end <= start || quote.trim().length < 2) return;
     const key = newKey();
     void saveHighlight({client_id: key, page_number: page.page, quote, page_char_start: start, page_char_end: end, extraction_version: page.extraction_version});
+  }
+  // A selection on the original becomes page-text offsets (the personal desk's locateOnPages), so the server keeps one kind of highlight.
+  function selectOnOriginal() {
+    const {mod, root, compatible} = OD.orig, sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0 || sel.isCollapsed || !root.contains(sel.anchorNode) || !root.contains(sel.focusNode)) return;
+    if (!mod.locateOnPages || !compatible) { toast('Highlights on this file can be made in its text view only.'); return; }
+    const anchor = mod.selectionAnchor(root, mod.collectText(root), sel.getRangeAt(0));
+    if (!anchor || anchor.quote.trim().length < 2) return;
+    const spot = mod.locateOnPages(anchor, OD.pages.filter(p => p.extraction_version).map(p => ({page: p.page, text: p.text})));
+    if (spot.status !== 'resolved') { toast(spot.status === 'ambiguous' ? 'That text appears more than once. Select a little more around it.' : 'That passage could not be matched to the file’s text, so it was not saved.'); return; }
+    const page = OD.pages.find(p => p.page === spot.page);
+    sel.removeAllRanges();
+    void saveHighlight({client_id: newKey(), page_number: spot.page, quote: page.text.slice(spot.start, spot.end), page_char_start: spot.start, page_char_end: spot.end, extraction_version: page.extraction_version});
   }
   async function saveHighlight(h) {
     try { const saved = await api().highlights.add(OD.org, OD.id, h); if (!OD.highlights.some(x => x.id === saved.id)) OD.highlights.push(saved); paintDoc(); paintNotes(); }
@@ -459,7 +536,7 @@
     OD.cite = Number.isInteger(s.page_char_start) && Number.isInteger(s.page_char_end) ? {page: OD.page, start: s.page_char_start, end: s.page_char_end} : null;
     OD.pane = OD.pane === 'chat' ? 'doc' : OD.pane;
     const cols = q('.org-desk .cols'); if (cols && matchMedia('(max-width:767px)').matches) { cols.dataset.pane = 'doc'; document.querySelectorAll('.ptabs [role=tab]').forEach(b => b.setAttribute('aria-selected', String(b.dataset.pane === 'doc'))); }
-    paintDoc(); q('.page .hl.cur')?.scrollIntoView({block: 'center'});
+    paintDoc(); (q('.page .hl.cur') || q('#canvas .current-citation'))?.scrollIntoView({block: 'center'});
   }
 
   // ---------- events ----------

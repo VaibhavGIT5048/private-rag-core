@@ -1,0 +1,74 @@
+import {test, expect, Page} from '@playwright/test';
+import {readFileSync} from 'node:fs';
+import path from 'node:path';
+import {mockApi, signedIn} from './mock-api';
+import {orgApi, studyGroup} from './org-mock';
+import {liveApi, userMsg, citelyMsg} from './live-mock';
+
+// #60 #65 #66 The organization desk shows the original file like the personal desk: the same viewer, citations marked on it,
+// shared highlights drawn and made on it. Without an original, or when it cannot be shown, the extracted text is the fallback.
+const PDF = readFileSync(path.join(__dirname, '..', 'fixtures', 'pdf', 'sample.pdf'));
+const PAGES = [{page: 1, text: 'Quarterly revenue grew by twelve percent.\nEnterprise sales led the growth.', extraction_version: 'v1'},
+  {page: 2, text: 'Costs were flat.\nHeadcount stayed at 40.', extraction_version: 'v1'}, {page: 3, text: '', extraction_version: 'v1'}];
+const QUOTE = 'Enterprise sales led the growth.', AT = PAGES[0].text.indexOf(QUOTE);
+const q = userMsg(1, 'u1', '@citely who led the growth?');
+const ANSWER = citelyMsg(2, q, 'Enterprise sales did [1].', [{citation_id: 'c1', page: 1, quote: QUOTE, page_char_start: AT, page_char_end: AT + QUOTE.length, document_id: 'od1'}]);
+
+async function desk(page: Page, original: 'ok' | 'none' | 'broken') {
+  await signedIn(page); await mockApi(page);
+  const group = studyGroup('owner'); group.docs![0].filename = 'Quarterly report.pdf';
+  await orgApi(page, {orgs: [group]});
+  const live = await liveApi(page, {role: 'owner', messages: [q, ANSWER], pages: PAGES});
+  await page.route(/127\.0\.0\.1:8000\/documents(\/od1\/file)?$/, async route => {
+    const req = route.request();
+    if (req.headers()['x-citely-workspace'] !== 'org-sg') return route.fallback();
+    if (req.url().endsWith('/documents')) return route.fulfill({json: [{id: 'od1', filename: 'Quarterly report.pdf', has_original: original !== 'none', original_compatible: true}]});
+    if (original === 'broken') return route.fulfill({status: 200, contentType: 'application/pdf', body: Buffer.from('not a pdf')});
+    return route.fulfill({status: 200, contentType: 'application/pdf', body: PDF});
+  });
+  await page.goto('studio.html?space=org&org=org-sg');
+  await page.locator('[data-org-open="od1"]').first().click();
+  await expect(page.locator('.rd.desk.org-desk')).toBeVisible();
+  return live;
+}
+
+test('the original is shown, and a citation is marked on it and brought into view', async ({page}) => {
+  await desk(page, 'ok');
+  await expect(page.locator('#canvas section.pdf-page')).toHaveCount(3);
+  await expect(page.locator('#canvas .pgtext')).toHaveCount(0);
+  await page.locator('#msgs .m.citely .cite').first().click();
+  await expect(page.locator('#canvas mark.current-citation').first()).toBeVisible();
+  expect(await page.locator('#canvas mark.current-citation').allTextContents()).toEqual(expect.arrayContaining([expect.stringContaining('Enterprise')]));
+  await expect(page.locator('#canvas mark.current-citation').first()).toBeInViewport();  if (process.env.SHOT) await page.screenshot({path: process.env.SHOT});
+});
+
+test('a highlight made on the original is saved once, as page-text offsets', async ({page}) => {
+  const live = await desk(page, 'ok');
+  await expect(page.locator('#canvas section.pdf-page').nth(0).locator('.pdf-text')).toContainText('Enterprise');
+  await page.locator('[data-act="hl-tool"]').click();
+  await page.evaluate(() => {
+    const layer = document.querySelector('#canvas section.pdf-page[data-page="1"] .pdf-text')!;
+    const walker = document.createTreeWalker(layer, NodeFilter.SHOW_TEXT);
+    let node: Node | null; while ((node = walker.nextNode()) && !(node.nodeValue || '').includes('Enterprise'));
+    const at = node!.nodeValue!.indexOf('Enterprise'), range = document.createRange();
+    range.setStart(node!, at); range.setEnd(node!, at + 'Enterprise'.length);
+    const sel = getSelection()!; sel.removeAllRanges(); sel.addRange(range);
+    document.querySelector('.org-desk')!.dispatchEvent(new MouseEvent('mouseup', {bubbles: true}));
+  });
+  await expect.poll(() => live.on('POST', '/highlights').length).toBe(1);
+  const body = live.on('POST', '/highlights')[0].body;
+  expect([body.page_number, body.quote, body.page_char_start, body.extraction_version]).toEqual([1, 'Enterprise', AT, 'v1']);
+  await expect(page.locator('#canvas mark.permanent-mark')).not.toHaveCount(0);
+});
+
+test('no original: the extracted text, with no warning', async ({page}) => {
+  await desk(page, 'none');
+  await expect(page.locator('#canvas .pgtext')).toContainText('Quarterly revenue');
+  await expect(page.locator('#canvas .orig-note')).toHaveCount(0);
+});
+
+test('an original that cannot be shown falls back to the text and says why', async ({page}) => {
+  await desk(page, 'broken');
+  await expect(page.locator('#canvas .pgtext')).toContainText('Quarterly revenue');
+  await expect(page.locator('#canvas .orig-note')).toContainText('The original could not be displayed');
+});
