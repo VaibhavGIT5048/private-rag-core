@@ -104,7 +104,9 @@ test('the organization Citations page lists my kept citations, saves reference d
   expect(s.ref().reference.authors).toBe('Ada Lovelace');
   await page.locator('[data-cite-open]').click();
   await expect(page.locator('.rd.desk.org-desk')).toBeVisible();
-  await expect(page.locator('.page .hl.cur')).toBeVisible();
+  // The passage may be drawn in more than one piece (another mark's edge can fall inside it): what matters is the text marked.
+  await expect(page.locator('.page .hl.cur').first()).toBeVisible();
+  await expect.poll(() => page.locator('.page .hl.cur').allTextContents().then(t => t.join(''))).toBe(Q);
   expect(s.wrong).toEqual([]);
 });
 
