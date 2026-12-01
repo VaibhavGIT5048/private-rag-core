@@ -172,14 +172,16 @@ function orgUploadHTML(){
     :`<button class="btn primary" type="button" data-org-upload>${RD.ico('upload')}Upload files</button>`;
 }
 function orgDeleteLock(d){return orgKit().deleteLock(orgCan('delete_document'),d,directory[0].id)}
-function orgRowsHTML(withViewed){
-  const k=orgKit(),owner=orgIsOwner(),viewed=withViewed&&owner;
-  const head=`<div class="org-row org-head" role="row"><span>File</span><span>Uploaded by</span><span>Added</span><span>Status</span>${viewed?'<span>Last viewed (only you see this)</span>':''}<span></span></div>`;
-  const up=orgUploads().map(u=>`<div class="org-row uploading${u.status==='Failed'?' failed':''}" style="--i:0"><span class="org-file"><span class="org-name">${esc(u.name)}</span></span><span class="org-by">You</span><span></span><span class="status">${u.status==='Failed'?esc(u.uploadError||'Failed'):'Reading'}</span>${viewed?'<span></span>':''}<span></span></div>`).join('');
-  const rows=(ORG.lib||[]).map((d,i)=>{
-    const lock=orgDeleteLock(d),by=d.uploaded_by||{};
-    return `<div class="org-row" data-doc-id="${esc(d.id)}" style="--i:${i+1}"><span class="org-file">${orgAvatar(by)}<button class="text-button org-name" data-org-open="${esc(d.id)}">${esc(d.filename)}</button></span><span class="org-by">${by.former?'Former member':orgPersonHTML(by.name,by.email)}</span><span class="org-date">${esc(orgDate(d.ingested_at))}</span><span class="status">Ready</span>${viewed?`<span class="org-viewed">${esc(k.viewedText(d.last_viewed_at,d.last_viewer_name||d.last_viewer))}</span>`:''}<span class="org-act">${lock.allowed?`<button class="text-button danger" data-org-delete="${esc(d.id)}" aria-label="Delete ${esc(d.filename)}">${ico('trash')}Delete</button>`:`<span class="row-lock">${ico('lock')}<span>${esc(lock.reason)}</span></span>`}</span></div>`}).join('');
-  return head+up+rows;
+function orgDocumentRows(){
+  const uploading=orgUploads().map(u=>`<tr class="org-row uploading"><td colspan="3">${esc(u.name)}</td><td colspan="2">${u.status==='Failed'?esc(u.uploadError||'Failed'):'Reading'}</td></tr>`).join('');
+  return uploading+(ORG.lib||[]).map(d=>{
+    const lock=orgDeleteLock(d),by=d.uploaded_by||{},[type,color]=kindOf(d.filename);
+    return `<tr class="org-row" data-doc-id="${esc(d.id)}">
+      <td class="org-file"><span class="ext" style="background:${color}">${esc(type)}</span><button type="button" class="text-button org-name" data-org-open="${esc(d.id)}">${esc(d.filename)}</button></td>
+      <td class="org-by">${by.former?'Former member':orgPersonHTML(by.name,by.email)}</td>
+      <td class="org-date">${esc(orgDate(d.ingested_at))}</td><td><span class="tag">Ready</span></td>
+      <td class="org-act">${lock.allowed?`<button type="button" class="btn sm danger" data-org-delete="${esc(d.id)}" aria-label="Delete ${esc(d.filename)}">${RD.ico('trash','i i-sm')}Delete</button>`:`<span class="row-lock">${RD.ico('lock','i i-sm')}${esc(lock.reason)}</span>`}</td></tr>`;
+  }).join('');
 }
 function orgArrangeAttrs(){
   return ORG.active&&!orgCan('organize').allowed?'disabled aria-describedby="org-organize-why"':'';
@@ -273,7 +275,7 @@ function orgProfileHTML(){
   const me=directory[0];
   return `<div class="card"><h4>Avatar</h4>${RDAV.pickerHTML(catalog.profile?.avatar,me.name)}</div><div class="card"><form id="org-profile-form" class="field" novalidate><h4>Your name</h4><p>The same name everywhere in Citely.</p><div class="inline org-inline"><div class="input"><input id="org-profile-name" maxlength="60" autocomplete="name" aria-label="Your name" placeholder="Shown to the people in your organization" value="${esc(me.hasName?me.name:'')}"></div><button class="btn primary" type="submit">Save name</button></div><p class="form-error" id="org-profile-error" role="alert"></p><h4 style="margin-top:6px">Email</h4><div class="inline"><div class="input" style="background:var(--hover)"><input id="org-profile-email" value="${esc(me.email)}" disabled aria-label="Email" aria-describedby="org-profile-email-why"></div><span class="ro" id="org-profile-email-why">${RD.ico('lock','i i-sm')}Comes from how you sign in</span></div></form></div>`;
 }
-function orgDocumentsHTML(){return `<h2>Documents</h2>${(ORG.lib||[]).length?`<div class="org-panel"><div class="org-table" data-cols="5" role="table">${orgRowsHTML(false)}</div></div>`:'<p class="org-muted">No documents yet.</p>'}`}
+function orgDocumentsHTML(){return `<h2 id="org-documents-title">Documents</h2>${(ORG.lib||[]).length||orgUploads().length?`<div class="panel org-documents"><table aria-labelledby="org-documents-title"><thead><tr class="org-head"><th scope="col">File</th><th scope="col">Uploaded by</th><th scope="col">Added</th><th scope="col">Status</th><th scope="col" aria-label="Actions"></th></tr></thead><tbody>${orgDocumentRows()}</tbody></table></div>`:'<p class="org-muted">No documents yet.</p>'}`}
 function orgLimitsHTML(){return `<h2>Limits</h2>${orgLimitsListHTML()}<p class="org-muted">Questions inside an organization come with the shared workspace. Until then, asking happens in your own workspace, and files here cost nothing from your own allowance.</p>`}
 // ---- the Team page (P7) ----
 // What the server answers is all it draws: email addresses arrive only for the owner.

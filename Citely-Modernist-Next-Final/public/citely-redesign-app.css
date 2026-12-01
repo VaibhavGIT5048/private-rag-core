@@ -543,3 +543,26 @@ body.lx-dragging-docs .rd [data-drop-folder],body.lx-dragging-docs .rd .lx-folde
 /* Size the portrait itself wherever the account appears, including inside icon buttons. */
 .rd .mono-ic.rd-avatar > svg{display:block;width:100%;height:100%;max-width:none;padding:0}
 .rd .lx-account-card small,.rd .od-account-who small{white-space:normal;overflow-wrap:anywhere}
+
+.rd .org-documents{container-type:inline-size;margin-top:var(--s3)}
+.rd .org-documents table{display:block;width:100%;font-size:14px}
+.rd .org-documents :is(thead,tbody){display:block}
+.rd .org-documents tr{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1.35fr) minmax(80px,.8fr) minmax(56px,.5fr) minmax(84px,.7fr);align-items:center;gap:var(--s3);padding:var(--s3) var(--s4)}
+.rd .org-documents th{text-align:left;font-size:12px;font-weight:600;color:var(--muted)}
+.rd .org-documents td{min-width:0;overflow-wrap:anywhere}
+.rd .org-documents tbody tr{border-top:1px solid var(--rule)}
+.rd .org-documents .org-file{display:flex;align-items:center;gap:var(--s2)}
+.rd .org-documents .org-name{text-align:left;font-weight:600;overflow-wrap:anywhere}
+.rd .org-documents .org-name:hover{text-decoration:underline}
+.rd .org-documents .org-by :is(strong,small){display:block}
+.rd .org-documents :is(.org-by small,.org-date){font-size:12px;color:var(--muted)}
+.rd .org-documents .org-act{display:flex;justify-content:flex-end}
+.rd .org-documents .uploading td:first-child{grid-column:span 3}
+@container (max-width:640px){
+ .rd .org-documents thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+ .rd .org-documents tr{grid-template-columns:minmax(0,1fr) auto;gap:var(--s2) var(--s3)}
+ .rd .org-documents .org-file{grid-column:1/-1}
+ .rd .org-documents .org-date{text-align:right}
+ .rd .org-documents .org-act button{min-height:44px}
+ .rd .org-documents .uploading td:first-child{grid-column:1}
+}

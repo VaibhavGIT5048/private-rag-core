@@ -100,3 +100,23 @@ test.describe('the organization icon', () => {
     expect(api.calls.some(c => c.method === 'GET' && c.path === '/orgs/org-sg/icon/logo')).toBe(true);
   });
 });
+
+test('Documents uses aligned columns and keeps each file readable on mobile', async ({page}) => {
+  await signedIn(page); await openGeneral(page, 'owner');
+  await page.locator('[data-org-view="documents"]').click();
+  const table = page.getByRole('table');
+  const header = table.locator('.org-head'), row = table.locator('[data-doc-id]').first();
+  await expect(row.locator('[data-org-open]')).toBeVisible();
+  for (let column = 0; column < 5; column++) {
+    const head = (await header.locator(':scope > *').nth(column).boundingBox())!;
+    const cell = (await row.locator(':scope > *').nth(column).boundingBox())!;
+    expect(Math.abs(head.x - cell.x)).toBeLessThan(2);
+    if (column > 0) {
+      const previous = (await header.locator(':scope > *').nth(column-1).boundingBox())!;
+      expect(head.x - previous.x - previous.width).toBeGreaterThanOrEqual(8);
+    }
+  }
+  await page.setViewportSize({width:390, height:844});
+  await expect(row.locator('[data-org-delete]')).toBeVisible();
+  expect(await row.evaluate(e => e.scrollWidth <= e.clientWidth)).toBe(true);
+});
