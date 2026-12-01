@@ -37,6 +37,8 @@ class Phase2ApiTests(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
         db.init_db()
+        # The app is shared by every test module in the process: put back what was there, or a later module gets this fake.
+        self.addCleanup(setattr, app.state, "rag_service", getattr(app.state, "rag_service", None))
         app.state.rag_service = FakeService()
         # Auth is exercised separately (OAuth exchange, OTP flow, JWT
         # decoding) — these route-level tests stub the identity so they
