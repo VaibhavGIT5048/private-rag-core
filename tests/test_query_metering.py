@@ -7,6 +7,7 @@ read back from PostgreSQL. A question reserves up to 250 points before it runs, 
 authorized in."""
 import json
 import threading
+import unittest
 from datetime import datetime, timezone
 from unittest.mock import patch
 
@@ -221,7 +222,7 @@ class TheAllowanceRefuses(Metering):
         body = self.body()
         r = self.ask(body=body)
         self.assertEqual(r.status_code, 429)
-        reset = allowance.windows()["five_hour_reset"]
+        reset = db.credit_block(self.member["id"], datetime.now(timezone.utc)) + allowance.FIVE_HOUR_PERIOD    # five hours after the first
         self.assertEqual(r.headers["X-Citely-Limit"], "credits_per_5_hours")
         self.assertEqual(int(r.headers["Retry-After"]), r.json()["retry_after_seconds"])
         self.assertGreater(int(r.headers["Retry-After"]), 0)
@@ -372,3 +373,15 @@ class TheBilledWorkspaceIsTheAuthorizedOne(Metering):
             conn.execute("INSERT INTO memberships (workspace_id, user_id, role, state) VALUES (?, ?, 'member', 'active')", (TEAM, self.member["id"]))
         self.assertEqual(self.ask().status_code, 200)
         self.assertEqual((len(self.questions()), self.entries(TEAM)), (1, []))
+
+
+class TheWaitInWords(unittest.TestCase):
+    """2026-12-01: a refusal's words carry the exact wait, never a clock time in the server's zone (the app shows the reader's own)."""
+    def test_minutes_round_up_and_units_are_named(self):
+        from datetime import timedelta
+        from APP.main import _wait_words
+        for left, words in ((timedelta(seconds=1), "in 1 min"), (timedelta(minutes=59, seconds=1), "in 1 h"),
+                            (timedelta(hours=2, minutes=14), "in 2 h 14 min"), (timedelta(days=1, minutes=5), "in 1 day 5 min"),
+                            (timedelta(days=2, hours=6, minutes=30), "in 2 days 6 h 30 min")):
+            with self.subTest(left=left):
+                self.assertEqual(_wait_words(left), words)

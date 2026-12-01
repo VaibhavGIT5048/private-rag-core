@@ -130,6 +130,7 @@ class AccountShareTest(UsageBase):
         with self.assertRaises(gateway.Refused) as caught:
             spend(self.member("third@example.org"))
         self.assertIn("live demo has reached", caught.exception.public_detail)
+        self.assertNotIn("tomorrow", caught.exception.public_detail)          # the demo's day ends at midnight in India, not the reader's
 
     def test_the_site_share_leaves_room_for_every_free_question_in_a_day(self):
         # Case A replaces the old small-pool exemption with a Free limit lower than the share.

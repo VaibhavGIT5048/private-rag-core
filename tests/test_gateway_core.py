@@ -291,7 +291,8 @@ class TheGateway(Rls):
                 self.fail("the body must not run when the call is refused")
         e = caught.exception
         self.assertEqual((e.key, e.used, e.limit), ("credits_per_5_hours", 400, 400))
-        self.assertEqual(e.retry_after_seconds, int((allowance.windows(NOW)["five_hour_reset"] - NOW).total_seconds()))
+        self.assertEqual(e.retry_after_seconds, 5 * 3600)                     # the five hours began with the first question, at NOW
+        self.assertEqual(e.resets_at, NOW + allowance.FIVE_HOUR_PERIOD)
         self.assertEqual(self.entries("q4"), [])
 
     def test_a_refusal_over_the_week_limit_names_the_week_and_its_reset(self):

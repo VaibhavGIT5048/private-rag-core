@@ -4488,15 +4488,18 @@ class LedgerLimit(NamedTuple):
     window_seconds: int | None = None
     documents: tuple = ()
     per_member: bool = False       # count only the reserving member's own entries (organizations: every member has their own window)
+    block: bool = False            # `since` is the start of the workspace's (member's) running five hours, found inside the lock (_credit_block)
+    resets: datetime | None = None  # when this window's use is given back, for the refusal (a block's is found inside the lock)
 
 
 class LedgerLimitReached(Exception):
     """The reservation does not fit. `key` names the limit (credits_per_day, credits_per_week, uploads_per_day, questions_per_hour,
     questions_per_document, concurrent). `retry_after_seconds` is set for a rolling window (0: the caller knows the wait)."""
-    def __init__(self, key: str, used: int, limit: int, retry_after_seconds: int = 0, *, pool_scope: str | None = None):
+    def __init__(self, key: str, used: int, limit: int, retry_after_seconds: int = 0, *, pool_scope: str | None = None,
+                 resets_at: datetime | None = None):
         super().__init__(f"{key}: {used} of {limit} used")
         self.key, self.used, self.limit, self.retry_after_seconds = key, used, limit, retry_after_seconds
-        self.pool_scope = pool_scope
+        self.pool_scope, self.resets_at = pool_scope, resets_at
 
 
 LEDGER_LOCK_NS = 0x4C45                         # the first argument of the two-argument advisory lock: never 1
@@ -4537,6 +4540,54 @@ def _ledger_move(conn, entry_id: str, frm: str, to: str, set_sql: str, params: t
     return conn.execute(
         f"UPDATE ledger_entries SET state = ?, settled_at = ?, {set_sql} WHERE id = ? AND state = ? {guard}",
         (to, now or datetime.now(timezone.utc), *params, entry_id, frm, *guard_params)).rowcount == 1
+
+
+CREDIT_BLOCK = timedelta(hours=5)
+_CREDIT_LOOKBACK = timedelta(days=8)
+_SPENDS = "state <> 'released' AND (CASE state WHEN 'settled' THEN charged_credits ELSE reserved_credits END) > 0"
+
+
+def _credit_block(conn, workspace_id: str, user_id: str | None, now: datetime, period: timedelta = CREDIT_BLOCK) -> datetime | None:
+    """When the five hours a workspace (in an organization: a member) is in at `now` began, or None when none is running (its next
+    question starts one). Owner's rule, 2026-12-01: five hours start at the first entry that spends points and end exactly `period`
+    later; the next five hours start at the next such entry. Worked out from the ledger on every call, so the ledger stays the only
+    record. An entry with nothing spent in the `period` before it always starts a block, so the walk starts at the latest one."""
+    who, args = ("AND user_id = ?", (user_id,)) if user_id else ("", ())
+
+    def times(since: datetime) -> list:
+        return [row[0] for row in conn.execute(
+            f"SELECT created_at FROM ledger_entries WHERE workspace_id = ? {who} AND {_SPENDS} AND created_at > ? AND created_at <= ? "
+            "ORDER BY created_at", (workspace_id, *args, since, now)).fetchall()]
+    lookback = now - _CREDIT_LOOKBACK
+    found, anchor = times(lookback), None
+    for i in range(len(found) - 1, -1, -1):
+        if found[i] - period > lookback and (i == 0 or found[i] - found[i - 1] >= period):
+            anchor = i
+            break
+    if anchor is None and found:                        # spending with no five-hour pause in 8 days: walk from the very first entry
+        found, anchor = times(datetime(1, 1, 1, tzinfo=timezone.utc)), 0
+    if not found:
+        return None
+    start = found[anchor]
+    for at in found[anchor + 1:]:
+        if at >= start + period:
+            start = at
+    return start if start + period > now else None
+
+
+def ledger_recent_users(workspace_id: str, since: datetime) -> list[str]:
+    """Who has ledger entries in a workspace since `since` (members who have left included: what they spent still counts)."""
+    with _connect() as conn:
+        _service_in(conn)
+        return [row[0] for row in conn.execute("SELECT DISTINCT user_id FROM ledger_entries WHERE workspace_id = ? AND created_at > ? "
+                                               "AND user_id IS NOT NULL ORDER BY 1", (workspace_id, since)).fetchall()]
+
+
+def credit_block(workspace_id: str, now: datetime | None = None, *, user_id: str | None = None) -> datetime | None:
+    """_credit_block for a reader outside a reservation (the allowance page, a refusal's reset time)."""
+    with _connect() as conn:
+        _service_in(conn)
+        return _credit_block(conn, workspace_id, user_id, now or datetime.now(timezone.utc))
 
 
 def _pool_lock(conn, since: datetime) -> None:
@@ -4618,6 +4669,8 @@ def ledger_reserve(workspace_id: str, user_id: str | None, feature: str, request
         if existing is None:
             pool_requested = credits if feature == "question" else units
             tightest = None                                                  # (room, limit item, used): the credits limit with the least room
+            blocked = []                                                     # every credits limit (and the shared pool) this request does not fit
+            others = []                                                      # any other limit it does not fit: named only if no credits limit is
             for item in limits or ():
                 if item.metric == "concurrent":
                     in_flight = "feature = ? AND state = 'reserved' AND expires_at > ?"
@@ -4629,7 +4682,7 @@ def ledger_reserve(workspace_id: str, user_id: str | None, feature: str, request
                     ).fetchone()[0])
                     busy = max(user_busy, workspace_busy)
                     if busy >= item.limit:
-                        raise LedgerLimitReached(item.key, busy, item.limit)
+                        others.append(LedgerLimitReached(item.key, busy, item.limit))
                     continue
                 member_sql, member_args = ("AND user_id = ?", (user_id,)) if item.per_member and user_id else ("", ())
                 if item.documents:
@@ -4639,9 +4692,14 @@ def ledger_reserve(workspace_id: str, user_id: str | None, feature: str, request
                             f"AND state <> 'released' AND adjust_reason IS NULL AND ? = ANY(document_ids) {member_sql}",
                             (workspace_id, item.feature, item.since, document_id, *member_args)).fetchone()[0])
                         if asked + 1 > item.limit:
-                            raise LedgerLimitReached(item.key, asked, item.limit)
+                            others.append(LedgerLimitReached(item.key, asked, item.limit, resets_at=item.resets))
+                            break
                     continue
                 amount = credits if item.metric == "credits" else units
+                since, resets = item.since, item.resets
+                if item.block:                                               # inside the lock: two first questions cannot both start it
+                    since = _credit_block(conn, workspace_id, user_id if item.per_member else None, now) or now
+                    resets = since + CREDIT_BLOCK
                 column = "reserved_credits" if item.metric == "credits" else "reserved_units"
                 charged = "charged_credits" if item.metric == "credits" else "charged_units"
                 scope, args = ("AND feature = ?", (item.feature,)) if item.feature else ("", ())
@@ -4649,21 +4707,22 @@ def ledger_reserve(workspace_id: str, user_id: str | None, feature: str, request
                 used = int(conn.execute(
                     f"SELECT CAST(COALESCE(SUM(CASE state WHEN 'reserved' THEN {column} WHEN 'settled' THEN {charged} ELSE 0 END), 0) AS bigint) "
                     f"FROM ledger_entries WHERE workspace_id = ? AND created_at {'>' if item.window_seconds else '>='} ? {scope} {actual_usage} {member_sql}",
-                    (workspace_id, item.since, *args, *member_args)).fetchone()[0])
+                    (workspace_id, since, *args, *member_args)).fetchone()[0])
                 if item.window_seconds and used + amount > item.limit:
                     oldest = conn.execute(f"SELECT MIN(created_at) FROM ledger_entries WHERE workspace_id = ? AND created_at > ? "
                                           f"AND state <> 'released' AND adjust_reason IS NULL {scope} {member_sql}",
                                           (workspace_id, item.since, *args, *member_args)).fetchone()[0]
                     wait = 1 if oldest is None else max(1, math.ceil((oldest + timedelta(seconds=item.window_seconds) - now).total_seconds()))
-                    raise LedgerLimitReached(item.key, used, item.limit, wait)
+                    others.append(LedgerLimitReached(item.key, used, item.limit, wait))
+                    continue
                 if item.metric == "credits" and min_credits is not None:
                     if tightest is None or item.limit - used < tightest[0]:
                         tightest = (item.limit - used, item, used)
+                    if item.limit - used < min_credits:
+                        blocked.append(LedgerLimitReached(item.key, used, item.limit, resets_at=resets))
                 elif used + amount > item.limit:
-                    raise LedgerLimitReached(item.key, used, item.limit)
-            if tightest is not None and tightest[0] < credits:
-                if tightest[0] < min_credits:
-                    raise LedgerLimitReached(tightest[1].key, tightest[2], tightest[1].limit)
+                    (blocked if item.metric == "credits" else others).append(LedgerLimitReached(item.key, used, item.limit, resets_at=resets))
+            if not blocked and tightest is not None and tightest[0] < credits:
                 credits = tightest[0]                                        # shrink to the room that is left
             if pool_limits is not None:
                 from APP.accounts import allowance
@@ -4680,7 +4739,7 @@ def ledger_reserve(workspace_id: str, user_id: str | None, feature: str, request
                     scope = "daily" if site_room <= actor_room else "share"
                     key = "credits_per_day" if feature == "question" else "uploads_per_day"
                     used, cap = (site_used, site_cap) if scope == "daily" else (actor_used, actor_cap)
-                    raise LedgerLimitReached(key, used, cap, pool_scope=scope)
+                    blocked.append(LedgerLimitReached(key, used, cap, pool_scope=scope, resets_at=allowance.windows(now)["day_reset"]))
                 pool_amount = min(pool_requested, room)
                 threshold = math.ceil(site_cap * 0.8)
                 if site_used < threshold <= site_used + pool_amount:
@@ -4690,6 +4749,10 @@ def ledger_reserve(workspace_id: str, user_id: str | None, feature: str, request
                 reset_at = _pool_reset_time(conn, since)
                 if reset_at and now <= reset_at:
                     now = reset_at + timedelta(microseconds=1)
+            if blocked:     # it fits only once every one of them has room again: the one that frees up last is the one named
+                raise max(blocked, key=lambda full: full.resets_at or datetime.max.replace(tzinfo=timezone.utc))
+            if others:      # a short wait (one in flight, the hour's questions) is named only when the points are there
+                raise others[0]
         inserted = conn.execute(
             "INSERT INTO ledger_entries (id, workspace_id, user_id, feature, model, state, request_id, call_seq, reserved_units, "
             "reserved_credits, expires_at, created_at, document_ids, pool_amount) VALUES (?, ?, ?, ?, ?, 'reserved', ?, ?, ?, ?, ?, ?, ?, ?) "
@@ -5043,9 +5106,9 @@ def ledger_reset_allowance(workspace: str, *, actor: str, reason: str, key: str,
         if site:
             return before
 
-        week_start, block_start = windows["week_start"], windows["five_hour_start"]
-        # Reverse credits inside the same allowance windows as the original
-        # charges. The fixed block can cross local midnight or a week boundary.
+        week_start, block_start = windows["week_start"], _credit_block(conn, workspace, None, now) or now
+        # Reverse credits inside the same allowance windows as the original charges. The running five hours can cross local
+        # midnight or a week boundary.
         spent = conn.execute(
             "SELECT feature, created_at >= ?, created_at >= ?, created_at >= ?, "
             "SUM(charged_units), SUM(charged_credits), MAX(created_at) "

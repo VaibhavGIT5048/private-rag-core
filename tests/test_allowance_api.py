@@ -33,7 +33,7 @@ class TheNumbers(Rls):
         self.assertEqual(set(s), SHAPE)
         self.assertEqual(s["workspace"], {"id": self.a, "name": "Personal", "kind": "personal"})
         self.assertEqual(s["plan"], {"id": "free", "name": "Free"})
-        short = {"used_percent": 0, "resets_at": "2026-11-21T13:00:00Z"}
+        short = {"used_percent": 0, "resets_at": None}                        # nothing asked yet: the five hours start with the first question
         self.assertEqual(s["questions"], {"day": short, "five_hour": short,
                                           "week": {"used_percent": 0, "resets_at": "2026-11-22T18:30:00Z"}})
         self.assertEqual(s["documents"], {"used": 1, "limit": 10})
@@ -68,11 +68,15 @@ class TheNumbers(Rls):
         self.assertEqual((q["day"]["used_percent"], q["week"]["used_percent"]), (0, 25))
 
     def test_previous_block_spend_is_weekly_usage_even_on_the_same_day(self):
-        start = allowance.windows(NOW)["five_hour_start"]
-        spend(self.a, 200, now=start - timedelta(seconds=1), key="previous-block")
+        spend(self.a, 200, now=NOW - timedelta(hours=5, seconds=1), key="previous-block")
         meters = self.snap()["questions"]
-        self.assertEqual(meters["five_hour"]["used_percent"], 0)
+        self.assertEqual(meters["five_hour"], {"used_percent": 0, "resets_at": None})
         self.assertEqual(meters["week"]["used_percent"], 25)
+
+    def test_the_five_hour_meter_resets_five_hours_after_the_first_question(self):
+        spend(self.a, 100, now=NOW - timedelta(hours=1), key="first")
+        spend(self.a, 100, now=NOW, key="second")
+        self.assertEqual(self.snap()["questions"]["five_hour"], {"used_percent": 50, "resets_at": "2026-11-21T16:00:00Z"})
 
     def test_a_reserved_question_in_flight_counts_at_its_reserved_points(self):
         db.ledger_reserve(self.a, self.a, "question", "in-flight", 0, 1, 100, 600, now=NOW)
@@ -108,7 +112,7 @@ class TheNumbers(Rls):
         self.assertEqual(s["members"], {"limit": None})
         self.assertEqual([s["questions"]["day"]["used_percent"], s["questions"]["week"]["used_percent"]], [None, None],
                          "no limit, no meter: the windows still say when they reset")
-        self.assertEqual(s["questions"]["five_hour"]["resets_at"], "2026-11-21T13:00:00Z")
+        self.assertEqual(s["questions"]["five_hour"]["resets_at"], None)
 
     def test_an_override_shows_at_once(self):
         db.set_override(self.a, "uploads", 4, "test", "tight")

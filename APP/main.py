@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import functools
 import json
+import math
 import hashlib
 import os
 import secrets
@@ -399,28 +400,39 @@ _REFUSAL_STATUS = {"in_progress": 409, "workspace_suspended": 403, "workspace_cl
                    "storage": 413, "max_upload_mb": 413, "max_pages_per_document": 413}
 
 
+def _wait_words(left: timedelta) -> str:
+    """"in 2 h 14 min": the exact wait, minutes rounded up so it is never shorter than the real one."""
+    minutes = max(1, math.ceil(left.total_seconds() / 60))
+    days, rest = divmod(minutes, 24 * 60)
+    parts = [f"{days} day{'s' if days != 1 else ''}"] if days else []
+    parts += [f"{rest // 60} h"] if rest // 60 else []
+    parts += [f"{rest % 60} min"] if rest % 60 else []
+    return "in " + " ".join(parts)
+
+
 def _refusal_parts(refused: "gateway.Refused", workspace_id: str, now: datetime | None = None) -> tuple[int, dict, dict]:
     """The status, body and headers of a refusal, the same on every route: 429 for an allowance or rate limit, 413 for storage
     and size, 409 for a request another attempt is answering, 403 for a suspended or closed workspace."""
     now = now or datetime.now(timezone.utc)
     windows = allowance.windows(now)
     wait = max(0, int(refused.retry_after_seconds or 0))
-    if refused.key in allowance.CREDIT_RESET:
-        resets = windows[allowance.CREDIT_RESET[refused.key]]
+    if refused.resets_at is not None:                   # the ledger said when the limit that refused frees up
+        resets = refused.resets_at
     elif refused.key in ("credits_per_day", "uploads_per_day", "questions_per_document", "azure_daily_budget"):
         resets = windows["day_reset"]
     elif wait:
         resets = now + timedelta(seconds=wait)
     else:
         resets = None                                   # nothing resets: delete something, wait for the other attempt, or upgrade
-    local = resets.astimezone(allowance.zone()) if resets else None
+    # No clock time in the words: the server cannot know the reader's time zone. The app shows resets_at in the reader's own time.
+    local = _wait_words(resets - now) if resets else None
     detail = {
-        allowance.FIVE_HOUR_CREDIT_LIMIT: f"You've reached your 5-hour question limit. It resets at {local:%H:%M}." if local else "",
-        "credits_per_day": f"You've reached today's question limit. It resets at {local:%H:%M}." if local else "",
-        "credits_per_week": f"You've reached this week's question limit. It resets on {local:%A} at {local:%H:%M}." if local else "",
+        allowance.FIVE_HOUR_CREDIT_LIMIT: f"You've reached your 5-hour question limit. It resets {local}." if local else "",
+        "credits_per_day": f"You've reached today's question limit. It resets {local}." if local else "",
+        "credits_per_week": f"You've reached this week's question limit. It resets {local}." if local else "",
         "questions_per_hour": f"You've asked {refused.limit} questions per hour, the most your plan allows. Try again in {max(1, -(-wait // 60))} min.",
         "questions_per_document": f"You've asked {refused.limit} questions about this document today, the most your plan allows. "
-                                  f"It resets at {local:%H:%M}." if local else "",
+                                  f"It resets {local}." if local else "",
         "concurrent": "Another question is still being answered. Wait a moment, then ask again.",
         "in_progress": "This question is still being answered. Wait a moment, then try again.",
         "workspace_suspended": "This workspace is suspended, so it cannot ask or upload right now.",
@@ -428,13 +440,17 @@ def _refusal_parts(refused: "gateway.Refused", workspace_id: str, now: datetime 
         "storage": f"This file would take you over your {refused.limit // (1024 * 1024)} MB storage. Remove a document or ask your workspace owner.",
         "documents": f"You have {refused.used} documents. Delete one to add another, or see Plus (coming soon).",
         "pages_held": f"This file would take you over your {refused.limit} pages. Delete a document to add another, or see Plus (coming soon).",
-        "uploads_per_day": f"You've reached today's upload limit. It resets at {local:%H:%M}." if local else "",
+        "uploads_per_day": f"You've reached today's upload limit. It resets {local}." if local else "",
         "max_upload_mb": f"Files can be up to {refused.limit} MB on your plan. This one is bigger.",
         "max_pages_per_document": f"Documents can have up to {refused.limit} pages on your plan. This one has {refused.used}.",
     }.get(refused.key) or "This limit is reached for now. Try again later."
     if refused.key in azure_cost.BUDGET_KEYS:
         detail = str(refused)
-    body = {"detail": refused.public_detail or detail, "limit_key": refused.key, "retry_after_seconds": wait,
+    if refused.public_detail:
+        detail = refused.public_detail
+    if local and (refused.public_detail or refused.key in azure_cost.BUDGET_KEYS):
+        detail += f" It resets {local}."                # their words name no time: the exact wait is added here
+    body = {"detail": detail, "limit_key": refused.key, "retry_after_seconds": wait,
             "resets_at": resets.strftime("%Y-%m-%dT%H:%M:%SZ") if resets else None, "plan": db.workspace_plan_id(workspace_id) or "free"}
     headers = {"X-Citely-Limit": refused.key, **({"Retry-After": str(wait)} if wait else {})}
     return _REFUSAL_STATUS.get(refused.key, 429), body, headers
@@ -1236,9 +1252,10 @@ def create_app() -> FastAPI:
         status, body, headers = await asyncio.to_thread(_refusal_parts, refused, workspace)
         return JSONResponse(status_code=status, content=body, headers=headers)
 
-    def _whole_run_estimate(service, payload: QueryRequest, current_user) -> int | None:
-        """The points a whole-document calculation reserves, or None for any other question. Over the page or file limit it
-        is refused here, before anything is reserved or read by a model."""
+    def _whole_run_estimate(service, payload: QueryRequest, current_user, own_key: bool = False) -> int | None:
+        """The points a whole-document calculation reserves, or None for any other question. Over the page or file limit, or
+        bigger than the plan's whole allowance (it could never start, so no reset time would help), it is refused here, before
+        anything is reserved or read by a model. The person's own key pays for the run, so only the page and size limits apply."""
         if analysis_router.strategy(payload.question, payload.mode) != "whole_document":
             return None
         try:
@@ -1248,7 +1265,27 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=413, detail=str(exc)) from exc
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail="Not found") from exc
-        return points + (credits.CEILING if analysis_router.split_for_calculation(payload.question)[1] else 0)
+        points += credits.CEILING if analysis_router.split_for_calculation(payload.question)[1] else 0
+        if not own_key:
+            _refuse_a_run_bigger_than_the_plan(docs, payload.question, points, db._ws(current_user["id"]), usage.is_limited(current_user))
+        return points
+
+    def _refuse_a_run_bigger_than_the_plan(docs, question: str, points: int, workspace: str, limited: bool) -> None:
+        values = entitlements.effective(workspace)
+        caps = [(values[allowance.SHORT_CREDIT_PLAN_KEY], "your whole 5-hour question allowance"),
+                (values["credits_per_week"], "your whole weekly question allowance")]
+        if limited:
+            caps.append((allowance.pool_limits("question")[1], "your whole daily share of the live demo's questions"))
+        cap, what = min(caps)
+        if points <= cap:
+            return
+        extra = points - analysis_pipeline.estimate(docs, question)              # another question asked with it
+        fit = len(analysis_pipeline._scope(docs, question)[0]) * cap // points
+        while fit >= 1 and analysis_pipeline.estimate(docs, f"pages 1 to {fit}") + extra > cap:
+            fit -= 1
+        hint = (f"Ask about fewer pages, for example “pages 1 to {fit}”." if fit >= 1 else
+                "Even one page is more than that. Ask about one record instead.")
+        raise HTTPException(status_code=413, detail=f"This calculation needs more than {what}, so it cannot run on your plan. {hint}")
 
     def _question_key(user_id: str, payload: QueryRequest) -> str:
         """One actor's billing identity for a named question. Unnamed questions each get their own server key."""
@@ -1276,7 +1313,7 @@ def create_app() -> FastAPI:
             return replay.model_copy(update={"request_id": getattr(request.state, "request_id", replay.request_id)})
         workspace, request_key = db._ws(current_user["id"]), _question_key(current_user["id"], payload)   # the workspace authorized('ask') bound
         try:
-            whole_run = await asyncio.to_thread(_whole_run_estimate, service, payload, current_user)
+            whole_run = await asyncio.to_thread(_whole_run_estimate, service, payload, current_user, bool(x_openai_api_key))
             # The person's own key pays for the run, so its points are not reserved; the page and size limits above still apply.
             manager, call = await asyncio.to_thread(_open_question, workspace, current_user["id"], request_key,
                                                    {payload.document_id, *payload.document_ids}, usage.is_limited(current_user),
@@ -1333,7 +1370,7 @@ def create_app() -> FastAPI:
                                      headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"})
         workspace, request_key = db._ws(current_user["id"]), _question_key(current_user["id"], payload)   # the workspace authorized('ask') bound
         try:
-            whole_run = await asyncio.to_thread(_whole_run_estimate, service, payload, current_user)
+            whole_run = await asyncio.to_thread(_whole_run_estimate, service, payload, current_user, bool(x_openai_api_key))
             # The person's own key pays for the run, so its points are not reserved; the page and size limits above still apply.
             manager, call = await asyncio.to_thread(_open_question, workspace, current_user["id"], request_key,
                                                    {payload.document_id, *payload.document_ids}, usage.is_limited(current_user),

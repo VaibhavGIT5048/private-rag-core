@@ -1,6 +1,7 @@
 """Epic 04 T4.1.6 through the real routes: priced and refused before anything is charged, answered in the ordinary question
 flow (claim, reservation, settlement), saved with how it was answered. The model is the fake of the pipeline tests."""
 import json
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -88,12 +89,24 @@ class AnalysisRoutes(Base):
         [row] = self.ledger()
         self.assertGreater(row["reserved_credits"], credits.CEILING)
 
-    def test_a_plan_that_cannot_pay_for_the_whole_run_refuses_before_anything_is_read(self):
-        with patch("APP.analysis.pipeline.estimate", return_value=10 ** 9):
-            r = self.ask()
-        self.assertEqual(r.status_code, 429, r.text)
+    def test_a_run_bigger_than_the_whole_plan_says_so_and_never_promises_a_reset(self):
+        db.set_override(self.member["id"], "credits_per_day", 400, "test", "Free's five hours")
+        app.state.rag_service = service_with({self.doc: invoices(20)}, self.chat)            # 40 pages: about 870 points
+        r = self.ask()
+        self.assertEqual(r.status_code, 413, r.text)
+        self.assertIn("more than your whole 5-hour question allowance", r.json()["detail"])
+        self.assertRegex(r.json()["detail"], r"pages 1 to \d+")
         self.assertEqual(self.chat.calls, [])
-        self.assertEqual([x for x in self.ledger() if x["state"] != "released"], [])
+        self.assertEqual(self.ledger(), [])
+
+    def test_a_run_that_fits_the_plan_but_not_what_is_left_waits_for_the_exact_reset(self):
+        db.set_override(self.member["id"], "credits_per_day", 400, "test", "Free's five hours")
+        spent_at = datetime.now(timezone.utc) - timedelta(hours=1)
+        db.ledger_adjust(self.member["id"], feature="question", units=1, credits=300, reason="test spend", key="earlier", now=spent_at)
+        r = self.ask()
+        self.assertEqual(r.status_code, 429, r.text)
+        self.assertEqual(r.json()["resets_at"], (spent_at + timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        self.assertEqual(self.chat.calls, [])
 
     def test_over_the_page_limit_nothing_is_charged_and_the_reason_is_said(self):
         app.state.rag_service = service_with({self.doc: ["x"] * 101}, self.chat)

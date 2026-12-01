@@ -243,7 +243,7 @@ class TheUploadsPerDay(LimitBase):
         before = self.entries("upload")
         r = self.up(self.cm)
         body = self.refused(r, 429, "uploads_per_day")
-        self.assertRegex(body["detail"], r"^You've reached today's upload limit\. It resets at \d\d:\d\d\.$")
+        self.assertRegex(body["detail"], r"^You've reached today's upload limit\. It resets in( \d+ days?)?( \d+ h)?( \d+ min)?\.$")
         self.assertGreater(body["retry_after_seconds"], 0)
         self.assertIsNotNone(body["resets_at"])
         self.assertEqual(body["plan"], "plus")
