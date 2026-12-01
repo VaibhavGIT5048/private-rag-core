@@ -4,11 +4,13 @@ used to sit inside RAGService, as a module-level function the child can import."
 from __future__ import annotations
 
 import io
+import os
 from pathlib import Path
 
 from langchain_core.documents import Document
 
 from APP.extraction.worker import enabled as enrichment_enabled
+from APP.ops import paid as paid_work
 from APP.parsers import parse_document
 
 
@@ -39,7 +41,8 @@ def _with_attachments(raw_bytes: bytes, documents: list[Document]) -> list[Docum
             continue
         try:
             pieces, _ = _load_one(item.name, item.data)      # never _with_attachments: an attachment's own attachments stay closed
-        except ValueError:
+        except ValueError as exc:
+            _refuse_if_paid_reading_was_refused(exc)
             pieces = []
         except Exception:  # noqa: BLE001 — a broken attachment must not cost the document; it is listed as not read
             unread.append({"name": item.name, "reason": "unreadable"})
@@ -59,6 +62,14 @@ def _with_attachments(raw_bytes: bytes, documents: list[Document]) -> list[Docum
     if unread and documents:
         documents[0].metadata["attachments_unread"] = unread
     return documents
+
+
+def _refuse_if_paid_reading_was_refused(failure: Exception) -> None:
+    """A paid read refused (a kill switch or the budget pause) is the same for an attachment as for an upload (owner, 2026-12-01):
+    the upload fails with that reason, never goes on with the attachment quietly left out."""
+    refused = os.environ.get(paid_work.CHILD_OCR_REFUSED) or paid_work.ocr_refusal()
+    if refused and refused in str(failure):
+        raise ValueError(refused) from failure
 
 
 def _load_one(filename: str, raw_bytes: bytes) -> tuple[list[Document], str]:

@@ -175,6 +175,39 @@ class OnlyTheFilesThatWillBeReadAreUnpacked(unittest.TestCase):
         self.assertLessEqual(len(found), attachments.MAX_LISTED)
 
 
+class PaidReadingOfAttachments(unittest.TestCase):
+    """Owner, 2026-12-01: a scanned or picture attachment is read by paid OCR "the same as a normal upload". When paid OCR is
+    refused (a kill switch or the budget pause), a normal upload fails with that reason: so does one whose attachment needs it."""
+    PAUSE = "Page reading is paused just now."
+
+    def scan_attachment(self):
+        return with_attachments(MAIN, {"scan.png": b"\x89PNG not really a picture"})
+
+    def with_paid_reader(self, behaviour):
+        from APP.parsers import router
+        tiers = router.ROUTING[".png"]
+        for parser in tiers:
+            for name, value in (("is_available", lambda self_=parser: True), ("parse", behaviour)):
+                p = patch.object(parser, name, value); p.start(); self.addCleanup(p.stop)
+
+    def test_refused_paid_reading_refuses_the_upload_with_the_reason(self):
+        from APP.ops import paid
+
+        def refused(raw, filename):
+            paid.mark("ocr")                                            # raises the pause message, as the real readers do
+        self.with_paid_reader(refused)
+        with patch.dict("os.environ", {paid.CHILD_OCR_REFUSED: self.PAUSE}):
+            with self.assertRaisesRegex(ValueError, self.PAUSE):
+                upload.load("bundle.pdf", self.scan_attachment())
+
+    def test_an_attachment_the_reader_just_cannot_read_is_listed_and_the_upload_goes_on(self):
+        def broken(raw, filename):
+            raise RuntimeError("the service could not read this picture")
+        self.with_paid_reader(broken)
+        docs, _ = upload.load("bundle.pdf", self.scan_attachment())
+        self.assertEqual([(u["name"], u["reason"]) for u in docs[0].metadata["attachments_unread"]], [("scan.png", "no_text")])
+
+
 class AttachmentAttacks(unittest.TestCase):
     def test_counting_attachment_pages_never_opens_them_in_the_server_process(self):
         raw = with_attachments(MAIN, {"invoice-2.pdf": INVOICE})
