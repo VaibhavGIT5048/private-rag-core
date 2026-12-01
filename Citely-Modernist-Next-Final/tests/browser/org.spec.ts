@@ -27,9 +27,15 @@ const inOrg = async (page: Page, role: Role, over: any = {}, opts: OrgMockOption
   await expect(orgPage(page, 'library')).toBeVisible();
   return api;
 };
+// Settings lives in the profile menu (decision 8). On a phone the sidebar is closed, so it opens first.
+const openProfileMenu = async (page: Page) => {
+  const toggle = page.locator('.original-mobile-toggle');
+  if (await toggle.isVisible() && await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+  await page.locator('[data-menu="avatar"]').first().click();
+};
 const settings = async (page: Page, view: string) => {
   if (view === 'members') { await page.locator('[data-org-tab="team"]').click(); await expect(orgPage(page, view)).toBeVisible(); return; }   // Members moved to the Team page
-  await page.locator('[data-menu="avatar"]').first().click();await page.locator('[data-org-tab="settings"]').first().click(); await page.locator(`.set-nav [data-org-view="${view}"]`).click(); await expect(orgPage(page, view)).toBeVisible(); };
+  await openProfileMenu(page);await page.locator('[data-org-tab="settings"]').first().click(); await page.locator(`.set-nav [data-org-view="${view}"]`).click(); await expect(orgPage(page, view)).toBeVisible(); };
 
 test.describe('organizations', () => {
   test.beforeEach(async ({page}) => { await signedIn(page); });
@@ -210,9 +216,10 @@ test.describe('organizations', () => {
   test('organization library shares the personal navigation, search, filters and view controls', async ({page}) => {
     await inOrg(page, 'owner');
     const nav = page.getByRole('navigation', {name: 'Sections'});
-    for (const name of ['Overview', 'Library', 'Folders', 'Collections', 'Citations', 'Team', 'Settings']) {
+    for (const name of ['Overview', 'Library', 'Folders', 'Collections', 'Citations', 'Team']) {
       await expect(nav.getByRole('button', {name: new RegExp(name)})).toBeVisible();
     }
+    await expect(nav.getByRole('button', {name: /Settings/})).toHaveCount(0);   // decision 8: Settings is in the profile menu
     const panel = orgPage(page, 'library').getByRole('region', {name: 'Sources'});
     await expect(panel.getByRole('combobox', {name: 'File type'})).toBeVisible();
     await expect(panel.getByRole('combobox', {name: 'Category'})).toBeVisible();
@@ -732,7 +739,7 @@ test.describe('organizations', () => {
     await inOrg(page, 'owner');
     const fits = () => page.evaluate(() => [...document.querySelectorAll('html, .lx-main, .org-page')].every(el => el.scrollWidth <= el.clientWidth + 1));
     expect(await fits()).toBe(true);
-    await page.locator('[data-menu="avatar"]').first().click();await page.locator('[data-org-tab="settings"]').first().click();
+    await openProfileMenu(page);await page.locator('[data-org-tab="settings"]').first().click();
     await page.locator('[data-org-tab="team"]').click();
     await expect(orgPage(page, 'members')).toBeVisible();
     expect(await fits()).toBe(true);
