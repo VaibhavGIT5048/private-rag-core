@@ -44,6 +44,7 @@ const libraryUI=()=>ORG.active?ORG.ui:personalLibraryUI;
 const libraryId=()=>ORG.active?ORG.id:currentSpace;
 const librarySpace=()=>ORG.active?orgSpace():space();
 const params=new URLSearchParams(location.search);
+let workspaceLoaded=false; // Background reads can render before boot restores the incoming address.
 let dark=false,catalog=null,currentSpace=params.get('space')||'org',deskId=params.get('desk'),desk=null,work=null,annotationRecords={},activeDocId=null,currentPage=4,zoom=100,landscape=false,dirty=false,dirtyAnn=new Set(),busy=false,mobilePane='document',highlightTool=false,tempCitations=[],docFilter='all',tabScroll=0,chatScroll=null,guest=null,signedIn=true,draft='',storageVersions=new Map(),askController=null,legacyMessages=[];
 try{dark=(localStorage.getItem('citely-'+theme+'-mode')||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'))==='dark'}catch{}
 // The embedded demo follows the website theme without changing product sessions.
@@ -278,7 +279,7 @@ function newWork(){return {notes:'',members:[directory[0]],invites:[],access:'pr
 // The loader (studio-api.ts) plays until the workspace, and the conversation in the
 // address if any, is on screen underneath; a failure is shown in it, with Retry.
 async function boot(){const loading=window.CitelyAPI.loader?.boot;try{const user=await window.CitelyAPI.init();directory=[{id:user.id,name:user.name,email:user.email,hasName:user.hasName}];const documentsPending=window.CitelyAPI.documents(null);documentsPending.catch(()=>{});const reply=window.CitelyAPI.catalog?await window.CitelyAPI.catalog():{mode:'legacy'};if(reply.mode==='migrating')throw Error('Your folders are being moved to the new version. Reload this page in a moment.');if(reply.mode==='server'){catalogMode='server';catalog=reply.catalog;profileRevision=reply.revision}else{catalog=await readRecord('catalog');if(!catalog){catalog=clone(initialCatalog);try{await saveCatalog()}catch(e){catalog=await readRecord('catalog');if(!catalog)throw e}}}if(window.CitelyAPI.orgs&&!user.hasName&&catalog.profile?.name)directory[0].name=catalog.profile.name;   // an older profile name stands in until the person saves one
- if(!allSpaces().some(w=>w.id===currentSpace))currentSpace=allSpaces()[0].id;await syncDocuments(documentsPending);void refreshUsage();if(deskId)await loadDesk();const wantsOrg=params.get('org');{const v=viewFromUrl();if(v&&v!=='team'&&!wantsOrg)personalLibraryUI.view=v}if(wantsOrg)await orgBoot();render();loading?.ready();if(!wantsOrg)void orgBoot().then(orgShown).then(inviteArrival);else inviteArrival()}catch(e){if(loading){loading.error(e.message,()=>location.reload());return}$('#root').innerHTML=`<div class="boot">${logo()}<span>${esc(e.message)}</span><button class="button" onclick="location.reload()">Retry</button></div>`}}
+ if(!allSpaces().some(w=>w.id===currentSpace))currentSpace=allSpaces()[0].id;await syncDocuments(documentsPending);void refreshUsage();if(deskId)await loadDesk();const wantsOrg=params.get('org');if(wantsOrg)await orgBoot();else restoreLibraryLocation();workspaceLoaded=true;render();loading?.ready();if(!wantsOrg)void orgBoot().then(orgShown).then(inviteArrival);else inviteArrival()}catch(e){if(loading){loading.error(e.message,()=>location.reload());return}$('#root').innerHTML=`<div class="boot">${logo()}<span>${esc(e.message)}</span><button class="button" onclick="location.reload()">Retry</button></div>`}}
 async function loadDesk(){
  // Opening another conversation while this one is still loading must not let
  // this load finish into it: every continuation checks it is still current.
@@ -312,6 +313,7 @@ function render(){if(!catalog||(deskId&&desk&&!work))return;
  const focused=document.activeElement,focusId=focused?.id&&$('#root')?.contains(focused)?focused.id:null;
  const caret=focusId&&typeof focused.selectionStart==='number'?[focused.selectionStart,focused.selectionEnd,focused.scrollTop]:null;
  const viewerFocus=focused?.closest?.('[data-original-host]')?.dataset.documentId;
+ if(workspaceLoaded&&!deskId&&!guest)writeLibraryLocation();
  renderNow();hydrateLogos();
  if(viewerFocus&&document.activeElement===document.body)viewerModule(viewerFocus)?.restoreFocus?.(viewerRoots.get(viewerFocus));
  if(focusId){const el=document.getElementById(focusId);if(el&&el!==document.activeElement&&!el.disabled){el.focus({preventScroll:true});if(caret&&el.setSelectionRange){try{el.setSelectionRange(caret[0],caret[1]);el.scrollTop=caret[2]}catch{}}}}
@@ -390,6 +392,7 @@ function headActionsHTML(){const coll=libraryUI().view==='collections';return `<
 RDAV.initialsOf=n=>initials(n||'');RDAV.current=()=>catalog.profile?.avatar;RDAV.rerender=()=>render();
 let avatarSaves=Promise.resolve();
 RDAV.onChange=cfg=>{catalog.profile={...catalog.profile,avatar:cfg};render();avatarSaves=avatarSaves.then(()=>catalogMode==='server'?window.CitelyAPI.saveProfile({...catalog.profile,avatar:cfg},profileRevision).then(r=>{profileRevision=r.revision},async e=>{toast(e?.message||'The avatar could not be saved. Try again.');try{const fresh=await window.CitelyAPI.catalog();if(fresh.mode==='server'){catalog.profile=fresh.catalog.profile;profileRevision=fresh.revision}}catch(err){toast(err?.message||'Your profile could not be read again. Reload the page.')}render()}):catalogChange(document.createElement('div'),{busyLabel:'Saving…',apply:()=>{},landed:fresh=>JSON.stringify(fresh.profile?.avatar)===JSON.stringify(cfg),server:async()=>{},done:()=>{},showError:m=>toast(m)}))};
+const personalSettingsTabs=['Profile','Appearance','Notifications','Data & privacy','Your exports','Billing'];
 let settingsTab=params.get('export')?'Your exports':'Profile';   // the export email opens Your exports
 if(params.get('export'))personalLibraryUI.view='settings';
 const collections=()=>librarySpace().collections||[];
@@ -420,7 +423,7 @@ function collectionsHTML(){return `<div class="original-content">${cardGridHTML(
 function foldersHTML(){return `<div class="original-content">${cardGridHTML('folder',librarySpace().folders,f=>docsIn(f.id))}</div>`}
 const CITATIONS_PURPOSE='Citations collects every passage you keep from your documents, with its source and page, in one place. Build a reference list, check a claim against its source, and export it for a report or paper.';
 function comingSoonHTML(){return `<div class="original-content"><header class="whead original-workspace-heading"><div><span class="eyebrow">CITATIONS · COMING SOON</span><h1>Citations</h1><p>Keep your sources close to your thinking.</p></div></header><div class="panel"><section class="empty original-empty soon-card"><span class="eglyph">${RD.ico('quote')}</span><span class="tag grey">Soon</span><h3>Citation features are coming soon.</h3><p>${CITATIONS_PURPOSE}</p><p>It is not available yet; it will appear here when it is ready.</p><button class="btn" type="button" data-soon-back>Back to Overview</button></section></div></div>`}
-function settingsHTML(){const profile=catalog.profile||{},tabs=['Profile','Appearance','Notifications','Data & privacy','Your exports','Billing'],name=displayName();
+function settingsHTML(){const profile=catalog.profile||{},tabs=personalSettingsTabs,name=displayName();
  const row=(label,hint,inner)=>`<div class="form-row"><div class="l"><strong>${label}</strong><small>${hint}</small></div>${inner}</div>`;
  const sw=(on,attr,label)=>`<button type="button" class="switch" role="switch" aria-checked="${!!on}" ${attr} aria-label="${label}"></button>`;
  const content=settingsTab==='Profile'?`<div class="panel" style="padding:4px 20px">${row('Avatar','Pick a suggestion or make your own.',RDAV.pickerHTML(profile.avatar,name))}<form id="profile-form" novalidate>${row('Display name','Shown to people in your organizations.',`<div class="field"><div class="inline"><div class="input"><input id="profile-name" maxlength="70" required aria-label="Display name" value="${esc(name)}"></div></div></div>`)}${row('Workspace name','The name of your personal workspace.',`<div class="field"><div class="inline"><div class="input"><input id="profile-workspace" maxlength="70" required aria-label="Workspace name" value="${esc(space().name)}"></div><button class="btn primary" type="submit">Save changes</button></div><p class="form-error" id="profile-error" role="status"></p></div>`)}</form>${row('Email','From how you sign in.',`<div class="inline"><div class="input" style="background:var(--hover)"><input type="email" aria-label="Email" value="${esc(directory[0].email)}" disabled aria-describedby="profile-email-note"></div><span class="ro" id="profile-email-note">${RD.ico('lock','i i-sm')}Can’t be changed here</span></div>`)}</div>`:
@@ -1151,8 +1154,26 @@ function focusLibrarySearch(){
 }
 // #76 A refresh stays on the same page: the library view is kept in the address (replaced, never pushed; Back is the in-page history).
 const URL_VIEWS=['home','overview','folders','collections','citations','team','settings'];
-function viewToUrl(view){try{const u=new URL(location.href);view&&view!=='home'?u.searchParams.set('view',view):u.searchParams.delete('view');history.replaceState(history.state,'',u)}catch{}}
-function viewFromUrl(){const v=new URLSearchParams(location.search).get('view');return URL_VIEWS.includes(v)?v:null}
+function restoreLibraryLocation(){
+ const ui=libraryUI(),v=params.get('view'),section=params.get('section');
+ if(URL_VIEWS.includes(v)&&(v!=='team'||ORG.active))ui.view=v;
+ if(ui.view==='settings'){
+  if(ORG.active&&['general','documents','profile','limits'].includes(section))ORG.view=section;
+  if(!ORG.active&&personalSettingsTabs.includes(section))settingsTab=section;
+ }
+ const w=librarySpace();
+ if(w.folders.some(f=>f.id===params.get('folder')))ui.folderId=params.get('folder');
+ if(collections().some(c=>c.id===params.get('collection')))ui.collectionId=params.get('collection');
+ if(params.get('place')==='recent')ui.filePlace='recent';
+ if(params.get('layout')==='grid')ui.fileView='grid';
+}
+function writeLibraryLocation(){
+ const ui=libraryUI(),u=new URL(location.href);
+ const route={space:currentSpace,org:ORG.active?ORG.id:null,view:ui.view,section:ui.view==='settings'?(ORG.active?ORG.view:settingsTab):null,
+  folder:ui.folderId,collection:ui.collectionId,place:ui.filePlace==='recent'?'recent':null,layout:ui.fileView==='grid'?'grid':null,file:ORG.active?ORG.reading:null};
+ for(const [key,value] of Object.entries(route)){if(value)u.searchParams.set(key,value);else u.searchParams.delete(key)}
+ if(u.href!==location.href)history.replaceState(history.state,'',u);
+}
 function selectLibraryView(view){
  const ui=libraryUI();
  if(view==='team'&&!ORG.active)view='overview';                       // an old way back to a personal Team page
@@ -1163,7 +1184,6 @@ function selectLibraryView(view){
   if(view==='team'){ORG.teamSeen=new Set();const had=JSON.stringify(ORG.members);   // read on every visit (an invitation may have been accepted); the cards greet again
    void orgLoadMembers().then(()=>{if(JSON.stringify(ORG.members)!==had||ORG.memState!=='ready')render()})}                // an unchanged list is not redrawn: a redraw would cut the entrance short
  }
- viewToUrl(view);
  if(matchMedia('(max-width:760px)').matches)sideCollapsed=true;
  render();
 }

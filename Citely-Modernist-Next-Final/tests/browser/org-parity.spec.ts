@@ -63,7 +63,7 @@ test('zoom and page orientation work on the document and are remembered on this 
   expect(await size()).toBeGreaterThan(before);
   await page.locator('.org-desk [data-od-rotate]').click();
   await expect(page.locator('.org-desk [data-od-rotate]')).toHaveAttribute('aria-pressed', 'true');
-  await page.reload(); await expect(page.locator('.lx-shell')).toBeVisible(); await desk(page);
+  await page.reload(); await expect(page.locator('.org-desk .conn')).toHaveAttribute('data-state', 'live');
   await expect(out).toHaveText('110%');
   await expect(page.locator('.org-desk [data-od-rotate]')).toHaveAttribute('aria-pressed', 'true');
   expect(s.wrong).toEqual([]);

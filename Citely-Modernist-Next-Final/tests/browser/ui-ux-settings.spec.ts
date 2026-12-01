@@ -72,3 +72,8 @@ test('saved portrait artwork fills the account card and the long-press picture',
  try { await expect(page.locator('.avatar-peek')).toBeVisible(); } finally { await page.mouse.up(); }
  await fits(page.locator('.avatar-peek .rd-avatar'), 240);
 });
+
+test('refresh keeps the personal settings section',async({page})=>{
+ await open(page);await toSettings(page);await page.locator('[data-settings-tab="Appearance"]').click();
+ await page.reload();await expect(page.locator('[data-settings-tab="Appearance"]')).toHaveAttribute('aria-selected','true');
+});

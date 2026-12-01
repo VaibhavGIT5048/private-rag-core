@@ -109,7 +109,14 @@ async function orgBoot(){
   await orgLoad();
   const want=new URLSearchParams(location.search).get('org');
   if(!want)return;
-  if(ORG.list.some(o=>o.id===want)){await orgEnter(want);const v=viewFromUrl();if(v&&v!=='home')selectLibraryView(v)}   // #76
+  if(ORG.list.some(o=>o.id===want)){
+    await orgEnter(want);
+    if(ORG.id!==want||orgSuspended())return;
+    restoreLibraryLocation();
+    if(ORG.ui.view==='team')selectLibraryView('team');
+    const file=params.get('file');
+    if(file)await orgOpen(file); // orgOpen also verifies current workspace membership of the file.
+  }
   else if(!ORG.failed){orgSetUrl(null);toast('That organization is no longer available to you.')}
 }
 // A page change the person asked for: the Citely loader over the work, the new page drawn behind it, then the loader lifts.

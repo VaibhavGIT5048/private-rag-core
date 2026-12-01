@@ -120,3 +120,16 @@ test('Documents uses aligned columns and keeps each file readable on mobile', as
   await expect(row.locator('[data-org-delete]')).toBeVisible();
   expect(await row.evaluate(e => e.scrollWidth <= e.clientWidth)).toBe(true);
 });
+
+test('refresh restores the organization settings tab and switching to personal clears it', async ({page}) => {
+  await signedIn(page); await openGeneral(page, 'owner');
+  await page.locator('[data-org-view="documents"]').click();
+  await page.reload();
+  await expect(page.locator('[data-org-page="documents"]')).toBeVisible();
+  await page.locator('[data-menu="ws"]').click();
+  await page.locator('[data-switch="org"]').click();
+  await expect(page.locator('#file-search')).toBeVisible();
+  await page.reload();
+  await expect(page.locator('#file-search')).toBeVisible();
+  await expect(page.locator('.org-mode')).toHaveCount(0);
+});
