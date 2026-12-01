@@ -98,6 +98,16 @@ def _overlap_ratio(a: SourceChunk, b: SourceChunk) -> float:
     return intersection / shortest if shortest > 0 else 0.0
 
 
+def same_reference(a: SourceChunk, b: SourceChunk) -> bool:
+    """Epic 04 T4.2.1: two citations are one reference when their passages overlap in the same document version and page.
+    Passages that only touch stay separate, so a qualification right next to a claim keeps its own number. The browser uses the
+    same rule (citationReferences in public/citely.js)."""
+    ranged = all(isinstance(x, int) for x in (a.page_char_start, a.page_char_end, b.page_char_start, b.page_char_end))
+    return (ranged and a.document_id == b.document_id and str(a.page) == str(b.page)
+            and (a.extraction_version or '') == (b.extraction_version or '') and a.offset_unit == b.offset_unit
+            and a.page_char_start < b.page_char_end and b.page_char_start < a.page_char_end)
+
+
 def merge_overlapping_citations(sources: list[SourceChunk]) -> list[SourceChunk]:
     """Collapse substantially duplicate candidates without growing their ranges.
 
@@ -945,7 +955,8 @@ class RAGService:
                 page_number = None
             page = pages_by_document[ident].get(page_number)
             source = source_for(doc, score, page, quote)
-            existing = next((s for s in sources if s.citation_id == source.citation_id), None)
+            # One reference per overlapping passage (T4.2.1); each claim keeps the number of the reference that supports it.
+            existing = next((s for s in sources if s.citation_id == source.citation_id or same_reference(s, source)), None)
             if existing is None:
                 sources.append(source)
             number = sources.index(existing or source) + 1
