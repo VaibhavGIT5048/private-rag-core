@@ -11,6 +11,7 @@ import unittest
 from datetime import datetime, timezone
 from unittest.mock import patch
 
+from tests.test_rls import small_limits
 from APP import db
 from APP.accounts import allowance, usage
 from APP.ai import credits, gateway, meter
@@ -32,6 +33,7 @@ def answer(text="The price is 10 [1]"):
 class Metering(Base):
     def setUp(self):
         super().setUp()
+        small_limits(self)
         usage.save_settings(LIMITS)                     # the old per-account counter stays on until the cut-over, but is not what these test
         self.member = self.user("member@example.org")
         self.doc = db.create_document(self.member["id"], "a.pdf")

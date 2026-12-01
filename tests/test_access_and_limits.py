@@ -15,6 +15,7 @@ from unittest.mock import Mock, patch
 from fastapi.testclient import TestClient
 
 import APP.rag  # noqa: F401 — import order the app uses
+from tests.test_rls import small_limits
 from APP.accounts import access_control as ac
 from APP import db
 from APP.accounts import allowance, usage
@@ -305,6 +306,7 @@ class UsageLimitsTest(Isolated):
 
     def setUp(self):
         super().setUp()
+        small_limits(self)                                # counted against the small test plan (tests/test_rls.py)
         self.user = db.get_user_by_id(db.create_user("judge@example.org", email_verified=True))
 
     def spend(self, user=None, feature="question", *, now=None):
@@ -401,6 +403,7 @@ class UsageApiTest(Isolated):
 
     def setUp(self):
         super().setUp()
+        small_limits(self)                                # counted against the small test plan (tests/test_rls.py)
         self.user = db.get_user_by_id(db.create_user("judge@example.org", email_verified=True))
         from APP.schemas import QueryResponse
         self.service = Mock()

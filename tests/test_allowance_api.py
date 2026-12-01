@@ -10,7 +10,7 @@ from APP.accounts import allowance, entitlements
 from tests.test_org_routes import RouteBase
 from tests.test_query_metering import Metering
 from tests.test_rate_limits import add_team
-from tests.test_rls import Rls, needs_server
+from tests.test_rls import Rls, needs_server, small_limits
 
 UTC = timezone.utc
 NOW = datetime(2026, 11, 21, 12, 0, 0, tzinfo=UTC)          # Saturday; the day began 2026-11-20T18:30Z, the week 2026-11-15T18:30Z
@@ -24,6 +24,10 @@ def spend(workspace, points, *, now, key):
 
 @needs_server
 class TheNumbers(Rls):
+    def setUp(self):
+        super().setUp()
+        small_limits(self)
+
     def snap(self, workspace=None, now=NOW):
         with db.as_personal(self.a):
             return allowance.snapshot(workspace or self.a, now)
@@ -186,6 +190,10 @@ class TheRoute(Metering):
 
 
 class OrganizationMeters(RouteBase):
+    def setUp(self):
+        super().setUp()
+        small_limits(self)
+
     def test_member_windows_and_shared_total_follow_active_member_count(self):
         org = self.make_org()
         members = [self.person(i) for i in range(1, 5)]

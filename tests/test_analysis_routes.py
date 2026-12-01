@@ -89,6 +89,24 @@ class AnalysisRoutes(Base):
         [row] = self.ledger()
         self.assertGreater(row["reserved_credits"], credits.CEILING)
 
+    def test_the_meter_moves_by_exactly_what_a_calculation_cost_on_the_real_free_plan(self):
+        for key in ("credits_per_day", "credits_per_week"):                 # Free's own 4,000 / 10,000 (owner, 2026-12-01)
+            db.clear_override(self.member["id"], key, "test", "the real plan")
+        app.state.rag_service = service_with({self.doc: invoices(10)}, self.chat)
+        r = self.ask()
+        self.assertEqual(r.status_code, 200, r.text)
+        with db._connect() as conn:
+            db._service_in(conn)
+            charged, created = conn.execute("SELECT charged_credits, created_at FROM ledger_entries WHERE user_id = ? AND feature = 'question'",
+                                            (self.member["id"],)).fetchone()
+        self.assertGreater(charged, 0)
+        meters = self.client.get("/workspace/allowance", headers=self.headers(self.member)).json()["questions"]
+        self.assertEqual(meters["five_hour"], {"used_percent": 100 * charged // 4000,
+                                               "resets_at": (created + timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M:%SZ")})
+        self.assertEqual(meters["week"]["used_percent"], 100 * charged // 10_000)
+        self.assertEqual(meters["day"], meters["five_hour"])                # older tabs read the same meter
+        self.assertGreater(meters["five_hour"]["used_percent"], 0, "the run moved the meter")
+
     def test_a_run_bigger_than_the_whole_plan_says_so_and_never_promises_a_reset(self):
         db.set_override(self.member["id"], "credits_per_day", 400, "test", "Free's five hours")
         app.state.rag_service = service_with({self.doc: invoices(20)}, self.chat)            # 40 pages: about 870 points

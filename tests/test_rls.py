@@ -13,6 +13,22 @@ URL = os.getenv("CITELY_TEST_PG_URL")
 needs_server = unittest.skipUnless(URL, "set CITELY_TEST_PG_URL to run the PostgreSQL tests")
 
 
+def small_limits(case, five_hours=400, week=800, pool=1000):
+    """Tests of how limits are counted use small round numbers (the Free plan before 2026-12-01: 400 points per five hours, 800 a
+    week, a 1,000-point shared pool with 500 for one person), so a handful of questions fills them. The real plan values have their
+    own test (tests/test_free_limits.py). Call after the database is set up."""
+    import json
+    from APP.accounts import allowance
+    with db._connect(owner=True) as conn:
+        for plan in ("free", "organization"):
+            for key, value in (("credits_per_day", five_hours), ("credits_per_week", week)):
+                conn.execute("UPDATE entitlements SET value = ? WHERE scope_kind = 'plan' AND scope_id = ? AND key = ?",
+                             (json.dumps(value), plan, key))
+    p = patch.dict(allowance.SITE_DAILY_LIMITS, {"question": pool})
+    p.start()
+    case.addCleanup(p.stop)
+
+
 class Rls(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()

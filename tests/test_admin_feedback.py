@@ -8,6 +8,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
+from tests.test_rls import small_limits
 from APP import auth, db
 from APP.accounts import allowance, usage
 from APP.ai import gateway, meter
@@ -217,6 +218,10 @@ class UnansweredAndResetTest(Base):
 
 
 class SharedDailyResetTest(Base):
+    def setUp(self):
+        super().setUp()
+        small_limits(self)
+
     LIMITS = {"enabled": True, "uploads": 3, "questions": 5, "period": "total", "daily_uploads": 100,
               "daily_questions": 10, "max_upload_mb": 10, "max_pages": 200}
 

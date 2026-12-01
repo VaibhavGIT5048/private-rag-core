@@ -1052,16 +1052,18 @@ def _seed_plans(conn) -> None:
 
 
 def _seed_pilot_limits(conn) -> None:
-    from APP.ai import azure_cost
+    """Free's and Organization's question limits as PLANS says (owner, 2026-12-01: 4,000 per five hours, 10,000 a week, on every
+    environment; the Azure pilot no longer has its own). Only a value the system itself set is moved: an admin's edit stays."""
+    from APP.accounts import entitlements
 
-    policy = azure_cost.configured()
-    for key, base, pilot in (("credits_per_day", 400, 800), ("credits_per_week", 800, 2400)):
-        value = pilot if policy else base
-        marker = "system:azure-pilot" if policy else "system:seed"
-        conn.execute("UPDATE entitlements SET value = ?, set_by = ?, set_at = ? "
-                     "WHERE scope_kind = 'plan' AND scope_id = 'free' AND key = ? "
-                     "AND set_by IN ('system:seed', 'system:azure-pilot') AND value <> ?",
-                     (json.dumps(value), marker, _now(), key, json.dumps(value)))
+    plans = {plan_id: values for plan_id, _, _, _, values in entitlements.PLANS}
+    for plan_id in FREE_TIER_PLANS:
+        for key in ("credits_per_day", "credits_per_week"):
+            value = json.dumps(plans[plan_id][key])
+            conn.execute("UPDATE entitlements SET value = ?, set_by = 'system:seed', set_at = ? "
+                         "WHERE scope_kind = 'plan' AND scope_id = ? AND key = ? "
+                         "AND set_by IN ('system:seed', 'system:azure-pilot') AND value <> ?",
+                         (value, _now(), plan_id, key, value))
 
 
 def _backfill_workspace_plans(conn) -> None:

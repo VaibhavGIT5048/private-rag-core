@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from APP import db
 from APP.accounts import allowance
-from tests.test_rls import Rls, needs_server
+from tests.test_rls import Rls, needs_server, small_limits
 
 UTC = timezone.utc
 # Saturday 21 Nov 2026, 12:00 UTC = 17:30 in Asia/Kolkata (UTC+5:30, no daylight saving)
@@ -56,6 +56,10 @@ class TheWindows(unittest.TestCase):
 
 
 class Allowance(Rls):
+    def setUp(self):
+        super().setUp()
+        small_limits(self)
+
     def reserve(self, request_id, *, credits=100, units=1, workspace=None, feature="question", now=NOW, ttl=600, limits=None,
                 min_credits=None):
         ws = workspace or self.a

@@ -9,6 +9,7 @@ import threading
 import unittest
 from datetime import datetime, timedelta, timezone
 
+from tests.test_rls import small_limits
 from APP import db
 from APP.accounts import allowance, entitlements
 from tests.test_admin import ADMIN, Base
@@ -38,6 +39,7 @@ def put_ledger(workspace_id, feature, credits, *, input_tokens=0, output_tokens=
 class AdminPlansBase(Base):
     def setUp(self):
         super().setUp()
+        small_limits(self)                                # the edits below start from 400 / 800
         self.admin = self.user(ADMIN)
         self.member = self.user("member@example.org")
         self.h = self.headers(self.admin)

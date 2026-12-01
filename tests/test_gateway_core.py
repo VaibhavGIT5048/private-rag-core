@@ -10,7 +10,7 @@ from unittest.mock import patch
 from APP import db
 from APP.accounts import allowance
 from APP.ai import credits, gateway
-from tests.test_rls import Rls, needs_server
+from tests.test_rls import Rls, needs_server, small_limits
 
 UTC = timezone.utc
 # Saturday 21 Nov 2026, 12:00 UTC = 17:30 in Asia/Kolkata
@@ -84,6 +84,10 @@ class TheWorkspaceStateRead(Rls):
 
 @needs_server
 class TheGateway(Rls):
+    def setUp(self):
+        super().setUp()
+        small_limits(self)
+
     def ctx(self, request_id="r1", *, seq=0, workspace=None):
         return gateway.Context(workspace_id=workspace or self.a, user_id=self.a, request_id=request_id, call_seq=seq)
 

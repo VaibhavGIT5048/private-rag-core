@@ -22,17 +22,12 @@ SHORT_CREDIT_PLAN_KEY = "credits_per_day"
 CREDIT_RESET = {FIVE_HOUR_CREDIT_LIMIT: "five_hour_reset", "credits_per_week": "week_reset"}
 LEGACY_QUESTION_POINTS = 100
 MAX_UNANSWERED_REFUNDS = 5
-SITE_DAILY_LIMITS = {"question": 1000, "upload": 10}
+SITE_DAILY_LIMITS = {"question": 20_000, "upload": 10}     # owner, 2026-12-01: 20,000 points a day for everyone, 10,000 for one
 
 
 def pool_limits(feature: str) -> tuple[int, int] | None:
     from APP.accounts.usage import ACCOUNT_DAY_SHARE_PERCENT
 
-    if feature == "question":
-        from APP.ai import azure_cost
-
-        if azure_cost.configured() is not None:
-            return 4000, 800
     limit = SITE_DAILY_LIMITS.get(feature)
     return None if limit is None else (limit, max(1, limit * ACCOUNT_DAY_SHARE_PERCENT // 100))
 

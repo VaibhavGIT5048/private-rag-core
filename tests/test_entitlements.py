@@ -22,7 +22,7 @@ CASE_A = {
     # Free has no per-day upload limit (the held cap of 10 is the limit), Free storage is 100 MB.
     "free": {"uploads": 10, "pages_held": 300, "max_upload_mb": 10, "max_pages_per_document": 30,
              "questions_per_document": 10, "questions_per_hour": 20, "storage_mb": 100,
-             "members": 1, "max_concurrent_ai": 1, "credits_per_day": 400, "credits_per_week": 800},
+             "members": 1, "max_concurrent_ai": 1, "credits_per_day": 4000, "credits_per_week": 10_000},
     "plus": {"uploads": 50, "pages_held": 3000, "max_upload_mb": 25, "max_pages_per_document": 100,
              "questions_per_document": 50, "questions_per_hour": 60, "uploads_per_day": 10, "storage_mb": 1024,
              "members": 1, "max_concurrent_ai": 2, "credits_per_day": 1000, "credits_per_week": 3500},
