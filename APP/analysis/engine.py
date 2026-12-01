@@ -18,6 +18,8 @@ MAX_DIGITS = 24
 OPERATIONS = ("sum", "count", "average", "min", "max")
 _SYMBOLS = {"₹": "INR", "$": "USD", "€": "EUR", "£": "GBP", "¥": "JPY"}
 _CODES = ("INR", "USD", "EUR", "GBP", "JPY", "AUD", "CAD", "CHF", "CNY", "SGD", "AED", "NZD", "HKD", "SEK", "NOK", "DKK", "ZAR")
+# Currencies written with commas between thousands, so "INR 7,042" is seven thousand. A euro or an unmarked amount stays ambiguous.
+_COMMA_GROUPING = frozenset(("INR", "USD", "GBP", "JPY", "AUD", "CAD", "SGD", "HKD", "NZD", "CNY", "AED"))
 _CURRENCY = re.compile(r"(?<![A-Za-z])(?:" + "|".join(_CODES) + r")(?![A-Za-z])|Rs\.?(?![A-Za-z])|[₹$€£¥]")
 _NUMBER = re.compile(r"\d[\d.,  ]*\d|\d")
 _DATE_FORMATS = ("%d %b %Y", "%d %B %Y", "%Y-%m-%d", "%b %d, %Y", "%B %d, %Y", "%d-%b-%Y")
@@ -34,7 +36,8 @@ class Amount:
     problem: str | None
 
 
-def parse_amount(raw: str) -> Amount:
+def parse_amount(raw: str, currency: str | None = None) -> Amount:
+    """`currency` is the record's own stated currency, used when the amount itself names none."""
     text = (raw or "").strip()
     if not text:
         return Amount(None, None, "empty")
@@ -53,13 +56,14 @@ def parse_amount(raw: str) -> Amount:
     negative = leftover.strip().startswith("-") or (text.startswith("(") and text.endswith(")"))
     if re.sub(r"[\s()\-.:]", "", leftover):
         return Amount(None, None, "not_a_number")
-    number, problem = _read_number(tokens[0].replace(" ", " ").replace(" ", ""))
+    known = found[0] if found else currency
+    number, problem = _read_number(tokens[0].replace('\u00a0', ' ').replace(' ', ''), known in _COMMA_GROUPING)
     if problem:
         return Amount(None, None, problem)
-    return Amount(-number if negative else number, found[0] if found else None, None)
+    return Amount(-number if negative else number, known, None)
 
 
-def _read_number(token: str) -> tuple[Decimal | None, str | None]:
+def _read_number(token: str, commas_group: bool = False) -> tuple[Decimal | None, str | None]:
     if len(re.sub(r"\D", "", token)) > MAX_DIGITS:
         return None, "too_large"
     dots, commas = token.count("."), token.count(",")
@@ -72,7 +76,7 @@ def _read_number(token: str) -> tuple[Decimal | None, str | None]:
         token = whole.replace(group_sep, "") + "." + fraction
     elif commas:
         whole, _, fraction = token.rpartition(",")
-        if commas == 1 and len(fraction) == 3:
+        if commas == 1 and len(fraction) == 3 and not commas_group:
             return None, "ambiguous_separator"                      # 1,234 is a thousand in one country and 1.234 in another
         if commas == 1 and len(fraction) in (1, 2):
             token = whole + "." + fraction
@@ -138,6 +142,8 @@ def _text(value: dict) -> str:
 def _check_plan(records: list, plan: dict) -> None:
     if len(records) > MAX_RECORDS:
         raise PlanError(f"At most {MAX_RECORDS} records can be calculated at once.")
+    for rule in plan.get("filters") or []:
+        _check_filter(rule)
     operations = plan.get("operations") or []
     if not operations:
         raise PlanError("No calculation was asked for.")
@@ -152,6 +158,30 @@ def _check_plan(records: list, plan: dict) -> None:
                     raise InvalidOperation
             except InvalidOperation:
                 raise PlanError(f"The rate for {currency} is not a positive number.") from None
+
+
+def _record_currency(fields: dict) -> str | None:
+    value = fields.get("currency")
+    if not value or not value.get("_verified"):
+        return None
+    found = {_SYMBOLS.get(m, "INR" if m.startswith("Rs") else m) for m in _CURRENCY.findall(value["raw"])}
+    return found.pop() if len(found) == 1 else None
+
+
+def _check_filter(rule) -> None:
+    try:
+        if "pages" in rule:
+            low, high = rule["pages"]
+            if type(low) is not int or type(high) is not int:
+                raise ValueError
+            return
+        if not isinstance(rule["field"], str) or not ({"equals", "from", "to"} & set(rule)):
+            raise ValueError
+        for edge in ("from", "to"):
+            if edge in rule:
+                date.fromisoformat(rule[edge])
+    except (KeyError, TypeError, ValueError):
+        raise PlanError("A filter could not be understood.") from None
 
 
 def _matches(record: dict, filters: list) -> bool | None:
@@ -208,7 +238,7 @@ def compute(records: list[dict], plan: dict, pages: dict[int, str], unread: dict
     # One record per key (T4.1.6.3): the same invoice seen twice is counted once; one key with different amounts is a conflict.
     money_fields = sorted({op["field"] for op in plan["operations"] if op.get("field")})
     def amounts(row):
-        return tuple(parse_amount(row["fields"][f]["raw"]).number if f in row["fields"] else None for f in money_fields)
+        return tuple(parse_amount(row["fields"][f]["raw"], _record_currency(row["fields"])).number if f in row["fields"] else None for f in money_fields)
     keys = plan.get("key_fields") or []
     groups = defaultdict(list)
     for row in kept:
@@ -232,7 +262,7 @@ def compute(records: list[dict], plan: dict, pages: dict[int, str], unread: dict
     for row in unique:
         parts = [row["fields"].get(k) for k in ("subtotal", "tax", "total")]
         if all(p and p["_verified"] for p in parts):
-            sub, tax, total = (parse_amount(p["raw"]) for p in parts)
+            sub, tax, total = (parse_amount(p["raw"], _record_currency(row["fields"])) for p in parts)
             if None not in (sub.number, tax.number, total.number) and len({sub.currency, tax.currency, total.currency} - {None}) <= 1 \
                     and sub.number + tax.number != total.number:
                 note("total_mismatch", f"Subtotal {sub.number} + tax {tax.number} is not the stated total {total.number}.",
@@ -249,7 +279,7 @@ def compute(records: list[dict], plan: dict, pages: dict[int, str], unread: dict
         for row in unique:
             value = row["fields"].get(field)
             reason = "missing" if value is None else "unverified" if not value["_verified"] else None
-            amount = None if reason else parse_amount(value["raw"])
+            amount = None if reason else parse_amount(value["raw"], _record_currency(row["fields"]))
             if amount is not None and amount.problem:
                 reason = "unreadable"
             if reason:
@@ -271,7 +301,9 @@ def compute(records: list[dict], plan: dict, pages: dict[int, str], unread: dict
         if target and op["op"] == "sum":
             rates = {k: Decimal(str(v)) for k, v in (op.get("rates") or {}).items()}
             needed = sorted({c for _, c in buckets if c not in (target, None) and c not in rates})
-            if needed:
+            if any(c is None for _, c in buckets):
+                note("unknown_currency", "Some amounts name no currency, so they cannot be converted or added to another currency.", field=field)
+            elif needed:
                 note("rate_needed", f"Give the rate for {', '.join(needed)} to {target} to add them together. No rate is assumed.", field=field)
             else:
                 computations.append(_convert(field, target, rates, [i for (_, c), items in buckets.items() for i in items

@@ -155,6 +155,34 @@ class Computing(unittest.TestCase):
             e.compute(self.records() * 1000, {"operations": [{"op": "count"}], "filters": [], "key_fields": []}, PAGES)   # over the record cap
 
 
+class Guards(unittest.TestCase):
+    def test_a_comma_before_three_digits_is_thousands_when_the_currency_groups_with_commas(self):
+        for raw, number in (("INR 7,042", "7042"), ("₹1,180", "1180"), ("$1,234", "1234")):
+            with self.subTest(raw=raw):
+                self.assertEqual(e.parse_amount(raw).number, Decimal(number))
+        for raw in ("1,234", "€1,234"):
+            with self.subTest(raw=raw):
+                self.assertEqual(e.parse_amount(raw).problem, "ambiguous_separator")
+
+    def test_a_bare_number_takes_its_records_stated_currency(self):
+        pages = {1: "Currency: INR\nInvoice A-1\nTotal 7,042"}
+        rec = {"fields": {"currency": {"raw": "INR", "page": 1}, "invoice_number": {"raw": "A-1", "page": 1}, "total": {"raw": "7,042", "page": 1}}, "pages": [1]}
+        result = e.compute([rec], {"operations": [{"op": "sum", "field": "total"}], "filters": [], "key_fields": ["invoice_number"]}, pages)
+        self.assertEqual([(c["currency"], c["value"]) for c in result["computations"]], [("INR", "7042")])
+
+    def test_a_number_with_no_known_currency_is_never_added_into_a_conversion(self):
+        pages = {1: "Total USD 10.00", 2: "Total 5.00"}
+        recs = [{"fields": {"total": {"raw": "USD 10.00", "page": 1}}, "pages": [1]}, {"fields": {"total": {"raw": "5.00", "page": 2}}, "pages": [2]}]
+        result = e.compute(recs, {"operations": [{"op": "sum", "field": "total", "convert_to": "INR", "rates": {"USD": "84"}}], "filters": [], "key_fields": []}, pages)
+        self.assertNotIn("INR", {c.get("converted_to") for c in result["computations"]})
+        self.assertIn("unknown_currency", {w["code"] for w in result["warnings"]})
+
+    def test_a_broken_filter_is_a_plan_error_not_a_crash(self):
+        for rule in ({"field": "date", "from": "Nov 5"}, {"pages": ["a", 2]}, {"pages": [1]}, {"field": 5, "equals": "x"}):
+            with self.subTest(rule=rule), self.assertRaises(e.PlanError):
+                e.compute([], {"operations": [{"op": "count"}], "filters": [rule], "key_fields": []}, {1: "x"})
+
+
 class Coverage(unittest.TestCase):
     def test_a_page_that_yielded_nothing_is_listed_and_unread_pages_make_the_result_partial(self):
         records = [invoice(1, "LMT-001", "Lucerne Office Services", "01 Nov 2026", "INR 35,162.25")]
