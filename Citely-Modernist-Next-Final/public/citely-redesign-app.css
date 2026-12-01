@@ -500,3 +500,15 @@ body.lx-dragging-docs .rd [data-drop-folder],body.lx-dragging-docs .rd .lx-folde
 .rd.org-desk .canvas .org-mine{background:color-mix(in srgb,var(--accent) 22%,transparent)}
 .rd.org-desk .orig-note{display:flex;gap:6px;align-items:center;margin:0 0 var(--s3);font-size:12.5px;color:var(--muted)}
 .rd.org-desk .canvas:has(.orig-note){flex-direction:column;align-items:center}
+
+/* #66 Organization desk, as the personal one. Zoom row in the document bar: [-] 28 | VALUE 44 | [+] 28 | ORIENTATION 28. */
+.rd.org-desk .od-zoom{display:inline-flex;align-items:center;gap:4px}
+.rd.org-desk .od-zoom output{min-width:44px;text-align:center;font-size:12.5px;font-weight:600;font-variant-numeric:tabular-nums;color:var(--muted)}
+.rd.org-desk .od-zoom [aria-pressed=true]{background:var(--hover);color:var(--text)}
+.rd.org-desk .canvas .pgtext{font-size:calc(13px * var(--od-zoom,1))}
+.rd.org-desk .od-kept p{margin:0;font-size:13px;line-height:1.5;overflow-wrap:anywhere}
+.rd.org-desk .od-kept .actions{display:flex;gap:12px}
+#modal .od-account{display:grid;gap:var(--s2)}
+#modal .od-account-who{display:flex;gap:10px;align-items:center;padding-bottom:var(--s2);border-bottom:1px solid var(--rule)}
+#modal .od-account-who strong,#modal .od-account-who small{display:block}
+#modal .od-account-item{justify-content:flex-start;gap:8px}

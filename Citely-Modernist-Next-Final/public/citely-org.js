@@ -149,7 +149,8 @@ function orgMainHTML(){
   if(ORG.reading)return orgReaderHTML();
   if(view==='team')return orgTeamHTML();
   if(view==='settings')return orgSettingsHTML();
-  if(view==='citations')return comingSoonHTML(view);
+  // #66 kept citations come from the group chat, which editors and the owner use
+  if(view==='citations')return curOrg().role==='reader'?'<div class="cites"><div class="cites-empty"><h3>No citations here</h3><p>Kept citations come from the group chat, which editors and the owner use.</p></div></div>':citationsPageHTML();
   if(ORG.libState==='failed')return `<section class="org-page" data-org-page="library"><div class="org-failed" role="alert"><p>The library could not be loaded.</p><button class="button" data-org-retry>Try again</button></div></section>`;
   if(ORG.libState==='loading')return '<p class="org-muted" role="status">Loading library…</p>';
   const page=view==='home'?'library':view;
@@ -414,6 +415,7 @@ async function orgDecline(id){
     catch(e){orgFail(e)}});
 }
 async function orgOpen(id){
+  citesView.status='idle';   // kept citations can change on the desk: the page reads them again next time
   if(!ORG.lib?.some(d=>d.id===id))return;
   const ui=ORG.ui,view={id};
   noteOpened(id);ORG.reading=id;ORG.readText=null;ORG.readerRequest=view;

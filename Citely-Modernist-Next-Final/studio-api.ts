@@ -121,6 +121,13 @@ const bridge = {
   removeLogo: (id: string) => trackWrite(api.deleteOrgLogo(id)),
   logo: (id: string, signal?: AbortSignal) => api.fetchOrgLogo(id, signal),
   invitationLogo: (invitationId: string, signal?: AbortSignal) => api.fetchInvitationLogo(invitationId, signal),
+  citations: {
+   list: (orgId: string) => api.orgKeptCitations(orgId),
+   keep: (orgId: string, docId: string, messageId: string, sources: number[]) => trackWrite(api.orgKeepCitations(orgId, docId, messageId, sources)),
+   remove: (orgId: string, id: string) => trackWrite(api.orgDropCitation(orgId, id)),
+   reference: (orgId: string, docId: string) => api.orgReference(orgId, docId),
+   saveReference: (orgId: string, docId: string, value: Record<string, string>, revision: number) => trackWrite(api.orgSaveReference(orgId, docId, value, revision)),
+  },
   chat: {
    history: (orgId: string, docId: string, after?: number, signal?: AbortSignal) => api.orgChatHistory(orgId, docId, after, signal),
    post: (orgId: string, docId: string, clientMessageId: string, body: string) => trackWrite(api.orgPostMessage(orgId, docId, clientMessageId, body)),

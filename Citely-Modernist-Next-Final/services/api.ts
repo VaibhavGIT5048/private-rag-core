@@ -846,6 +846,14 @@ export const orgReactMessage = (orgId: string, docId: string, messageId: string,
   orgCall<{ message_id: string; reactions: ChatReaction[] }>(on ? 'PUT' : 'DELETE', doc(orgId, docId) + '/chat/messages/' + encodeURIComponent(messageId) + '/reactions/' + encodeURIComponent(emoji))
 export const orgRetryAnswer = (orgId: string, docId: string, messageId: string) =>
   orgCall<{ reply: OrgChatMessage | null }>('POST', doc(orgId, docId) + '/chat/messages/' + encodeURIComponent(messageId) + '/retry')
+/** #66 Kept citations on the organization desk: the member's own. The server copies the quote from its stored answer. */
+export type OrgKeptCitation = { id: string; document_id: string; kind: 'citation'; citation_id: string | null; page_number: number; quote: string; page_char_start: number | null; page_char_end: number | null; extraction_version: string; anchor: Record<string, unknown> | null; created_at: string }
+export type OrgReference = { reference: Record<string, string>; revision: number }
+export const orgKeptCitations = (orgId: string) => orgCall<{ citations: OrgKeptCitation[] }>('GET', org(orgId) + '/citations')
+export const orgKeepCitations = (orgId: string, docId: string, messageId: string, sources: number[]) => orgCall<{ added: number; already: number }>('POST', doc(orgId, docId) + '/citations', { message_id: messageId, sources })
+export const orgDropCitation = (orgId: string, id: string) => orgCall<{ deleted: boolean }>('DELETE', org(orgId) + '/citations/' + encodeURIComponent(id))
+export const orgReference = (orgId: string, docId: string) => orgCall<OrgReference>('GET', doc(orgId, docId) + '/reference')
+export const orgSaveReference = (orgId: string, docId: string, value: Record<string, string>, expectedRevision: number) => orgCall<OrgReference>('PUT', doc(orgId, docId) + '/reference', { ...value, expected_revision: expectedRevision })
 export const orgLiveTicket = (orgId: string, docId: string) => orgCall<{ ticket: string; expires_in: number }>('POST', doc(orgId, docId) + '/live-ticket')
 export const orgNotes = (orgId: string, docId: string, signal?: AbortSignal) => orgCall<{ notes: OrgNote[] }>('GET', doc(orgId, docId) + '/notes', undefined, signal)
 export const orgNoteRevisions = (orgId: string, docId: string, noteId: string) => orgCall<{ revisions: OrgNote[] }>('GET', doc(orgId, docId) + '/notes/' + encodeURIComponent(noteId) + '/revisions')

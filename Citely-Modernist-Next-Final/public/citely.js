@@ -353,14 +353,14 @@ function libraryHTML(){const org=ORG.active,o=curOrg()||{name:'Organization',rol
  // Team is where the people are: in an organization it opens the Team page.
  const tabOn=v=>ui.view===v;
  const showNav=!org||!orgSuspended(),inPageNav=org&&sideCollapsed&&showNav;
- const tabs=`<nav class="nav lx-tabs${org?" org-tabs":""}" aria-label="Sections">${nav.filter(([v])=>v!=='settings').map(([v,n,i])=>`<button data-view="${v}" ${org?`data-org-tab="${v==='home'?'library':v}"`:''} class="lx-tab ${tabOn(v)?'active':''}" ${tabOn(v)?'aria-current="page"':''}>${RD.ico(i)}<span>${n}</span>${v==='home'?`<span class="n">${org?(ORG.lib||[]).length:w.docs.length}</span>`:v==='citations'&&org?'<span class="soon lx-soon">Soon</span>':''}</button>`).join('')}</nav>`;
+ const tabs=`<nav class="nav lx-tabs${org?" org-tabs":""}" aria-label="Sections">${nav.filter(([v])=>v!=='settings').map(([v,n,i])=>`<button data-view="${v}" ${org?`data-org-tab="${v==='home'?'library':v}"`:''} class="lx-tab ${tabOn(v)?'active':''}" ${tabOn(v)?'aria-current="page"':''}>${RD.ico(i)}<span>${n}</span>${v==='home'?`<span class="n">${org?(ORG.lib||[]).length:w.docs.length}</span>`:''}</button>`).join('')}</nav>`;
  const folderLinks=`<div class="lx-folders" data-key="folders"><span class="side-label lx-side-head">Folders</span>${w.folders.length?[...w.folders].sort((a,b)=>a.name.localeCompare(b.name)).map(f=>`<button class="folder lx-place ${ui.folderId===f.id?'active':''}" data-folder="${f.id}" title="${esc(f.name)}" ${ui.folderId===f.id?'aria-current="true"':''}>${RD.ico('folder','i i-sm')}<span class="ell">${esc(f.name)}</span></button>`).join(''):'<small class="side-empty lx-hint">No folders yet</small>'}</div>`;
  const wsIcon=org?RD.orgIcon(o.icon,30,o.name,o.id):`<span class="wav lx-ws-avatar">${esc(initials("My workspace"))}</span>`;
  const crumb=org&&ORG.reading?'File':nav.find(n=>n[0]===ui.view)?.[1]||'Workspace';
  // Inside a folder or collection its name follows the page name, as the title (the big heading is gone, #1, #57).
  const place=ui.view==='home'&&!(org&&ORG.reading)?(ui.folderId&&ui.filePlace==='all'?w.folders.find(f=>f.id===ui.folderId)?.name:ui.collectionId?collections().find(c=>c.id===ui.collectionId)?.name:''):'';
  // Library, Overview, Folders and Collections have no hero: the breadcrumb is their title. The org library keeps its heading (Issue 27).
- const titled=!(org&&ORG.reading)&&(['overview','folders','collections','home'].includes(ui.view)||ui.view==='citations'&&!org||ui.view==='team'&&org);
+ const titled=!(org&&ORG.reading)&&(['overview','folders','collections','home'].includes(ui.view)||ui.view==='citations'||ui.view==='team'&&org);
  const searchBtn=`<button class="qs original-quick-search" data-quick-search>${RD.ico('search')}<span>Quick search</span><kbd>⌘ K</kbd></button>`;
  return `<div class="rd ws shell lx-shell${org?" org-mode":""}${menu?' menu-open':''}${sideCollapsed?' side-collapsed':''}${catalog.profile?.compact?' compact-library compact':''}"><aside class="side lx-side" data-key="side" aria-label="Library">
  <div class="lx-brand-row"><a class="brand lx-brand" href="${window.CitelyAPI.asset('/')}" aria-label="Citely website">${logo()}</a>${showNav&&org?orgHistoryHTML(ui):''}</div>
@@ -1318,6 +1318,7 @@ async function showCitation(turnId,citationId){
  const navigation=++citationNavigation;flashCitation();activeMessageId=m.id;activeCitationId=c.citation_id;tempCitations=m.citations;docFilter='cited';activeDocId=c.docId;currentPage=c.page;mobilePane='document';setActiveView();currentPage=c.page;statusMessage='';render();
  if(!pageCache.has(c.docId))await loadPageText(c.docId);
  if(navigation!==citationNavigation)return;
+ if(pageGone.has(c.docId)){warnCitation(c);notifyStatus(SOURCE_GONE);render();return}
  // A spreadsheet or slide viewer places the citation by its cells or shape
  // (and says so itself if it can't); the text-offset check is for text views.
  const placedByAnchor=c.anchor?.format&&viewerKind(doc(c.docId))===c.anchor.format;
@@ -1812,10 +1813,12 @@ function notifyStatus(message){statusMessage=message;toast(message);const hint=$
 function warnCitation(c){if(!window.CitelyAPI.development||warnedCitations.has(c.citation_id))return;warnedCitations.add(c.citation_id);console.warn('Unlocatable citation',{citation_id:c.citation_id,page_char_start:c.page_char_start,page_char_end:c.page_char_end})}
 function citationUnavailable(c){const page=pageFor(c.docId,c.page);if(c.anchor?.format&&viewerKind(doc(c.docId))===c.anchor.format)return !!page&&page.extraction_version!==c.extraction_version;if(!page)return !Number.isInteger(c.page_char_start)||!Number.isInteger(c.page_char_end);const missing=!R.locatable(page,c);if(missing)warnCitation(c);return missing}
 function annotationUnavailable(a){const page=pageFor(a.document_id,a.page_number);if(a.anchor)return !!page&&page.extraction_version!==a.extraction_version;return page&&!R.locatable(page,a)}
+// Epic 04 T4.2.2: the server answered that this document cannot be read by this person (removed, or access changed).
+const pageGone=new Set(),SOURCE_GONE='This source is no longer available to you. It may have been removed, or your access changed.';
 function loadPageText(id){
  if(pageRequests.has(id))return pageRequests.get(id);
- const pending=(async()=>{pageLoading.add(id);pageErrors.delete(id);render();
- try{await window.CitelyAPI.loadPages(id)}catch(e){pageErrors.set(id,e.message);notifyStatus('Page text could not be loaded. Retry in the reader.')}finally{pageLoading.delete(id);pageRequests.delete(id);render()}})();
+ const pending=(async()=>{pageLoading.add(id);pageErrors.delete(id);pageGone.delete(id);render();
+ try{await window.CitelyAPI.loadPages(id)}catch(e){pageErrors.set(id,e.message);if(e?.status===404||e?.status===403)pageGone.add(id);notifyStatus('Page text could not be loaded. Retry in the reader.')}finally{pageLoading.delete(id);pageRequests.delete(id);render()}})();
  pageRequests.set(id,pending);return pending;
 }
 async function loadAnnotations(){
@@ -1889,9 +1892,10 @@ document.addEventListener('click',e=>{const b=e.target.closest?.('[data-delete-p
 // reads them; nothing is stored twice. Bibliographic details are the person's own, kept per document in their record store.
 let citesView={space:null,status:'idle',items:[],sel:null,q:'',fmt:'ieee',bib:{},bibSaving:false},openAfterLoad=null;
 function loadCitationsPage(force=false){
- const id=currentSpace,w=space();if(!force&&citesView.space===id&&citesView.status!=='idle')return;
- citesView={...citesView,space:id,status:'loading',items:[],error:''};
- Promise.all(w.docs.map(d=>window.CitelyAPI.annotations(id+':'+d.id))).then(lists=>{if(citesView.space!==id)return;
+ const orgId=ORG.active?ORG.id:null,id=orgId?'org:'+orgId:currentSpace,w=orgId?null:space();if(!force&&citesView.space===id&&citesView.status!=='idle')return;
+ citesView={...citesView,space:id,status:'loading',items:[],error:'',bib:{},bibRev:{}};
+ // #66 an organization keeps each member's citations behind its own routes; the personal ones are per conversation
+ (orgId?orgApi().citations.list(orgId).then(r=>[r.citations]):Promise.all(w.docs.map(d=>window.CitelyAPI.annotations(id+':'+d.id)))).then(lists=>{if(citesView.space!==id)return;
   citesView.items=lists.flat().filter(a=>a.kind==='citation').sort((a,b)=>String(b.created_at||'').localeCompare(String(a.created_at||'')));
   citesView.status='ready';if(!citesView.items.some(a=>a.id===citesView.sel))citesView.sel=citesView.items[0]?.id||null;render();if(citesView.sel)selectCitation(citesView.sel)})
  .catch(e=>{if(citesView.space!==id)return;citesView.status='failed';citesView.error=e.message||'The citations could not be loaded.';render()});
@@ -1899,7 +1903,7 @@ function loadCitationsPage(force=false){
 async function selectCitation(id){
  const a=citesView.items.find(x=>x.id===id);if(!a)return;citesView.sel=id;citesView.flash=Date.now();render();
  if(!pageCache.has(a.document_id)){try{await window.CitelyAPI.loadPages(a.document_id)}catch{}}
- if(!citesView.bib[a.document_id]){try{citesView.bib[a.document_id]={...(await readRecord('bib:'+a.document_id)||{})}}catch{citesView.bib[a.document_id]={}}}
+ if(!citesView.bib[a.document_id]){try{if(ORG.active){const r=await orgApi().citations.reference(ORG.id,a.document_id);citesView.bibRev[a.document_id]=r.revision;citesView.bib[a.document_id]={...r.reference}}else citesView.bib[a.document_id]={...(await readRecord('bib:'+a.document_id)||{})}}catch{citesView.bib[a.document_id]={}}}
  if(citesView.sel===id)render();
 }
 const bibName=n=>String(n||'').replace(/\.[a-z0-9]+$/i,'');
@@ -1923,7 +1927,7 @@ function citationsPageHTML(){
  if(v.status==='failed')return `<div class="cites"><div class="cites-empty" role="alert"><p>${esc(v.error)}</p><button class="btn" data-cites-retry>Try again</button></div></div>`;
  if(!v.items.length)return `<div class="cites"><div class="cites-empty"><span class="eglyph">${RD.ico('quote')}</span><h3>No kept citations yet</h3><p>In a conversation, open an answer's citations and choose <b>Keep citations</b>. Every passage you keep appears here with its file and page.</p></div></div>`;
  const sel=v.items.find(a=>a.id===v.sel);
- const folderOf=a=>{const d=doc(a.document_id),f=d?.folder&&space().folders.find(f=>f.id===d.folder);return f?f.name:''};
+ const folderOf=a=>{const d=doc(a.document_id),f=d?.folder&&librarySpace().folders.find(f=>f.id===d.folder);return f?f.name:''};
  const list=`<aside class="cites-list" aria-label="Kept citations"><label class="search lx-search">${RD.ico('search')}<input id="cites-search" value="${esc(v.q)}" placeholder="Search kept citations" aria-label="Search kept citations"></label><small class="cites-count">${items.length} of ${v.items.length}</small><div class="cites-items" role="listbox" aria-label="Kept citations">${items.map(a=>{const name=doc(a.document_id)?.name||'Document',f=folderOf(a);return `<button type="button" class="cite-item${a.id===v.sel?' on':''}" role="option" aria-selected="${a.id===v.sel}" data-cite-item="${esc(a.id)}"><span class="cite-q">“${esc(a.quote)}”</span><small>${f?esc(f)+' › ':''}${esc(name)} · Page ${a.page_number}</small></button>`}).join('')||'<p class="cites-empty">No kept citation matches.</p>'}</div></aside>`;
  let source='<section class="cites-source"></section>';
  if(sel){const name=doc(sel.document_id)?.name||'Document',page=pageFor(sel.document_id,sel.page_number),f=folderOf(sel),b=v.bib[sel.document_id];
@@ -1939,6 +1943,7 @@ document.addEventListener('click',e=>{const t=e.target.closest?.('[data-cite-ite
  if(t.dataset.citeItem)return void selectCitation(t.dataset.citeItem);
  if(t.hasAttribute('data-cites-retry'))return loadCitationsPage(true);
  const a=citesView.items.find(x=>x.id===citesView.sel);if(!a)return;const name=doc(a.document_id)?.name||'Document';
+ if(t.dataset.citeOpen&&ORG.active){OrgDesk.state.openAt={doc:a.document_id,page:a.page_number,start:a.page_char_start,end:a.page_char_end};return void orgOpen(a.document_id)}
  if(t.dataset.citeOpen){openAfterLoad=t.dataset.citeOpen;return void openDesk(a.document_id)}
  const text=bibEntry(citesView.fmt,{...citesView.bib[a.document_id],...bibFromForm()},name,a.page_number);
  if(t.hasAttribute('data-bib-copy'))return void navigator.clipboard?.writeText(text).then(()=>toast('Reference copied.'),()=>toast('Copy did not work here. Select the reference and copy it.'));
@@ -1950,7 +1955,7 @@ document.addEventListener('input',e=>{const t=e.target;
 document.addEventListener('change',e=>{if(e.target.id!=='bib-fmt')return;citesView.fmt=e.target.value;const a=citesView.items.find(x=>x.id===citesView.sel);if(a)citesView.bib[a.document_id]={...citesView.bib[a.document_id],...bibFromForm()};render()});
 document.addEventListener('submit',async e=>{if(e.target.id!=='bib-form')return;e.preventDefault();const a=citesView.items.find(x=>x.id===citesView.sel);if(!a||citesView.bibSaving)return;
  const value=bibFromForm();citesView.bib[a.document_id]={...citesView.bib[a.document_id],...value};citesView.bibSaving=true;render();
- try{await writeRecord('bib:'+a.document_id,value);toast('Reference details saved.')}catch(err){toast('Details not saved: '+(err.message||'try again.'))}finally{citesView.bibSaving=false;render()}});
+ try{if(ORG.active){const r=await orgApi().citations.saveReference(ORG.id,a.document_id,value,citesView.bibRev[a.document_id]||0);citesView.bibRev[a.document_id]=r.revision}else await writeRecord('bib:'+a.document_id,value);toast('Reference details saved.')}catch(err){toast('Details not saved: '+(err.message||'try again.'))}finally{citesView.bibSaving=false;render()}});
 
 window.CitelyPanes={attach:attachPanes};   // the organization desk uses the same edges
 document.addEventListener('click',e=>{if(e.target.closest?.('[data-chat-selected]')){e.preventDefault();collectionModal(true)}});   // chat with chosen files (#55)

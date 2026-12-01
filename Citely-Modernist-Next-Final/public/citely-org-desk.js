@@ -29,7 +29,7 @@
     Object.assign(OD, {
       org: null, id: null, filename: '', ctl: new AbortController(), client: null, conn: live().initial(),
       load: {pages: 'loading', history: 'idle', notes: 'idle', highlights: 'loading'},
-      pages: [], page: 1, messages: [], pending: [], asking: new Set(), rxOpen: null, rxSending: new Set(), members: [], present: new Set(), typing: new Map(), unseen: 0,
+      pages: [], page: 1, messages: [], pending: [], asking: new Set(), rxOpen: null, rxSending: new Set(), kept: null, keptBusy: new Set(), members: [], present: new Set(), typing: new Map(), unseen: 0,
       notes: [], my: {revision: 0, content: '', id: null}, noteState: 'saved', noteError: '', draft: '', histOpen: false, revisions: null,
       highlights: [], newSince: 0, paintQueued: false, tool: false, cite: null, tab: 'mine', pane: 'chat', menuOpen: false, answerErr: '',
     });
@@ -62,6 +62,7 @@
     const signal = OD.ctl.signal, stale = () => mine !== epoch;
     OD.orig = {state: 'idle'};
     const tasks = [loadPages(signal, stale), loadHighlights(signal, stale), loadOriginal(signal, stale)];
+    if (speaks()) tasks.push(loadKept(stale));
     if (speaks()) tasks.push(loadHistory(signal, stale), loadNotes(signal, stale));
     await Promise.allSettled(tasks);
     if (stale()) return;
@@ -83,7 +84,7 @@
   // ---------- loading (each resource on its own) ----------
   async function loadPages(signal, stale) {
     OD.load.pages = 'loading';
-    try { const pages = await window.CitelyAPI.loadPages(OD.id, undefined, OD.org); if (stale()) return; OD.pages = pages || []; OD.load.pages = 'ready'; OD.page = Math.min(OD.page, Math.max(1, OD.pages.length)); }
+    try { const pages = await window.CitelyAPI.loadPages(OD.id, undefined, OD.org); if (stale()) return; OD.pages = pages || []; OD.load.pages = 'ready'; OD.page = Math.min(OD.page, Math.max(1, OD.pages.length)); if (OD.openAt?.doc === OD.id) { const at = OD.openAt; OD.openAt = null; paintDoc(); showPassage(at); return; } }
     catch (e) { if (stale()) return; if (await orgGone(e)) return; OD.load.pages = 'failed'; OD.pagesError = e?.message || 'This file could not be opened.'; }
     if (!stale()) paintDoc();
   }
@@ -251,7 +252,7 @@
         return `${divider}<div class="m citely" data-mid="${esc(m.id)}">${citelyAv('sad')}<div class="body" style="max-width:100%"><div class="notice warn" role="status">${RD.ico('clock')}<div><strong>Citely</strong><div>${esc(m.body)}</div>${retry}</div></div></div></div>`;
       }
       const cached = m.cache_hit ? `<span class="tag free">${RD.ico('clock', 'i i-sm')}Repeat answer · no charge</span>` : '';
-      return `${divider}<div class="m citely" data-mid="${esc(m.id)}">${citelyAv(CitelyChatBuddy.look({latest: m.id === latestCitely()}))}<div class="body"><div class="who">Citely <span class="role">Assistant</span></div><div class="bubble md">${greeted(asker, citedHTML(m))}</div><div class="meta"><span class="ok">${RD.ico('check', 'i i-sm')}</span>Answered · <time>${hhmm(m.created_at)}</time>${cached}</div></div></div>`;
+      return `${divider}<div class="m citely" data-mid="${esc(m.id)}">${citelyAv(CitelyChatBuddy.look({latest: m.id === latestCitely()}))}<div class="body"><div class="who">Citely <span class="role">Assistant</span></div><div class="bubble md">${greeted(asker, citedHTML(m))}</div><div class="meta"><span class="ok">${RD.ico('check', 'i i-sm')}</span>Answered · <time>${hhmm(m.created_at)}</time>${cached}${(m.sources || []).length ? `<button class="link" type="button" data-act="keep" data-mid="${esc(m.id)}">Keep citations</button>` : ''}</div></div></div>`;
     }
     const own = m.author_id === userId();
     const who = m.author_name || 'Former member';
@@ -297,7 +298,7 @@
   function html() {
     const o = curOrg(), r = role();
     return `<div class="rd desk org-desk" data-org-desk data-role="${r}" data-epoch="${epoch}">
-  <nav class="rail" aria-label="Workspace"><span class="rail-brand" role="img" aria-label="Citely">${CITELY_MARK}</span><button class="ibtn" data-od-go="overview" aria-label="Overview">${RD.ico('home')}</button><button class="ibtn on" data-act="focus-chat" aria-current="page" aria-label="Conversation">${RD.ico('chat')}</button><span class="rail-grow"></span><button class="ibtn" type="button" data-field-guide aria-label="Field guide" title="Field guide">${RD.ico('info')}</button><button class="ibtn" data-quick-settings aria-label="Settings">${RD.ico('settings')}</button></nav>
+  <nav class="rail" aria-label="Workspace"><span class="rail-brand" role="img" aria-label="Citely">${CITELY_MARK}</span><button class="ibtn" data-od-go="overview" aria-label="Overview">${RD.ico('home')}</button><button class="ibtn on" data-act="focus-chat" aria-current="page" aria-label="Conversation">${RD.ico('chat')}</button><span class="rail-grow"></span><button class="ibtn" type="button" data-field-guide aria-label="Field guide" title="Field guide">${RD.ico('info')}</button><button class="ibtn" data-quick-settings aria-label="Settings">${RD.ico('settings')}</button><button class="dx-avatar ibtn" type="button" data-od-account aria-haspopup="dialog" aria-label="Account"><span class="lx-avatar">${RDAV.avatarHTML(catalog.profile?.avatar, 30, displayName())}</span></button></nav>
   <header class="topbar"><button class="org-pill" data-od-go="home" aria-label="Back to the library">${RD.orgIcon(o.icon, 26, o.name, o.id)}<strong>${esc(o.name)}</strong><small>${r === 'owner' ? 'Owner' : r === 'editor' ? 'Editor' : 'Read-only'}</small></button><span class="crumb-sep">/</span><span class="doc-title"><span class="ext">${esc(ext())}</span><span>${esc(OD.filename)}</span></span>
     <div class="top-end"><span id="presence">${presenceHTML()}</span><span id="conn">${connChip()}</span><span id="meter">${meterChip()}</span></div></header>
   <div class="dwrap" style="display:flex;flex-direction:column;min-height:0;min-width:0"><div id="banner">${bannerHTML()}</div>
@@ -308,11 +309,78 @@
       <div class="typing${OD.typing.size ? ' on' : ''}" id="typing" aria-live="polite">${typingHTML()}</div>
       <button class="new-pill" data-act="jump" id="newpill">${RD.ico('down', 'i i-sm')}<span>New messages</span></button>
       <div id="composer">${composerHTML()}</div></section>
-    <section class="doc" aria-label="Document"><div class="dbar"><span class="hl-slot" id="hl-slot"></span><span id="legend">${legendHTML()}</span><span class="pager" id="pager">${pagerHTML()}</span><span class="tools-wrap"><button class="chip${OD.tool ? ' hl-chip' : ''}" data-act="hl-tool" aria-pressed="${OD.tool}" aria-label="Highlighter">${RD.ico('pen', 'i i-sm')}${OD.tool ? 'Highlighting · select text' : 'Highlighter'}</button></span></div><div class="canvas" id="canvas"></div></section>
+    <section class="doc" aria-label="Document"><div class="dbar"><span class="hl-slot" id="hl-slot"></span><span id="legend">${legendHTML()}</span><span class="pager" id="pager">${pagerHTML()}</span><span class="od-zoom" id="od-zoom">${zoomHTML()}</span><span class="tools-wrap"><button class="chip${OD.tool ? ' hl-chip' : ''}" data-act="hl-tool" aria-pressed="${OD.tool}" aria-label="Highlighter">${RD.ico('pen', 'i i-sm')}${OD.tool ? 'Highlighting · select text' : 'Highlighter'}</button></span></div><div class="canvas" id="canvas"></div></section>
     <aside class="notes" id="notes" aria-label="Notes and highlights"></aside>
     <div class="drawer-scrim" data-act="close-drawer"></div><aside class="drawer" id="drawer" aria-label="Revision history" aria-hidden="true"></aside>
   </div></div></div>`;
   }
+
+  // #66 Zoom and page orientation, as on the personal desk. A device preference, like the pane widths: the personal desk keeps
+  // them in the person's records, which an organization does not have.
+  const pref = (key, fallback) => { try { return localStorage.getItem('citely-od-' + key) ?? fallback; } catch { return fallback; } };
+  const setPref = (key, value) => { try { localStorage.setItem('citely-od-' + key, value); } catch { /* private window: this visit only */ } };
+  const zoomNow = () => Math.min(300, Math.max(50, Number(OD.zoom ?? pref('zoom', 100)) || 100));
+  const sideways = () => (OD.sideways ?? pref('landscape', '0') === '1');
+  const zoomHTML = () => `<button class="ibtn sm" type="button" data-od-zoom="-10" aria-label="Zoom out" ${zoomNow() <= 50 ? 'disabled' : ''}>−</button><output aria-live="polite">${zoomNow()}%</output><button class="ibtn sm" type="button" data-od-zoom="10" aria-label="Zoom in" ${zoomNow() >= 300 ? 'disabled' : ''}>+</button><button class="ibtn sm" type="button" data-od-rotate aria-pressed="${sideways()}" aria-label="Landscape page" title="Landscape page">${RD.ico('doc', 'i i-sm')}</button>`;
+  function applyView() {
+    const z = zoomNow() / 100, canvas = q('#canvas'), bar = q('#od-zoom'); if (bar) bar.innerHTML = zoomHTML();
+    if (!canvas) return;
+    canvas.style.setProperty('--od-zoom', String(z));
+    const o = OD.orig; if (o?.state !== 'shown') return;
+    const paged = o.kind === 'xlsx' || o.kind === 'pptx';
+    if (paged) o.mod.setZoom?.(o.root, z);
+    else { canvas.querySelector('.original-paper')?.style.setProperty('--zoom', String(z)); o.mod.setZoom?.(o.root, z); }
+    if (o.sideways !== sideways()) { o.sideways = sideways(); void o.mod.setOrientation?.(o.root, o.sideways); }
+  }
+
+  // #66 The account menu, as on the personal desk.
+  function accountMenu() {
+    const item = (attr, icon, label) => `<button type="button" class="btn od-account-item" ${attr}>${RD.ico(icon, 'i i-sm')}${label}</button>`;
+    modal('Account', `<div class="rd"><div class="od-account"><div class="od-account-who"><span class="lx-avatar">${RDAV.avatarHTML(catalog.profile?.avatar, 36, displayName())}</span><span><strong>${esc(displayName())}</strong><small>${esc(directory[0].email || '')}</small></span></div>${item('data-quick-settings', 'settings', 'Settings')}${item('data-od-howto', 'info', 'How it works')}${item('data-od-trusted', 'lock', 'Trusted browsers')}${item('data-od-signout', 'logout', 'Sign out')}</div></div>`);
+    q('[data-od-howto]').onclick = () => { closeModal(); tourModal(0); };
+    q('[data-od-trusted]').onclick = () => { closeModal(); void trustedBrowsersModal(); };
+    q('[data-od-signout]').onclick = () => window.CitelyAPI.logout();
+  }
+
+  // #66 Kept citations: this member's own. The server owns them; this holds the last list it read.
+  const keptHere = () => (Array.isArray(OD.kept) ? OD.kept : []).filter(a => a.document_id === OD.id);   // OD.kept: null (loading), 'failed' or the list
+  async function loadKept(stale = () => false) {
+    const mine = epoch;
+    try { const r = await api().citations.list(OD.org); if (mine !== epoch || stale()) return; OD.kept = r.citations; }
+    catch { if (mine !== epoch) return; OD.kept = OD.kept || 'failed'; }
+    paintNotes();
+  }
+  function keepPickerFor(mid) {
+    const m = OD.messages.find(x => x.id === mid), src = m?.sources || []; if (!src.length) return;
+    const {refOf, number} = citationReferences(src), refs = [...new Set(src.map(c => refOf.get(c)))];
+    const kept = c => Array.isArray(OD.kept) && OD.kept.some(a => a.document_id === OD.id && a.citation_id === c.citation_id);
+    modal('Keep citations', `<form id="od-keep"><p class="modal-description">Choose the passages to keep. Only you see the ones you keep; they are in the Citations tab and on the Citations page.</p><div class="keep-list">${refs.map(c => `<label class="keep-item${kept(c) ? ' done' : ''}"><input type="checkbox" name="keep" value="${src.indexOf(c) + 1}" ${kept(c) ? 'disabled' : 'checked'}><span><strong>[${number.get(c)}] Page ${esc(c.page)}</strong><small>${esc(c.quote || c.content || '')}</small>${kept(c) ? '<em>Kept</em>' : ''}</span></label>`).join('')}</div><p class="form-error" role="alert"></p><button class="button primary" type="submit" id="od-keep-go">Keep</button></form>`);
+    const form = q('#od-keep'), boxes = () => [...form.querySelectorAll('input[name=keep]:not(:disabled)')];
+    const sync = () => { const n = boxes().filter(b => b.checked).length, go = q('#od-keep-go'); go.textContent = n ? `Keep ${n} ${n === 1 ? 'citation' : 'citations'}` : 'Keep'; go.disabled = !n; };
+    boxes().forEach(b => { b.onchange = sync; }); sync();
+    form.onsubmit = async e => {
+      e.preventDefault();
+      const picked = boxes().filter(b => b.checked).map(b => Number(b.value)); if (!picked.length) return;
+      q('#od-keep-go').disabled = true;
+      try { const r = await api().citations.keep(OD.org, OD.id, mid, picked); closeModal(); OD.tab = 'cites'; await loadKept(); toast(r.added === 1 ? 'Citation kept.' : `${r.added} citations kept.`); }
+      catch (err) { const line = form.querySelector('.form-error'); if (line) line.textContent = err?.message || 'The citations were not kept. Try again.'; sync(); }
+    };
+  }
+  async function dropKept(id) {
+    if (OD.keptBusy.has(id)) return; OD.keptBusy.add(id); paintNotes();
+    try { await api().citations.remove(OD.org, id); if (Array.isArray(OD.kept)) OD.kept = OD.kept.filter(a => a.id !== id); }
+    catch (e) { toast(e?.message || 'That citation was not deleted.'); }
+    finally { OD.keptBusy.delete(id); paintNotes(); }
+  }
+  function showPassage(at) {
+    OD.page = Math.min(Math.max(1, at.page), Math.max(1, OD.pages.length));
+    OD.cite = Number.isInteger(at.start) && Number.isInteger(at.end) ? {page: OD.page, start: at.start, end: at.end} : null;
+    paintDoc(); (q('.page .hl.cur') || q('#canvas .current-citation'))?.scrollIntoView({block: 'center'});
+  }
+  const keptHTML = () => OD.kept === 'failed' ? `<p class="pop-empty" role="alert">Your kept citations could not be loaded. <button class="link" data-act="kept-retry">Try again</button></p>`
+    : OD.kept === null ? '<p class="pop-empty" role="status">Loading…</p>'
+    : keptHere().length ? keptHere().map(a => `<article class="ncard od-kept"><div class="ncard-head"><div class="nm"><strong>Page ${a.page_number}</strong></div></div><p>${esc(a.quote)}</p><div class="actions"><button class="link" data-act="kept-open" data-id="${esc(a.id)}">Show in document</button><button class="link" data-act="kept-delete" data-id="${esc(a.id)}" ${OD.keptBusy.has(a.id) ? 'disabled' : ''} aria-label="Delete citation from page ${a.page_number}">Delete</button></div></article>`).join('')
+    : '<p class="pop-empty">No kept citations for this file yet. Use <b>Keep citations</b> under an answer.</p>';
 
   // ---------- partial repaints (a typed message, a scroll position and a selection survive them) ----------
   const q = s => document.querySelector(s);
@@ -332,7 +400,8 @@
   function paintBanner() { const b = q('#banner'); if (b) b.innerHTML = bannerHTML(); }
 
   // The page text is built from DOM text nodes (never HTML), so the offsets a selection gives are the offsets in the server's page text.
-  function paintDoc() {
+  function paintDoc() { paintDocBody(); applyView(); }
+  function paintDocBody() {
     const canvas = q('#canvas'); if (!canvas) return;
     const pg = q('#pager'); if (pg) pg.innerHTML = pagerHTML();
     const lg = q('#legend'); if (lg) lg.innerHTML = legendHTML();
@@ -363,7 +432,7 @@
   }
   const canRemove = h => h.author_id === userId() || role() === 'owner';
 
-  function noteTabs() { return speaks() ? [['mine', 'My note', null], ['all', 'Everyone’s notes', OD.notes.filter(n => n.author_id !== userId()).length], ['hls', 'Highlights', OD.highlights.length]] : [['hls', 'Highlights', OD.highlights.length]]; }
+  function noteTabs() { return speaks() ? [['mine', 'My note', null], ['all', 'Everyone’s notes', OD.notes.filter(n => n.author_id !== userId()).length], ['hls', 'Highlights', OD.highlights.length], ['cites', 'Citations', keptHere().length]] : [['hls', 'Highlights', OD.highlights.length]]; }
   function notesHTML() {
     const tab = noteTabs().some(t => t[0] === OD.tab) ? OD.tab : noteTabs()[0][0];
     const tabs = noteTabs().map(([k, t, n]) => `<button role="tab" aria-selected="${tab === k}" data-act="notes-tab" data-tab="${k}">${esc(t)}${n ? ` <span class="n">${n}</span>` : ''}</button>`).join('');
@@ -379,6 +448,8 @@
       body = OD.load.notes === 'failed' ? `<div class="notice err" role="alert">${RD.ico('alert')}<div><strong>Notes could not be loaded.</strong><div class="actions"><button class="btn sm" data-act="retry-notes">${RD.ico('refresh')}Try again</button></div></div></div>`
         : others.length ? others.map((n, i) => `<article class="ncard" style="--i:${i}" data-note="${esc(n.id)}"><div class="ncard-head">${authorAv(n.author_id, n.author_name)}<div class="nm"><strong>${esc(n.author_name || 'Former member')}</strong><small>${n.author_id ? '' : 'Shared note · '}${esc(new Date(typeof n.updated_at === 'number' ? n.updated_at * 1000 : n.updated_at).toLocaleString([], {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'}))}</small></div><div class="end"><span class="ro">${RD.ico('lock', 'i i-sm')}Read-only</span>${role() === 'owner' ? `<button class="ibtn sm" data-act="note-delete" data-note-id="${esc(n.id)}" aria-label="Delete ${esc(n.author_name || 'the former member')}'s note">${RD.ico('trash')}</button>` : ''}</div></div><p style="white-space:pre-wrap">${esc(n.content)}</p></article>`).join('')
         : '<p class="pop-empty">No one else has written a note yet.</p>';
+    } else if (tab === 'cites') {
+      body = keptHTML();
     } else {
       body = OD.load.highlights === 'failed' ? `<div class="notice err" role="alert">${RD.ico('alert')}<div><strong>Highlights could not be loaded.</strong><div class="actions"><button class="btn sm" data-act="retry-highlights">${RD.ico('refresh')}Try again</button></div></div></div>`
         : OD.highlights.length ? OD.highlights.map((h, i) => `<article class="ncard" style="--i:${i}" data-hl="${esc(h.id)}"><div class="ncard-head">${authorAv(h.author_id, h.author_name)}<div class="nm"><strong>${h.author_id === userId() ? 'Your highlight' : esc(h.author_name || 'Former member')}</strong><small>Page ${esc(h.page_number)}</small></div><button class="ibtn sm" data-act="go-hl" data-hid="${esc(h.id)}" aria-label="Go to page ${esc(h.page_number)}">${RD.ico('arrow', 'i i-sm')}</button>${canRemove(h) ? `<button class="ibtn sm" data-act="hl-del" data-hid="${esc(h.id)}" aria-label="Remove this highlight">${RD.ico('trash', 'i i-sm')}</button>` : ''}</div><p>“${esc(h.quote)}”</p></article>`).join('')
@@ -567,6 +638,9 @@
     root.onclick = e => {
       const hl = e.target.closest('.hl[data-hid]');
       if (hl && !OD.tool && window.getSelection()?.isCollapsed !== false) { const h = OD.highlights.find(x => x.id === hl.dataset.hid); if (h && canRemove(h)) { void removeHighlight(h.id); return; } }
+      if (e.target.closest('[data-od-account]')) { accountMenu(); return; }
+      const zoomBy = e.target.closest('[data-od-zoom]'); if (zoomBy) { OD.zoom = Math.min(300, Math.max(50, zoomNow() + Number(zoomBy.dataset.odZoom))); setPref('zoom', String(OD.zoom)); applyView(); return; }
+      if (e.target.closest('[data-od-rotate]')) { OD.sideways = !sideways(); setPref('landscape', OD.sideways ? '1' : '0'); applyView(); return; }
       const go = e.target.closest('[data-od-go]');
       if (go) { goTo(go.dataset.odGo); return; }
       const cite = e.target.closest('.cite'); if (cite) { citeTo(cite.dataset.mid, Number(cite.dataset.cite)); return; }
@@ -577,6 +651,10 @@
       const act = a.dataset.act;
       if (act === 'send') void sendMessage();
       else if (act === 'resend') void sendMessage(a.dataset.key);
+      else if (act === 'keep') keepPickerFor(a.dataset.mid);
+      else if (act === 'kept-delete') void dropKept(a.dataset.id);
+      else if (act === 'kept-retry') { OD.kept = null; paintNotes(); void loadKept(); }
+      else if (act === 'kept-open') { const k = keptHere().find(x => x.id === a.dataset.id); if (k) showPassage({page: k.page_number, start: k.page_char_start, end: k.page_char_end}); }
       else if (act === 'open-mention') { const ta = q('#msg'); ta.value += (/\S$/.test(ta.value) ? ' ' : '') + '@'; ta.focus(); menu(true); }
       else if (act === 'pick-citely') pickCitely();
       else if (act === 'retry-answer') void retryAnswer(a.dataset.mid);

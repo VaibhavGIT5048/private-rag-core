@@ -12,7 +12,7 @@ async function setup(page:Page,sources=[range('first',0,327),range('second',328,
   if(path==='/health'||path==='/ready')data={status:'ok',ready:true,readiness:'ready'};
   else if(path==='/warmup')data={status:'ok'};
   else if(path==='/documents')data=docs;
-  else if(path.endsWith('/pages')){if(state.failPages){status=503;data={detail:'Page loading failed'}}else data=[1,2].map(page=>({page,text:pageText,extraction_version:sources[0]?.extraction_version==='1'?'1':'v1'}));}
+  else if(path.endsWith('/pages')){if(state.failPages){status=state.failPages===404?404:503;data={detail:state.failPages===404?'Document not found':'Page loading failed'}}else data=[1,2].map(page=>({page,text:pageText,extraction_version:sources[0]?.extraction_version==='1'?'1':'v1'}));}
   else if(path.endsWith('/turns'))data=[];   // a conversation's turns (none yet: the fixture is in the document's older history)
   else if(path.endsWith('/history'))data=[{id:'answer-turn',question:'Summarize the evidence',answer,sources,created_at:'2026-09-19T00:00:00Z'}];
   else if(path.startsWith('/state/')){const key=path.slice(7),record=records.get(key)||{value:null,revision:0};if(req.method()==='PUT'){const body=req.postDataJSON();if(body.revision!==record.revision){status=409;data={detail:'State conflict'}}else{data={revision:record.revision+1};records.set(key,{...data,value:body.value})}}else data=record;}
@@ -45,6 +45,15 @@ test('duplicate backend citation identity does not create extra chips',async({pa
 test('missing, invalid and stale offsets stay clickable without any fallback mark',async({page})=>{
  await setup(page,[range('missing',null,null),range('negative',-1,5),range('stale',0,10,{extraction_version:'old'})]);await expect(page.locator('.citation-range')).toHaveCount(0);
  await page.locator('[data-citation="missing"]').click();await expect(page.locator('#highlight-hint')).toHaveText('Precise passage location unavailable.');await expect(page.locator('.citation-range')).toHaveCount(0);
+});
+// Epic 04 T4.2.2: a citation whose source can no longer be read (removed, or access lost) says so; it is never a wrong mark.
+test('a citation whose source is no longer available says so and marks nothing',async({page})=>{
+ const {state}=await setup(page,[range('gone',0,20,{document_id:'doc2',page:1})]);
+ state.failPages=404;
+ await page.evaluate(()=>(window as any).eval("pageCache.delete('doc2')"));   // not read yet in this visit: the click asks the server
+ await page.locator('[data-citation="gone"]').click();
+ await expect(page.locator('#highlight-hint')).toHaveText('This source is no longer available to you. It may have been removed, or your access changed.');
+ await expect(page.locator('.citation-range, .current-citation')).toHaveCount(0);
 });
 test('citation opens its own document and page',async({page})=>{await setup(page,[range('other',20,50,{document_id:'doc2',page:2})]);await page.locator('[data-citation="other"]').click();await expect(page.locator('[data-page-text]')).toHaveAttribute('data-document-id','doc2');await expect(page.locator('[data-page-text]')).toHaveAttribute('data-page-number','2');await expect(page.locator('#citation-other')).toHaveText(text.slice(20,50))});
 test('DOM selections cross adjacent spans on one page; cross-page selections are rejected',async({page})=>{

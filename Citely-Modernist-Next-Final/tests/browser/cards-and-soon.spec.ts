@@ -11,7 +11,8 @@ test('the Citations page has no buttons for other pages, in the personal workspa
   await expect(page.locator('main [data-new-folder], main [data-new-collection], main [data-upload], main [data-org-upload]')).toHaveCount(0);
   await page.goto('studio.html?space=org&org=org-sg');
   await page.locator('[data-org-tab="citations"]').click();
-  await expect(page.locator('.soon-card')).toBeVisible();
+  await expect(page.locator('.cites, .cites-empty').first()).toBeVisible();         // #66: the organization has the page too
+  await expect(page.locator('.soon-card')).toHaveCount(0);
   await expect(page.locator('main [data-new-folder], main [data-new-collection], main [data-upload], main [data-org-upload]')).toHaveCount(0);
 });
 
