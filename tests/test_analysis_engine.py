@@ -183,6 +183,36 @@ class Guards(unittest.TestCase):
                 e.compute([], {"operations": [{"op": "count"}], "filters": [rule], "key_fields": []}, {1: "x"})
 
 
+class Comparing(unittest.TestCase):
+    """T4.1.6.5: a comparison totals each group, ranks them and states each difference from the highest, per currency."""
+
+    def records(self):
+        return Computing().records()                      # two INR invoices from Lucerne, one USD from Aura
+
+    def compare(self, records, group_by="invoice_number"):
+        return e.compute(records, {"operations": [{"op": "compare", "field": "total", "group_by": group_by}], "filters": [], "key_fields": []}, PAGES)
+
+    def test_groups_are_ranked_with_their_difference_from_the_highest(self):
+        result = self.compare(self.records()[:2])
+        [c] = result["computations"]
+        self.assertEqual((c["op"], c["currency"], c["value"], c["group"]), ("compare", "INR", "33982.25", None))     # highest minus lowest
+        self.assertEqual([(r["group"], r["value"], r["below_highest"]) for r in c["ranking"]],
+                         [("LMT-001", "35162.25", "0.00"), ("LMT-002", "1180.00", "33982.25")])
+        self.assertIn("35162.25 - 1180.00 = 33982.25", " ".join(c["steps"]))
+
+    def test_different_currencies_are_never_compared_with_each_other(self):
+        result = self.compare(self.records(), group_by="vendor")
+        self.assertEqual({c["currency"] for c in result["computations"]}, {"INR", "USD"})
+        self.assertIn("mixed_currencies", {w["code"] for w in result["warnings"]})
+        for c in result["computations"]:
+            self.assertEqual(len(c["ranking"]), 1)
+        self.assertIn("nothing_to_compare", {w["code"] for w in result["warnings"]})
+
+    def test_a_comparison_needs_a_grouping(self):
+        with self.assertRaises(e.PlanError):
+            e.compute(self.records(), {"operations": [{"op": "compare", "field": "total"}], "filters": [], "key_fields": []}, PAGES)
+
+
 class Coverage(unittest.TestCase):
     def test_a_page_that_yielded_nothing_is_listed_and_unread_pages_make_the_result_partial(self):
         records = [invoice(1, "LMT-001", "Lucerne Office Services", "01 Nov 2026", "INR 35,162.25")]

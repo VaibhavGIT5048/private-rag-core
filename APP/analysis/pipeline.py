@@ -122,7 +122,7 @@ def _clean_plan(raw: str, question: str) -> dict:
     if not isinstance(data.get("operations"), list) or not 1 <= len(data["operations"]) <= 10:
         raise engine.PlanError("The plan names no calculation.")
     for op in data["operations"]:
-        if not isinstance(op, dict) or op.get("op") not in engine.OPERATIONS:
+        if not isinstance(op, dict) or op.get("op") not in engine.OPERATIONS or (op.get("op") == "compare" and not op.get("group_by")):
             raise engine.PlanError("A calculation is not one Citely does.")
         entry = {"op": op["op"]}
         if op["op"] != "count":
@@ -172,7 +172,7 @@ def _plan_messages(question: str) -> list[dict]:
     return [
         {"role": "system", "content": "You plan a calculation over records in a document. Reply with one JSON object and nothing else: "
             '{"record_type": str, "fields": [{"name": snake_case, "label": str, "type": "money"|"number"|"date"|"text"}], "key_fields": [names that identify one record], '
-            '"operations": [{"op": "sum"|"count"|"average"|"min"|"max", "field": money or number field (not for count), "group_by": field or null, "convert_to": currency code or null}], '
+            '"operations": [{"op": "sum"|"count"|"average"|"min"|"max"|"compare", "field": money or number field (not for count), "group_by": field or null (required for compare: what is compared, such as vendor or invoice_number), "convert_to": currency code or null}], '
             '"filters": [{"field": name, "equals": text} or {"field": date field, "from": "YYYY-MM-DD", "to": "YYYY-MM-DD"}]}. '
             "For invoices use fields such as invoice_number, vendor, date, currency, subtotal, tax, total, with key_fields [invoice_number, vendor]. "
             "Use filters only if the question asks for them. If it asks for a list or table with no sum, use count."},
@@ -305,6 +305,13 @@ def _present(plan: dict, result: dict, numbered: dict, many_files: bool, span) -
     label = {f["name"]: f["label"] for f in plan["fields"]}
     lines += ["", "**Results**"]
     for c in result["computations"]:
+        if c["op"] == "compare":
+            money = f"{c['currency']} " if c.get("currency") else ""
+            lines += ["", f"**Comparison of {label.get(c['field'], c['field'])}**" + (f" ({c['currency']})" if c.get("currency") else "")]
+            for n, row in enumerate(c["ranking"]):
+                note = "highest" if n == 0 else f"{row['below_highest']} below the highest"
+                lines.append(f"- {_cell(row['group'])}: **{money}{row['value']}** ({note})")
+            continue
         what = "Number of records" if c["op"] == "count" else _result_name(c["op"], label.get(c["field"], c["field"]))
         extra = (f" for {_cell(c['group'])}" if c.get("group") else "") + (f" (converted to {c['converted_to']})" if c.get("converted_to") else "")
         money = f"{c['currency']} " if c.get("currency") else ""

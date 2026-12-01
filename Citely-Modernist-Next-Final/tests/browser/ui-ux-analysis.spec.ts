@@ -1,0 +1,96 @@
+import {test, expect, Page} from '@playwright/test';
+import {mockApi, signedIn, MockOptions} from './mock-api';
+
+// Epic 04 T4.1.6 on screen: every answer says how it was made and can be asked the other way; a whole-document result can be
+// copied as Markdown with its pages; a long run is not cut off while it is still reporting progress.
+const TABLE = 'Read 2 of 2 pages.\n\n| Invoice | Total |\n| --- | --- |\n| LMT-001 [1] | INR 5.00 [2] |\n\n**Results**\n- Total Total: **INR 5.00**';
+const source = (id: string, page: number, quote: string) => ({citation_id: id, document_id: 'doc1', source: 'Alpha report.txt', page, quote, content: quote,
+  page_char_start: 0, page_char_end: quote.length, extraction_version: 'v1', evidence_role: 'cited'});
+const SOURCES = [source('c1', 1, 'LMT-001'), source('c2', 2, 'INR 5.00')];
+
+async function desk(page: Page, opts: MockOptions = {}) {
+  await signedIn(page);
+  const api = await mockApi(page, opts);
+  await page.goto('studio.html?space=org&desk=doc1');
+  await expect(page.locator('#message-input')).toBeEnabled();
+  return api;
+}
+const ask = async (page: Page, text: string) => { await page.locator('#message-input').fill(text); await page.locator('#message-input').press('Enter'); };
+const queries = (api: any) => api.log.filter((r: any) => r.path === '/query/stream').map((r: any) => r.body);
+const answers = (page: Page) => page.locator('#messages .m.citely[data-once]');   // answers only, not the welcome or the working bubble
+
+test('an answer from passages says so and can be asked of the whole document, as a new question with the same words', async ({page}) => {
+  const api = await desk(page, {strategy: 'passages'});
+  await ask(page, 'Who are the suppliers?');
+  const how = answers(page).last().locator('.dx-how');
+  await expect(how).toContainText('Answered from the passages found');
+  await how.getByRole('button', {name: 'Read the whole document instead'}).click();
+  await expect(answers(page)).toHaveCount(2);
+  await expect(answers(page).last().locator('.dx-how')).toContainText('Read the whole document');
+  await expect(answers(page).last().getByRole('button', {name: 'Answer from passages instead'})).toBeVisible();
+  const sent = queries(api);
+  expect(sent.map((b: any) => [b.question, b.mode])).toEqual([['Who are the suppliers?', undefined], ['Who are the suppliers?', 'whole_document']]);
+  expect(sent[1].client_question_id).not.toBe(sent[0].client_question_id);
+});
+
+for (const [strategy, words] of [['overview', 'Summary of the whole document'], ['multi_part', 'Searched the passages for each question'], ['combined', 'Read the whole document, and answered your other question from passages']] as const) {
+  test(`how it was answered: ${strategy}`, async ({page}) => {
+    await desk(page, {strategy});
+    await ask(page, 'Tell me about the invoices');
+    await expect(answers(page).last().locator('.dx-how')).toContainText(words);
+  });
+}
+
+test('a whole-document result is a table with citations, and copying it keeps the pages instead of the numbers', async ({page}) => {
+  await page.addInitScript(() => { (window as any).__copied = []; Object.defineProperty(navigator, 'clipboard', {configurable: true, value: {writeText: async (t: string) => { (window as any).__copied.push(t); }}}); });
+  await desk(page, {strategy: 'whole_document', answer: TABLE, sources: SOURCES});
+  await ask(page, 'Total of all invoices');
+  const answer = answers(page).last();
+  await expect(answer.locator('table')).toBeVisible();
+  await expect(answer.locator('table .dx-cite')).toHaveCount(2);
+  await answer.getByRole('button', {name: 'Copy table and method'}).click();
+  const copied: string = await page.evaluate(() => (window as any).__copied.at(-1));
+  expect(copied).toContain('| LMT-001 (Alpha report.txt p.1) | INR 5.00 (Alpha report.txt p.2) |');
+  expect(copied).not.toMatch(/\[\d+\]/);
+  expect(copied).toContain('Total of all invoices');
+});
+
+test('how it was answered is still there after a reload, and older answers show nothing', async ({page}) => {
+  const api = await desk(page, {strategy: 'whole_document'});
+  await ask(page, 'Total of all invoices');
+  await expect(answers(page).last().locator('.dx-how')).toContainText('Read the whole document');
+  api.turns.get('org:doc1')!.unshift({id: 'old', client_question_id: undefined, question: 'An older question', answer: 'An older answer', sources: [], created_at: '2026-10-01T00:00:00Z'});
+  await page.reload();
+  await expect(answers(page)).toHaveCount(2);
+  await expect(answers(page).first().locator('.dx-how')).toHaveCount(0);
+  await expect(answers(page).last().locator('.dx-how')).toContainText('Read the whole document');
+});
+
+test('a run over the page limit gives the reason and keeps the question in the box', async ({page}) => {
+  await desk(page, {queryRefusal: {status: 413, body: {detail: 'A whole-document calculation reads at most 100 pages, and this has 101.'}}});
+  await ask(page, 'Total of all invoices');
+  await expect(page.locator('#toast')).toContainText('reads at most 100 pages');
+  await expect(page.locator('#message-input')).toHaveValue('Total of all invoices');
+});
+
+test('a long answer that keeps reporting progress is not cut off at two minutes', async ({page}) => {
+  await page.clock.install();
+  await page.addInitScript(() => {
+    const real = window.fetch;
+    window.fetch = ((input: any, init?: any) => {
+      if (!String(input).endsWith('/query/stream')) return real(input, init);
+      const done = {type: 'done', response: {request_id: 'q', answer: 'FINISHED AFTER A LONG RUN', sources: [], model: 'm', strategy: 'whole_document'}};
+      const body = new ReadableStream({start(controller) {
+        const send = (o: any) => controller.enqueue(new TextEncoder().encode(JSON.stringify(o) + '\n'));
+        for (let n = 1; n <= 3; n++) setTimeout(() => send({type: 'delta', text: `Reading pages, step ${n}…`}), n * 100_000);
+        setTimeout(() => { send(done); controller.close(); }, 390_000);
+        init?.signal?.addEventListener('abort', () => controller.error(new DOMException('aborted', 'AbortError')));
+      }});
+      return Promise.resolve(new Response(body, {status: 200, headers: {'content-type': 'application/x-ndjson'}}));
+    }) as typeof fetch;
+  });
+  await desk(page);
+  await ask(page, 'Total of all invoices');
+  for (let i = 0; i < 40; i++) { await page.clock.runFor(10_000); await page.waitForTimeout(5); }
+  await expect(answers(page).last()).toContainText('FINISHED AFTER A LONG RUN');
+});

@@ -15,7 +15,7 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 MAX_RECORDS = 2000
 MAX_DIGITS = 24
-OPERATIONS = ("sum", "count", "average", "min", "max")
+OPERATIONS = ("sum", "count", "average", "min", "max", "compare")
 _SYMBOLS = {"₹": "INR", "$": "USD", "€": "EUR", "£": "GBP", "¥": "JPY"}
 _CODES = ("INR", "USD", "EUR", "GBP", "JPY", "AUD", "CAD", "CHF", "CNY", "SGD", "AED", "NZD", "HKD", "SEK", "NOK", "DKK", "ZAR")
 # Currencies written with commas between thousands, so "INR 7,042" is seven thousand. A euro or an unmarked amount stays ambiguous.
@@ -152,6 +152,8 @@ def _check_plan(records: list, plan: dict) -> None:
             raise PlanError(f"Unknown calculation: {op.get('op')!r}.")
         if op["op"] != "count" and not op.get("field"):
             raise PlanError(f"{op['op']} needs a field.")
+        if op["op"] == "compare" and not op.get("group_by"):
+            raise PlanError("A comparison needs something to compare by.")
         for currency, rate in (op.get("rates") or {}).items():
             try:
                 if Decimal(str(rate)) <= 0:
@@ -295,8 +297,15 @@ def compute(records: list[dict], plan: dict, pages: dict[int, str], unread: dict
                                                       "value": amount.number})
         if len({c for _, c in buckets}) > 1:
             note("mixed_currencies", "These values are in different currencies; each currency is totalled on its own.", field=field)
-        for (group, currency), inputs in sorted(buckets.items(), key=lambda kv: (kv[0][0] or "", kv[0][1] or "")):
-            computations.append(_calculate(op["op"], field, group, currency, inputs))
+        if op["op"] == "compare":
+            for currency in sorted({c for _, c in buckets}, key=str):
+                groups_here = {g: items for (g, c), items in buckets.items() if c == currency}
+                if len(groups_here) < 2:
+                    note("nothing_to_compare", f"Only one group has values in {currency or 'an unnamed currency'}, so there is nothing to compare it with.", field=field)
+                computations.append(_compare(field, currency, groups_here))
+        else:
+            for (group, currency), inputs in sorted(buckets.items(), key=lambda kv: (kv[0][0] or "", kv[0][1] or "")):
+                computations.append(_calculate(op["op"], field, group, currency, inputs))
         target = op.get("convert_to")
         if target and op["op"] == "sum":
             rates = {k: Decimal(str(v)) for k, v in (op.get("rates") or {}).items()}
@@ -334,6 +343,20 @@ def _calculate(op: str, field: str, group, currency, inputs: list[dict]) -> dict
         result = (min if op == "min" else max)(values)
         steps = [f"{op} of {', '.join(shown)} = {result}"]
     return {"op": op, "field": field, "currency": currency, "group": group, "value": str(result),
+            "inputs": [{k: (str(v) if k == "value" else v) for k, v in i.items()} for i in inputs], "steps": steps}
+
+
+def _compare(field: str, currency, groups: dict) -> dict:
+    """Each group's total, highest first, with how far below the highest it is. Its value is the spread (highest - lowest)."""
+    totals = sorted(((sum((i["value"] for i in items), Decimal(0)), group or "(not stated)") for group, items in groups.items()),
+                    key=lambda pair: (-pair[0], pair[1]))
+    top, ranking, steps = totals[0][0], [], []
+    for total, group in totals:
+        ranking.append({"group": group, "value": str(total), "below_highest": str(top - total)})
+    for total, group in totals[1:]:
+        steps.append(f"{top} - {total} = {top - total} ({totals[0][1]} compared with {group})")
+    inputs = [i for items in groups.values() for i in items]
+    return {"op": "compare", "field": field, "currency": currency, "group": None, "value": str(top - totals[-1][0]), "ranking": ranking,
             "inputs": [{k: (str(v) if k == "value" else v) for k, v in i.items()} for i in inputs], "steps": steps}
 
 

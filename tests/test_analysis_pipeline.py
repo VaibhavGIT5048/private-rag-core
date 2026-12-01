@@ -183,6 +183,13 @@ class WholeDocument(unittest.TestCase):
                 self.assertEqual(result.sources, [])
                 self.assertIn("could not work out what to calculate", result.answer)
 
+    def test_a_comparison_lists_each_group_and_its_difference(self):
+        plan = FakeChat().plan | {"operations": [{"op": "compare", "field": "total", "group_by": "invoice_number"}]}
+        result, _ = run(FakeChat(plan=plan), [doc(invoices(3))], question="Compare the totals of all invoices")
+        self.assertIn("**Comparison of Total** (INR)", result.answer)
+        self.assertIn("- LMT-003: **INR 3000.00** (highest)", result.answer)
+        self.assertIn("- LMT-001: **INR 1000.00** (2000.00 below the highest)", result.answer)
+
     def test_several_files_are_read_together_and_named(self):
         result, _ = run(FakeChat(), [doc(invoices(1), "d1", "a.pdf"), doc(["Invoice Z-9\nVendor: Q\nTotal INR 1.00"], "d2", "b.pdf")])
         self.assertEqual([c["value"] for c in result.data["computations"] if c["op"] == "sum"], ["1001.00"])
