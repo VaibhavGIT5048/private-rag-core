@@ -98,6 +98,18 @@ test.describe('the shared desk: chat and the live connection', () => {
     await expect(page.locator('#msgs [data-asking]')).toHaveCount(0, {timeout: 5000});
   });
 
+  test('#64 overlapping passages are one reference: one chip, numbered in order, and it opens the passage', async ({page}) => {
+    const q = userMsg(10, 'u1', '@citely tell me about entropy');
+    const src = (id: string, start: number, end: number, page = 2) => ({citation_id: id, page, quote: 'q', page_char_start: start, page_char_end: end, document_id: 'od1'});
+    const ans = citelyMsg(11, q, 'Entropy never decreases [1][2][3]. Reversible processes are ideal [4].',
+      [src('a', 24, 73), src('b', 30, 60), src('c', 40, 73), src('d', 0, 53, 1)]);
+    await openDesk(page, 'owner', {messages: [q, ans]});
+    const chips = page.locator('#msgs .m.citely .cite');
+    await expect(chips).toHaveText(['1', '2']);
+    await chips.nth(1).click();
+    await expect(page.locator('.page .hl.cur')).toHaveText('Reversible processes pass through equilibrium states.');
+  });
+
   test('#63 an answer has no "Answered for" line: the answer already greets the person', async ({page}) => {
     await openDesk(page);
     await expect(page.locator('#msgs .m.citely .meta')).toHaveCount(1);

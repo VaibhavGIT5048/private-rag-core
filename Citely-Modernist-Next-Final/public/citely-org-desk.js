@@ -165,7 +165,13 @@
     const src = Array.isArray(m.sources) ? m.sources : [];
     // Citations become tokens first, so the markdown builder (citely.js, the same one the personal desk uses) never splits one.
     const chips = [];
-    const text = esc(String(m.body).replace(/[\u0001\u0002]/g, '')).replace(/\[(\d+)\]/g, (all, n) => !src[n - 1] ? all : '\u0001' + (chips.push(`<button class="cite" data-cite="${n}" data-mid="${esc(m.id)}" aria-label="Open source ${n}, page ${esc(src[n - 1].page)}">${n}</button>`) - 1) + '\u0002');
+    // #64 Overlapping passages are one reference (citationReferences, the personal desk's rule): one chip, numbered in order of first use.
+    const {refOf, number} = citationReferences(src);
+    const chip = c => { const n = number.get(c), i = src.indexOf(c) + 1; return '\u0001' + (chips.push(`<button class="cite" data-cite="${i}" data-mid="${esc(m.id)}" aria-label="Open source ${n}, page ${esc(c.page)}">${n}</button>`) - 1) + '\u0002'; };
+    const text = esc(String(m.body).replace(/[\u0001\u0002]/g, '')).replace(/\[\d+\](?:[\s,]*\[\d+\])*/g, run => {
+      const refs = [...new Set(run.match(/\d+/g).map(n => refOf.get(src[n - 1])))];
+      return refs.includes(undefined) ? run : refs.map(chip).join('');
+    });
     return mdBlocks(text).replace(/\u0001(\d+)\u0002/g, (_, i) => chips[Number(i)] ?? '');
   };
   // "Asha, entropy never..." reads on from the name; an answer that opens with a list or a table gets the name on its own line.
