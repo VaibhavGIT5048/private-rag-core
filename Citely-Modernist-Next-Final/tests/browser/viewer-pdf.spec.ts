@@ -329,3 +329,45 @@ test('a scanned page gets a selectable OCR text layer, and the highlighter marks
   expect(Math.abs(box.x - 0.55)).toBeLessThan(0.03); expect(Math.abs(box.width - 0.25)).toBeLessThan(0.03);
   await expect(scan.locator('.pdf-region.permanent-mark')).toHaveCount(1);
 });
+
+// Found on the owner's real scanned invoice (2026-12-02): a saved highlight on a PDF was stored and listed, but drawn with a fully
+// transparent background (".original-pdf .textLayer mark" beat the highlight colour), so it looked as if nothing had happened.
+const SAVED = 'rgba(255, 213, 0, 0.28)';
+
+test('a highlight saved on a PDF page with real text is drawn in the highlight colour', async ({page}) => {
+  const state = await setup(page);
+  await open(page, state);
+  await expect(viewer(page).locator('section.pdf-page').nth(0).locator('.pdf-text')).toContainText('Enterprise');
+  await tools(page); await page.locator('#highlight-tool').click();
+  await page.evaluate(() => {
+    const layer = document.querySelector('.original-pdf section.pdf-page[data-page="1"] .pdf-text')!;
+    const walker = document.createTreeWalker(layer, NodeFilter.SHOW_TEXT);
+    let node: Node | null; while ((node = walker.nextNode()) && !(node.nodeValue || '').includes('Enterprise'));
+    const at = node!.nodeValue!.indexOf('Enterprise'), range = document.createRange();
+    range.setStart(node!, at); range.setEnd(node!, at + 'Enterprise'.length);
+    const sel = getSelection()!; sel.removeAllRanges(); sel.addRange(range);
+    document.querySelector('#paper')!.dispatchEvent(new Event('pointerup', {bubbles: true}));
+  });
+  await expect.poll(() => state.posted.length).toBe(1);
+  const mark = viewer(page).locator('mark.permanent-mark').first();
+  await expect(mark).toBeVisible();
+  await expect(mark).toHaveCSS('background-color', SAVED);
+});
+
+test('a saved-highlight mark inside the OCR text of a scanned page is drawn in the highlight colour, a cited one is not', async ({page}) => {
+  const state = await setup(page);
+  state.ocr = [{text: 'Revenue', box: [0.1, 0.2, 0.2, 0.05], start: 0, end: 7}, {text: '10', box: [0.32, 0.2, 0.05, 0.05], start: 8, end: 10}];
+  await open(page, state);
+  await page.locator('.page-control button[data-page="1"]').click();
+  await page.locator('.page-control button[data-page="1"]').click();
+  const scan = viewer(page).locator('section.pdf-page[data-page="3"]');
+  await expect(scan.locator('.ocr-text')).toContainText('Revenue');
+  // The viewer wraps saved text in <mark class="permanent-mark"> and a cited passage in <mark class="citation-range">.
+  const colours = await page.evaluate(() => {
+    const layer = document.querySelector('.original-pdf section.pdf-page[data-page="3"] .ocr-text')!;
+    const make = (cls: string) => { const m = document.createElement('mark'); m.className = cls; m.textContent = 'x'; layer.appendChild(m); return getComputedStyle(m).backgroundColor; };
+    return {saved: make('permanent-mark'), cited: make('citation-range')};
+  });
+  expect(colours.saved).toBe(SAVED);
+  expect(colours.cited).toBe('rgba(0, 0, 0, 0)');             // a citation is shown by its flash, not by a lasting colour
+});

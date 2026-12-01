@@ -110,6 +110,8 @@
 .original-pdf .textLayer.ocr-text { user-select: text; -webkit-user-select: text; }
 .original-pdf .textLayer.ocr-text span { color: transparent; cursor: text; }
 .original-pdf .textLayer mark { color: transparent; background: transparent; }
+/* A saved highlight is a mark in the text layer too: the rule above must not make it invisible (found on a scanned invoice, 2026-12-02). */
+.original-pdf .textLayer mark.permanent-mark { background: var(--mark-saved); }
 .original-pdf .textLayer ::selection { background: rgba(78, 137, 232, .35); }
 /* Evidence read from a picture or a scanned page has no text to mark, so its place
    on the page is marked instead: shown only when the citation is opened, then fading. */
