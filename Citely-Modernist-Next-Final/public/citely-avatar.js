@@ -13,16 +13,37 @@
   const ico = (n, c) => window.RD ? window.RD.ico(n, c) : '';
   const themeOf = n => typeof AvatuneKit !== 'undefined' ? AvatuneKit.themes[n] : null;
   const optionsOf = (n, cat) => { const t = themeOf(n); return t && t[cat] ? Object.keys(t[cat]) : []; };
+  const FIXED = {   // theme -> category -> part -> the hard-coded hair colours it ignores the chosen colour for
+    ashley: {hair: {shortHair: ['#E9B729', '#DFAF27']}},
+    pacovqzz: {hair: Object.fromEntries(['curly', 'long', 'medium', 'mohawk', 'short'].map(p => [p, ['#000']]))},
+    pawel: {hair: Object.fromEntries(['bald', 'curly', 'elvis', 'mediumTopknot', 'shortTopknot', 'stylish'].map(p => [p, ['#2B2B2B']]))},
+    micah: {faceHair: {scruff: ['#000']}},
+    kyute: {eyebrows: {thin: ['#150C0C'], thinCurly: ['#150C0C'], thinWide: ['#150C0C']}},
+  };
+  const HEADWEAR = {micah: ['turban'], ashley: ['hijab'], yanliu: ['hijab'], pacovqzz: ['curlyBandana', 'longBeanie', 'mediumCap'], pawel: ['beanie']};
+  (() => {
+    if (typeof AvatuneKit === 'undefined') return;
+    for (const [th, cats] of Object.entries(FIXED)) for (const [cat, parts] of Object.entries(cats)) for (const [name, hexes] of Object.entries(parts)) {
+      const part = AvatuneKit.themes[th]?.[cat]?.[name];
+      if (!part || part.code.citelyRecoloured) continue;
+      const original = part.code, re = new RegExp(hexes.map(h => h.replace('#', '#') + '(?![0-9a-f])').join('|'), 'gi');
+      part.code = function (o, ...rest) { const out = original.call(this, o, ...rest); return o && o.color ? out.replace(re, o.color) : out; };
+      part.code.citelyRecoloured = true;
+    }
+  })();
   let drawn = 0;                                    // Avatune and its part files use fixed ids, so two copies of one avatar on a page would clip each other
   const ui = {tab: 'suggest', cat: null};
   const R = window.RDAV = {SKIN, HAIRC, BGS, THEMES, CATS, DEFAULT, onChange: () => {}, rerender: () => {}, initialsOf: s => s, current: () => DEFAULT};
 
   R.clean = cfg => ({theme: cfg.theme, skin: cfg.skin, hairColor: cfg.hairColor, bg: cfg.bg, parts: {...cfg.parts}, initials: !!cfg.initials});
   R.valid = cfg => !!cfg && typeof cfg === 'object' && THEMES.some(t => t[0] === cfg.theme) && Number.isInteger(cfg.skin) && cfg.skin >= 0 && cfg.skin < 12 && Number.isInteger(cfg.hairColor) && cfg.hairColor >= 0 && cfg.hairColor < 13 && Number.isInteger(cfg.bg) && cfg.bg >= 0 && cfg.bg < 8;
+  const pick = (list, i) => list[Number.isInteger(i) && i >= 0 && i < list.length ? i : 0];
+  R.hasHeadwear = cfg => !!(cfg && cfg.parts && (HEADWEAR[cfg.theme] || []).includes(cfg.parts.hair));
   R.draw = (cfg, size) => {
-    const T = themeOf(cfg.theme);
+    const T = cfg && typeof cfg === 'object' ? themeOf(cfg.theme) : null;
     if (!T) return '';
-    const a = {theme: T, seed: 'citely-' + (cfg.seed || 'me'), size, headColor: SKIN[cfg.skin][0], hairColor: HAIRC[cfg.hairColor][0], backgroundColor: BGS[cfg.bg], borderRadius: '50%'};
+    const hair = pick(HAIRC, cfg.hairColor)[0];
+    const a = {theme: T, seed: 'citely-' + (cfg.seed || 'me'), size, headColor: pick(SKIN, cfg.skin)[0], hairColor: hair, forelockColor: hair, faceHairColor: hair, eyebrowsColor: hair, backgroundColor: pick(BGS, cfg.bg), borderRadius: '50%'};
     for (const [c] of CATS) { const o = optionsOf(cfg.theme, c), v = cfg.parts && cfg.parts[c]; if (v && o.includes(v)) a[c] = v; }
     try {
       const svg = AvatuneKit.avatar(a), p = 'av' + (++drawn) + '-', ids = new Set([...svg.matchAll(/\sid="([^"]+)"/g)].map(m => m[1]));
@@ -46,7 +67,7 @@
     const tiles = cat => { const o = optionsOf(cfg.theme, cat); if (!o.length) return ''; return `<div class="av-tiles">${o.map((v, i) => `<button type="button" class="av-tile" aria-pressed="${(cfg.parts[cat] || '') === v}" aria-label="${CATS.find(c => c[0] === cat)[1]} ${i + 1}" data-av="part" data-cat="${cat}" data-v="${esc(v)}">${R.draw({...cfg, parts: {...cfg.parts, [cat]: v}}, 48)}</button>`).join('')}</div>`; };
     const body = ui.tab === 'suggest' ? `<div class="av-tiles suggest">${suggestions().map((s, i) => `<button type="button" class="av-tile" data-av="sugg" data-i="${i}" aria-label="Suggestion ${i + 1}">${R.draw(s, 64)}</button>`).join('')}</div>`
       : `<div class="av-custom"><div class="av-row"><span class="av-lbl">Style</span><div class="av-chips" role="group" aria-label="Style">${THEMES.map(([k, n]) => `<button type="button" data-av="theme" data-v="${k}" aria-pressed="${cfg.theme === k}">${n}</button>`).join('')}</div></div>
-      <div class="av-colours"><div class="av-row"><span class="av-lbl">Skin tone</span>${sw(SKIN, 'skin', cfg.skin)}</div><div class="av-row"><span class="av-lbl">Hair colour</span>${sw(HAIRC, 'hairColor', cfg.hairColor)}</div><div class="av-row"><span class="av-lbl">Background</span>${sw(BGS.map(c => [c, 'Background']), 'bg', cfg.bg)}</div></div>
+      <div class="av-colours"><div class="av-row"><span class="av-lbl">Skin tone</span>${sw(SKIN, 'skin', cfg.skin)}</div><div class="av-row"><span class="av-lbl">Hair colour</span>${sw(HAIRC, 'hairColor', cfg.hairColor)}${R.hasHeadwear(cfg) ? '<span class="tag grey av-headwear-note">Covered by headwear</span>' : ''}</div><div class="av-row"><span class="av-lbl">Background</span>${sw(BGS.map(c => [c, 'Background']), 'bg', cfg.bg)}</div></div>
       ${partsHTML(cfg, tiles)}</div>`;
     return `<div class="avpick" data-avk="me"><div class="av-preview"><div class="av-big" id="av-big">${cfg.initials ? `<span class="mono-ic" style="width:152px;height:152px;font-size:56px">${esc(R.initialsOf(name))}</span>` : R.draw(cfg, 152)}</div><div class="row"><button type="button" class="btn sm" data-av="shuffle">${ico('refresh')}Shuffle</button><button type="button" class="btn sm ghost" data-av="initials" aria-pressed="${!!cfg.initials}">Use initials</button></div></div>
     <div class="av-side"><div class="tabs" role="tablist"><button type="button" role="tab" aria-selected="${ui.tab === 'suggest'}" data-av="tab" data-v="suggest">Suggestions</button><button type="button" role="tab" aria-selected="${ui.tab === 'custom'}" data-av="tab" data-v="custom">Customize</button></div>${body}</div></div>`;
