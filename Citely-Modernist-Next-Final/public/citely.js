@@ -1535,6 +1535,7 @@ function mountOriginal(){
   viewerRoots.delete(id);viewerRoots.set(id,root);      // least recently used goes first when more than three are open
   if(root.parentNode!==host){host.replaceChildren(root);viewerModule(id)?.attached?.(root)}
   viewerModule(id)?.setZoom?.(root,zoom/100);
+  syncOriginalTools(id,root);
   paintOriginal(id);scrollOriginalToPage(id,root);return;
  }
  if(viewerLoads.has(id))return;
@@ -1544,7 +1545,7 @@ function mountOriginal(){
   const open=async()=>{
    const [mod,data]=await Promise.all([window.CitelyAPI.loadViewer(kind),window.CitelyAPI.originalFile(id)]);
    viewerModules[kind]=mod;viewerKinds.set(id,kind);
-   const made=await mod.render(data);
+   const made=await mod.render(data,kind==='pdf'?{pages:pageCache.get(id)||[],landscape}:undefined);
    if(late){mod.destroy?.(made);return}
    viewerRoots.set(id,made);
    if(pagedViewer(kind))bindPagedViewer(id,made);
@@ -1607,6 +1608,29 @@ async function captureCellHighlight(id,root,anchor){
  catch(e){notifyStatus('Highlight not saved: '+e.message+' Select the cells again to retry.')}
  finally{annotationBusy=false}
 }
+// The original's own tools follow the desk's state. Each is applied only when it changes, so a redraw never cancels a
+// drag in progress or rebuilds a text layer the reader is selecting in.
+const originalTools=new WeakMap();
+function syncOriginalTools(id,root){
+ const mod=viewerModule(id);if(!mod)return;
+ const t=originalTools.get(root)||{};originalTools.set(root,t);
+ if(t.landscape!==landscape){t.landscape=landscape;void mod.setOrientation?.(root,landscape)}
+ const pages=pageCache.get(id);
+ if(mod.setOcrLayout&&pages&&t.pages!==pages){t.pages=pages;mod.setOcrLayout(root,pages)}
+ if(mod.setRegionSelect&&t.regions!==highlightTool){t.regions=highlightTool;mod.setRegionSelect(root,highlightTool?{enabled:true,mode:'auto',onSelect:sel=>void captureRegionHighlight(id,sel)}:null)}
+}
+// A highlight drawn as an area of a page (a scanned page, or a picture): saved with its box, and with the OCR words
+// inside it as its text when there are any (#30, decision 17).
+async function captureRegionHighlight(id,sel){
+ if(annotationBusy)return;
+ const page=pageFor(id,sel.page),[x,y,w,h]=sel.box||[];
+ if(![x,y,w,h].every(Number.isFinite)||w<=0||h<=0){notifyStatus('Drag across the part of the page to highlight.');return}
+ const inside=(page?.ocr_words||[]).filter(o=>{const [ox,oy,ow,oh]=o.box||[];return ox+ow/2>=x&&ox+ow/2<=x+w&&oy+oh/2>=y&&oy+oh/2<=y+h}).map(o=>o.text).join(' ').trim();
+ annotationBusy=true;notifyStatus('Saving highlight…');
+ try{await addHighlight({document_id:id,workspace_id:currentSpace,kind:'manual-highlight',page_number:sel.page,quote:(inside||`Area on page ${sel.page}`).slice(0,20000),bounding_boxes:[{page_number:sel.page,x,y,width:w,height:h}],extraction_version:page?.extraction_version||''});annotationBusy=false;notifyStatus('Highlight saved.');render()}
+ catch(e){notifyStatus('Highlight not saved: '+e.message+' Drag across the area again to retry.')}
+ finally{annotationBusy=false}
+}
 function paintOriginal(id){
  const root=viewerRoots.get(id),mod=viewerModule(id);if(!root||!mod)return;
  if(pagedViewer(viewerKinds.get(id))){
@@ -1617,6 +1641,7 @@ function paintOriginal(id){
  // An original attached despite not matching the stored extraction: its
  // offsets describe other text. Never move highlights onto it.
  if(!originalInfo.get(id)?.compatible){setHint('Highlights from the extracted text are not shown on this original because it differs from it.');return}
+ syncOriginalTools(id,root);
  const collected=mod.collectText(root),targets=[],regions=[];let activeMissing=false;
  const place=(item,classes,active)=>{
   // Text read from a picture or a scanned page has no text in the original to find:
@@ -1630,7 +1655,9 @@ function paintOriginal(id){
   else if(active)activeMissing=true;
  };
  for(const c of tempCitations.filter(c=>c.docId===id&&(c.evidence_role==='cited'||c.citation_id===activeCitationId))){const active=c.citation_id===activeCitationId;place(c,active?['citation-range','current-citation']:['citation-range'],active)}
- for(const a of savedAnnotations.filter(a=>a.document_id===id)){const active=activeCitationId==='saved:'+a.id;place(a,active?['permanent-mark','current-citation']:['permanent-mark'],active)}
+ for(const a of savedAnnotations.filter(a=>a.document_id===id)){const active=activeCitationId==='saved:'+a.id,cls=active?['permanent-mark','current-citation']:['permanent-mark'];
+  if(a.bounding_boxes?.length&&!Number.isInteger(a.page_char_start)&&mod.paintRegions){regions.push({page:a.page_number,boxes:a.bounding_boxes.map(b=>[b.x,b.y,b.width,b.height]),classes:cls,id:active?'citation-'+encodeURIComponent(activeCitationId):undefined});continue}
+  place(a,cls,active)}
  mod.paintMarks(root,collected,targets);mod.paintRegions?.(root,regions);
  if(activeMissing)setHint('This passage could not be placed precisely in the original. It is highlighted in the extracted text.');
 }
@@ -1651,10 +1678,10 @@ async function captureOriginalHighlight(id,range,selection){
  const root=viewerRoots.get(id),mod=viewerModule(id);if(!root||!mod)return;
  if(!originalInfo.get(id)?.compatible){notifyStatus('Highlights can only be saved in the extracted text for this document.');return}
  const anchor=mod.selectionAnchor(root,mod.collectText(root),range);
- if(!anchor||anchor.quote.length<3){notifyStatus('Select a longer passage to highlight.');return}
+ if(!anchor||!anchor.quote.trim()){notifyStatus('Select some text to highlight.');return}
  const pages=(pageCache.get(id)||[]).filter(p=>p.extraction_version);
  const spot=mod.locateOnPages(anchor,pages.map(p=>({page:p.page,text:p.text})));
- if(spot.status!=='resolved'){notifyStatus(spot.status==='ambiguous'?'That passage appears more than once. Select a longer passage so it can be saved precisely.':'That passage could not be matched to the document text, so it was not saved.');return}
+ if(spot.status!=='resolved'){notifyStatus(spot.status==='ambiguous'?'That text appears more than once and its place could not be told apart. Select a little more around it.':'That passage could not be matched to the document text, so it was not saved.');return}
  const page=pageFor(id,spot.page);
  annotationBusy=true;notifyStatus('Saving highlight…');
  try{await addHighlight({document_id:id,workspace_id:currentSpace,kind:'manual-highlight',page_number:spot.page,quote:page.text.slice(spot.start,spot.end),page_char_start:spot.start,page_char_end:spot.end,extraction_version:page.extraction_version});selection.removeAllRanges();annotationBusy=false;notifyStatus('Highlight saved.');render()}

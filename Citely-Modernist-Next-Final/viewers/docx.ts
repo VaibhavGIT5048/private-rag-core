@@ -38,6 +38,24 @@ export async function render(data: ArrayBuffer): Promise<HTMLElement> {
 /** One element per rendered page, for the page control. */
 export const pages = (root: HTMLElement) => [...root.querySelectorAll<HTMLElement>('section.docx')];
 
+/** Toggles Portrait vs Landscape orientation on rendered DOCX pages by swapping cached natural dimensions. */
+export function setOrientation(root: HTMLElement, landscape: boolean) {
+  const next = Boolean(landscape);
+  root.classList.toggle('landscape', next);
+  for (const section of pages(root)) {
+    if (!section.dataset.pw) {
+      const rect = section.getBoundingClientRect();
+      section.dataset.pw = section.style.width || `${rect.width || 816}px`;
+    }
+    if (!section.dataset.ph) {
+      const rect = section.getBoundingClientRect();
+      section.dataset.ph = section.style.minHeight || section.style.height || `${rect.height || 1056}px`;
+    }
+    section.style.width = next ? section.dataset.ph : section.dataset.pw;
+    section.style.minHeight = next ? section.dataset.pw : section.dataset.ph;
+  }
+}
+
 /** The first page for the file list. Later pages are dropped straight away so
  *  a long document costs one page of DOM, not all of them. */
 export async function thumbnail(data: ArrayBuffer): Promise<{ element: HTMLElement; width: number; height: number }> {

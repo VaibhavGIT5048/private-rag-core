@@ -23,7 +23,7 @@ const CITATIONS = [
 ];
 
 async function setup(page: Page) {
-  const state: any = {viewerRequests: 0, workerRequests: 0, errors: [] as string[]};
+  const state: any = {viewerRequests: 0, workerRequests: 0, errors: [] as string[], posted: [] as any[], ocr: null as any};
   page.on('request', r => { if (/\/viewers\/pdf\.js/.test(r.url())) state.viewerRequests++; if (/pdf\.worker/.test(r.url())) state.workerRequests++; });
   page.on('pageerror', e => state.errors.push(e.message));
   page.on('console', m => { if (m.type() === 'error') state.errors.push(m.text()); });
@@ -47,7 +47,7 @@ async function setup(page: Page) {
     if (p === '/documents') return json([{id: 'doc1', filename: 'Report.pdf', pages: 3, ingested_at: '2026-10-01', has_original: true, original_compatible: true},
                                          {id: 'doc9', filename: 'Notes.txt', pages: 1, ingested_at: '2026-10-01', has_original: true, original_compatible: true}]);
     if (docId === 'doc1' && p.endsWith('/file')) return route.fulfill({status: 200, contentType: 'application/pdf', body: PDF});
-    if (p.endsWith('/pages')) return json(docId === 'doc1' ? PAGES.map((text, i) => ({page: i + 1, text, extraction_version: 'v1'})) : [{page: 1, text: 'Plain notes text.', extraction_version: 'v1'}]);
+    if (p.endsWith('/pages')) return json(docId === 'doc1' ? PAGES.map((text, i) => ({page: i + 1, text, extraction_version: 'v1', ...(i === 2 && state.ocr ? {ocr_words: state.ocr} : {})})) : [{page: 1, text: 'Plain notes text.', extraction_version: 'v1'}]);
     if (p.endsWith('/turns')) return json([]);   // a conversation's turns: none yet
     if (p.endsWith('/history')) return json(docId === 'doc1' ? [{id: 't1', question: 'Where?', answer: 'Here.', sources: CITATIONS, created_at: '2026-10-01T00:00:00Z'}] : []);
     if (p.startsWith('/state/catalog')) {
@@ -56,7 +56,10 @@ async function setup(page: Page) {
         {id: 'doc1', name: 'Report.pdf', status: 'Ready', folder: null, pages: 3}, {id: 'doc9', name: 'Notes.txt', status: 'Ready', folder: null, pages: 1}]}]}]}, revision: 1});
     }
     if (p.startsWith('/state/')) return json(m === 'PUT' ? {revision: 1, updated: 'now'} : {value: null, revision: 0});
-    if (p.endsWith('/annotations')) return json([]);
+    if (p.endsWith('/annotations')) {
+      if (m === 'POST') { const a = {...req.postDataJSON(), id: 'h' + (state.posted.length + 1), conversation_id: 'x', created_at: 'n', updated_at: 'n'}; state.posted.push(a); return json(a, 201); }
+      return json([]);
+    }
     if (p.endsWith('/notes/versions')) return json([]);
     if (p.endsWith('/notes')) return json({conversation_id: 'x', workspace_id: 'org', content: '', revision: 0});
     return json({detail: 'unexpected ' + p}, 404);
@@ -266,4 +269,62 @@ test('a zoom saved with the document applies when it is opened again', async ({p
   await page.evaluate(() => (window as any).render());                                 // the desk is redrawn around the kept viewer
   await expect.poll(async () => (await width()) / at100).toBeGreaterThan(1.35);
   expect(await page.evaluate(() => document.querySelector('.zoom-control output')!.textContent)).toBe('150%');
+});
+
+// UI/UX Phase 1, Issue 14 (#30-#32), decisions 17 and 18.
+const pageBox = (page: Page, n: number) => viewer(page).locator(`section.pdf-page[data-page="${n}"]`).boundingBox();
+const tools = async (page: Page) => { if (await page.locator('#dx-pop-tools').isHidden()) await page.locator('[data-dx-pop="tools"]').click(); };   // the menu stays open after a layout choice
+
+test('Landscape page turns the pages sideways and Portrait turns them back', async ({page}) => {
+  const state = await setup(page);
+  await open(page, state);
+  const before = (await pageBox(page, 1))!;
+  expect(before.height).toBeGreaterThan(before.width);
+  await tools(page); await page.locator('[data-layout="landscape"]').click();
+  await expect.poll(async () => { const b = (await pageBox(page, 1))!; return b.width > b.height; }).toBe(true);
+  await tools(page); await page.locator('[data-layout="portrait"]').click();
+  await expect.poll(async () => { const b = (await pageBox(page, 1))!; return b.height > b.width; }).toBe(true);
+});
+
+test('the highlighter saves a single character', async ({page}) => {
+  const state = await setup(page);
+  await open(page, state);
+  await expect(viewer(page).locator('section.pdf-page').nth(0).locator('.pdf-text')).toContainText('Enterprise');
+  await tools(page); await page.locator('#highlight-tool').click();
+  await page.evaluate(() => {
+    const layer = document.querySelector('.original-pdf section.pdf-page[data-page="1"] .pdf-text')!;
+    const walker = document.createTreeWalker(layer, NodeFilter.SHOW_TEXT);
+    let node: Node | null; while ((node = walker.nextNode()) && !(node.nodeValue || '').includes('Enterprise'));
+    const at = node!.nodeValue!.indexOf('Enterprise'), range = document.createRange();
+    range.setStart(node!, at); range.setEnd(node!, at + 1);
+    const sel = getSelection()!; sel.removeAllRanges(); sel.addRange(range);
+    document.querySelector('#paper')!.dispatchEvent(new Event('pointerup', {bubbles: true}));
+  });
+  await expect.poll(() => state.posted.length).toBe(1);
+  expect(state.posted[0].quote).toBe('E');
+  expect(state.posted[0].page_number).toBe(1);
+});
+
+test('a scanned page gets a selectable OCR text layer, and the highlighter marks an area on it', async ({page}) => {
+  const state = await setup(page);
+  state.ocr = [{text: 'Revenue', box: [0.1, 0.2, 0.2, 0.05], start: 0, end: 7}, {text: '10', box: [0.32, 0.2, 0.05, 0.05], start: 8, end: 10}];
+  await open(page, state);
+  await page.locator('.page-control button[data-page="1"]').click();
+  await page.locator('.page-control button[data-page="1"]').click();
+  const scan = viewer(page).locator('section.pdf-page[data-page="3"]');
+  await expect(scan.locator('.ocr-text')).toContainText('Revenue');
+  await tools(page); await page.locator('#highlight-tool').click();
+  const b = (await scan.boundingBox())!;
+  await page.mouse.move(b.x + b.width * 0.55, b.y + b.height * 0.5);
+  await page.mouse.down();
+  await page.mouse.move(b.x + b.width * 0.8, b.y + b.height * 0.7, {steps: 8});
+  await page.mouse.up();
+  await expect.poll(() => state.posted.length).toBe(1);
+  const saved = state.posted[0];
+  expect(saved.page_number).toBe(3);
+  expect(saved.bounding_boxes).toHaveLength(1);
+  const box = saved.bounding_boxes[0];
+  expect(box.page_number).toBe(3);
+  expect(Math.abs(box.x - 0.55)).toBeLessThan(0.03); expect(Math.abs(box.width - 0.25)).toBeLessThan(0.03);
+  await expect(scan.locator('.pdf-region.permanent-mark')).toHaveCount(1);
 });

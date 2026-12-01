@@ -2,11 +2,15 @@
 // highlight a matched passage across however many text nodes it spans, and
 // turn a reader's selection back into an anchor.
 
-import { normalizeWithMap, resolveAnchor, toRaw } from './anchor.mjs';
+import { normalizeWithMap, resolveAnchor, toRaw, wordOccurrences } from './anchor.mjs';
 
 const BLOCK = /^(P|DIV|LI|TD|TH|TR|H[1-6]|SECTION|ARTICLE|HEADER|FOOTER|TABLE|BR)$/;
 const blockOf = node => {
   let el = node.parentElement;
+  if (el?.closest('.pdf-text, .ocr-text')) {
+    const span = el.closest('span');
+    if (span) return span;
+  }
   while (el && !BLOCK.test(el.tagName)) el = el.parentElement;
   return el;
 };
@@ -22,17 +26,20 @@ export function collectText(root) {
   const segments = [];
   while ((node = walker.nextNode())) {
     const block = blockOf(node);
-    if (raw && block !== lastBlock) raw += ' ';
-    lastBlock = block;
-    segments.push({ node, start: raw.length, end: raw.length + node.nodeValue.length });
-    raw += node.nodeValue;
+    const val = node.nodeValue;
+    if (val) {
+      if (raw && block !== lastBlock && !/\s$/.test(raw) && !/^\s/.test(val)) raw += ' ';
+      lastBlock = block;
+    }
+    segments.push({ node, start: raw.length, end: raw.length + val.length });
+    raw += val;
   }
   return { raw, segments, map: normalizeWithMap(raw) };
 }
 
 /** Finds an anchor in the collected text → raw [start, end) or a refusal. */
-export function locate(collected, anchor) {
-  const r = resolveAnchor(collected.map.text, anchor);
+export function locate(collected, anchor, opts) {
+  const r = resolveAnchor(collected.map.text, anchor, opts);
   if (r.status !== 'resolved') return r;
   return { status: 'resolved', ...toRaw(collected.map, r.index, r.index + r.length) };
 }
@@ -89,5 +96,29 @@ export function selectionAnchor(root, collected, range, context = 48) {
   while (a < b && map.text[a] === ' ') a++;
   while (b > a && map.text[b - 1] === ' ') b--;
   if (b <= a) return null;
-  return { quote: map.text.slice(a, b), before: map.text.slice(Math.max(0, a - context), a), after: map.text.slice(b, b + context) };
+  const quote = map.text.slice(a, b);
+  const out = { quote, before: map.text.slice(Math.max(0, a - context), a), after: map.text.slice(b, b + context) };
+  const pageEl = first.node.parentElement?.closest('[data-page], section.docx');
+  if (pageEl && pageEl !== root && root.contains(pageEl)) {
+    let pageHint = null;
+    if (pageEl.dataset?.page != null && pageEl.dataset.page !== '') {
+      const n = Number(pageEl.dataset.page);
+      if (Number.isInteger(n) && n > 0) pageHint = n;
+    } else if (pageEl.matches?.('section.docx')) {
+      const idx = [...root.querySelectorAll('section.docx')].indexOf(pageEl);
+      if (idx >= 0) pageHint = idx + 1;
+    }
+    if (pageHint !== null) {
+      const pageSegs = collected.segments.filter(s => pageEl.contains(s.node));
+      if (pageSegs.length) {
+        const pageStartNorm = toNorm(pageSegs[0].start);
+        const pageText = map.text.slice(pageStartNorm, toNorm(pageSegs[pageSegs.length - 1].end));
+        const localStart = a - pageStartNorm, words = wordOccurrences(pageText, quote);
+        const occurrence = Math.max(0, (words.length ? words : [localStart]).filter(i => i < localStart).length);
+        out.pageHint = pageHint;
+        out.occurrence = occurrence;
+      }
+    }
+  }
+  return out;
 }
