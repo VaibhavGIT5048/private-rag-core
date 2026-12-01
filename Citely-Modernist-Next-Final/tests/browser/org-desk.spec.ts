@@ -429,6 +429,7 @@ test.describe('the shared desk: highlights', () => {
 
   test('a real mouse drag with the highlighter on saves one highlight with the exact offsets; clicking it removes it', async ({page}) => {
     const {live} = await openDesk(page);
+    await page.getByRole('button', {name:'Tools',exact:true}).click();
     await page.locator('[data-act="hl-tool"]').click();
     await dragText(page, 'equilibrium states');
     await expect(page.locator('.page .hl.mine')).toHaveText('equilibrium states');
@@ -437,6 +438,7 @@ test.describe('the shared desk: highlights', () => {
     const at = PAGE1.indexOf('equilibrium states');
     expect(posts[0].body).toMatchObject({page_number: 1, quote: 'equilibrium states', page_char_start: at, page_char_end: at + 18, extraction_version: 'v1'});
     expect(posts[0].body.client_id).toMatch(/^[A-Za-z0-9_-]{8,64}$/);
+    await page.getByRole('button', {name:'Tools',exact:true}).click();
     await page.locator('[data-act="hl-tool"]').click();
     await page.locator('.page .hl.mine').click();
     await expect(page.locator('.page .hl')).toHaveCount(0);
@@ -445,6 +447,7 @@ test.describe('the shared desk: highlights', () => {
 
   test('a drag across the line break keeps the exact characters, newline included', async ({page}) => {
     const {live} = await openDesk(page);
+    await page.getByRole('button', {name:'Tools',exact:true}).click();
     await page.locator('[data-act="hl-tool"]').click();
     await dragText(page, 'states.\nIrreversible');
     await expect.poll(() => live.on('POST', '/highlights').length).toBe(1);
@@ -482,6 +485,7 @@ test.describe('the shared desk: highlights', () => {
   test('a read-only member can highlight, sees everyone’s highlights, and still has no chat or notes requests', async ({page}) => {
     const {live} = await openDesk(page, 'reader', {highlights: [hl('hx', 'u-asha', 'Asha Rao', 'generate entropy', PAGE1.indexOf('generate entropy'))]});
     await expect(page.locator('.page .hl')).toHaveText('generate entropy');
+    await page.getByRole('button', {name:'Tools',exact:true}).click();
     await page.locator('[data-act="hl-tool"]').click();
     await dragText(page, 'equilibrium states');
     await expect(page.locator('.page .hl.mine')).toHaveText('equilibrium states');

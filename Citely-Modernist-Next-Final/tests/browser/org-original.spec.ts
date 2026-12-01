@@ -49,7 +49,8 @@ test('the original is shown, and a citation is marked on it and brought into vie
 test('a highlight made on the original is saved once, as page-text offsets', async ({page}) => {
   const live = await desk(page, 'ok');
   await expect(page.locator('#canvas section.pdf-page').nth(0).locator('.pdf-text')).toContainText('Enterprise');
-  await page.locator('[data-act="hl-tool"]').click();
+  await page.getByRole('button', {name:'Tools',exact:true}).click();
+    await page.locator('[data-act="hl-tool"]').click();
   await page.evaluate(() => {
     const layer = document.querySelector('#canvas section.pdf-page[data-page="1"] .pdf-text')!;
     const walker = document.createTreeWalker(layer, NodeFilter.SHOW_TEXT);

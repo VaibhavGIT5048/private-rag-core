@@ -273,7 +273,7 @@
     let html = '', prev = null;
     for (const m of OD.messages) { html += msgHTML(m, prev); prev = m; if (m.author_id === userId() && OD.asking.has(m.id)) html += answeringHTML(m.id); }
     for (const p of OD.pending) html += pendingHTML(p);
-    return html || `<p class="pop-empty">No messages yet. Say hello, or type @citely to ask about this file.</p>`;
+    return html || `<div class="m citely dx-welcome">${citelyAv('idle')}<div class="body"><div class="who">Citely <span class="role">Assistant</span></div><div class="bubble">Say hello to your group, or mention <b>@citely</b> to ask about <b>${esc(OD.filename)}</b>.</div></div></div>`;
   }
   function composerHTML() {
     if (!speaks()) return `<div class="composer"><div class="locked">${RD.ico('lock')}<div><strong>You're watching this conversation.</strong> Read-only members can read the document and add their own highlights. Ask the owner to make you an editor to chat or ask Citely.</div></div></div>`;
@@ -291,7 +291,7 @@
   const MEMBER = ['#8a5a00', '#2459c4', '#276b43', '#7a3fb5', '#b3321f', '#0f7480'], SHAPES = ['circle', 'tri', 'square', 'diamond', 'bar', 'ring'];
   const shapeFor = id => SHAPES[Math.max(0, MEMBER.indexOf(colourOf(id)))];
   const pagerHTML = () => { const n = Math.max(1, OD.pages.length); return `<button class="ibtn sm" data-act="page" data-d="-1" aria-label="Previous page" ${OD.page <= 1 ? 'disabled' : ''}>${RD.ico('chevl')}</button> ${OD.page} <em>/ ${n}</em> <button class="ibtn sm" data-act="page" data-d="1" aria-label="Next page" ${OD.page >= n ? 'disabled' : ''}>${RD.ico('chevr')}</button>`; };
-  const ext = () => OD.filename.split('.').pop().toUpperCase().slice(0, 4);
+
 
   const bannerHTML = () => OrgExports.bannerHTML();   // the same warning in the library and on the desk (public/citely-org-exports.js)
 
@@ -299,7 +299,7 @@
     const o = curOrg(), r = role();
     return `<div class="rd desk org-desk" data-org-desk data-role="${r}" data-epoch="${epoch}">
   <nav class="rail" aria-label="Workspace"><span class="rail-brand" role="img" aria-label="Citely">${CITELY_MARK}</span><button class="ibtn" data-od-go="overview" aria-label="Overview">${RD.ico('home')}</button><button class="ibtn on" data-act="focus-chat" aria-current="page" aria-label="Conversation">${RD.ico('chat')}</button><span class="rail-grow"></span><button class="ibtn" type="button" data-field-guide aria-label="Field guide" title="Field guide">${RD.ico('info')}</button><button class="ibtn" data-quick-settings aria-label="Settings">${RD.ico('settings')}</button><button class="dx-avatar ibtn" type="button" data-od-account aria-haspopup="dialog" aria-label="Account"><span class="lx-avatar">${RDAV.avatarHTML(catalog.profile?.avatar, 30, displayName())}</span></button></nav>
-  <header class="topbar"><button class="org-pill" data-od-go="home" aria-label="Back to the library">${RD.orgIcon(o.icon, 26, o.name, o.id)}<strong>${esc(o.name)}</strong><small>${r === 'owner' ? 'Owner' : r === 'editor' ? 'Editor' : 'Read-only'}</small></button><span class="crumb-sep">/</span><span class="doc-title"><span class="ext">${esc(ext())}</span><span>${esc(OD.filename)}</span></span>
+  <header class="topbar"><button class="ibtn" data-od-go="home" aria-label="Back to the library">${RD.ico('back')}</button><span class="doc-title">${deskFileLabel(OD.filename)}</span><span class="crumb-sep">/</span><small class="crumb">${esc(o.name)} · ${r==='owner'?'Owner':r==='editor'?'Editor':'Read-only'}</small>
     <div class="top-end"><span id="presence">${presenceHTML()}</span><span id="conn">${connChip()}</span><span id="meter">${meterChip()}</span></div></header>
   <div class="dwrap" style="display:flex;flex-direction:column;min-height:0;min-width:0"><div id="banner">${bannerHTML()}</div>
   <div class="ptabs" role="tablist" aria-label="Panels"><button role="tab" data-act="pane" data-pane="chat" aria-selected="${OD.pane === 'chat'}">${RD.ico('chat', 'i i-sm')}Chat</button><button role="tab" data-act="pane" data-pane="doc" aria-selected="${OD.pane === 'doc'}">${RD.ico('doc', 'i i-sm')}Document</button><button role="tab" data-act="pane" data-pane="notes" aria-selected="${OD.pane === 'notes'}">${RD.ico('note', 'i i-sm')}Notes</button></div>
@@ -309,7 +309,13 @@
       <div class="typing${OD.typing.size ? ' on' : ''}" id="typing" aria-live="polite">${typingHTML()}</div>
       <button class="new-pill" data-act="jump" id="newpill">${RD.ico('down', 'i i-sm')}<span>New messages</span></button>
       <div id="composer">${composerHTML()}</div></section>
-    <section class="doc" aria-label="Document"><div class="dbar"><span class="hl-slot" id="hl-slot"></span><span id="legend">${legendHTML()}</span><span class="pager" id="pager">${pagerHTML()}</span><span class="od-zoom" id="od-zoom">${zoomHTML()}</span><span class="tools-wrap"><button class="chip${OD.tool ? ' hl-chip' : ''}" data-act="hl-tool" aria-pressed="${OD.tool}" aria-label="Highlighter">${RD.ico('pen', 'i i-sm')}${OD.tool ? 'Highlighting · select text' : 'Highlighter'}</button><button class="ibtn sm" data-act="outline" aria-haspopup="menu" aria-expanded="false" aria-label="Outline">${RD.ico('list')}</button><div class="pop od-outline" id="od-outline" role="menu" hidden></div></span></div><div class="canvas" id="canvas"></div></section>
+    <section class="doc dx-doc" aria-label="Document"><div class="dbar"><span id="od-file">${fileToolHTML()}</span><span class="pager" id="pager">${pagerHTML()}</span>
+      <span class="tools-wrap"><button class="ibtn sm" data-act="outline" aria-haspopup="menu" aria-expanded="false" aria-label="Outline">${RD.ico('list')}</button>${deskToolsButton('data-act="tools" aria-controls="od-tools"')}
+      <div class="pop od-outline" id="od-outline" role="menu" hidden></div>
+      <div class="pop od-tools" id="od-tools" role="group" aria-label="Document tools" hidden>
+        <button class="mi" data-act="hl-tool" aria-pressed="${OD.tool}">${tico('highlighter')}<span class="t"><strong>Highlighter</strong><small>Select text to highlight it</small></span></button>
+        <div id="od-zoom">${zoomHTML()}</div>
+      </div></span></div><div id="legend">${legendHTML()}</div><div class="canvas" id="canvas"></div></section>
     <aside class="notes" id="notes" aria-label="Notes and highlights"></aside>
     <div class="drawer-scrim" data-act="close-drawer"></div><aside class="drawer" id="drawer" aria-label="Revision history" aria-hidden="true"></aside>
   </div></div></div>`;
@@ -321,7 +327,11 @@
   const setPref = (key, value) => { try { localStorage.setItem('citely-od-' + key, value); } catch { /* private window: this visit only */ } };
   const zoomNow = () => Math.min(300, Math.max(50, Number(OD.zoom ?? pref('zoom', 100)) || 100));
   const sideways = () => (OD.sideways ?? pref('landscape', '0') === '1');
-  const zoomHTML = () => `<button class="ibtn sm" type="button" data-od-zoom="-10" aria-label="Zoom out" ${zoomNow() <= 50 ? 'disabled' : ''}>−</button><output aria-live="polite">${zoomNow()}%</output><button class="ibtn sm" type="button" data-od-zoom="10" aria-label="Zoom in" ${zoomNow() >= 300 ? 'disabled' : ''}>+</button><button class="ibtn sm" type="button" data-od-rotate aria-pressed="${sideways()}" aria-label="Landscape page" title="Landscape page">${RD.ico('doc', 'i i-sm')}</button>`;
+  const fileToolHTML = () => OD.tool ? `<button class="chip hl-chip" data-act="hl-off" aria-label="Turn the highlighter off">${RD.ico('pen','i i-sm')}Highlighting · select text${RD.ico('close','i i-sm')}</button>` : deskFileChip(OD.filename);
+  const zoomHTML = () => `<div class="mi od-zoom">${tico('zoom-in')}<span class="t"><strong>Zoom</strong></span>
+    <button class="ibtn sm" type="button" data-od-zoom="-10" aria-label="Zoom out" ${zoomNow()<=50?'disabled':''}>${tico('zoom-out')}</button><output aria-live="polite">${zoomNow()}%</output>
+    <button class="ibtn sm" type="button" data-od-zoom="10" aria-label="Zoom in" ${zoomNow()>=300?'disabled':''}>${tico('zoom-in')}</button><button class="ibtn sm" data-od-zoom="reset" aria-label="Reset zoom">${RD.ico('refresh')}</button></div>
+    ${['landscape','portrait'].map(layout=>`<button type="button" class="mi" data-od-layout="${layout}" aria-pressed="${sideways()===(layout==='landscape')}">${RD.ico('doc')}<span class="t"><strong>${layout==='landscape'?'Landscape':'Portrait'} page</strong></span>${sideways()===(layout==='landscape')?RD.ico('check','i i-sm'):''}</button>`).join('')}`;
   function applyView() {
     const z = zoomNow() / 100, canvas = q('#canvas'), bar = q('#od-zoom'); if (bar) bar.innerHTML = zoomHTML();
     if (!canvas) return;
@@ -406,6 +416,12 @@
   function paintOutline() { const pop = outlinePop(); if (pop) pop.innerHTML = outlineMenuHTML({id: OD.id}); }
   function showOutline(open) { const pop = outlinePop(), b = q('[data-act="outline"]'); if (!pop) return;
     pop.hidden = !open; b?.setAttribute('aria-expanded', String(open)); if (open) { loadOutline(OD.id, paintOutline); paintOutline(); } }
+  function showTools(open) {
+    const pop=q('#od-tools'),trigger=q('[data-act="tools"]');
+    pop.hidden=!open;
+    trigger.setAttribute('aria-expanded',String(open));
+    if(open){showOutline(false);pop.querySelector('button').focus();}
+  }
   function paintDocBody() {
     const canvas = q('#canvas'); if (!canvas) return;
     const pg = q('#pager'); if (pg) pg.innerHTML = pagerHTML();
@@ -630,7 +646,10 @@
       if (e.target.id === 'msg') { updateCount(); OD.client?.typing(); const v = e.target.value; menu(/(^|\s)@\w*$/.test(v) && !/@citely\s$/.test(v)); }
       if (e.target.id === 'my-note') noteInput();
     };
+    root.onfocusout = e => { if(e.relatedTarget && !q('#od-tools').hidden && !e.relatedTarget.closest('#od-tools,[data-act="tools"]'))showTools(false); };
     root.onkeydown = e => {
+      if(e.key==='Escape'&&!q('#od-tools').hidden){showTools(false);q('[data-act="tools"]').focus();return;}
+
       if (e.target.id === 'msg') {
         const open = q('#tmenu')?.classList.contains('open');
         if (open && (e.key === 'Enter' || e.key === 'Tab')) { e.preventDefault(); pickCitely(); return; }
@@ -643,11 +662,13 @@
     root.onmouseup = () => onSelect();
     root.ontouchend = () => setTimeout(onSelect, 50);
     root.onclick = e => {
+      if(!q('#od-tools').hidden && !e.target.closest('#od-tools,[data-act="tools"]'))showTools(false);
       const hl = e.target.closest('.hl[data-hid]');
       if (hl && !OD.tool && window.getSelection()?.isCollapsed !== false) { const h = OD.highlights.find(x => x.id === hl.dataset.hid); if (h && canRemove(h)) { void removeHighlight(h.id); return; } }
       if (e.target.closest('[data-od-account]')) { accountMenu(); return; }
-      const zoomBy = e.target.closest('[data-od-zoom]'); if (zoomBy) { OD.zoom = Math.min(300, Math.max(50, zoomNow() + Number(zoomBy.dataset.odZoom))); setPref('zoom', String(OD.zoom)); applyView(); return; }
-      if (e.target.closest('[data-od-rotate]')) { OD.sideways = !sideways(); setPref('landscape', OD.sideways ? '1' : '0'); applyView(); return; }
+      const zoomBy = e.target.closest('[data-od-zoom]'); if (zoomBy) { OD.zoom = zoomBy.dataset.odZoom === 'reset' ? 100 : Math.min(300, Math.max(50, zoomNow() + Number(zoomBy.dataset.odZoom))); setPref('zoom', String(OD.zoom)); applyView(); q(`[data-od-zoom="${zoomBy.dataset.odZoom}"]:not(:disabled)`)?.focus(); return; }
+      const layout=e.target.closest('[data-od-layout]');
+      if (layout) { OD.sideways = layout.dataset.odLayout==='landscape'; setPref('landscape', OD.sideways ? '1' : '0'); applyView(); return; }
       const go = e.target.closest('[data-od-go]');
       if (go) { goTo(go.dataset.odGo); return; }
       const cite = e.target.closest('.cite'); if (cite) { citeTo(cite.dataset.mid, Number(cite.dataset.cite)); return; }
@@ -662,6 +683,7 @@
       if (outlinePop() && !outlinePop().hidden && !e.target.closest('#od-outline,[data-act="outline"]')) showOutline(false);
       const a = e.target.closest('[data-act]'); if (!a) return;
       const act = a.dataset.act;
+      if(act==='tools'){showTools(q('#od-tools').hidden);return;}
       if (act === 'outline') { showOutline(outlinePop()?.hidden !== false); return; }
       if (act === 'send') void sendMessage();
       else if (act === 'resend') void sendMessage(a.dataset.key);
@@ -678,7 +700,11 @@
       else if (act === 'retry-highlights') void loadHighlights(OD.ctl.signal, (m => () => m !== epoch)(epoch));
       else if (act === 'live-retry') OD.client?.retry();
       else if (act === 'page') { OD.page = Math.min(Math.max(1, OD.page + Number(a.dataset.d)), Math.max(1, OD.pages.length)); OD.cite = null; paintDoc(); }
-      else if (act === 'hl-tool') { OD.tool = !OD.tool; a.setAttribute('aria-pressed', String(OD.tool)); a.className = 'chip' + (OD.tool ? ' hl-chip' : ''); a.lastChild.textContent = OD.tool ? 'Highlighting · select text' : 'Highlighter'; q('.page')?.classList.toggle('hl-on', OD.tool); }
+      else if (act === 'hl-tool' || act === 'hl-off') {
+        OD.tool=!OD.tool; q('[data-act="hl-tool"]').setAttribute('aria-pressed',String(OD.tool));
+        q('#od-file').innerHTML=fileToolHTML();showTools(false);q('[data-act="tools"]').focus();
+        q('.page')?.classList.toggle('hl-on',OD.tool);
+      }
       else if (act === 'notes-tab') { OD.tab = a.dataset.tab; paintNotes(); }
       else if (act === 'pane') { OD.pane = a.dataset.pane; q('.org-desk .cols').dataset.pane = OD.pane; document.querySelectorAll('.ptabs [role=tab]').forEach(b => b.setAttribute('aria-selected', String(b === a))); }
       else if (act === 'jump') { const m = q('#msgs'); m.scrollTop = m.scrollHeight; q('#newpill').classList.remove('on'); OD.unseen = 0; }

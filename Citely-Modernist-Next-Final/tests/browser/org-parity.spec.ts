@@ -54,6 +54,7 @@ test('the rail has the account menu: name, Settings, How it works, Trusted brows
 
 test('zoom and page orientation work on the document and are remembered on this device', async ({page}) => {
   const s = await setup(page); await desk(page);
+  await page.getByRole('button',{name:'Tools',exact:true}).click();
   const out = page.locator('.org-desk .dbar .od-zoom output');
   await expect(out).toHaveText('100%');
   const size = () => page.locator('#pgtext').evaluate(e => parseFloat(getComputedStyle(e).fontSize));
@@ -61,11 +62,12 @@ test('zoom and page orientation work on the document and are remembered on this 
   await page.locator('.org-desk [data-od-zoom="10"]').click();
   await expect(out).toHaveText('110%');
   expect(await size()).toBeGreaterThan(before);
-  await page.locator('.org-desk [data-od-rotate]').click();
-  await expect(page.locator('.org-desk [data-od-rotate]')).toHaveAttribute('aria-pressed', 'true');
+  await page.locator('.org-desk [data-od-layout="landscape"]').click();
+  await expect(page.locator('.org-desk [data-od-layout="landscape"]')).toHaveAttribute('aria-pressed', 'true');
   await page.reload(); await expect(page.locator('.org-desk .conn')).toHaveAttribute('data-state', 'live');
+  await page.getByRole('button',{name:'Tools',exact:true}).click();
   await expect(out).toHaveText('110%');
-  await expect(page.locator('.org-desk [data-od-rotate]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('.org-desk [data-od-layout="landscape"]')).toHaveAttribute('aria-pressed', 'true');
   expect(s.wrong).toEqual([]);
 });
 
@@ -130,4 +132,18 @@ test('kept citations that cannot be loaded say so with Try again, and the rest o
   await page.locator('.org-desk .notes [data-act="kept-retry"]').click();
   await expect(page.locator('.org-desk .notes')).toContainText('No kept citations for this file yet');
   expect(errors).toEqual([]);
+});
+
+test('the shared desk has the personal document tools button and restores its file on refresh', async ({page}) => {
+  const s = await setup(page); await desk(page);
+  await expect(page.locator('.dbar .dx-file-static')).toContainText('pdf');
+  const tools = page.locator('.dbar').getByRole('button', {name:'Tools', exact:true});
+  await tools.click();
+  await expect(page.getByRole('button', {name:'Zoom in'})).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(tools).toBeFocused();
+  await expect(tools).toHaveAttribute('aria-expanded', 'false');
+  await page.reload();
+  await expect(page.locator('.org-desk .conn')).toHaveAttribute('data-state','live');
+  expect(s.wrong).toEqual([]);
 });
