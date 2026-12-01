@@ -118,16 +118,27 @@ function tickGate(){const left=Math.ceil((gate.until-Date.now())/1000);if(left>0
  setGate({state:'open'});render();void refreshUsage()}
 const clockText=s=>s>=3600?`${Math.floor(s/3600)}:${String(Math.floor(s/60)%60).padStart(2,'0')}:${String(s%60).padStart(2,'0')}`:`${Math.floor(s/60)}:${String(s%60).padStart(2,'0')}`;
 const WAIT_TEXT={questions_per_hour:'Too many questions this hour.',concurrent:'Too many questions are being answered at once.'};
-function resetPhrase(iso){if(!iso)return '';const ms=Date.parse(iso)-Date.now();if(!(ms>0))return 'soon';const h=ms/3600000;
- return h<1?`in ${Math.max(1,Math.ceil(ms/60000))} min`:h<24?`in ${Math.round(h)}h`:'on '+new Date(iso).toLocaleDateString('en-GB',{weekday:'long'})}
-const questionFull=(k,r)=>`You've reached ${k==='five_hour'?'your 5-hour':k==='day'?"today's":"this week's"} question limit.${r.resets_at?` It resets ${resetPhrase(r.resets_at)}.`:''}`;
+// A reset time, exact, in the reader's own time zone (owner's decision, 2026-12-01): "today at 01:14 PM" and the time left,
+// "in 2 h 14 min" (minutes rounded up, so it is never shorter than the real wait). Every [data-reset-at] on the page counts down.
+function waitWords(ms){const m=Math.max(1,Math.ceil(ms/60000)),d=Math.floor(m/1440),h=Math.floor(m%1440/60),n=m%60;
+ return 'in '+[d?`${d} day${d===1?'':'s'}`:'',h?`${h} h`:'',n?`${n} min`:''].filter(Boolean).join(' ')}
+function resetWhen(iso){const at=new Date(iso),day=x=>new Date(x.getFullYear(),x.getMonth(),x.getDate()).getTime(),days=Math.round((day(at)-day(new Date()))/864e5);
+ const clock=at.toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit'});
+ return `${days===0?'today':days===1?'tomorrow':'on '+at.toLocaleDateString(undefined,days<7?{weekday:'long'}:{weekday:'long',day:'numeric',month:'long'})} at ${clock}`}
+function resetPhrase(iso){if(!iso||isNaN(Date.parse(iso)))return '';const ms=Date.parse(iso)-Date.now();return ms>0?`${resetWhen(iso)} (${waitWords(ms)})`:'now'}
+const resetHTML=iso=>`<span data-reset-at="${esc(iso)}">${esc(resetPhrase(iso))}</span>`;
+setInterval(()=>{for(const el of document.querySelectorAll('[data-reset-at]'))el.textContent=resetPhrase(el.dataset.resetAt)},15000);
+// The server's words, with its "It resets in …" (true when it was sent) told again in the reader's time, counting down. HTML.
+const timedHTML=(detail,iso)=>{const base=String(detail||'').replace(/\s*It resets in [^.]*\.$/,'');return esc(base)+(iso&&!isNaN(Date.parse(iso))?` It resets ${resetHTML(iso)}.`:'')};
+const questionFull=(k,r)=>`You've reached ${k==='five_hour'?'your 5-hour':k==='day'?"today's":"this week's"} question limit.${r.resets_at?` It resets ${resetHTML(r.resets_at)}.`:''}`;
 const docsFull=d=>`You have ${d.documents.limit} documents. Delete one to add another, or see Plus (coming soon).`;
 function questionBlock(){
  if(gate.state==='cooldown')return {text:(WAIT_TEXT[gate.key]||'Too many requests.')+' Try again soon.'};
  if(gate.state==='locked')return {text:gate.text};
  return null}
+// HTML: the words, and the reset time as a live [data-reset-at].
 function paidQuestionLimit(){
- if(gate.state==='quota')return gate.text;
+ if(gate.state==='quota')return timedHTML(gate.text,gate.resetsAt);
  const q=allow.data?.questions;
  for(const k of [q?.five_hour?'five_hour':'day','week']){const r=q?.[k];if(r&&meterPct(r.used_percent)>=100)return questionFull(k,r)}
  return null}
@@ -141,10 +152,12 @@ const blockOf=kind=>kind==='questions'?questionBlock():uploadBlock();
 // A refused question: a limit's timing goes to the gate (its own machine); what is left is the notice and the cut answer, for the ask machine.
 function refuseQuestion(e,partial){const r=e.refusal,key=r.limitKey,wait=r.retryAfterSeconds,at=r.resetsAt?Date.parse(r.resetsAt):wait>0?Date.now()+wait*1000:NaN;let notice='';
  if((key==='questions_per_hour'||key==='concurrent')&&wait>0)setGate({state:'cooldown',key,until:Date.now()+wait*1000});
- else if(['credits_per_5_hours','credits_per_day','credits_per_week','azure_daily_budget','azure_monthly_budget','azure_unavailable'].includes(key))setGate({state:'quota',text:e.detail,until:isNaN(at)?null:at});
+ else if(['credits_per_5_hours','credits_per_day','credits_per_week','azure_daily_budget','azure_monthly_budget','azure_unavailable'].includes(key))setGate({state:'quota',text:e.detail,resetsAt:r.resetsAt,until:isNaN(at)?null:at});
  else if(['workspace_suspended','workspace_closed'].includes(key))setGate({state:'locked',text:e.detail,until:isNaN(at)?null:at});
  else notice=key==='in_progress'?'This question is still being answered. Wait for the answer, then ask again.':e.detail;   // questions_per_document and any key the page does not know yet
- return {notice,cut:partial?{text:partial,detail:e.detail}:null}}
+ // The stopped answer's line stays in the chat, so it names the fixed time, not a wait that would go stale.
+ const stoppedDetail=r.resetsAt&&!isNaN(Date.parse(r.resetsAt))?String(e.detail||'').replace(/\s*It resets in [^.]*\.$/,'')+` It resets ${resetWhen(r.resetsAt)}.`:e.detail;
+ return {notice,cut:partial?{text:partial,detail:stoppedDetail}:null}}
 // What a refused upload says on its row: the page's own words for the document cap, the server's for the rest.
 const uploadReason=e=>e.refusal.limitKey==='documents'&&allow.data?.documents?.limit!=null?docsFull(allow.data):e.detail;
 function allowance(kind){return usageInfo.limited?usageInfo[kind]:null}
@@ -423,9 +436,11 @@ function applyMotion(){document.documentElement.dataset.motion=motionReduced()?'
 // ---- The allowance panel (overview and Billing tab) ----
 const nf=v=>Number(v).toLocaleString('en-GB'),mbText=v=>v>=1024?(Math.round(v/102.4)/10)+' GB':nf(v)+' MB';
 function allowRows(d){const rows=[],q=d.questions||{};
- const pctRow=(k,label,noun)=>{const m=q[k];if(!m)return;const pct=meterPct(m.used_percent),st=pct>=100?'full':pct>=80?'warn':'ok',when=resetPhrase(m.resets_at);
-  rows.push({label,st,pct,num:pctText(pct),sub:pct===null?'Questions · no limit':`Questions${when?' · resets '+when:''}`,
-   hint:st==='full'?questionFull(k,m):st==='warn'?`Close to ${noun} question limit.${when?' It resets '+when+'.':''}`:''})};
+ // sub and hint are HTML: the reset time counts down in place. Before the first question the five hours have not started.
+ const pctRow=(k,label,noun)=>{const m=q[k];if(!m)return;const pct=meterPct(m.used_percent),st=pct>=100?'full':pct>=80?'warn':'ok',when=resetPhrase(m.resets_at)?resetHTML(m.resets_at):'';
+  const idle=!when&&k!=='week'?' · Your 5 hours start with your next question':'';
+  rows.push({label,st,pct,html:true,num:pctText(pct),sub:pct===null?'Questions · no limit':`Questions${when?' · resets '+when:idle}`,
+   hint:st==='full'?questionFull(k,m):st==='warn'?`Close to ${esc(noun)} question limit.${when?' It resets '+when+'.':''}`:''})};
  if(q.five_hour)pctRow('five_hour','5-hour limit','your 5-hour');
  else pctRow('day','Today',"today's");
  pctRow('week','This week',"this week's");
@@ -440,7 +455,7 @@ function allowRows(d){const rows=[],q=d.questions||{};
 // no limit; anything else (text, NaN, an object) is unknown. Only what this returns is ever drawn, so no raw value reaches the page.
 const meterPct=v=>typeof v==='number'&&Number.isFinite(v)?Math.max(0,Math.min(100,Math.round(v))):v===null?null:undefined;
 const pctText=v=>v===null?'Unlimited':v===undefined?'Unknown':v+'%';
-const allowRowHTML=(r,i)=>`<li class="allow-row meter is-${r.st}" style="--i:${i}"><div class="meter-head"><span class="allow-label">${esc(r.label)}</span><strong class="allow-num">${r.num}</strong></div>${r.pct==null?'':`<div class="bar" aria-hidden="true"><i style="--p:${r.pct/100}"></i></div>`}<small>${esc(r.sub)}</small>${r.hint?`<p class="allow-hint">${ico(r.st==='full'?'lock':'warn')}<span>${esc(r.hint)}</span></p>`:''}</li>`;
+const allowRowHTML=(r,i)=>`<li class="allow-row meter is-${r.st}" style="--i:${i}"><div class="meter-head"><span class="allow-label">${esc(r.label)}</span><strong class="allow-num">${r.num}</strong></div>${r.pct==null?'':`<div class="bar" aria-hidden="true"><i style="--p:${r.pct/100}"></i></div>`}<small>${r.html?r.sub:esc(r.sub)}</small>${r.hint?`<p class="allow-hint">${ico(r.st==='full'?'lock':'warn')}<span>${r.html?r.hint:esc(r.hint)}</span></p>`:''}</li>`;
 function allowPanelHTML(labelId){const d=allow.data,ph=allow.phase,retry=`<button class="btn" type="button" data-allow-retry>${ico('refresh')}Try again</button>`;
  const body=ph==='loading'?`<p class="sr-only" role="status">Loading your allowance…</p><ul class="allow-rows meters" aria-hidden="true">${[0,1].map(()=>'<li class="meter allow-skel"><span class="skel" style="--sw:60%"></span><span class="skel big"></span></li>').join('')}</ul>`
   :!d?`<div class="allow-banner callout" role="status">${ico('warn')}<span>${esc(USAGE_UNKNOWN)}</span>${retry}</div>`
@@ -666,8 +681,9 @@ const workspacePassages=new Map();
 function refreshWorkspacePassages(){const id=currentSpace,w=space(),key=id+':'+[...w.docs,...w.folders].map(d=>d.id).join(',');if(workspacePassages.has(key))return;workspacePassages.set(key,null);Promise.all([...w.docs,...w.folders].map(d=>window.CitelyAPI.annotations(id+':'+d.id))).then(lists=>{workspacePassages.set(key,new Set(lists.flat().map(a=>a.id)).size);if(!deskId&&currentSpace===id)render()}).catch(()=>{workspacePassages.set(key,null)})}
 function meterRows(){const org=ORG.active,q=org?ORG.allow?.organization?.questions:allow.data?.questions;if(!q)return [];
  const n=ORG.allow?.organization?.members,who=org?'Organization':'My';
- return [[`${who} 5-hour limit`,q.five_hour||q.day,org&&n?`Shared by ${n} active members`:'' ],[`${who} weekly limit`,q.week,'']].filter(r=>r[1]).map(([title,m,note])=>{const when=resetPhrase(m.resets_at);return {title,pct:meterPct(m.used_percent),note:[note,when?'Resets '+when:''].filter(Boolean).join(' · ')}})}
-function metersHTML2(){const rows=meterRows();if(!rows.length)return '';return `<div class="meters two lx-meters" data-key="meters">${rows.map((r,i)=>`<div class="meter" style="--i:${i}"><div class="meter-head"><span>${esc(r.title)}</span><strong>${pctText(r.pct)}</strong></div>${r.pct==null?'':`<div class="bar" role="meter" aria-label="${esc(r.title)}" aria-valuenow="${r.pct}" aria-valuemin="0" aria-valuemax="100"><i style="--p:${r.pct/100}"></i></div>`}<small>${esc(r.note)}</small></div>`).join('')}</div>`}
+ // note is HTML (the reset time counts down in place). An organization's five hours are each member's own: no one reset time.
+ return [[`${who} 5-hour limit`,q.five_hour||q.day,org&&n?`Shared by ${n} active members`:'',org?'Each member’s 5 hours start at their first question':'Your 5 hours start with your next question'],[`${who} weekly limit`,q.week,'','']].filter(r=>r[1]).map(([title,m,note,idle])=>{const when=resetPhrase(m.resets_at)?resetHTML(m.resets_at):'';return {title,pct:meterPct(m.used_percent),note:[esc(note),when?'Resets '+when:esc(idle)].filter(Boolean).join(' · ')}})}
+function metersHTML2(){const rows=meterRows();if(!rows.length)return '';return `<div class="meters two lx-meters" data-key="meters">${rows.map((r,i)=>`<div class="meter" style="--i:${i}"><div class="meter-head"><span>${esc(r.title)}</span><strong>${pctText(r.pct)}</strong></div>${r.pct==null?'':`<div class="bar" role="meter" aria-label="${esc(r.title)}" aria-valuenow="${r.pct}" aria-valuemin="0" aria-valuemax="100"><i style="--p:${r.pct/100}"></i></div>`}<small>${r.note}</small></div>`).join('')}</div>`}
 function overviewHTML(){const w=librarySpace(),recent=recentDocs()[0]||w.docs.find(d=>d.status==='Ready'),key=currentSpace+':'+[...w.docs,...w.folders].map(d=>d.id).join(',');if(!ORG.active)refreshWorkspacePassages();
  const legacy=!ORG.active&&allow.phase==='legacy';
  return `<div class="ovw lx-ov" data-key="ov"><div class="ov original-dashboard-top"><button class="cont original-continue-card" ${recent?`data-open="${esc(recent.id)}"`:ORG.active&&orgUploadBlock()?'disabled aria-describedby="org-upload-why"':'data-upload'}><span class="pill original-badge">${recent?'Continue your thinking':'Start with a source'}</span><h3>${recent?esc(recent.name):'A place for your next question.'}</h3><p class="muted">${recent?(ORG.active?'Open file':'Open research conversation'):'Upload a source to begin'}</p><span class="go">${RD.ico('arrow')}</span></button><section class="stats original-stats"><span class="eyebrow">${ORG.active?'THIS ORGANIZATION':'YOUR WORKSPACE'}</span><div><strong>${w.docs.length}</strong><small>sources collected</small></div>${ORG.active?'':`<div><strong>${workspacePassages.get(key)??'—'}</strong><small>passages kept</small></div>`}</section></div>${legacy?`<div class="rd-legacy">${allowancePanelHTML()}</div>`:metersHTML2()}${filesHTML(true)}</div>`}
@@ -831,7 +847,7 @@ function dxNotesHTML(){
 function qWhyHTML(){const wrap=(c,i,t)=>`<p class="q-why${c?' exhausted':''}" id="q-why" role="status">${i?ico(i):''}<span>${t}</span></p>`;
  if(gate.state==='cooldown')return wrap(1,'clock',`${esc(WAIT_TEXT[gate.key]||'Too many requests.')} Try again in <b role="timer" id="cd">${clockText(Math.max(1,Math.ceil((gate.until-Date.now())/1000)))}</b>.<span class="sub">Your question stays in the box.</span>`);
  const b=questionBlock();if(b)return wrap(1,'lock',esc(b.text));
- const quota=paidQuestionLimit();if(quota)return wrap(1,'lock',esc(quota)+' Repeat a question to check for a saved answer.');
+ const quota=paidQuestionLimit();if(quota)return wrap(1,'lock',quota+' Repeat a question to check for a saved answer.');
  if(ask.name==='idle'&&ask.notice)return wrap(0,'info',esc(ask.notice));
  const d=allow.data,q=d?.questions;
  const used=(label,m)=>{if(!m)return;const p=meterPct(m.used_percent);return typeof p==='number'?`${label} ${p}% used`:`${label} ${pctText(p)}`};
