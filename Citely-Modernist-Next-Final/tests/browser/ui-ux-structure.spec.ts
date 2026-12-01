@@ -113,3 +113,23 @@ test('the guided demo opens a document without an outline button and without err
   await expect(page.getByRole('button', {name: 'Outline'})).toHaveCount(0);            // the demo has no server to work one out
   expect(errors).toEqual([]);
 });
+
+test('hostile text in an outline title or an attached file’s name is shown as text and runs nothing', async ({page}) => {
+  const evil = '<img src=x onerror="window.__pwned=1"><b>x</b>';
+  const dialogs: string[] = [];
+  page.on('dialog', d => { dialogs.push(d.message()); void d.dismiss(); });
+  await open(page, {sections: [{title: evil, page: 1, kind: 'heading'}, {title: evil + '.pdf', page: 4, kind: 'attachment'}],
+                    attachments: [{name: evil + '.pdf', first_page: 4, pages: 2, read: true}, {name: evil, read: false, reason: '<script>window.__pwned=1</script>'}]});
+  await page.route(/127\.0\.0\.1:8000\/documents\/doc1\/pages/, r => r.fulfill({json: PAGES.map(p => p.attachment ? {...p, attachment: {...p.attachment, name: evil + '.pdf'}} : p)}));
+  await page.reload();
+  await expect(page.locator('.original-pdf')).toBeVisible({timeout: 15000});
+  await page.getByRole('button', {name: 'Outline'}).click();
+  const menu = page.locator('#dx-pop-outline');
+  await expect(menu).toContainText('<img src=x');
+  await menu.getByRole('menuitem').last().click();
+  await expect(page.locator('#paper h1')).toContainText('<img src=x');
+  await expect(page.locator('#paper .paper-attached')).toContainText('Attached inside Report.pdf');
+  expect(await page.evaluate(() => (window as any).__pwned)).toBeUndefined();
+  expect(await page.locator('#dx-pop-outline img, #paper img, #paper h1 img, #paper h1 b').count()).toBe(0);
+  expect(dialogs).toEqual([]);
+});
