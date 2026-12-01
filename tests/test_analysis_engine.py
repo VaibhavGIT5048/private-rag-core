@@ -1,0 +1,163 @@
+"""Epic 04 T4.1.6 phase A: the calculation engine. The model only reads and labels; this code does every sum, and every value it
+uses is checked against the page it came from. Nothing here calls a model, the network or the database."""
+import unittest
+from decimal import Decimal
+
+from APP.analysis import engine as e
+
+PAGES = {
+    1: "Invoice LMT-001\nVendor: Lucerne Office Services\nDate: 01 Nov 2026\nTotal INR 35,162.25",
+    2: "Invoice LMT-002\nVendor: Lucerne Office Services\nDate: 05 Nov 2026\nSubtotal INR 1,000.00\nTax INR 180.00\nTotal INR 1,180.00",
+    3: "Invoice AB-9\nVendor: Aura Labs\nDate: 10 Dec 2026\nTotal USD 250.50",
+    4: "Invoice LMT-001 (copy)\nVendor: Lucerne Office Services\nTotal INR 35,162.25",
+}
+
+
+def value(page, raw, kind="money"):
+    start = PAGES[page].find(raw)
+    return {"raw": raw, "page": page, "page_char_start": start, "page_char_end": start + len(raw), "kind": kind}
+
+
+def invoice(key_page, number, vendor, date, total, page=None, **more):
+    page = page or key_page
+    fields = {"invoice_number": value(page, number, "text"), "vendor": value(page, vendor, "text"), "total": value(page, total)}
+    if date:
+        fields["date"] = value(page, date, "date")
+    fields.update({k: value(page, v) for k, v in more.items()})
+    return {"fields": fields, "pages": [page]}
+
+
+class Amounts(unittest.TestCase):
+    def test_amounts_and_currencies(self):
+        cases = {"INR 35,162.25": ("35162.25", "INR"), "₹1,180.00": ("1180.00", "INR"), "$250.50": ("250.50", "USD"), "USD 250.5": ("250.5", "USD"),
+                 "€1.234,56": ("1234.56", "EUR"), "1 234,56 EUR": ("1234.56", "EUR"), "(1,000.00)": ("-1000.00", None), "-42": ("-42", None),
+                 "12": ("12", None), "Rs. 99.90": ("99.90", "INR")}
+        for raw, (number, currency) in cases.items():
+            with self.subTest(raw=raw):
+                got = e.parse_amount(raw)
+                self.assertEqual((got.number, got.currency, got.problem), (Decimal(number), currency, None))
+
+    def test_what_cannot_be_read_says_why_and_is_never_guessed(self):
+        for raw, problem in (("", "empty"), ("TBD", "not_a_number"), ("1,23,4.5.6", "not_a_number"), ("1,234", "ambiguous_separator"),
+                             ("$12 or €14", "several_amounts"), ("1e309", "not_a_number"), ("NaN", "not_a_number"), ("9" * 40, "too_large")):
+            with self.subTest(raw=raw):
+                got = e.parse_amount(raw)
+                self.assertIsNone(got.number)
+                self.assertEqual(got.problem, problem)
+
+
+class Verification(unittest.TestCase):
+    """The model names the text and its page; the engine finds it there. A given place only chooses between repeats."""
+
+    def test_a_value_is_used_only_if_its_text_is_on_its_page(self):
+        good = value(1, "INR 35,162.25")
+        self.assertTrue(e.verify(dict(good), PAGES))
+        self.assertTrue(e.verify({"raw": "INR 35,162.25", "page": 1}, PAGES))                # no place given: found once
+        for bad in ({**good, "raw": "INR 99,999.00"}, {**good, "page": 2}, {**good, "page": 99}, {**good, "raw": ""}, {**good, "page": "1"}):
+            with self.subTest(bad=bad):
+                self.assertFalse(e.verify(dict(bad), PAGES))
+
+    def test_a_wrong_place_is_corrected_when_the_text_appears_once_on_that_page(self):
+        moved = {**value(3, "USD 250.50"), "page_char_start": 0, "page_char_end": 3}
+        self.assertTrue(e.verify(moved, PAGES))
+        at = PAGES[3].find("USD 250.50")
+        self.assertEqual((moved["page_char_start"], moved["page_char_end"]), (at, at + 10))
+
+    def test_text_repeated_on_a_page_needs_a_place_that_matches_one_of_them(self):
+        second = PAGES[2].find("INR", PAGES[2].find("INR") + 1)
+        self.assertFalse(e.verify({"raw": "INR", "page": 2}, PAGES))
+        self.assertTrue(e.verify({"raw": "INR", "page": 2, "page_char_start": second, "page_char_end": second + 3}, PAGES))
+        self.assertFalse(e.verify({"raw": "INR", "page": 2, "page_char_start": 1, "page_char_end": 4}, PAGES))
+
+
+class Computing(unittest.TestCase):
+    def run_plan(self, records, operations, filters=None):
+        return e.compute(records, {"operations": operations, "filters": filters or [], "key_fields": ["invoice_number", "vendor"]}, PAGES)
+
+    def records(self):
+        return [invoice(1, "LMT-001", "Lucerne Office Services", "01 Nov 2026", "INR 35,162.25"),
+                invoice(2, "LMT-002", "Lucerne Office Services", "05 Nov 2026", "INR 1,180.00", subtotal="INR 1,000.00", tax="INR 180.00"),
+                invoice(3, "AB-9", "Aura Labs", "10 Dec 2026", "USD 250.50")]
+
+    def test_sum_is_exact_per_currency_and_never_adds_two_currencies(self):
+        result = self.run_plan(self.records(), [{"op": "sum", "field": "total"}])
+        totals = {c["currency"]: c["value"] for c in result["computations"]}
+        self.assertEqual(totals, {"INR": "36342.25", "USD": "250.50"})
+        self.assertIn("mixed_currencies", {w["code"] for w in result["warnings"]})
+        inr = next(c for c in result["computations"] if c["currency"] == "INR")
+        self.assertEqual(len(inr["inputs"]), 2)
+        self.assertEqual(inr["steps"], ["35162.25 + 1180.00 = 36342.25"])
+
+    def test_count_average_min_max_and_grouped_totals(self):
+        recs = self.records()[:2]
+        result = self.run_plan(recs, [{"op": "count"}, {"op": "average", "field": "total"}, {"op": "min", "field": "total"},
+                                      {"op": "max", "field": "total"}, {"op": "sum", "field": "total", "group_by": "vendor"}])
+        got = {(c["op"], c.get("group")): c["value"] for c in result["computations"]}
+        self.assertEqual(got[("count", None)], "2")
+        self.assertEqual(got[("average", None)], "18171.13")         # 36342.25 / 2 = 18171.125, rounded half-up at the inputs' precision
+        self.assertEqual(got[("min", None)], "1180.00")
+        self.assertEqual(got[("max", None)], "35162.25")
+        self.assertEqual(got[("sum", "Lucerne Office Services")], "36342.25")
+
+    def test_filters_by_vendor_date_range_and_pages(self):
+        result = self.run_plan(self.records(), [{"op": "sum", "field": "total"}],
+                               filters=[{"field": "vendor", "equals": "Lucerne Office Services"}, {"field": "date", "from": "2026-11-02", "to": "2026-11-30"}])
+        self.assertEqual([(c["currency"], c["value"]) for c in result["computations"]], [("INR", "1180.00")])
+        by_page = self.run_plan(self.records(), [{"op": "count"}], filters=[{"pages": [3, 3]}])
+        self.assertEqual(by_page["computations"][0]["value"], "1")
+
+    def test_the_same_invoice_twice_is_counted_once_and_reported(self):
+        recs = self.records() + [invoice(4, "LMT-001", "Lucerne Office Services", None, "INR 35,162.25")]
+        result = self.run_plan(recs, [{"op": "sum", "field": "total"}])
+        self.assertEqual(next(c for c in result["computations"] if c["currency"] == "INR")["value"], "36342.25")
+        self.assertIn("duplicate_record", {w["code"] for w in result["warnings"]})
+
+    def test_one_key_with_different_amounts_is_a_conflict_and_neither_is_used(self):
+        recs = self.records() + [invoice(4, "LMT-001", "Lucerne Office Services", None, "INR 35,162.25")]
+        recs[-1]["fields"]["total"] = {**value(2, "INR 1,180.00")}                   # same invoice number, a different total
+        result = self.run_plan(recs, [{"op": "sum", "field": "total"}])
+        self.assertIn("conflicting_records", {w["code"] for w in result["warnings"]})
+        self.assertEqual(next(c for c in result["computations"] if c["currency"] == "INR")["value"], "1180.00")
+        self.assertTrue(result["partial"])
+
+    def test_stated_lines_that_do_not_add_up_to_the_stated_total_are_flagged(self):
+        recs = [invoice(2, "LMT-002", "Lucerne Office Services", "05 Nov 2026", "INR 1,180.00", subtotal="INR 1,000.00", tax="INR 180.00")]
+        self.assertNotIn("total_mismatch", {w["code"] for w in self.run_plan(recs, [{"op": "sum", "field": "total"}])["warnings"]})
+        recs[0]["fields"]["tax"] = value(2, "INR 1,000.00")
+        self.assertIn("total_mismatch", {w["code"] for w in self.run_plan(recs, [{"op": "sum", "field": "total"}])["warnings"]})
+
+    def test_missing_unreadable_or_unverified_values_are_excluded_with_reasons_and_mark_the_result_partial(self):
+        recs = self.records()
+        del recs[0]["fields"]["total"]
+        recs[1]["fields"]["total"] = {**recs[1]["fields"]["total"], "raw": "INR 9,999.00"}       # not on its page
+        result = self.run_plan(recs, [{"op": "sum", "field": "total"}])
+        reasons = {x["reason"] for x in result["excluded"]}
+        self.assertEqual(reasons, {"missing", "unverified"})
+        self.assertTrue(result["partial"])
+        self.assertEqual([(c["currency"], c["value"]) for c in result["computations"]], [("USD", "250.50")])
+
+    def test_converting_needs_a_rate_the_person_gave(self):
+        result = self.run_plan(self.records(), [{"op": "sum", "field": "total", "convert_to": "INR"}])
+        self.assertIn("rate_needed", {w["code"] for w in result["warnings"]})
+        self.assertNotIn("INR", {c.get("converted_to") for c in result["computations"]})
+        result = e.compute(self.records(), {"operations": [{"op": "sum", "field": "total", "convert_to": "INR", "rates": {"USD": "84.25"}}],
+                                            "filters": [], "key_fields": ["invoice_number", "vendor"]}, PAGES)
+        converted = next(c for c in result["computations"] if c.get("converted_to") == "INR")
+        self.assertEqual(converted["value"], "57446.88")                                      # 36342.25 + 250.50 * 84.25 = 57446.875, half-up
+        self.assertIn("250.50 × 84.25 (USD→INR, rate given by you)", " ".join(converted["steps"]))
+
+    def test_an_unknown_operation_or_field_is_refused(self):
+        with self.assertRaises(e.PlanError):
+            self.run_plan(self.records(), [{"op": "eval", "field": "total"}])
+        with self.assertRaises(e.PlanError):
+            self.run_plan(self.records(), [{"op": "sum"}])
+        with self.assertRaises(e.PlanError):
+            e.compute(self.records() * 1000, {"operations": [{"op": "count"}], "filters": [], "key_fields": []}, PAGES)   # over the record cap
+
+
+class Coverage(unittest.TestCase):
+    def test_a_page_that_yielded_nothing_is_listed_and_unread_pages_make_the_result_partial(self):
+        records = [invoice(1, "LMT-001", "Lucerne Office Services", "01 Nov 2026", "INR 35,162.25")]
+        result = e.compute(records, {"operations": [{"op": "count"}], "filters": [], "key_fields": ["invoice_number"]}, PAGES, unread={4: "ocr_failed"})
+        self.assertEqual(result["coverage"], {"pages_total": 4, "pages_read": 3, "unread": [{"page": 4, "reason": "ocr_failed"}], "pages_without_records": [2, 3]})
+        self.assertTrue(result["partial"])
