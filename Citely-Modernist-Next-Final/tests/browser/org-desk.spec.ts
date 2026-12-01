@@ -118,6 +118,20 @@ test.describe('the shared desk: chat and the live connection', () => {
     await expect(page.locator('.av-group .av.pic')).toHaveCount(1);   // presence: Asha's picture, my initials
   });
 
+  test('#68 the Settings gear opens quick settings over the chat, and All settings opens the organization settings', async ({page}) => {
+    await openDesk(page);
+    const bad: string[] = [];
+    page.on('response', r => { if (r.status() >= 400 && r.url().includes('127.0.0.1:8000')) bad.push(r.status() + ' ' + r.url()); });
+    await page.locator('.org-desk .rail [aria-label="Settings"]').click();
+    const dialog = page.locator('#modal[open]');
+    await expect(dialog).toContainText('Quick settings');
+    await expect(page.locator('.rd.desk.org-desk')).toBeVisible();   // still on the chat
+    await dialog.getByRole('button', {name: 'All settings'}).click();
+    await expect(page.locator('.whead h1')).toHaveText('Settings');
+    await expect(page.locator('body')).not.toContainText('Workspace not available');
+    expect(bad).toEqual([]);
+  });
+
   test('#63 an answer has no "Answered for" line: the answer already greets the person', async ({page}) => {
     await openDesk(page);
     await expect(page.locator('#msgs .m.citely .meta')).toHaveCount(1);

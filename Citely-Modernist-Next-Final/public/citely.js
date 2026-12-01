@@ -1214,7 +1214,7 @@ function quickSettings(){
   modal('Quick settings',`<div class="quick-set"><div class="quick-row"><span>Theme</span><div class="seg" role="group" aria-label="Theme">${[['light','Light'],['dark','Dark'],['system','Device']].map(([v,l])=>`<button type="button" data-quick-theme="${v}" aria-pressed="${now===v}">${l}</button>`).join('')}</div></div><div class="quick-row"><span>Sign-in</span><button type="button" class="btn sm" data-quick-trusted>Trusted browsers</button></div><div class="quick-row"><span>Everything else</span><button type="button" class="btn sm" data-quick-all>All settings</button></div></div>`);
   $$('[data-quick-theme]').forEach(b=>b.onclick=()=>{setThemeChoice(b.dataset.quickTheme);draw()});
   $('[data-quick-trusted]').onclick=()=>{closeModal();trustedBrowsersModal()};
-  $('[data-quick-all]').onclick=()=>{closeModal();leaveDesk(true,()=>{personalLibraryUI.view='settings';render()})};};
+  $('[data-quick-all]').onclick=()=>{closeModal();if(window.OrgDesk?.mounted())window.OrgDesk.goTo('settings');else leaveDesk(true,()=>{personalLibraryUI.view='settings';render()})};};   // #68: the organization desk opens its own settings
  draw();
 }
 // Press and hold a profile picture to see it large (#12, decision 9). One timer; a release or a move cancels it, and the
