@@ -167,6 +167,27 @@ class BackendSettings:
     qdrant_timeout: float = float(os.getenv("QDRANT_TIMEOUT_SECONDS", "15"))
 
 
+
+def _attachment_list(docs: list) -> list[dict]:
+    """The PDF's embedded files (APP/parsers/upload.py): each read one with its first page and page count, then each one not read
+    with why. The unread list is taken off the documents here, so it never reaches a search chunk."""
+    read: dict[str, dict] = {}
+    unread: list[dict] = []
+    for d in docs:
+        unread += d.metadata.pop("attachments_unread", None) or []
+        name = d.metadata.get("attachment")
+        if name:
+            first = int(d.metadata["page"]) - int(d.metadata.get("attachment_page", 1)) + 1
+            read.setdefault(name, {"name": name, "first_page": first, "pages": int(d.metadata.get("attachment_pages", 1)), "read": True})
+    return [*sorted(read.values(), key=lambda a: a["first_page"]), *({"name": u["name"], "read": False, "reason": u["reason"]} for u in unread)]
+
+
+def _attachment_of(payload: dict, page: int) -> dict | None:
+    for item in payload.get("attachments") or ():
+        if item.get("read") and item["first_page"] <= page < item["first_page"] + item["pages"]:
+            return {"name": item["name"], "page": page - item["first_page"] + 1, "pages": item["pages"]}
+    return None
+
 class RAGService:
     def __init__(self, settings: BackendSettings | None = None):
         self.settings = settings or BackendSettings()
@@ -292,6 +313,7 @@ class RAGService:
         docs, parser_used = self._load_upload_to_docs(filename, raw_bytes)
         # Taken off the documents here: chunks copy their document's metadata, and word positions do not belong in the index.
         words_by_page = {int(d.metadata.get("page", 1) or 1): d.metadata.pop("ocr_words") for d in docs if "ocr_words" in d.metadata}
+        attached = _attachment_list(docs)               # also taken off: kept beside the page text (T4.1.6.1)
         _mark("parse_ms")
         if not docs and not (inventory and inventory.visuals):
             raise ValueError(f"No text could be extracted from {filename}")
@@ -366,7 +388,7 @@ class RAGService:
             # The exact text every character offset is measured against, stored
             # beside the index on the same share. The viewer renders this verbatim,
             # so a citation's offsets always line up with what the reader sees.
-            self._save_page_texts(owner_id, document_id, page_texts, words_by_page)
+            self._save_page_texts(owner_id, document_id, page_texts, words_by_page, attached)
             build_hybrid_indices(
                 retrieval_chunks, document_id=document_id, owner_id=owner_id,
                 vectors=retrieval_vectors, embeddings=self.embedding_provider, client=self._indexing_client(),
@@ -1073,10 +1095,18 @@ class RAGService:
             for row in db.list_documents(owner_id)
         ]
 
+    def document_attachments(self, document_id: str, owner_id: str) -> list[dict] | None:
+        """The files embedded in a document, read or not (T4.1.6.1), as saved at ingest; None when it is not this person's."""
+        row = db.get_document(document_id, owner_id)
+        if row is None:
+            return None
+        return list((self._load_page_texts(row["tenant_id"], document_id) or {}).get("attachments") or [])
+
     def _page_texts_path(self, owner_id: str, document_id: str) -> Path:
         return document_index_dir(owner_id, document_id) / "pages.json"
 
-    def _save_page_texts(self, owner_id: str, document_id: str, page_texts: dict[int, str], words_by_page: dict[int, list] | None = None) -> None:
+    def _save_page_texts(self, owner_id: str, document_id: str, page_texts: dict[int, str], words_by_page: dict[int, list] | None = None,
+                         attached: list[dict] | None = None) -> None:
         path = self._page_texts_path(owner_id, document_id)
         path.parent.mkdir(parents=True, exist_ok=True)
         payload = {
@@ -1087,6 +1117,8 @@ class RAGService:
         words = {str(n): placed for n, found in sorted((words_by_page or {}).items()) if (placed := ocr_words.place(page_texts.get(n, ""), found))}
         if words:
             payload["ocr_words"] = words
+        if attached:
+            payload["attachments"] = attached
         path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
         stamp = path.stat()
         doc_cache.put(owner_id, f'{document_id}:{stamp.st_mtime_ns}:{stamp.st_size}', payload, namespace="pages")
@@ -1130,6 +1162,7 @@ class RAGService:
                     "text": text,
                     "extraction_version": payload.get("extraction_version", ""),
                     **({"ocr_words": payload["ocr_words"][page]} if page in payload.get("ocr_words", {}) else {}),
+                    **({"attachment": found} if (found := _attachment_of(payload, int(page))) else {}),
                 }
                 for page, text in sorted(payload.get("pages", {}).items(), key=lambda kv: int(kv[0]))
             ]

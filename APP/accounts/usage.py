@@ -248,7 +248,14 @@ def page_count(raw: bytes, filename: str) -> int | None:
     try:
         if name.endswith(".pdf"):
             from pypdf import PdfReader
-            return len(PdfReader(io.BytesIO(raw)).pages)
+            reader = PdfReader(io.BytesIO(raw))
+            own = len(reader.pages)
+            if "/EmbeddedFiles" not in (reader.trailer["/Root"].get("/Names") or {}):
+                return own
+            # Embedded files are read at upload (T4.1.6.1), so their pages count here, before anything is paid for. Opening them
+            # means decompressing an untrusted person's streams, so that happens in the memory-capped parse child, never here.
+            from APP.parsers import isolation
+            return own + isolation.run("APP.parsers.attachments:pages", raw)
         if name.endswith((".pptx", ".xlsx", ".docx")):
             with zipfile.ZipFile(io.BytesIO(raw)) as archive:
                 names = archive.namelist()

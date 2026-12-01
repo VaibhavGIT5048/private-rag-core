@@ -33,6 +33,7 @@ from slowapi.errors import RateLimitExceeded
 
 from APP.accounts import access_control as ac
 from APP.analysis import pipeline as analysis_pipeline
+from APP.rag import outline
 from APP.analysis import router as analysis_router
 from APP.accounts import account_access as access
 from APP import auth, db
@@ -2207,6 +2208,16 @@ def create_app() -> FastAPI:
             persist(workspace,document_id,raw,row['filename'],inventory,chunks,creator=current_user['id'])
         store.requeue(document_id, mode, region_id)
         return store.status(workspace,document_id)
+
+    @app.get("/documents/{document_id}/outline", dependencies=[Depends(authorized('read_document', 'document', 'document_id'))])
+    def document_outline(request: Request, document_id: str, current_user=Depends(get_current_user)) -> dict:
+        """Epic 04 T4.1.6.1: the document's sections, tables and attached files in page order, worked out from its stored page
+        text (APP/rag/outline.py), and the attached files that were read or not. The same access as its pages."""
+        service = get_service(request)
+        pages = service.get_document_pages(document_id, current_user["id"])
+        if pages is None:
+            raise HTTPException(status_code=404, detail="Document not found")
+        return {"sections": outline.outline(pages), "attachments": service.document_attachments(document_id, current_user["id"]) or []}
 
     @app.get("/documents/{document_id}/pages", response_model=list[DocumentPage], response_model_exclude_none=True, dependencies=[Depends(authorized('read_document', 'document', 'document_id'))])
     def document_pages(request: Request, document_id: str, preview: bool = False,

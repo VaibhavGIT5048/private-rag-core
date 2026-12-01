@@ -21,6 +21,7 @@ from datetime import date
 from APP.ai import credits, meter
 from APP.analysis import engine
 from APP.analysis.router import split_for_calculation
+from APP.rag import outline as structure
 from APP.rag.evidence import utf16_offset
 from APP.schemas import SourceChunk
 
@@ -118,7 +119,7 @@ _NAME = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 _TYPES = ("money", "number", "date", "text")
 
 
-def _clean_plan(raw: str, question: str) -> dict:
+def _clean_plan(raw: str, question: str, sections: tuple = ()) -> dict:
     data = _json(raw)
     if not isinstance(data, dict):
         raise engine.PlanError("The plan is not an object.")
@@ -171,8 +172,14 @@ def _clean_plan(raw: str, question: str) -> dict:
         if len(entry) == 1:
             raise engine.PlanError("A filter says nothing.")
         filters.append(entry)
+    section = None
+    if data.get("section") is not None:
+        wanted = _name(data["section"])
+        section = next((s for s in sections if wanted is not None and s.casefold() == wanted.strip().casefold()), None)
+        if section is None:
+            raise engine.PlanError("That section is not in the document.")      # never a guessed section, never the whole document instead
     return {"record_type": _cell(str(data.get("record_type") or "record"))[:40], "fields": list(clean.values()), "key_fields": keys,
-            "operations": operations, "filters": filters}
+            "operations": operations, "filters": filters, "section": section}
 
 
 def _json(raw: str):
@@ -188,15 +195,16 @@ def _name(value) -> str | None:
     return value if isinstance(value, str) else None
 
 
-def _plan_messages(question: str) -> list[dict]:
+def _plan_messages(question: str, sections: tuple = ()) -> list[dict]:
     return [
         {"role": "system", "content": "You plan a calculation over records in a document. Reply with one JSON object and nothing else: "
             '{"record_type": str, "fields": [{"name": snake_case, "label": str, "type": "money"|"number"|"date"|"text"}], "key_fields": [names that identify one record], '
             '"operations": [{"op": "sum"|"count"|"average"|"min"|"max"|"compare", "field": money or number field (not for count), "group_by": field or null (required for compare: what is compared, such as vendor or invoice_number), "convert_to": currency code or null}], '
             '"filters": [{"field": name, "equals": text} or {"field": date field, "from": "YYYY-MM-DD", "to": "YYYY-MM-DD"}]}. '
             "For invoices use fields such as invoice_number, vendor, date, currency, subtotal, tax, total, with key_fields [invoice_number, vendor]. "
-            "Use filters only if the question asks for them. If it asks for a list or table with no sum, use count."},
-        {"role": "user", "content": f"PLAN REQUEST\nQuestion: {question}"}]
+            "Use filters only if the question asks for them. If it asks for a list or table with no sum, use count. "
+            '"section": one of the listed section titles exactly, only if the question asks for that part of the document; otherwise null.'},
+        {"role": "user", "content": f"PLAN REQUEST\nQuestion: {question}" + (f"\nSections: {'; '.join(sections)}" if sections else "")}]
 
 
 def _extract_messages(plan: dict, batch: list) -> list[dict]:
@@ -395,8 +403,11 @@ _UNREAD = {"no_text": "no readable text", "extraction_failed": "could not be rea
 def _present(plan: dict, result: dict, numbered: dict, many_files: bool, span) -> tuple[str, list[SourceChunk]]:
     sources: list[SourceChunk] = []
     # File names are the uploader's text: flattened like any document text, so a name cannot add a citation or markup.
-    where = lambda page, word="p.": (f"{_cell(numbered[page][0].name)} {word}{numbered[page][1]['page']}" if many_files
-                                     else f"{word}{numbered[page][1]['page']}")
+    def where(page, word="p."):
+        doc, found = numbered[page]
+        attached = found.get("attachment")
+        place = f"attached file {_cell(attached['name'])} p.{attached['page']}" if attached else f"{word}{found['page']}"
+        return f"{_cell(doc.name)} {place}" if many_files else place
 
     def cite(value: dict) -> str:
         doc, page = numbered[value["page"]]
@@ -415,7 +426,14 @@ def _present(plan: dict, result: dict, numbered: dict, many_files: bool, span) -
     if result["partial"]:
         lines += ["**Partial result.** Some values or pages could not be used (listed below), so these figures do not cover everything.", ""]
     coverage = result["coverage"]
-    lines.append(f"Read {coverage['pages_read']} of {coverage['pages_total']} pages" + (f" (only pages {span[0]} to {span[1]}, as you asked)." if span else "."))
+    scope = (f" (only pages {span[0]} to {span[1]}, as you asked)." if span else f" (only the section “{_cell(plan['section'])}”, as you asked)."
+             if plan.get("section") else ".")
+    lines.append(f"Read {coverage['pages_read']} of {coverage['pages_total']} pages{scope}")
+    kinds = {s["title"]: s["kind"] for s in result.get("sections") or ()}
+    found_in = [f"{'attached file ' if kinds.get(s['title']) == 'attachment' else ''}{_cell(s['title'])} ({s['records']})"
+                for s in result.get("sections") or () if s["records"]]
+    if found_in:
+        lines.append(f"Records were found in: {', '.join(dict.fromkeys(found_in))}.")
     records = result["records"]
     columns = [f for f in plan["fields"] if any(f["name"] in r["fields"] for r in records)]
     if records and columns:
@@ -477,14 +495,18 @@ def run(question: str, docs: list[Doc], chat, *, on_progress=None, check_access=
     started = clock()
     deadline = started + time_limit
     numbered = {number: pair for number, pair in enumerate(chosen, 1)}           # one numbering over every file
+    # T4.1.6.1: each file's structure (sections, tables, attached files), from its page text; every page knows its section.
+    outlines = {d.document_id: structure.outline(d.pages) for d in docs}
+    section_of = {n: structure.section_of(outlines[d.document_id], int(p["page"])) for n, (d, p) in numbered.items()}
+    titles = tuple(dict.fromkeys(e["title"] for d in docs for e in outlines[d.document_id] if e["kind"] != "table"))[:40]
     progress = on_progress or (lambda text: None)
     calculation, _ = split_for_calculation(question)
     plan = None
     for _ in range(2):
         check_access()
         try:
-            plan = _clean_plan(chat.complete_messages(_plan_messages(calculation), max_tokens=PLAN_TOKENS, temperature=0, purpose="answer",
-                                                      timeout=max(0.001, deadline - clock())), question)
+            plan = _clean_plan(chat.complete_messages(_plan_messages(calculation, titles), max_tokens=PLAN_TOKENS, temperature=0, purpose="answer",
+                                                      timeout=max(0.001, deadline - clock())), question, titles)
             break
         except engine.PlanError:
             continue
@@ -493,6 +515,8 @@ def run(question: str, docs: list[Doc], chat, *, on_progress=None, check_access=
                       "for example “total of all invoices” or “total spend per vendor”.", [], {"partial": True, "computations": [], "warnings": [],
                       "excluded": [], "records": [], "coverage": {"pages_total": len(chosen), "pages_read": 0, "unread": [], "pages_without_records": []}})
 
+    if plan["section"]:                   # the part the person named, and only it: the answer says so
+        numbered = {n: pair for n, pair in numbered.items() if section_of[n] == plan["section"]}
     unread = {n: "no_text" if not p["text"].strip() else "too_long" for n, (_, p) in numbered.items() if not _readable(p)}
     batches = _batches([(n, pair) for n, pair in numbered.items() if n not in unread])
     sizes = [sum(len(page["text"]) for _, (_, page) in batch) for batch in batches]
@@ -538,5 +562,11 @@ def run(question: str, docs: list[Doc], chat, *, on_progress=None, check_access=
         result = engine.compute(_join(found, plan, money)[:engine.MAX_RECORDS], plan, pages, unread)
     except engine.PlanError as exc:
         return Result(f"I could not work out what to calculate: {_cell(str(exc))}", [], {})
+    counts: dict[str, int] = {}
+    for record in result["records"]:
+        if (title := section_of.get(record["pages"][0] if record["pages"] else 0)):
+            counts[title] = counts.get(title, 0) + 1
+    result["sections"] = [{"title": e["title"], "page": e["page"], "kind": e["kind"], "records": counts.get(e["title"], 0)}
+                          for d in docs for e in outlines[d.document_id] if e["kind"] != "table"]
     answer, sources = _present(plan, result, numbered, len({d.document_id for d, _ in chosen}) > 1, span)
     return Result(answer, sources, result)

@@ -293,3 +293,47 @@ class SpreadsheetCells(unittest.TestCase):
         result, _ = run(FakeChat(), [doc(invoices(1))])
         self.assertTrue(result.sources)
         self.assertTrue(all(s.anchor is None for s in result.sources))
+
+
+class Structure(unittest.TestCase):
+    """T4.1.6.1: the document's sections and attached files are known to a calculation. It says which sections it read and where
+    the records were, can keep to one section the person names, and reads attached files' pages like any page."""
+    def sectioned(self):
+        pages = ["FEBRUARY INVOICES\nInvoice LMT-001\nVendor: Lucerne\nTotal INR 1,000.00", "Invoice LMT-002\nVendor: Lucerne\nTotal INR 2,000.00",
+                 "MARCH INVOICES\nInvoice LMT-003\nVendor: Lucerne\nTotal INR 4,000.00", "TERMS AND CONDITIONS\nPay within thirty days."]
+        d = doc(pages)
+        d.pages.append({"page": 5, "text": "Invoice LMT-009\nVendor: Cedar\nTotal INR 9.00", "extraction_version": "v1",
+                        "attachment": {"name": "inv-9.pdf", "page": 1, "pages": 1}})
+        return d
+
+    def test_the_answer_names_the_sections_read_and_where_records_were_found(self):
+        result, _ = run(FakeChat(), [self.sectioned()])
+        self.assertIn("INR 7009.00", result.answer)
+        self.assertIn("Records were found in: FEBRUARY INVOICES (2), MARCH INVOICES (1), attached file inv-9.pdf (1).", result.answer)
+        self.assertEqual([s["title"] for s in result.data["sections"]], ["FEBRUARY INVOICES", "MARCH INVOICES", "TERMS AND CONDITIONS", "inv-9.pdf"])
+
+    def test_the_planner_is_told_the_sections(self):
+        chat = FakeChat()
+        run(chat, [self.sectioned()])
+        self.assertIn("Sections: FEBRUARY INVOICES; MARCH INVOICES; TERMS AND CONDITIONS; inv-9.pdf", chat.calls[0])
+
+    def test_one_section_the_person_names_is_all_that_is_read_and_the_answer_says_so(self):
+        chat = FakeChat(plan=FakeChat().plan | {"section": "february invoices"})
+        result, _ = run(chat, [self.sectioned()], question="Total of the February invoices only")
+        self.assertIn("INR 3000.00", result.answer)
+        self.assertNotIn("LMT-003", "".join(chat.calls[1:]))
+        self.assertIn("Read 2 of 2 pages (only the section “FEBRUARY INVOICES”, as you asked).", result.answer)
+
+    def test_a_section_that_is_not_in_the_document_calculates_nothing(self):
+        chat = FakeChat(plan=FakeChat().plan | {"section": "April invoices"})
+        result, _ = run(chat, [self.sectioned()], question="Total of the April invoices")
+        self.assertIn("could not work out what to calculate", result.answer)
+        self.assertEqual(len(chat.calls), 2)                                     # the two plan tries; no page was read
+
+    def test_a_value_on_an_attached_file_says_so_where_it_is_named(self):
+        pages = ["Invoice LMT-001\nVendor: Lucerne\nTotal INR 1,000.00"]
+        d = doc(pages)
+        d.pages.append({"page": 2, "text": "Delivery note, with no invoice on it.", "extraction_version": "v1",
+                        "attachment": {"name": "inv-9.pdf", "page": 1, "pages": 1}})
+        result, _ = run(FakeChat(), [d])
+        self.assertIn("No record was found on: attached file inv-9.pdf p.1.", result.answer)

@@ -367,10 +367,18 @@ class OcrWord(BaseModel):
     end: int
 
 
+class PageAttachment(BaseModel):
+    """A page that came from a file embedded in the PDF (T4.1.6.1): which file, and which of its pages."""
+    name: str
+    page: int
+    pages: int
+
+
 class DocumentPage(BaseModel):
     page: int
     text: str
     ocr_words: list[OcrWord] | None = None
+    attachment: PageAttachment | None = None
     # Empty for documents ingested before page text was stored: their offsets
     # cannot be trusted, so citations against them must degrade honestly.
     extraction_version: str = ""
