@@ -337,3 +337,23 @@ class Structure(unittest.TestCase):
                         "attachment": {"name": "inv-9.pdf", "page": 1, "pages": 1}})
         result, _ = run(FakeChat(), [d])
         self.assertIn("No record was found on: attached file inv-9.pdf p.1.", result.answer)
+
+
+class RealModelPlans(unittest.TestCase):
+    def test_a_conversion_the_person_did_not_ask_for_is_not_done(self):
+        plan = FakeChat().plan | {"operations": [{"op": "sum", "field": "total", "convert_to": "INR"}]}
+        result, _ = run(FakeChat(plan=plan), [doc(invoices(1))])
+        self.assertNotIn("converted", result.answer)
+        self.assertIn("1000.00", result.answer)
+
+    def test_a_conversion_the_person_asked_for_is_kept(self):
+        plan = FakeChat().plan | {"operations": [{"op": "sum", "field": "total", "convert_to": "INR"}]}
+        for question in ("Total of all invoices in INR", "Convert the invoice totals to INR and add them", "Total of all invoices, 1 USD = 83 INR"):
+            with self.subTest(question=question):
+                self.assertEqual(pipeline._clean_plan(json.dumps(plan), question)["operations"][0].get("convert_to"), "INR")
+
+    def test_the_model_is_asked_for_the_value_alone_without_its_label(self):
+        chat = FakeChat()
+        run(chat, [doc(invoices(1))])
+        system = pipeline._extract_messages(chat.plan, [(1, (doc(invoices(1)), {"text": "x"}))])[0]["content"]
+        self.assertIn("without its label", system)

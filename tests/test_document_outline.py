@@ -67,3 +67,13 @@ class TheRoute(Base):
     def test_someone_else_gets_not_found(self):
         stranger = self.user("stranger@example.org")
         self.assertEqual(self.client.get(f"/documents/{self.doc}/outline", headers=self.headers(stranger)).status_code, 404)
+
+
+class RealScannedInvoices(unittest.TestCase):
+    """From the owner's scanned invoice set (OCR text, 2026-12-01): address lines and amounts are not sections."""
+    def test_address_lines_and_amounts_are_not_sections(self):
+        pages = [P(1, "Cedar Financial Services\n23 Example Business Avenue\nUnit 101, Sample Technology Park\nbody text here."),
+                 P(2, "TOTAL AMOUNT DUE INR 78,891.22\nbody."), P(3, "INR 29,845.50\nbody."),
+                 P(4, "INR 12,034.25 TOTAL AMOUNT DUE INR 78,891.22\nbody."), P(5, "1. Scope\nbody."), P(6, "2.3 Payment terms\nbody."),
+                 P(7, "PAYMENT DETAILS\nbody.")]
+        self.assertEqual([e["title"] for e in outline.outline(pages)], ["1. Scope", "2.3 Payment terms", "PAYMENT DETAILS"])

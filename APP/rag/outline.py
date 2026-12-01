@@ -8,8 +8,10 @@ import re
 
 from langchain_core.documents import Document
 
-from APP.rag.structure_chunking import MAX_MERGED_HEADING_LINES, MD_HEADING, NUMBERED_HEADING, _detect_boilerplate, _is_heading
+from APP.analysis.engine import _CURRENCY
+from APP.rag.structure_chunking import MAX_MERGED_HEADING_LINES, MD_HEADING, _detect_boilerplate, _is_heading
 
+_SECTION_NUMBER = re.compile(r"^(?:\d+\.(?:\d+\.?)*|\d+\)|[IVXLC]+[.)])\s+\S")
 MAX_ENTRIES = 200
 MAX_TITLE = 120
 _CELLS = re.compile(r"\t|\s*\|\s*|\s{2,}")
@@ -23,8 +25,14 @@ def _heading(line: str, boilerplate: set) -> tuple[bool, str | None]:
     if not found:
         return False, None
     stripped = line.strip()
+    if MD_HEADING.match(stripped):
+        return True, text
     letters = [c for c in stripped if c.isalpha()]
-    return (True, text) if MD_HEADING.match(stripped) or NUMBERED_HEADING.match(stripped) or all(c.isupper() for c in letters) else (False, None)
+    # On real scans, "23 Example Business Avenue" and "TOTAL AMOUNT DUE INR 78,891.22" passed the chunking test. A numbered
+    # heading needs a section number ("1.", "2.3", "IV)"), and a line that holds an amount, or mostly digits, is never one.
+    if _CURRENCY.search(stripped) and any(c.isdigit() for c in stripped) or sum(c.isdigit() for c in stripped) >= len(letters):
+        return False, None
+    return (True, text) if _SECTION_NUMBER.match(stripped) or all(c.isupper() for c in letters) else (False, None)
 
 
 def _is_row(line: str) -> bool:
