@@ -2140,7 +2140,7 @@ def create_app() -> FastAPI:
         store.requeue(document_id, mode, region_id)
         return store.status(workspace,document_id)
 
-    @app.get("/documents/{document_id}/pages", response_model=list[DocumentPage], dependencies=[Depends(authorized('read_document', 'document', 'document_id'))])
+    @app.get("/documents/{document_id}/pages", response_model=list[DocumentPage], response_model_exclude_none=True, dependencies=[Depends(authorized('read_document', 'document', 'document_id'))])
     def document_pages(request: Request, document_id: str, preview: bool = False,
                        current_user=Depends(get_current_user)) -> list[DocumentPage]:
         """Real extracted text, grouped by page, for the workspace preview.

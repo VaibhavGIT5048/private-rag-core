@@ -354,9 +354,18 @@ class StateWriteResult(BaseModel):
     updated: str
 
 
+class OcrWord(BaseModel):
+    """One word of a scanned page: where it is (x, y, width, height as fractions of the page) and its span in the page text."""
+    text: str
+    box: list[float]
+    start: int
+    end: int
+
+
 class DocumentPage(BaseModel):
     page: int
     text: str
+    ocr_words: list[OcrWord] | None = None
     # Empty for documents ingested before page text was stored: their offsets
     # cannot be trusted, so citations against them must degrade honestly.
     extraction_version: str = ""

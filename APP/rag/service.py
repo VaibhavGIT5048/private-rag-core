@@ -17,6 +17,7 @@ from qdrant_client import QdrantClient
 from qdrant_client import models as qdrant_models
 
 from APP import db
+from APP.parsers import ocr_words
 from APP.accounts import usage
 from APP.rag import cache as doc_cache
 from APP.ai import azure_cost
@@ -264,6 +265,8 @@ class RAGService:
         if enrichment_enabled():
             inventory = isolation.run("APP.extraction.inventory:inspect", raw_bytes, filename)
         docs, parser_used = self._load_upload_to_docs(filename, raw_bytes)
+        # Taken off the documents here: chunks copy their document's metadata, and word positions do not belong in the index.
+        words_by_page = {int(d.metadata.get("page", 1) or 1): d.metadata.pop("ocr_words") for d in docs if "ocr_words" in d.metadata}
         _mark("parse_ms")
         if not docs and not (inventory and inventory.visuals):
             raise ValueError(f"No text could be extracted from {filename}")
@@ -338,7 +341,7 @@ class RAGService:
             # The exact text every character offset is measured against, stored
             # beside the index on the same share. The viewer renders this verbatim,
             # so a citation's offsets always line up with what the reader sees.
-            self._save_page_texts(owner_id, document_id, page_texts)
+            self._save_page_texts(owner_id, document_id, page_texts, words_by_page)
             build_hybrid_indices(
                 retrieval_chunks, document_id=document_id, owner_id=owner_id,
                 vectors=retrieval_vectors, embeddings=self.embedding_provider, client=self._indexing_client(),
@@ -1002,13 +1005,17 @@ class RAGService:
     def _page_texts_path(self, owner_id: str, document_id: str) -> Path:
         return document_index_dir(owner_id, document_id) / "pages.json"
 
-    def _save_page_texts(self, owner_id: str, document_id: str, page_texts: dict[int, str]) -> None:
+    def _save_page_texts(self, owner_id: str, document_id: str, page_texts: dict[int, str], words_by_page: dict[int, list] | None = None) -> None:
         path = self._page_texts_path(owner_id, document_id)
         path.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "extraction_version": extraction_version(page_texts),
             "pages": {str(page): text for page, text in sorted(page_texts.items())},
         }
+        # Beside the text, never part of its version: a citation's offsets depend on the text alone.
+        words = {str(n): placed for n, found in sorted((words_by_page or {}).items()) if (placed := ocr_words.place(page_texts.get(n, ""), found))}
+        if words:
+            payload["ocr_words"] = words
         path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
         stamp = path.stat()
         doc_cache.put(owner_id, f'{document_id}:{stamp.st_mtime_ns}:{stamp.st_size}', payload, namespace="pages")
@@ -1051,6 +1058,7 @@ class RAGService:
                     "page": int(page),
                     "text": text,
                     "extraction_version": payload.get("extraction_version", ""),
+                    **({"ocr_words": payload["ocr_words"][page]} if page in payload.get("ocr_words", {}) else {}),
                 }
                 for page, text in sorted(payload.get("pages", {}).items(), key=lambda kv: int(kv[0]))
             ]
