@@ -62,7 +62,7 @@ EVERY_TABLE = {
     **{t: "workspace" for t in ("documents", "evidence_files", "extraction_cache", "extraction_charges", "storage_ledger",
                                 "storage_reservations", "catalog_spaces", "catalog_folders", "catalog_collections",
                                 "catalog_collection_documents", "catalog_placements")},
-    **{t: "private" for t in ("answer_cache", "chat_turns", "annotations", "notes", "user_state", "ingest_jobs", "question_requests", "sheet_edits")},
+    **{t: "private" for t in ("answer_cache", "chat_turns", "annotations", "notes", "user_state", "ingest_jobs", "question_requests")},
     **{t: "account" for t in ("usage_totals", "usage_account_daily", "person_profile")},
     **{t: "child" for t in ("note_revisions", "evidence_inventoried", "evidence_regions", "evidence_records", "evidence_jobs")},
     **{t: "gated" for t in ("workspaces", "memberships", "denials", "catalog_migration",

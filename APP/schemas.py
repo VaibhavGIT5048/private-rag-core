@@ -449,30 +449,6 @@ class NoteSaveRequest(BaseModel):
     workspace_id: str = Field(default="", max_length=200)
 
 
-class SheetCell(BaseModel):
-    """One edited cell (#44). The value is the text the person typed: it is never evaluated."""
-    model_config = ConfigDict(extra="forbid", strict=True)
-    sheet: int = Field(ge=0, le=999)
-    row: int = Field(ge=0, le=1_048_575)
-    col: int = Field(ge=0, le=16_383)
-    value: str = Field(max_length=32_767, pattern=r"^[^\x00]*$")
-
-
-class SheetEditsSave(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    version: str = Field(pattern=r"^[0-9a-f]{64}$")
-    expected_revision: int = Field(ge=0, le=2**62, strict=True)
-    cells: list[SheetCell] = Field(max_length=5000)
-
-    @model_validator(mode="after")
-    def one_value_per_cell_and_a_size_limit(self):
-        if len({(c.sheet, c.row, c.col) for c in self.cells}) != len(self.cells):
-            raise ValueError("A cell appears twice.")
-        if sum(len(c.value.encode()) for c in self.cells) > 512 * 1024:
-            raise ValueError("These edits are too large to save.")
-        return self
-
-
 class Note(BaseModel):
     conversation_id: str
     workspace_id: str = ""

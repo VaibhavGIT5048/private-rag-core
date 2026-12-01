@@ -17,7 +17,7 @@ _TENANT = "owner_id = current_setting('app.tenant_id', true)"
 #   ACCOUNT:   the person, whatever workspace the request names (their usage).
 WORKSPACE = ("documents", "evidence_files", "extraction_cache", "extraction_charges", "storage_ledger", "storage_reservations",
              "catalog_spaces", "catalog_folders", "catalog_collections", "catalog_collection_documents", "catalog_placements")
-PRIVATE = ("answer_cache", "chat_turns", "annotations", "notes", "user_state", "ingest_jobs", "question_requests", "sheet_edits")
+PRIVATE = ("answer_cache", "chat_turns", "annotations", "notes", "user_state", "ingest_jobs", "question_requests")
 ACCOUNT = ("usage_totals", "usage_account_daily", "person_profile")
 OWNED = (*WORKSPACE, *PRIVATE, *ACCOUNT)
 # Rows reached through a parent: visible only when the parent row is (the parent's policy applies inside).

@@ -962,19 +962,6 @@ _MIGRATIONS += (
            PRIMARY KEY (message_id, user_id, emoji),
            FOREIGN KEY (message_id, tenant_id, document_id) REFERENCES org_messages (id, tenant_id, document_id) ON DELETE CASCADE
        )""",
-    # #44: a person's own spreadsheet edits, kept beside the original, which never changes. One row per person, workspace,
-    # document and original file version, so edits are never applied to another version. No state column.
-    """CREATE TABLE IF NOT EXISTS sheet_edits (
-           tenant_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
-           owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-           document_id TEXT NOT NULL,
-           original_sha256 TEXT NOT NULL,
-           revision BIGINT NOT NULL CHECK (revision > 0),
-           cells JSONB NOT NULL,
-           updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-           PRIMARY KEY (tenant_id, owner_id, document_id, original_sha256),
-           FOREIGN KEY (document_id, tenant_id) REFERENCES documents (id, tenant_id) ON DELETE CASCADE
-       )""",
 )
 
 
@@ -1613,7 +1600,7 @@ def org_library(org_id: str, *, with_activity: bool = False) -> list[dict]:
 
 ORG_PURGE_AFTER_MINUTES = 60
 ORG_PURGE_LOCK_NS = 0x4F53
-_ORG_TENANT_TABLES = ("sheet_edits", "org_message_reactions", "org_note_revisions", "org_highlights", "org_messages", "annotations", "chat_turns", "answer_cache", "notes", "user_state", "storage_reservations", "storage_ledger",
+_ORG_TENANT_TABLES = ("org_message_reactions", "org_note_revisions", "org_highlights", "org_messages", "annotations", "chat_turns", "answer_cache", "notes", "user_state", "storage_reservations", "storage_ledger",
                       "evidence_files", "extraction_cache", "extraction_charges", "ingest_jobs", "question_requests")
 
 
@@ -2356,54 +2343,6 @@ def org_message_react(org_id: str, doc_id: str, actor: str, message_id: str, emo
                          (message_id, org_id, doc_id, actor, emoji))
         return [dict(r) for r in conn.execute("SELECT emoji, user_id FROM org_message_reactions WHERE message_id = ? AND tenant_id = ? "
                                               "ORDER BY created_at, user_id, emoji", (message_id, org_id)).fetchall()]
-
-
-# ---- a person's spreadsheet edits (#44) ----
-def _sheet_version(conn, actor: str, doc_id: str) -> str | None:
-    row = conn.execute("SELECT original_sha256 FROM documents WHERE id = ? AND tenant_id = ? AND status = 'ready'", (doc_id, _ws(actor))).fetchone()
-    return row["original_sha256"] if row else None
-
-
-def _sheet_row(conn, actor: str, doc_id: str, version: str):
-    return conn.execute("SELECT revision, cells FROM sheet_edits WHERE tenant_id = ? AND owner_id = ? AND document_id = ? AND original_sha256 = ?",
-                        (_ws(actor), actor, doc_id, version)).fetchone()
-
-
-def sheet_edits(actor: str, doc_id: str) -> dict | None:
-    """The actor's edits of the document's current original, or None when it has no original."""
-    with _connect() as conn:
-        version = _sheet_version(conn, actor, doc_id)
-        if version is None:
-            return None
-        row = _sheet_row(conn, actor, doc_id, version)
-        older = conn.execute("SELECT COUNT(*) AS n FROM sheet_edits WHERE tenant_id = ? AND owner_id = ? AND document_id = ? AND original_sha256 <> ?",
-                             (_ws(actor), actor, doc_id, version)).fetchone()["n"]
-    return {"version": version, "revision": row["revision"] if row else 0, "cells": row["cells"] if row else [], "older_versions": older}
-
-
-def sheet_edits_save(actor: str, doc_id: str, version: str, cells: list[dict], expected_revision: int) -> tuple[str, dict | None]:
-    """Replaces the actor's edits if they are still at `expected_revision`, in one guarded statement. Returns
-    ('saved', row), ('missing', None), ('version_changed', None) or ('conflict', current row). A retry of a save that already
-    landed (the same cells, one revision on) is 'saved' again."""
-    key = (_ws(actor), actor, doc_id, version)
-    with _connect() as conn:
-        current = _sheet_version(conn, actor, doc_id)
-        if current is None:
-            return "missing", None
-        if current != version:
-            return "version_changed", None
-        if expected_revision == 0:
-            moved = conn.execute("INSERT INTO sheet_edits (tenant_id, owner_id, document_id, original_sha256, revision, cells) VALUES (?, ?, ?, ?, 1, ?) "
-                                 "ON CONFLICT (tenant_id, owner_id, document_id, original_sha256) DO NOTHING", (*key, json.dumps(cells))).rowcount == 1
-        else:
-            moved = conn.execute("UPDATE sheet_edits SET cells = ?, revision = revision + 1, updated_at = CURRENT_TIMESTAMP "
-                                 "WHERE tenant_id = ? AND owner_id = ? AND document_id = ? AND original_sha256 = ? AND revision = ?",
-                                 (json.dumps(cells), *key, expected_revision)).rowcount == 1
-        row = _sheet_row(conn, actor, doc_id, version)
-    now = {"version": version, "revision": row["revision"] if row else 0, "cells": row["cells"] if row else []}
-    if moved or (row and row["revision"] == expected_revision + 1 and row["cells"] == cells):
-        return "saved", now
-    return "conflict", now
 
 
 def record_denial(actor_id: str, resource_type: str, action: str, reason: str) -> bool:

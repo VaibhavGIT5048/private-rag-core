@@ -91,7 +91,6 @@ from APP.schemas import (
     AnnotationCreate,
     AnnotationUpdate,
     Note,
-    SheetEditsSave,
     NoteRevisionSummary,
     NoteSaveRequest,
 )
@@ -2074,28 +2073,6 @@ def create_app() -> FastAPI:
         if saved is None:
             raise HTTPException(status_code=409, detail="These notes changed while restoring. Try again.")
         return Note(**saved)
-
-    # #44 A person's own spreadsheet edits. Private to them in every workspace (an organization too, so not use_private_chat);
-    # whoever may read the document may keep edits of it. The uploaded file is never changed.
-    @app.get("/documents/{document_id}/sheet-edits", dependencies=[Depends(authorized('read_document', 'document', 'document_id'))])
-    def read_sheet_edits(document_id: str, current_user=Depends(get_current_user)):
-        found = db.sheet_edits(current_user["id"], document_id)
-        if found is None:
-            raise HTTPException(status_code=404, detail="Original file not available")
-        return found
-
-    @app.put("/documents/{document_id}/sheet-edits", dependencies=[Depends(authorized('read_document', 'document', 'document_id'))])
-    def save_sheet_edits(document_id: str, body: SheetEditsSave, current_user=Depends(get_current_user)):
-        outcome, now = db.sheet_edits_save(current_user["id"], document_id, body.version,
-                                           [cell.model_dump() for cell in body.cells], body.expected_revision)
-        if outcome == "saved":
-            return now
-        if outcome == "missing":
-            raise HTTPException(status_code=404, detail="Original file not available")
-        detail = ("This file was replaced, so these edits belong to an older version." if outcome == "version_changed"
-                  else "Your edits were changed somewhere else (another tab?).")
-        return JSONResponse(status_code=409, content={"detail": detail, "code": "version_changed" if outcome == "version_changed" else "revision_conflict",
-                                                      **({"current": now} if now else {})})
 
     @app.get("/documents/{document_id}/file", dependencies=[Depends(authorized('download_original', 'document', 'document_id'))])
     def document_file(request: Request, document_id: str, current_user=Depends(get_current_user)):
