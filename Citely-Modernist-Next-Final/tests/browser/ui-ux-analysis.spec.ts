@@ -33,6 +33,20 @@ test('an answer from passages says so and can be asked of the whole document, as
   expect(sent[1].client_question_id).not.toBe(sent[0].client_question_id);
 });
 
+// The theme switch and these buttons once shared an attribute (data-mode): asking the other way flipped light and dark.
+test('asking the other way never changes the theme', async ({page}) => {
+  await desk(page, {strategy: 'passages'});
+  const theme = () => page.locator('html').getAttribute('data-mode');
+  const before = await theme();
+  await ask(page, 'Who are the suppliers?');
+  await answers(page).last().getByRole('button', {name: 'Read the whole document instead'}).click();
+  await expect(answers(page)).toHaveCount(2);
+  expect(await theme()).toBe(before);
+  await answers(page).last().getByRole('button', {name: 'Answer from passages instead'}).click();
+  await expect(answers(page)).toHaveCount(3);
+  expect(await theme()).toBe(before);
+});
+
 for (const [strategy, words] of [['overview', 'Summary of the whole document'], ['multi_part', 'Searched the passages for each question'], ['combined', 'Read the whole document, and answered your other question from passages']] as const) {
   test(`how it was answered: ${strategy}`, async ({page}) => {
     await desk(page, {strategy});

@@ -1054,7 +1054,7 @@ const HOW={passages:['Answered from the passages found','Read the whole document
  combined:['Read the whole document, and answered your other question from passages','Answer from passages instead','passages']};
 function howHTML(m,i){const how=HOW[m.strategy];if(!how||window.CitelyAPI.demo)return '';
  const table=m.strategy==='whole_document'||m.strategy==='combined';
- return `<div class="dx-how"><span>${RD.ico(table?'doc':'search','i i-sm')}${how[0]}</span>${m.question?`<button type="button" class="link" data-answer-other="${i}" data-mode="${how[2]}">${how[1]}</button>`:''}${table?`<button type="button" class="link" data-copy-analysis="${i}">Copy table and method</button>`:''}</div>`}
+ return `<div class="dx-how"><span>${RD.ico(table?'doc':'search','i i-sm')}${how[0]}</span>${m.question?`<button type="button" class="link" data-answer-other="${i}" data-answer-as="${how[2]}">${how[1]}</button>`:''}${table?`<button type="button" class="link" data-copy-analysis="${i}">Copy table and method</button>`:''}</div>`}
 // The copy keeps where each value came from: a citation number means nothing outside the app, a file and page does.
 function analysisMarkdown(m){const cs=m.citations||[];
  const body=m.text.replace(/\[(\d+)\]/g,(all,n)=>{const c=cs[Number(n)-1];return c?`(${doc(c.docId)?.name||c.source||'Source'} p.${c.page})`:all});
@@ -1063,7 +1063,7 @@ document.addEventListener('click',e=>{const t=e.target.closest?.('[data-answer-o
  const m=work.messages[Number(t.dataset.answerOther??t.dataset.copyAnalysis)];if(!m)return;
  if(t.hasAttribute('data-copy-analysis'))return void navigator.clipboard.writeText(analysisMarkdown(m)).then(()=>toast('Table and method copied.'),()=>toast('Copy did not work here. Select the answer and copy it.'));
  if(isAsking())return void toast('Wait for the current answer first.');
- void sendMessage({text:m.question,mode:t.dataset.mode})});
+ void sendMessage({text:m.question,mode:t.dataset.answerAs})});
 function messageHTML(m,i){
  if(m.role!=='assistant'){const own=m.name===directory[0].name,txt=esc(m.text).replace(/\n/g,'<br>');return own?`<div class="m own message own" title="${esc(m.name)} · ${esc(m.time)}"><div class="body"><div class="bubble message-body">${txt}</div></div></div>`:`<div class="m other message peer" title="${esc(m.name)} · ${esc(m.time)}">${RD.personAv('#6b6b66',initials(m.name),'sm')}<div class="body"><div class="who">${esc(m.name)} <time>${esc(m.time)}</time></div><div class="bubble message-body">${txt}</div></div></div>`}
  const cs=m.citations||[],used=new Set(),{refOf,number:refNumber}=citationReferences(cs);
