@@ -294,6 +294,7 @@ class ServiceModeIsEnteredOnlyWhereAllowed(unittest.TestCase):
                "ledger_reserve_azure", "ledger_settle_azure",  # service-only monetary holds and settlement
                "ledger_balance", "ledger_entry", "workspace_state", "workspace_kind", "set_display_name", "workspace_plan_id", "ledger_attempts",
                "ledger_pool_usage",       # aggregate the platform pool and, when supplied, one user's own share
+               "credit_block", "ledger_recent_users",  # read-only inputs for the authorized workspace's five-hour allowance
                "ledger_reset_allowance",  # the admin-only audited adjustment of plan allowances or the global pool
                "finish_interrupted_upload",  # the owning upload job finishes its own ledger entry in the same transaction
                "save_upgrade_feedback", "claim_feedback_notice", "finish_feedback_notice",     # the admin email about one Plus-form submission: a gated table, moved only by these (db.py "feedback notices")
