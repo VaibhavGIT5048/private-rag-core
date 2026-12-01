@@ -160,6 +160,51 @@ test.describe('the shared desk: chat and the live connection', () => {
     await expect(mine.locator('.rx-pill')).toHaveAccessibleName('Reactions: Fire 2');
   });
 
+  test('#68 nothing personal-only is ever sent with an organization workspace: desk, gear, All settings, profile Settings', async ({page}) => {
+    const wrong: string[] = [];
+    page.on('request', r => {
+      const ws = r.headers()['x-citely-workspace'], path = new URL(r.url()).pathname;
+      if (ws === 'org-sg' && /^\/(conversations|state|query|annotations)\b|^\/documents\/[^/]+\/history/.test(path)) wrong.push(r.method() + ' ' + path);
+    });
+    await openDesk(page);
+    await page.locator('.org-desk .rail [aria-label="Settings"]').click();
+    await page.locator('#modal[open]').getByRole('button', {name: 'All settings'}).click();
+    await expect(page.locator('.whead h1')).toHaveText('Settings');
+    await page.locator('[data-org-tab="library"]').first().click();
+    await page.locator('[data-org-open="od1"]').first().click();
+    await expect(page.locator('.rd.desk.org-desk')).toBeVisible();
+    await page.locator('.org-desk .rail [data-od-go="overview"]').click();
+    await page.locator('[data-menu="avatar"]').first().click();
+    await page.locator('[data-org-tab="settings"]').first().click();
+    await expect(page.locator('.whead h1')).toHaveText('Settings');
+    await page.waitForTimeout(500);
+    expect(wrong).toEqual([]);
+  });
+
+  test('#68 the same after a personal desk was open first in this tab', async ({page}) => {
+    const wrong: string[] = [];
+    page.on('request', r => {
+      const ws = r.headers()['x-citely-workspace'], path = new URL(r.url()).pathname;
+      if (ws === 'org-sg' && /^\/(conversations|state|query|annotations)\b|^\/documents\/[^/]+\/history/.test(path)) wrong.push(r.method() + ' ' + path);
+    });
+    await mockApi(page);
+    await orgApi(page, {orgs: [studyGroup('owner')]});
+    await liveApi(page, {role: 'owner', messages: SEED, pages: DEFAULT_PAGES()});
+    await page.goto('studio.html?desk=doc1');
+    await expect(page.locator('.dx-shell')).toBeVisible();
+    await page.locator('.desk-back-home').click();
+    await expect(page.locator('.lx-shell')).toBeVisible();
+    await page.locator('[data-menu="ws"]').first().click();
+    await page.locator('[data-org-switch="org-sg"]').click();
+    await page.locator('[data-org-open="od1"]').first().click();
+    await expect(page.locator('.conn')).toHaveAttribute('data-state', 'live');
+    await page.locator('.org-desk .rail [aria-label="Settings"]').click();
+    await page.locator('#modal[open]').getByRole('button', {name: 'All settings'}).click();
+    await expect(page.locator('.whead h1')).toHaveText('Settings');
+    await page.waitForTimeout(800);
+    expect(wrong).toEqual([]);
+  });
+
   test('#63 an answer has no "Answered for" line: the answer already greets the person', async ({page}) => {
     await openDesk(page);
     await expect(page.locator('#msgs .m.citely .meta')).toHaveCount(1);
