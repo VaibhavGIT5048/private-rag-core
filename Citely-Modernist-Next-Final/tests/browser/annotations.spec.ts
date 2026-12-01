@@ -12,6 +12,7 @@ async function setup(page:Page,sources=[range('first',0,327),range('second',328,
   if(path==='/health'||path==='/ready')data={status:'ok',ready:true,readiness:'ready'};
   else if(path==='/warmup')data={status:'ok'};
   else if(path==='/documents')data=docs;
+  else if(req.method()==='GET'&&docs.some(doc=>path===`/documents/${doc.id}/outline`))data={sections:[],attachments:[]};
   else if(path.endsWith('/pages')){if(state.failPages){status=state.failPages===404?404:503;data={detail:state.failPages===404?'Document not found':'Page loading failed'}}else data=[1,2].map(page=>({page,text:pageText,extraction_version:sources[0]?.extraction_version==='1'?'1':'v1'}));}
   else if(path.endsWith('/turns'))data=[];   // a conversation's turns (none yet: the fixture is in the document's older history)
   else if(path.endsWith('/history'))data=[{id:'answer-turn',question:'Summarize the evidence',answer,sources,created_at:'2026-09-19T00:00:00Z'}];
