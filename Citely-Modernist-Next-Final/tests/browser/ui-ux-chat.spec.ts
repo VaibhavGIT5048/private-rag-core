@@ -73,3 +73,24 @@ test('leaving with unsaved changes asks in the app, never with the browser dialo
  await expect(page.locator('#file-search').first()).toBeVisible();
  expect(native).toBe(0);
 });
+
+// Issue 10 (#23, #24): each pane edge shows a collapse pill on hover and can be dragged to resize; the document keeps at
+// least 360 px; sizes are remembered; the edge works from the keyboard too.
+test('pane edges: hover pill collapses and reopens; drag resizes and is remembered; keyboard resizes',async({page})=>{
+ await desk(page);
+ const chat=page.locator('.dx-chat'),edge=page.locator('.dx-edge[data-edge="left"]'),pill=edge.locator('.dx-edge-pill');
+ const w0=(await chat.boundingBox())!.width;expect(Math.round(w0)).toBe(400);
+ await edge.hover();await expect.poll(()=>pill.evaluate(e=>getComputedStyle(e).opacity)).toBe('1');
+ await pill.click();await expect.poll(async()=>Math.round((await chat.boundingBox())?.width??0)).toBeLessThanOrEqual(1);
+ await edge.hover();await pill.click();await expect.poll(async()=>Math.round((await chat.boundingBox())!.width)).toBe(400);
+ const e=(await edge.boundingBox())!;
+ await page.mouse.move(e.x+e.width/2,e.y+e.height*0.85);await page.mouse.down();await page.mouse.move(e.x+e.width/2+120,e.y+e.height*0.85,{steps:6});await page.mouse.up();
+ await expect.poll(async()=>Math.round((await chat.boundingBox())!.width)).toBe(520);
+ await page.reload();await expect(page.locator('#paper-viewport')).toContainText('Page text of doc1');
+ expect(Math.round((await page.locator('.dx-chat').boundingBox())!.width)).toBe(520);
+ await page.locator('.dx-edge[data-edge="left"]').focus();await page.keyboard.press('ArrowLeft');
+ await expect.poll(async()=>Math.round((await page.locator('.dx-chat').boundingBox())!.width)).toBe(504);
+ const right=page.locator('.dx-edge[data-edge="right"]'),r=(await right.boundingBox())!;
+ await page.mouse.move(r.x+r.width/2,r.y+r.height*0.85);await page.mouse.down();await page.mouse.move(r.x-900,r.y+r.height*0.85,{steps:8});await page.mouse.up();
+ expect(Math.round((await page.locator('.dx-doc').boundingBox())!.width)).toBeGreaterThanOrEqual(360);
+});

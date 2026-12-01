@@ -356,3 +356,19 @@ test.describe('the shared desk: highlights', () => {
     await expect(page.locator('.page .hl')).toHaveCount(0);
   });
 });
+
+// UI/UX Phase 1, Issue 10 for organizations (#23, #24): the same pane edges as the personal desk.
+test('organization desk: the chat edge hides and shows the chat, and drags wider', async ({page}) => {
+  await signedIn(page);
+  await openDesk(page);
+  const chat = page.locator('.org-desk .chat'), edge = page.locator('.org-desk .dx-edge[data-edge="left"]');
+  await expect(edge).toHaveCount(1);
+  const w0 = Math.round((await chat.boundingBox())!.width);
+  await edge.hover(); await edge.locator('.dx-edge-pill').click();
+  await expect.poll(async () => Math.round((await chat.boundingBox())?.width ?? 0)).toBeLessThanOrEqual(1);
+  await edge.hover(); await edge.locator('.dx-edge-pill').click();
+  await expect.poll(async () => Math.round((await chat.boundingBox())!.width)).toBe(w0);
+  const e = (await edge.boundingBox())!;
+  await page.mouse.move(e.x + e.width / 2, e.y + e.height * 0.85); await page.mouse.down(); await page.mouse.move(e.x + e.width / 2 + 60, e.y + e.height * 0.85, {steps: 5}); await page.mouse.up();
+  await expect.poll(async () => Math.round((await chat.boundingBox())!.width)).toBe(w0 + 60);
+});

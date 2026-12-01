@@ -417,6 +417,10 @@
   function bind() {
     const root = q('.org-desk'); if (!root || root.dataset.bound === String(epoch)) return; root.dataset.bound = String(epoch);
     paintDoc(); paintNotes(); paintDrawer();
+    // the same pane edges as the personal desk (#23, #24): collapse with the pill, drag to resize
+    const toggle = side => { OD.collapsed = {...OD.collapsed, [side]: !OD.collapsed?.[side]}; root.classList.toggle(side === 'left' ? 'dx-cl' : 'dx-cr', !!OD.collapsed[side]); root.querySelectorAll('.dx-edge').forEach(e => { const l = `${OD.collapsed?.[e.dataset.edge] ? 'Show' : 'Hide'} the ${e.dataset.edge === 'left' ? 'chat' : 'notes'}`; const b = e.querySelector('button'); b.setAttribute('aria-label', l); b.title = l; }); };
+    window.CitelyPanes?.attach(root.querySelector('.cols'), side => !!OD.collapsed?.[side], toggle);
+    root.classList.toggle('dx-cl', !!OD.collapsed?.left); root.classList.toggle('dx-cr', !!OD.collapsed?.right);
     if (speaks()) { const el = q('#msgs'); if (el) { el.scrollTop = el.scrollHeight; el.onscroll = () => { if (atEnd(el)) { OD.unseen = 0; q('#newpill')?.classList.remove('on'); } }; } }
     root.oninput = e => {
       if (e.target.id === 'msg') { updateCount(); OD.client?.typing(); const v = e.target.value; menu(/(^|\s)@\w*$/.test(v) && !/@citely\s$/.test(v)); }
