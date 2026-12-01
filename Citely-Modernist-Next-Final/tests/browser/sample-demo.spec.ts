@@ -47,7 +47,7 @@ test('Excel and PowerPoint load their real original-file renderers with precise 
 });
 
 test('shared notes, revisions, kept citations and original-text highlights persist locally',async({page})=>{
- const audit=await start(page);await annual(page);await page.getByRole('button',{name:'Revenue growth',exact:true}).click();await expect(page.locator('[data-citation]')).toHaveCount(2);await page.locator('#keep-citations').click();await expect(page.locator('.highlight-card')).toHaveCount(2);
+ const audit=await start(page);await annual(page);await page.getByRole('button',{name:'Revenue growth',exact:true}).click();await expect(page.locator('[data-citation]')).toHaveCount(2);await page.locator('#keep-citations').click();await page.locator('#keep-go').click();await expect(page.locator('.highlight-card')).toHaveCount(2);
  await page.locator('#notes-editor').fill('Review the revenue evidence.');await page.locator('#save-changes').click();await expect(page.locator('#save-state')).toHaveText('All changes saved');
  await page.locator('#notes-editor').fill('Discuss the cost risks.');await page.locator('#save-changes').click();await expect(page.locator('#save-state')).toHaveText('All changes saved');
  await page.locator('#notes-history').click();await page.locator('[data-note-revision="1"]').click();await page.locator('#restore-revision').click();await expect(page.locator('#notes-editor')).toHaveValue('Review the revenue evidence.');
