@@ -180,7 +180,7 @@
         return `${divider}<div class="m citely" data-mid="${esc(m.id)}">${citelyAv('sad')}<div class="body" style="max-width:100%"><div class="notice warn" role="status">${RD.ico('clock')}<div><strong>Citely</strong><div>${esc(m.body)}</div>${retry}</div></div></div></div>`;
       }
       const cached = m.cache_hit ? `<span class="tag free">${RD.ico('clock', 'i i-sm')}Repeat answer · no charge</span>` : '';
-      return `${divider}<div class="m citely" data-mid="${esc(m.id)}">${citelyAv(CitelyChatBuddy.look({latest: m.id === latestCitely()}))}<div class="body"><div class="who">Citely <span class="role">Assistant</span></div><div class="bubble md">${greeted(asker, citedHTML(m))}</div><div class="meta"><span class="ok">${RD.ico('check', 'i i-sm')}</span>Answered${asker ? ' for ' + esc(first(asker)) : ''} · <time>${hhmm(m.created_at)}</time>${cached}</div></div></div>`;
+      return `${divider}<div class="m citely" data-mid="${esc(m.id)}">${citelyAv(CitelyChatBuddy.look({latest: m.id === latestCitely()}))}<div class="body"><div class="who">Citely <span class="role">Assistant</span></div><div class="bubble md">${greeted(asker, citedHTML(m))}</div><div class="meta"><span class="ok">${RD.ico('check', 'i i-sm')}</span>Answered · <time>${hhmm(m.created_at)}</time>${cached}</div></div></div>`;
     }
     const own = m.author_id === userId();
     const who = m.author_name || 'Former member';
@@ -189,7 +189,9 @@
   }
   function pendingHTML(p) {
     const status = p.state === 'failed' ? `<span class="err">${RD.ico('alert', 'i i-sm')}${esc(p.error || 'Not sent')}</span><button class="link" data-act="resend" data-key="${esc(p.key)}">Retry</button>` : `<span>${RD.ico('clock', 'i i-sm')}</span>Sending`;
-    return `<div class="m own" data-key="${esc(p.key)}"><div class="body"><div class="bubble">${mentionHTML(p.body)}</div><div class="meta"><time>${hhmm(p.at)}</time>${status}</div></div></div>`;
+    // #62 Citely is thinking from the moment an @citely message is sent, not from the server's reply.
+    const thinking = p.state === 'sending' && TAG.test(p.body) ? answeringHTML(p.key) : '';
+    return `<div class="m own" data-key="${esc(p.key)}"><div class="body"><div class="bubble">${mentionHTML(p.body)}</div><div class="meta"><time>${hhmm(p.at)}</time>${status}</div></div></div>${thinking}`;
   }
   const answeringHTML = id => `<div class="m citely" data-asking="${esc(id)}">${citelyAv('thinking')}<div class="body"><div class="who">Citely <span class="role">Assistant</span></div><div class="state-row"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>Citely is answering…</div>${CitelyChatBuddy.quips('thinking')}</div></div>`;
   function chatListHTML() {
@@ -321,7 +323,12 @@
   function pickCitely() { const ta = q('#msg'); const base = ta.value.replace(/@\w*$/, ''); ta.value = base + (base && !/\s$/.test(base) ? ' ' : '') + '@citely '; menu(false); ta.focus(); updateCount(); }
 
   // #61 The live copy of my own message can arrive before the reply to my post: it settles the pending bubble with the same key.
-  function dropPending(list) { const keys = new Set(list.filter(m => m && m.author_id === userId() && m.client_message_id).map(m => m.client_message_id)); if (keys.size) OD.pending = OD.pending.filter(p => !keys.has(p.key)); }
+  // A settled @citely question keeps Citely thinking until the answer arrives (settleAsking clears it).
+  function dropPending(list) {
+    const mine = new Map(list.filter(m => m && m.author_id === userId() && m.client_message_id).map(m => [m.client_message_id, m]));
+    if (!mine.size) return;
+    OD.pending = OD.pending.filter(p => { const m = mine.get(p.key); if (!m) return true; if (TAG.test(p.body)) OD.asking.add(m.id); return false; });
+  }
   // ---------- doing things (each action has its own failure, and its own retry key) ----------
   async function sendMessage(retryKey) {
     let p = retryKey && OD.pending.find(x => x.key === retryKey);

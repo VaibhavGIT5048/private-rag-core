@@ -88,6 +88,23 @@ test.describe('the shared desk: chat and the live connection', () => {
     expect(posts[0].body.client_message_id).toMatch(/^[A-Za-z0-9_-]{8,64}$/);
   });
 
+  test('#62 @citely shows Citely thinking the moment it is sent, before the server replies, and through the live copy', async ({page}) => {
+    await openDesk(page, 'owner', {postReplyMs: 800, answerMs: 1500});
+    await send(page, '@citely is entropy conserved?');
+    expect(await page.locator('#msgs [data-asking]').count()).toBe(1);   // at once: no wait for the POST
+    await page.waitForTimeout(400);   // the live copy is in, the POST reply is not
+    expect(await page.locator('#msgs [data-asking]').count()).toBe(1);
+    await expect(page.locator('#msgs [data-asking] .chat-buddy[data-look="thinking"]')).toBeVisible();
+    await expect(page.locator('#msgs [data-asking]')).toHaveCount(0, {timeout: 5000});
+  });
+
+  test('#63 an answer has no "Answered for" line: the answer already greets the person', async ({page}) => {
+    await openDesk(page);
+    await expect(page.locator('#msgs .m.citely .meta')).toHaveCount(1);
+    await expect(page.locator('#msgs .m.citely .meta')).not.toContainText('for ');
+    await expect(page.locator('#msgs .m.citely .meta')).toContainText('Answered');
+  });
+
   test('@citely asks: an answering state, then the answer with citations that open the passage', async ({page}) => {
     const {live} = await openDesk(page, 'owner', {answerMs: 600});
     await send(page, '@citely what is a reversible process?');
