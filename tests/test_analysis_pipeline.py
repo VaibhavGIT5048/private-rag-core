@@ -101,6 +101,8 @@ class WholeDocument(unittest.TestCase):
         self.assertTrue(events and "page" in events[0].lower())
         self.assertIn("| Invoice | Vendor | Total |", result.answer)
         self.assertIn("55000.00", result.answer)
+        self.assertNotIn("Total Total", result.answer)
+        self.assertIn("- Total: **INR 55000.00**", result.answer)
         self.assertIn("Read 20 of 20 pages", result.answer)
 
     def test_every_value_in_the_table_cites_the_exact_text_on_its_page(self):

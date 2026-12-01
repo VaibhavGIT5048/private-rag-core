@@ -244,6 +244,11 @@ def _join(records: list[dict], plan: dict, money: set[str]) -> list[dict]:
 
 
 # ---- the answer, written by code ----
+def _result_name(op: str, label: str) -> str:
+    word = {"sum": "Total", "average": "Average", "min": "Lowest", "max": "Highest"}[op]
+    return label if label.casefold().startswith(word.casefold()) else f"{word} {label}"
+
+
 def _cell(text: str) -> str:
     """Document text inside the answer: one line, no table breaks, no markup, and no square brackets (they mark citations)."""
     flat = re.sub(r"\s+", " ", str(text)).strip()
@@ -300,7 +305,7 @@ def _present(plan: dict, result: dict, numbered: dict, many_files: bool, span) -
     label = {f["name"]: f["label"] for f in plan["fields"]}
     lines += ["", "**Results**"]
     for c in result["computations"]:
-        what = "Number of records" if c["op"] == "count" else f"{ {'sum': 'Total', 'average': 'Average', 'min': 'Lowest', 'max': 'Highest'}[c['op']]} {label.get(c['field'], c['field'])}"
+        what = "Number of records" if c["op"] == "count" else _result_name(c["op"], label.get(c["field"], c["field"]))
         extra = (f" for {_cell(c['group'])}" if c.get("group") else "") + (f" (converted to {c['converted_to']})" if c.get("converted_to") else "")
         money = f"{c['currency']} " if c.get("currency") else ""
         lines.append(f"- {what}{extra}: **{money}{c['value']}**")
