@@ -1962,6 +1962,11 @@ function inviteArrival(){
  try{marked=new URLSearchParams(location.search).get('invited')==='1'||sessionStorage.getItem('citely.invited')==='1';sessionStorage.removeItem('citely.invited')}catch{}
  if(marked){try{const u=new URL(location.href);u.searchParams.delete('invited');history.replaceState(history.state,'',u)}catch{}}
  if(!marked||!ORG.invites?.length)return;
+ // Not over the loading screen: the pop-up opens once the loader has lifted.
+ if(document.querySelector('[data-citely-loader]')){const o=new MutationObserver(()=>{if(!document.querySelector('[data-citely-loader]')){o.disconnect();showInviteArrival()}});o.observe(document.body,{childList:true,subtree:true});return}
+ showInviteArrival();
+}
+function showInviteArrival(){
  const names=[...new Set(ORG.invites.map(i=>i.org_name))],list=names.length>2?names.slice(0,-1).join(', ')+' and '+names.at(-1):names.join(' and ');
  modal('You have an invitation',`<p class="modal-description">You have been invited to ${esc(list)}. Go to Workspace to accept or decline.</p><div class="leave-acts"><button type="button" class="btn" data-close>Later</button><button type="button" class="btn primary" id="inv-show">Show invitation</button></div>`);
  $('#modal [data-close]')?.addEventListener('click',()=>$('#modal').close());
