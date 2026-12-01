@@ -190,6 +190,32 @@ class WholeDocument(unittest.TestCase):
         self.assertIn("- LMT-003: **INR 3000.00** (highest)", result.answer)
         self.assertIn("- LMT-001: **INR 1000.00** (2000.00 below the highest)", result.answer)
 
+    def test_the_same_amount_twice_on_a_page_is_each_given_to_its_own_record(self):
+        page = ("Invoice A-1\nVendor: V\nTotal INR 5.00\n\nInvoice A-2\nVendor: V\nTotal INR 5.00")
+
+        class TwoOnAPage(FakeChat):
+            def complete_messages(self, messages, **kwargs):
+                if "PLAN REQUEST" in messages[-1]["content"]:
+                    return super().complete_messages(messages, **kwargs)
+                return json.dumps({"records": [{"pages": [1], "fields": {"invoice_number": {"raw": n, "page": 1}, "total": {"raw": "INR 5.00", "page": 1}}}
+                                               for n in ("A-1", "A-2")]})
+        result, _ = run(TwoOnAPage(), [doc([page])])
+        self.assertEqual([c["value"] for c in result.data["computations"] if c["op"] == "sum"], ["10.00"])
+        self.assertFalse(result.data["partial"], result.data["excluded"])
+        places = sorted(s.page_char_start for s in result.sources if s.quote == "INR 5.00")
+        self.assertEqual(places, [page.index("INR 5.00"), page.rindex("INR 5.00")])
+
+    def test_a_repeated_amount_that_cannot_be_given_to_one_record_is_not_used(self):
+        page = "Invoice A-1\nVendor: V\nSubtotal INR 5.00\nTotal INR 5.00"       # the model does not say which one is the total
+
+        class Unclear(FakeChat):
+            def complete_messages(self, messages, **kwargs):
+                if "PLAN REQUEST" in messages[-1]["content"]:
+                    return super().complete_messages(messages, **kwargs)
+                return json.dumps({"records": [{"pages": [1], "fields": {"invoice_number": {"raw": "A-1", "page": 1}, "total": {"raw": "INR 5.00", "page": 1}}}]})
+        result, _ = run(Unclear(), [doc([page])])
+        self.assertEqual({x["reason"] for x in result.data["excluded"]}, {"unverified"})
+
     def test_several_files_are_read_together_and_named(self):
         result, _ = run(FakeChat(), [doc(invoices(1), "d1", "a.pdf"), doc(["Invoice Z-9\nVendor: Q\nTotal INR 1.00"], "d2", "b.pdf")])
         self.assertEqual([c["value"] for c in result.data["computations"] if c["op"] == "sum"], ["1001.00"])
@@ -222,3 +248,48 @@ class Sizing(unittest.TestCase):
         from APP.ai import credits
         used = credits.analysis_points(sum(len(c) for c in chat.calls) // 4, 4000)
         self.assertGreaterEqual(big, used)
+
+
+class SpreadsheetCells(unittest.TestCase):
+    """T4.1.6.7: a value from a spreadsheet opens at its cell. Read with the real spreadsheet reader."""
+
+    def workbook(self):
+        import io
+        import openpyxl
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "Invoices"
+        for row in (["Invoice", "Vendor", "Total"], ["LMT-001", "Lucerne", "INR 5.00"], ["LMT-002", "Lucerne", "INR 5.00"]):
+            ws.append(row)
+        out = io.BytesIO()
+        wb.save(out)
+        return out.getvalue()
+
+    def test_each_cited_value_names_its_own_cell_even_when_the_same_text_repeats(self):
+        from APP.parsers.xlsx_native import parse_workbook
+        from APP.rag.chunking import build_page_texts
+        chunks = parse_workbook(self.workbook(), "book.xlsx")
+        text = build_page_texts(chunks)[1]
+        book = pipeline.Doc("d1", "book.xlsx", [{"page": 1, "text": text, "extraction_version": "v1"}], chunks=chunks)
+        plan = FakeChat().plan | {"operations": [{"op": "sum", "field": "total"}]}
+
+        class SheetChat(FakeChat):
+            def complete_messages(self, messages, **kwargs):
+                if "PLAN REQUEST" in messages[-1]["content"]:
+                    return json.dumps(plan)
+                def value(raw, nth=0):
+                    at = -1
+                    for _ in range(nth + 1):
+                        at = text.index(raw, at + 1)
+                    return {"raw": raw, "page": 1, "page_char_start": at}
+                return json.dumps({"records": [{"pages": [1], "fields": {"invoice_number": value("LMT-001"), "total": value("INR 5.00", 0)}},
+                                               {"pages": [1], "fields": {"invoice_number": value("LMT-002"), "total": value("INR 5.00", 1)}}]})
+        result, _ = run(SheetChat(plan=plan), [book], question="Total of all invoices")
+        cells = {(s.quote, s.anchor["range"]) for s in result.sources}
+        self.assertEqual(cells, {("LMT-001", "A2"), ("INR 5.00", "C2"), ("LMT-002", "A3"), ("INR 5.00", "C3")})
+        self.assertTrue(all(s.anchor["format"] == "xlsx" and s.anchor["sheet_name"] == "Invoices" for s in result.sources))
+
+    def test_a_value_whose_cell_cannot_be_told_keeps_its_page_place_without_a_guessed_cell(self):
+        result, _ = run(FakeChat(), [doc(invoices(1))])
+        self.assertTrue(result.sources)
+        self.assertTrue(all(s.anchor is None for s in result.sources))

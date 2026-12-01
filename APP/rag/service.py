@@ -855,7 +855,7 @@ class RAGService:
         if strategy == "whole_document" and shared:
             strategy = "overview" if overview else "passages"
         if strategy == "whole_document":
-            return self._answer_by_analysis(owner_id, request, [a[0] for a in artifacts], chat_provider, byo_openai_key, on_event)
+            return self._answer_by_analysis(owner_id, request, {a[0]: a[3] for a in artifacts}, chat_provider, byo_openai_key, on_event)
         if request.mode == "passages":
             overview = False if strategy != "overview" else overview
         searches = analysis_router.parts(clean_question) if strategy == "multi_part" and question == clean_question else [question]
@@ -1012,7 +1012,7 @@ class RAGService:
             collection_name=self.settings.qdrant_collection,
         )
 
-    def analysis_docs(self, owner_id: str, document_ids: list[str]) -> list:
+    def analysis_docs(self, owner_id: str, document_ids: list[str], passages: dict | None = None) -> list:
         """The files of a whole-document calculation, with every stored page. Raises FileNotFoundError for one the person may
         not read (the same ordinary "not found" as every question)."""
         docs = []
@@ -1020,17 +1020,19 @@ class RAGService:
             row = db.get_document(ident, owner_id)
             if row is None:
                 raise FileNotFoundError("Not found")
-            docs.append(analysis_pipeline.Doc(ident, row["filename"], self.get_document_pages(ident, owner_id) or []))
+            docs.append(analysis_pipeline.Doc(ident, row["filename"], self.get_document_pages(ident, owner_id) or [],
+                                              chunks=list((passages or {}).get(ident) or [])))
         return docs
 
-    def _answer_by_analysis(self, owner_id: str, request: QueryRequest, document_ids: list[str], chat_provider, byo_openai_key, on_event) -> QueryResponse:
+    def _answer_by_analysis(self, owner_id: str, request: QueryRequest, passages: dict, chat_provider, byo_openai_key, on_event) -> QueryResponse:
         """Epic 04 T4.1.6: every page, records checked against their pages, sums done in code. Other questions asked in the
         same message are answered from passages and added below (the two workflows combined), under one saved turn."""
+        document_ids = list(passages)
         def still_allowed() -> None:
             self._still_allowed_to_ask(owner_id)
             if any(db.get_document(ident, owner_id) is None for ident in document_ids):
                 raise FileNotFoundError("Not found")
-        result = analysis_pipeline.run(request.question, self.analysis_docs(owner_id, document_ids), chat_provider,
+        result = analysis_pipeline.run(request.question, self.analysis_docs(owner_id, document_ids, passages), chat_provider,
                                        on_progress=(lambda text: on_event("delta", text)) if on_event else None, check_access=still_allowed)
         answer, sources, strategy = result.answer, list(result.sources), "whole_document"
         _, other = analysis_router.split_for_calculation(request.question)

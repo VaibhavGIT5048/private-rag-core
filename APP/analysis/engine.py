@@ -270,6 +270,21 @@ def compute(records: list[dict], plan: dict, pages: dict[int, str], unread: dict
                 note("total_mismatch", f"Subtotal {sub.number} + tax {tax.number} is not the stated total {total.number}.",
                      records=[row["index"]], pages=row["pages"])
 
+    # One printed amount belongs to one record. If two records point at the same text (the model repeating or inventing a
+    # record), which one it is cannot be told, so neither uses it.
+    used = defaultdict(list)
+    for row in unique:
+        for name in money_fields:
+            value = row["fields"].get(name)
+            if value and value["_verified"]:
+                used[(name, value["page"], value["page_char_start"])].append(row)
+    for (name, page, _), owners in used.items():
+        if len(owners) > 1:
+            note("shared_amount", "One amount on a page was given to more than one record, so it was not used.",
+                 records=[r["index"] for r in owners], pages=[page])
+            for row in owners:
+                row["fields"][name]["_shared"] = True
+
     computations, left_out = [], set()
     for op in plan["operations"]:
         if op["op"] == "count":
@@ -280,7 +295,7 @@ def compute(records: list[dict], plan: dict, pages: dict[int, str], unread: dict
         buckets = defaultdict(list)
         for row in unique:
             value = row["fields"].get(field)
-            reason = "missing" if value is None else "unverified" if not value["_verified"] else None
+            reason = "missing" if value is None else "unverified" if not value["_verified"] else "shared" if value.get("_shared") else None
             amount = None if reason else parse_amount(value["raw"], _record_currency(row["fields"]))
             if amount is not None and amount.problem:
                 reason = "unreadable"

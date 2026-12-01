@@ -213,6 +213,17 @@ class Comparing(unittest.TestCase):
             e.compute(self.records(), {"operations": [{"op": "compare", "field": "total"}], "filters": [], "key_fields": []}, PAGES)
 
 
+class OneAmountOnce(unittest.TestCase):
+    def test_one_printed_amount_is_never_counted_for_two_records(self):
+        pages = {1: "Invoice A-1\nInvoice A-2\nTotal INR 5.00"}
+        records = [{"fields": {"invoice_number": {"raw": n, "page": 1}, "total": {"raw": "INR 5.00", "page": 1}}, "pages": [1]} for n in ("A-1", "A-2")]
+        result = e.compute(records, {"operations": [{"op": "sum", "field": "total"}], "filters": [], "key_fields": ["invoice_number"]}, pages)
+        self.assertEqual(result["computations"], [])                       # which record it belongs to cannot be told: neither
+        self.assertIn("shared_amount", {w["code"] for w in result["warnings"]})
+        self.assertEqual({x["reason"] for x in result["excluded"]}, {"shared"})
+        self.assertTrue(result["partial"])
+
+
 class Coverage(unittest.TestCase):
     def test_a_page_that_yielded_nothing_is_listed_and_unread_pages_make_the_result_partial(self):
         records = [invoice(1, "LMT-001", "Lucerne Office Services", "01 Nov 2026", "INR 35,162.25")]

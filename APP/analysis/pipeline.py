@@ -47,6 +47,7 @@ class Doc:
     document_id: str
     name: str
     pages: list[dict]             # [{page, text, extraction_version}] as stored at ingest
+    chunks: list = field(default_factory=list)   # the search passages: a spreadsheet's carry each cell's place (anchor_spans)
 
 
 @dataclass
@@ -243,6 +244,64 @@ def _join(records: list[dict], plan: dict, money: set[str]) -> list[dict]:
     return joined
 
 
+# ---- a spreadsheet value's own cell (T4.1.6.7) ----
+def _cell_anchor(chunks: list, page_number: int, text: str, start: int, end: int) -> dict | None:
+    """The cell holding page text [start, end). The page's line is found in a passage of that sheet, and the cell is the one
+    whose span covers the value there. None when it cannot be told apart: a cell is never guessed."""
+    line_start = text.rfind("\n", 0, start) + 1
+    line_end = text.find("\n", end)
+    line = text[line_start:line_end if line_end >= 0 else len(text)]
+    found = set()
+    for chunk in chunks:
+        meta = chunk.metadata
+        anchor = meta.get("native_anchor") or {}
+        if anchor.get("format") != "xlsx" or int(meta.get("page") or 0) != page_number:
+            continue
+        body = chunk.page_content
+        at = body.find(line)
+        if at < 0 or body.find(line, at + 1) >= 0:
+            continue
+        low, high = at + start - line_start, at + end - line_start
+        cells = tuple(ref["range"] for s, e, ref in meta.get("anchor_spans") or [] if s < high and e > low)
+        if len(cells) == 1:
+            found.add((anchor.get("sheet_name"), anchor.get("sheet_index"), cells[0]))
+    if len(found) != 1:
+        return None
+    sheet_name, sheet_index, cell = found.pop()
+    return {"format": "xlsx", "sheet_name": sheet_name, "sheet_index": sheet_index, "range": cell, "cells": [cell]}
+
+
+# ---- which occurrence of a repeated value (before the engine verifies it) ----
+def _place(records: list[dict], plan: dict, pages: dict[int, str]) -> None:
+    """The model gives a value's text and page, not its position. A value written once on its page needs nothing. One written
+    several times goes to the record whose stretch of the page holds exactly one of them: from the record's own identifier to
+    the next record's. If that still leaves a choice, no position is set and the engine reports it unverified."""
+    def positions(raw: str, page: int) -> list[int]:
+        found, at = [], -1
+        while (at := pages[page].find(raw, at + 1)) >= 0:
+            found.append(at)
+        return found
+    starts: dict[int, dict[int, int]] = {}                       # page -> record -> where its stretch begins
+    for index, record in enumerate(records):
+        for name in [*plan["key_fields"], *record["fields"]]:
+            value = record["fields"].get(name)
+            if value and value["page"] in pages and len(where := positions(value["raw"], value["page"])) == 1:
+                starts.setdefault(value["page"], {}).setdefault(index, pages[value["page"]].rfind("\n", 0, where[0]) + 1)
+    for index, record in enumerate(records):
+        for value in record["fields"].values():
+            page = value["page"]
+            if page not in pages or index not in starts.get(page, {}):
+                continue
+            where = positions(value["raw"], page)
+            if len(where) < 2:
+                continue
+            begin = starts[page][index]
+            end = min((s for s in starts[page].values() if s > begin), default=len(pages[page]))
+            inside = [w for w in where if begin <= w < end]
+            if len(inside) == 1:
+                value["page_char_start"] = inside[0]
+
+
 # ---- the answer, written by code ----
 def _result_name(op: str, label: str) -> str:
     word = {"sum": "Total", "average": "Average", "min": "Lowest", "max": "Highest"}[op]
@@ -256,7 +315,7 @@ def _cell(text: str) -> str:
 
 
 _REASONS = {"missing": "is missing", "unreadable": "cannot be read as a number", "unverified": "could not be found on its page, so it was not used",
-            "conflict": "conflicts with another copy of the same record", "filter_field_missing": "lacks the value a filter needs"}
+            "conflict": "conflicts with another copy of the same record", "shared": "was given to more than one record, so it was not used", "filter_field_missing": "lacks the value a filter needs"}
 _UNREAD = {"no_text": "no readable text", "extraction_failed": "could not be read", "time_limit": "not reached in the time allowed"}
 
 
@@ -270,7 +329,8 @@ def _present(plan: dict, result: dict, numbered: dict, many_files: bool, span) -
         for index, existing in enumerate(sources):
             if (existing.document_id, existing.page, existing.page_char_start, existing.page_char_end) == (doc.document_id, int(page["page"]), start, end):
                 return f"[{index + 1}]"
-        sources.append(SourceChunk(chunk_id=f"calc-{len(sources) + 1}", citation_id=f"calc:{doc.document_id}:{page['page']}:{start}:{end}",
+        anchor = _cell_anchor(doc.chunks, int(page["page"]), page["text"], value["page_char_start"], value["page_char_end"]) if doc.chunks else None
+        sources.append(SourceChunk(anchor=anchor, chunk_id=f"calc-{len(sources) + 1}", citation_id=f"calc:{doc.document_id}:{page['page']}:{start}:{end}",
                                    document_id=doc.document_id, source=doc.name, page=int(page["page"]), content=value["raw"], quote=value["raw"],
                                    page_char_start=start, page_char_end=end, extraction_version=page.get("extraction_version", ""),
                                    offset_unit="utf16", evidence_role="cited", score=1.0))
@@ -388,6 +448,7 @@ def run(question: str, docs: list[Doc], chat, *, on_progress=None, check_access=
     progress("Checking the values and calculating…")
     money = {f["name"] for f in plan["fields"] if f["type"] in ("money", "number")}
     pages = {n: pair[1]["text"] for n, pair in numbered.items()}
+    _place(found, plan, pages)
     try:
         result = engine.compute(_join(found, plan, money)[:engine.MAX_RECORDS], plan, pages, unread)
     except engine.PlanError as exc:
