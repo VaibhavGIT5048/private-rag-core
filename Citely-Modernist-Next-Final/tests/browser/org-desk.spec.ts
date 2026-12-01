@@ -55,6 +55,25 @@ test.describe('the shared desk: chat and the live connection', () => {
     await expect(page.locator('#msg')).toHaveValue('');
   });
 
+  test('#61 a live copy that arrives before the post reply replaces the pending bubble: the message shows once', async ({page}) => {
+    await openDesk(page, 'owner', {postReplyMs: 800});
+    await send(page, 'Echo first, reply later.');
+    await page.waitForTimeout(400);   // the socket copy is in, the POST reply is not
+    expect(await page.locator('#msgs').getByText('Echo first, reply later.', {exact: true}).count()).toBe(1);   // a snapshot: auto-retry would wait for the reply
+    expect(await page.locator('#msgs .m.own[data-key]').count()).toBe(0);   // no pending bubble left
+    await page.waitForTimeout(700);
+    await expect(page.locator('#msgs').getByText('Echo first, reply later.', {exact: true})).toHaveCount(1);
+    await expect(page.locator('#msgs .err')).toHaveCount(0);
+  });
+
+  test('#61 a message not yet on the server shows the time it was written', async ({page}) => {
+    await openDesk(page);
+    await page.route(/127\.0\.0\.1:8000\/orgs\/org-sg\/documents\/od1\/chat\/messages$/, r => r.fulfill({status: 503, json: {detail: 'Try again'}}));
+    const now = await page.evaluate(() => new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', hour12: false}));
+    await send(page, 'What time is it?');
+    await expect(page.locator('#msgs .m.own[data-key] time')).toHaveText(now);
+  });
+
   test('a failed post shows Not sent with Retry, and the retry reuses the same key', async ({page}) => {
     await signedIn(page);
     const {live} = await openDesk(page);

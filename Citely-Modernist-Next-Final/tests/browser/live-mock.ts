@@ -6,7 +6,7 @@ import {ME, Role} from './org-mock';
  *  route, and it records every request (`calls`) and every frame the page sent over the socket (`frames`). */
 
 export type Msg = {id: string; seq: number; body: string; author_id: string | null; author_name: string; created_at: string; reply_to: string | null; kind: 'user' | 'citely';
-  greeting?: string | null; sources?: any[]; cache_hit?: boolean; error_code?: string | null};
+  greeting?: string | null; sources?: any[]; cache_hit?: boolean; error_code?: string | null; client_message_id?: string | null};
 export type Answer = {body: string; sources?: any[]; error_code?: string | null};
 export type LiveOptions = {
   org?: string; doc?: string; role?: Role;
@@ -15,6 +15,8 @@ export type LiveOptions = {
   answerMs?: number; answer?: (question: string) => Answer;
   pages?: {page: number; text: string; extraction_version: string}[];
   ticketFails?: number;
+  /** Holds the POST reply this long after the live copy is pushed, so the socket echo reaches the page first. */
+  postReplyMs?: number;
 };
 
 export const PAGE1 = 'Reversible processes pass through equilibrium states.\nIrreversible processes generate entropy; free expansion is the standard example.';
@@ -77,7 +79,7 @@ export async function liveApi(page: Page, opts: LiveOptions = {}) {
       const prior = clientIds.get(body.client_message_id);
       if (prior) return answer(200, prior);
       if (typeof body.body !== 'string' || !body.body.trim() || body.body.length > 4000) return answer(422, {detail: 'Message is empty or too long.'});
-      const msg = userMsg(nextSeq++, ME.id, body.body, {created_at: iso()});
+      const msg = userMsg(nextSeq++, ME.id, body.body, {created_at: iso(), client_message_id: body.client_message_id});
       messages.push(msg); clientIds.set(body.client_message_id, msg);
       pushChat({t: 'message', message: msg});
       if (/(^|[^\w@])@citely(?![\w@])/i.test(body.body)) {
@@ -89,6 +91,7 @@ export async function liveApi(page: Page, opts: LiveOptions = {}) {
           messages.push(reply); pushChat({t: 'message', message: reply});
         }, opts.answerMs ?? 150);
       }
+      if (opts.postReplyMs) await new Promise(r => setTimeout(r, opts.postReplyMs));
       return answer(201, msg);
     }
     if ((m = new RegExp(`^${chatPath}/messages/([^/]+)/retry$`).exec(path)) && method === 'POST') {

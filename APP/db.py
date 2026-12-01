@@ -2168,7 +2168,7 @@ def org_delete_highlight(org_id: str, highlight_id: str, actor: str) -> str:
 
 
 _ORG_MESSAGES = (
-    "m.id, m.seq, m.body, m.author_id, m.created_at, m.reply_to, m.sources, m.cache_hit, m.error_code, "
+    "m.id, m.seq, m.body, m.author_id, m.client_message_id, m.created_at, m.reply_to, m.sources, m.cache_hit, m.error_code, "
     "CASE WHEN m.reply_to IS NULL THEN 'user' ELSE 'citely' END AS kind, "
     "CASE WHEN m.reply_to IS NOT NULL THEN 'Citely' WHEN m.author_id IS NULL THEN 'Former member' ELSE u.display_name END AS author_name, "
     "(SELECT asker.display_name FROM org_messages q JOIN users asker ON asker.id = q.author_id "

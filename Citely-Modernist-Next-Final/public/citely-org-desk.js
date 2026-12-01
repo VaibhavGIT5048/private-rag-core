@@ -122,8 +122,8 @@
       on: {
         state: s => { OD.conn = s; paintConn(); },
         hello: h => { OD.members = h.members || []; OD.present = new Set((h.presence || []).map(p => p.id || p)); paintPresence(); },
-        history: list => { if (mine !== epoch) return; OD.messages = cap(live().mergeMessages(OD.messages, list.filter(live().messageOk))); settleAsking(); paintChat(false); refreshShared(); },
-        message: m => { if (mine !== epoch) return; OD.messages = cap(live().mergeMessages(OD.messages, [m])); settleAsking(); const remote = m.author_id !== userId(); if (remote) OD.newSince++; paintChatSoon(remote); },
+        history: list => { if (mine !== epoch) return; dropPending(list); OD.messages = cap(live().mergeMessages(OD.messages, list.filter(live().messageOk))); settleAsking(); paintChat(false); refreshShared(); },
+        message: m => { if (mine !== epoch) return; dropPending([m]); OD.messages = cap(live().mergeMessages(OD.messages, [m])); settleAsking(); const remote = m.author_id !== userId(); if (remote) OD.newSince++; paintChatSoon(remote); },
         highlight: h => { if (!OD.highlights.some(x => x.id === h.id)) OD.highlights.push(h); paintDoc(); paintNotes(); },
         highlight_deleted: id => { OD.highlights = OD.highlights.filter(h => h.id !== id); paintDoc(); paintNotes(); },
         note: n => { if (n.author_id === userId()) return; const i = OD.notes.findIndex(x => x.id === n.id); i < 0 ? OD.notes.push(n) : (OD.notes[i] = n); paintNotes(); },
@@ -320,13 +320,15 @@
   function menu(open) { const t = q('#tmenu'); if (!t) return; OD.menuOpen = open; t.classList.toggle('open', open); q('#msg')?.setAttribute('aria-expanded', String(open)); }
   function pickCitely() { const ta = q('#msg'); const base = ta.value.replace(/@\w*$/, ''); ta.value = base + (base && !/\s$/.test(base) ? ' ' : '') + '@citely '; menu(false); ta.focus(); updateCount(); }
 
+  // #61 The live copy of my own message can arrive before the reply to my post: it settles the pending bubble with the same key.
+  function dropPending(list) { const keys = new Set(list.filter(m => m && m.author_id === userId() && m.client_message_id).map(m => m.client_message_id)); if (keys.size) OD.pending = OD.pending.filter(p => !keys.has(p.key)); }
   // ---------- doing things (each action has its own failure, and its own retry key) ----------
   async function sendMessage(retryKey) {
     let p = retryKey && OD.pending.find(x => x.key === retryKey);
     if (!p) {
       const ta = q('#msg'); if (!ta) return;
       const body = ta.value.trim(); if (!body || body.length > MSG_MAX) return;
-      p = {key: newKey(), body, at: Date.now(), state: 'sending'};
+      p = {key: newKey(), body, at: Date.now() / 1000, state: 'sending'};   // seconds, like the server's times (hhmm)
       OD.pending.push(p); ta.value = ''; updateCount();
     } else { p.state = 'sending'; p.error = ''; }
     paintChat(true);
