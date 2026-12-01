@@ -1277,8 +1277,10 @@ def create_app() -> FastAPI:
         workspace, request_key = db._ws(current_user["id"]), _question_key(current_user["id"], payload)   # the workspace authorized('ask') bound
         try:
             whole_run = await asyncio.to_thread(_whole_run_estimate, service, payload, current_user)
+            # The person's own key pays for the run, so its points are not reserved; the page and size limits above still apply.
             manager, call = await asyncio.to_thread(_open_question, workspace, current_user["id"], request_key,
-                                                   {payload.document_id, *payload.document_ids}, usage.is_limited(current_user), whole_run)
+                                                   {payload.document_id, *payload.document_ids}, usage.is_limited(current_user),
+                                                   None if x_openai_api_key else whole_run)
         except BaseException as exc:
             await asyncio.to_thread(repeat.close)
             await asyncio.to_thread(_forget_question, payload, current_user)
@@ -1332,8 +1334,10 @@ def create_app() -> FastAPI:
         workspace, request_key = db._ws(current_user["id"]), _question_key(current_user["id"], payload)   # the workspace authorized('ask') bound
         try:
             whole_run = await asyncio.to_thread(_whole_run_estimate, service, payload, current_user)
+            # The person's own key pays for the run, so its points are not reserved; the page and size limits above still apply.
             manager, call = await asyncio.to_thread(_open_question, workspace, current_user["id"], request_key,
-                                                   {payload.document_id, *payload.document_ids}, usage.is_limited(current_user), whole_run)
+                                                   {payload.document_id, *payload.document_ids}, usage.is_limited(current_user),
+                                                   None if x_openai_api_key else whole_run)
         except BaseException as exc:
             await asyncio.to_thread(repeat.close)
             await asyncio.to_thread(_forget_question, payload, current_user)

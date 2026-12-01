@@ -208,6 +208,42 @@ def _matches(record: dict, filters: list) -> bool | None:
     return True
 
 
+def _label(text: str, at: int) -> str:
+    """The words before a number on its line, without a currency in front of it: "Total INR 5.00" and "Total: 7.00" both give
+    "total". How a document labels its amounts, so one printed like the ones used can be found."""
+    before = text[text.rfind("\n", 0, at) + 1:at]
+    before = re.sub(r"(?:" + _CURRENCY.pattern + r")\s*$", "", before.rstrip())
+    return re.sub(r"[\W_]+", " ", before).strip().casefold()
+
+
+MAX_UNACCOUNTED_SHOWN = 20
+
+
+def _unaccounted(rows: list[dict], fields: list[str], pages: dict[int, str], unread: dict) -> list[tuple[int, str]]:
+    """Amounts on read pages labelled like an amount that was used ("Total ...") that belong to no record: the model may have
+    left a record out. A line item, a subtotal or tax has its own label and is not listed. (page, line) pairs."""
+    taken, labels = defaultdict(list), set()
+    for row in rows:
+        for name, value in row["fields"].items():
+            if value["_verified"]:
+                taken[value["page"]].append((value["page_char_start"], value["page_char_end"]))
+                digits = _NUMBER.search(value["raw"])
+                if name in fields and digits:
+                    labels.add(_label(pages[value["page"]], value["page_char_start"] + digits.start()))
+    labels.discard("")
+    found = []
+    for page, text in sorted(pages.items()):
+        if page in unread or not labels:
+            continue
+        for number in _NUMBER.finditer(text):
+            at = number.start()
+            if any(s <= at < e for s, e in taken[page]) or _label(text, at) not in labels:
+                continue
+            line = text[text.rfind("\n", 0, at) + 1:].split("\n", 1)[0].strip()
+            found.append((page, line[:80]))
+    return found
+
+
 def _q(number: Decimal, places: int) -> Decimal:
     return number.quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP)
 
@@ -285,6 +321,15 @@ def compute(records: list[dict], plan: dict, pages: dict[int, str], unread: dict
             for row in owners:
                 row["fields"][name]["_shared"] = True
 
+    # T4.1.6.8: a record the model left out. Its amount is on a read page, labelled like the amounts used, and in no record. It is
+    # named, and the result is partial: a total never looks complete when part of it may be missing.
+    missed = _unaccounted(rows, money_fields, pages, unread)
+    if missed:
+        shown = "; ".join(f"“{line}”" for _, line in missed[:MAX_UNACCOUNTED_SHOWN])        # the pages are listed after it
+        more = f" and {len(missed) - MAX_UNACCOUNTED_SHOWN} more" if len(missed) > MAX_UNACCOUNTED_SHOWN else ""
+        note("unaccounted_amounts", f"These amounts are printed like the ones used but are in no record, so a record may be missing "
+             f"from the figures: {shown}{more}.", pages=sorted({page for page, _ in missed}))
+
     computations, left_out = [], set()
     for op in plan["operations"]:
         if op["op"] == "count":
@@ -339,7 +384,7 @@ def compute(records: list[dict], plan: dict, pages: dict[int, str], unread: dict
             "records": [{"record": r["index"], "pages": r["pages"],
                          "fields": {k: {key: v[key] for key in ("raw", "page", "page_char_start", "page_char_end") if key in v} | {"verified": v["_verified"]}
                                     for k, v in r["fields"].items()}} for r in unique],
-            "partial": bool(excluded or conflicted or unread)}
+            "partial": bool(excluded or conflicted or unread or missed)}
 
 
 def _calculate(op: str, field: str, group, currency, inputs: list[dict]) -> dict:

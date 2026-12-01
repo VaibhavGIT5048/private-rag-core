@@ -12,12 +12,13 @@ from __future__ import annotations
 import contextvars
 import json
 import re
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import date
 
-from APP.ai import credits
+from APP.ai import credits, meter
 from APP.analysis import engine
 from APP.analysis.router import split_for_calculation
 from APP.rag.evidence import utf16_offset
@@ -25,6 +26,8 @@ from APP.schemas import SourceChunk
 
 MAX_PAGES = 100
 MAX_FILES = 5
+MAX_CHARS = 500_000               # all the text one run may read (about 100 dense pages); more is refused before anything is charged
+MAX_PAGE_CHARS = 60_000           # one page longer than this (a huge sheet) is reported unread, never sent whole to the model
 TIME_LIMIT_SECONDS = 420          # below db.QUESTION_STALE_SECONDS (600): a run never outlives its own claim
 PARALLEL = 4
 BATCH_PAGES = 6
@@ -69,7 +72,15 @@ def _scope(docs: list[Doc], question: str) -> tuple[list[tuple[Doc, dict]], tupl
                        f"Ask again with a page range, for example “on pages 1 to {MAX_PAGES}”. Nothing was calculated from part of it.")
     if not chosen:
         raise TooLarge("There are no pages to read for that.")
+    size = sum(len(p["text"]) for _, p in chosen)
+    if size > MAX_CHARS:
+        raise TooLarge(f"A whole-document calculation reads at most {MAX_CHARS:,} characters of text, and these pages have {size:,}. "
+                       f"Ask again with a page range. Nothing was calculated from part of it.")
     return chosen, span
+
+
+def _readable(page: dict) -> bool:
+    return bool(page["text"].strip()) and len(page["text"]) <= MAX_PAGE_CHARS
 
 
 def estimate(docs: list[Doc], question: str) -> int:
@@ -77,6 +88,7 @@ def estimate(docs: list[Doc], question: str) -> int:
     batches overlap) plus each batch's instructions; output is mostly the extracted records, about PAGE_OUTPUT_TOKENS a page.
     The run is charged what it really used, never more than this."""
     chosen, _ = _scope(docs, question)
+    chosen = [pair for pair in chosen if _readable(pair[1])]
     text = sum(len(p["text"]) for _, p in chosen) // 3          # characters per token, on the generous side
     batches = max(1, len(_batches(list(enumerate(chosen, 1)))))
     input_tokens = int(text * 1.3) + 450 * batches + 700
@@ -118,7 +130,7 @@ def _clean_plan(raw: str, question: str) -> dict:
         if not isinstance(f, dict) or not isinstance(f.get("name"), str) or not _NAME.match(f["name"]) or f.get("type") not in _TYPES:
             raise engine.PlanError("A field is not valid.")
         clean[f["name"]] = {"name": f["name"], "type": f["type"], "label": _cell(str(f.get("label") or f["name"].replace("_", " ").title()))[:60]}
-    keys = [k for k in data.get("key_fields") or [] if k in clean][:3]
+    keys = [k for k in data.get("key_fields") or [] if _name(k) in clean][:3] if isinstance(data.get("key_fields") or [], list) else []
     operations = []
     if not isinstance(data.get("operations"), list) or not 1 <= len(data["operations"]) <= 10:
         raise engine.PlanError("The plan names no calculation.")
@@ -127,11 +139,11 @@ def _clean_plan(raw: str, question: str) -> dict:
             raise engine.PlanError("A calculation is not one Citely does.")
         entry = {"op": op["op"]}
         if op["op"] != "count":
-            if op.get("field") not in clean or clean[op["field"]]["type"] not in ("money", "number"):
+            if _name(op.get("field")) not in clean or clean[op["field"]]["type"] not in ("money", "number"):
                 raise engine.PlanError("A calculation is over a field that is not a number.")
             entry["field"] = op["field"]
         if op.get("group_by") is not None:
-            if op["group_by"] not in clean:
+            if _name(op["group_by"]) not in clean:
                 raise engine.PlanError("A grouping is by an unknown field.")
             entry["group_by"] = op["group_by"]
         if op.get("convert_to") is not None:
@@ -142,8 +154,10 @@ def _clean_plan(raw: str, question: str) -> dict:
             entry["rates"] = {m[1].upper(): m[2] for m in _RATE.finditer(question) if m[3].upper() == entry["convert_to"]}
         operations.append(entry)
     filters = []
+    if not isinstance(data.get("filters") or [], list):
+        raise engine.PlanError("The filters are not a list.")
     for rule in (data.get("filters") or [])[:10]:
-        if not isinstance(rule, dict) or rule.get("field") not in clean:
+        if not isinstance(rule, dict) or _name(rule.get("field")) not in clean:
             raise engine.PlanError("A filter is not valid.")
         entry = {"field": rule["field"]}
         if isinstance(rule.get("equals"), str) and rule["equals"].strip():
@@ -165,8 +179,13 @@ def _json(raw: str):
     text = re.sub(r"^\s*```(?:json)?|```\s*$", "", raw or "").strip()
     try:
         return json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):            # nested too deep to read is not an answer either
         return None
+
+
+def _name(value) -> str | None:
+    """A field name from model output, or None: a list or a number where a name belongs is not one."""
+    return value if isinstance(value, str) else None
 
 
 def _plan_messages(question: str) -> list[dict]:
@@ -191,29 +210,81 @@ def _extract_messages(plan: dict, batch: list) -> list[dict]:
         {"role": "user", "content": f"EXTRACT\n{body}"}]
 
 
-def _read_batch(chat, plan: dict, batch: list) -> list | None:
-    """The batch's records, or None when the model could not give them in two tries."""
-    numbers = {number for number, _ in batch}
-    for _ in range(2):
-        try:
-            data = _json(chat.complete_messages(_extract_messages(plan, batch), max_tokens=EXTRACT_TOKENS, temperature=0, purpose="answer"))
-        except Exception as exc:                          # noqa: BLE001 — a refusal (budget, switch) must stop the run
-            if type(exc).__name__ == "Refused":
-                raise
-            data = None
-        if isinstance(data, dict) and isinstance(data.get("records"), list):
-            names = {f["name"] for f in plan["fields"]}
-            records = []
-            for record in data["records"][:engine.MAX_RECORDS]:
-                if not isinstance(record, dict) or not isinstance(record.get("fields"), dict):
-                    continue
-                fields = {k: {"raw": v["raw"][:500], "page": v["page"]} for k, v in record["fields"].items()
-                          if k in names and isinstance(v, dict) and isinstance(v.get("raw"), str) and v["raw"].strip() and v.get("page") in numbers}
-                if fields:
-                    pages = sorted({v["page"] for v in fields.values()} | {p for p in record.get("pages") or [] if p in numbers})
-                    records.append({"fields": fields, "pages": pages})
-            return records
-    return None
+def _records(data, plan: dict, numbers: set[int]) -> list | None:
+    """The records in one extraction reply, or None when the reply is not the shape asked for. A value of the wrong type (a page
+    that is a list, pages that are a number) is dropped, never trusted: model output is untrusted input."""
+    if not isinstance(data, dict) or not isinstance(data.get("records"), list):
+        return None
+    names = {f["name"] for f in plan["fields"]}
+    page_no = lambda v: type(v) is int and v in numbers
+    records = []
+    for record in data["records"][:engine.MAX_RECORDS]:
+        if not isinstance(record, dict) or not isinstance(record.get("fields"), dict):
+            continue
+        fields = {k: {"raw": v["raw"][:500], "page": v["page"]} for k, v in record["fields"].items()
+                  if k in names and isinstance(v, dict) and isinstance(v.get("raw"), str) and v["raw"].strip() and page_no(v.get("page"))}
+        if fields:
+            listed = record["pages"] if isinstance(record.get("pages"), list) else []
+            records.append({"fields": fields, "pages": sorted({v["page"] for v in fields.values()} | {p for p in listed if page_no(p)})})
+    return records
+
+
+def _spent() -> float:
+    """Points this request's model calls have used so far, from the request's meter (0 without one)."""
+    used = meter.current()
+    if used is None:
+        return 0
+    totals = used.totals(("answer",))
+    return 100 * (totals.prompt_tokens + credits.OUTPUT_WEIGHT * totals.completion_tokens) / credits.W_REF
+
+
+class _Budget:
+    """The reservation (the run's estimate) pays for one read of every batch. A second read of a batch that failed happens only
+    after every first read, and only if what was really spent so far plus that batch's share of the estimate (and the shares of
+    the other second reads still running) fits in the reservation: a run never sets out to spend more than it reserved. With no
+    reservation (the person's own key, or no meter) a failed batch is always read once more."""
+
+    def __init__(self, limit: int | None, shares: dict[int, float]):
+        self.limit, self.shares, self.running, self.lock = limit, shares, {}, threading.Lock()
+
+    def retry(self, index: int) -> bool:
+        if self.limit is None:
+            return True
+        with self.lock:
+            if _spent() + sum(self.running.values()) + self.shares[index] > self.limit:
+                return False
+            self.running[index] = self.shares[index]
+            return True
+
+    def done(self, index: int) -> None:
+        with self.lock:
+            self.running.pop(index, None)
+
+
+def _read_batch(chat, plan: dict, batch: list, deadline: float, clock) -> tuple[list | None, str | None]:
+    """(the batch's records, None), or (None, why it was not read). The call gets the time the run has left and stops then."""
+    left = deadline - clock()
+    if left <= 0:
+        return None, "time_limit"
+    try:
+        reply = chat.complete_messages(_extract_messages(plan, batch), max_tokens=EXTRACT_TOKENS, temperature=0, purpose="answer", timeout=left)
+    except Exception as exc:                              # noqa: BLE001 — a refusal (budget, switch) must stop the run
+        if type(exc).__name__ == "Refused":
+            raise
+        reply = None
+    records = None if reply is None else _records(_json(reply), plan, {number for number, _ in batch})
+    if records is not None:
+        return records, None
+    return None, "time_limit" if deadline - clock() <= 0 else "extraction_failed"
+
+
+def _read_again(chat, plan: dict, batch: list, index: int, deadline: float, clock, budget: _Budget) -> tuple[list | None, str | None]:
+    if not budget.retry(index):
+        return None, "not_retried"
+    try:
+        return _read_batch(chat, plan, batch, deadline, clock)
+    finally:
+        budget.done(index)
 
 
 def _join(records: list[dict], plan: dict, money: set[str]) -> list[dict]:
@@ -316,12 +387,16 @@ def _cell(text: str) -> str:
 
 _REASONS = {"missing": "is missing", "unreadable": "cannot be read as a number", "unverified": "could not be found on its page, so it was not used",
             "conflict": "conflicts with another copy of the same record", "shared": "was given to more than one record, so it was not used", "filter_field_missing": "lacks the value a filter needs"}
-_UNREAD = {"no_text": "no readable text", "extraction_failed": "could not be read", "time_limit": "not reached in the time allowed"}
+_UNREAD = {"no_text": "no readable text", "extraction_failed": "could not be read", "time_limit": "not reached in the time allowed",
+           "too_long": "too long to read in one piece, so it was not used (ask about a smaller part)",
+           "not_retried": "could not be read, and reading it again would cost more than this calculation reserved"}
 
 
 def _present(plan: dict, result: dict, numbered: dict, many_files: bool, span) -> tuple[str, list[SourceChunk]]:
     sources: list[SourceChunk] = []
-    where = lambda page: (f"{numbered[page][0].name} p.{numbered[page][1]['page']}" if many_files else f"p.{numbered[page][1]['page']}")
+    # File names are the uploader's text: flattened like any document text, so a name cannot add a citation or markup.
+    where = lambda page, word="p.": (f"{_cell(numbered[page][0].name)} {word}{numbered[page][1]['page']}" if many_files
+                                     else f"{word}{numbered[page][1]['page']}")
 
     def cite(value: dict) -> str:
         doc, page = numbered[value["page"]]
@@ -388,7 +463,7 @@ def _present(plan: dict, result: dict, numbered: dict, many_files: bool, span) -
         shown = f" “{_cell(item['raw'])}” on {where(item['page'])}" if item.get("raw") and item.get("page") in numbered and item["reason"] == "unreadable" else ""
         problems.append(f"- {name}{shown} {_REASONS.get(item['reason'], item['reason'])}.")
     for item in coverage["unread"]:
-        problems.append(f"- {where(item['page']).replace('p.', 'Page ')}: {_UNREAD.get(item['reason'], item['reason'])}.")
+        problems.append(f"- {where(item['page'], 'page ' if many_files else 'Page ')}: {_UNREAD.get(item['reason'], item['reason'])}.")
     if coverage["pages_without_records"]:
         problems.append("- No record was found on: " + ", ".join(where(p) for p in coverage["pages_without_records"][:30]) + ". Check these if you expect one there.")
     if problems:
@@ -400,6 +475,7 @@ def run(question: str, docs: list[Doc], chat, *, on_progress=None, check_access=
         time_limit: float = TIME_LIMIT_SECONDS) -> Result:
     chosen, span = _scope(docs, question)
     started = clock()
+    deadline = started + time_limit
     numbered = {number: pair for number, pair in enumerate(chosen, 1)}           # one numbering over every file
     progress = on_progress or (lambda text: None)
     calculation, _ = split_for_calculation(question)
@@ -407,7 +483,8 @@ def run(question: str, docs: list[Doc], chat, *, on_progress=None, check_access=
     for _ in range(2):
         check_access()
         try:
-            plan = _clean_plan(chat.complete_messages(_plan_messages(calculation), max_tokens=PLAN_TOKENS, temperature=0, purpose="answer"), question)
+            plan = _clean_plan(chat.complete_messages(_plan_messages(calculation), max_tokens=PLAN_TOKENS, temperature=0, purpose="answer",
+                                                      timeout=max(0.001, deadline - clock())), question)
             break
         except engine.PlanError:
             continue
@@ -416,34 +493,42 @@ def run(question: str, docs: list[Doc], chat, *, on_progress=None, check_access=
                       "for example “total of all invoices” or “total spend per vendor”.", [], {"partial": True, "computations": [], "warnings": [],
                       "excluded": [], "records": [], "coverage": {"pages_total": len(chosen), "pages_read": 0, "unread": [], "pages_without_records": []}})
 
-    unread = {n: "no_text" for n, (_, p) in numbered.items() if not p["text"].strip()}
+    unread = {n: "no_text" if not p["text"].strip() else "too_long" for n, (_, p) in numbered.items() if not _readable(p)}
     batches = _batches([(n, pair) for n, pair in numbered.items() if n not in unread])
-    found, seen_ok = [], set()
+    sizes = [sum(len(page["text"]) for _, (_, page) in batch) for batch in batches]
+    reading = estimate(docs, question)
+    used = meter.current()
+    budget = _Budget(None if used is None or used.byo else getattr(used, "whole_run", None),
+                     {i: reading * size / max(1, sum(sizes)) for i, size in enumerate(sizes)})
+    found, failed, ok = [], [], set()
     with ThreadPoolExecutor(max_workers=PARALLEL) as pool:
-        for at in range(0, len(batches), PARALLEL):
-            wave = batches[at:at + PARALLEL]
-            if clock() - started > time_limit:
-                for batch in batches[at:]:
-                    for n, _ in batch:
-                        if n not in seen_ok:
+        # Every batch once, then each failed batch once more if the time and the reservation allow.
+        for second in (False, True):
+            todo, failed = ([(i, batches[i]) for i in failed] if second else list(enumerate(batches))), []
+            for at in range(0, len(todo), PARALLEL):
+                wave = todo[at:at + PARALLEL]
+                if clock() >= deadline:
+                    for _, batch in todo[at:]:
+                        for n, _ in batch:
                             unread[n] = "time_limit"
-                break
-            check_access()
-            progress(f"Reading pages {wave[0][0][0]} to {wave[-1][-1][0]} of {len(chosen)}…")
-            # Each call keeps the request's tenant, meter and budget context.
-            tasks = [pool.submit(contextvars.copy_context().run, _read_batch, chat, plan, batch) for batch in wave]
-            for batch, task in zip(wave, tasks):
-                records = task.result()
-                if records is None:
-                    for n, _ in batch:
-                        if n not in seen_ok:
-                            unread.setdefault(n, "extraction_failed")
-                    continue
-                found.extend(records)
-                for n, _ in batch:
-                    seen_ok.add(n)
-                    if unread.get(n) == "extraction_failed":
-                        del unread[n]
+                    break
+                check_access()
+                progress(f"Reading pages {wave[0][1][0][0]} to {wave[-1][1][-1][0]} of {len(chosen)}…")
+                # Each call keeps the request's tenant, meter and budget context.
+                tasks = [pool.submit(contextvars.copy_context().run, *((_read_again, chat, plan, batch, i, deadline, clock, budget) if second
+                                                                        else (_read_batch, chat, plan, batch, deadline, clock)))
+                         for i, batch in wave]
+                for (i, batch), task in zip(wave, tasks):
+                    records, reason = task.result()
+                    if records is None:
+                        unread.update((n, reason) for n, _ in batch)
+                        if reason == "extraction_failed" and not second:
+                            failed.append(i)
+                    else:
+                        found.extend(records)
+                        ok.update(n for n, _ in batch)
+    for n in ok:                          # a page in two batches (the overlap) is read when either batch read it
+        unread.pop(n, None)
     check_access()
     progress("Checking the values and calculating…")
     money = {f["name"] for f in plan["fields"] if f["type"] in ("money", "number")}

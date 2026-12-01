@@ -18,7 +18,7 @@ class FakeChat:
                                         {"name": "total", "label": "Total", "type": "money"}],
                              "operations": [{"op": "sum", "field": "total"}, {"op": "count"}], "filters": []}
 
-    def complete_messages(self, messages, *, max_tokens=512, temperature=0, on_delta=None, purpose="other"):
+    def complete_messages(self, messages, *, max_tokens=512, temperature=0, on_delta=None, purpose="other", timeout=None):
         text = messages[-1]["content"]
         self.calls.append(text)
         if "PLAN REQUEST" in text:
