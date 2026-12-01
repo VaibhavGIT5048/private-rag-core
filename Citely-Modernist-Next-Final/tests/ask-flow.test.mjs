@@ -73,3 +73,13 @@ test('switching workspace clears the notice and the cut answer, keeps the retry 
   const asking = send(initial());
   assert.equal(step(asking, {t: 'clear'}), asking);
 });
+
+test('asking the same words another way is another question: a new id, not the retry of the first', () => {
+  const first = step(initial(), {t: 'send', text: 'What is X?', where: 'w1', id: 'q-one'});
+  const failed = step(first, {t: 'failed', id: 'q-one'});
+  assert.equal(step(failed, {t: 'send', text: 'What is X?', where: 'w1', id: 'q-two'}).question.id, 'q-one');
+  const other = step(failed, {t: 'send', text: 'What is X?', where: 'w1', id: 'q-two', mode: 'whole_document'});
+  assert.equal(other.question.id, 'q-two');
+  const again = step(step(other, {t: 'failed', id: 'q-two'}), {t: 'send', text: 'What is X?', where: 'w1', id: 'q-three', mode: 'whole_document'});
+  assert.equal(again.question.id, 'q-two');
+});

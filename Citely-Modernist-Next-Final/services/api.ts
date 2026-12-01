@@ -697,6 +697,8 @@ export interface AnswerProgress {
   signal?: AbortSignal
   /** The conversation ("<space>:<desk>") the server saves the answer to. */
   conversationId?: string
+  /** The person asked for the other way of answering; unset lets Citely decide. */
+  mode?: 'passages' | 'whole_document'
 }
 
 /** The same answer as query(), shown while it is written. Falls back to
@@ -704,7 +706,9 @@ export interface AnswerProgress {
 export async function queryStream(documentId: string, question: string, topK: number, documentIds: string[] = [], progress: AnswerProgress = {}): Promise<QueryResponse> {
   const workspace = workspaceNow()   // fixed now: the ordinary-route fallback below acts in the same workspace
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), TIMEOUTS.query)
+  // The time limit is for silence: every piece of the answer (a whole-document run reports its progress) starts it again.
+  let timer = setTimeout(() => controller.abort(), TIMEOUTS.query)
+  const heard = () => { clearTimeout(timer); timer = setTimeout(() => controller.abort(), TIMEOUTS.query) }
   const stop = () => controller.abort()
   if (progress.signal?.aborted) controller.abort()
   progress.signal?.addEventListener('abort', stop)
@@ -718,7 +722,8 @@ export async function queryStream(documentId: string, question: string, topK: nu
         credentials: BEARER_SESSION ? 'omit' : 'include',
         body: JSON.stringify({ document_id: documentId, question, top_k: topK, document_ids: documentIds,
           ...(progress.questionId ? { client_question_id: progress.questionId } : {}),
-          ...(progress.conversationId ? { conversation_id: progress.conversationId } : {}) }),
+          ...(progress.conversationId ? { conversation_id: progress.conversationId } : {}),
+          ...(progress.mode ? { mode: progress.mode } : {}) }),
         signal: controller.signal,
       })
     } catch (err) {
@@ -746,6 +751,7 @@ export async function queryStream(documentId: string, question: string, topK: nu
       try { chunk = await reader.read() }
       catch { throw stopped() ?? new ApiError(null, controller.signal.aborted ? `Request timed out after ${Math.round(TIMEOUTS.query / 1000)}s` : 'The answer was interrupted. Please ask again.', null) }
       if (chunk.done) break
+      heard()
       buffer += decoder.decode(chunk.value, { stream: true })
       let newline: number
       while ((newline = buffer.indexOf('\n')) >= 0) {

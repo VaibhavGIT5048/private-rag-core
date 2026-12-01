@@ -46,6 +46,10 @@ export type MockOptions = {
   allowanceDelayMs?: Record<string, number>;   // slow answer, by X-Citely-Workspace value ('' = no header)
   /** Every /query (and /query/stream) answers this refusal, for its first `times` calls (default every call). */
   queryRefusal?: {status?: number; body: any; headers?: Record<string, string>; times?: number};
+  /** How the server says an unforced question was answered (Epic 04 T4.1.6.10); a forced mode is echoed. */
+  strategy?: string;
+  /** The sources an answer carries. */
+  sources?: any[];
   /** /query/stream starts an answer (the partial text), then ends it with this error line. */
   streamRefusal?: {partial: string; line: any};
   /** POST /ingest/async refuses these file names (by name) with this response. */
@@ -280,10 +284,11 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
     }
     else if (path === '/query' || path === '/query/stream') {
       if (opts.queryDelayMs) await new Promise(r => setTimeout(r, opts.queryDelayMs));
-      data = {request_id: 'q', answer: opts.answer ?? 'ANSWER FOR ' + body.document_id, sources: [], model: 'm', collection_name: 'c'};
+      const strategy = body.mode === 'whole_document' ? 'whole_document' : body.mode === 'passages' ? 'passages' : opts.strategy;
+      data = {request_id: 'q', answer: opts.answer ?? 'ANSWER FOR ' + body.document_id, sources: opts.sources || [], model: 'm', collection_name: 'c', ...(strategy ? {strategy} : {})};
       if (body.conversation_id) {
         const list = turns.get(body.conversation_id) || [], id = 'turn-' + (list.length + 1);
-        list.push({id, client_question_id: body.client_question_id, question: body.question, answer: data.answer, sources: [], created_at: '2026-11-15T10:00:00Z'});
+        list.push({id, client_question_id: body.client_question_id, question: body.question, answer: data.answer, sources: data.sources, created_at: '2026-11-15T10:00:00Z', ...(strategy ? {strategy} : {})});
         turns.set(body.conversation_id, list);
         data.turn_id = id;
       }

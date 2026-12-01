@@ -73,6 +73,8 @@ export interface QueryResponse {
   turn_id?: string | null
   sources: SourceChunk[]
   model: string
+  /** How it was answered: passages, multi_part, overview, whole_document or combined. */
+  strategy?: string
 }
 
 export interface IngestParams {
@@ -143,6 +145,8 @@ export interface DocumentSummary {
 }
 
 export interface ChatTurnSummary {
+  /** How it was answered; '' for turns saved before this was recorded. */
+  strategy?: string
   id: string
   client_question_id?: string | null
   question: string

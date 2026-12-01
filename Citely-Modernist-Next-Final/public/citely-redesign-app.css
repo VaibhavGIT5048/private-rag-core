@@ -512,3 +512,8 @@ body.lx-dragging-docs .rd [data-drop-folder],body.lx-dragging-docs .rd .lx-folde
 #modal .od-account-who{display:flex;gap:10px;align-items:center;padding-bottom:var(--s2);border-bottom:1px solid var(--rule)}
 #modal .od-account-who strong,#modal .od-account-who small{display:block}
 #modal .od-account-item{justify-content:flex-start;gap:8px}
+
+/* Epic 04 T4.1.6 How an answer was made. One wrapping row under the bubble: LABEL auto | OTHER WAY link | COPY link, 12px apart. */
+.rd .dx-how{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;font-size:12px;color:var(--muted)}
+.rd .dx-how>span{display:inline-flex;align-items:center;gap:6px}
+.rd .dx-how .link{font-size:12px;font-weight:600}

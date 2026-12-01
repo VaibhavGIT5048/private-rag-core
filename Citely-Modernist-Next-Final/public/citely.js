@@ -1016,6 +1016,24 @@ function citationReferences(cs){
  cs.forEach((c,i)=>{const r=cs[root(i)];refOf.set(c,r);if(!number.has(r))number.set(r,number.size+1)});
  return {refOf,number};
 }
+// Epic 04 T4.1.6.10: every answer says how it was made, and can be asked the other way. [how, button, mode asked for]
+const HOW={passages:['Answered from the passages found','Read the whole document instead','whole_document'],
+ multi_part:['Searched the passages for each question','Read the whole document instead','whole_document'],
+ overview:['Summary of the whole document','Calculate from every page instead','whole_document'],
+ whole_document:['Read the whole document','Answer from passages instead','passages'],
+ combined:['Read the whole document, and answered your other question from passages','Answer from passages instead','passages']};
+function howHTML(m,i){const how=HOW[m.strategy];if(!how||window.CitelyAPI.demo)return '';
+ const table=m.strategy==='whole_document'||m.strategy==='combined';
+ return `<div class="dx-how"><span>${RD.ico(table?'doc':'search','i i-sm')}${how[0]}</span>${m.question?`<button type="button" class="link" data-answer-other="${i}" data-mode="${how[2]}">${how[1]}</button>`:''}${table?`<button type="button" class="link" data-copy-analysis="${i}">Copy table and method</button>`:''}</div>`}
+// The copy keeps where each value came from: a citation number means nothing outside the app, a file and page does.
+function analysisMarkdown(m){const cs=m.citations||[];
+ const body=m.text.replace(/\[(\d+)\]/g,(all,n)=>{const c=cs[Number(n)-1];return c?`(${doc(c.docId)?.name||c.source||'Source'} p.${c.page})`:all});
+ return `**${m.question||'Calculation'}**\n\n${body}\n`}
+document.addEventListener('click',e=>{const t=e.target.closest?.('[data-answer-other],[data-copy-analysis]');if(!t||!deskId)return;
+ const m=work.messages[Number(t.dataset.answerOther??t.dataset.copyAnalysis)];if(!m)return;
+ if(t.hasAttribute('data-copy-analysis'))return void navigator.clipboard.writeText(analysisMarkdown(m)).then(()=>toast('Table and method copied.'),()=>toast('Copy did not work here. Select the answer and copy it.'));
+ if(isAsking())return void toast('Wait for the current answer first.');
+ void sendMessage({text:m.question,mode:t.dataset.mode})});
 function messageHTML(m,i){
  if(m.role!=='assistant'){const own=m.name===directory[0].name,txt=esc(m.text).replace(/\n/g,'<br>');return own?`<div class="m own message own" title="${esc(m.name)} · ${esc(m.time)}"><div class="body"><div class="bubble message-body">${txt}</div></div></div>`:`<div class="m other message peer" title="${esc(m.name)} · ${esc(m.time)}">${RD.personAv('#6b6b66',initials(m.name),'sm')}<div class="body"><div class="who">${esc(m.name)} <time>${esc(m.time)}</time></div><div class="bubble message-body">${txt}</div></div></div>`}
  const cs=m.citations||[],used=new Set(),{refOf,number:refNumber}=citationReferences(cs);
@@ -1033,7 +1051,7 @@ function messageHTML(m,i){
  let blocks=mdBlocks(body).replace(/\u0001(\d+)\u0002/g,(_,n)=>tokens[Number(n)]);
  if(rest.length){const links=`<span class="citation-links">${rest.map(chip).join('')}</span>`;blocks+=used.size?`<details class="dx-answer-sources"><summary>More sources · ${rest.length}</summary>${links}</details>`:`<p class="citation-links-row">${links}</p>`;}
  const notes=[cs.some(c=>c.evidence_role==='legacy-context')?'Retrieved sources for this older answer; passage usage was not recorded.':'',...cs.filter(c=>citationUnavailable(c)).map(c=>`${citeLong(c)}: precise passage location unavailable.`)].filter(Boolean);
- return `<div data-once="m:${esc(m.id)}"${playedOnce.has('m:'+m.id)?' data-played':''} class="m citely message assistant">${CitelyChatBuddy.html(CitelyChatBuddy.look({latest:i===work.messages.length-1}))}<div class="body"><div class="who dx-who">Citely <span class="role">Assistant</span></div><div class="bubble md message-body">${blocks}</div>${notes.map(t=>`<small class="dx-cnote">${esc(t)}</small>`).join('')}<div class="meta dx-acts"><button class="ibtn sm" data-note-answer="${i}" data-tip="Save to note" aria-label="Save to note">${RD.ico('note','i i-sm')}</button><button class="ibtn sm" data-copy-answer="${i}" data-tip="Copy" aria-label="Copy answer">${RD.ico('doc','i i-sm')}</button></div></div></div>`}
+ return `<div data-once="m:${esc(m.id)}"${playedOnce.has('m:'+m.id)?' data-played':''} class="m citely message assistant">${CitelyChatBuddy.html(CitelyChatBuddy.look({latest:i===work.messages.length-1}))}<div class="body"><div class="who dx-who">Citely <span class="role">Assistant</span></div><div class="bubble md message-body">${blocks}</div>${notes.map(t=>`<small class="dx-cnote">${esc(t)}</small>`).join('')}${howHTML(m,i)}<div class="meta dx-acts"><button class="ibtn sm" data-note-answer="${i}" data-tip="Save to note" aria-label="Save to note">${RD.ico('note','i i-sm')}</button><button class="ibtn sm" data-copy-answer="${i}" data-tip="Copy" aria-label="Copy answer">${RD.ico('doc','i i-sm')}</button></div></div></div>`}
 
 // "Regions A3:F3" or "Slide 4" reads better than a page number.
 function anchorLabel(a){return a?.format==='xlsx'?esc(a.sheet_name+' '+a.range):a?.format==='pptx'?'Slide '+(a.slide_index+1):''}
@@ -1253,21 +1271,22 @@ window.addEventListener('popstate',()=>{
 });
 async function openDesk(id){if(!id){toast('Upload a document first.');return}noteOpened(id);const d=doc(id);if(d&&d.status!=='Ready'){toast('Wait until this document is ready.');return}const f=space().folders.find(f=>f.id===id),col=collections().find(c=>c.id===id);if(f&&!space().docs.some(d=>d.folder===id&&d.status==='Ready')){toast('Add a ready document to this folder first.');return}if(col&&!space().docs.some(d=>(col.documentIds||[]).includes(d.id)&&d.status==='Ready')){toast('Add a ready document to this collection first.');return}history.pushState({desk:id,space:currentSpace},'',deskUrl(id));void enterDesk(id)}
 function bindDesk(){attachPanes($('.dx-shell .cols'),side=>dxCollapsed[side],dxTogglePanel);$('.desk-back-home')?.addEventListener('click',e=>{if(e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;e.preventDefault();leaveDesk()});const m=$('#messages');m.scrollTop=chatScroll===null?m.scrollHeight:chatScroll;m.onscroll=()=>{chatScroll=m.scrollTop;if(m.scrollHeight-m.scrollTop-m.clientHeight<60){unreadMessages=false;$('#new-messages').hidden=true}};$('#new-messages').onclick=()=>{m.scrollTop=m.scrollHeight};$('#chat-form').onsubmit=e=>{e.preventDefault();sendMessage()};$('#message-input').oninput=e=>draft=e.target.value;$('#message-input').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();sendMessage()}};$$('[data-prompt]').forEach(b=>b.onclick=()=>{draft=b.dataset.prompt;sendMessage()});$('#notes-editor')?.addEventListener('input',e=>{work.notes=e.target.value;markDirty()});$('#retry-notes')?.addEventListener('click',loadNotes);$('#retry-annotations')?.addEventListener('click',loadAnnotations);$$('[data-retry-page]').forEach(b=>b.onclick=()=>loadPageText(b.dataset.retryPage));$$('[data-retry-viewer]').forEach(b=>b.onclick=()=>{viewerFailed.delete(b.dataset.retryViewer);render()});$('#save-changes').onclick=saveChanges;$$('[data-citation]').forEach(b=>b.onclick=()=>showCitation(b.dataset.turn,b.dataset.citation));$$('[data-source-filter]').forEach(b=>b.onclick=()=>{docFilter=b.dataset.sourceFilter;if(docFilter==='cited'&&!tempCitations.some(c=>c.docId===activeDocId)&&tempCitations.length){activeDocId=tempCitations[0].docId;setActiveView()}render()});$$('[data-source]').forEach(b=>b.onclick=()=>{activeDocId=b.dataset.source;currentPage=tempCitations.find(c=>c.docId===activeDocId)?.page||1;setActiveView();render()});$$('[data-zoom]').forEach(b=>b.onclick=()=>applyZoom(zoom+Number(b.dataset.zoom)));$('#zoom-reset').onclick=()=>applyZoom(100);bindZoomGestures();$$('[data-layout]').forEach(b=>b.onclick=()=>{landscape=b.dataset.layout==='landscape';updatePreviewSettings()});$$('[data-page]').forEach(b=>b.onclick=()=>{currentPage=Math.max(1,Math.min(activeDoc()?.pages||1,currentPage+Number(b.dataset.page)));render()});$$('button[data-pane]').forEach(b=>b.onclick=()=>{mobilePane=b.dataset.pane;render()});$('#highlight-tool').onpointerdown=e=>e.preventDefault();$('#highlight-tool').onclick=()=>{highlightTool=!highlightTool;if(highlightTool)statusMessage='';if(highlightTool&&window.getSelection()?.toString()){$('#highlight-tool').classList.add('active');captureHighlight();return}render()};$('#keep-citations').onclick=keepPicker;$('#paper')?.addEventListener('pointerup',captureHighlight);$('#paper')?.addEventListener('keyup',e=>{if(e.key==='Shift')captureHighlight()});$$('[data-delete-annotation]').forEach(b=>b.onclick=()=>deleteHighlight(b.dataset.deleteAnnotation));$$('[data-annotation]').forEach(b=>b.onclick=()=>openAnnotation(b.dataset.annotation));$$('[data-share-notes]').forEach(b=>b.onclick=()=>shareModal('notes'));$$('[data-share]').forEach(b=>b.onclick=()=>shareModal('chat'));$$('[data-collaborate]').forEach(b=>b.onclick=collaborateModal);$$('[data-delete-conversation]').forEach(b=>b.onclick=()=>{dxClosePop();confirmDeleteConversation()});bindDx();}
-async function sendMessage(){const text=draft.trim();if(!text||isAsking())return;if(outOf('questions')){notifyLimit('questions');return}
+// `other` is set only by "answer the other way": the same words again, as a new question; the composer's draft is left alone.
+async function sendMessage(other){const again=other&&typeof other.text==='string'?other:null,mode=again?.mode,held=draft,text=(again?again.text:draft).trim();if(!text||isAsking())return;if(outOf('questions')){notifyLimit('questions');return}
  // One id per question, kept until it is answered here: asking the same question again in this conversation (after a failure,
  // a Stop, or leaving) reuses it (the ask machine's retry key), so the server answers and charges it once.
  const where=workKey(),epoch=deskEpoch;
- if(!askTo({t:'send',text,where,id:'q-'+uid().replace(/-/g,'')}))return;
- const id=ask.question.id;askController=new AbortController();draft='';
+ if(!askTo({t:'send',text,where,mode,id:'q-'+uid().replace(/-/g,'')}))return;
+ const id=ask.question.id;askController=new AbortController();draft=again?held:'';
  const question={role:'user',name:directory[0].name,text,time:clock(),citations:[]};appendMessage(question);
- const input=$('#message-input');input.value='';input.disabled=true;showSend();showThinking();let result;
+ const input=$('#message-input');input.value=draft;input.disabled=true;showSend();showThinking();let result;
  // Only the question still being asked may draw: a late piece from a conversation already left changes nothing.
  const ended=()=>{if(askingNow(id)){hideThinking();askController=null;return true}return false};
- try{result=await window.CitelyAPI.ask(scopeDocs().filter(d=>d.status==='Ready').map(d=>d.id),text,{onDelta:t=>{if(askTo({t:'delta',id,text:t}))showDraft(t)},onReset:()=>{if(askingNow(id))draftReset()},questionId:id,signal:askController.signal,conversationId:conversationId()})}
+ try{result=await window.CitelyAPI.ask(scopeDocs().filter(d=>d.status==='Ready').map(d=>d.id),text,{onDelta:t=>{if(askTo({t:'delta',id,text:t}))showDraft(t)},onReset:()=>{if(askingNow(id))draftReset()},questionId:id,signal:askController.signal,conversationId:conversationId(),mode})}
  catch(e){
   // Not answered: the question goes back to the box (not left in the conversation to be sent twice).
   const partial=askingNow(id)?ask.partial:'';
-  if(epoch===deskEpoch){work.messages=work.messages.filter(m=>m!==question);draft=text}
+  if(epoch===deskEpoch){work.messages=work.messages.filter(m=>m!==question);if(!again)draft=text}
   let outcome={t:'failed',id};
   if(e?.isCancelled){outcome={t:'cancelled',id};notifyStatus('Stopped. Asking the same question again shows its answer without counting it twice.')}
   else if(e?.refusal){outcome={t:'refused',id,...refuseQuestion(e,epoch===deskEpoch?partial:'')};void refreshUsage()}
@@ -1280,7 +1299,7 @@ async function sendMessage(){const text=draft.trim();if(!text||isAsking())return
  if(epoch!==deskEpoch){toast('The answer arrived after you left that conversation. Ask it there again to see it; it is not counted twice.');return}
  // The server saved the answer as a turn of this conversation: nothing to save here. Ids follow that turn, as on reload.
  if(result.turn_id)question.id=result.turn_id+'-question';
- const c=mapCitations(result.sources,desk.id);appendMessage({id:result.turn_id||undefined,role:'assistant',name:'Citely',text:result.answer,time:clock(),citations:c});tempCitations=c;activeMessageId=work.messages.at(-1).id;activeCitationId=null;docFilter=c.length?'cited':'all';if(c.length){activeDocId=c[0].docId;currentPage=c[0].page;setActiveView()}void refreshUsage();
+ const c=mapCitations(result.sources,desk.id);appendMessage({id:result.turn_id||undefined,role:'assistant',name:'Citely',text:result.answer,time:clock(),citations:c,strategy:result.strategy||'',question:text});tempCitations=c;activeMessageId=work.messages.at(-1).id;activeCitationId=null;docFilter=c.length?'cited':'all';if(c.length){activeDocId=c[0].docId;currentPage=c[0].page;setActiveView()}void refreshUsage();
  toast('Answer saved.');render()}
 // While a question is being answered, the send button is Stop.
 function sendButtonHTML(lim){return isAsking()?`<button class="send dx-send" type="button" data-stop-question aria-label="Stop answering">${ms('stop')}</button>`:`<button class="send dx-send" aria-label="Send message" type="submit" ${lim||!draft.trim()?'disabled':''}>${ms('arrow_upward')}</button>`}
@@ -1634,7 +1653,7 @@ function conversationId(){return currentSpace+':'+desk.id}
 // What this browser writes to the conversation record: everything but the notes (their own API) and the messages
 // (the server's turns); messages the record kept from before stay as they were.
 function chatSnapshot(){const {notes,messages,...chat}=work;return {...chat,messages:legacyMessages}}
-function turnMessages(turns){return turns.flatMap(t=>[{id:t.id+'-question',role:'user',name:directory[0].name,text:t.question,time:new Date(t.created_at).toLocaleTimeString(),citations:[]},{id:t.id,role:'assistant',name:'Citely',text:t.answer,time:new Date(t.created_at).toLocaleTimeString(),citations:mapCitations(t.sources,desk.id)}])}
+function turnMessages(turns){return turns.flatMap(t=>[{id:t.id+'-question',role:'user',name:directory[0].name,text:t.question,time:new Date(t.created_at).toLocaleTimeString(),citations:[]},{id:t.id,role:'assistant',name:'Citely',text:t.answer,time:new Date(t.created_at).toLocaleTimeString(),citations:mapCitations(t.sources,desk.id),strategy:t.strategy||'',question:t.question}])}
 function paintPageText(){const container=$('[data-page-text]'),d=activeDoc(),page=d&&pageFor(d.id,currentPage);if(container&&page)R.paintRanges(container,page,tempCitations.filter(c=>c.docId===d.id&&c.page===currentPage&&(c.evidence_role==='cited'||c.citation_id===activeCitationId)),savedAnnotations.filter(a=>a.document_id===d.id&&a.page_number===currentPage),activeCitationId)}
 function mountOriginal(){
  const shown=deskId&&activeDoc();
