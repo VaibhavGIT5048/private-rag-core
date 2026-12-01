@@ -53,7 +53,7 @@
   // The person's avatar at a size: the picked picture, or their initials on the design's monogram when they chose initials or nothing is saved.
   R.avatarHTML = (cfg, size, name) => {
     if (cfg && R.valid(cfg) && !cfg.initials) { const svg = R.draw(cfg, size); if (svg) return `<span class="mono-ic rd-avatar" style="width:${size}px;height:${size}px;display:inline-grid;overflow:hidden;border-radius:50%">${svg}</span>`; }
-    return `<span class="mono-ic" style="width:${size}px;height:${size}px;font-size:${Math.round(size * .38)}px">${esc(R.initialsOf(name))}</span>`;
+    return `<span class="mono-ic" style="width:${size}px;height:${size}px;font-size:${Math.round(size * .38)}px;border-radius:50%">${esc(R.initialsOf(name))}</span>`;
   };
   const suggestions = () => { const out = []; for (let k = 0; k < 36; k++) { const th = THEMES[k % THEMES.length][0], hair = optionsOf(th, 'hair'); out.push({theme: th, skin: (k * 5) % 12, hairColor: [0, 1, 2, 3, 4, 5, 7, 0, 1, 6, 10, 9][k % 12], bg: k % 7, seed: 's' + k, parts: {hair: hair[(k * 3) % Math.max(1, hair.length)], mouth: HAPPY[th][k % HAPPY[th].length]}}); } return out; };
   const partsHTML = (cfg, tiles) => {

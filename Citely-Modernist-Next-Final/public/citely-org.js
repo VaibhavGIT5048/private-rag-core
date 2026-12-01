@@ -223,12 +223,6 @@ function orgQuestionUsageHTML(rowClass){
       return value?`<div class="${rowClass}"><span>${label} ${period}</span> <strong>${value}</strong></div>`:'';
     })).join('');
 }
-function orgLibraryHeading(title){
-  const o=curOrg(),del=orgCan('delete_document'),n=(ORG.lib||[]).length,lim=orgLimit('documents');
-  const note=del.allowed?(del.reason||'You can delete any file.'):(del.reason||'');
-  return workspaceHeading(title||o.name+' library','ORGANIZATION',`Everyone here can read these files. ${esc(note)} Asking and the group chat come next.`)+
-  `<div class="org-intro"><div class="facts org-chips"><span class="org-chip">${RD.ico('doc','i i-sm')}${lim?`${n} of ${lim} documents`:`${n} ${n===1?'document':'documents'}`}</span><span class="org-chip owner">${RD.ico(orgIsOwner()?'shield':'users','i i-sm')}${orgIsOwner()?'You are the owner':esc(orgKit().roleWord(o.role))}</span></div>${orgNameAskHTML()}</div>`;   // one block: the library's grid gives each child its own row
-}
 // The library's facts as quiet text in its results line (#57): documents against the limit, your role, and the delete rule.
 function orgFactsHTML(){
   const o=curOrg(),del=orgCan('delete_document'),n=(ORG.lib||[]).length,lim=orgLimit('documents');
@@ -241,7 +235,7 @@ function orgEmptyHTML(){
 function orgReaderHTML(){
   const d=(ORG.lib||[]).find(x=>x.id===ORG.reading);
   const text=ORG.readText==null?'<p class="org-reading">Opening…</p>':ORG.readText.failed?`<p class="form-error" role="alert">${esc(ORG.readText.failed)}</p>`:ORG.readText.pages.map(p=>`<section class="org-pg"><h3>Page ${esc(p.page)}</h3><p>${esc(p.text)}</p></section>`).join('');
-  return `<section class="org-page" data-org-page="file"><header class="original-workspace-heading"><div><button class="text-button desk-back-home" data-org-back>${ico('back')}Back to library</button><h1>${esc(d?.filename||'File')}</h1><p class="org-no-ask">Asking and the group chat come next. For now you can read this file.</p></div></header><div class="org-panel org-reader"><div id="paper-viewport" tabindex="0" aria-label="${esc(d?.filename||'File')}">${text}</div></div></section>`;
+  return `<section class="org-page" data-org-page="file"><header class="original-workspace-heading"><div><button class="text-button desk-back-home" data-org-back>${ico('back')}Back to library</button><h1>${esc(d?.filename||'File')}</h1><p class="org-no-ask">Use the group chat beside this document to ask @citely or read notes.</p></div></header><div class="org-panel org-reader"><div id="paper-viewport" tabindex="0" aria-label="${esc(d?.filename||'File')}">${text}</div></div></section>`;
 }
 
 // ---- settings ----
@@ -249,7 +243,7 @@ function orgSettingsHTML(){
   const views=[['general','General'],['profile','Profile'],['documents','Documents'],['limits','Limits']];
   const page={general:orgGeneralHTML,profile:orgProfileHTML,documents:orgDocumentsHTML,limits:orgLimitsHTML}[ORG.view]();
   const lede={general:'Name, icon, limits and deletion.',profile:'Your profile is the same in every organization.',documents:'Every file in this organization.',limits:'What this organization can hold and ask.'}[ORG.view];
-  return `<div class="original-content"><header class="whead"><div><span class="eyebrow">ORGANIZATION</span><h1>Settings</h1><p>${lede}</p></div></header><div class="set-grid" style="padding:0;background:transparent"><nav class="set-nav" aria-label="Organization settings">${views.map(([v,n])=>`<button data-org-view="${v}" class="${ORG.view===v?'active':''}" ${ORG.view===v?'aria-current="page"':''}>${n}</button>`).join('')}</nav><div class="set-main"><section class="org-page" data-org-page="${ORG.view}">${page}</section></div></div></div>`;
+  return `<div class="original-content settings-page"><header class="whead"><div><span class="eyebrow">ORGANIZATION</span><h1>Settings</h1><p>${lede}</p></div></header><div class="set-grid" style="padding:0;background:transparent"><nav class="set-nav" aria-label="Organization settings">${views.map(([v,n])=>`<button data-org-view="${v}" class="${ORG.view===v?'active':''}" ${ORG.view===v?'aria-current="page"':''}>${n}</button>`).join('')}</nav><div class="set-main"><section class="org-page" data-org-page="${ORG.view}">${page}</section></div></div></div>`;
 }
 function orgLimitsListHTML(){
   const a=ORG.allow;if(!a)return `<p class="org-muted">The limits could not be read right now.</p>`;
@@ -283,7 +277,7 @@ function orgProfileHTML(){
   return `<div class="card"><h4>Avatar</h4>${RDAV.pickerHTML(catalog.profile?.avatar,me.name)}</div><div class="card"><form id="org-profile-form" class="field" novalidate><h4>Your name</h4><p>The same name everywhere in Citely.</p><div class="inline org-inline"><div class="input"><input id="org-profile-name" maxlength="60" autocomplete="name" aria-label="Your name" placeholder="Shown to the people in your organization" value="${esc(me.hasName?me.name:'')}"></div><button class="btn primary" type="submit">Save name</button></div><p class="form-error" id="org-profile-error" role="alert"></p><h4 style="margin-top:6px">Email</h4><div class="inline"><div class="input" style="background:var(--hover)"><input id="org-profile-email" value="${esc(me.email)}" disabled aria-label="Email" aria-describedby="org-profile-email-why"></div><span class="ro" id="org-profile-email-why">${RD.ico('lock','i i-sm')}Comes from how you sign in</span></div></form></div>`;
 }
 function orgDocumentsHTML(){return `<h2 id="org-documents-title">Documents</h2>${(ORG.lib||[]).length||orgUploads().length?`<div class="panel org-documents"><table aria-labelledby="org-documents-title"><thead><tr class="org-head"><th scope="col">File</th><th scope="col">Uploaded by</th><th scope="col">Added</th><th scope="col">Status</th><th scope="col" aria-label="Actions"></th></tr></thead><tbody>${orgDocumentRows()}</tbody></table></div>`:'<p class="org-muted">No documents yet.</p>'}`}
-function orgLimitsHTML(){return `<h2>Limits</h2>${orgLimitsListHTML()}<p class="org-muted">Questions inside an organization come with the shared workspace. Until then, asking happens in your own workspace, and files here cost nothing from your own allowance.</p>`}
+function orgLimitsHTML(){return `<h2>Limits</h2>${orgLimitsListHTML()}<p class="org-muted">Questions inside an organization come with the shared workspace. Asking @citely in a group chat counts toward your own question allowance and the organization’s shared limits, while files here cost nothing from your own allowance.</p>`}
 // ---- the Team page (P7) ----
 // What the server answers is all it draws: email addresses arrive only for the owner.
 const orgPersonName=x=>x.name||x.email||'Unnamed member';
@@ -544,6 +538,7 @@ function bindOrg(){
   $$('[data-close-menus]').forEach(b=>b.onclick=()=>{menu=null;render()});
   $$('[data-theme-choice]').forEach(b=>b.onclick=()=>setThemeChoice(b.dataset.themeChoice));
   $$('[data-create-org]').forEach(b=>b.onclick=()=>{menu=null;render();orgCreateModal()});
+  $$('[data-newspace]').forEach(b=>b.onclick=()=>{const id=b.dataset.newspace;menu=null;orgLeaveView();render();workspaceForm('create',id)});
   $$('[data-switch]').forEach(b=>b.onclick=()=>void orgOnce('switch',()=>orgPageChange(async()=>{orgLeaveView();currentSpace=b.dataset.switch||currentSpace;Object.assign(personalLibraryUI,{collectionId:null,folderId:null,filePlace:'all',query:'',view:'home'});personalLibraryUI.selection.clear()})));
   $$('[data-org-view]').forEach(b=>b.onclick=()=>{ORG.view=b.dataset.orgView;render()});
   $$('[data-org-retry]').forEach(b=>b.onclick=()=>void orgOnce('library',async()=>{ORG.libState='loading';await Promise.all([orgLoadLibrary(),orgLoadAllow()]);render()}));

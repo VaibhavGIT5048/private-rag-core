@@ -43,7 +43,7 @@
   const colourOf = id => orgKit().colourOf(id);
   // #67 A member's saved avatar (from the server's member cards); initials on their colour when none is saved.
   const authorAv = (id, name, size = 'sm') => {
-    const cfg = id && OD.members.find(m => m.id === id)?.avatar;
+    const cfg = id && (OD.members.find(m => m.id === id)?.avatar || (id === userId() ? catalog.profile?.avatar : null));
     if (cfg && !cfg.initials && window.RDAV?.valid(cfg)) return `<span class="av pic ${size}" aria-hidden="true">${RDAV.avatarHTML(cfg, {sm: 22, lg: 36}[size] || 28, name)}</span>`;
     return RD.personAv(colourOf(id), id ? orgKit().initialsOf(name) : '–', size, !id);
   };
@@ -120,6 +120,14 @@
   }
   // The viewer stays mounted across paints; only its marks change. Shared highlights and the open citation are placed with the
   // personal desk's mapping (anchorFromRaw, then locate in the original's own text).
+  function scrollCanvasTo(target, block = 'start') {
+    const vp = q('#canvas > .orig-viewport') || q('#canvas');
+    if (!vp || !target || !vp.contains(target)) return;
+    const t = target.getBoundingClientRect(), r = vp.getBoundingClientRect();
+    let top = vp.scrollTop + (t.top - r.top);
+    if (block === 'center') top -= (vp.clientHeight - t.height) / 2;
+    vp.scrollTo({top: Math.max(0, top), behavior: 'auto'});
+  }
   function paintOriginal(canvas) {
     const o = OD.orig, {mod, root} = o;
     // Inside .rd-legacy, like the personal desk's paper: the viewers' own styles (annotations.css) sit in the legacy layer.
@@ -131,22 +139,29 @@
     if (o.shownPage !== OD.page) {
       o.shownPage = OD.page;
       if (o.kind === 'xlsx') mod.showSheet?.(root, OD.page - 1); else if (o.kind === 'pptx') mod.showSlide?.(root, OD.page - 1);
-      else mod.pages?.(root)?.[OD.page - 1]?.scrollIntoView({block: 'start'});
+      else scrollCanvasTo(mod.pages?.(root)?.[OD.page - 1], 'start');
     }
     if (!mod.paintMarks || !o.compatible) return;
-    mod.clearMarks(root);
-    const marks = scopedMarks(mod, o.kind, root);   // citely.js: each passage is found on its own page
+    mod.clearMarks(root); mod.clearRegions?.(root);
+    const marks = scopedMarks(mod, o.kind, root), regions = [];   // citely.js: each passage is found on its own page
     const place = (pageNo, start, end, classes) => {
       const page = OD.pages.find(p => p.page === pageNo); if (!page || end > page.text.length || end <= start) return;
       const anchor = mod.anchorFromRaw(page.text, start, end), found = anchor && marks.find(pageNo, anchor);
       if (found?.hit?.status === 'resolved') found.s.targets.push({start: found.hit.start, end: found.hit.end, classes});
     };
     for (const h of OD.highlights) {
+      if (h.bounding_boxes?.length && !Number.isInteger(h.page_char_start) && mod.paintRegions) {
+        regions.push({page: h.page_number, boxes: h.bounding_boxes.map(b => [b.x, b.y, b.width, b.height]), classes: ['permanent-mark', h.author_id === userId() ? 'org-mine' : 'org-theirs']});
+        continue;
+      }
       const page = OD.pages.find(p => p.page === h.page_number);
       if (page && h.extraction_version === page.extraction_version) place(h.page_number, h.page_char_start, h.page_char_end, ['permanent-mark', h.author_id === userId() ? 'org-mine' : 'org-theirs']);
     }
-    if (OD.cite) place(OD.cite.page, OD.cite.start, OD.cite.end, ['citation-range', 'current-citation']);
-    marks.paint();
+    if (OD.cite) {
+      if (OD.cite.region && mod.paintRegions) regions.push({page: OD.cite.region.page, box: OD.cite.region.box, classes: ['pdf-region-citation', 'current-citation']});
+      else place(OD.cite.page, OD.cite.start, OD.cite.end, ['citation-range', 'current-citation']);
+    }
+    marks.paint(); mod.paintRegions?.(root, regions);
   }
   async function loadHighlights(signal, stale) {
     OD.load.highlights = 'loading';
@@ -297,10 +312,12 @@
 
   const bannerHTML = () => OrgExports.bannerHTML();   // the same warning in the library and on the desk (public/citely-org-exports.js)
 
+  const hlToolHTML = () => `<button class="mi${OD.tool ? ' on' : ''}" role="menuitemcheckbox" data-act="hl-tool" aria-pressed="${OD.tool}" aria-checked="${OD.tool}">${tico('highlighter')}<span class="t"><strong>Highlighter</strong><small>${OD.tool ? 'On · select text to highlight' : 'Select text to highlight it'}</small></span>${OD.tool ? RD.ico('check', 'i i-sm') : ''}</button>`;
+
   function html() {
     const o = curOrg(), r = role();
     return `<div class="rd desk org-desk" data-org-desk data-role="${r}" data-epoch="${epoch}">
-  <nav class="rail" aria-label="Workspace"><span class="rail-brand" role="img" aria-label="Citely">${CITELY_MARK}</span><button class="ibtn" data-od-go="overview" aria-label="Overview">${RD.ico('home')}</button><button class="ibtn on" data-act="focus-chat" aria-current="page" aria-label="Conversation">${RD.ico('chat')}</button><span class="rail-grow"></span><button class="ibtn" type="button" data-field-guide aria-label="Field guide" title="Field guide">${RD.ico('info')}</button><button class="ibtn" data-quick-settings aria-label="Settings">${RD.ico('settings')}</button><button class="dx-avatar ibtn" type="button" data-od-account aria-haspopup="dialog" aria-label="Account"><span class="lx-avatar">${RDAV.avatarHTML(catalog.profile?.avatar, 30, displayName())}</span></button></nav>
+  <nav class="rail dx-rail" aria-label="Workspace"><span class="rail-brand" role="img" aria-label="Citely">${CITELY_MARK}</span><button class="ibtn" data-od-go="overview" aria-label="Overview">${RD.ico('home')}</button><button class="ibtn on" data-act="focus-chat" aria-current="page" aria-label="Conversation">${RD.ico('chat')}</button><span class="rail-grow"></span><button class="ibtn" type="button" data-field-guide aria-label="Field guide" title="Field guide">${RD.ico('info')}</button><button class="ibtn" type="button" data-quick-settings aria-label="Settings" title="Quick settings">${RD.ico('settings')}</button><button class="dx-avatar ibtn" type="button" data-od-account aria-haspopup="dialog" aria-label="Account"><span class="lx-avatar" data-avatar-peek>${RDAV.avatarHTML(catalog.profile?.avatar, 30, displayName())}</span></button></nav>
   <header class="topbar"><button class="ibtn" data-od-go="home" aria-label="Back to the library">${RD.ico('back')}</button><span class="doc-title">${deskFileLabel(OD.filename)}</span><span class="crumb-sep">/</span><small class="crumb">${esc(o.name)} · ${r==='owner'?'Owner':r==='editor'?'Editor':'Read-only'}</small>
     <div class="top-end"><span id="presence">${presenceHTML()}</span><span id="conn">${connChip()}</span><span id="meter">${meterChip()}</span></div></header>
   <div class="dwrap" style="display:flex;flex-direction:column;min-height:0;min-width:0"><div id="banner">${bannerHTML()}</div>
@@ -314,8 +331,8 @@
     <section class="doc dx-doc" aria-label="Document"><div class="dbar"><span id="od-file">${fileToolHTML()}</span><span class="pager" id="pager">${pagerHTML()}</span>
       <span class="tools-wrap"><button class="ibtn sm" data-act="outline" aria-haspopup="menu" aria-expanded="false" aria-label="Outline">${RD.ico('list')}</button>${deskToolsButton('data-act="tools" aria-controls="od-tools"')}
       <div class="pop od-outline" id="od-outline" role="menu" hidden></div>
-      <div class="pop od-tools" id="od-tools" role="group" aria-label="Document tools" hidden>
-        <button class="mi" data-act="hl-tool" aria-pressed="${OD.tool}">${tico('highlighter')}<span class="t"><strong>Highlighter</strong><small>Select text to highlight it</small></span></button>
+      <div class="pop od-tools" id="od-tools" role="menu" aria-label="Document tools" hidden>
+        ${hlToolHTML()}
         <div id="od-zoom">${zoomHTML()}</div>
       </div></span></div><div id="legend">${legendHTML()}</div><div class="canvas" id="canvas"></div></section>
     <aside class="notes" id="notes" aria-label="Notes and highlights"></aside>
@@ -327,12 +344,12 @@
   // them in the person's records, which an organization does not have.
   const pref = (key, fallback) => { try { return localStorage.getItem('citely-od-' + key) ?? fallback; } catch { return fallback; } };
   const setPref = (key, value) => { try { localStorage.setItem('citely-od-' + key, value); } catch { /* private window: this visit only */ } };
-  const zoomNow = () => Math.min(300, Math.max(50, Number(OD.zoom ?? pref('zoom', 100)) || 100));
+  const zoomNow = () => Math.min(180, Math.max(50, Number(OD.zoom ?? pref('zoom', 100)) || 100));
   const sideways = () => (OD.sideways ?? pref('landscape', '0') === '1');
   const fileToolHTML = () => OD.tool ? `<button class="chip hl-chip" data-act="hl-off" aria-label="Turn the highlighter off">${RD.ico('pen','i i-sm')}Highlighting · select text${RD.ico('close','i i-sm')}</button>` : deskFileChip(OD.filename);
   const zoomHTML = () => `<div class="mi od-zoom">${tico('zoom-in')}<span class="t"><strong>Zoom</strong></span>
     <button class="ibtn sm" type="button" data-od-zoom="-10" aria-label="Zoom out" ${zoomNow()<=50?'disabled':''}>${tico('zoom-out')}</button><output aria-live="polite">${zoomNow()}%</output>
-    <button class="ibtn sm" type="button" data-od-zoom="10" aria-label="Zoom in" ${zoomNow()>=300?'disabled':''}>${tico('zoom-in')}</button><button class="ibtn sm" data-od-zoom="reset" aria-label="Reset zoom">${RD.ico('refresh')}</button></div>
+    <button class="ibtn sm" type="button" data-od-zoom="10" aria-label="Zoom in" ${zoomNow()>=180?'disabled':''}>${tico('zoom-in')}</button><button class="ibtn sm" data-od-zoom="reset" aria-label="Reset zoom">${RD.ico('refresh')}</button></div>
     ${['landscape','portrait'].map(layout=>`<button type="button" class="mi" data-od-layout="${layout}" aria-pressed="${sideways()===(layout==='landscape')}">${RD.ico('doc')}<span class="t"><strong>${layout==='landscape'?'Landscape':'Portrait'} page</strong></span>${sideways()===(layout==='landscape')?RD.ico('check','i i-sm'):''}</button>`).join('')}`;
   function applyView() {
     const z = zoomNow() / 100, canvas = q('#canvas'), bar = q('#od-zoom'); if (bar) bar.innerHTML = zoomHTML();
@@ -386,8 +403,9 @@
   }
   function showPassage(at) {
     OD.page = Math.min(Math.max(1, at.page), Math.max(1, OD.pages.length));
-    OD.cite = Number.isInteger(at.start) && Number.isInteger(at.end) ? {page: OD.page, start: at.start, end: at.end} : null;
-    paintDoc(); (q('.page .hl.cur') || q('#canvas .current-citation'))?.scrollIntoView({block: 'center'});
+    const region = at.region || (at.anchor?.evidence_region ? {page: Number(at.anchor.page ?? at.page), box: at.anchor.box} : null);
+    OD.cite = region ? {page: OD.page, region} : Number.isInteger(at.start) && Number.isInteger(at.end) ? {page: OD.page, start: at.start, end: at.end} : null;
+    paintDoc(); scrollCanvasTo(q('.page .hl.cur') || q('#canvas .current-citation'), 'center');
   }
   const keptHTML = () => OD.kept === 'failed' ? `<p class="pop-empty" role="alert">Your kept citations could not be loaded. <button class="link" data-act="kept-retry">Try again</button></p>`
     : OD.kept === null ? '<p class="pop-empty" role="status">Loading…</p>'
@@ -629,10 +647,11 @@
     const m = OD.messages.find(x => x.id === mid), s = m?.sources?.[n - 1]; if (!s) return;
     const page = Number(s.page) || 1;
     OD.page = Math.min(Math.max(1, page), Math.max(1, OD.pages.length));
-    OD.cite = Number.isInteger(s.page_char_start) && Number.isInteger(s.page_char_end) ? {page: OD.page, start: s.page_char_start, end: s.page_char_end} : null;
+    const region = s.anchor?.evidence_region ? {page: Number(s.anchor.page ?? s.page), box: s.anchor.box} : null;
+    OD.cite = region ? {page: OD.page, region} : Number.isInteger(s.page_char_start) && Number.isInteger(s.page_char_end) ? {page: OD.page, start: s.page_char_start, end: s.page_char_end} : null;
     OD.pane = OD.pane === 'chat' ? 'doc' : OD.pane;
     const cols = q('.org-desk .cols'); if (cols && matchMedia('(max-width:767px)').matches) { cols.dataset.pane = 'doc'; document.querySelectorAll('.ptabs [role=tab]').forEach(b => b.setAttribute('aria-selected', String(b.dataset.pane === 'doc'))); }
-    paintDoc(); (q('.page .hl.cur') || q('#canvas .current-citation'))?.scrollIntoView({block: 'center'});
+    paintDoc(); scrollCanvasTo(q('.page .hl.cur') || q('#canvas .current-citation'), 'center');
   }
 
   // ---------- events ----------
@@ -668,7 +687,7 @@
       const hl = e.target.closest('.hl[data-hid]');
       if (hl && !OD.tool && window.getSelection()?.isCollapsed !== false) { const h = OD.highlights.find(x => x.id === hl.dataset.hid); if (h && canRemove(h)) { void removeHighlight(h.id); return; } }
       if (e.target.closest('[data-od-account]')) { accountMenu(); return; }
-      const zoomBy = e.target.closest('[data-od-zoom]'); if (zoomBy) { OD.zoom = zoomBy.dataset.odZoom === 'reset' ? 100 : Math.min(300, Math.max(50, zoomNow() + Number(zoomBy.dataset.odZoom))); setPref('zoom', String(OD.zoom)); applyView(); q(`[data-od-zoom="${zoomBy.dataset.odZoom}"]:not(:disabled)`)?.focus(); return; }
+      const zoomBy = e.target.closest('[data-od-zoom]'); if (zoomBy) { OD.zoom = zoomBy.dataset.odZoom === 'reset' ? 100 : Math.min(180, Math.max(50, zoomNow() + Number(zoomBy.dataset.odZoom))); setPref('zoom', String(OD.zoom)); applyView(); q(`[data-od-zoom="${zoomBy.dataset.odZoom}"]:not(:disabled)`)?.focus(); return; }
       const layout=e.target.closest('[data-od-layout]');
       if (layout) { OD.sideways = layout.dataset.odLayout==='landscape'; setPref('landscape', OD.sideways ? '1' : '0'); applyView(); return; }
       const go = e.target.closest('[data-od-go]');
@@ -703,9 +722,11 @@
       else if (act === 'live-retry') OD.client?.retry();
       else if (act === 'page') { OD.page = Math.min(Math.max(1, OD.page + Number(a.dataset.d)), Math.max(1, OD.pages.length)); OD.cite = null; paintDoc(); }
       else if (act === 'hl-tool' || act === 'hl-off') {
-        OD.tool=!OD.tool; q('[data-act="hl-tool"]').setAttribute('aria-pressed',String(OD.tool));
-        q('#od-file').innerHTML=fileToolHTML();showTools(false);q('[data-act="tools"]').focus();
-        q('.page')?.classList.toggle('hl-on',OD.tool);
+        OD.tool = !OD.tool;
+        const hlBtn = q('[data-act="hl-tool"]'); if (hlBtn) hlBtn.outerHTML = hlToolHTML();
+        q('#od-file').innerHTML = fileToolHTML(); showTools(false); q('[data-act="tools"]').focus();
+        q('.page')?.classList.toggle('hl-on', OD.tool);
+        q('#canvas')?.classList.toggle('hl-on', OD.tool);
       }
       else if (act === 'notes-tab') { OD.tab = a.dataset.tab; paintNotes(); }
       else if (act === 'pane') { OD.pane = a.dataset.pane; q('.org-desk .cols').dataset.pane = OD.pane; document.querySelectorAll('.ptabs [role=tab]').forEach(b => b.setAttribute('aria-selected', String(b === a))); }
@@ -722,9 +743,9 @@
     };
     on(document, 'selectionchange', () => {});
   }
-  function goTo(where) {
+  function goTo(where, section) {
     leave(true); ORG.reading = null; ORG.readText = null;
-    if (where === 'settings') { ORG.ui.view = 'settings'; ORG.view = 'general'; } else ORG.ui.view = where;
+    if (where === 'settings') { ORG.ui.view = 'settings'; ORG.view = section || 'general'; } else ORG.ui.view = where;
     render(); void orgLoadLibrary({loading: false}).then(render);
   }
   function refresh() { paintConn(); paintPresence(); const m = q('#meter'); if (m) m.innerHTML = meterChip(); paintBanner(); }
