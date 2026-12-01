@@ -8,7 +8,7 @@ import * as orgKit from './lib/org-people.mjs';
 import {pollUpload} from './lib/upload-poll.mjs';
 import {readCatalog} from './lib/catalog-reply.mjs';
 import {startUpload as startUploadSafely} from './lib/upload-start.mjs';
-import {workspacePresence} from './lib/presence.mjs';
+import {workspacePresence, whilePresent} from './lib/presence.mjs';
 import {clearSnapshots} from './lib/snapshot.mjs';
 import { ensureReachable, markServerReady, markServerUnknown } from './lib/reach';
 import { loaderMarkup, type LoaderKind } from './lib/citely-loader';
@@ -80,6 +80,7 @@ const bridge = {
  viewers: { docx: process.env.NEXT_PUBLIC_VIEWER_DOCX === 'true', pdf: process.env.NEXT_PUBLIC_VIEWER_PDF === 'true', xlsx: process.env.NEXT_PUBLIC_VIEWER_XLSX === 'true', pptx: process.env.NEXT_PUBLIC_VIEWER_PPTX === 'true' },
  loadViewer: (kind: 'docx' | 'xlsx' | 'pptx' | 'pdf') => (viewerModules[kind] ||= import(/* webpackIgnore: true */ asset(`/viewers/${kind}.js`))),
  originalFile: (id: string, signal?: AbortSignal, workspace?:string) => api.fetchOriginal(id, signal, workspace),
+ whilePresent: (options: Parameters<typeof whilePresent>[0]) => whilePresent(options),
  inflightWrites: () => inflightWrites,
  /** Demo allowance for the signed-in account (404 from an older backend reads as unlimited). */
  usage: () => retryRead(() => api.getUsage()),

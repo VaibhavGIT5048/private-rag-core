@@ -44,7 +44,7 @@ function orgLoadLibrary(options){
   ui.catalogReads=next;
   return next;
 }
-async function orgFetchLibrary(id,ui,{loading=true}={}){
+async function orgFetchLibrary(id,ui,{loading=true,background=false}={}){
   const {signal}=ui.controller;
   if(loading)ORG.libState='loading';
   try{
@@ -69,6 +69,7 @@ async function orgFetchLibrary(id,ui,{loading=true}={}){
   }catch(e){
     if(ORG.ui!==ui)return false;
     if(await orgGone(e))return false;
+    if(background&&ORG.lib)return false;   // a live re-read that fails keeps the library on screen
     ORG.libState='failed';
     return false;
   }
@@ -104,6 +105,7 @@ async function orgEnter(id){
 const orgShown=()=>{if(ORG.list.length||ORG.invites.length||ORG.failed)render()};
 async function orgBoot(){
   if(!window.CitelyAPI.orgs)return;
+  orgStartLive();
   await orgLoad();
   const want=new URLSearchParams(location.search).get('org');
   if(!want)return;
@@ -600,7 +602,7 @@ function bindOrg(){
 // shortcut: polling, not a push channel; upgrade to an organization-wide live channel if 10 seconds ever feels slow.
 const TEAM_EVERY_MS=10000;let teamReading=false;
 async function orgTeamTick(){
-  if(teamReading||!ORG.active||ORG.ui?.view!=='team'||ORG.reading||document.hidden||!ORG.members)return;
+  if(teamReading||!ORG.active||ORG.ui?.view!=='team'||ORG.reading||document.visibilityState!=='visible'||!ORG.members)return;
   teamReading=true;const id=ORG.id,had=JSON.stringify(ORG.members);
   try{await orgLoadMembers({background:true})}finally{teamReading=false}
   if(!ORG.active||ORG.id!==id||ORG.ui?.view!=='team'||JSON.stringify(ORG.members)===had)return;
@@ -608,14 +610,12 @@ async function orgTeamTick(){
   render();
   if(typing){const t=$('#team-search');if(t){t.focus();t.setSelectionRange(at,at)}}
 }
-setInterval(()=>void orgTeamTick(),TEAM_EVERY_MS);
-window.addEventListener('focus',()=>void orgTeamTick());
 
 // #87 #88 An invitation sent, withdrawn or expired shows without a refresh: while the workspace pages are on screen it is read
 // again every 10 seconds and on focus. A read that fails keeps what is shown. Same shortcut as the Team re-read above.
 let inviteReading=false;
 async function orgInviteTick(){
-  if(inviteReading||document.hidden||deskId||!window.CitelyAPI.orgs||window.CitelyAPI.demo||OrgDesk.active()||!document.querySelector('.lx-shell'))return;
+  if(inviteReading||document.visibilityState!=='visible'||deskId||!window.CitelyAPI.orgs||window.CitelyAPI.demo||OrgDesk.active()||!document.querySelector('.lx-shell'))return;
   inviteReading=true;
   try{
     const next=(await orgApi().workspaces()).invitations||[];
@@ -623,5 +623,31 @@ async function orgInviteTick(){
   }catch{/* kept: the next tick reads again */}
   finally{inviteReading=false}
 }
-setInterval(()=>void orgInviteTick(),TEAM_EVERY_MS);
-window.addEventListener('focus',()=>void orgInviteTick());
+
+// Files other members add or delete (and the folders and collections) show without a refresh: while a library page of the
+// organization is on screen it is read again every 10 seconds and on focus. Reads queue behind the person's own changes
+// (orgLoadLibrary), an unchanged library is not redrawn, and a drag in progress is left alone.
+// shortcut: the same polling as Team, not a push channel; upgrade both together if 10 seconds ever feels slow.
+const LIBRARY_VIEWS=['home','overview','folders','collections'];
+let libraryReading=false;
+const libraryShown=()=>ORG.active&&LIBRARY_VIEWS.includes(ORG.ui?.view)&&!ORG.reading&&ORG.libState==='ready'&&!deskId&&!OrgDesk.active()&&document.visibilityState==='visible';
+async function orgLibraryTick(){
+  if(libraryReading||!libraryShown()||dragDocs?.length)return;
+  libraryReading=true;
+  const id=ORG.id,seen=()=>JSON.stringify([ORG.lib,ORG.catalog,ORG.inactivity]),had=seen();
+  try{await orgLoadLibrary({loading:false,background:true})}finally{libraryReading=false}
+  if(ORG.id!==id||!libraryShown()||dragDocs?.length||seen()===had)return;
+  render();
+}
+
+// The three live reads above share one clock, and only while someone is here: the same rule that lets the server sleep
+// (lib/presence.mjs: the tab is visible and there was input in the last 10 minutes). Coming back to the window reads at once.
+const orgLiveTick=()=>{void orgTeamTick();void orgInviteTick();void orgLibraryTick()};
+let orgLiveClock=null;
+function orgStartLive(){
+  if(orgLiveClock||!window.CitelyAPI.whilePresent)return;
+  let starting=true;   // the clock runs once as it starts: the page is only now loading the same data, so that run is skipped
+  orgLiveClock=window.CitelyAPI.whilePresent({run:()=>{if(!starting)orgLiveTick()},intervalMs:TEAM_EVERY_MS,runOnShow:true});
+  starting=false;
+  window.addEventListener('focus',orgLiveTick);
+}
