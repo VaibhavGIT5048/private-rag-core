@@ -104,6 +104,7 @@ test('the organization Citations page lists my kept citations, saves reference d
   await page.locator('#bib-form').getByRole('button', {name: 'Save details'}).click();
   await expect(page.locator('#toast')).toContainText('Reference details saved');
   expect(s.ref().reference.authors).toBe('Ada Lovelace');
+  await page.getByRole('option').filter({hasText:Q}).click();
   await page.locator('[data-cite-open]').click();
   await expect(page.locator('.rd.desk.org-desk')).toBeVisible();
   // The passage may be drawn in more than one piece (another mark's edge can fall inside it): what matters is the text marked.

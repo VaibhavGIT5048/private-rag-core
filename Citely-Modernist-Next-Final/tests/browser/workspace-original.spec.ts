@@ -40,7 +40,7 @@ test('profile and appearance settings save and survive reload',async({page})=>{
  await expect(page.getByRole('heading',{name:'Settings',exact:true})).toBeVisible();await expect(page.getByLabel('Email',{exact:true})).toBeDisabled();
  await page.getByLabel('Display name',{exact:true}).fill('Researcher');await page.getByLabel('Workspace name',{exact:true}).fill('My research desk');await page.getByRole('button',{name:'Save changes',exact:true}).click();await expect(page.locator('#toast')).toHaveText('Settings saved.');
  await page.locator('[data-settings-tab="Appearance"]').click();await page.locator('[data-theme-choice="dark"]').click();await page.getByRole('switch',{name:'Compact rows'}).click();await expect.poll(()=>api.records.get('catalog')!.value.profile.compact).toBe(true);
- await page.reload();await expect(page.getByRole('heading',{name:'Settings',exact:true})).toBeVisible();   /* #76 a refresh stays on Settings */ await expect(page.getByLabel('Display name',{exact:true})).toHaveValue('Researcher');await expect(page.getByLabel('Workspace name',{exact:true})).toHaveValue('My research desk');await expect(page.locator('.lx-shell')).toHaveClass(/compact-library/);
+ await page.reload();await expect(page.getByRole('heading',{name:'Settings',exact:true})).toBeVisible();   await expect(page.getByRole('tab',{name:'Appearance'})).toHaveAttribute('aria-selected','true');await page.getByRole('tab',{name:'Profile'}).click();await expect(page.getByLabel('Display name',{exact:true})).toHaveValue('Researcher');await expect(page.getByLabel('Workspace name',{exact:true})).toHaveValue('My research desk');await expect(page.locator('.lx-shell')).toHaveClass(/compact-library/);
  await page.screenshot({path:'/tmp/citely-refined-settings.png',fullPage:true});
  for(const tab of ['Notifications','Data & privacy','Billing']){await page.locator(`[data-settings-tab="${tab}"]`).click();await expect(page.locator('.settings-page .panel')).toBeVisible()}
 });
@@ -86,7 +86,7 @@ test('uploading into a collection retains membership when the server assigns its
  const row=page.locator('[data-file-id]').filter({hasText:'Collection source.txt'});await expect(row.locator('.status')).toHaveText('Ready',{timeout:15000});
  await expect.poll(()=>workspace().collections[0].documentIds[0]).toBe(await row.getAttribute('data-file-id'));
  expect(workspace().docs.find((d:any)=>d.name==='Collection source.txt').folder).toBeNull();
- await page.reload();await expect(page.locator('.lx-shell')).toBeVisible();   /* #76 a refresh stays on its page */ await page.locator('[data-view="collections"]').click();await page.locator('[data-collection="reading"]').click();await expect(row).toHaveCount(1);
+ await page.reload();await expect(page.locator('.lx-shell')).toBeVisible();   await expect(page.locator('.lx-title')).toContainText('Reading list');await expect(row).toHaveCount(1);
  await page.route('**/documents/'+await row.getAttribute('data-file-id'),route=>route.request().method()==='DELETE'?route.fulfill({status:200,json:{deleted:true}}):route.fallback());
  await row.locator('[data-delete-doc]').click();await page.locator('#delete-confirm').click();await expect(page.locator('#modal')).not.toBeVisible();expect(workspace().collections[0].documentIds).toEqual([]);
 });
