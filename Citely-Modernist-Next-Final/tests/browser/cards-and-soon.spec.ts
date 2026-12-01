@@ -7,7 +7,7 @@ test('the Citations page has no buttons for other pages, in the personal workspa
   await orgApi(page, {orgs: [studyGroup('owner')]});
   await page.goto('studio.html?space=org');
   await page.locator('[data-view="citations"]').click();
-  await expect(page.locator('.soon-card')).toBeVisible();
+  await expect(page.locator('.cites-empty')).toBeVisible();                     // the saved-citations workspace (decision 1)
   await expect(page.locator('main [data-new-folder], main [data-new-collection], main [data-upload], main [data-org-upload]')).toHaveCount(0);
   await page.goto('studio.html?space=org&org=org-sg');
   await page.locator('[data-org-tab="citations"]').click();

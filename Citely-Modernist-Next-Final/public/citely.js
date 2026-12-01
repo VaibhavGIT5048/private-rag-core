@@ -358,7 +358,7 @@ function libraryHTML(){const org=ORG.active,o=curOrg()||{name:'Organization',rol
  const wsIcon=org?RD.orgIcon(o.icon,30,o.name,o.id):`<span class="wav lx-ws-avatar">${esc(initials("My workspace"))}</span>`;
  const crumb=org&&ORG.reading?'File':nav.find(n=>n[0]===ui.view)?.[1]||'Workspace';
  // Library, Overview, Folders and Collections have no hero: the breadcrumb is their title. The org library keeps its heading (Issue 27).
- const titled=!(org&&ORG.reading)&&(['overview','folders','collections'].includes(ui.view)||ui.view==='home'&&!org);
+ const titled=!(org&&ORG.reading)&&(['overview','folders','collections'].includes(ui.view)||(ui.view==='home'||ui.view==='citations')&&!org);
  const searchBtn=`<button class="qs original-quick-search" data-quick-search>${RD.ico('search')}<span>Quick search</span><kbd>⌘ K</kbd></button>`;
  return `<div class="rd ws shell lx-shell${org?" org-mode":""}${menu?' menu-open':''}${sideCollapsed?' side-collapsed':''}${catalog.profile?.compact?' compact-library compact':''}"><aside class="side lx-side" data-key="side" aria-label="Library">
  <a class="brand lx-brand" href="${window.CitelyAPI.asset('/')}" aria-label="Citely website">${logo()}</a>
@@ -366,7 +366,7 @@ function libraryHTML(){const org=ORG.active,o=curOrg()||{name:'Organization',rol
  ${showNav?searchBtn:''}
  ${showNav&&!inPageNav?tabs:""}
  ${showNav?folderLinks:""}
- <div class="side-foot lx-side-foot"><button type="button" class="folder lx-place" data-field-guide>${RD.ico('doc','i i-sm')}<span>Field guide</span></button><button class="acct lx-avatar-btn" data-menu="avatar" aria-haspopup="true" aria-expanded="${menu==='avatar'}" aria-label="Account and appearance"><span class="lx-avatar" data-avatar-peek>${RDAV.avatarHTML(catalog.profile?.avatar,40,me.name)}</span><span class="t"><strong>${esc(me.name)}</strong><small>${esc(me.email)}</small></span></button></div></aside>\n <div class="side-edge" data-key="edge"><button class="side-handle" type="button" data-toggle-side aria-label="${sideCollapsed?'Show':'Hide'} the sidebar" aria-expanded="${!sideCollapsed}">${RD.ico('panel','i i-sm')}</button></div>\n <div class="wmain original-main-shell"><header class="wtop lx-top" data-key="top"><button class="ibtn icon-button lx-side-toggle original-mobile-toggle" data-toggle-side aria-label="${sideCollapsed?'Show':'Hide'} the sidebar" aria-expanded="${!sideCollapsed}">${RD.ico('panel')}</button><a class="brand original-compact-brand" href="${window.CitelyAPI.asset('/')}" aria-label="Citely website">${logo()}</a>${titled?`<h1 class="crumb original-breadcrumb lx-title">${esc(org?o.name:w.name)} <span>/ ${esc(crumb)}</span></h1>`:`<span class="crumb original-breadcrumb">${esc(org?o.name:w.name)} <span>/ ${esc(crumb)}</span></span>`}${titled&&['folders','collections'].includes(ui.view)?`<div class="end lx-top-actions">${headActionsHTML()}</div>`:''}${showNav&&org?orgHistoryHTML(ui):''}</header><main class="wbody lx-main" data-key="${org?`org-${ui.view}-${ORG.view}-${ORG.reading||""}`:`view-${ui.view}`}">${inPageNav?tabs:""}${inPageNav?searchBtn.replace('class="qs original-quick-search"','class="qs original-quick-search org-collapsed-search"'):""}${rdWrap(org?orgMainHTML():ui.view==='overview'?overviewHTML():ui.view==='collections'?collectionsHTML():ui.view==='folders'?foldersHTML():ui.view==='citations'?comingSoonHTML():ui.view==='settings'?settingsHTML():filesHTML())}</main></div>${menu==='ws'?wsMenuHTML():''}${menu==='avatar'?avatarMenuHTML(org):''}</div>`}
+ <div class="side-foot lx-side-foot"><button type="button" class="folder lx-place" data-field-guide>${RD.ico('doc','i i-sm')}<span>Field guide</span></button><button class="acct lx-avatar-btn" data-menu="avatar" aria-haspopup="true" aria-expanded="${menu==='avatar'}" aria-label="Account and appearance"><span class="lx-avatar" data-avatar-peek>${RDAV.avatarHTML(catalog.profile?.avatar,40,me.name)}</span><span class="t"><strong>${esc(me.name)}</strong><small>${esc(me.email)}</small></span></button></div></aside>\n <div class="side-edge" data-key="edge"><button class="side-handle" type="button" data-toggle-side aria-label="${sideCollapsed?'Show':'Hide'} the sidebar" aria-expanded="${!sideCollapsed}">${RD.ico('panel','i i-sm')}</button></div>\n <div class="wmain original-main-shell"><header class="wtop lx-top" data-key="top"><button class="ibtn icon-button lx-side-toggle original-mobile-toggle" data-toggle-side aria-label="${sideCollapsed?'Show':'Hide'} the sidebar" aria-expanded="${!sideCollapsed}">${RD.ico('panel')}</button><a class="brand original-compact-brand" href="${window.CitelyAPI.asset('/')}" aria-label="Citely website">${logo()}</a>${titled?`<h1 class="crumb original-breadcrumb lx-title">${esc(org?o.name:w.name)} <span>/ ${esc(crumb)}</span></h1>`:`<span class="crumb original-breadcrumb">${esc(org?o.name:w.name)} <span>/ ${esc(crumb)}</span></span>`}${titled&&['folders','collections'].includes(ui.view)?`<div class="end lx-top-actions">${headActionsHTML()}</div>`:''}${showNav&&org?orgHistoryHTML(ui):''}</header><main class="wbody lx-main" data-key="${org?`org-${ui.view}-${ORG.view}-${ORG.reading||""}`:`view-${ui.view}`}">${inPageNav?tabs:""}${inPageNav?searchBtn.replace('class="qs original-quick-search"','class="qs original-quick-search org-collapsed-search"'):""}${rdWrap(org?orgMainHTML():ui.view==='overview'?overviewHTML():ui.view==='collections'?collectionsHTML():ui.view==='folders'?foldersHTML():ui.view==='citations'?(ORG.active?comingSoonHTML():citationsPageHTML()):ui.view==='settings'?settingsHTML():filesHTML())}</main></div>${menu==='ws'?wsMenuHTML():''}${menu==='avatar'?avatarMenuHTML(org):''}</div>`}
 function originalIcon(name){const paths={home:'M3 10l9-7 9 7v10H3z M9 20v-8h6v8',quote:'M4 5h6v8H6c0 3-1 5-3 6 M14 5h6v8h-4c0 3-1 5-3 6',users:'M9 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8 M2 21v-2a7 7 0 0 1 14 0v2 M17 4a4 4 0 0 1 0 8 M19 15a6 6 0 0 1 3 6',settings:'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8 M9 3h6l1 3 3 1 2 5-2 5-3 1-1 3H9l-1-3-3-1-2-5 2-5 3-1z'};return paths[name]?`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="${paths[name]}"/></svg>`:ico(name)}
 function workspaceHeading(title,eyebrow='YOUR KNOWLEDGE, IN CONTEXT',description='A place for your sources, and the ideas between them.'){return `<header class="whead original-workspace-heading"><div><span class="eyebrow">${eyebrow}</span><h1>${esc(title)}</h1><p ${ORG.active?'class="ws-lede"':''}>${description}</p></div><div class="acts original-heading-actions">${headActionsHTML()}</div></header>`}
 // New folder (or collection) and Upload: in the org library heading, in the quick-action bar, or in the top bar of Folders and Collections.
@@ -1718,7 +1718,7 @@ function loadPageText(id){
 }
 async function loadAnnotations(){
  const epoch=deskEpoch;annotationsReady=false;annotationError='';render();
- try{const list=await window.CitelyAPI.annotations(conversationId());if(epoch!==deskEpoch)return;savedAnnotations=list;annotationsReady=true}catch(e){if(epoch===deskEpoch)annotationError=e.message}finally{if(epoch===deskEpoch)render()}
+ try{const list=await window.CitelyAPI.annotations(conversationId());if(epoch!==deskEpoch)return;savedAnnotations=list;annotationsReady=true}catch(e){if(epoch===deskEpoch)annotationError=e.message}finally{if(epoch===deskEpoch){render();const want=openAfterLoad;openAfterLoad=null;if(want&&savedAnnotations.some(a=>a.id===want))void openAnnotation(want)}}
 }
 async function loadNotes(){
  const epoch=deskEpoch;notesReady=false;noteError='';render();
@@ -1781,3 +1781,71 @@ document.addEventListener('click',e=>{const b=e.target.closest?.('[data-delete-p
  const which=b.dataset.deletePicked,ids=(which==='cites'?keptCitations():ownHighlights()).filter(a=>annotationPick.has(a.id)).map(a=>a.id);if(!ids.length)return;
  modal(`Delete ${ids.length} ${which==='cites'?(ids.length===1?'citation':'citations'):(ids.length===1?'highlight':'highlights')}?`,`<p class="modal-description">They are removed from this conversation. This cannot be undone.</p><div class="leave-acts"><button type="button" class="btn" data-close>Cancel</button><button type="button" class="btn primary danger" id="delete-picked-go">Delete</button></div>`);
  $('#delete-picked-go').onclick=()=>{closeModal();void deleteHighlights(ids)}});
+
+// ---- Saved citations (#14, #37; Epic 04 T4.2.2, T4.2.3) ----
+// Owner of the citations: the server (annotations of kind "citation", one list per document conversation). This page only
+// reads them; nothing is stored twice. Bibliographic details are the person's own, kept per document in their record store.
+let citesView={space:null,status:'idle',items:[],sel:null,q:'',fmt:'ieee',bib:{},bibSaving:false},openAfterLoad=null;
+function loadCitationsPage(force=false){
+ const id=currentSpace,w=space();if(!force&&citesView.space===id&&citesView.status!=='idle')return;
+ citesView={...citesView,space:id,status:'loading',items:[],error:''};
+ Promise.all(w.docs.map(d=>window.CitelyAPI.annotations(id+':'+d.id))).then(lists=>{if(citesView.space!==id)return;
+  citesView.items=lists.flat().filter(a=>a.kind==='citation').sort((a,b)=>String(b.created_at||'').localeCompare(String(a.created_at||'')));
+  citesView.status='ready';if(!citesView.items.some(a=>a.id===citesView.sel))citesView.sel=citesView.items[0]?.id||null;render();if(citesView.sel)selectCitation(citesView.sel)})
+ .catch(e=>{if(citesView.space!==id)return;citesView.status='failed';citesView.error=e.message||'The citations could not be loaded.';render()});
+}
+async function selectCitation(id){
+ const a=citesView.items.find(x=>x.id===id);if(!a)return;citesView.sel=id;citesView.flash=Date.now();render();
+ if(!pageCache.has(a.document_id)){try{await window.CitelyAPI.loadPages(a.document_id)}catch{}}
+ if(!citesView.bib[a.document_id]){try{citesView.bib[a.document_id]={...(await readRecord('bib:'+a.document_id)||{})}}catch{citesView.bib[a.document_id]={}}}
+ if(citesView.sel===id)render();
+}
+const bibName=n=>String(n||'').replace(/\.[a-z0-9]+$/i,'');
+const bibAuthors=b=>String(b?.authors||'').split(/;|\n/).map(x=>x.trim()).filter(Boolean);
+const ieeeName=n=>{const parts=n.split(/\s+/),last=parts.pop();return [...parts.map(p=>p[0].toUpperCase()+'.'),last].join(' ')};
+const apaName=n=>{const parts=n.split(/\s+/),last=parts.pop();return last+(parts.length?', '+parts.map(p=>p[0].toUpperCase()+'.').join(' '):'')};
+const joinList=(l,and)=>l.length<=1?l.join(''):l.length===2?l.join(` ${and} `):l.slice(0,-1).join(', ')+`, ${and} `+l[l.length-1];
+// One reference in a chosen style. Missing details stay missing ("n.d.", no author): nothing is invented (T4.2.3).
+function bibEntry(fmt,b,docName,page){
+ const title=(b?.title||bibName(docName)).trim(),au=bibAuthors(b),year=String(b?.year||'').trim(),pub=String(b?.publisher||'').trim(),url=String(b?.url||'').trim();
+ if(fmt==='bibtex'){const key=((au[0]||title).split(/\s+/).pop()+(year||'nd')).toLowerCase().replace(/[^a-z0-9]/g,'');
+  return `@misc{${key},\n  title = {${title}},${au.length?`\n  author = {${au.join(' and ')}},`:''}${year?`\n  year = {${year}},`:''}${pub?`\n  publisher = {${pub}},`:''}${url?`\n  url = {${url}},`:''}\n  note = {p. ${page}}\n}`}
+ if(fmt==='apa')return `${au.length?joinList(au.map(apaName),'&')+' ':''}(${year||'n.d.'}). ${title}.${pub?' '+pub+'.':''}${url?' '+url:''}`;
+ if(fmt==='mla')return `${au.length?au.length>2?au[0].split(/\s+/).reverse().join(', ')+', et al. ':joinList(au.map((n,i)=>i?n:n.split(/\s+/).reverse().join(', ')),'and')+'. ':''}${title}.${pub?' '+pub+',':''} ${year||'n.d.'}, p. ${page}.`;
+ return `${au.length?joinList(au.map(ieeeName),'and')+', ':''}"${title}," ${pub?pub+', ':''}${year||'n.d.'}, p. ${page}.${url?' [Online]. Available: '+url:''}`;
+}
+function citationsPageHTML(){
+ loadCitationsPage();
+ const v=citesView,q=v.q.toLowerCase(),items=v.items.filter(a=>!q||[a.quote,doc(a.document_id)?.name].join(' ').toLowerCase().includes(q));
+ if(v.status==='loading'||v.status==='idle')return `<div class="cites"><p class="cites-empty" role="status">Loading your kept citations…</p></div>`;
+ if(v.status==='failed')return `<div class="cites"><div class="cites-empty" role="alert"><p>${esc(v.error)}</p><button class="btn" data-cites-retry>Try again</button></div></div>`;
+ if(!v.items.length)return `<div class="cites"><div class="cites-empty"><span class="eglyph">${RD.ico('quote')}</span><h3>No kept citations yet</h3><p>In a conversation, open an answer's citations and choose <b>Keep citations</b>. Every passage you keep appears here with its file and page.</p></div></div>`;
+ const sel=v.items.find(a=>a.id===v.sel);
+ const folderOf=a=>{const d=doc(a.document_id),f=d?.folder&&space().folders.find(f=>f.id===d.folder);return f?f.name:''};
+ const list=`<aside class="cites-list" aria-label="Kept citations"><label class="search lx-search">${RD.ico('search')}<input id="cites-search" value="${esc(v.q)}" placeholder="Search kept citations" aria-label="Search kept citations"></label><small class="cites-count">${items.length} of ${v.items.length}</small><div class="cites-items" role="listbox" aria-label="Kept citations">${items.map(a=>{const name=doc(a.document_id)?.name||'Document',f=folderOf(a);return `<button type="button" class="cite-item${a.id===v.sel?' on':''}" role="option" aria-selected="${a.id===v.sel}" data-cite-item="${esc(a.id)}"><span class="cite-q">“${esc(a.quote)}”</span><small>${f?esc(f)+' › ':''}${esc(name)} · Page ${a.page_number}</small></button>`}).join('')||'<p class="cites-empty">No kept citation matches.</p>'}</div></aside>`;
+ let source='<section class="cites-source"></section>';
+ if(sel){const name=doc(sel.document_id)?.name||'Document',page=pageFor(sel.document_id,sel.page_number),f=folderOf(sel),b=v.bib[sel.document_id];
+  const stale=page&&sel.extraction_version&&page.extraction_version!==sel.extraction_version,ok=page&&!stale&&Number.isInteger(sel.page_char_start)&&page.text.slice(sel.page_char_start,sel.page_char_end)===sel.quote;
+  const text=!page?'<p class="cites-wait" role="status">Loading the page…</p>':ok?`<div class="cites-page">${esc(page.text.slice(Math.max(0,sel.page_char_start-400),sel.page_char_start))}<mark class="cite-flash" data-flash="${v.flash}">${esc(sel.quote)}</mark>${esc(page.text.slice(sel.page_char_end,sel.page_char_end+400))}</div>`:`<div class="notice">${RD.ico('info')}<div>${stale?'This document was processed again since you kept this citation, so its exact place may have moved.':'The exact place of this passage is not available.'} The kept text is shown below.</div></div><blockquote class="cites-page">${esc(sel.quote)}</blockquote>`;
+  const missing=b?[!bibAuthors(b).length&&'Author',!String(b.year||'').trim()&&'Year'].filter(Boolean):[];
+  const bib=!b?'<p class="cites-wait" role="status">Loading details…</p>':`<form class="cites-bib" id="bib-form"><div class="bib-head"><h3>Reference details</h3>${missing.map(m=>`<span class="tag amber bib-missing">${m} missing</span>`).join('')}</div><div class="bib-grid">${[['title','Title',bibName(name)],['authors','Authors','Separate names with ;'],['year','Year','e.g. 2024'],['publisher','Publisher or source',''],['url','Link or DOI','']].map(([k,l,ph])=>`<label class="field"><span>${l}</span><input name="${k}" aria-label="${l}" value="${esc(b[k]||'')}" placeholder="${esc(ph)}"></label>`).join('')}</div><div class="bib-row"><label class="select"><span class="sr">Format</span><select class="bare" id="bib-fmt" aria-label="Format">${[['ieee','IEEE'],['apa','APA'],['mla','MLA'],['bibtex','BibTeX']].map(([k,l])=>`<option value="${k}" ${v.fmt===k?'selected':''}>${l}</option>`).join('')}</select>${RD.ico('chev','i i-sm')}</label><button type="button" class="btn sm" data-bib-copy>${RD.ico('note','i i-sm')}Copy</button><button type="button" class="btn sm" data-bib-download>${RD.ico('download','i i-sm')}Download</button><span class="grow"></span><button class="btn sm primary" ${v.bibSaving?'disabled':''}>${v.bibSaving?'Saving…':'Save details'}</button></div><pre class="bib-preview" aria-label="Reference preview">${esc(bibEntry(v.fmt,b,name,sel.page_number))}</pre></form>`;
+  source=`<section class="cites-source" aria-label="Source"><header class="cites-src-head"><div><small>${f?esc(f)+' › ':''}${esc(name)} · Page ${sel.page_number}</small><h2>${esc(bibName(name))}</h2></div><button type="button" class="btn sm primary" data-cite-open="${esc(sel.id)}">${RD.ico('arrow','i i-sm')}Open in document</button></header>${text}${bib}</section>`}
+ return `<div class="cites">${list}${source}</div>`;
+}
+function bibFromForm(){const f=$('#bib-form');if(!f)return null;return Object.fromEntries(['title','authors','year','publisher','url'].map(k=>[k,f.elements[k].value.trim()]))}
+document.addEventListener('click',e=>{const t=e.target.closest?.('[data-cite-item],[data-cite-open],[data-cites-retry],[data-bib-copy],[data-bib-download]');if(!t)return;
+ if(t.dataset.citeItem)return void selectCitation(t.dataset.citeItem);
+ if(t.hasAttribute('data-cites-retry'))return loadCitationsPage(true);
+ const a=citesView.items.find(x=>x.id===citesView.sel);if(!a)return;const name=doc(a.document_id)?.name||'Document';
+ if(t.dataset.citeOpen){openAfterLoad=t.dataset.citeOpen;return void openDesk(a.document_id)}
+ const text=bibEntry(citesView.fmt,{...citesView.bib[a.document_id],...bibFromForm()},name,a.page_number);
+ if(t.hasAttribute('data-bib-copy'))return void navigator.clipboard?.writeText(text).then(()=>toast('Reference copied.'),()=>toast('Copy did not work here. Select the reference and copy it.'));
+ download(bibName(name)+(citesView.fmt==='bibtex'?'.bib':'.txt'),text);
+});
+document.addEventListener('input',e=>{const t=e.target;
+ if(t.id==='cites-search'){citesView.q=t.value;render();const i=$('#cites-search');i?.focus();i?.setSelectionRange(t.value.length,t.value.length);return}
+ if(t.closest?.('#bib-form')){const a=citesView.items.find(x=>x.id===citesView.sel);if(!a)return;const b={...citesView.bib[a.document_id],...bibFromForm()};const pre=$('.bib-preview');if(pre)pre.textContent=bibEntry(citesView.fmt,b,doc(a.document_id)?.name||'Document',a.page_number)}});
+document.addEventListener('change',e=>{if(e.target.id!=='bib-fmt')return;citesView.fmt=e.target.value;const a=citesView.items.find(x=>x.id===citesView.sel);if(a)citesView.bib[a.document_id]={...citesView.bib[a.document_id],...bibFromForm()};render()});
+document.addEventListener('submit',async e=>{if(e.target.id!=='bib-form')return;e.preventDefault();const a=citesView.items.find(x=>x.id===citesView.sel);if(!a||citesView.bibSaving)return;
+ const value=bibFromForm();citesView.bib[a.document_id]={...citesView.bib[a.document_id],...value};citesView.bibSaving=true;render();
+ try{await writeRecord('bib:'+a.document_id,value);toast('Reference details saved.')}catch(err){toast('Details not saved: '+(err.message||'try again.'))}finally{citesView.bibSaving=false;render()}});

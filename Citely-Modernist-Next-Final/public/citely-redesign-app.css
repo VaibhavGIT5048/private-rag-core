@@ -385,3 +385,35 @@ html[data-motion=reduced] .rd .chat-buddy[data-look=thinking] .cb-face svg,html[
 .rd .keep-item input{margin:2px 0 0;accent-color:var(--accent)}
 .rd .keep-n{display:inline-flex;align-items:center;justify-content:center;height:20px;min-width:20px;border:1px solid var(--blue);border-radius:var(--r-inner);color:var(--blue);font-size:11.5px;font-weight:600}
 .rd .keep-t{display:grid;gap:2px;min-width:0;font-size:13px}.rd .keep-t span{color:var(--muted);overflow-wrap:anywhere}.rd .keep-t small{color:var(--muted)}
+
+/* Saved citations (#14, #37). Dimensional slots: LIST 340 (fixed) | gap 24 | SOURCE fill. One 12 px rhythm inside the list,
+   16 px inside the source; the cited passage flashes once when chosen (decision 1), then stays marked. */
+.rd .cites{display:grid;grid-template-columns:340px minmax(0,1fr);gap:var(--s6);align-items:start;padding:var(--s6)}
+.rd .cites-list{display:grid;gap:var(--s3);position:sticky;top:var(--s4);max-height:calc(100dvh - 120px);min-height:0;grid-template-rows:auto auto minmax(0,1fr)}
+.rd .cites-list .search{display:flex;align-items:center;gap:var(--s2);height:var(--h-md);padding:0 10px;border-radius:var(--r-el);background:var(--col);color:var(--muted)}
+.rd .cites-list .search input{flex:1;min-width:0;border:0;background:none;outline:none;font-size:13.5px;color:var(--text)}
+.rd .cites-count{font-size:12px;color:var(--muted)}
+.rd .cites-items{display:grid;gap:var(--s2);overflow:auto;align-content:start;padding-right:2px}
+.rd .cite-item{display:grid;gap:4px;text-align:left;padding:var(--s3);border:1px solid var(--rule);border-radius:var(--r-box);background:var(--raised);transition:border-color var(--dur-state) var(--ease-move),background var(--dur-state) var(--ease-move)}
+.rd .cite-item:hover{background:var(--hover)}
+.rd .cite-item.on{border-color:var(--accent);box-shadow:inset 3px 0 0 var(--accent)}
+.rd .cite-item .cite-q{font-size:13.5px;line-height:1.45;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.rd .cite-item small{font-size:12px;color:var(--muted)}
+.rd .cites-source{display:grid;gap:var(--s4);min-width:0;padding:var(--s5);border:1px solid var(--rule);border-radius:var(--r-box);background:var(--raised)}
+.rd .cites-src-head{display:flex;align-items:flex-start;justify-content:space-between;gap:var(--s4)}
+.rd .cites-src-head small{font-size:12px;color:var(--muted)}
+.rd .cites-src-head h2{margin:2px 0 0;font-size:18px;line-height:24px;font-weight:600}
+.rd .cites-page{margin:0;padding:var(--s4);border-radius:var(--r-el);background:var(--col);font-size:14px;line-height:1.65;white-space:pre-wrap;overflow-wrap:anywhere;max-height:320px;overflow:auto}
+.rd mark.cite-flash{background:color-mix(in srgb,var(--accent) 22%,transparent);color:inherit;border-radius:3px;padding:1px 0;animation:cite-flash 1.8s var(--ease-move) 1}
+@keyframes cite-flash{0%,30%{background:color-mix(in srgb,var(--accent) 55%,transparent)}100%{background:color-mix(in srgb,var(--accent) 22%,transparent)}}
+@media (prefers-reduced-motion:reduce){.rd mark.cite-flash{animation:none}}
+.rd .cites-bib{display:grid;gap:var(--s3);border-top:1px solid var(--rule);padding-top:var(--s4)}
+.rd .bib-head{display:flex;align-items:center;gap:var(--s2);flex-wrap:wrap}.rd .bib-head h3{margin:0 auto 0 0;font-size:14px;font-weight:600}
+.rd .bib-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--s3)}
+.rd .bib-grid .field{display:grid;gap:4px;font-size:12.5px;font-weight:600;color:var(--muted)}
+.rd .bib-grid .field:first-child{grid-column:1/-1}
+.rd .bib-grid input{height:var(--h-md);padding:0 10px;border:1px solid var(--rule);border-radius:var(--r-el);background:var(--raised);color:var(--text);font-size:13.5px;font-weight:400}
+.rd .bib-row{display:flex;align-items:center;gap:var(--s2);flex-wrap:wrap}.rd .bib-row .grow{flex:1}
+.rd .bib-preview{margin:0;padding:var(--s3);border-radius:var(--r-el);background:var(--col);font:12.5px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+.rd .cites-empty{display:grid;justify-items:center;gap:var(--s2);text-align:center;padding:var(--s10) var(--s6);color:var(--muted);grid-column:1/-1}
+.rd .cites-empty h3{margin:0;color:var(--text)}.rd .cites-wait{color:var(--muted);font-size:13px}

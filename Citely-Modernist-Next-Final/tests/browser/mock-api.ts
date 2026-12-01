@@ -23,6 +23,7 @@ export type MockOptions = {
   catalogPutDelayMs?: number;        // slow catalog saves
   catalogPutLostOnce?: boolean;      // the first catalog save is stored, but its response is lost
   usage?: any;                       // /me/usage body (absent = not limited; 'error' = the request fails)
+  annotations?: Record<string, any[]>; // GET /conversations/{id}/annotations by conversation id (default none)
   /** GET /samples: the groups offered under "Try a sample" (default none), or 'error'. */
   samples?: {kind: string; items: {id: string; name: string; filename: string; kind: string; bytes: number}[]}[] | 'error';
   queryLimit?: {header: string; message: string};   // every /query answers 429 with this demo limit
@@ -236,7 +237,7 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
       if (method === 'DELETE') { data = {deleted: (turns.get(conv) || []).length}; turns.delete(conv); }
       else data = turns.get(conv) || [];
     }
-    else if (path.endsWith('/annotations')) data = [];
+    else if (path.endsWith('/annotations')) data = (opts.annotations || {})[path.split('/')[2]] || [];
     else if (path.endsWith('/notes/versions')) data = [];
     else if (path.endsWith('/notes')) {
       const conv = path.split('/')[2];

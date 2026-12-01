@@ -67,7 +67,7 @@ for(const width of [320,390,768,1440,1920,2560])test(`workspace navigation and l
  await page.setViewportSize({width,height:1000});const api=await mockApi(page);const w=api.records.get('catalog')!.value.orgs[0].spaces[0];w.folders=[{id:'retrieval',name:'Retrieval & reasoning'},{id:'language',name:'Language models'},{id:'product',name:'Product research'}];w.docs[0].folder='retrieval';
  await page.goto('studio.html');await expect(page.locator('#file-search')).toBeVisible();
  if(width<760)await page.locator('.original-mobile-toggle').click();
- await page.locator('[data-view="citations"]').click();await expect(page.locator('.original-empty')).toContainText(/coming soon/i);
+ await page.locator('[data-view="citations"]').click();await expect(page.locator('.cites-empty')).toContainText('No kept citations yet');
  // Team belongs to organizations only: the personal sidebar has none (personal-nav.spec.ts)
  await expect(page.locator('[data-view="team"]')).toHaveCount(0);
  // the Soon page leaves the phone's side drawer shut, so only open it when it is
