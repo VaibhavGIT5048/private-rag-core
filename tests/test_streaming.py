@@ -163,7 +163,8 @@ class StreamEndpointTest(Base):
         self.model()
         self.service._load_document_artifacts = Mock(side_effect=FileNotFoundError("No index found for document x."))
         events = self.stream("anything at all?")
-        self.assertEqual(events, [{"type": "error", "status": 404, "detail": "No index found for document x."}])
+        self.assertEqual(events, [{"type": "started", "stoppable": False},              # the keep-alive line, then the error
+                                  {"type": "error", "status": 404, "detail": "No index found for document x."}])
         self.assertEqual(db.ledger_balance(self.owner, allowance.windows()["day_start"], feature="question")["units"], 0)
 
     def test_a_limit_reached_is_an_ordinary_429_before_any_stream(self):
