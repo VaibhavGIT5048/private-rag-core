@@ -66,6 +66,34 @@ test('a highlight made on the original is saved once, as page-text offsets', asy
   await expect(page.locator('#canvas mark.permanent-mark')).not.toHaveCount(0);
 });
 
+// Owner, 2026-12-02: clicking a saved highlight in the list takes the reader to it and flashes that highlight only.
+test('clicking a shared highlight marks and flashes that one only', async ({page}) => {
+  await page.emulateMedia({reducedMotion: 'no-preference'});
+  const COSTS = 'Costs were flat.';
+  const h = (id: string, pageNo: number, quote: string, start: number) => ({id, document_id: 'od1', author_id: 'u1', author_name: 'Me', created_at: '2026-10-01T00:00:00Z',
+    page_number: pageNo, quote, page_char_start: start, page_char_end: start + quote.length, extraction_version: 'v1'});
+  await signedIn(page); await mockApi(page);
+  const group = studyGroup('owner'); group.docs![0].filename = 'Quarterly report.pdf';
+  await orgApi(page, {orgs: [group]});
+  await liveApi(page, {role: 'owner', messages: [q, ANSWER], pages: PAGES, highlights: [h('h1', 1, QUOTE, AT), h('h2', 2, COSTS, 0)]});
+  await page.route(/127\.0\.0\.1:8000\/documents(\/od1\/file)?$/, async route => {
+    if (route.request().headers()['x-citely-workspace'] !== 'org-sg') return route.fallback();
+    if (route.request().url().endsWith('/documents')) return route.fulfill({json: [{id: 'od1', filename: 'Quarterly report.pdf', has_original: true, original_compatible: true}]});
+    return route.fulfill({status: 200, contentType: 'application/pdf', body: PDF});
+  });
+  await page.goto('studio.html?space=org&org=org-sg');
+  await page.locator('[data-org-open="od1"]').first().click();
+  await expect(page.locator('#canvas section.pdf-page')).toHaveCount(3);
+  await expect(page.locator('#canvas mark.permanent-mark')).not.toHaveCount(0);
+  await page.locator('#notes [data-tab="hls"]').click();
+  await page.locator('#notes [data-hl="h2"] [data-act="go-hl"]').click();
+  const cur = page.locator('#canvas mark.current-citation');
+  await expect(cur.first()).toBeVisible();
+  expect((await cur.allTextContents()).join('')).toContain('Costs');
+  const anims = await page.evaluate(() => [...document.querySelectorAll('#canvas mark.permanent-mark')].map(m => ({cur: m.classList.contains('current-citation'), anim: getComputedStyle(m).animationName})));
+  for (const a of anims) expect(a.cur ? /citation-flash/.test(a.anim) : a.anim === 'none').toBe(true);
+});
+
 test('no original: the extracted text, with no warning', async ({page}) => {
   await desk(page, 'none');
   await expect(page.locator('#canvas .pgtext')).toContainText('Quarterly revenue');

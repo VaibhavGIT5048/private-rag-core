@@ -213,6 +213,7 @@ test('a highlight made on a slide is saved as a shape anchor and survives a relo
   await expect(page.locator('#highlight-hint')).toHaveText('Highlight saved.');
   expect(state.annotations[0]).toMatchObject({kind: 'manual-highlight', page_number: 4, extraction_version: 'v1',
     anchor: {format: 'pptx', slide_index: 3, shape_id: 3, row: null, col: null, quote: 'hedging covers 60%', occurrence: 0}});
+  await page.locator('[data-dx-tab="hls"]').click();
   await expect(page.locator('.highlight-card small').first()).toContainText('Slide 4');
   await select('Fuel price', 'Driver attrition');                             // two text boxes
   await expect(page.locator('#highlight-hint')).toContainText('within one text box');

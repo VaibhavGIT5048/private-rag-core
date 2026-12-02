@@ -130,6 +130,8 @@
     if (block === 'center') top -= (vp.clientHeight - t.height) / 2;
     vp.scrollTo({top: Math.max(0, top), behavior: 'auto'});
   }
+  // A saved highlight's classes; the one the reader opened from the list is also the current one, so it alone flashes.
+  const hlClasses = h => ['permanent-mark', h.author_id === userId() ? 'org-mine' : 'org-theirs', ...(OD.cite?.highlight === h.id ? ['current-citation'] : [])];
   function paintOriginal(canvas) {
     const o = OD.orig, {mod, root} = o;
     // Inside .rd-legacy, like the personal desk's paper: the viewers' own styles (annotations.css) sit in the legacy layer.
@@ -154,13 +156,13 @@
     };
     for (const h of OD.highlights) {
       if (h.bounding_boxes?.length && !Number.isInteger(h.page_char_start) && mod.paintRegions) {
-        regions.push({page: h.page_number, boxes: h.bounding_boxes.map(b => [b.x, b.y, b.width, b.height]), classes: ['permanent-mark', h.author_id === userId() ? 'org-mine' : 'org-theirs']});
+        regions.push({page: h.page_number, boxes: h.bounding_boxes.map(b => [b.x, b.y, b.width, b.height]), classes: hlClasses(h)});
         continue;
       }
       const page = OD.pages.find(p => p.page === h.page_number);
-      if (page && h.extraction_version === page.extraction_version) place(h.page_number, h.page_char_start, h.page_char_end, ['permanent-mark', h.author_id === userId() ? 'org-mine' : 'org-theirs']);
+      if (page && h.extraction_version === page.extraction_version) place(h.page_number, h.page_char_start, h.page_char_end, hlClasses(h));
     }
-    if (OD.cite && !OD.cite.anchor) {
+    if (OD.cite && !OD.cite.anchor && !OD.cite.highlight) {
       if (OD.cite.region && mod.paintRegions) regions.push({page: OD.cite.region.page, box: OD.cite.region.box, classes: ['pdf-region-citation', 'current-citation']});
       else place(OD.cite.page, OD.cite.start, OD.cite.end, ['citation-range', 'current-citation']);
     }
@@ -176,13 +178,13 @@
     const {mod, root} = o, targets = [], actives = []; let missing = false;
     if (!o.compatible) { mod.setTargets(root, []); return; }
     const add = (item, classes, active) => { const t = anchorTarget(item); if (!t) { if (active) missing = true; return; } targets.push({...t, classes, active}); actives.push(active); };
-    for (const h of OD.highlights) if (h.anchor) add(h, ['permanent-mark', h.author_id === userId() ? 'org-mine' : 'org-theirs'], false);
+    for (const h of OD.highlights) if (h.anchor) add(h, hlClasses(h), OD.cite?.highlight === h.id);
     if (OD.cite?.anchor) add(OD.cite, ['citation-range', 'current-citation'], true);
     const placed = mod.setTargets(root, targets);
     placed.forEach((ok, i) => { if (!ok && actives[i]) missing = true; });
     const active = targets.find((t, i) => t.active && placed[i]);
     if (active && o.revealed !== OD.cite) { o.revealed = OD.cite; mod.reveal(root, active); }   // once per citation: the reader's own scrolling is never undone
-    if (missing && !OD.cite.told) { OD.cite.told = true; toast(o.kind === 'pptx' ? 'This citation could not be placed on the slide, so it cannot be highlighted here.' : 'This citation has no cell location in this spreadsheet, so it cannot be highlighted here.'); }
+    if (missing && OD.cite?.anchor && !OD.cite.told) { OD.cite.told = true; toast(o.kind === 'pptx' ? 'This citation could not be placed on the slide, so it cannot be highlighted here.' : 'This citation has no cell location in this spreadsheet, so it cannot be highlighted here.'); }
   }
   async function loadHighlights(signal, stale) {
     OD.load.highlights = 'loading';
@@ -494,7 +496,7 @@
       if (!covering.length) { box.append(document.createTextNode(text)); continue; }
       const top = covering.find(r => r.cite) || covering.find(r => r.h?.author_id === userId()) || covering[0];
       const span = document.createElement('span');
-      span.className = 'hl' + (top.cite ? ' cur' : '') + (top.h?.author_id === userId() ? ' mine' : '');
+      span.className = 'hl' + (top.cite || top.h?.id === OD.cite?.highlight ? ' cur' : '') + (top.h?.author_id === userId() ? ' mine' : '');
       if (top.h) { span.style.setProperty('--c', top.h.author_id ? colourOf(top.h.author_id) : 'var(--muted)'); span.dataset.hid = top.h.id; span.title = (top.h.author_name || 'Former member') + (canRemove(top.h) ? '. Click to remove this highlight.' : ''); }
       else span.style.setProperty('--c', 'var(--blue)');
       span.append(document.createTextNode(text)); box.append(span);
@@ -779,7 +781,7 @@
       else if (act === 'pane') { OD.pane = a.dataset.pane; q('.org-desk .cols').dataset.pane = OD.pane; document.querySelectorAll('.ptabs [role=tab]').forEach(b => b.setAttribute('aria-selected', String(b === a))); }
       else if (act === 'jump') { const m = q('#msgs'); m.scrollTop = m.scrollHeight; q('#newpill').classList.remove('on'); OD.unseen = 0; }
       else if (act === 'focus-chat') q('#msg')?.focus();
-      else if (act === 'go-hl') { const h = OD.highlights.find(x => x.id === a.dataset.hid); if (h) { OD.page = h.page_number; OD.cite = null; OD.pane = 'doc'; paintDoc(); } }
+      else if (act === 'go-hl') { const h = OD.highlights.find(x => x.id === a.dataset.hid); if (h) { OD.page = h.page_number; OD.cite = {page: h.page_number, highlight: h.id}; OD.pane = 'doc'; paintDoc(); scrollCanvasTo(q('#canvas .current-citation'), 'center'); } }
       else if (act === 'hl-del') void removeHighlight(a.dataset.hid);
       else if (act === 'history') void openHistory();
       else if (act === 'close-drawer') { OD.histOpen = false; paintDrawer(); }

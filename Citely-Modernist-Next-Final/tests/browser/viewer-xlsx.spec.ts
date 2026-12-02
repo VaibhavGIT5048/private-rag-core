@@ -275,6 +275,7 @@ test('mouse selection saves a cell highlight that survives a reload', async ({pa
   expect(state.annotations[0]).toMatchObject({kind: 'manual-highlight', document_id: 'doc2', page_number: 2, extraction_version: 'v1',
     anchor: {format: 'xlsx', sheet_name: 'Formulas', sheet_index: 1, range: 'A2:B5'}});
   expect(state.annotations[0].quote.split('\n')).toHaveLength(4);
+  await page.locator('[data-dx-tab="hls"]').click();
   await expect(page.locator('.highlight-card small').first()).toContainText('Formulas A2:B5');
   await page.reload();
   await expect(grid(page).locator('.ag-row').first()).toBeVisible();
@@ -289,6 +290,7 @@ test('a click inside a merge selects the whole merge; keyboard selection extends
   await tab(page, 'Merges').click();                                        // the desk opens on its first citation's sheet
   await page.locator('[data-dx-pop="tools"]').click();await page.locator('#highlight-tool').click();
   await cell(page, 4, 1).click();                                           // B5, the anchor of B5:B9
+  await page.locator('[data-dx-tab="hls"]').click();
   await expect(page.locator('.highlight-card')).toHaveCount(1);
   expect(state.annotations[0].anchor.range).toBe('B5:B9');
   await tab(page, 'Formulas').click();
@@ -344,6 +346,7 @@ test('moving on while a highlight is saving keeps the new selection', async ({pa
   await page.locator('[data-dx-pop="tools"]').click();await page.locator('#highlight-tool').click();
   await cell(page, 1, 0).click();                                           // saves A2 (slowly)
   await page.keyboard.press('ArrowDown');                                   // reader moves on to A3 at once
+  await page.locator('[data-dx-tab="hls"]').click();
   await expect(page.locator('.highlight-card')).toHaveCount(1);
   expect(state.annotations[0].anchor.range).toBe('A2');
   await expect(grid(page).locator('.ag-cell.xl-selected')).toHaveCount(1);  // A3 is still selected

@@ -65,20 +65,32 @@ test('DOM selections cross adjacent spans on one page; cross-page selections are
 test('Cancel in Keep citations closes it, like the cross does, and keeps nothing',async({page})=>{
  const {state}=await setup(page);
  for(const way of ['Cancel','Close'] as const){
-  await page.locator('#keep-citations').click();await expect(page.locator('#modal')).toBeVisible();
+  await page.locator('[data-dx-tab="cites"]').click();await page.locator('#keep-citations').click();await expect(page.locator('#modal')).toBeVisible();
   await page.locator('#modal').getByRole('button',{name:way,exact:true}).click();
   await expect(page.locator('#modal')).toBeHidden();
  }
  expect(state.annotations).toHaveLength(0);
 });
+// Owner, 2026-12-02: opening one highlight flashes that one only; the other saved highlights stay still (they used to replay an
+// arrival animation on every redraw, so they all flashed together).
+test('opening one saved highlight flashes only that one',async({page})=>{
+ await page.emulateMedia({reducedMotion:'no-preference'});
+ await setup(page);await page.locator('[data-dx-tab="cites"]').click();await page.locator('#keep-citations').click();await page.locator('#keep-go').click();
+ await expect(page.locator('#citation-list .kept-citation')).toHaveCount(2);
+ await page.locator('#citation-list [data-annotation]').nth(1).click();
+ await expect(page.locator('[data-page-text] .current-citation').first()).toBeVisible();
+ const anims=await page.evaluate(()=>[...document.querySelectorAll('[data-page-text] .permanent-mark')].map(m=>({cur:m.classList.contains('current-citation'),anim:getComputedStyle(m).animationName})));
+ expect(anims.filter(a=>a.cur).length).toBeGreaterThan(0);
+ for(const a of anims)expect(a.cur?/citation-flash/.test(a.anim):a.anim==='none').toBe(true);
+});
 test('kept citations persist, deduplicate, and deletion remains deleted after reload',async({page})=>{
- const {state}=await setup(page);await page.locator('#keep-citations').click();await page.locator('#keep-go').click();await expect(page.locator('.highlight-card')).toHaveCount(2);expect(state.creates).toBe(2);expect(state.annotations.map((a:any)=>[a.page_char_start,a.page_char_end])).toEqual([[0,327],[328,528]]);
- await page.locator('#keep-citations').click();await expect(page.locator('#keep-form .keep-item.done')).toHaveCount(2);await expect(page.locator('#keep-go')).toBeDisabled();await page.locator('#keep-form [data-close]').click();expect(state.creates).toBe(2);
+ const {state}=await setup(page);await page.locator('[data-dx-tab="cites"]').click();await page.locator('#keep-citations').click();await page.locator('#keep-go').click();await expect(page.locator('.highlight-card')).toHaveCount(2);expect(state.creates).toBe(2);expect(state.annotations.map((a:any)=>[a.page_char_start,a.page_char_end])).toEqual([[0,327],[328,528]]);
+ await page.locator('[data-dx-tab="cites"]').click();await page.locator('#keep-citations').click();await expect(page.locator('#keep-form .keep-item.done')).toHaveCount(2);await expect(page.locator('#keep-go')).toBeDisabled();await page.locator('#keep-form [data-close]').click();expect(state.creates).toBe(2);
  await page.reload();await expect(page.locator('.highlight-card')).toHaveCount(2);await page.locator('[data-dx-tab="cites"]').click();await page.locator('[data-delete-annotation]').first().click();await expect(page.locator('.highlight-card')).toHaveCount(1);await page.reload();await expect(page.locator('.highlight-card')).toHaveCount(1);
 });
 test('manual highlight across rendered inline ranges persists exact quote and offsets',async({page})=>{
  const {state}=await setup(page);await page.locator('[data-dx-pop="tools"]').click();await page.locator('#highlight-tool').click();await page.evaluate(()=>{const p=document.querySelector('[data-page-text]')!,walker=document.createTreeWalker(p,NodeFilter.SHOW_TEXT);const nodes:Text[]=[];let n;while(n=walker.nextNode())nodes.push(n as Text);const range=document.createRange();range.setStart(nodes[0],320);range.setEnd(nodes[2],12);const selection=window.getSelection()!;selection.removeAllRanges();selection.addRange(range);document.querySelector('#paper')!.dispatchEvent(new Event('pointerup'));});
- await expect(page.locator('.highlight-card')).toHaveCount(1);expect(state.annotations[0]).toMatchObject({kind:'manual-highlight',document_id:'doc1',conversation_id:'org:doc1',page_number:1,page_char_start:320,page_char_end:340,quote:text.slice(320,340),extraction_version:'v1'});await page.reload();await expect(page.locator('.highlight-card')).toHaveCount(1);
+ await page.locator('[data-dx-tab="hls"]').click();await expect(page.locator('.highlight-card')).toHaveCount(1);expect(state.annotations[0]).toMatchObject({kind:'manual-highlight',document_id:'doc1',conversation_id:'org:doc1',page_number:1,page_char_start:320,page_char_end:340,quote:text.slice(320,340),extraction_version:'v1'});await page.reload();await expect(page.locator('.highlight-card')).toHaveCount(1);
 });
 test('note revision saves, survives reload, and history restore appends a revision',async({page})=>{
  const {state}=await setup(page);await page.locator('#notes-editor').fill('First version');await page.locator('#save-changes').click();await expect(page.locator('#save-state')).toHaveText('All changes saved');expect(state.writes[0].expected_revision).toBe(0);
@@ -92,10 +104,10 @@ test('restore requires explicit confirmation before discarding dirty notes',asyn
  const {state}=await setup(page);state.versions=[{revision:1,content:'Earlier text',created_at:'2026-09-19'}];await page.locator('#notes-editor').fill('Unsaved');await page.locator('#notes-history').click();await page.locator('[data-note-revision="1"]').click();await expect(page.locator('#restore-revision')).toBeDisabled();await page.locator('#confirm-restore').check();await page.locator('#restore-revision').click();await expect(page.locator('#notes-editor')).toHaveValue('Earlier text');
 });
 for(const mode of ['light','dark'])test(`${mode} shows the opened citation in blue and saved highlights in light yellow`,async({page})=>{
- await page.emulateMedia({colorScheme:mode as 'light'|'dark'});await setup(page);await page.locator('#keep-citations').click();await page.locator('#keep-go').click();await expect(page.locator('.highlight-card')).toHaveCount(2);await page.locator('[data-citation="second"]').click();const colors=await page.evaluate(()=>({flash:getComputedStyle(document.querySelector('.current-citation')!).boxShadow,saved:getComputedStyle(document.querySelector('.permanent-mark:not(.current-citation)')!).backgroundColor}));expect(colors.flash).toMatch(/rgba\(78, 137, 232, 0\.28\)/);expect(colors.saved).toBe('rgba(255, 213, 0, 0.28)');await page.screenshot({path:`test-results/precise-${mode}.png`,fullPage:true});
+ await page.emulateMedia({colorScheme:mode as 'light'|'dark'});await setup(page);await page.locator('[data-dx-tab="cites"]').click();await page.locator('#keep-citations').click();await page.locator('#keep-go').click();await expect(page.locator('.highlight-card')).toHaveCount(2);await page.locator('[data-citation="second"]').click();const colors=await page.evaluate(()=>({flash:getComputedStyle(document.querySelector('.current-citation')!).boxShadow,saved:getComputedStyle(document.querySelector('.permanent-mark:not(.current-citation)')!).backgroundColor}));expect(colors.flash).toMatch(/rgba\(78, 137, 232, 0\.28\)/);expect(colors.saved).toBe('rgba(255, 213, 0, 0.28)');await page.screenshot({path:`test-results/precise-${mode}.png`,fullPage:true});
 });
 test('failed annotation create and delete preserve recoverable UI state',async({page})=>{
- const {state}=await setup(page);state.failAnnotation=true;await page.locator('#keep-citations').click();await page.locator('#keep-go').click();await expect(page.locator('#highlight-hint')).toContainText('failed');await expect(page.locator('.highlight-card')).toHaveCount(0);state.failAnnotation=false;await page.locator('#keep-citations').click();await page.locator('#keep-go').click();await expect(page.locator('.highlight-card')).toHaveCount(2);state.failDelete=true;await page.locator('[data-dx-tab="hls"]').click();await page.locator('[data-delete-annotation]').first().click();await expect(page.locator('#highlight-hint')).toContainText('not deleted');await expect(page.locator('.highlight-card')).toHaveCount(2);
+ const {state}=await setup(page);state.failAnnotation=true;await page.locator('[data-dx-tab="cites"]').click();await page.locator('#keep-citations').click();await page.locator('#keep-go').click();await expect(page.locator('#highlight-hint')).toContainText('failed');await expect(page.locator('.highlight-card')).toHaveCount(0);state.failAnnotation=false;await page.locator('[data-dx-tab="cites"]').click();await page.locator('#keep-citations').click();await page.locator('#keep-go').click();await expect(page.locator('.highlight-card')).toHaveCount(2);state.failDelete=true;await page.locator('[data-dx-tab="cites"]').click();await page.locator('[data-delete-annotation]').first().click();await expect(page.locator('#highlight-hint')).toContainText('not deleted');await expect(page.locator('.highlight-card')).toHaveCount(2);
 });
 
 test('existing real-ingest response renders exactly 0–327 and 328–528 with the original page string',async({page})=>{
@@ -104,7 +116,7 @@ test('existing real-ingest response renders exactly 0–327 and 328–528 with t
  await expect(page.locator('.citation-range')).toHaveCount(0);
  await page.locator('[data-citation]').first().click();expect(await page.locator('.current-citation').textContent()).toBe(realIngest.pages[0].text.slice(0,327));
  expect(await page.locator('[data-page-text]').textContent()).toBe(realIngest.pages[0].text);
- await page.locator('[data-citation]').last().click();expect(await page.locator('.current-citation').textContent()).toBe(realIngest.pages[0].text.slice(328,528));await page.locator('#keep-citations').click();await page.locator('#keep-go').click();await expect(page.locator('.highlight-card')).toHaveCount(2);
+ await page.locator('[data-citation]').last().click();expect(await page.locator('.current-citation').textContent()).toBe(realIngest.pages[0].text.slice(328,528));await page.locator('[data-dx-tab="cites"]').click();await page.locator('#keep-citations').click();await page.locator('#keep-go').click();await expect(page.locator('.highlight-card')).toHaveCount(2);
  await page.screenshot({path:'test-results/real-ingest-precise.png',fullPage:true});await page.reload();await expect(page.locator('.highlight-card')).toHaveCount(2);
 });
 test('page and notes loading errors can be retried independently',async({page})=>{
@@ -135,7 +147,7 @@ test('legacy codepoint Unicode citation saves the exact UTF-16 quote',async({pag
  await page.locator('[data-citation]').click();await expect(page.locator('.current-citation')).toHaveText(quote);
  // Wait for the save to land before inspecting it: the click only starts an
  // async POST, so reading the mock synchronously raced the request.
- await page.locator('#keep-citations').click();await page.locator('#keep-go').click();await expect(page.locator('.highlight-card')).toHaveCount(1);expect(state.annotations[0].page_char_start).toBe(start+1);expect(state.annotations[0].quote).toBe(quote);
+ await page.locator('[data-dx-tab="cites"]').click();await page.locator('#keep-citations').click();await page.locator('#keep-go').click();await expect(page.locator('.highlight-card')).toHaveCount(1);expect(state.annotations[0].page_char_start).toBe(start+1);expect(state.annotations[0].quote).toBe(quote);
  await page.reload();await expect(page.locator('.permanent-mark')).toHaveText(quote);
 });
 
@@ -197,6 +209,7 @@ test('dragging across paragraphs saves a highlight for each paragraph', async ({
   await page.evaluate(() => window.getSelection()?.removeAllRanges());
   await drag(start, end);
 
+  await page.locator('[data-dx-tab="hls"]').click();
   await expect(page.locator('.highlight-card')).toHaveCount(2);
   expect(state.annotations.map((annotation: {page_char_start: number, page_char_end: number, quote: string}) => ({
     page_char_start: annotation.page_char_start, page_char_end: annotation.page_char_end, quote: annotation.quote,
@@ -219,7 +232,7 @@ test('dragging across paragraphs saves a highlight for each paragraph', async ({
 // UI/UX Phase 1, Issues 15 and 16 (#33-#36): choose which citations to keep; kept citations have their own tab;
 // several can be deleted at once; a redraw never replays the buddy's jump or the cards' entrance.
 test('Keep citations opens a picker; only the ticked ones are kept, in the Citations tab',async({page})=>{
- const {state}=await setup(page);await page.locator('#keep-citations').click();
+ const {state}=await setup(page);await page.locator('[data-dx-tab="cites"]').click();await page.locator('#keep-citations').click();
  const items=page.locator('#keep-form .keep-item');await expect(items).toHaveCount(2);await expect(page.locator('#keep-go')).toHaveText('Keep 2 citations');
  await items.nth(1).locator('input').uncheck();await expect(page.locator('#keep-go')).toHaveText('Keep 1 citation');await page.locator('#keep-go').click();
  await expect.poll(()=>state.creates).toBe(1);
@@ -228,13 +241,13 @@ test('Keep citations opens a picker; only the ticked ones are kept, in the Citat
 });
 test('kept citations can be selected and deleted together, without a native dialog',async({page})=>{
  let native=0;page.on('dialog',d=>{native++;void d.dismiss()});
- const {state}=await setup(page);await page.locator('#keep-citations').click();await page.locator('#keep-go').click();await expect(page.locator('#citation-list .kept-citation')).toHaveCount(2);
+ const {state}=await setup(page);await page.locator('[data-dx-tab="cites"]').click();await page.locator('#keep-citations').click();await page.locator('#keep-go').click();await expect(page.locator('#citation-list .kept-citation')).toHaveCount(2);
  await page.locator('[data-pick-all="cites"]').check();await page.locator('[data-delete-picked="cites"]').click();
  await expect(page.locator('#modal')).toContainText('Delete 2 citations?');await page.locator('#delete-picked-go').click();
  await expect(page.locator('#citation-list .kept-citation')).toHaveCount(0);expect(state.annotations).toHaveLength(0);expect(native).toBe(0);
 });
 test('deleting a kept citation does not replay the answer buddy or the other cards',async({page})=>{
- await setup(page);await page.locator('#keep-citations').click();await page.locator('#keep-go').click();await expect(page.locator('#citation-list .kept-citation')).toHaveCount(2);
+ await setup(page);await page.locator('[data-dx-tab="cites"]').click();await page.locator('#keep-citations').click();await page.locator('#keep-go').click();await expect(page.locator('#citation-list .kept-citation')).toHaveCount(2);
  await page.waitForTimeout(400);await page.locator('#citation-list [data-delete-annotation]').first().click();await expect(page.locator('#citation-list .kept-citation')).toHaveCount(1);
  const anim=await page.evaluate(()=>[...document.querySelectorAll('.m.assistant[data-once] .cb-face, #citation-list .ncard')].map(e=>getComputedStyle(e).animationName));
  expect(anim.length).toBeGreaterThan(0);for(const a of anim.filter((_,i)=>i<anim.length))expect(['none','cb-bob']).toContain(a);
