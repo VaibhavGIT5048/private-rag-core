@@ -12,6 +12,7 @@ from unittest.mock import patch
 import APP.main as main_module
 from APP.ops import metrics
 from tests.test_review_signin import Base
+from tests.test_rls import small_limits
 
 
 class Listener:
@@ -164,6 +165,7 @@ class EventMetricsTest(Base):
     def test_the_budget_warning_is_counted(self):
         from tests.test_spend_and_shares import spend
 
+        small_limits(self)
         with patch.dict("os.environ", {"QUOTA_ENABLED": "true"}):
             for choice in range(2):
                 user = self.member(f"u{choice}@example.org")

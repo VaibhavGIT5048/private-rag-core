@@ -87,3 +87,62 @@ test('a ligature in the extracted text matches its letters on the rendered page,
   const i = map.text.indexOf('finds'), raw = toRaw(map, i, i + 5);
   assert.equal(extracted.slice(raw.start, raw.end), '\ufb01nds');       // the whole ligature is covered, never half of it
 });
+
+test('resolveAnchor disambiguates 1-char and repeated short quotes when occurrence is supplied, while refusing without it or with mismatched long context', () => {
+  const T = 'a alpha the beta a gamma the delta a';
+  assert.equal(resolveAnchor(T, { quote: 'a', before: '', after: '' }).status, 'ambiguous');
+  assert.equal(resolveAnchor(T, { quote: 'the', before: '', after: '' }).status, 'ambiguous');
+
+  const r1 = resolveAnchor(T, { quote: 'a', before: '', after: '', occurrence: 1 });
+  assert.equal(r1.status, 'resolved');
+  assert.equal(r1.index, T.indexOf('a gamma'));
+
+  const r2 = resolveAnchor(T, { quote: 'the', before: 'alpha ', after: ' beta' }, { occurrence: 1 });
+  assert.equal(r2.status, 'resolved');
+  assert.equal(r2.index, T.indexOf('the beta'));
+
+  // Even with occurrence, blatantly mismatched long context from another document is refused.
+  const wrongLong = resolveAnchor(T, {
+    quote: 'the',
+    before: 'completely unrelated context from another file ',
+    after: ' also completely unrelated trailing context',
+  }, { occurrence: 0 });
+  assert.equal(wrongLong.status, 'ambiguous');
+
+  // Out-of-bounds occurrence is refused.
+  assert.equal(resolveAnchor(T, { quote: 'a', before: '', after: '' }, { occurrence: 99 }).status, 'ambiguous');
+  assert.equal(resolveAnchor(T, { quote: 'a', before: '', after: '' }, { occurrence: -1 }).status, 'ambiguous');
+});
+
+test('locateOnPages uses pageHint and occurrence to disambiguate repeated short quotes and falls back on pageHint not_found', () => {
+  const pages = [
+    { page: 1, text: 'the first page has the word a once.' },
+    { page: 2, text: 'the second page has a first and a second.' },
+    { page: 3, text: 'Unique phrase on page three.' },
+  ];
+
+  // Without hint, repeated short quote is refused.
+  assert.equal(locateOnPages({ quote: 'a', before: '', after: '' }, pages).status, 'ambiguous');
+
+  // With pageHint + occurrence (via opts or anchor), resolves deterministically to page 2, 2nd 'a'.
+  const r = locateOnPages({ quote: 'a', before: '', after: '' }, pages, { pageHint: 2, occurrence: 1 });
+  assert.equal(r.status, 'resolved');
+  assert.equal(r.page, 2);
+  assert.equal(pages[1].text.slice(r.start, r.end), 'a');
+  assert.equal(r.start, pages[1].text.indexOf('a second'));
+
+  // Anchor-embedded pageHint & occurrence also work with 2-arg call.
+  const rEmbed = locateOnPages({ quote: 'a', before: '', after: '', pageHint: 2, occurrence: 0 }, pages);
+  assert.equal(rEmbed.status, 'resolved');
+  assert.equal(rEmbed.page, 2);
+  assert.equal(rEmbed.start, pages[1].text.indexOf('a first'));
+
+  // Fallback when pageHint points to a page where quote is not_found -> resolves if unique elsewhere.
+  const fallbackUnique = locateOnPages({ quote: 'Unique phrase on page three.', before: '', after: '' }, pages, { pageHint: 1, occurrence: 0 });
+  assert.equal(fallbackUnique.status, 'resolved');
+  assert.equal(fallbackUnique.page, 3);
+
+  // Fallback when pageHint page has not_found, but remaining pages still have ambiguity -> refused.
+  const fallbackAmbig = locateOnPages({ quote: 'the', before: '', after: '' }, pages, { pageHint: 3, occurrence: 0 });
+  assert.equal(fallbackAmbig.status, 'ambiguous');
+});

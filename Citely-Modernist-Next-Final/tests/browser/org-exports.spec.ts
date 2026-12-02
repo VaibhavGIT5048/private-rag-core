@@ -16,7 +16,7 @@ async function start(page: Page, role: Role = 'owner', live: LiveOptions = {}, o
 }
 const openGeneral = async (page: Page) => {
   await expect(page.locator('.lx-shell')).toBeVisible();
-  await page.locator('[data-org-tab="settings"]').click();
+  await page.locator('[data-menu="avatar"]').first().click();await page.locator('[data-org-tab="settings"]').first().click();
   await page.locator('.set-nav [data-org-view="general"]').click();
 };
 const ready = (id: string, over: object = {}) => ({id, client_id: 'seed-' + id, org_id: 'org-sg', org_name: 'Study Group', status: 'ready', created_at: Date.now() / 1000 - 600, error: null, expires_at: Date.now() / 1000 + 6 * 86400, ...over});

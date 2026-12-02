@@ -16,7 +16,7 @@ const allowance = (over: any = {}) => ({
 const refusal = (limit_key: string, detail: string, extra: any = {}) => ({detail, limit_key, retry_after_seconds: null, resets_at: null, plan: 'free', ...extra});
 const openDoc = (page: Page) => page.locator('button.lx-name[data-open="doc1"]').click();
 // The design shows two meters on Overview; the full allowance panel (plan, every limit, Upgrade) is in Settings, Billing.
-const toBilling = async (page: Page) => { await page.locator('[data-view="settings"]').click(); await page.locator('[data-settings-tab="Billing"]').click(); };
+const toBilling = async (page: Page) => { await page.locator('[data-menu="avatar"]').first().click();await page.locator('[data-view="settings"]').first().click(); await page.locator('[data-settings-tab="Billing"]').click(); };
 const panel = (page: Page) => page.locator('.settings-page .panel').first();
 const rowOf = (page: Page, name: string) => panel(page).locator('.allow-row').filter({has: page.locator('.allow-label', {hasText: new RegExp('^' + name + '$')})});
 const ask = async (page: Page, text = 'One more question') => { await page.locator('#message-input').fill(text); await page.locator('#message-input').press('Enter'); };
@@ -34,9 +34,9 @@ test.describe('the allowance panel', () => {
     await expect(p.locator('.plan-chip')).toHaveText('Free plan');
     const row = (name: string) => p.locator('.allow-row').filter({has: page.locator('.allow-label', {hasText: new RegExp('^' + name + '$')})});
     await expect(row('Today')).toContainText('38%');
-    await expect(row('Today')).toContainText('resets in 9h');
+    await expect(row('Today')).toContainText(/resets (today|tomorrow) at \d\d:\d\d( [AP]M)? \(in 9 h\)/);
     await expect(row('This week')).toContainText('55%');
-    await expect(row('This week')).toContainText(/resets on \w+day/);
+    await expect(row('This week')).toContainText(/resets on \w+day at \d\d:\d\d( [AP]M)? \(in 3 days\)/);
     await expect(row('Documents')).toContainText('7');
     await expect(row('Documents')).toContainText('of 10');
     await expect(row('Pages held')).toContainText('120');
@@ -50,9 +50,9 @@ test.describe('the allowance panel', () => {
     await expect(page.locator('.usage-note')).toHaveCount(0);               // no legacy "Usage unknown" note beside the new panel
   });
 
-  test('the fixed five-hour meter and its refusal use the server window', async ({page}) => {
+  test('the five-hour meter and its refusal use the server window', async ({page}) => {
     const fiveHour = {used_percent: 38, resets_at: inHours(4)};
-    const detail = "You've reached your 5-hour question limit. It resets at 18:30.";
+    const detail = "You've reached your 5-hour question limit. It resets in 4 h.";
     await mockApi(page, {
       allowance: allowance({questions: {day: fiveHour, five_hour: fiveHour, week: {used_percent: 55}}}),
       queryRefusal: {body: refusal('credits_per_5_hours', detail, {
@@ -67,7 +67,7 @@ test.describe('the allowance panel', () => {
     await page.locator('[data-view="home"]').click();
     await openDoc(page);
     await ask(page);
-    await expect(page.locator('#q-why')).toContainText(detail);
+    await expect(page.locator('#q-why')).toContainText(/You've reached your 5-hour question limit\. It resets (today|tomorrow) at .+ \(in 4 h\)\./);
   });
 
   test('80% or more turns the row amber with a hint; 100% turns it to the reached state', async ({page}) => {
@@ -76,7 +76,7 @@ test.describe('the allowance panel', () => {
     await toBilling(page);
     const day = rowOf(page, 'Today');
     await expect(day).toHaveClass(/is-warn/);
-    await expect(day.locator('.allow-hint')).toContainText("Close to today's question limit. It resets in 9h.");
+    await expect(day.locator('.allow-hint')).toContainText(/Close to today's question limit\. It resets (today|tomorrow) at .+ \(in 9 h\)\./);
     const docs = rowOf(page, 'Documents');
     await expect(docs).toHaveClass(/is-warn/);
     await expect(docs.locator('.allow-hint')).toContainText('1 more document allowed on Free.');
@@ -337,12 +337,12 @@ test.describe('limits that stop a question', () => {
     await expect(panel(page).locator('.plan-chip')).toHaveText('Plus plan');
   });
 
-  test("a daily limit refusal shows the server's words and keeps repeats available", async ({page}) => {
-    await mockApi(page, {allowance: allowance(), queryRefusal: {body: refusal('credits_per_day', "You've reached today's question limit. It resets at 00:00.", {retry_after_seconds: 23400, resets_at: inHours(6.5)}), headers: {'Retry-After': '23400'}}});
+  test("a daily limit refusal shows the server's words in the reader's time and keeps repeats available", async ({page}) => {
+    await mockApi(page, {allowance: allowance(), queryRefusal: {body: refusal('credits_per_day', "You've reached today's question limit. It resets in 6 h 30 min.", {retry_after_seconds: 23400, resets_at: inHours(6.5)}), headers: {'Retry-After': '23400'}}});
     await page.goto('studio.html?space=org');
     await openDoc(page);
     await ask(page);
-    await expect(page.locator('#q-why')).toContainText("You've reached today's question limit. It resets at 00:00.");
+    await expect(page.locator('#q-why')).toContainText(/You've reached today's question limit\. It resets (today|tomorrow) at .+ \(in 6 h 30 min\)\./);
     await expect(page.locator('#q-why')).toHaveAttribute('role', 'status');
     await expect(page.locator('#message-input')).toBeEnabled();
     await expect(page.locator('#message-input')).toHaveValue('One more question');
@@ -369,14 +369,14 @@ test.describe('limits that stop a question', () => {
 
   test('a refusal inside an open answer keeps the chat, marks the text incomplete and says what happened', async ({page}) => {
     await mockApi(page, {allowance: allowance(), streamRefusal: {partial: 'The review expects demand to hold steady',
-      line: {type: 'error', status: 429, detail: "You've reached today's question limit. It resets at 00:00.", limit_key: 'credits_per_day', retry_after_seconds: 23400, resets_at: inHours(6.5)}}});
+      line: {type: 'error', status: 429, detail: "You've reached today's question limit. It resets in 6 h 30 min.", limit_key: 'credits_per_day', retry_after_seconds: 23400, resets_at: inHours(6.5)}}});
     await page.goto('studio.html?space=org');
     await openDoc(page);
     await ask(page, 'Summarize the outlook.');
     const line = page.locator('#messages .limit-line');
     await expect(line).toHaveAttribute('role', 'alert');
     await expect(line).toContainText('The answer stopped.');
-    await expect(line).toContainText("You've reached today's question limit.");
+    await expect(line).toContainText(/You've reached today's question limit\. It resets (today|tomorrow) at \d\d:\d\d( [AP]M)?\. The text above/);   // a fixed time: the line stays true later
     await expect(page.locator('#messages')).toContainText('The review expects demand to hold steady');
     await expect(page.locator('#messages .partial-tag')).toHaveText('Incomplete answer');
     await expect(page.locator('#messages')).toContainText('Ask anything about');   // the chat itself is still there
@@ -396,11 +396,11 @@ test.describe('limits that stop a question', () => {
   });
 
   test('a daily lock lifts by itself when its reset time passes', async ({page}) => {
-    await mockApi(page, {allowance: allowance(), queryRefusal: {times: 1, body: refusal('credits_per_day', "You've reached today's question limit. It resets at 00:00.", {retry_after_seconds: 2, resets_at: new Date(Date.now() + 2000).toISOString()})}});
+    await mockApi(page, {allowance: allowance(), queryRefusal: {times: 1, body: refusal('credits_per_day', "You've reached today's question limit. It resets in 1 min.", {retry_after_seconds: 2, resets_at: new Date(Date.now() + 2000).toISOString()})}});
     await page.goto('studio.html?space=org');
     await openDoc(page);
     await ask(page);
-    await expect(page.locator('#q-why')).toContainText("You've reached today's question limit. It resets at 00:00.");
+    await expect(page.locator('#q-why')).toContainText("You've reached today's question limit. It resets");
     await expect(page.locator('#message-input')).toBeEnabled();
     await expect(page.locator('#message-input')).toBeEnabled({timeout: 8000});
     await expect(page.locator('#q-why')).not.toContainText('question limit');
@@ -408,7 +408,7 @@ test.describe('limits that stop a question', () => {
   });
 
   test('no refusal message shows points or credits', async ({page}) => {
-    await mockApi(page, {allowance: allowance(), queryRefusal: {body: refusal('credits_per_week', "You've reached this week's question limit. It resets on Monday.", {retry_after_seconds: 90000})}});
+    await mockApi(page, {allowance: allowance(), queryRefusal: {body: refusal('credits_per_week', "You've reached this week's question limit. It resets in 1 day 1 h.", {retry_after_seconds: 90000})}});
     await page.goto('studio.html?space=org');
     await openDoc(page);
     await ask(page);
@@ -421,15 +421,15 @@ test.describe('limits that stop an upload', () => {
   test.beforeEach(async ({page}) => { await signedIn(page); });
   const pick = (page: Page, names: string[]) => page.locator('#upload-input').setInputFiles(names.map(n => ({name: n, mimeType: 'text/plain', buffer: Buffer.from('Source. '.repeat(40))})));
 
-  test('10 of 10 documents disables Upload with the reason and offers Upgrade', async ({page}) => {
+  test('10 of 10 documents disables Upload with the reason; Upgrade stays in Settings', async ({page}) => {
     await mockApi(page, {allowance: allowance({documents: {used: 10, limit: 10}})});
     await page.goto('studio.html?space=org');
-    const upload = page.locator('.original-heading-actions [data-upload]');
+    const upload = page.locator('.lx-bar-actions [data-upload]');
     await expect(upload).toHaveAttribute('aria-disabled', 'true');
     await expect(upload).toHaveAttribute('data-exhausted', '');
     await expect(upload).toHaveAttribute('aria-describedby', 'upload-why');
     await expect(page.locator('#upload-why')).toHaveText('You have 10 documents. Delete one to add another, or see Plus (coming soon).');
-    await expect(page.locator('.original-heading-actions').getByRole('button', {name: 'Upgrade'})).toBeVisible();
+    await expect(page.getByRole('button', {name: 'Upgrade'})).toHaveCount(0);   // Upgrade lives in Settings, Billing only (owner, 2026-12-01)
     await expect(page.locator('[data-citely-loader]')).toHaveCount(0);       // the loader no longer covers the page
     await upload.click({force: true});   // aria-disabled keeps the button clickable; Playwright treats it as disabled
     await expect(page.locator('#upload-input')).toHaveCount(0);
@@ -441,7 +441,7 @@ test.describe('limits that stop an upload', () => {
   test('deleting a document re-enables uploads at a full document cap', async ({page}) => {
     const api = await mockApi(page, {allowance: allowance({documents: {used: 10, limit: 10}})});
     await page.goto('studio.html?space=org');
-    const upload = page.locator('.original-heading-actions [data-upload]');
+    const upload = page.locator('.lx-bar-actions [data-upload]');
     await expect(upload).toHaveAttribute('aria-disabled', 'true');
     api.setAllowance(allowance({documents: {used: 9, limit: 10}}));
     await page.locator('[data-file-id="doc2"]').hover();
@@ -494,7 +494,7 @@ test.describe('limits that stop an upload', () => {
 
   test('the free-usage budget pause on a question shows the server words as a quota gate', async ({page}) => {
     await mockApi(page, {allowance: allowance(), queryRefusal: {status: 429, body: refusal('azure_daily_budget',
-      'Free answers are paused to protect the budget. They resume at midnight.', {retry_after_seconds: 3600, resets_at: inHours(1)})}});
+      'Free answers are paused to protect the budget. It resets in 1 h.', {retry_after_seconds: 3600, resets_at: inHours(1)})}});
     await page.goto('studio.html?space=org');
     await openDoc(page);
     await ask(page);
@@ -708,7 +708,7 @@ test.describe('Upgrade feedback', () => {
   test('the Billing tab shows the plan, what it includes, the panel and the same Upgrade', async ({page}) => {
     await mockApi(page, {allowance: allowance()});
     await page.goto('studio.html?space=org');
-    await page.locator('[data-view="settings"]').click();
+    await page.locator('[data-menu="avatar"]').first().click();await page.locator('[data-view="settings"]').first().click();
     await page.locator('[data-settings-tab="Billing"]').click();
     const billing = page.locator('.settings-page .panel');
     await expect(billing).toContainText('Paid plans · Coming soon');

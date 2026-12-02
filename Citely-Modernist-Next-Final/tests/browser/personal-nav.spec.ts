@@ -13,23 +13,19 @@ const open = async (page: Page, width: number) => {
 for (const width of [390, 1440]) {
   test(`the personal sidebar has no Team at ${width}px`, async ({page}) => {
     await open(page, width);
-    await expect(page.locator('.lx-tabs button')).toHaveText([/Overview/, /Library/, /Folders/, /Collections/, /Citations/, /Settings/]);
+    await expect(page.locator('.lx-tabs button')).toHaveText([/Overview/, /Library/, /Folders/, /Collections/, /Citations/]);   // Settings is in the profile menu (decision 8)
     await expect(page.locator('[data-view="team"]')).toHaveCount(0);
   });
 
-  test(`Citations explains what it is for and stays "Soon" at ${width}px`, async ({page}) => {
+  test(`Citations opens the saved-citations workspace, with no Soon badge, at ${width}px`, async ({page}) => {
     await open(page, width);
-    await expect(page.locator('[data-view="citations"]')).toContainText('Soon');
+    await expect(page.locator('[data-view="citations"]')).not.toContainText('Soon');   // decision 1: it is built
     await page.locator('[data-view="citations"]').click();
-    const card = page.locator('.soon-card');
-    await expect(card.locator('.tag')).toHaveText('Soon');
-    await expect(card).toContainText('Citations collects every passage you keep from your documents, with its source and page, in one place. Build a reference list, check a claim against its source, and export it for a report or paper.');
-    await expect(card).toContainText('It is not available yet');
-    await expect(card.locator('button, a')).toHaveCount(1);                                  // only a way back
+    await expect(page.locator('.cites-empty')).toContainText('No kept citations yet');
+    await expect(page.locator('.cites-empty')).toContainText('Keep citations');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-    await card.getByRole('button', {name: 'Back to Overview'}).click();
-    await expect(page.locator('[data-key="view-overview"]')).toBeVisible();
   });
+
 }
 
 test('a saved way back to the old personal Team page lands on Overview', async ({page}) => {

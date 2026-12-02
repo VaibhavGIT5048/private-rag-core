@@ -55,7 +55,7 @@ def _key(owner: str, request: QueryRequest) -> str:
         turns = earlier_context(db.context_turns(request.document_id, owner, request.conversation_id), question)
         context = [turn["id"] for turn in turns]
     model_settings = [os.getenv(name) for name in ("AZURE_OPENAI_MODEL", "OPENAI_CHAT_MODEL", "MAX_CONTEXT_TOKENS")]
-    material = [workspace, owner, request.conversation_id, revisions, question, request.top_k, context, model_settings]
+    material = [workspace, owner, request.conversation_id, revisions, question, request.top_k, context, model_settings, request.mode]
     return "answer:v2:" + hashlib.sha256(json.dumps(material).encode()).hexdigest()
 
 

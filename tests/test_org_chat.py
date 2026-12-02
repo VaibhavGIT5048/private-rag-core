@@ -27,6 +27,7 @@ class DocumentChat(RouteBase):
         self.assertEqual(message["body"], "Read page two.")
         self.assertEqual(message["author_id"], self.editor["id"])
         self.assertEqual(message["author_name"], "Editor Name")
+        self.assertEqual(message["client_message_id"], "message-1")   # the sender matches the live copy to its pending bubble
         self.assertNotIn("email", str(message))
         replay = self.send(self.editor)
         self.assertEqual((replay.status_code, replay.json()), (200, message))

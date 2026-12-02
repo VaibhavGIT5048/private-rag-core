@@ -51,13 +51,13 @@ class AzureSpendTest(test_admin.Base):
                 ], "max_completion_tokens": 200}, "categorize")
         self.create.assert_not_called()
 
-    def test_pilot_upgrades_the_seeded_free_plan_and_keeps_admin_edits(self):
+    def test_startup_sets_the_seeded_free_plan_and_keeps_admin_edits(self):
         user = self.user("pilot@example.org")
         db.update_plan("free", {"credits_per_week": 1700}, "admin", "custom ceiling")
         db.init_db()
         values = entitlements.effective(user["id"])
-        self.assertEqual((values["credits_per_day"], values["credits_per_week"]), (800, 1700))
-        self.assertEqual(allowance.pool_limits("question"), (4000, 800))
+        self.assertEqual((values["credits_per_day"], values["credits_per_week"]), (4000, 1700))     # 4,000 everywhere (2026-12-01); the admin's 1,700 stays
+        self.assertEqual(allowance.pool_limits("question"), (20_000, 10_000))
         self.assertEqual(allowance.pool_limits("upload"), (10, 5))
 
     def test_intentional_spend_pause_preserves_service_readiness(self):

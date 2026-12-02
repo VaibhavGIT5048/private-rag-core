@@ -6,6 +6,7 @@ moves themselves are in APP/db.py; a refused move answers its stable `code` with
 from __future__ import annotations
 
 import time
+import json
 import unicodedata
 from datetime import datetime, timezone
 from typing import Annotated, Literal
@@ -16,7 +17,7 @@ import structlog
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Path, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator, model_validator
 
 from APP import db, org_answers, org_live
 from APP.accounts import authz, avatars, org_exports, org_logos
@@ -25,7 +26,7 @@ from APP.auth import email as mail, email_templates as templates, get_current_us
 from APP.auth.service import session_token
 from APP.ops import metrics, throttle
 from APP.rag.evidence import codepoint_offset
-from APP.schemas import BoundingBox
+from APP.schemas import BoundingBox, PptxAnchor, XlsxAnchor
 
 router = APIRouter(tags=["organizations"])
 log = structlog.get_logger("rag_api")
@@ -88,13 +89,6 @@ class SharedNoteBody(Body):
     expected_revision: int = Field(ge=0, le=2**63 - 1, strict=True)
 
 
-class QuickNoteBody(Body):
-    text: StrictStr = Field(max_length=120, pattern=r"^[^\x00]*$")
-    audience: Literal["everyone", "chosen"]
-    recipients: list[Annotated[StrictStr, Field(max_length=64)]] = Field(default_factory=list, max_length=50)
-    client_id: StrictStr = Field(pattern=r"^[A-Za-z0-9-]{8,64}$")
-
-
 class HighlightBoundingBox(BoundingBox):
     model_config = ConfigDict(allow_inf_nan=False, extra="forbid")
 
@@ -102,11 +96,25 @@ class HighlightBoundingBox(BoundingBox):
 class HighlightBody(Body):
     client_id: StrictStr = Field(pattern=r"^[A-Za-z0-9_-]{8,64}$")
     page_number: int = Field(ge=1)
-    quote: StrictStr = Field(min_length=2, max_length=20_000)
-    page_char_start: int = Field(ge=0)
-    page_char_end: int = Field(ge=0)
+    quote: StrictStr = Field(min_length=1, max_length=20_000)
+    # Text highlights carry page offsets; a spreadsheet cell or slide highlight carries its anchor instead, never both.
+    page_char_start: int | None = Field(default=None, ge=0)
+    page_char_end: int | None = Field(default=None, ge=0)
     extraction_version: StrictStr = Field(min_length=1, max_length=100)
     bounding_boxes: list[HighlightBoundingBox] | None = Field(default=None, max_length=500)
+    anchor: Annotated[XlsxAnchor | PptxAnchor, Field(discriminator="format")] | None = None
+
+    @model_validator(mode="after")
+    def _text_or_anchor(self):
+        offsets = (self.page_char_start is not None, self.page_char_end is not None)
+        if self.anchor is None:
+            if not all(offsets) or len(self.quote) < 2:
+                raise ValueError("A highlight needs page offsets and a quote of at least 2 characters, or an anchor.")
+        elif any(offsets) or self.bounding_boxes:
+            raise ValueError("A cell or slide highlight carries its anchor, not page offsets or boxes.")
+        elif self.anchor.format == "pptx" and (self.anchor.row is None) != (self.anchor.col is None):
+            raise ValueError("A table cell needs both row and col.")
+        return self
 
 
 def refuse(error: db.OrgError) -> JSONResponse:
@@ -313,7 +321,7 @@ def leave_organization(org_id: str = OrgId, current_user=Depends(get_current_use
 def organization_members(org_id: str = OrgId, current_user=Depends(get_current_user)) -> dict:
     owner = authz.authorize(current_user["id"], "manage_members", tenant_id=org_id, record=False).allowed
     out = {"members": [{"id": m["id"], **({"email": m["email"]} if owner else {}), "name": m["name"], "role": ROLE_LABEL[m["role"]],
-                        "joined_at": iso(m["joined_at"])} for m in db.org_members(org_id)]}
+                        "joined_at": iso(m["joined_at"]), "avatar": m["avatar"]} for m in db.org_members(org_id)]}
     if owner:                                                                                              # the owner's extras
         out["invitations"] = [{**i, "created_at": iso(i["created_at"]), "expires_at": iso(i["expires_at"])} for i in db.org_invitations(org_id)]
         out["seats"] = db.org_seats(org_id)
@@ -341,7 +349,8 @@ def remove_member(org_id: str = OrgId, user_id: str = Path(pattern=r"^[^\x00]{1,
 def send_invitation_email(org_id: str, invitation: dict, inviter_email: str) -> bool:
     """Mails the invited person (a fixed subject; the names are escaped in the body). A refusal is logged and counted and the
     invitation stays: the owner sees `emailed: false` and can resend."""
-    name, url = _org_name(org_id), templates.APP_PUBLIC_URL
+    # #86: the workspace, with the invitation marked (/home sends a signed-out person to sign in first).
+    name, url = _org_name(org_id), templates.APP_PUBLIC_URL.rstrip("/") + "/home/?invited=1"
     label = {"editor": "an editor", "reader": "read-only"}[invitation["role"]]
     try:
         mail.send_message(invitation["email"], templates.ORG_INVITATION_SUBJECT,
@@ -465,81 +474,98 @@ def document_live_ticket(request: Request, org_id: str = OrgId, doc_id: str = Do
 
 
 
-# ---- quick notes (P8): any active member of the organization; who may see which note is decided in db._visible_quick_note ----
-NoteId = Annotated[str, Path(pattern=r"^[0-9a-fA-F-]{36}$")]
-
-
-def _quick(note: dict) -> dict:
-    return {**note, "created_at": iso(note["created_at"]), "expires_at": iso(note["expires_at"])}
-
-
-# A note is plain text a teammate reads. Refused, never quietly stripped: control and line-break characters and every invisible
-# format character (direction overrides and isolates among them), except the zero-width joiner and the emoji tag characters that
-# build emoji such as families and flags. A note with nothing visible in it is empty.
-_EMOJI_FORMAT = {0x200D, *range(0xE0020, 0xE0080)}
-
-
-def quick_note_problem(text: str) -> str | None:
-    if any(unicodedata.category(c) in ("Cc", "Zl", "Zp") or (unicodedata.category(c) == "Cf" and ord(c) not in _EMOJI_FORMAT) for c in text):
-        return "Use plain text: hidden or direction-changing characters are not allowed."
-    if not any(not c.isspace() and unicodedata.category(c) not in ("Cf", "Mn") for c in text):
-        return "Write something first."
-    return None
-
-
-@router.get("/orgs/{org_id}/quick-notes", dependencies=[Depends(authorized_org("list_documents"))])
-def quick_notes(org_id: str = OrgId, current_user=Depends(get_current_user)):
-    if (slow := too_fast("120/minute", "org-quick-note-read", current_user["id"])) is not None:   # two tabs polling and on focus stay far below
+# ---- reactions on chat messages (#72): the people who may post may react; a change is published live after it is saved ----
+def _react(org_id: str, doc_id: str, message_id: str, emoji: str, actor: str, on: bool):
+    if emoji not in db.REACTIONS:
+        return JSONResponse(status_code=422, content={"detail": "That reaction is not available.", "code": "bad_reaction"})
+    if (slow := too_fast("60/minute", "org-chat-reaction", actor)) is not None:
         return slow
     try:
-        return {"notes": [_quick(n) for n in db.org_quick_notes(org_id, current_user["id"])]}
+        reactions = db.org_message_react(org_id, doc_id, actor, message_id, emoji, on)
     except db.OrgError as error:
         return refuse(error)
+    org_live.publish_event(org_id, doc_id, {"t": "reactions", "message_id": message_id, "reactions": reactions})
+    return {"message_id": message_id, "reactions": reactions}
 
 
-@router.put("/orgs/{org_id}/quick-notes/mine", dependencies=[Depends(authorized_org("list_documents"))])
-def post_quick_note(body: QuickNoteBody, org_id: str = OrgId, current_user=Depends(get_current_user)):
-    text = body.text.strip()
-    if (problem := quick_note_problem(text)) is not None:
-        return JSONResponse(status_code=422, content={"detail": problem, "code": "empty" if problem.startswith("Write") else "not_plain"})
-    if (slow := too_fast("10/minute", "org-quick-note", current_user["id"])) is not None:
+@router.put("/orgs/{org_id}/documents/{doc_id}/chat/messages/{message_id}/reactions/{emoji}", dependencies=[Depends(authorized_org("chat_post"))])
+def add_chat_reaction(emoji: Annotated[str, Path(max_length=32)], org_id: str = OrgId, doc_id: str = DocId,
+                      message_id: str = Path(pattern=r"^[^\x00]{1,64}$"), current_user=Depends(get_current_user)):
+    return _react(org_id, doc_id, message_id, emoji, current_user["id"], True)
+
+
+@router.delete("/orgs/{org_id}/documents/{doc_id}/chat/messages/{message_id}/reactions/{emoji}", dependencies=[Depends(authorized_org("chat_post"))])
+def remove_chat_reaction(emoji: Annotated[str, Path(max_length=32)], org_id: str = OrgId, doc_id: str = DocId,
+                         message_id: str = Path(pattern=r"^[^\x00]{1,64}$"), current_user=Depends(get_current_user)):
+    return _react(org_id, doc_id, message_id, emoji, current_user["id"], False)
+
+
+# ---- kept citations and reference details (#66): private to the member; the people who read the chat ----
+class KeepCitationsBody(Body):
+    message_id: StrictStr = Field(min_length=1, max_length=64, pattern=r"^[^\x00]*$")
+    sources: list[Annotated[int, Field(ge=1, le=50, strict=True)]] = Field(min_length=1, max_length=50)
+
+
+class ReferenceBody(Body):
+    title: StrictStr = Field(max_length=1000, pattern=r"^[^\x00]*$")
+    authors: StrictStr = Field(max_length=1000, pattern=r"^[^\x00]*$")
+    year: StrictStr = Field(max_length=40, pattern=r"^[^\x00]*$")
+    publisher: StrictStr = Field(max_length=1000, pattern=r"^[^\x00]*$")
+    url: StrictStr = Field(max_length=2000, pattern=r"^[^\x00]*$")
+    expected_revision: int = Field(ge=0, le=2**62, strict=True)
+
+
+def _kept(row) -> dict:
+    return {**{k: row[k] for k in ("id", "document_id", "kind", "citation_id", "page_number", "quote", "page_char_start", "page_char_end", "extraction_version")},
+            "anchor": json.loads(row["anchor"]) if row["anchor"] else None, "created_at": iso(row["created_at"])}
+
+
+@router.post("/orgs/{org_id}/documents/{doc_id}/citations", dependencies=[Depends(authorized_org("chat_post"))])
+def keep_citations(body: KeepCitationsBody, org_id: str = OrgId, doc_id: str = DocId, current_user=Depends(get_current_user)):
+    if (slow := too_fast("30/minute", "org-keep-citations", current_user["id"])) is not None:
         return slow
     try:
-        return {"note": _quick(db.org_quick_post(org_id, current_user["id"], body.client_id, text, body.audience, body.recipients))}
+        added, already = db.org_keep_citations(org_id, doc_id, current_user["id"], body.message_id, body.sources)
     except db.OrgError as error:
+        if error.code == "bad_source":
+            return JSONResponse(status_code=422, content={"detail": str(error), "code": error.code})
         return refuse(error)
+    return {"added": added, "already": already}
 
 
-@router.delete("/orgs/{org_id}/quick-notes/{note_id}", dependencies=[Depends(authorized_org("list_documents"))])
-def delete_quick_note(note_id: NoteId, org_id: str = OrgId, current_user=Depends(get_current_user)):
-    if (slow := too_fast("20/minute", "org-quick-note-delete", current_user["id"])) is not None:
-        return slow
-    try:
-        db.org_quick_delete(org_id, current_user["id"], note_id)
-    except db.OrgError as error:
-        return refuse(error)
+@router.get("/orgs/{org_id}/citations", dependencies=[Depends(authorized_org("chat_read"))])
+def kept_citations(org_id: str = OrgId, current_user=Depends(get_current_user)):
+    return {"citations": [_kept(row) for row in db.org_kept_citations(org_id, current_user["id"])]}
+
+
+@router.delete("/orgs/{org_id}/citations/{citation_row}", dependencies=[Depends(authorized_org("chat_read"))])
+def drop_kept_citation(org_id: str = OrgId, citation_row: str = Path(pattern=r"^[^\x00]{1,64}$"), current_user=Depends(get_current_user)):
+    if not db.org_drop_kept_citation(org_id, current_user["id"], citation_row):
+        return JSONResponse(status_code=404, content={"detail": "Not found"})
     return {"deleted": True}
 
 
-def _react(org_id: str, note_id: str, emoji: str, actor: str, on: bool):
-    if emoji not in db.QUICK_REACTIONS:
-        return JSONResponse(status_code=422, content={"detail": "That reaction is not available.", "code": "bad_reaction"})
-    if (slow := too_fast("60/minute", "org-quick-reaction", actor)) is not None:
+@router.get("/orgs/{org_id}/documents/{doc_id}/reference", dependencies=[Depends(authorized_org("chat_read"))])
+def read_reference(org_id: str = OrgId, doc_id: str = DocId, current_user=Depends(get_current_user)):
+    with db.as_tenant(org_id, current_user["id"]):
+        if db.get_document(doc_id, current_user["id"]) is None:
+            return JSONResponse(status_code=404, content={"detail": "Not found"})
+        value, revision = db.read_state(current_user["id"], "bib:" + doc_id)
+    return {"reference": json.loads(value) if value else {}, "revision": revision}
+
+
+@router.put("/orgs/{org_id}/documents/{doc_id}/reference", dependencies=[Depends(authorized_org("chat_read"))])
+def save_reference(body: ReferenceBody, org_id: str = OrgId, doc_id: str = DocId, current_user=Depends(get_current_user)):
+    if (slow := too_fast("30/minute", "org-reference", current_user["id"])) is not None:
         return slow
-    try:
-        return {"reactions": db.org_quick_react(org_id, actor, note_id, emoji, on)}
-    except db.OrgError as error:
-        return refuse(error)
-
-
-@router.put("/orgs/{org_id}/quick-notes/{note_id}/reactions/{emoji}", dependencies=[Depends(authorized_org("list_documents"))])
-def add_quick_reaction(note_id: NoteId, emoji: Annotated[str, Path(max_length=32)], org_id: str = OrgId, current_user=Depends(get_current_user)):
-    return _react(org_id, note_id, emoji, current_user["id"], True)
-
-
-@router.delete("/orgs/{org_id}/quick-notes/{note_id}/reactions/{emoji}", dependencies=[Depends(authorized_org("list_documents"))])
-def remove_quick_reaction(note_id: NoteId, emoji: Annotated[str, Path(max_length=32)], org_id: str = OrgId, current_user=Depends(get_current_user)):
-    return _react(org_id, note_id, emoji, current_user["id"], False)
+    value = {k: v for k, v in body.model_dump().items() if k != "expected_revision"}
+    with db.as_tenant(org_id, current_user["id"]):
+        if db.get_document(doc_id, current_user["id"]) is None:
+            return JSONResponse(status_code=404, content={"detail": "Not found"})
+        revision = db.write_state(current_user["id"], "bib:" + doc_id, json.dumps(value), body.expected_revision)
+    if revision is None:
+        return JSONResponse(status_code=409, content={"detail": "These details were changed somewhere else. Reload and try again.", "code": "revision_conflict"})
+    return {"reference": value, "revision": revision}
 
 
 @router.get("/orgs/{org_id}/documents/{doc_id}/highlights", dependencies=[Depends(authorized_org("read_document"))])
@@ -564,12 +590,21 @@ def add_document_highlight(body: HighlightBody, request: Request, org_id: str = 
     page = next((p for p in pages if p["page"] == body.page_number), None)
     if page is None or page["extraction_version"] != body.extraction_version:
         raise HTTPException(409, "The document extraction changed. Reload the page before highlighting.")
-    start = codepoint_offset(page["text"], body.page_char_start)
-    end = codepoint_offset(page["text"], body.page_char_end)
-    if start is None or end is None or start >= end or page["text"][start:end] != body.quote:
-        raise HTTPException(422, "Highlight range and quote must match the exact page text (UTF-16 offsets).")
+    selection = body.model_dump(exclude={"client_id"})
+    if body.anchor is None:
+        start = codepoint_offset(page["text"], body.page_char_start)
+        end = codepoint_offset(page["text"], body.page_char_end)
+        if start is None or end is None or start >= end or page["text"][start:end] != body.quote:
+            raise HTTPException(422, "Highlight range and quote must match the exact page text (UTF-16 offsets).")
+        del selection["anchor"]
+    else:
+        position = body.anchor.sheet_index if body.anchor.format == "xlsx" else body.anchor.slide_index
+        if body.page_number != position + 1:
+            raise HTTPException(422, "page_number must be the anchor's sheet or slide position + 1")
+        selection = {k: v for k, v in selection.items() if k not in ("page_char_start", "page_char_end", "bounding_boxes")}
+        selection["anchor"] = body.anchor.model_dump(exclude_none=True)
     try:
-        highlight, created = db.org_add_highlight(org_id, doc_id, actor, body.client_id, body.model_dump(exclude={"client_id"}))
+        highlight, created = db.org_add_highlight(org_id, doc_id, actor, body.client_id, selection)
     except db.OrgError as error:
         return refuse(error)
     if created:

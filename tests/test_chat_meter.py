@@ -247,3 +247,24 @@ class TheProviderRemembersARejectedParameter(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ACallWithATimeLimit(unittest.TestCase):
+    """Epic 04 T4.1.6, finding 4: a whole-document run gives each model call the time it has left. The call must stop then, and
+    the client must not quietly try it again (that would run past the limit and bill twice)."""
+    def test_a_timeout_reaches_the_client_once_with_no_retries_and_is_not_sent_to_the_model(self):
+        p = provider(response("ok", usage(10, 2)))
+        seen = []
+
+        def with_options(**options):
+            seen.append(options)
+            return p._client
+        p._client.with_options = with_options
+        self.assertEqual(p.complete_messages(MESSAGES, timeout=7.5), "ok")
+        self.assertEqual(seen, [{"timeout": 7.5, "max_retries": 0}])
+        self.assertNotIn("timeout", p._client.calls[0])
+
+    def test_without_a_timeout_the_client_is_used_as_configured(self):
+        p = provider(response("ok", usage(10, 2)))
+        p._client.with_options = lambda **o: self.fail("no per-call options without a timeout")
+        self.assertEqual(p.complete_messages(MESSAGES), "ok")

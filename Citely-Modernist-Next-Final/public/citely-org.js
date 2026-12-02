@@ -44,7 +44,7 @@ function orgLoadLibrary(options){
   ui.catalogReads=next;
   return next;
 }
-async function orgFetchLibrary(id,ui,{loading=true}={}){
+async function orgFetchLibrary(id,ui,{loading=true,background=false}={}){
   const {signal}=ui.controller;
   if(loading)ORG.libState='loading';
   try{
@@ -69,6 +69,7 @@ async function orgFetchLibrary(id,ui,{loading=true}={}){
   }catch(e){
     if(ORG.ui!==ui)return false;
     if(await orgGone(e))return false;
+    if(background&&ORG.lib)return false;   // a live re-read that fails keeps the library on screen
     ORG.libState='failed';
     return false;
   }
@@ -78,10 +79,11 @@ async function orgLoadAllow(){
   try{const allowance=await window.CitelyAPI.allowance(id,ui?.controller.signal);if(ORG.ui===ui)ORG.allow=allowance}
   catch{if(ORG.ui===ui)ORG.allow=null}
 }
-async function orgLoadMembers(){
-  ORG.memState='loading';
+// A background re-read (#73) keeps the last good list when it fails; only a first read with nothing to show says it failed.
+async function orgLoadMembers({background=false}={}){
+  if(!background)ORG.memState='loading';
   try{ORG.members=await orgRead(()=>orgApi().members(ORG.id));ORG.memState='ready'}
-  catch(e){if(await orgGone(e))return;ORG.memState='failed'}
+  catch(e){if(await orgGone(e))return;if(!(background&&ORG.members))ORG.memState='failed'}
 }
 // A 404 on an organization route means it is closed or this person was removed: back to Personal, with the reason.
 async function orgGone(e){
@@ -103,10 +105,18 @@ async function orgEnter(id){
 const orgShown=()=>{if(ORG.list.length||ORG.invites.length||ORG.failed)render()};
 async function orgBoot(){
   if(!window.CitelyAPI.orgs)return;
+  orgStartLive();
   await orgLoad();
   const want=new URLSearchParams(location.search).get('org');
   if(!want)return;
-  if(ORG.list.some(o=>o.id===want))await orgEnter(want);
+  if(ORG.list.some(o=>o.id===want)){
+    await orgEnter(want);
+    if(ORG.id!==want||orgSuspended())return;
+    restoreLibraryLocation();
+    if(ORG.ui.view==='team')selectLibraryView('team');
+    const file=params.get('file');
+    if(file)await orgOpen(file); // orgOpen also verifies current workspace membership of the file.
+  }
   else if(!ORG.failed){orgSetUrl(null);toast('That organization is no longer available to you.')}
 }
 // A page change the person asked for: the Citely loader over the work, the new page drawn behind it, then the loader lifts.
@@ -146,7 +156,8 @@ function orgMainHTML(){
   if(ORG.reading)return orgReaderHTML();
   if(view==='team')return orgTeamHTML();
   if(view==='settings')return orgSettingsHTML();
-  if(view==='citations')return comingSoonHTML(view);
+  // #66 kept citations come from the group chat, which editors and the owner use
+  if(view==='citations')return curOrg().role==='reader'?'<div class="cites"><div class="cites-empty"><h3>No citations here</h3><p>Kept citations come from the group chat, which editors and the owner use.</p></div></div>':citationsPageHTML();
   if(ORG.libState==='failed')return `<section class="org-page" data-org-page="library"><div class="org-failed" role="alert"><p>The library could not be loaded.</p><button class="button" data-org-retry>Try again</button></div></section>`;
   if(ORG.libState==='loading')return '<p class="org-muted" role="status">Loading library…</p>';
   const page=view==='home'?'library':view;
@@ -168,14 +179,16 @@ function orgUploadHTML(){
     :`<button class="btn primary" type="button" data-org-upload>${RD.ico('upload')}Upload files</button>`;
 }
 function orgDeleteLock(d){return orgKit().deleteLock(orgCan('delete_document'),d,directory[0].id)}
-function orgRowsHTML(withViewed){
-  const k=orgKit(),owner=orgIsOwner(),viewed=withViewed&&owner;
-  const head=`<div class="org-row org-head" role="row"><span>File</span><span>Uploaded by</span><span>Added</span><span>Status</span>${viewed?'<span>Last viewed (only you see this)</span>':''}<span></span></div>`;
-  const up=orgUploads().map(u=>`<div class="org-row uploading${u.status==='Failed'?' failed':''}" style="--i:0"><span class="org-file"><span class="org-name">${esc(u.name)}</span></span><span class="org-by">You</span><span></span><span class="status">${u.status==='Failed'?esc(u.uploadError||'Failed'):'Reading'}</span>${viewed?'<span></span>':''}<span></span></div>`).join('');
-  const rows=(ORG.lib||[]).map((d,i)=>{
-    const lock=orgDeleteLock(d),by=d.uploaded_by||{};
-    return `<div class="org-row" data-doc-id="${esc(d.id)}" style="--i:${i+1}"><span class="org-file">${orgAvatar(by)}<button class="text-button org-name" data-org-open="${esc(d.id)}">${esc(d.filename)}</button></span><span class="org-by">${by.former?'Former member':orgPersonHTML(by.name,by.email)}</span><span class="org-date">${esc(orgDate(d.ingested_at))}</span><span class="status">Ready</span>${viewed?`<span class="org-viewed">${esc(k.viewedText(d.last_viewed_at,d.last_viewer_name||d.last_viewer))}</span>`:''}<span class="org-act">${lock.allowed?`<button class="text-button danger" data-org-delete="${esc(d.id)}" aria-label="Delete ${esc(d.filename)}">${ico('trash')}Delete</button>`:`<span class="row-lock">${ico('lock')}<span>${esc(lock.reason)}</span></span>`}</span></div>`}).join('');
-  return head+up+rows;
+function orgDocumentRows(){
+  const uploading=orgUploads().map(u=>`<tr class="org-row uploading"><td colspan="3">${esc(u.name)}</td><td colspan="2">${u.status==='Failed'?esc(u.uploadError||'Failed'):'Reading'}</td></tr>`).join('');
+  return uploading+(ORG.lib||[]).map(d=>{
+    const lock=orgDeleteLock(d),by=d.uploaded_by||{},[type,color]=kindOf(d.filename);
+    return `<tr class="org-row" data-doc-id="${esc(d.id)}">
+      <td class="org-file"><span class="ext" style="background:${color}">${esc(type)}</span><button type="button" class="text-button org-name" data-org-open="${esc(d.id)}">${esc(d.filename)}</button></td>
+      <td class="org-by">${by.former?'Former member':orgPersonHTML(by.name,by.email)}</td>
+      <td class="org-date">${esc(orgDate(d.ingested_at))}</td><td><span class="tag">Ready</span></td>
+      <td class="org-act">${lock.allowed?`<button type="button" class="btn sm danger" data-org-delete="${esc(d.id)}" aria-label="Delete ${esc(d.filename)}">${RD.ico('trash','i i-sm')}Delete</button>`:`<span class="row-lock">${RD.ico('lock','i i-sm')}${esc(lock.reason)}</span>`}</td></tr>`;
+  }).join('');
 }
 function orgArrangeAttrs(){
   return ORG.active&&!orgCan('organize').allowed?'disabled aria-describedby="org-organize-why"':'';
@@ -210,11 +223,11 @@ function orgQuestionUsageHTML(rowClass){
       return value?`<div class="${rowClass}"><span>${label} ${period}</span> <strong>${value}</strong></div>`:'';
     })).join('');
 }
-function orgLibraryHeading(title){
+// The library's facts as quiet text in its results line (#57): documents against the limit, your role, and the delete rule.
+function orgFactsHTML(){
   const o=curOrg(),del=orgCan('delete_document'),n=(ORG.lib||[]).length,lim=orgLimit('documents');
   const note=del.allowed?(del.reason||'You can delete any file.'):(del.reason||'');
-  return workspaceHeading(title||o.name+' library','ORGANIZATION',`Everyone here can read these files. ${esc(note)} Asking and the group chat come next.`)+
-  `<div class="org-intro"><div class="facts org-chips"><span class="org-chip">${RD.ico('doc','i i-sm')}${lim?`${n} of ${lim} documents`:`${n} ${n===1?'document':'documents'}`}</span><span class="org-chip owner">${RD.ico(orgIsOwner()?'shield':'users','i i-sm')}${orgIsOwner()?'You are the owner':esc(orgKit().roleWord(o.role))}</span></div>${orgNameAskHTML()}</div>`;   // one block: the library's grid gives each child its own row
+  return `<span class="org-chip">${lim?`${n} of ${lim} documents`:`${n} ${n===1?'document':'documents'}`}</span><span class="org-chip owner">${orgIsOwner()?'You are the owner':esc(orgKit().roleWord(o.role))}</span>${note?`<small class="ws-lede">${esc(note)}</small>`:''}`;
 }
 function orgEmptyHTML(){
   return `<div class="empty lx-empty org-empty"><span class="eglyph">${RD.ico('doc')}</span><h3>No documents yet</h3><p>${orgCan('upload').allowed?'Upload the first file to share it with everyone here.':'Nothing has been uploaded yet.'}</p>${orgUploadBlock()?'':'<button class="btn primary" data-org-upload>Upload files</button>'}</div>`;
@@ -222,7 +235,7 @@ function orgEmptyHTML(){
 function orgReaderHTML(){
   const d=(ORG.lib||[]).find(x=>x.id===ORG.reading);
   const text=ORG.readText==null?'<p class="org-reading">Opening…</p>':ORG.readText.failed?`<p class="form-error" role="alert">${esc(ORG.readText.failed)}</p>`:ORG.readText.pages.map(p=>`<section class="org-pg"><h3>Page ${esc(p.page)}</h3><p>${esc(p.text)}</p></section>`).join('');
-  return `<section class="org-page" data-org-page="file"><header class="original-workspace-heading"><div><button class="text-button desk-back-home" data-org-back>${ico('back')}Back to library</button><h1>${esc(d?.filename||'File')}</h1><p class="org-no-ask">Asking and the group chat come next. For now you can read this file.</p></div></header><div class="org-panel org-reader"><div id="paper-viewport" tabindex="0" aria-label="${esc(d?.filename||'File')}">${text}</div></div></section>`;
+  return `<section class="org-page" data-org-page="file"><header class="original-workspace-heading"><div><button class="text-button desk-back-home" data-org-back>${ico('back')}Back to library</button><h1>${esc(d?.filename||'File')}</h1><p class="org-no-ask">Use the group chat beside this document to ask @citely or read notes.</p></div></header><div class="org-panel org-reader"><div id="paper-viewport" tabindex="0" aria-label="${esc(d?.filename||'File')}">${text}</div></div></section>`;
 }
 
 // ---- settings ----
@@ -230,7 +243,7 @@ function orgSettingsHTML(){
   const views=[['general','General'],['profile','Profile'],['documents','Documents'],['limits','Limits']];
   const page={general:orgGeneralHTML,profile:orgProfileHTML,documents:orgDocumentsHTML,limits:orgLimitsHTML}[ORG.view]();
   const lede={general:'Name, icon, limits and deletion.',profile:'Your profile is the same in every organization.',documents:'Every file in this organization.',limits:'What this organization can hold and ask.'}[ORG.view];
-  return `<div class="original-content"><header class="whead"><div><span class="eyebrow">ORGANIZATION</span><h1>Settings</h1><p>${lede}</p></div></header><div class="set-grid" style="padding:0;background:transparent"><nav class="set-nav" aria-label="Organization settings">${views.map(([v,n])=>`<button data-org-view="${v}" class="${ORG.view===v?'active':''}" ${ORG.view===v?'aria-current="page"':''}>${n}</button>`).join('')}</nav><div class="set-main"><section class="org-page" data-org-page="${ORG.view}">${page}</section></div></div></div>`;
+  return `<div class="original-content settings-page"><header class="whead"><div><span class="eyebrow">ORGANIZATION</span><h1>Settings</h1><p>${lede}</p></div></header><div class="set-grid" style="padding:0;background:transparent"><nav class="set-nav" aria-label="Organization settings">${views.map(([v,n])=>`<button data-org-view="${v}" class="${ORG.view===v?'active':''}" ${ORG.view===v?'aria-current="page"':''}>${n}</button>`).join('')}</nav><div class="set-main"><section class="org-page" data-org-page="${ORG.view}">${page}</section></div></div></div>`;
 }
 function orgLimitsListHTML(){
   const a=ORG.allow;if(!a)return `<p class="org-muted">The limits could not be read right now.</p>`;
@@ -263,8 +276,8 @@ function orgProfileHTML(){
   const me=directory[0];
   return `<div class="card"><h4>Avatar</h4>${RDAV.pickerHTML(catalog.profile?.avatar,me.name)}</div><div class="card"><form id="org-profile-form" class="field" novalidate><h4>Your name</h4><p>The same name everywhere in Citely.</p><div class="inline org-inline"><div class="input"><input id="org-profile-name" maxlength="60" autocomplete="name" aria-label="Your name" placeholder="Shown to the people in your organization" value="${esc(me.hasName?me.name:'')}"></div><button class="btn primary" type="submit">Save name</button></div><p class="form-error" id="org-profile-error" role="alert"></p><h4 style="margin-top:6px">Email</h4><div class="inline"><div class="input" style="background:var(--hover)"><input id="org-profile-email" value="${esc(me.email)}" disabled aria-label="Email" aria-describedby="org-profile-email-why"></div><span class="ro" id="org-profile-email-why">${RD.ico('lock','i i-sm')}Comes from how you sign in</span></div></form></div>`;
 }
-function orgDocumentsHTML(){return `<h2>Documents</h2>${(ORG.lib||[]).length?`<div class="org-panel"><div class="org-table" data-cols="5" role="table">${orgRowsHTML(false)}</div></div>`:'<p class="org-muted">No documents yet.</p>'}`}
-function orgLimitsHTML(){return `<h2>Limits</h2>${orgLimitsListHTML()}<p class="org-muted">Questions inside an organization come with the shared workspace. Until then, asking happens in your own workspace, and files here cost nothing from your own allowance.</p>`}
+function orgDocumentsHTML(){return `<h2 id="org-documents-title">Documents</h2>${(ORG.lib||[]).length||orgUploads().length?`<div class="panel org-documents"><table aria-labelledby="org-documents-title"><thead><tr class="org-head"><th scope="col">File</th><th scope="col">Uploaded by</th><th scope="col">Added</th><th scope="col">Status</th><th scope="col" aria-label="Actions"></th></tr></thead><tbody>${orgDocumentRows()}</tbody></table></div>`:'<p class="org-muted">No documents yet.</p>'}`}
+function orgLimitsHTML(){return `<h2>Limits</h2>${orgLimitsListHTML()}<p class="org-muted">Questions inside an organization come with the shared workspace. Asking @citely in a group chat counts toward your own question allowance and the organization’s shared limits, while files here cost nothing from your own allowance.</p>`}
 // ---- the Team page (P7) ----
 // What the server answers is all it draws: email addresses arrive only for the owner.
 const orgPersonName=x=>x.name||x.email||'Unnamed member';
@@ -289,39 +302,67 @@ function orgRoleControl(x,owner){
   if(!owner&&x.role!=='owner')return `<span class="tag grey mem-role">${x.role==='editor'?'Editor':'Read-only'}</span>`;
   return x.role==='owner'?'<span class="tag grey org-chip">Owner</span>':`<select class="rolesel" data-role-of="${esc(x.id)}" aria-label="Role of ${esc(orgPersonName(x))}"><option value="editor" ${x.role==='editor'?'selected':''}>Editor</option><option value="reader" ${x.role!=='editor'?'selected':''}>Read-only</option></select>`;
 }
+// A member's picture (#78): the avatar they saved, else initials on their colour.
+function orgMemberAv(x,size=''){
+  const px={lg:36,xl:112}[size]||28;
+  if(x.avatar&&!x.avatar.initials&&RDAV.valid(x.avatar))return `<span class="av pic ${size}" aria-hidden="true">${RDAV.avatarHTML(x.avatar,px,orgPersonName(x))}</span>`;
+  return size==='xl'?`<span class="av pic xl" aria-hidden="true">${RDAV.avatarHTML(null,px,orgPersonName(x))}</span>`:RD.personAv(orgKit().colourOf(x.id),orgKit().initialsOf(orgPersonName(x)),size);
+}
+// Team (#80-#85): no hero, the crumb is the title. One quick-action bar like the Library's: member search, places left, cards or
+// list, and Invite members (+). The search and the layout are screen state only; the members are the server's.
 function orgTeamHTML(){
-  const m=ORG.members,owner=orgIsOwner(),me=directory[0].id,k=orgKit();
-  const page=body=>`<div class="original-content"><header class="whead"><div><span class="eyebrow">ORGANIZATION</span><h1>Team</h1><p>${esc(curOrg().name)}’s members.</p></div></header><section class="org-page team-page" data-org-page="members">${body}</section></div>`;
+  const m=ORG.members,owner=orgIsOwner(),me=directory[0].id,k=orgKit(),ui=ORG.teamUI||={query:'',layout:'cards'};
+  const page=body=>`<div class="original-content"><section class="org-page team-page" data-org-page="members">${body}</section></div>`;
   if(ORG.memState==='failed')return page('<div class="card"><div class="org-failed" role="alert"><p>The members could not be loaded.</p><button class="btn" data-org-members-retry>Try again</button></div></div>');
   if(!m)return page('<div class="card"><p class="org-reading" role="status">Loading…</p></div>');
-  const invitations=m.invitations||[],count=(n,one)=>`${n} ${one}${n===1?'':'s'}`;
+  const invitations=m.invitations||[],count=(n,one)=>`${n} ${one}${n===1?'':'s'}`,q=ui.query.trim().toLowerCase(),hit=(...xs)=>!q||xs.some(x=>(x||'').toLowerCase().includes(q));
   // A card rises in the first time it is drawn on this visit (a new member, an accepted invitation), never again on a redraw.
   const seen=ORG.teamSeen||=new Set(),arrives=key=>seen.has(key)?'':(seen.add(key),' enter');
-  const people=m.members.map((x,i)=>{
+  const shownMembers=m.members.filter(x=>hit(orgPersonName(x),x.email)),shownInvs=invitations.filter(v=>hit(v.email));
+  const people=shownMembers.map((x,i)=>{
     const you=x.id===me,shown=orgPersonName(x);
-    return `<article class="mem-card mem-row${arrives('m'+x.id)}" data-member="${esc(x.id)}" style="--i:${i}">${RD.personAv(k.colourOf(x.id),k.initialsOf(shown))}<div class="t mem-who"><strong>${esc(shown)}${you?' (you)':''}</strong>${x.name&&x.email?`<small>${esc(x.email)}</small>`:''}<small>Joined ${esc(orgDate(x.joined_at))}</small></div>${OrgNotes.slotHTML(x.id)}<div class="mem-acts">${orgRoleControl(x,owner)}<button class="btn sm ghost" type="button" data-person="${esc(x.id)}" aria-label="Details of ${esc(shown)}">Details</button>${owner&&x.role!=='owner'?`<button class="btn sm danger" data-remove-member="${esc(x.id)}">Remove</button>`:''}</div></article>`}).join('');
-  const invs=invitations.map((v,j)=>`<article class="mem-card mem-row pending${arrives('i'+v.id)}" data-invitation="${esc(v.id)}" style="--i:${m.members.length+j}"><span class="av former">…</span><div class="t"><strong>${esc(v.email)}</strong><small>Invited as ${v.role==='editor'?'editor':'read-only'} · ${esc(k.expiresText(v.expires_at))}</small></div><div class="mem-acts"><span class="tag amber">Pending</span><button class="btn sm ghost" data-resend="${esc(v.id)}">${RD.ico('refresh')}Send again</button><button class="btn sm danger" data-revoke="${esc(v.id)}">Revoke</button></div></article>`).join('');
-  let top='',form='';
-  if(owner&&m.seats){
-    const s=m.seats;
-    top=`<div class="card"><h4>Places</h4><p class="seat-line">${s.used} of ${s.limit} places used</p><div class="seats seat-bar" aria-hidden="true">${k.seatCells(s).map(c=>`<i class="${c==='member'?'m member':c==='held'?'h held':c}"></i>`).join('')}</div></div>`;
-    form=s.used>=s.limit?`<div class="notice">${RD.ico('info')}<div class="org-invite-full">All ${s.limit} places are in use (${s.members} ${s.members===1?'member':'members'}, ${s.invitations} ${s.invitations===1?'invitation':'invitations'}). Revoke an invitation or remove someone to invite again.</div></div>`
-      :`<div class="card"><h4>Invite by email</h4><form id="org-invite-form" class="field" novalidate><div class="inline org-inline"><div class="input"><input id="org-invite-email" type="email" autocomplete="off" aria-label="Email to invite" placeholder="name@example.com" ${ORG.inviteMsg?'aria-invalid="true" aria-describedby="org-invite-msg"':''}></div><select class="rolesel" id="org-invite-role" aria-label="Role" style="height:var(--h-md)"><option value="editor">Editor</option><option value="reader">Read-only</option></select><button class="btn primary" type="submit">${RD.ico('send')}Send invitation</button></div><p class="form-error" id="org-invite-msg" role="alert">${esc(ORG.inviteMsg||'')}</p></form></div>`;
-  }
+    return `<article class="mem-card mem-row${arrives('m'+x.id)}" data-member="${esc(x.id)}" style="--i:${i}">${orgMemberAv(x)}<div class="t mem-who"><strong>${esc(shown)}${you?' (you)':''}</strong>${x.name&&x.email?`<small>${esc(x.email)}</small>`:''}<small>Joined ${esc(orgDate(x.joined_at))}</small></div><div class="mem-acts">${orgRoleControl(x,owner)}<button class="btn sm ghost" type="button" data-person="${esc(x.id)}" aria-label="Details of ${esc(shown)}">Details</button>${owner&&x.role!=='owner'?`<button class="btn sm danger" data-remove-member="${esc(x.id)}">Remove</button>`:''}</div></article>`}).join('');
+  const invs=shownInvs.map((v,j)=>`<article class="mem-card mem-row pending${arrives('i'+v.id)}" data-invitation="${esc(v.id)}" style="--i:${shownMembers.length+j}"><span class="av former">…</span><div class="t"><strong>${esc(v.email)}</strong><small>Invited as ${v.role==='editor'?'editor':'read-only'} · ${esc(k.expiresText(v.expires_at))}</small></div><div class="mem-acts"><span class="tag amber">Pending</span><button class="btn sm ghost" data-resend="${esc(v.id)}">${RD.ico('refresh')}Send again</button><button class="btn sm danger" data-revoke="${esc(v.id)}">Revoke</button></div></article>`).join('');
+  const s=owner?m.seats:null,left=s?Math.max(0,s.limit-s.used):0;
+  const layoutBtn=(v,icon,label)=>`<button type="button" data-team-layout="${v}" aria-pressed="${ui.layout===v}" aria-label="${label}" title="${label}">${RD.ico(icon,'i i-sm')}</button>`;
+  const bar=`<div class="team-bar" role="toolbar" aria-label="Members"><label class="search team-search">${RD.ico('search')}<input id="team-search" type="search" value="${esc(ui.query)}" placeholder="Search members" aria-label="Search members" autocomplete="off"></label>${s?`<span class="team-left" title="${s.used} of ${s.limit} places used (${count(s.members,'member')}, ${count(s.invitations,'invitation')})">${left} of ${s.limit} places left</span>`:''}<div class="seg team-layout" role="group" aria-label="Show members as">${layoutBtn('cards','grid','Cards')}${layoutBtn('list','list','List')}</div>${owner?`<button type="button" class="btn primary" data-invite-open ${left?'':'disabled aria-describedby="team-full"'}>${RD.ico('plus')}Invite members</button>`:''}</div>`;
+  const full=s&&!left?`<p class="team-full" id="team-full">${RD.ico('info','i i-sm')}All ${s.limit} places are in use. Revoke an invitation or remove someone to invite again.</p>`:'';
   const mine=m.members.find(x=>x.id===me)?.role||(owner?'owner':'reader');
   const alone=owner&&m.members.length===1&&!invitations.length?'<p class="team-alone">It is only you so far. Invite someone to work together.</p>':'';
-  return page(`<p class="team-counts">${count(m.members.length,'member')}${owner&&invitations.length?` · ${count(invitations.length,'invitation')} pending`:''}</p><p class="team-role">${ORG_ROLE_NOTE[mine]||ORG_ROLE_NOTE.reader}</p>${orgNameAskHTML()}${OrgNotes.composeHTML()}${top}${form}${alone}<div class="team-grid org-members">${people}${invs}</div>${owner?'':`<div class="org-leave"><button class="btn danger" data-org-leave>${RD.ico('trash')}Leave organization</button></div>`}`);
+  const none=q&&!shownMembers.length&&!shownInvs.length?`<p class="pop-empty team-none">No member matches “${esc(ui.query)}”.</p>`:'';
+  return page(`${orgNameAskHTML()}${bar}${full}<p class="team-counts">${count(m.members.length,'member')}${owner&&invitations.length?` · ${count(invitations.length,'invitation')} pending`:''} · <span class="team-role">${ORG_ROLE_NOTE[mine]||ORG_ROLE_NOTE.reader}</span></p>${alone}${none}<div class="team-grid org-members${ui.layout==='list'?' as-list':''}">${people}${invs}</div>${owner?'':`<div class="org-leave"><button class="btn danger" data-org-leave>${RD.ico('trash')}Leave organization</button></div>`}`);
+}
+// Invite members (#84): the form that used to sit on the page, in a dialog opened from the bar.
+function orgInviteModal(){
+  orgModal('Invite members',`<div class="rd"><form id="org-invite-form" class="field" novalidate><p class="modal-description">They get an email and appear here as pending. An invitation holds a place for 7 days.</p><div class="inline org-inline"><div class="input"><input id="org-invite-email" type="email" autocomplete="off" aria-label="Email to invite" placeholder="name@example.com" aria-describedby="org-invite-msg"></div><select class="rolesel" id="org-invite-role" aria-label="Role"><option value="editor">Editor</option><option value="reader">Read-only</option></select></div><p class="form-error" id="org-invite-msg" role="alert"></p><div class="leave-acts"><button type="button" class="btn" data-close>Cancel</button><button type="submit" class="btn primary">${RD.ico('send')}Send invitation</button></div></form></div>`);
+  $('#org-invite-email')?.focus();
+  $('#modal [data-close]')?.addEventListener('click',()=>$('#modal').close());
+  $('#org-invite-form').onsubmit=e=>{e.preventDefault();
+    const email=$('#org-invite-email').value.trim(),role=$('#org-invite-role').value,msg=$('#org-invite-msg');msg.textContent='';
+    if(!email){msg.textContent='Enter an email address.';return}
+    void orgOnce('invite',async()=>{
+      try{
+        const r=await orgApi().invite(ORG.id,email,role);
+        $('#modal').close();await orgLoadMembers();render();
+        toast(r?.emailed===false?`Invitation saved for ${email}, but the email could not be sent. Use Send again.`:`Invitation sent to ${email}. It holds a place for 7 days.`);
+      }catch(err){
+        if(await orgGone(err))return;
+        const f=$('#org-invite-msg');if(f){f.textContent=err?.message||'That did not work. Try again.';$('#org-invite-email')?.setAttribute('aria-invalid','true');$('#org-invite-email')?.focus()}
+      }});
+  };
 }
 function orgPersonModal(userId){
   const x=ORG.members?.members.find(m=>m.id===userId);if(!x)return;
   let n=0;const row=(k,v)=>`<div class="lrow" style="--i:${n++}"><span>${k}</span><strong>${esc(v)}</strong></div>`;
-  orgModal(esc(orgPersonName(x)),`<div class="rd"><div class="limits person-panel">${row('Name',x.name||'Not set')}${x.email?row('Email',x.email):''}${row('Role',x.role==='owner'?'Owner':x.role==='editor'?'Editor':'Read-only')}${row('Joined',orgDate(x.joined_at))}</div></div>`);
+  // #77 a profile view: the large picture on top, then the details.
+  orgModal(esc(orgPersonName(x)),`<div class="rd"><div class="person-hero">${orgMemberAv(x,'xl')}<strong>${esc(orgPersonName(x))}</strong><small>${x.role==='owner'?'Owner':x.role==='editor'?'Editor':'Read-only'}</small></div><div class="limits person-panel">${row('Name',x.name||'Not set')}${x.email?row('Email',x.email):''}${row('Role',x.role==='owner'?'Owner':x.role==='editor'?'Editor':'Read-only')}${row('Joined',orgDate(x.joined_at))}</div></div>`);
 }
 // Every role change is confirmed first; closing the question leaves the person as they were.
 function orgRoleModal(userId,role){
   const x=ORG.members?.members.find(m=>m.id===userId);if(!x)return;
   const who=x.email||orgPersonName(x),as=role==='editor'?'an editor':'read-only';
-  orgModal('Change this role?',`<p class="modal-description">Make ${esc(who)} ${as}? It takes effect at once, including on a desk they have open.</p><button class="button primary" id="org-role-confirm">Change role</button>`);
+  orgModal('Change this role?',`<p class="modal-description">Make ${esc(who)} ${as}? It takes effect at once, including on a desk they have open.</p><div class="leave-acts"><button type="button" class="btn" data-close>Cancel</button><button type="button" class="btn primary" id="org-role-confirm">Change role</button></div>`);
+  $('#modal [data-close]')?.addEventListener('click',()=>$('#modal').close());   // #74 a clear button, with a way out
   $('#org-role-confirm').onclick=()=>orgOnce('role-'+userId,async()=>{
     try{await orgApi().setRole(ORG.id,userId,role);$('#modal').close();toast(`${who} is now ${as}.`)}
     catch(e){$('#modal').close();if(await orgGone(e))return;orgFail(e)}
@@ -377,6 +418,7 @@ async function orgDecline(id){
     catch(e){orgFail(e)}});
 }
 async function orgOpen(id){
+  citesView.status='idle';   // kept citations can change on the desk: the page reads them again next time
   if(!ORG.lib?.some(d=>d.id===id))return;
   const ui=ORG.ui,view={id};
   noteOpened(id);ORG.reading=id;ORG.readText=null;ORG.readerRequest=view;
@@ -496,6 +538,7 @@ function bindOrg(){
   $$('[data-close-menus]').forEach(b=>b.onclick=()=>{menu=null;render()});
   $$('[data-theme-choice]').forEach(b=>b.onclick=()=>setThemeChoice(b.dataset.themeChoice));
   $$('[data-create-org]').forEach(b=>b.onclick=()=>{menu=null;render();orgCreateModal()});
+  $$('[data-newspace]').forEach(b=>b.onclick=()=>{const id=b.dataset.newspace;menu=null;orgLeaveView();render();workspaceForm('create',id)});
   $$('[data-switch]').forEach(b=>b.onclick=()=>void orgOnce('switch',()=>orgPageChange(async()=>{orgLeaveView();currentSpace=b.dataset.switch||currentSpace;Object.assign(personalLibraryUI,{collectionId:null,folderId:null,filePlace:'all',query:'',view:'home'});personalLibraryUI.selection.clear()})));
   $$('[data-org-view]').forEach(b=>b.onclick=()=>{ORG.view=b.dataset.orgView;render()});
   $$('[data-org-retry]').forEach(b=>b.onclick=()=>void orgOnce('library',async()=>{ORG.libState='loading';await Promise.all([orgLoadLibrary(),orgLoadAllow()]);render()}));
@@ -553,18 +596,64 @@ function bindOrg(){
       try{orgApplyName(await orgApi().setMyName(name));await Promise.all([orgLoadLibrary(),ORG.members?orgLoadMembers():null]);render();toast('Name saved.')}
       catch(err){$('#org-profile-error').textContent=err?.message||'That did not work. Try again.';$('#org-profile-name').setAttribute('aria-invalid','true')}});
   };
-  const invite=$('#org-invite-form');
-  if(invite)invite.onsubmit=e=>{e.preventDefault();
-    const email=$('#org-invite-email').value.trim(),role=$('#org-invite-role').value;
-    void orgOnce('invite',async()=>{
-      try{
-        const r=await orgApi().invite(ORG.id,email,role);
-        ORG.inviteMsg=null;await orgLoadMembers();render();
-        toast(r?.emailed===false?`Invitation saved for ${email}, but the email could not be sent. Use Send again.`:`Invitation sent to ${email}. It holds a place for 7 days.`);
-      }catch(err){
-        if(await orgGone(err))return;
-        ORG.inviteMsg=err?.message||'That did not work. Try again.';render();
-        const f=$('#org-invite-email');if(f){f.value=email;f.focus()}
-      }});
-  };
+  $$('[data-invite-open]').forEach(b=>b.onclick=orgInviteModal);
+  const teamSearch=$('#team-search');
+  if(teamSearch)teamSearch.oninput=()=>{ORG.teamUI.query=teamSearch.value;const at=teamSearch.selectionStart;render();const t=$('#team-search');if(t){t.focus();t.setSelectionRange(at,at)}};
+  $$('[data-team-layout]').forEach(b=>b.onclick=()=>{ORG.teamUI.layout=b.dataset.teamLayout;render()});
+
+}
+
+// #73 #91 #92 Team is live without a refresh: while it is on screen, the members are read again every 10 seconds and when the window
+// gets focus. One read at a time; an unchanged list is not redrawn (a redraw would cut an entrance short), and the search keeps focus.
+// shortcut: polling, not a push channel; upgrade to an organization-wide live channel if 10 seconds ever feels slow.
+const TEAM_EVERY_MS=10000;let teamReading=false;
+async function orgTeamTick(){
+  if(teamReading||!ORG.active||ORG.ui?.view!=='team'||ORG.reading||document.visibilityState!=='visible'||!ORG.members)return;
+  teamReading=true;const id=ORG.id,had=JSON.stringify(ORG.members);
+  try{await orgLoadMembers({background:true})}finally{teamReading=false}
+  if(!ORG.active||ORG.id!==id||ORG.ui?.view!=='team'||JSON.stringify(ORG.members)===had)return;
+  const typing=document.activeElement?.id==='team-search',at=typing?document.activeElement.selectionStart:0;
+  render();
+  if(typing){const t=$('#team-search');if(t){t.focus();t.setSelectionRange(at,at)}}
+}
+
+// #87 #88 An invitation sent, withdrawn or expired shows without a refresh: while the workspace pages are on screen it is read
+// again every 10 seconds and on focus. A read that fails keeps what is shown. Same shortcut as the Team re-read above.
+let inviteReading=false;
+async function orgInviteTick(){
+  if(inviteReading||document.visibilityState!=='visible'||deskId||!window.CitelyAPI.orgs||window.CitelyAPI.demo||OrgDesk.active()||!document.querySelector('.lx-shell'))return;
+  inviteReading=true;
+  try{
+    const next=(await orgApi().workspaces()).invitations||[];
+    if(JSON.stringify(next)!==JSON.stringify(ORG.invites)){ORG.invites=next;if(!deskId&&!OrgDesk.active())render()}
+  }catch{/* kept: the next tick reads again */}
+  finally{inviteReading=false}
+}
+
+// Files other members add or delete (and the folders and collections) show without a refresh: while a library page of the
+// organization is on screen it is read again every 10 seconds and on focus. Reads queue behind the person's own changes
+// (orgLoadLibrary), an unchanged library is not redrawn, and a drag in progress is left alone.
+// shortcut: the same polling as Team, not a push channel; upgrade both together if 10 seconds ever feels slow.
+const LIBRARY_VIEWS=['home','overview','folders','collections'];
+let libraryReading=false;
+const libraryShown=()=>ORG.active&&LIBRARY_VIEWS.includes(ORG.ui?.view)&&!ORG.reading&&ORG.libState==='ready'&&!deskId&&!OrgDesk.active()&&document.visibilityState==='visible';
+async function orgLibraryTick(){
+  if(libraryReading||!libraryShown()||dragDocs?.length)return;
+  libraryReading=true;
+  const id=ORG.id,seen=()=>JSON.stringify([ORG.lib,ORG.catalog,ORG.inactivity]),had=seen();
+  try{await orgLoadLibrary({loading:false,background:true})}finally{libraryReading=false}
+  if(ORG.id!==id||!libraryShown()||dragDocs?.length||seen()===had)return;
+  render();
+}
+
+// The three live reads above share one clock, and only while someone is here: the same rule that lets the server sleep
+// (lib/presence.mjs: the tab is visible and there was input in the last 10 minutes). Coming back to the window reads at once.
+const orgLiveTick=()=>{void orgTeamTick();void orgInviteTick();void orgLibraryTick()};
+let orgLiveClock=null;
+function orgStartLive(){
+  if(orgLiveClock||!window.CitelyAPI.whilePresent)return;
+  let starting=true;   // the clock runs once as it starts: the page is only now loading the same data, so that run is skipped
+  orgLiveClock=window.CitelyAPI.whilePresent({run:()=>{if(!starting)orgLiveTick()},intervalMs:TEAM_EVERY_MS,runOnShow:true});
+  starting=false;
+  window.addEventListener('focus',orgLiveTick);
 }

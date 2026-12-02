@@ -46,7 +46,7 @@ for(const filename of ['Legacy-synopsis.txt','Disposable-synopsis.txt'])test(`re
  const pages=await (await request.get(api+'/documents/'+d.id+'/pages',{headers})).json();
  for(const source of answer.sources){const text=pages.find((p:any)=>p.page===source.page).text;expect(source.offset_unit).toBe('utf16');expect(text.slice(source.page_char_start,source.page_char_end)).toBe(source.quote);await page.locator('[data-citation="'+source.citation_id+'"]').last().click();expect((await page.locator('.current-citation').allTextContents()).join('')).toBe(source.quote);}
  await page.screenshot({path:'test-results/real-api-citations-'+filename+'.png',fullPage:true});
- await page.locator('#keep-citations').click();await expect(page.locator('.highlight-card')).toHaveCount(answer.sources.length);await page.reload();await expect(page.locator('.highlight-card')).toHaveCount(answer.sources.length);
+ await page.locator('#keep-citations').click();await page.locator('#keep-go').click();await expect(page.locator('.highlight-card')).toHaveCount(answer.sources.length);await page.reload();await expect(page.locator('.highlight-card')).toHaveCount(answer.sources.length);
  const originalCount=(await (await request.get(api+'/documents/'+d.id+'/history',{headers})).json()).length;expect(originalCount).toBeGreaterThanOrEqual(filename.startsWith('Legacy')?2:1);
 });
 test('real concurrent uploads keep workspace DOM, search, selection and modal through transient poll failure',async({page})=>{

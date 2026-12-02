@@ -3,10 +3,12 @@
    States:  idle (not on a desk) | connecting (ticket, socket, hello, catching up) | live | reconnecting (waiting to retry) | offline (no network, or retries used up) | stopped (the server said no)
    Moves:   step(state, event) is the ONLY function that changes the state. Events: open, hello, close{code}, timer, net{online}, retry, leave.
             A move the table does not list returns the same state unchanged.
-   Exit:    reconnecting ends by its timer; offline ends by the browser's online event or the person's Retry; stopped ends by the person's Retry.
+   Exit:    connecting ends by hello, a close, or its timer (CONNECT_MS: a ticket, socket or hello that never comes counts as one failed try, #69);
+            reconnecting ends by its timer; offline ends by the browser's online event or the person's Retry; stopped ends by the person's Retry.
    Retry:   a retry is a new ticket (single use) and a new socket; messages are never resent from here (the HTTP post carries its own client_message_id). */
 (function (root) {
   const BACKOFF_MS = [1000, 2000, 4000, 8000, 15000, 30000];
+  const CONNECT_MS = 15000;     // #69 the longest a connect (ticket, socket, hello, catch-up) may take before it counts as a failed try
   const MAX_TRIES = 8;          // after this many failed tries the machine ends offline, with a Retry
   const STOP = {4403: 'not_allowed', 4410: 'closed', 4413: 'too_large', 4409: 'replaced'};
 
@@ -26,7 +28,7 @@
 
   const TABLE = {
     idle: {open: s => make(s, {name: 'connecting', tries: 0, delay: 0, reason: '', code: 0})},
-    connecting: {hello: s => make(s, {name: 'live', tries: 0, delay: 0, reason: '', code: 0}), close: (s, e) => afterClose(s, e.code), net: (s, e) => e.online ? s : make(s, {name: 'offline', reason: 'no_network', delay: 0}), leave: () => initial()},
+    connecting: {hello: s => make(s, {name: 'live', tries: 0, delay: 0, reason: '', code: 0}), close: (s, e) => afterClose(s, e.code), timer: s => afterClose(s, 4408), net: (s, e) => e.online ? s : make(s, {name: 'offline', reason: 'no_network', delay: 0}), leave: () => initial()},
     live: {close: (s, e) => afterClose(s, e.code), net: (s, e) => e.online ? s : make(s, {name: 'offline', reason: 'no_network', delay: 0}), leave: () => initial()},
     reconnecting: {timer: s => make(s, {name: 'connecting', delay: 0}), net: (s, e) => e.online ? s : make(s, {name: 'offline', reason: 'no_network', delay: 0}), leave: () => initial()},
     offline: {net: (s, e) => e.online ? make(s, {name: 'connecting', tries: 0, delay: 0, reason: '', code: 0}) : s, retry: s => make(s, {name: 'connecting', tries: 0, delay: 0, reason: '', code: 0}), leave: () => initial()},
@@ -66,6 +68,7 @@
       case 'highlight_deleted': case 'note_deleted': return str(f.id);
       case 'note': return noteOk(f.note);
       case 'presence': return Array.isArray(f.users) && f.users.every(idName);
+      case 'reactions': return str(f.message_id) && Array.isArray(f.reactions) && f.reactions.every(r => isObj(r) && str(r.emoji) && str(r.user_id));   // #72
       case 'typing': return idName(f.user);
       case 'role': return ['owner', 'editor', 'reader'].includes(f.role);
       default: return false;
@@ -76,7 +79,7 @@
        url            wss address of /ws/orgs
        ticket()       -> Promise<string> (a new single-use ticket)
        catchUp(after) -> Promise<{messages:[], head}>  all chat after a cursor over HTTP (pages joined by the caller)
-       on: {state(s), hello(h), message(m), highlight(h), highlight_deleted(id), note(n), note_deleted(id), presence(users), typing(u), history(messages)}
+       on: {state(s), hello(h), message(m), reactions(frame), highlight(h), highlight_deleted(id), note(n), note_deleted(id), presence(users), typing(u), history(messages)}
        Frames that arrive while catching up are held and released in order after the merge, so a message committed between the HTTP read and
        the subscription is not lost. */
   function client(options) {
@@ -89,7 +92,8 @@
       state = step(state, event);
       emit(prev);
       if (state.name === prev.name) return;
-      if (state.name === 'connecting') connect();
+      if (state.name === 'connecting') { clearTimeout(timer); timer = setTimeout(() => send({t: 'timer'}), CONNECT_MS); connect(); }
+      else if (state.name === 'live') { clearTimeout(timer); timer = null; }
       else if (state.name === 'reconnecting') { teardown(); timer = setTimeout(() => send({t: 'timer'}), state.delay); }
       else if (state.name !== 'live') teardown();   // live keeps its socket; offline, stopped and idle close it
     }
@@ -102,6 +106,7 @@
         case 'note_deleted': on.note_deleted?.(frame.id); break;
         case 'presence': on.presence?.(frame.users); break;
         case 'typing': on.typing?.(frame); break;
+        case 'reactions': on.reactions?.(frame); break;
         case 'role': on.role?.(frame.role); break;
         default: break;
       }
@@ -128,7 +133,7 @@
         if (frame.t === 'ping') { try { ws.send('{"t":"pong"}'); } catch {} return; }
         if (frame.t === 'hello') {
           held = [];
-          on.hello?.(frame);
+          try { on.hello?.(frame); } catch { /* a page callback threw: the channel goes on (#69) */ }
           try {
             const caught = await options.catchUp(cursor);
             if (mine !== generation) return;
@@ -154,5 +159,5 @@
     };
   }
 
-  root.CitelyLive = {step, initial, mergeMessages, client, frameOk, messageOk, highlightOk, noteOk, BACKOFF_MS, MAX_TRIES};
+  root.CitelyLive = {step, initial, mergeMessages, client, frameOk, messageOk, highlightOk, noteOk, BACKOFF_MS, MAX_TRIES, CONNECT_MS};
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -23,6 +23,7 @@ export type MockOptions = {
   catalogPutDelayMs?: number;        // slow catalog saves
   catalogPutLostOnce?: boolean;      // the first catalog save is stored, but its response is lost
   usage?: any;                       // /me/usage body (absent = not limited; 'error' = the request fails)
+  annotations?: Record<string, any[]>; // GET /conversations/{id}/annotations by conversation id (default none)
   /** GET /samples: the groups offered under "Try a sample" (default none), or 'error'. */
   samples?: {kind: string; items: {id: string; name: string; filename: string; kind: string; bytes: number}[]}[] | 'error';
   queryLimit?: {header: string; message: string};   // every /query answers 429 with this demo limit
@@ -45,6 +46,10 @@ export type MockOptions = {
   allowanceDelayMs?: Record<string, number>;   // slow answer, by X-Citely-Workspace value ('' = no header)
   /** Every /query (and /query/stream) answers this refusal, for its first `times` calls (default every call). */
   queryRefusal?: {status?: number; body: any; headers?: Record<string, string>; times?: number};
+  /** How the server says an unforced question was answered (Epic 04 T4.1.6.10); a forced mode is echoed. */
+  strategy?: string;
+  /** The sources an answer carries. */
+  sources?: any[];
   /** /query/stream starts an answer (the partial text), then ends it with this error line. */
   streamRefusal?: {partial: string; line: any};
   /** POST /ingest/async refuses these file names (by name) with this response. */
@@ -215,6 +220,7 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
     }
     else if (path === '/documents') data = opts.documentOwners ? docs.filter(d => (opts.documentOwners![d.id] || '') === (req.headers()['x-citely-workspace'] || '')) : docs;
     else if (path.endsWith('/pages')) { const id = path.split('/')[2]; data = [{page: 1, text: `Page text of ${id}.`, extraction_version: 'v1'}]; }
+    else if (path.endsWith('/outline')) data = {sections: [], attachments: []};          // Epic 04 T4.1.6.1: a document with no sections
     else if (path.endsWith('/history')) data = [];
     else if (path.startsWith('/state/')) {
       const key = path.slice(7), rec = records.get(key) || {value: null, revision: 0};
@@ -236,7 +242,7 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
       if (method === 'DELETE') { data = {deleted: (turns.get(conv) || []).length}; turns.delete(conv); }
       else data = turns.get(conv) || [];
     }
-    else if (path.endsWith('/annotations')) data = [];
+    else if (path.endsWith('/annotations')) data = (opts.annotations || {})[path.split('/')[2]] || [];
     else if (path.endsWith('/notes/versions')) data = [];
     else if (path.endsWith('/notes')) {
       const conv = path.split('/')[2];
@@ -279,10 +285,11 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
     }
     else if (path === '/query' || path === '/query/stream') {
       if (opts.queryDelayMs) await new Promise(r => setTimeout(r, opts.queryDelayMs));
-      data = {request_id: 'q', answer: opts.answer ?? 'ANSWER FOR ' + body.document_id, sources: [], model: 'm', collection_name: 'c'};
+      const strategy = body.mode === 'whole_document' ? 'whole_document' : body.mode === 'passages' ? 'passages' : opts.strategy;
+      data = {request_id: 'q', answer: opts.answer ?? 'ANSWER FOR ' + body.document_id, sources: opts.sources || [], model: 'm', collection_name: 'c', ...(strategy ? {strategy} : {})};
       if (body.conversation_id) {
         const list = turns.get(body.conversation_id) || [], id = 'turn-' + (list.length + 1);
-        list.push({id, client_question_id: body.client_question_id, question: body.question, answer: data.answer, sources: [], created_at: '2026-11-15T10:00:00Z'});
+        list.push({id, client_question_id: body.client_question_id, question: body.question, answer: data.answer, sources: data.sources, created_at: '2026-11-15T10:00:00Z', ...(strategy ? {strategy} : {})});
         turns.set(body.conversation_id, list);
         data.turn_id = id;
       }

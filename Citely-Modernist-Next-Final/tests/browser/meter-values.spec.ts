@@ -17,7 +17,7 @@ for (const bad of BAD) {
     const meters = page.locator('.lx-meters .meter');
     await expect(meters.first()).toContainText('Unknown');
     await expect(meters.first().locator('.bar')).toHaveCount(0);
-    await page.locator('[data-view="settings"]').click(); await page.locator('[data-settings-tab="Billing"]').click();
+    await page.locator('[data-menu="avatar"]').first().click();await page.locator('[data-view="settings"]').first().click(); await page.locator('[data-settings-tab="Billing"]').click();
     await expect(page.locator('.allow-row').first()).toContainText('Unknown');
     await expect(page.locator('.allow-row').first().locator('.bar')).toHaveCount(0);
     await noMarkup(page);
@@ -41,7 +41,7 @@ test('the organization limits and the desk meter chip are safe too', async ({pag
     questions: {day: {used_percent: '"><b id=inj>x</b>'}, week: {used_percent: 'NaN'}}, organization: {members: 5, questions: {day: {used_percent: '"><b id=inj>x</b>'}, week: {used_percent: {}}}},
     documents: {used: 1, limit: 10}, pages: {used: 1, limit: 300}, storage: {used_mb: 1, limit_mb: 100}, questions_per_document: {limit: 10}, members: {used: 3, limit: 6}, upgrade: {payments: false, interest_form: true}}}));
   await page.goto('studio.html?space=org&org=org-sg');
-  await page.locator('[data-org-tab="settings"]').click(); await page.locator('.set-nav [data-org-view="limits"]').click();
+  await page.locator('[data-menu="avatar"]').first().click();await page.locator('[data-org-tab="settings"]').first().click(); await page.locator('.set-nav [data-org-view="limits"]').click();
   await expect(page.getByText('Your questions today', {exact: true}).locator('..')).toContainText('Unknown');
   await noMarkup(page);
   void api;

@@ -64,6 +64,7 @@ type Sheet = {
 
 type State = {
   sheets: Sheet[]; current: number; zoom: number; api: GridApi | null;
+  resizeRow: (row: number, e: MouseEvent) => void; onCopy: (e: ClipboardEvent) => void;
   host: HTMLElement; tabs: HTMLElement; overlay: HTMLElement; layer: HTMLElement;
   targets: Target[]; hits: Map<string, Set<string>>;          // "r,c" → classes, current sheet only
   sel: { anchor: Cell; focus: Cell } | null; dragging: boolean; scroll: { top: number; left: number };
@@ -137,6 +138,23 @@ const cellAt = (sheet: Sheet, r: number, c: number) => sheet.rows[r]?.[c];
 const shown = (sheet: Sheet, r: number, c: number) => displayCell(cellAt(sheet, r, c)).text;
 const isOversized = (sheet: Sheet, m: Merge | null) => !!m && sheet.oversized.includes(m);
 
+/** A row number with a drag handle on its bottom edge (rows resize like a spreadsheet's; nothing is saved to the file). */
+class RowNumber implements ICellRendererComp {
+  private el!: HTMLElement;
+  private text!: Text;
+  init(p: ICellRendererParams & { resizeRow: (row: number, e: MouseEvent) => void }) {
+    this.el = document.createElement('span');
+    this.text = document.createTextNode(p.value?.text ?? '');
+    const handle = document.createElement('span');
+    handle.className = 'xl-row-resize';
+    handle.setAttribute('aria-hidden', 'true');
+    handle.addEventListener('mousedown', e => { if (e.button === 0) { e.preventDefault(); e.stopPropagation(); p.resizeRow(p.node.data.r, e); } });
+    this.el.append(this.text, handle);
+  }
+  getGui() { return this.el; }
+  refresh(p: ICellRendererParams) { this.text.data = p.value?.text ?? ''; return true; }
+}
+
 class CellText implements ICellRendererComp {
   private el!: HTMLElement;
   init(p: ICellRendererParams) {
@@ -183,11 +201,11 @@ function columnDefs(st: State, sheet: Sheet): ColDef[] {
   };
   const defs: ColDef[] = [{
     colId: 'rownum', headerName: '', pinned: 'left', width: Math.round(BASE.gutter * z), suppressMovable: true,
-    valueGetter: p => ({ text: String(p.data.r + 1), kind: 'rownum' }), cellRenderer: CellText, cellClass: 'xl-rownum',
+    valueGetter: p => ({ text: String(p.data.r + 1), kind: 'rownum' }), cellRenderer: RowNumber, cellRendererParams: { resizeRow: st.resizeRow }, cellClass: 'xl-rownum',
   }];
   for (let c = 0; c < ncols; c++) {
     defs.push({
-      colId: 'c' + c, headerName: colName(c), width: Math.round(sheet.widths[c] * z), suppressMovable: true,
+      colId: 'c' + c, headerName: colName(c), width: Math.round(sheet.widths[c] * z), suppressMovable: true, resizable: true, minWidth: 28,
       valueGetter: p => {
         const r = p.data.r, m = sheet.idx.anchoredAt(r, c);
         if (sheet.idx.isCovered(r, c) || isOversized(sheet, m)) return { text: '', kind: 'covered' };
@@ -371,6 +389,13 @@ function mountGrid(root: HTMLElement, st: State) {
       repaint(st);
     },
     onBodyScroll: e => { st.scroll = { top: e.top, left: e.left }; placeOverlay(st); },
+    // A dragged column keeps its width across sheet switches and zoom (the sheet owns it); the merge overlay follows.
+    onColumnResized: e => {
+      const c = e.finished && e.column ? cellOf(e.column.getColId()) : null;
+      if (c === null || c === undefined) return;
+      sheet.widths[c] = e.column!.getActualWidth() / z;
+      drawOverlay(st);
+    },
     onGridSizeChanged: () => { placeOverlay(st); applyReveal(st); },
     onFirstDataRendered: () => { st.ready = true; drawOverlay(st); applyReveal(st); },
     defaultColDef: {
@@ -432,6 +457,46 @@ function cellFromEvent(e: Event): Cell | null {
   return c === null || !Number.isInteger(r) ? null : { r, c };
 }
 
+/** The selected cells as spreadsheets paste them: tabs between cells, new lines between rows, quotes where a cell needs them. */
+function selectionText(st: State): string | null {
+  const sheet = st.sheets[st.current], range = selectionRange(st, sheet);
+  if (!range) return null;
+  const field = (v: string) => /[\t\n"]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
+  const rows: string[] = [];
+  for (let r = range.s.r; r <= range.e.r; r++) {
+    const cells: string[] = [];
+    for (let c = range.s.c; c <= range.e.c; c++) cells.push(sheet.idx.isCovered(r, c) ? '' : field(shown(sheet, r, c)));
+    rows.push(cells.join('\t'));
+  }
+  return rows.join('\n');
+}
+
+/** Drags one row's height. A merge across rows of unequal height is drawn by the overlay, so the grid is rebuilt then. */
+function dragRow(root: HTMLElement, st: State, r: number, down: MouseEvent) {
+  const sheet = st.sheets[st.current], z = st.zoom, from = Math.round(sheet.heights[r] * z), y = down.clientY;
+  let height = from;
+  const move = (e: MouseEvent) => {
+    height = Math.max(Math.round(18 * z), from + e.clientY - y);
+    st.api?.forEachNode(node => { if (node.data.r === r) node.setRowHeight(height); });
+    st.api?.onRowHeightChanged();
+    placeOverlay(st);
+  };
+  const up = () => {
+    document.removeEventListener('mousemove', move);
+    document.removeEventListener('mouseup', up);
+    if (height === from) return;
+    sheet.heights[r] = height / z;
+    const across = sheet.merges.filter(m => m.s.r <= r && r <= m.e.r && m.e.r > m.s.r && !sheet.oversized.includes(m));
+    if (across.length) {
+      sheet.oversized.push(...across);
+      sheet.spanRows = new Set(sheet.merges.filter(m => !sheet.oversized.includes(m) && m.e.r > m.s.r).map(m => m.s.r));
+      mountGrid(root, st);
+    } else drawOverlay(st);
+  };
+  document.addEventListener('mousemove', move);
+  document.addEventListener('mouseup', up);
+}
+
 function anchorOf(st: State): CellAnchor | null {
   const sheet = st.sheets[st.current], range = selectionRange(st, sheet);
   if (!range) return null;
@@ -464,6 +529,15 @@ export async function render(data: ArrayBuffer): Promise<HTMLElement> {
     sheets, current: first, zoom: 1, api: null, host, tabs, overlay, layer, targets: [], hits: new Map(),
     sel: null, dragging: false, scroll: { top: 0, left: 0 }, pending: null, ready: false, pressed: null, requested: [],
     onMouseUp: () => { if (!st.dragging) return; st.dragging = false; const a = anchorOf(st); if (a) emit(root, 'viewer-select', a); },
+    resizeRow: (row, e) => dragRow(root, st, row, e),
+    // Read-only: copy puts the selected cells on the clipboard. Cut is not handled, so nothing can change.
+    onCopy: e => {
+      const inside = root.isConnected && (host.contains(document.activeElement) || host.contains(e.target as Node));
+      const text = inside && !window.getSelection()?.toString() ? selectionText(st) : null;
+      if (text === null || !e.clipboardData) return;
+      e.clipboardData.setData('text/plain', text);
+      e.preventDefault();
+    },
   };
   states.set(root, st);
   // Selection uses native events on the host (which outlives each sheet's
@@ -484,6 +558,7 @@ export async function render(data: ArrayBuffer): Promise<HTMLElement> {
     repaint(st);
   });
   document.addEventListener('mouseup', st.onMouseUp);
+  document.addEventListener('copy', st.onCopy);
   drawTabs(root, st);
   mountGrid(root, st);
   return root;
@@ -570,7 +645,7 @@ export function clearSelection(root: HTMLElement, range?: string) {
 export function destroy(root: HTMLElement) {
   const st = states.get(root);
   if (!st) return;
-  document.removeEventListener('mouseup', st.onMouseUp);
+  document.removeEventListener('mouseup', st.onMouseUp); document.removeEventListener('copy', st.onCopy);
   st.api?.destroy();
   states.delete(root);
 }

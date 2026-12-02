@@ -77,7 +77,8 @@ test('the category column is headed Category and shows no folder name',async({pa
  const w=api.records.get('catalog')!.value.orgs[0].spaces[0];w.folders=[{id:'f1',name:'Thesis drafts'}];w.docs[0].folder='f1';
  await page.goto('studio.html');await ready(page);
  await expect(page.locator('.lx-head')).toContainText('Category');await expect(page.locator('.lx-head')).not.toContainText('Folder / category');
- await page.locator('[data-folder="f1"]').click();
+ await expect(page.locator('.lx-main .lx-type').filter({hasText:'Thesis drafts'})).toHaveCount(0);   // the folder's own row (#52) names itself once, not as a category
+ await page.locator('.lx-folders [data-folder="f1"]').click();
  const row=page.locator('[data-file-id="doc1"]');await expect(row).toBeVisible();
  await expect(row.locator('.lx-type')).toHaveText(/^Education\s*Maths$/);
  await expect(page.locator('.lx-type').filter({hasText:/Thesis drafts|Unfiled/})).toHaveCount(0);

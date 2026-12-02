@@ -17,6 +17,10 @@ from qdrant_client import QdrantClient
 from qdrant_client import models as qdrant_models
 
 from APP import db
+from APP.analysis import pipeline as analysis_pipeline
+from APP.analysis import router as analysis_router
+from APP.ops import cancel
+from APP.parsers import ocr_words
 from APP.accounts import usage
 from APP.rag import cache as doc_cache
 from APP.ai import azure_cost
@@ -97,6 +101,16 @@ def _overlap_ratio(a: SourceChunk, b: SourceChunk) -> float:
     return intersection / shortest if shortest > 0 else 0.0
 
 
+def same_reference(a: SourceChunk, b: SourceChunk) -> bool:
+    """Epic 04 T4.2.1: two citations are one reference when their passages overlap in the same document version and page.
+    Passages that only touch stay separate, so a qualification right next to a claim keeps its own number. The browser uses the
+    same rule (citationReferences in public/citely.js)."""
+    ranged = all(isinstance(x, int) for x in (a.page_char_start, a.page_char_end, b.page_char_start, b.page_char_end))
+    return (ranged and a.document_id == b.document_id and str(a.page) == str(b.page)
+            and (a.extraction_version or '') == (b.extraction_version or '') and a.offset_unit == b.offset_unit
+            and a.page_char_start < b.page_char_end and b.page_char_start < a.page_char_end)
+
+
 def merge_overlapping_citations(sources: list[SourceChunk]) -> list[SourceChunk]:
     """Collapse substantially duplicate candidates without growing their ranges.
 
@@ -122,6 +136,19 @@ def merge_overlapping_citations(sources: list[SourceChunk]) -> list[SourceChunk]
     return merged
 
 
+def _take_turns(ranked: list[list]) -> list:
+    """Each search's results in turn, a passage once."""
+    out, seen = [], set()
+    for rank in range(max(map(len, ranked), default=0)):
+        for results in ranked:
+            if rank < len(results):
+                key = (results[rank][0].page_content, str(results[rank][0].metadata.get("page")))
+                if key not in seen:
+                    seen.add(key)
+                    out.append(results[rank])
+    return out
+
+
 @dataclass(slots=True)
 class BackendSettings:
     qdrant_url: str = os.getenv("QDRANT_URL", "http://localhost:6333")
@@ -140,6 +167,27 @@ class BackendSettings:
     # dead socket and open a fresh one on the next request instead.
     qdrant_timeout: float = float(os.getenv("QDRANT_TIMEOUT_SECONDS", "15"))
 
+
+
+def _attachment_list(docs: list) -> list[dict]:
+    """The PDF's embedded files (APP/parsers/upload.py): each read one with its first page and page count, then each one not read
+    with why. The unread list is taken off the documents here, so it never reaches a search chunk."""
+    read: dict[str, dict] = {}
+    unread: list[dict] = []
+    for d in docs:
+        unread += d.metadata.pop("attachments_unread", None) or []
+        name = d.metadata.get("attachment")
+        if name:
+            first = int(d.metadata["page"]) - int(d.metadata.get("attachment_page", 1)) + 1
+            read.setdefault(name, {"name": name, "first_page": first, "pages": int(d.metadata.get("attachment_pages", 1)), "read": True})
+    return [*sorted(read.values(), key=lambda a: a["first_page"]), *({"name": u["name"], "read": False, "reason": u["reason"]} for u in unread)]
+
+
+def _attachment_of(payload: dict, page: int) -> dict | None:
+    for item in payload.get("attachments") or ():
+        if item.get("read") and item["first_page"] <= page < item["first_page"] + item["pages"]:
+            return {"name": item["name"], "page": page - item["first_page"] + 1, "pages": item["pages"]}
+    return None
 
 class RAGService:
     def __init__(self, settings: BackendSettings | None = None):
@@ -264,6 +312,9 @@ class RAGService:
         if enrichment_enabled():
             inventory = isolation.run("APP.extraction.inventory:inspect", raw_bytes, filename)
         docs, parser_used = self._load_upload_to_docs(filename, raw_bytes)
+        # Taken off the documents here: chunks copy their document's metadata, and word positions do not belong in the index.
+        words_by_page = {int(d.metadata.get("page", 1) or 1): d.metadata.pop("ocr_words") for d in docs if "ocr_words" in d.metadata}
+        attached = _attachment_list(docs)               # also taken off: kept beside the page text (T4.1.6.1)
         _mark("parse_ms")
         if not docs and not (inventory and inventory.visuals):
             raise ValueError(f"No text could be extracted from {filename}")
@@ -338,7 +389,7 @@ class RAGService:
             # The exact text every character offset is measured against, stored
             # beside the index on the same share. The viewer renders this verbatim,
             # so a citation's offsets always line up with what the reader sees.
-            self._save_page_texts(owner_id, document_id, page_texts)
+            self._save_page_texts(owner_id, document_id, page_texts, words_by_page, attached)
             build_hybrid_indices(
                 retrieval_chunks, document_id=document_id, owner_id=owner_id,
                 vectors=retrieval_vectors, embeddings=self.embedding_provider, client=self._indexing_client(),
@@ -732,7 +783,7 @@ class RAGService:
         return "\n\n".join(contexts), kept
 
     def answer(self, owner_id: str, request: QueryRequest, byo_openai_key: str | None = None, on_event=None,
-               *, shared: bool = False) -> QueryResponse:
+               *, shared: bool = False, persist: bool = True) -> QueryResponse:
         """The answer to one question. With on_event, progress is reported as
         it happens: on_event("delta", text) with the answer so far (checked,
         whole lines only), and on_event("reset", None) when that text is set
@@ -821,6 +872,16 @@ class RAGService:
         # A question about the document as a whole is answered from passages
         # read across all of it, and written as a summary, not looked up.
         overview = answer_style.is_overview(clean_question)
+        # T4.1.6.10, decided from the person's own words (the route sized and priced the same decision). Organization chat
+        # keeps the passage path for now: the whole-document path is personal only.
+        strategy = analysis_router.strategy(request.question, request.mode)
+        if strategy == "whole_document" and shared:
+            strategy = "overview" if overview else "passages"
+        if strategy == "whole_document":
+            return self._answer_by_analysis(owner_id, request, {a[0]: a[3] for a in artifacts}, chat_provider, byo_openai_key, on_event)
+        if request.mode == "passages":
+            overview = False if strategy != "overview" else overview
+        searches = analysis_router.parts(clean_question) if strategy == "multi_part" and question == clean_question else [question]
         cache_key = self._summary_cache_key(owner_id, [a[0] for a in artifacts], clean_question) \
             if not shared and overview and question == clean_question and not byo_openai_key else None
         if cache_key:
@@ -845,13 +906,9 @@ class RAGService:
                 # start to the end of the document instead.
                 scored = self._sample_whole_document(chunks, MAX_CONTEXT_TOKENS // len(artifacts))
             else:
-                results = hybrid_retrieve(
-                    query=question,
-                    vectorstore=vectorstore,
-                    bm25=bm25,
-                    chunks=chunks,
-                    top_n=top_n,
-                )
+                # Several questions in one message are each searched for, and their best passages take turns.
+                found = [hybrid_retrieve(query=each, vectorstore=vectorstore, bm25=bm25, chunks=chunks, top_n=top_n) for each in searches]
+                results = found[0] if len(found) == 1 else _take_turns(found)
                 scored = expand_with_neighbors_scored(results=results, chunks=chunks, window=1)
             per_document = []
             for doc, score in scored:
@@ -942,7 +999,8 @@ class RAGService:
                 page_number = None
             page = pages_by_document[ident].get(page_number)
             source = source_for(doc, score, page, quote)
-            existing = next((s for s in sources if s.citation_id == source.citation_id), None)
+            # One reference per overlapping passage (T4.2.1); each claim keeps the number of the reference that supports it.
+            existing = next((s for s in sources if s.citation_id == source.citation_id or same_reference(s, source)), None)
             if existing is None:
                 sources.append(source)
             number = sources.index(existing or source) + 1
@@ -953,7 +1011,7 @@ class RAGService:
         answer = re.sub(r'\[E(\d+)\]', lambda m: ''.join(f'[{n}]' for n in replacements.get('e' + m[1], [])), answer)
         sources_json = json.dumps([s.model_dump() for s in sources])
         self._still_allowed_to_ask(owner_id, shared=shared)
-        turn_id = None if shared else self._save_turn(owner_id, request, answer, sources_json)
+        turn_id = None if shared or not persist else self._save_turn(owner_id, request, answer, sources_json, strategy)
         if cache_key and validation_reason == 'accepted' and sources:
             db.remember_answer(cache_key, owner_id, [a[0] for a in artifacts], answer, sources_json)
         logger.info(
@@ -971,10 +1029,51 @@ class RAGService:
             request_id=str(uuid4()),
             turn_id=turn_id,
             answer=answer,
+            strategy=strategy,
             sources=sources,
             model=chat_provider.chat_model,
             collection_name=self.settings.qdrant_collection,
         )
+
+    def analysis_docs(self, owner_id: str, document_ids: list[str], passages: dict | None = None) -> list:
+        """The files of a whole-document calculation, with every stored page. Raises FileNotFoundError for one the person may
+        not read (the same ordinary "not found" as every question)."""
+        docs = []
+        for ident in dict.fromkeys(document_ids):
+            row = db.get_document(ident, owner_id)
+            if row is None:
+                raise FileNotFoundError("Not found")
+            docs.append(analysis_pipeline.Doc(ident, row["filename"], self.get_document_pages(ident, owner_id) or [],
+                                              chunks=list((passages or {}).get(ident) or [])))
+        return docs
+
+    def _answer_by_analysis(self, owner_id: str, request: QueryRequest, passages: dict, chat_provider, byo_openai_key, on_event) -> QueryResponse:
+        """Epic 04 T4.1.6: every page, records checked against their pages, sums done in code. Other questions asked in the
+        same message are answered from passages and added below (the two workflows combined), under one saved turn."""
+        document_ids = list(passages)
+        def still_allowed() -> None:
+            self._still_allowed_to_ask(owner_id)
+            if request.client_question_id and cancel.requested(owner_id, request.client_question_id):
+                raise analysis_pipeline.Cancelled()
+            if any(db.get_document(ident, owner_id) is None for ident in document_ids):
+                raise FileNotFoundError("Not found")
+        result = analysis_pipeline.run(request.question, self.analysis_docs(owner_id, document_ids, passages), chat_provider,
+                                       on_progress=(lambda text: on_event("delta", text)) if on_event else None, check_access=still_allowed)
+        answer, sources, strategy = result.answer, list(result.sources), "whole_document"
+        _, other = analysis_router.split_for_calculation(request.question)
+        if other:
+            if on_event is not None:
+                on_event("delta", answer)
+            rest = self.answer(owner_id, request.model_copy(update={"question": other, "mode": "passages"}), byo_openai_key, None, persist=False)
+            offset = len(sources)
+            added = re.sub(r"\[(\d+)\]", lambda m: f"[{int(m[1]) + offset}]", rest.answer)
+            answer, sources, strategy = f"{answer}\n\n**Your other question**\n\n{added}", sources + list(rest.sources), "combined"
+        still_allowed()
+        turn_id = self._save_turn(owner_id, request, answer, json.dumps([s.model_dump() for s in sources]), strategy)
+        logger.info("analysis_answered", document_id=request.document_id, files=len(document_ids), strategy=strategy,
+                    records=len(result.data.get("records") or []), partial=bool(result.data.get("partial")))
+        return QueryResponse(request_id=str(uuid4()), turn_id=turn_id, answer=answer, sources=sources, strategy=strategy,
+                             model=chat_provider.chat_model, collection_name=self.settings.qdrant_collection)
 
     @staticmethod
     def _still_allowed_to_ask(owner_id: str, *, shared: bool = False) -> None:
@@ -999,16 +1098,30 @@ class RAGService:
             for row in db.list_documents(owner_id)
         ]
 
+    def document_attachments(self, document_id: str, owner_id: str) -> list[dict] | None:
+        """The files embedded in a document, read or not (T4.1.6.1), as saved at ingest; None when it is not this person's."""
+        row = db.get_document(document_id, owner_id)
+        if row is None:
+            return None
+        return list((self._load_page_texts(row["tenant_id"], document_id) or {}).get("attachments") or [])
+
     def _page_texts_path(self, owner_id: str, document_id: str) -> Path:
         return document_index_dir(owner_id, document_id) / "pages.json"
 
-    def _save_page_texts(self, owner_id: str, document_id: str, page_texts: dict[int, str]) -> None:
+    def _save_page_texts(self, owner_id: str, document_id: str, page_texts: dict[int, str], words_by_page: dict[int, list] | None = None,
+                         attached: list[dict] | None = None) -> None:
         path = self._page_texts_path(owner_id, document_id)
         path.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "extraction_version": extraction_version(page_texts),
             "pages": {str(page): text for page, text in sorted(page_texts.items())},
         }
+        # Beside the text, never part of its version: a citation's offsets depend on the text alone.
+        words = {str(n): placed for n, found in sorted((words_by_page or {}).items()) if (placed := ocr_words.place(page_texts.get(n, ""), found))}
+        if words:
+            payload["ocr_words"] = words
+        if attached:
+            payload["attachments"] = attached
         path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
         stamp = path.stat()
         doc_cache.put(owner_id, f'{document_id}:{stamp.st_mtime_ns}:{stamp.st_size}', payload, namespace="pages")
@@ -1051,6 +1164,8 @@ class RAGService:
                     "page": int(page),
                     "text": text,
                     "extraction_version": payload.get("extraction_version", ""),
+                    **({"ocr_words": payload["ocr_words"][page]} if page in payload.get("ocr_words", {}) else {}),
+                    **({"attachment": found} if (found := _attachment_of(payload, int(page))) else {}),
                 }
                 for page, text in sorted(payload.get("pages", {}).items(), key=lambda kv: int(kv[0]))
             ]
@@ -1076,15 +1191,15 @@ class RAGService:
         return [{"page": p, "text": text, "extraction_version": version} for p, text in preview.items()]
 
     @staticmethod
-    def _save_turn(owner_id: str, request: QueryRequest, answer: str, sources_json: str) -> str:
+    def _save_turn(owner_id: str, request: QueryRequest, answer: str, sources_json: str, strategy: str = "") -> str:
         return db.create_chat_turn(request.document_id, owner_id, request.question, answer, sources_json,
-                                   conversation_id=request.conversation_id, client_question_id=request.client_question_id)
+                                   conversation_id=request.conversation_id, client_question_id=request.client_question_id, strategy=strategy)
 
     @staticmethod
     def turn_summary(row) -> ChatTurnSummary:
         return ChatTurnSummary(id=row["id"], client_question_id=row["client_question_id"], question=row["question"],
                                answer=row["answer"], sources=[SourceChunk(**s) for s in json.loads(row["sources_json"] or "[]")],
-                               created_at=row["created_at"])
+                               created_at=row["created_at"], strategy=row["strategy"] or "")
 
     def get_chat_history(self, document_id: str, owner_id: str, limit: int | None = None, offset: int = 0) -> list[ChatTurnSummary]:
         """A document's turns from before conversations were named (newer ones belong to their conversation)."""

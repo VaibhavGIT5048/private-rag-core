@@ -221,6 +221,25 @@ class MembersAndInvitations(RouteBase):
         member_view = self.get(f"/orgs/{org_id}/members", reader).json()
         self.assertEqual(set(member_view), {"members"})                                              # no invitations, no seat figures
 
+    def test_the_member_list_carries_each_members_saved_avatar(self):
+        # #67, #78: the picture a person set in their profile shows in the organization too (settings, never an image).
+        from APP.accounts import catalog_store
+        org_id = self.make_org()
+        reader = self.person(1)
+        self.join(org_id, reader, "reader")
+        avatar = {"theme": "micah", "skin": 6, "hairColor": 0, "bg": 0, "parts": {"mouth": "smile"}, "initials": False}
+        self.assertEqual(catalog_store.write_profile(reader["id"], {"avatar": avatar}, 0), 1)
+        members = {m["id"]: m for m in self.get(f"/orgs/{org_id}/members", self.owner).json()["members"]}
+        self.assertEqual(members[reader["id"]]["avatar"], avatar)
+        self.assertIsNone(members[self.owner["id"]]["avatar"])                                      # never set: the page draws initials
+        with self.subTest("a stored value the picker could not make is not served"):
+            from APP import db
+            with db._connect() as conn:
+                db._service_in(conn)
+                conn.execute("UPDATE person_profile SET value = ? WHERE owner_id = ?", ('{"avatar": {"theme": "orks"}}', reader["id"]))
+            members = {m["id"]: m for m in self.get(f"/orgs/{org_id}/members", reader).json()["members"]}
+            self.assertIsNone(members[reader["id"]]["avatar"])
+
     def test_the_owner_changes_a_role_removes_a_member_and_resends_or_revokes(self):
         org_id = self.make_org()
         reader = self.person(1)
@@ -236,6 +255,18 @@ class MembersAndInvitations(RouteBase):
         self.assertEqual(self.get(f"/orgs/{org_id}/library", reader).status_code, 404)             # removed: the next request is refused
         r = self.request("DELETE", f"/orgs/{org_id}/members/{self.owner['id']}", self.owner)
         self.assertEqual((r.status_code, r.json()["code"]), (409, "last_owner"))
+
+    def test_the_invitation_email_links_to_the_workspace_with_the_invitation_marked(self):
+        # #86: the link opens the workspace (signed in: straight there; signed out: sign-in first) and the page shows the invitation.
+        from APP.auth import email_templates
+        org_id = self.make_org()
+        invitation = self.post(f"/orgs/{org_id}/invitations", self.owner, {"email": "held@example.org", "role": "editor"}).json()
+        with patch("APP.auth.email.send_message") as send:
+            self.post(f"/orgs/{org_id}/invitations/{invitation['id']}/resend", self.owner)
+        want = email_templates.APP_PUBLIC_URL.rstrip("/") + "/home/?invited=1"
+        text, html = send.call_args.args[2], send.call_args.args[3]
+        self.assertIn(want, text)
+        self.assertIn(want.replace("&", "&amp;"), html)
 
     def test_a_full_organization_refuses_another_invitation_with_the_reason(self):
         org_id = self.make_org()

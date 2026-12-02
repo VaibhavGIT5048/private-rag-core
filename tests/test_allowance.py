@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from APP import db
 from APP.accounts import allowance
-from tests.test_rls import Rls, needs_server
+from tests.test_rls import Rls, needs_server, small_limits
 
 UTC = timezone.utc
 # Saturday 21 Nov 2026, 12:00 UTC = 17:30 in Asia/Kolkata (UTC+5:30, no daylight saving)
@@ -28,16 +28,8 @@ class TheWindows(unittest.TestCase):
         self.assertEqual(w["day_start"], datetime(2026, 11, 20, 18, 30, tzinfo=UTC))      # 00:00 on 21 Nov in Kolkata
         self.assertEqual(w["day_reset"], datetime(2026, 11, 21, 18, 30, tzinfo=UTC))
 
-    def test_five_hour_blocks_share_a_fixed_clock_and_reset_at_the_boundary(self):
-        boundary = datetime(2026, 11, 21, 8, 0, tzinfo=UTC)
-        for zone in ("Asia/Kolkata", "America/New_York"):
-            with self.subTest(zone=zone), patch.dict("os.environ", {"QUOTA_TIMEZONE": zone}):
-                before = allowance.windows(boundary - timedelta(microseconds=1))
-                after = allowance.windows(boundary)
-                self.assertEqual(before["five_hour_start"], boundary - timedelta(hours=5))
-                self.assertEqual(before["five_hour_reset"], boundary)
-                self.assertEqual(after["five_hour_start"], boundary)
-                self.assertEqual(after["five_hour_reset"], boundary + timedelta(hours=5))
+    def test_the_calendar_windows_have_no_five_hour_block_it_belongs_to_each_workspace(self):
+        self.assertFalse({k for k in allowance.windows(NOW) if k.startswith("five_hour")})
 
     def test_a_week_starts_on_monday_in_that_timezone(self):
         w = allowance.windows(NOW)                                                          # a Saturday
@@ -64,6 +56,10 @@ class TheWindows(unittest.TestCase):
 
 
 class Allowance(Rls):
+    def setUp(self):
+        super().setUp()
+        small_limits(self)
+
     def reserve(self, request_id, *, credits=100, units=1, workspace=None, feature="question", now=NOW, ttl=600, limits=None,
                 min_credits=None):
         ws = workspace or self.a
@@ -81,6 +77,76 @@ class Allowance(Rls):
 
 
 @needs_server
+class TheFiveHourBlock(Allowance):
+    """Owner's decision, 2026-12-01: a workspace's five hours start at its first question and end exactly five hours later; the
+    next five hours start at the next question. Worked out from the ledger inside the reservation's lock: nothing else stores it."""
+
+    def full(self, request_id, now):
+        with self.assertRaises(db.LedgerLimitReached) as caught:
+            self.reserve(request_id, now=now)
+        return caught.exception
+
+    def test_the_five_hours_start_at_the_first_question_not_on_a_shared_clock(self):
+        first = datetime(2026, 11, 21, 12, 50, tzinfo=UTC)                        # ten minutes before the old shared boundary (13:00)
+        self.finished_question("q1", now=first, credits=400)
+        refused = self.full("q2", first + timedelta(minutes=15))                  # past 13:00: still the same five hours
+        self.assertEqual(refused.key, "credits_per_5_hours")
+        self.assertEqual(refused.resets_at, first + timedelta(hours=5))
+        self.assertEqual(self.full("q3", first + timedelta(hours=5) - timedelta(microseconds=1)).key, "credits_per_5_hours")
+        self.assertEqual(self.reserve("q4", now=first + timedelta(hours=5))["state"], "reserved")
+
+    def test_the_next_five_hours_start_at_the_next_question_not_where_the_last_ended(self):
+        first = NOW
+        self.finished_question("q1", now=first, credits=100)
+        later = first + timedelta(hours=6)                                        # an hour after the first block ended
+        self.finished_question("q2", now=later, credits=400)
+        refused = self.full("q3", first + timedelta(hours=10, minutes=30))        # a block from first + 5h would have ended at first + 10h
+        self.assertEqual(refused.resets_at, later + timedelta(hours=5))
+        self.assertEqual(db.credit_block(self.a, later + timedelta(hours=1)), later)
+
+    def test_a_question_inside_the_block_does_not_move_its_start(self):
+        self.finished_question("q1", now=NOW, credits=100)
+        self.finished_question("q2", now=NOW + timedelta(hours=4, minutes=59), credits=100)
+        self.assertEqual(db.credit_block(self.a, NOW + timedelta(hours=4, minutes=59, seconds=30)), NOW)
+        self.assertIsNone(db.credit_block(self.a, NOW + timedelta(hours=5)), "the block ends; the next question starts the next one")
+
+    def test_a_question_that_failed_and_was_given_back_starts_nothing(self):
+        failed = self.reserve("failed", now=NOW)
+        db.ledger_release(failed["id"], "failed before the call")
+        self.assertIsNone(db.credit_block(self.a, NOW + timedelta(minutes=1)))
+
+    def test_a_long_run_of_blocks_is_followed_exactly(self):
+        # Questions every 4 hours for three days: each block takes in the next question, so blocks start every 8 hours.
+        for i in range(19):
+            self.finished_question(f"q{i}", now=NOW + timedelta(hours=4 * i), credits=10)
+        self.assertEqual(db.credit_block(self.a, NOW + timedelta(hours=72, minutes=1)), NOW + timedelta(hours=72))
+        self.assertEqual(db.credit_block(self.a, NOW + timedelta(hours=76, minutes=1)), NOW + timedelta(hours=72))
+
+    def test_when_the_five_hours_and_the_week_are_both_full_the_later_reset_is_the_one_named(self):
+        for day in (2, 1):
+            for i in range(4):
+                self.finished_question(f"d{day}-{i}", now=NOW - timedelta(days=day))       # the week's 800 spent
+        db.ledger_adjust(self.a, feature="question", units=1, credits=400, reason="test spend", key="today", now=NOW)   # and today's 400
+        refused = self.full("more", NOW + timedelta(minutes=1))
+        self.assertEqual((refused.key, refused.resets_at), ("credits_per_week", allowance.windows(NOW)["week_reset"]))
+
+    def test_two_first_questions_at_once_cannot_both_take_the_whole_block(self):
+        results = []
+
+        def ask(i):
+            try:
+                results.append(self.reserve(f"p{i}", credits=250, min_credits=250, now=NOW + timedelta(microseconds=i)))
+            except db.LedgerLimitReached as full:
+                results.append(full)
+        threads = [threading.Thread(target=ask, args=(i,)) for i in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(sum(isinstance(r, dict) for r in results), 1, results)
+
+
+@needs_server
 class TheCheckedReserve(Allowance):
     def test_free_allows_four_average_questions_a_day_and_refuses_the_fifth_with_the_window_named(self):
         for i in range(4):
@@ -92,8 +158,8 @@ class TheCheckedReserve(Allowance):
         self.assertEqual(self.ledger_rows(), 4, "a refused request leaves nothing reserved")
 
     def test_five_hour_credits_reset_without_resetting_weekly_credits(self):
-        reset = datetime(2026, 11, 21, 13, 0, tzinfo=UTC)
-        self.finished_question("spent", now=reset - timedelta(seconds=1), credits=400)
+        reset = NOW + timedelta(hours=5)                                          # five hours after the first question
+        self.finished_question("spent", now=NOW, credits=400)
         with self.assertRaises(db.LedgerLimitReached) as caught:
             self.reserve("before", now=reset - timedelta(microseconds=1))
         self.assertEqual(caught.exception.key, "credits_per_5_hours")
@@ -102,15 +168,13 @@ class TheCheckedReserve(Allowance):
 
     def test_admin_reset_does_not_carry_previous_block_credit_into_the_current_block(self):
         now = datetime.now(UTC)
-        block = now - timedelta(hours=1)
-        day = now - timedelta(hours=4)
+        block = now - timedelta(hours=1)                                          # the running five hours start at the current question
+        day = now - timedelta(hours=7)
         week = now - timedelta(days=1)
-        self.finished_question("previous-block", now=block - timedelta(minutes=1), credits=300)
-        self.finished_question("current-block", now=block + timedelta(minutes=1), credits=100)
+        self.finished_question("previous-block", now=block - timedelta(hours=5), credits=300)
+        self.finished_question("current-block", now=block, credits=100)
 
-        with patch.object(allowance, "windows", return_value={
-            "five_hour_start": block, "day_start": day, "week_start": week,
-        }):
+        with patch.object(allowance, "windows", return_value={"day_start": day, "week_start": week}):
             balances = db.ledger_reset_allowance(self.a, actor=self.a, reason="approved reset", key="reset")
 
         self.assertEqual(balances["today"]["question"], 2)

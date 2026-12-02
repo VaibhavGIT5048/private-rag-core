@@ -44,6 +44,7 @@ const libraryUI=()=>ORG.active?ORG.ui:personalLibraryUI;
 const libraryId=()=>ORG.active?ORG.id:currentSpace;
 const librarySpace=()=>ORG.active?orgSpace():space();
 const params=new URLSearchParams(location.search);
+let workspaceLoaded=false; // Background reads can render before boot restores the incoming address.
 let dark=false,catalog=null,currentSpace=params.get('space')||'org',deskId=params.get('desk'),desk=null,work=null,annotationRecords={},activeDocId=null,currentPage=4,zoom=100,landscape=false,dirty=false,dirtyAnn=new Set(),busy=false,mobilePane='document',highlightTool=false,tempCitations=[],docFilter='all',tabScroll=0,chatScroll=null,guest=null,signedIn=true,draft='',storageVersions=new Map(),askController=null,legacyMessages=[];
 try{dark=(localStorage.getItem('citely-'+theme+'-mode')||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'))==='dark'}catch{}
 // The embedded demo follows the website theme without changing product sessions.
@@ -52,7 +53,7 @@ function space(){for(const o of catalog.orgs){const w=o.spaces.find(s=>s.id===cu
 function organization(){return catalog.orgs.find(o=>o.spaces.some(w=>w.id===space().id))}
 function allSpaces(){return catalog.orgs.flatMap(o=>o.spaces.map(w=>({...w,orgName:o.name})))}
 function doc(id){return (ORG.active&&orgSpace().docs.find(d=>d.id===id))||allSpaces().flatMap(w=>w.docs).find(d=>d.id===id)}
-function scopeDocs(){return desk?.type==='folder'?space().docs.filter(d=>d.folder===desk.id):[doc(desk?.id)].filter(Boolean)}
+function scopeDocs(){if(desk?.type==='collection'){const ids=collections().find(c=>c.id===desk.id)?.documentIds||[];return space().docs.filter(d=>ids.includes(d.id))}return desk?.type==='folder'?space().docs.filter(d=>d.folder===desk.id):[doc(desk?.id)].filter(Boolean)}
 function activeDoc(){if(!activeDocId)return scopeDocs()[0];return doc(activeDocId)||{id:activeDocId,name:tempCitations.find(c=>c.docId===activeDocId)?.source||'Document',pages:Math.max(currentPage,...(pageCache.get(activeDocId)||[]).map(p=>p.page))}}
 function initials(n){return n.split(' ').slice(0,2).map(n=>n[0]||'').join('').toUpperCase()}
 let toastTimer,editRevision=0,unreadMessages=false;
@@ -118,16 +119,27 @@ function tickGate(){const left=Math.ceil((gate.until-Date.now())/1000);if(left>0
  setGate({state:'open'});render();void refreshUsage()}
 const clockText=s=>s>=3600?`${Math.floor(s/3600)}:${String(Math.floor(s/60)%60).padStart(2,'0')}:${String(s%60).padStart(2,'0')}`:`${Math.floor(s/60)}:${String(s%60).padStart(2,'0')}`;
 const WAIT_TEXT={questions_per_hour:'Too many questions this hour.',concurrent:'Too many questions are being answered at once.'};
-function resetPhrase(iso){if(!iso)return '';const ms=Date.parse(iso)-Date.now();if(!(ms>0))return 'soon';const h=ms/3600000;
- return h<1?`in ${Math.max(1,Math.ceil(ms/60000))} min`:h<24?`in ${Math.round(h)}h`:'on '+new Date(iso).toLocaleDateString('en-GB',{weekday:'long'})}
-const questionFull=(k,r)=>`You've reached ${k==='five_hour'?'your 5-hour':k==='day'?"today's":"this week's"} question limit.${r.resets_at?` It resets ${resetPhrase(r.resets_at)}.`:''}`;
+// A reset time, exact, in the reader's own time zone (owner's decision, 2026-12-01): "today at 01:14 PM" and the time left,
+// "in 2 h 14 min" (minutes rounded up, so it is never shorter than the real wait). Every [data-reset-at] on the page counts down.
+function waitWords(ms){const m=Math.max(1,Math.ceil(ms/60000)),d=Math.floor(m/1440),h=Math.floor(m%1440/60),n=m%60;
+ return 'in '+[d?`${d} day${d===1?'':'s'}`:'',h?`${h} h`:'',n?`${n} min`:''].filter(Boolean).join(' ')}
+function resetWhen(iso){const at=new Date(iso),day=x=>new Date(x.getFullYear(),x.getMonth(),x.getDate()).getTime(),days=Math.round((day(at)-day(new Date()))/864e5);
+ const clock=at.toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit'});
+ return `${days===0?'today':days===1?'tomorrow':'on '+at.toLocaleDateString(undefined,days<7?{weekday:'long'}:{weekday:'long',day:'numeric',month:'long'})} at ${clock}`}
+function resetPhrase(iso){if(!iso||isNaN(Date.parse(iso)))return '';const ms=Date.parse(iso)-Date.now();return ms>0?`${resetWhen(iso)} (${waitWords(ms)})`:'now'}
+const resetHTML=iso=>`<span data-reset-at="${esc(iso)}">${esc(resetPhrase(iso))}</span>`;
+setInterval(()=>{for(const el of document.querySelectorAll('[data-reset-at]'))el.textContent=resetPhrase(el.dataset.resetAt)},15000);
+// The server's words, with its "It resets in …" (true when it was sent) told again in the reader's time, counting down. HTML.
+const timedHTML=(detail,iso)=>{const base=String(detail||'').replace(/\s*It resets in [^.]*\.$/,'');return esc(base)+(iso&&!isNaN(Date.parse(iso))?` It resets ${resetHTML(iso)}.`:'')};
+const questionFull=(k,r)=>`You've reached ${k==='five_hour'?'your 5-hour':k==='day'?"today's":"this week's"} question limit.${r.resets_at?` It resets ${resetHTML(r.resets_at)}.`:''}`;
 const docsFull=d=>`You have ${d.documents.limit} documents. Delete one to add another, or see Plus (coming soon).`;
 function questionBlock(){
  if(gate.state==='cooldown')return {text:(WAIT_TEXT[gate.key]||'Too many requests.')+' Try again soon.'};
  if(gate.state==='locked')return {text:gate.text};
  return null}
+// HTML: the words, and the reset time as a live [data-reset-at].
 function paidQuestionLimit(){
- if(gate.state==='quota')return gate.text;
+ if(gate.state==='quota')return timedHTML(gate.text,gate.resetsAt);
  const q=allow.data?.questions;
  for(const k of [q?.five_hour?'five_hour':'day','week']){const r=q?.[k];if(r&&meterPct(r.used_percent)>=100)return questionFull(k,r)}
  return null}
@@ -141,10 +153,12 @@ const blockOf=kind=>kind==='questions'?questionBlock():uploadBlock();
 // A refused question: a limit's timing goes to the gate (its own machine); what is left is the notice and the cut answer, for the ask machine.
 function refuseQuestion(e,partial){const r=e.refusal,key=r.limitKey,wait=r.retryAfterSeconds,at=r.resetsAt?Date.parse(r.resetsAt):wait>0?Date.now()+wait*1000:NaN;let notice='';
  if((key==='questions_per_hour'||key==='concurrent')&&wait>0)setGate({state:'cooldown',key,until:Date.now()+wait*1000});
- else if(['credits_per_5_hours','credits_per_day','credits_per_week','azure_daily_budget','azure_monthly_budget','azure_unavailable'].includes(key))setGate({state:'quota',text:e.detail,until:isNaN(at)?null:at});
+ else if(['credits_per_5_hours','credits_per_day','credits_per_week','azure_daily_budget','azure_monthly_budget','azure_unavailable'].includes(key))setGate({state:'quota',text:e.detail,resetsAt:r.resetsAt,until:isNaN(at)?null:at});
  else if(['workspace_suspended','workspace_closed'].includes(key))setGate({state:'locked',text:e.detail,until:isNaN(at)?null:at});
  else notice=key==='in_progress'?'This question is still being answered. Wait for the answer, then ask again.':e.detail;   // questions_per_document and any key the page does not know yet
- return {notice,cut:partial?{text:partial,detail:e.detail}:null}}
+ // The stopped answer's line stays in the chat, so it names the fixed time, not a wait that would go stale.
+ const stoppedDetail=r.resetsAt&&!isNaN(Date.parse(r.resetsAt))?String(e.detail||'').replace(/\s*It resets in [^.]*\.$/,'')+` It resets ${resetWhen(r.resetsAt)}.`:e.detail;
+ return {notice,cut:partial?{text:partial,detail:stoppedDetail}:null}}
 // What a refused upload says on its row: the page's own words for the document cap, the server's for the rest.
 const uploadReason=e=>e.refusal.limitKey==='documents'&&allow.data?.documents?.limit!=null?docsFull(allow.data):e.detail;
 function allowance(kind){return usageInfo.limited?usageInfo[kind]:null}
@@ -192,7 +206,7 @@ function travelLibrary(direction){
 }
 
 function toast(t){$('#toast').textContent=t;$('#toast').classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('#toast').classList.remove('show'),3500)}
-function modal(title,body,eyebrow){const m=$('#modal');m.classList.remove('wide');m.classList.toggle('org-dialog',ORG.active);m.classList.add('rd');m.innerHTML=`<div class="dhead"><div>${eyebrow?`<span class="modal-eyebrow">${esc(eyebrow)}</span>`:''}<h2 id="modal-title">${esc(title)}</h2></div><button class="ibtn" data-close aria-label="Close">${RD.ico('close')}</button></div><div class="rd-legacy dbody">${body}</div>`;m.setAttribute('aria-labelledby','modal-title');m.dataset.theme=theme;m.dataset.dark=dark;m.querySelector('[data-close]').onclick=()=>m.close();if(!m.open)m.showModal();m.onclick=e=>{if(e.target===m)m.close()}}
+function modal(title,body,eyebrow){const m=$('#modal');m.classList.remove('wide');m.classList.toggle('org-dialog',ORG.active);m.classList.add('rd');m.innerHTML=`<div class="dhead"><div>${eyebrow?`<span class="modal-eyebrow">${esc(eyebrow)}</span>`:''}<h2 id="modal-title">${esc(title)}</h2></div><button class="ibtn" data-close aria-label="Close">${RD.ico('close')}</button></div><div class="rd-legacy dbody">${body}</div>`;m.setAttribute('aria-labelledby','modal-title');m.dataset.theme=theme;m.dataset.dark=dark;m.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>m.close());if(!m.open)m.showModal();m.onclick=e=>{if(e.target===m)m.close()}}
 function fail(e){console.error(e);toast(e.message||'Something went wrong. Please try again.')}
 async function readRecord(key){const data=await window.CitelyAPI.read(key);storageVersions.set(key,data.revision);return data.value}
 // Writes to one record go one after another, each with the revision the previous one returned: an answer saved
@@ -265,14 +279,34 @@ function newWork(){return {notes:'',members:[directory[0]],invites:[],access:'pr
 // The loader (studio-api.ts) plays until the workspace, and the conversation in the
 // address if any, is on screen underneath; a failure is shown in it, with Retry.
 async function boot(){const loading=window.CitelyAPI.loader?.boot;try{const user=await window.CitelyAPI.init();directory=[{id:user.id,name:user.name,email:user.email,hasName:user.hasName}];const documentsPending=window.CitelyAPI.documents(null);documentsPending.catch(()=>{});const reply=window.CitelyAPI.catalog?await window.CitelyAPI.catalog():{mode:'legacy'};if(reply.mode==='migrating')throw Error('Your folders are being moved to the new version. Reload this page in a moment.');if(reply.mode==='server'){catalogMode='server';catalog=reply.catalog;profileRevision=reply.revision}else{catalog=await readRecord('catalog');if(!catalog){catalog=clone(initialCatalog);try{await saveCatalog()}catch(e){catalog=await readRecord('catalog');if(!catalog)throw e}}}if(window.CitelyAPI.orgs&&!user.hasName&&catalog.profile?.name)directory[0].name=catalog.profile.name;   // an older profile name stands in until the person saves one
- if(!allSpaces().some(w=>w.id===currentSpace))currentSpace=allSpaces()[0].id;await syncDocuments(documentsPending);void refreshUsage();if(deskId)await loadDesk();const wantsOrg=params.get('org');if(wantsOrg)await orgBoot();render();loading?.ready();if(!wantsOrg)void orgBoot().then(orgShown)}catch(e){if(loading){loading.error(e.message,()=>location.reload());return}$('#root').innerHTML=`<div class="boot">${logo()}<span>${esc(e.message)}</span><button class="button" onclick="location.reload()">Retry</button></div>`}}
+ if(!allSpaces().some(w=>w.id===currentSpace))currentSpace=allSpaces()[0].id;await syncDocuments(documentsPending);void refreshUsage();if(deskId)await loadDesk();const wantsOrg=params.get('org');if(wantsOrg)await orgBoot();else restoreLibraryLocation();workspaceLoaded=true;render();loading?.ready();if(!wantsOrg)void orgBoot().then(orgShown).then(inviteArrival);else inviteArrival()}catch(e){if(loading){loading.error(e.message,()=>location.reload());return}$('#root').innerHTML=`<div class="boot">${logo()}<span>${esc(e.message)}</span><button class="button" onclick="location.reload()">Retry</button></div>`}}
+// Keep reading position in this browser tab. Only a reload of the same authorized
+// workspace and document consumes it. Chat, notes and document contents stay out.
+const deskPositionKey='citely.reading-position';
+window.addEventListener('pagehide',()=>{
+ try{
+  const shared=OrgDesk.active()?OrgDesk.state:null;
+  if(!shared&&!(deskId&&work)){sessionStorage.removeItem(deskPositionKey);return}
+  sessionStorage.setItem(deskPositionKey,JSON.stringify({user:directory[0].id,space:libraryId(),org:ORG.active,
+   desk:shared?.id||deskId,source:shared?.id||activeDocId,page:shared?.page||currentPage,pane:shared?.pane||deskPane,tab:shared?.tab||dxTab}));
+ }catch{/* Storage may be disabled. */}
+});
+function takeDeskPosition(id){
+ if(workspaceLoaded||performance.getEntriesByType('navigation')[0]?.type!=='reload')return null;
+ try{
+  const saved=JSON.parse(sessionStorage.getItem(deskPositionKey));
+  sessionStorage.removeItem(deskPositionKey);
+  return saved?.user===directory[0].id&&saved.space===libraryId()&&saved.org===ORG.active&&saved.desk===id
+   &&Number.isSafeInteger(saved.page)&&saved.page>0&&['chat','doc','notes'].includes(saved.pane)?saved:null;
+ }catch{return null}
+}
 async function loadDesk(){
  // Opening another conversation while this one is still loading must not let
  // this load finish into it: every continuation checks it is still current.
  const epoch=deskEpoch,stale=()=>epoch!==deskEpoch;
- const f=space().folders.find(f=>f.id===deskId),d=doc(deskId);
+ const f=space().folders.find(f=>f.id===deskId)||collections().find(c=>c.id===deskId),d=doc(deskId);
  if(!f&&!d){deskId=null;history.replaceState(null,'',window.CitelyAPI.asset('/studio.html'));toast('This item is no longer available.');return}
- desk={type:f?'folder':'file',id:deskId,name:f?.name||d.name};
+ desk={type:f?(space().folders.some(x=>x.id===deskId)?'folder':'collection'):'file',id:deskId,name:f?.name||d.name};
  // The conversation's messages are the server's turns, its only writer. Messages a record kept from before that
  // (or, for a file never opened, its document's turns from before) are shown first, read-only, and never rewritten.
  const record=await readRecord(workKey());if(stale())return;work=record||newWork();
@@ -284,6 +318,11 @@ async function loadDesk(){
  chatBase=JSON.stringify(chatSnapshot());annotationRecords={};
  const last=work.messages.filter(m=>m.role==='assistant').at(-1);tempCitations=last?.citations||[];activeMessageId=last?.id||null;
  activeDocId=tempCitations[0]?.docId||scopeDocs()[0]?.id;currentPage=tempCitations[0]?.page||1;setActiveView();docFilter=tempCitations.length?'cited':'all';
+ const saved=takeDeskPosition(deskId);
+ if(saved&&scopeDocs().some(d=>d.id===saved.source)){
+  activeDocId=saved.source;currentPage=saved.page;setActiveView();
+  deskPane=saved.pane;mobilePane='';if(['notes','hls','cites'].includes(saved.tab))dxTab=saved.tab;
+ }
  render();
  await Promise.allSettled([loadNotes(),loadAnnotations(),...[...new Set([...scopeDocs().map(d=>d.id),...tempCitations.map(c=>c.docId)])].map(async id=>{const d={id};try{const view=await readRecord('view:'+d.id);if(stale())return;annotationRecords[d.id]=view||{layout:'portrait',zoom:100}}catch(e){if(!stale())notifyStatus(e.message)}await loadPageText(d.id)})]);if(stale())return;setActiveView();render();
 }
@@ -299,6 +338,7 @@ function render(){if(!catalog||(deskId&&desk&&!work))return;
  const focused=document.activeElement,focusId=focused?.id&&$('#root')?.contains(focused)?focused.id:null;
  const caret=focusId&&typeof focused.selectionStart==='number'?[focused.selectionStart,focused.selectionEnd,focused.scrollTop]:null;
  const viewerFocus=focused?.closest?.('[data-original-host]')?.dataset.documentId;
+ if(workspaceLoaded&&!deskId&&!guest)writeLibraryLocation();
  renderNow();hydrateLogos();
  if(viewerFocus&&document.activeElement===document.body)viewerModule(viewerFocus)?.restoreFocus?.(viewerRoots.get(viewerFocus));
  if(focusId){const el=document.getElementById(focusId);if(el&&el!==document.activeElement&&!el.disabled){el.focus({preventScroll:true});if(caret&&el.setSelectionRange){try{el.setSelectionRange(caret[0],caret[1]);el.scrollTop=caret[2]}catch{}}}}
@@ -307,20 +347,27 @@ function render(){if(!catalog||(deskId&&desk&&!work))return;
 // back to its first page while the page counter still said otherwise (every saved highlight,
 // answer or tool toggle did it). The pane's scroll position is kept across a redraw, but only
 // for the same document on the same page: opening another page or citation scrolls on its own.
-function paperScrollState(){const v=$('#paper-viewport');return v&&deskId&&desk?{doc:activeDoc()?.id,page:currentPage,top:v.scrollTop}:null}
+// The page saved with the position is the page the pane is showing, not the one just asked for: a page click has already
+// changed currentPage when the redraw starts, and restoring then would undo the move (#39).
+function paperScrollState(){const v=$('#paper-viewport'),id=activeDoc()?.id;return v&&deskId&&desk?{doc:id,page:viewerPage.get(id)??currentPage,top:v.scrollTop}:null}
 function restorePaperScroll(keep){
  if(!keep||!keep.top||!deskId||!desk||activeDoc()?.id!==keep.doc||currentPage!==keep.page)return;
- const put=()=>{const v=$('#paper-viewport');if(!v)return;const before=v.style.scrollBehavior;v.style.scrollBehavior='auto';v.scrollTop=keep.top;v.style.scrollBehavior=before};
+ const put=()=>{const v=$('#paper-viewport');if(!v)return;const before=v.style.scrollBehavior;v.style.scrollBehavior='auto';v.scrollTop=keep.top;ownScroll(v);v.style.scrollBehavior=before};
  put();requestAnimationFrame(put);   // again once the original has laid itself out
 }
 // Scrolls the document pane only. scrollIntoView also scrolls every ancestor, the window included,
 // which pushed the top of the app out of view whenever the page had any spare height.
+// Where the app itself last scrolled the original (a citation, a page arrow, zoom, a restored place): a scroll that lands there is
+// the app's, and the page control already names the page it went to.
+let ownScrollTop=-1;
+const ownScroll=v=>{ownScrollTop=v.scrollTop};
+const isOwnScroll=v=>Math.abs(v.scrollTop-ownScrollTop)<2;
 function scrollPaperTo(target,block='start',behavior='auto'){
  const v=$('#paper-viewport');if(!v||!target||!v.contains(target))return;
  const t=target.getBoundingClientRect(),r=v.getBoundingClientRect();
  let top=v.scrollTop+(t.top-r.top);if(block==='center')top-=(v.clientHeight-t.height)/2;
- v.scrollTo({top:Math.max(0,top),behavior})}
-function renderNow(){syncUploadScope();if(!deskId&&!guest&&(!ORG.active||!orgSuspended()&&!ORG.reading))syncLibraryHistory();if(deskId)workspacePassages.clear();const oldFiles=$('#file-items');if(oldFiles)fileScrollPositions.set(oldFiles.dataset.scrollKey,oldFiles.scrollTop);const old=$('#messages');if(old)chatScroll=old.scrollTop;const paperKeep=paperScrollState();document.body.dataset.theme=theme;document.body.dataset.mode=dark?'dark':'light';document.documentElement.dataset.mode=document.body.dataset.mode;const orgDesk=!deskId&&OrgDesk.active();document.body.className=deskId||orgDesk?'desk-body':!guest?'library-files':'';const markup=orgDesk?'':background()+(deskId&&desk?deskHTML():libraryHTML()),rootEl=$('#root');if(orgDesk){OrgDesk.mounted()?OrgDesk.refresh():rootEl.innerHTML=OrgDesk.html()}else if(!(deskId&&desk)&&rootEl.querySelector(':scope>.lx-shell'))morph(rootEl,markup);else rootEl.innerHTML=markup;if(deskId&&desk){paintPageText();mountOriginal();restorePaperScroll(paperKeep);const ne=$('#notes-editor');if(ne)ne.value=work.notes;}bindCommon();if(orgDesk)OrgDesk.bind();else if(deskId&&desk)bindDesk();else{bindLibrary();paintThumbs()}OrgExports.bind();const files=$('#file-items');if(files)files.scrollTop=fileScrollPositions.get(files.dataset.scrollKey)||0}
+ v.scrollTo({top:Math.max(0,top),behavior});ownScroll(v)}
+function renderNow(){queueMicrotask(()=>document.querySelectorAll('[data-once]').forEach(e=>playedOnce.add(e.dataset.once)));syncUploadScope();if(!deskId&&!guest&&(!ORG.active||!orgSuspended()&&!ORG.reading))syncLibraryHistory();if(deskId)workspacePassages.clear();const oldFiles=$('#file-items');if(oldFiles)fileScrollPositions.set(oldFiles.dataset.scrollKey,oldFiles.scrollTop);const old=$('#messages');if(old)chatScroll=old.scrollTop;const paperKeep=paperScrollState();document.body.dataset.theme=theme;document.body.dataset.mode=dark?'dark':'light';document.documentElement.dataset.mode=document.body.dataset.mode;const orgDesk=!deskId&&OrgDesk.active();document.body.className=deskId||orgDesk?'desk-body':!guest?'library-files':'';const markup=orgDesk?'':background()+(deskId&&desk?deskHTML():libraryHTML()),rootEl=$('#root');if(orgDesk){OrgDesk.mounted()?OrgDesk.refresh():rootEl.innerHTML=OrgDesk.html()}else if(!(deskId&&desk)&&rootEl.querySelector(':scope>.lx-shell'))morph(rootEl,markup);else rootEl.innerHTML=markup;if(deskId&&desk){paintPageText();mountOriginal();restorePaperScroll(paperKeep);const ne=$('#notes-editor');if(ne)ne.value=work.notes;}bindCommon();if(orgDesk)OrgDesk.bind();else if(deskId&&desk)bindDesk();else{bindLibrary();paintThumbs()}OrgExports.bind();const files=$('#file-items');if(files)files.scrollTop=fileScrollPositions.get(files.dataset.scrollKey)||0}
 // ---- Original+ library ---------------------------------------------------
 // Collections use existing folder records, preserving their conversation IDs.
 // Library changes are morphed in place to retain focus and upload state.
@@ -339,9 +386,7 @@ function kindOf(name){const ext=(String(name).split('.').pop()||'').toLowerCase(
 const chevron=`<svg class="lx-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>`;
 const docsIn=id=>librarySpace().docs.filter(d=>d.folder===id);
 function wsMenuHTML(){return `<button class="pop-scrim lx-scrim" data-key="scrim-ws" data-close-menus aria-label="Close workspace menu"></button><div class="pop lx-menu lx-ws-menu" data-key="menu-ws" role="menu" aria-label="Workspaces" style="left:14px;top:118px">${catalog.orgs.map(o=>`<div class="lx-menu-group"><div class="lbl lx-menu-label"><span>${esc(o.name)}</span><button class="text-button" data-newspace="${o.id}">+ Workspace</button></div>${o.spaces.map(w=>`<button class="mi lx-mi" role="menuitem" data-switch="${w.id}"><span class="wav lx-ws-avatar small" style="width:30px;height:30px">${esc(initials(w.name))}</span><span class="t lx-mi-text"><strong>${esc(w.name)}</strong><small>${w.docs.length} ${w.docs.length===1?'file':'files'}</small></span>${w.id===currentSpace&&!ORG.active?`<span class="lx-current" aria-label="Current">${RD.ico('check','i i-sm')}</span>`:''}</button>`).join('')}</div>`).join('')}${orgMenuHTML()}<hr class="lx-menu-rule">${ORG.active?'':`<button class="mi lx-mi" role="menuitem" data-rename>${RD.ico('pen')}<span class="t"><strong>Rename this workspace</strong></span></button>`}<button class="mi lx-mi" role="menuitem" data-create-org>${RD.ico('plus')}<span class="t"><strong>Create organization</strong></span></button></div>`}
-function avatarMenuHTML(org=false){const me={...directory[0],name:displayName()};return `<button class="pop-scrim lx-scrim" data-key="scrim-avatar" data-close-menus aria-label="Close account menu"></button><div class="pop up lx-menu lx-account-menu" data-key="menu-avatar" role="menu" aria-label="Account" style="left:14px;bottom:76px"><div class="mi static lx-account-card">${RDAV.avatarHTML(catalog.profile?.avatar,30,me.name)}<span class="t"><strong>${esc(me.name)}</strong><small>${esc(me.email)}</small></span></div><hr>${org?'':`<button class="mi lx-mi" role="menuitem" data-manage>${RD.ico('download')}<span class="t"><strong>Copy or export workspace</strong></span></button>`}<button class="mi lx-mi" role="menuitem" data-tour>${RD.ico('spark')}<span class="t"><strong>How it works</strong></span></button>${window.CitelyAPI.demo?'':`<button class="mi lx-mi" role="menuitem" data-trusted>${RD.ico('shield')}<span class="t"><strong>Trusted browsers</strong></span></button>`}${window.CitelyAPI.demo?`<button class="mi lx-mi" role="menuitem" data-demo-reset>${RD.ico('clock')}<span class="t"><strong>Reset demo</strong></span></button><a class="mi lx-mi" href="${esc(window.CitelyAPI.asset('/'))}" target="_top">${RD.ico('back')}<span class="t"><strong>Back to Citely</strong></span></a>`:`<hr><button class="mi danger lx-mi lx-danger" role="menuitem" data-logout>${RD.ico('logout')}<span class="t"><strong>Sign out</strong></span></button>`}</div>`}
-const lxPaths={moon:'M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z',screen:'M3 4h18v12H3z M8 20h8 M12 16v4',play:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18 M10 8l6 4-6 4z',signout:'M15 4h4v16h-4 M10 17l-5-5 5-5 M5 12h11',clock:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18 M12 7v5l3 2',all:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',panel:'M3 4h18v16H3z M9 4v16',pencil:'M4 20h4L19 9l-4-4L4 16v4z',pages:'M6 3h9l4 4v14H6z M14 3v5h5',disk:'M4 7c0-2 16-2 16 0v10c0 2-16 2-16 0z M4 7c0 2 16 2 16 0 M4 12c0 2 16 2 16 0'};
-function lxIcon(n){return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${lxPaths[n]}"/></svg>`}
+function avatarMenuHTML(org=false){const me={...directory[0],name:displayName()};return `<button class="pop-scrim lx-scrim" data-key="scrim-avatar" data-close-menus aria-label="Close account menu"></button><div class="pop up lx-menu lx-account-menu" data-key="menu-avatar" role="menu" aria-label="Account" style="left:14px;bottom:76px"><div class="mi static lx-account-card">${RDAV.avatarHTML(catalog.profile?.avatar,48,me.name)}<span class="t"><strong>${esc(me.name)}</strong><small>${esc(me.email)}</small></span></div><hr><button class="mi lx-mi" role="menuitem" data-view="settings" ${org?'data-org-tab="settings"':''}>${RD.ico('settings')}<span class="t"><strong>Settings</strong></span></button>${org?'':`<button class="mi lx-mi" role="menuitem" data-manage>${RD.ico('download')}<span class="t"><strong>Copy or export workspace</strong></span></button>`}<button class="mi lx-mi" role="menuitem" data-tour>${RD.ico('spark')}<span class="t"><strong>How it works</strong></span></button>${window.CitelyAPI.demo?'':`<button class="mi lx-mi" role="menuitem" data-trusted>${RD.ico('shield')}<span class="t"><strong>Trusted browsers</strong></span></button>`}${window.CitelyAPI.demo?`<button class="mi lx-mi" role="menuitem" data-demo-reset>${RD.ico('clock')}<span class="t"><strong>Reset demo</strong></span></button><a class="mi lx-mi" href="${esc(window.CitelyAPI.asset('/'))}" target="_top">${RD.ico('back')}<span class="t"><strong>Back to Citely</strong></span></a>`:`<hr><button class="mi danger lx-mi lx-danger" role="menuitem" data-logout>${RD.ico('logout')}<span class="t"><strong>Sign out</strong></span></button>`}</div>`}
 function orgHistoryHTML(ui){return `<div class="org-library-history" role="group" aria-label="Library history"><button class="icon-button" data-history="-1" aria-label="Previous library view" ${ui.libraryHistoryIndex>0?'':'disabled'}>${ico('back')}</button><button class="icon-button org-forward" data-history="1" aria-label="Next library view" ${ui.libraryHistoryIndex<ui.libraryHistory.length-1?'':'disabled'}>${ico('back')}</button></div>`}
 /* Views already in the redesign are drawn straight into the page; the others are wrapped as legacy until they are ported. */
 const RD_PORTED=['overview','home','folders','collections','settings','team','citations'];
@@ -351,24 +396,29 @@ function libraryHTML(){const org=ORG.active,o=curOrg()||{name:'Organization',rol
  // Team is where the people are: in an organization it opens the Team page.
  const tabOn=v=>ui.view===v;
  const showNav=!org||!orgSuspended(),inPageNav=org&&sideCollapsed&&showNav;
- const tabs=`<nav class="nav lx-tabs${org?" org-tabs":""}" aria-label="Sections">${nav.map(([v,n,i])=>`<button data-view="${v}" ${org?`data-org-tab="${v==='home'?'library':v}"`:''} class="lx-tab ${tabOn(v)?'active':''}" ${tabOn(v)?'aria-current="page"':''}>${RD.ico(i)}<span>${n}</span>${v==='home'?`<span class="n">${org?(ORG.lib||[]).length:w.docs.length}</span>`:v==='citations'?'<span class="soon lx-soon">Soon</span>':''}</button>`).join('')}</nav>`;
+ const tabs=`<nav class="nav lx-tabs${org?" org-tabs":""}" aria-label="Sections">${nav.filter(([v])=>v!=='settings').map(([v,n,i])=>`<button data-view="${v}" ${org?`data-org-tab="${v==='home'?'library':v}"`:''} class="lx-tab ${tabOn(v)?'active':''}" ${tabOn(v)?'aria-current="page"':''}>${RD.ico(i)}<span>${n}</span>${v==='home'?`<span class="n">${org?(ORG.lib||[]).length:w.docs.length}</span>`:''}</button>`).join('')}</nav>`;
  const folderLinks=`<div class="lx-folders" data-key="folders"><span class="side-label lx-side-head">Folders</span>${w.folders.length?[...w.folders].sort((a,b)=>a.name.localeCompare(b.name)).map(f=>`<button class="folder lx-place ${ui.folderId===f.id?'active':''}" data-folder="${f.id}" title="${esc(f.name)}" ${ui.folderId===f.id?'aria-current="true"':''}>${RD.ico('folder','i i-sm')}<span class="ell">${esc(f.name)}</span></button>`).join(''):'<small class="side-empty lx-hint">No folders yet</small>'}</div>`;
  const wsIcon=org?RD.orgIcon(o.icon,30,o.name,o.id):`<span class="wav lx-ws-avatar">${esc(initials("My workspace"))}</span>`;
  const crumb=org&&ORG.reading?'File':nav.find(n=>n[0]===ui.view)?.[1]||'Workspace';
+ // Inside a folder or collection its name follows the page name, as the title (the big heading is gone, #1, #57).
+ const place=ui.view==='home'&&!(org&&ORG.reading)?(ui.folderId&&ui.filePlace==='all'?w.folders.find(f=>f.id===ui.folderId)?.name:ui.collectionId?collections().find(c=>c.id===ui.collectionId)?.name:''):'';
+ // Library, Overview, Folders and Collections have no hero: the breadcrumb is their title. The org library keeps its heading (Issue 27).
+ const titled=!(org&&ORG.reading)&&(['overview','folders','collections','home'].includes(ui.view)||ui.view==='citations'||ui.view==='team'&&org);
  const searchBtn=`<button class="qs original-quick-search" data-quick-search>${RD.ico('search')}<span>Quick search</span><kbd>⌘ K</kbd></button>`;
  return `<div class="rd ws shell lx-shell${org?" org-mode":""}${menu?' menu-open':''}${sideCollapsed?' side-collapsed':''}${catalog.profile?.compact?' compact-library compact':''}"><aside class="side lx-side" data-key="side" aria-label="Library">
- <a class="brand lx-brand" href="${window.CitelyAPI.asset('/')}" aria-label="Citely website">${logo()}</a>
- <button class="ws-btn lx-ws-btn" data-menu="ws" aria-haspopup="true" aria-expanded="${menu==='ws'}">${wsIcon}<span class="t lx-ws-text"><strong>${esc(org?o.name:w.name)}</strong><small>${org?`Organization · ${esc(orgKit().roleWord(o.role))}`:`${esc(organization().name)} workspace`}</small></span>${RD.ico('chev','i i-sm')}</button>
+ <div class="lx-brand-row"><a class="brand lx-brand" href="${window.CitelyAPI.asset('/')}" aria-label="Citely website">${logo()}</a>${showNav&&org?orgHistoryHTML(ui):''}</div>
+ <button class="ws-btn lx-ws-btn" data-menu="ws" aria-haspopup="true" aria-expanded="${menu==='ws'}"${ORG.invites?.length?` aria-label="${esc(org?o.name:w.name)}. ${ORG.invites.length} invitation${ORG.invites.length===1?'':'s'} waiting"`:''}>${wsIcon}${ORG.invites?.length?`<span class="lx-badge" aria-hidden="true">${ORG.invites.length}</span>`:''}<span class="t lx-ws-text"><strong>${esc(org?o.name:w.name)}</strong><small>${org?`Organization · ${esc(orgKit().roleWord(o.role))}`:`${esc(organization().name)} workspace`}</small></span>${RD.ico('chev','i i-sm')}</button>
  ${showNav?searchBtn:''}
  ${showNav&&!inPageNav?tabs:""}
  ${showNav?folderLinks:""}
- <div class="side-foot lx-side-foot"><a href="${window.CitelyAPI.asset('/documentation/')}" class="folder lx-place">${RD.ico('doc','i i-sm')}<span>Field guide ↗</span></a><button class="acct lx-avatar-btn" data-menu="avatar" aria-haspopup="true" aria-expanded="${menu==='avatar'}" aria-label="Account and appearance"><span class="lx-avatar">${RDAV.avatarHTML(catalog.profile?.avatar,32,me.name)}</span><span class="t"><strong>${esc(me.name)}</strong><small>${esc(me.email)}</small></span></button></div></aside>\n <div class="side-edge" data-key="edge"><button class="side-handle" type="button" data-toggle-side aria-label="${sideCollapsed?'Show':'Hide'} the sidebar" aria-expanded="${!sideCollapsed}">${RD.ico('panel','i i-sm')}</button></div>\n <div class="wmain original-main-shell"><header class="wtop lx-top" data-key="top"><button class="ibtn icon-button lx-side-toggle original-mobile-toggle" data-toggle-side aria-label="${sideCollapsed?'Show':'Hide'} the sidebar" aria-expanded="${!sideCollapsed}">${RD.ico('panel')}</button><a class="brand original-compact-brand" href="${window.CitelyAPI.asset('/')}" aria-label="Citely website">${logo()}</a><span class="crumb original-breadcrumb">${esc(org?o.name:w.name)} <span>/ ${esc(crumb)}</span></span>${showNav&&org?orgHistoryHTML(ui):''}</header><main class="wbody lx-main" data-key="${org?`org-${ui.view}-${ORG.view}-${ORG.reading||""}`:`view-${ui.view}`}">${inPageNav?tabs:""}${inPageNav?searchBtn.replace('class="qs original-quick-search"','class="qs original-quick-search org-collapsed-search"'):""}${rdWrap(org?orgMainHTML():ui.view==='overview'?overviewHTML():ui.view==='collections'?collectionsHTML():ui.view==='folders'?foldersHTML():ui.view==='citations'?comingSoonHTML():ui.view==='settings'?settingsHTML():filesHTML())}</main></div>${menu==='ws'?wsMenuHTML():''}${menu==='avatar'?avatarMenuHTML(org):''}</div>`}
-function originalIcon(name){const paths={home:'M3 10l9-7 9 7v10H3z M9 20v-8h6v8',quote:'M4 5h6v8H6c0 3-1 5-3 6 M14 5h6v8h-4c0 3-1 5-3 6',users:'M9 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8 M2 21v-2a7 7 0 0 1 14 0v2 M17 4a4 4 0 0 1 0 8 M19 15a6 6 0 0 1 3 6',settings:'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8 M9 3h6l1 3 3 1 2 5-2 5-3 1-1 3H9l-1-3-3-1-2-5 2-5 3-1z'};return paths[name]?`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="${paths[name]}"/></svg>`:ico(name)}
-function workspaceHeading(title,eyebrow='YOUR KNOWLEDGE, IN CONTEXT',description='A place for your sources, and the ideas between them.'){return `<header class="whead original-workspace-heading"><div><span class="eyebrow">${eyebrow}</span><h1>${esc(title)}</h1><p ${ORG.active?'class="ws-lede"':''}>${description}</p></div><div class="acts original-heading-actions"><button class="btn" ${libraryUI().view==='collections'?'data-new-collection':'data-new-folder'} ${orgArrangeAttrs()}>${RD.ico('plus')}New ${libraryUI().view==='collections'?'collection':'folder'}</button>${ORG.active?orgUploadHTML():`<button class="btn primary" data-upload ${outOf('uploads')?'data-exhausted':''} ${uploadBlock()?'aria-disabled="true" aria-describedby="upload-why"':''}>${RD.ico('upload')}Upload files</button>${uploadBlock()?`<button class="btn primary" type="button" data-upgrade="heading">Upgrade</button><p class="blocked-note" id="upload-why" role="status">${RD.ico('lock')}<span>${esc(uploadBlock().text)}</span></p>`:''}`}${orgArrangeNote()}</div></header>`}
+ <div class="side-foot lx-side-foot"><button type="button" class="folder lx-place" data-field-guide>${RD.ico('doc','i i-sm')}<span>Field guide</span></button><button class="acct lx-avatar-btn" data-menu="avatar" aria-haspopup="true" aria-expanded="${menu==='avatar'}" aria-label="Account and appearance"><span class="lx-avatar" data-avatar-peek>${RDAV.avatarHTML(catalog.profile?.avatar,44,me.name)}</span><span class="t"><strong>${esc(me.name)}</strong></span></button></div></aside>\n <div class="side-edge" data-key="edge"><button class="side-handle" type="button" data-toggle-side aria-label="${sideCollapsed?'Show':'Hide'} the sidebar" aria-expanded="${!sideCollapsed}">${RD.ico('panel','i i-sm')}</button></div>\n <div class="wmain original-main-shell"><header class="wtop lx-top" data-key="top"><button class="ibtn icon-button lx-side-toggle original-mobile-toggle" data-toggle-side aria-label="${sideCollapsed?'Show':'Hide'} the sidebar" aria-expanded="${!sideCollapsed}">${RD.ico('panel')}</button><a class="brand original-compact-brand" href="${window.CitelyAPI.asset('/')}" aria-label="Citely website">${logo()}</a>${titled?`<h1 class="crumb original-breadcrumb lx-title">${esc(org?o.name:w.name)} <span>/ ${esc(crumb)}${place?' / '+esc(place):''}</span></h1>`:`<span class="crumb original-breadcrumb">${esc(org?o.name:w.name)} <span>/ ${esc(crumb)}</span></span>`}${titled&&['folders','collections'].includes(ui.view)?`<div class="end lx-top-actions">${headActionsHTML()}</div>`:''}</header><main class="wbody lx-main" data-key="${org?`org-${ui.view}-${ORG.view}-${ORG.reading||""}`:`view-${ui.view}`}">${inPageNav?tabs:""}${inPageNav?searchBtn.replace('class="qs original-quick-search"','class="qs original-quick-search org-collapsed-search"'):""}${rdWrap(org?orgMainHTML():ui.view==='overview'?overviewHTML():ui.view==='collections'?collectionsHTML():ui.view==='folders'?foldersHTML():ui.view==='citations'?citationsPageHTML():ui.view==='settings'?settingsHTML():filesHTML())}</main></div>${menu==='ws'?wsMenuHTML():''}${menu==='avatar'?avatarMenuHTML(org):''}</div>`}
+// New folder (or collection) and Upload: in the org library heading, in the quick-action bar, or in the top bar of Folders and Collections.
+function headActionsHTML(){const coll=libraryUI().view==='collections';return `<button class="btn" ${coll?'data-new-collection':'data-new-folder'} ${orgArrangeAttrs()}>${RD.ico('plus')}New ${coll?'collection':'folder'}</button>${ORG.active?orgUploadHTML():`<button class="btn primary" data-upload ${outOf('uploads')?'data-exhausted':''} ${uploadBlock()?'aria-disabled="true" aria-describedby="upload-why"':''}>${RD.ico('upload')}Upload files</button>${uploadBlock()?`<p class="blocked-note" id="upload-why" role="status">${RD.ico('lock')}<span>${esc(uploadBlock().text)}</span></p>`:''}`}${orgArrangeNote()}`}
 // The avatar picker (citely-avatar.js) edits catalog.profile.avatar; each pick redraws at once and is saved one at a time (the profile has a revision).
 RDAV.initialsOf=n=>initials(n||'');RDAV.current=()=>catalog.profile?.avatar;RDAV.rerender=()=>render();
 let avatarSaves=Promise.resolve();
 RDAV.onChange=cfg=>{catalog.profile={...catalog.profile,avatar:cfg};render();avatarSaves=avatarSaves.then(()=>catalogMode==='server'?window.CitelyAPI.saveProfile({...catalog.profile,avatar:cfg},profileRevision).then(r=>{profileRevision=r.revision},async e=>{toast(e?.message||'The avatar could not be saved. Try again.');try{const fresh=await window.CitelyAPI.catalog();if(fresh.mode==='server'){catalog.profile=fresh.catalog.profile;profileRevision=fresh.revision}}catch(err){toast(err?.message||'Your profile could not be read again. Reload the page.')}render()}):catalogChange(document.createElement('div'),{busyLabel:'Saving…',apply:()=>{},landed:fresh=>JSON.stringify(fresh.profile?.avatar)===JSON.stringify(cfg),server:async()=>{},done:()=>{},showError:m=>toast(m)}))};
+const personalSettingsTabs=['Profile','Appearance','Notifications','Data & privacy','Your exports','Billing'];
 let settingsTab=params.get('export')?'Your exports':'Profile';   // the export email opens Your exports
 if(params.get('export'))personalLibraryUI.view='settings';
 const collections=()=>librarySpace().collections||[];
@@ -395,11 +445,9 @@ function filterSources(docs){
 function cardGridHTML(kind,items,docsOf){const folder=kind==='folder';
  if(!items.length)return `<div class="panel"><div class="empty"><span class="eglyph">${RD.ico(folder?'folder':'grid')}</span><h3>No ${folder?'folders':'collections'} yet</h3><p>${folder?'Give each line of inquiry a place to grow.':'Group sources across folders.'}</p><button class="btn primary" ${folder?'data-new-folder':'data-new-collection'} ${orgArrangeAttrs()}>${RD.ico('plus')}New ${folder?'folder':'collection'}</button></div></div>`;
  return `<div class="fgrid">${items.map((f,i)=>{const docs=docsOf(f);return `<div class="fcard" style="--i:${i}"><button class="fmain" ${folder?'data-folder':'data-collection'}="${esc(f.id)}" aria-label="Open ${esc(f.name)}"><span class="fi">${RD.ico(folder?'folder':'grid')}</span><div><strong>${esc(f.name)}</strong><br><small>${docs.length} ${folder?'files':'sources'}</small></div><span class="stack">${docs.slice(0,3).map(thumbHTML).join('')}</span></button><button class="ibtn sm fdel" ${folder?'data-delete-folder':'data-delete-collection'}="${esc(f.id)}" ${orgArrangeAttrs()} aria-label="Delete ${esc(f.name)}">${RD.ico('trash')}</button></div>`}).join('')}</div>`}
-function collectionsHTML(){return `<div class="original-content">${workspaceHeading('Collections','QUESTIONS WORTH KEEPING','Curate sources across folders without moving them.')}${cardGridHTML('collection',collections(),collectionDocs)}</div>`}
-function foldersHTML(){return `<div class="original-content">${workspaceHeading('Folders','A PLACE FOR YOUR SOURCES',ORG.active?'Organize and share your files in folders.':'Organize your files and chat with a folder’s sources together.')}${cardGridHTML('folder',librarySpace().folders,f=>docsIn(f.id))}</div>`}
-const CITATIONS_PURPOSE='Citations collects every passage you keep from your documents, with its source and page, in one place. Build a reference list, check a claim against its source, and export it for a report or paper.';
-function comingSoonHTML(){return `<div class="original-content"><header class="whead original-workspace-heading"><div><span class="eyebrow">CITATIONS · COMING SOON</span><h1>Citations</h1><p>Keep your sources close to your thinking.</p></div></header><div class="panel"><section class="empty original-empty soon-card"><span class="eglyph">${RD.ico('quote')}</span><span class="tag grey">Soon</span><h3>Citation features are coming soon.</h3><p>${CITATIONS_PURPOSE}</p><p>It is not available yet; it will appear here when it is ready.</p><button class="btn" type="button" data-soon-back>Back to Overview</button></section></div></div>`}
-function settingsHTML(){const profile=catalog.profile||{},tabs=['Profile','Appearance','Notifications','Data & privacy','Your exports','Billing'],name=displayName();
+function collectionsHTML(){return `<div class="original-content">${cardGridHTML('collection',collections(),collectionDocs)}</div>`}
+function foldersHTML(){return `<div class="original-content">${cardGridHTML('folder',librarySpace().folders,f=>docsIn(f.id))}</div>`}
+function settingsHTML(){const profile=catalog.profile||{},tabs=personalSettingsTabs,name=displayName();
  const row=(label,hint,inner)=>`<div class="form-row"><div class="l"><strong>${label}</strong><small>${hint}</small></div>${inner}</div>`;
  const sw=(on,attr,label)=>`<button type="button" class="switch" role="switch" aria-checked="${!!on}" ${attr} aria-label="${label}"></button>`;
  const content=settingsTab==='Profile'?`<div class="panel" style="padding:4px 20px">${row('Avatar','Pick a suggestion or make your own.',RDAV.pickerHTML(profile.avatar,name))}<form id="profile-form" novalidate>${row('Display name','Shown to people in your organizations.',`<div class="field"><div class="inline"><div class="input"><input id="profile-name" maxlength="70" required aria-label="Display name" value="${esc(name)}"></div></div></div>`)}${row('Workspace name','The name of your personal workspace.',`<div class="field"><div class="inline"><div class="input"><input id="profile-workspace" maxlength="70" required aria-label="Workspace name" value="${esc(space().name)}"></div><button class="btn primary" type="submit">Save changes</button></div><p class="form-error" id="profile-error" role="status"></p></div>`)}</form>${row('Email','From how you sign in.',`<div class="inline"><div class="input" style="background:var(--hover)"><input type="email" aria-label="Email" value="${esc(directory[0].email)}" disabled aria-describedby="profile-email-note"></div><span class="ro" id="profile-email-note">${RD.ico('lock','i i-sm')}Can’t be changed here</span></div>`)}</div>`:
@@ -407,7 +455,7 @@ function settingsHTML(){const profile=catalog.profile||{},tabs=['Profile','Appea
  settingsTab==='Notifications'?`<div class="panel" style="padding:4px 20px">${row('Stay in the loop','Notification preferences are coming soon.',`<div class="limits">${['Processing complete','Research reminders','Product updates'].map(n=>`<div class="lrow"><span>${n}</span><span class="tag grey">Coming soon</span></div>`).join('')}</div>`)}</div>`:
  settingsTab==='Your exports'?OrgExports.pageHTML():
  settingsTab==='Billing'?`<div class="panel" style="padding:4px 20px">${allow.phase==='legacy'?`<div class="rd-legacy">${allowancePanelHTML()}</div>`:billingHTML()}</div>`:
- `<div class="panel" style="padding:4px 20px">${row('Your data & privacy','Export your workspace, including its sources, folders, collections and saved work.',`<div><button class="btn" data-manage>${RD.ico('export')}Copy or export workspace</button>${window.CitelyAPI.demo?'':` <button class="btn" data-trusted>Trusted browsers</button>`} <a class="text-button" href="${window.CitelyAPI.asset('/privacy/')}">Privacy policy ↗</a></div>`)}${row('Open-source credits','Licences that ask to be credited.','<p class="credits">Avatars: Avatune (MIT). Avatar art (CC BY 4.0): Micah by Micah Lanier; Kyute by Aaron Gitlin; Ashley Seo by Ashley Gaunt-Seo; Miniavs by Webpixels; Yan Liu; Ashleyy; Paco by Francisco Antonio Vázquez Olivares; Pawel Olek. Nevmstas (MIT). Organization and tool icons: Lucide (ISC). Sign-up buddy: Blobatar (MIT). Reaction emoji: Fluent Emoji by Microsoft (MIT). Design reference: Astryx (MIT).</p>')}</div>`;
+ `<div class="panel" style="padding:4px 20px">${row('Your data & privacy','Export your workspace, including its sources, folders, collections and saved work.',`<div class="privacy-acts"><button class="btn" data-manage>${RD.ico('export')}Copy or export workspace</button>${window.CitelyAPI.demo?'':`<button class="btn" data-trusted>${RD.ico('shield')}Trusted browsers</button>`}<a class="btn" href="${window.CitelyAPI.asset('/privacy/')}">${RD.ico('doc')}Privacy policy</a></div>`)}</div>`;
  const head=`<header class="whead"><div><span class="eyebrow">MAKE IT YOURS</span><h1>Settings</h1><p>The details that make your workspace feel right.</p></div></header>`;
  return `<div class="original-content settings-page">${head}<div class="tabs" role="tablist">${tabs.map(t=>`<button role="tab" aria-selected="${settingsTab===t}" data-settings-tab="${esc(t)}" ${settingsTab===t?'aria-current="page"':''}>${t}</button>`).join('')}</div>${content}</div>`}
 const motionReduced=()=>{try{return localStorage.getItem('citely-motion')==='reduced'}catch{return false}};
@@ -415,9 +463,11 @@ function applyMotion(){document.documentElement.dataset.motion=motionReduced()?'
 // ---- The allowance panel (overview and Billing tab) ----
 const nf=v=>Number(v).toLocaleString('en-GB'),mbText=v=>v>=1024?(Math.round(v/102.4)/10)+' GB':nf(v)+' MB';
 function allowRows(d){const rows=[],q=d.questions||{};
- const pctRow=(k,label,noun)=>{const m=q[k];if(!m)return;const pct=meterPct(m.used_percent),st=pct>=100?'full':pct>=80?'warn':'ok',when=resetPhrase(m.resets_at);
-  rows.push({label,st,pct,num:pctText(pct),sub:pct===null?'Questions · no limit':`Questions${when?' · resets '+when:''}`,
-   hint:st==='full'?questionFull(k,m):st==='warn'?`Close to ${noun} question limit.${when?' It resets '+when+'.':''}`:''})};
+ // sub and hint are HTML: the reset time counts down in place. Before the first question the five hours have not started.
+ const pctRow=(k,label,noun)=>{const m=q[k];if(!m)return;const pct=meterPct(m.used_percent),st=pct>=100?'full':pct>=80?'warn':'ok',when=resetPhrase(m.resets_at)?resetHTML(m.resets_at):'';
+  const idle=!when&&k!=='week'?' · Your 5 hours start with your next question':'';
+  rows.push({label,st,pct,html:true,num:pctText(pct),sub:pct===null?'Questions · no limit':`Questions${when?' · resets '+when:idle}`,
+   hint:st==='full'?questionFull(k,m):st==='warn'?`Close to ${esc(noun)} question limit.${when?' It resets '+when+'.':''}`:''})};
  if(q.five_hour)pctRow('five_hour','5-hour limit','your 5-hour');
  else pctRow('day','Today',"today's");
  pctRow('week','This week',"this week's");
@@ -432,7 +482,7 @@ function allowRows(d){const rows=[],q=d.questions||{};
 // no limit; anything else (text, NaN, an object) is unknown. Only what this returns is ever drawn, so no raw value reaches the page.
 const meterPct=v=>typeof v==='number'&&Number.isFinite(v)?Math.max(0,Math.min(100,Math.round(v))):v===null?null:undefined;
 const pctText=v=>v===null?'Unlimited':v===undefined?'Unknown':v+'%';
-const allowRowHTML=(r,i)=>`<li class="allow-row meter is-${r.st}" style="--i:${i}"><div class="meter-head"><span class="allow-label">${esc(r.label)}</span><strong class="allow-num">${r.num}</strong></div>${r.pct==null?'':`<div class="bar" aria-hidden="true"><i style="--p:${r.pct/100}"></i></div>`}<small>${esc(r.sub)}</small>${r.hint?`<p class="allow-hint">${ico(r.st==='full'?'lock':'warn')}<span>${esc(r.hint)}</span></p>`:''}</li>`;
+const allowRowHTML=(r,i)=>`<li class="allow-row meter is-${r.st}" style="--i:${i}"><div class="meter-head"><span class="allow-label">${esc(r.label)}</span><strong class="allow-num">${r.num}</strong></div>${r.pct==null?'':`<div class="bar" aria-hidden="true"><i style="--p:${r.pct/100}"></i></div>`}<small>${r.html?r.sub:esc(r.sub)}</small>${r.hint?`<p class="allow-hint">${ico(r.st==='full'?'lock':'warn')}<span>${r.html?r.hint:esc(r.hint)}</span></p>`:''}</li>`;
 function allowPanelHTML(labelId){const d=allow.data,ph=allow.phase,retry=`<button class="btn" type="button" data-allow-retry>${ico('refresh')}Try again</button>`;
  const body=ph==='loading'?`<p class="sr-only" role="status">Loading your allowance…</p><ul class="allow-rows meters" aria-hidden="true">${[0,1].map(()=>'<li class="meter allow-skel"><span class="skel" style="--sw:60%"></span><span class="skel big"></span></li>').join('')}</ul>`
   :!d?`<div class="allow-banner callout" role="status">${ico('warn')}<span>${esc(USAGE_UNKNOWN)}</span>${retry}</div>`
@@ -495,19 +545,20 @@ function allowancePanelHTML(){if(allow.phase!=='legacy')return allowPanelHTML();
 
 function placeDocs(){return filterSources(libraryUI().filePlace==='recent'&&!libraryUI().query?recentDocs():visibleDocs())}
 function filesHTML(embedded=false){const org=ORG.active,ui=libraryUI(),w=librarySpace(),f=w.folders.find(f=>f.id===ui.folderId),inFolder=f&&ui.filePlace==='all',c=collections().find(c=>c.id===ui.collectionId);
- return `<div class="lx-files" data-key="files">${embedded?'':org?orgLibraryHeading(c?.name||f?.name):workspaceHeading(c?c.name:inFolder?f.name:'Your library')}${c?`<div class="chips lx-folder-head"><button class="text-button" data-view="collections">← Collections</button><span class="muted">Sources stay in their folders</span><div class="lx-folder-actions"><button class="btn sm" data-edit-collection="${esc(c.id)}" ${orgArrangeAttrs()}>Manage sources</button><button class="btn sm danger" data-delete-collection="${esc(c.id)}" ${orgArrangeAttrs()}>Remove collection</button></div></div>`:''}${inFolder?`<div class="chips lx-folder-head"><button class="text-button" data-root-folder>← All sources</button><span class="muted">${docsIn(f.id).length} sources</span><div class="lx-folder-actions">${org?'':`<button class="btn sm" data-open="${f.id}" ${docsIn(f.id).length?'':'disabled'}>${RD.ico('chat')}Chat with folder</button>`}<button class="btn sm danger" data-delete-folder="${esc(f.id)}" ${orgArrangeAttrs()}>${RD.ico('trash')}Delete folder</button></div></div>`:''}
+ return `<div class="lx-files" data-key="files">${embedded||!org?'':orgNameAskHTML()}${c?`<div class="chips lx-folder-head"><button class="text-button" data-view="collections">← Collections</button><span class="muted">Sources stay in their folders</span><div class="lx-folder-actions"><button class="btn sm" data-edit-collection="${esc(c.id)}" ${orgArrangeAttrs()}>Manage sources</button><button class="btn sm danger" data-delete-collection="${esc(c.id)}" ${orgArrangeAttrs()}>Remove collection</button></div></div>`:''}${inFolder?`<div class="chips lx-folder-head"><button class="text-button" data-root-folder>← All sources</button><span class="muted">${docsIn(f.id).length} sources</span></div>`:''}
  <section role="region" class="panel lx-panel${org?" org-panel":""}" data-key="panel" id="file-panel" aria-label="Sources"><div class="lx-drop" data-key="drop" aria-hidden="true">${RD.ico('upload')}<strong>Drop to add to ${esc(c?c.name:inFolder?f.name:w.name)}</strong><span>PDF, Word, PowerPoint, Excel or images</span></div>
- <div class="tools lx-toolbar" data-key="toolbar"><label class="search lx-search">${RD.ico('search')}<input id="file-search" value="${esc(ui.query)}" placeholder="Search titles, authors, DOI…" aria-label="Search files"></label><label class="select"><span class="sr">File type</span><select class="bare" id="source-type" aria-label="File type"><option value="">All types</option>${[...new Set(['PDF','DOCX','XLSX','PPTX',...w.docs.map(d=>kindOf(d.name)[0])])].sort().map(t=>`<option ${ui.typeFilter===t?'selected':''} value="${esc(t)}">${esc(t)}</option>`).join('')}</select>${RD.ico('chev','i i-sm')}</label><label class="select"><span class="sr">Category</span><select class="bare" id="source-category" aria-label="Category"><option value="">All categories</option>${workspaceCategories().map(c=>`<option value="${esc(c)}" ${ui.categoryFilter===c?'selected':''}>${esc(c)}</option>`).join('')}</select>${RD.ico('chev','i i-sm')}</label><label class="select"><span class="sr">Sort sources</span><select class="bare" id="source-sort" aria-label="Sort sources">${[['newest','Newest first'],['oldest','Oldest first'],['title','Title A–Z'],['category','Category A–Z']].map(([v,l])=>`<option value="${v}" ${ui.sourceSort===v?'selected':''}>${l}</option>`).join('')}</select>${RD.ico('chev','i i-sm')}</label><button class="text-button" data-clear-filters>Clear filters</button><div class="vtoggle view-switch" role="group" aria-label="File view"><button data-fileview="list" class="${ui.fileView==='list'?'active':''}" aria-pressed="${ui.fileView==='list'}" aria-label="List view">${RD.ico('list')}</button><button data-fileview="grid" class="${ui.fileView==='grid'?'active':''}" aria-pressed="${ui.fileView==='grid'}" aria-label="Grid view">${RD.ico('grid')}</button></div></div>
- <div class="results-line original-results"><span>${placeDocs().length} sources</span>${org?'<button class="text-button org-recent" data-recent>Recent files</button>':''}<span>${c?esc(c.name):inFolder?esc(f.name):org?esc(w.name):'Your library'}</span></div>
+ <div class="tools lx-toolbar" data-key="toolbar"><label class="search lx-search">${RD.ico('search')}<input id="file-search" value="${esc(ui.query)}" placeholder="Search titles, authors, DOI…" aria-label="Search files"></label><label class="select"><span class="sr">File type</span><select class="bare" id="source-type" aria-label="File type"><option value="">All types</option>${[...new Set(['PDF','DOCX','XLSX','PPTX',...w.docs.map(d=>kindOf(d.name)[0])])].sort().map(t=>`<option ${ui.typeFilter===t?'selected':''} value="${esc(t)}">${esc(t)}</option>`).join('')}</select>${RD.ico('chev','i i-sm')}</label><label class="select"><span class="sr">Category</span><select class="bare" id="source-category" aria-label="Category"><option value="">All categories</option>${workspaceCategories().map(c=>`<option value="${esc(c)}" ${ui.categoryFilter===c?'selected':''}>${esc(c)}</option>`).join('')}</select>${RD.ico('chev','i i-sm')}</label><label class="select"><span class="sr">Sort sources</span><select class="bare" id="source-sort" aria-label="Sort sources">${[['newest','Newest first'],['oldest','Oldest first'],['title','Title A–Z'],['category','Category A–Z']].map(([v,l])=>`<option value="${v}" ${ui.sourceSort===v?'selected':''}>${l}</option>`).join('')}</select>${RD.ico('chev','i i-sm')}</label><button class="text-button" data-clear-filters ${ui.query||ui.categoryFilter||ui.typeFilter||ui.sourceSort!=='newest'?'':'aria-disabled="true"'}>Clear filters</button><div class="vtoggle view-switch" role="group" aria-label="File view"><button data-fileview="list" class="${ui.fileView==='list'?'active':''}" aria-pressed="${ui.fileView==='list'}" aria-label="List view">${RD.ico('list')}</button><button data-fileview="grid" class="${ui.fileView==='grid'?'active':''}" aria-pressed="${ui.fileView==='grid'}" aria-label="Grid view">${RD.ico('grid')}</button></div>${`<div class="lx-bar-actions">${inFolder?`${org?'':`<button class="btn" data-open="${f.id}" ${docsIn(f.id).length?'':'disabled'}>${RD.ico('chat')}Chat with folder</button>`}<button class="btn danger" data-delete-folder="${esc(f.id)}" ${orgArrangeAttrs()}>${RD.ico('trash')}Delete folder</button>`:''}${c&&!org?`<button class="btn" data-open="${esc(c.id)}" ${(c.documentIds||[]).length?'':'disabled'}>${RD.ico('chat')}Chat with collection</button>`:''}${headActionsHTML()}</div>`}</div>
+ <div class="results-line original-results"><span>${placeDocs().length} sources</span>${org?'<button class="text-button org-recent" data-recent>Recent files</button>':''}${org&&!c&&!inFolder&&!embedded?`<span class="org-facts">${orgFactsHTML()}</span>`:`<span>${c?esc(c.name):inFolder?esc(f.name):org?esc(w.name):embedded?'Your library':''}</span>`}</div>
  ${org?'':uploadSummaryHTML()}
- ${ui.selection.size?`<div class="bulk lx-bulk" data-key="bulk" role="toolbar" aria-label="Selected files"><strong>${ui.selection.size} selected</strong><button class="btn sm ghost" data-group ${orgArrangeAttrs()}>${RD.ico('folder','i i-sm')}New folder with selection</button><button class="btn sm ghost" data-move ${orgArrangeAttrs()}>${RD.ico('folder','i i-sm')}Move to folder</button><button class="btn sm ghost" data-add-collection ${orgArrangeAttrs()}>${RD.ico('grid','i i-sm')}Add to collection</button><button class="btn sm ghost" data-category ${orgArrangeAttrs()}>${RD.ico('tune','i i-sm')}Set category</button>${org?'':`<button class="btn sm ghost" data-export-selected>${RD.ico('export','i i-sm')}Export</button>`}<button class="btn sm danger" data-bulk-delete ${orgBulkDeleteAttrs(ui.selection)}>${RD.ico('trash','i i-sm')}Delete</button><button class="btn sm ghost lx-bulk-clear" data-clear>Clear</button></div>`:''}
+ ${ui.selection.size?`<div class="bulk lx-bulk" data-key="bulk" role="toolbar" aria-label="Selected files"><strong>${ui.selection.size} selected</strong>${org?'':`<button class="btn sm ghost" data-chat-selected>${RD.ico('chat','i i-sm')}Chat with selected</button>`}<button class="btn sm ghost" data-group ${orgArrangeAttrs()}>${RD.ico('folder','i i-sm')}New folder with selection</button><button class="btn sm ghost" data-move ${orgArrangeAttrs()}>${RD.ico('folder','i i-sm')}Move to folder</button><button class="btn sm ghost" data-add-collection ${orgArrangeAttrs()}>${RD.ico('grid','i i-sm')}Add to collection</button><button class="btn sm ghost" data-category ${orgArrangeAttrs()}>${RD.ico('tune','i i-sm')}Set category</button>${org?'':`<button class="btn sm ghost" data-export-selected>${RD.ico('export','i i-sm')}Export</button>`}<button class="btn sm danger" data-bulk-delete ${orgBulkDeleteAttrs(ui.selection)}>${RD.ico('trash','i i-sm')}Delete</button><button class="btn sm ghost lx-bulk-clear" data-clear>Clear</button></div>`:''}
  <div id="file-items" role="region" aria-label="Files and folders" tabindex="0" data-scroll-key="${esc(libraryId()+':'+(ui.collectionId?'collection:'+ui.collectionId:ui.folderId||'root')+':'+ui.filePlace)}">${itemsHTML()}</div></section></div>`}
 function visibleDocs(){return librarySpace().docs.filter(d=>(!libraryUI().folderId||d.folder===libraryUI().folderId)&&(!libraryUI().collectionId||(collections().find(c=>c.id===libraryUI().collectionId)?.documentIds||[]).includes(d.id))&&[d.name,d.authors,d.doi].filter(Boolean).join(' ').toLowerCase().includes(libraryUI().query.toLowerCase()))}
-function visibleFolders(){return []}
+function visibleFolders(){const ui=libraryUI();return !ORG.active&&!ui.folderId&&!ui.collectionId&&ui.filePlace==='all'&&!ui.query&&!ui.categoryFilter&&!ui.typeFilter?[...librarySpace().folders].sort((a,b)=>a.name.localeCompare(b.name)):[]}
 function statusHTML(d){const bad=d.status==='Failed'||d.status==='Not added';return `<span class="st ${d.status==='Ready'?'':bad?'fail':'proc'} status ${d.status==='Ready'?'ready':bad?'failed':'processing'}"><i class="lx-dot" aria-hidden="true"></i>${esc(d.status)}${d.uploadError?`<small role="status">${esc(d.uploadError)}</small>`:d.uploadNote?`<small role="status">${esc(d.uploadNote)}</small>`:''}</span>`}
 function docActionHTML(d){const retry=d.status==='Failed'||d.uploadError||d.status==='Not added';return `<button class="btn sm ${retry?'':'ghost'} row-action" ${d.status==='Failed'||d.uploadError?`data-retry="${d.id}"`:`data-open="${d.id}"`} ${!['Ready','Failed'].includes(d.status)&&!d.uploadError?'disabled':''}>${retry?RD.ico('refresh','i i-sm'):''}${d.status==='Not added'?'Try again':d.orgId&&d.status==='Failed'?'Retry upload':d.uploadError?'Retry status':d.status==='Ready'?'Open':d.status==='Failed'?'Retry upload':'Preparing…'}${d.status==='Ready'&&!d.uploadError?RD.ico('arrow','i i-sm'):''}</button>`}
 function thumbHTML(d){const [label,color]=kindOf(d.name);return `<span class="thumb lx-thumb" data-thumb="${esc(d.id)}" data-keep style="--kind:${color}"><span class="ext lx-thumb-badge" style="background:${RD.EXT[label]||color}">${esc(label)}</span></span>`}
 function emptyMark(){const src=window.CitelyAPI.asset('/branding/citely-04-app-tile.svg');return `<span class="lx-empty-mark" aria-hidden="true"><img class="lx-empty-glow" src="${src}" alt=""><img class="lx-empty-logo" src="${src}" alt=""></span>`}
+let newFolderId=null;   // the folder just made: its row glows once (#53)
 function folderThumbHTML(f){const ds=docsIn(f.id).slice(0,3);return `<span class="lx-thumb lx-folder-thumb" aria-hidden="true">${ico('folder')}${ds.length?`<span class="lx-folder-kinds">${ds.map(d=>{const [l,c]=kindOf(d.name);return `<i style="--kind:${c}">${esc(l)}</i>`}).join('')}</span>`:''}</span>`}
 function itemsHTML(){const org=ORG.active,ui=libraryUI(),ds=placeDocs(),fs=visibleFolders();const recent=ui.filePlace==='recent'&&!ui.query,filtered=!!(ui.query||ui.categoryFilter||ui.typeFilter);
  if(!ds.length&&!fs.length&&org&&!filtered&&!recent&&!ui.folderId&&!ui.collectionId)return orgEmptyHTML();
@@ -516,9 +567,13 @@ function itemsHTML(){const org=ORG.active,ui=libraryUI(),ds=placeDocs(),fs=visib
  const owner=org&&orgCan('view_activity').allowed;
  const head=ui.fileView==='list'?`<div class="thead lx-head${org?' org-head':''}" data-key="head"><label class="lx-check"><input class="cbx" type="checkbox" id="select-all" ${all?'checked':''} aria-label="Select all files"></label><span>Name</span>${org?orgColumnsHTML():'<span>Category</span><span>Status</span><span></span>'}<span class="lx-head-actions" style="text-align:right">Actions</span></div>`:`<div class="lx-grid-head" data-key="ghead"><label class="lx-check"><input class="cbx" type="checkbox" id="select-all" ${all?'checked':''}><span>Select all</span></label></div>`;
  const meta=d=>`${d.pages?d.pages+(d.pages==1?' page · ':' pages · '):''}${esc(d.added||'Today')}${where(d)}`;
- const docs=ui.fileView==='list'?ds.map((d,i)=>`<div class="trow lx-item ${org?`org-row${d.status==='Reading'?' uploading':''} `:''}${ui.selection.has(d.id)?'selected':''}" data-key="d:${esc(d.id)}" data-file-id="${esc(d.id)}" ${org?`data-doc-id="${esc(d.id)}"`:''} style="--i:${Math.min(fs.length+i,8)}"><label class="lx-check"><input class="cbx" type="checkbox" aria-label="Select ${esc(d.name)}" data-select="${esc(d.id)}" ${d.status!=='Ready'&&org?'disabled':''} ${ui.selection.has(d.id)?'checked':''}></label><button class="fcell lx-name" ${org?`data-org-open="${esc(d.id)}" ${d.status==='Ready'?'':'disabled'}`:`data-open="${d.id}"`}>${thumbHTML(d)}<span class="t lx-name-text"><strong>${esc(d.name)}</strong><small>${meta(d)}</small></span></button>${org?orgColumnsHTML(d):`<span class="cat lx-type original-source-labels">${categoryHTML(d)}</span>`}${statusHTML(d)}${org?'':'<span></span>'}<span class="racts row-actions">${docActionHTML(d)}${org?orgRowDeleteHTML(d):`<button class="ibtn sm icon-button row-delete" data-delete-doc="${d.id}" aria-label="Delete ${esc(d.name)}" title="Delete ${esc(d.name)}">${RD.ico('trash')}</button>`}</span></div>`).join('')
-  :ds.map((d,i)=>`<div class="gcard lx-item ${org?`org-row${d.status==='Reading'?' uploading':''} `:''}${ui.selection.has(d.id)?'selected':''}" data-key="d:${esc(d.id)}" data-file-id="${esc(d.id)}" ${org?`data-doc-id="${esc(d.id)}"`:''} style="--i:${Math.min(fs.length+i,8)}"><label class="lx-check gsel"><input class="cbx" type="checkbox" aria-label="Select ${esc(d.name)}" data-select="${esc(d.id)}" ${d.status!=='Ready'&&org?'disabled':''} ${ui.selection.has(d.id)?'checked':''}></label><button class="gopen lx-name" ${org?`data-org-open="${esc(d.id)}" ${d.status==='Ready'?'':'disabled'}`:`data-open="${d.id}"`}><span class="gthumb">${thumbHTML(d)}</span><span class="gb lx-name-text"><strong>${esc(d.name)}</strong><small>${meta(d)}</small></span></button><span class="gfoot">${statusHTML(d)}<span class="racts row-actions">${docActionHTML(d)}${org?orgRowDeleteHTML(d):`<button class="ibtn sm icon-button row-delete" data-delete-doc="${d.id}" aria-label="Delete ${esc(d.name)}" title="Delete ${esc(d.name)}">${RD.ico('trash')}</button>`}</span></span></div>`).join('');
- return `<div class="lx-collection ${ui.fileView}${org?' org-sources'+(orgCan('view_activity').allowed?' org-with-activity':''):''}" data-key="collection-${ui.fileView}">${head}${ui.fileView==='grid'?`<div class="gridv">${docs}</div>`:docs}</div>`}
+ const docs=ui.fileView==='list'?ds.map((d,i)=>`<div ${org?'':`draggable="true" data-drag-doc="${esc(d.id)}"`} class="trow lx-item ${org?`org-row${d.status==='Reading'?' uploading':''} `:''}${ui.selection.has(d.id)?'selected':''}" data-key="d:${esc(d.id)}" data-file-id="${esc(d.id)}" ${org?`data-doc-id="${esc(d.id)}"`:''} style="--i:${Math.min(fs.length+i,8)}"><label class="lx-check"><input class="cbx" type="checkbox" aria-label="Select ${esc(d.name)}" data-select="${esc(d.id)}" ${d.status!=='Ready'&&org?'disabled':''} ${ui.selection.has(d.id)?'checked':''}></label><button class="fcell lx-name" ${org?`data-org-open="${esc(d.id)}" ${d.status==='Ready'?'':'disabled'}`:`data-open="${d.id}"`}>${thumbHTML(d)}<span class="t lx-name-text"><strong>${esc(d.name)}</strong><small>${meta(d)}</small></span></button>${org?orgColumnsHTML(d):`<span class="cat lx-type original-source-labels">${categoryHTML(d)}</span>`}${statusHTML(d)}${org?'':'<span></span>'}<span class="racts row-actions">${docActionHTML(d)}${org?orgRowDeleteHTML(d):`<button class="ibtn sm icon-button row-delete" data-delete-doc="${d.id}" aria-label="Delete ${esc(d.name)}" title="Delete ${esc(d.name)}">${RD.ico('trash')}</button>`}</span></div>`).join('')
+  :ds.map((d,i)=>`<div ${org?'':`draggable="true" data-drag-doc="${esc(d.id)}"`} class="gcard lx-item ${org?`org-row${d.status==='Reading'?' uploading':''} `:''}${ui.selection.has(d.id)?'selected':''}" data-key="d:${esc(d.id)}" data-file-id="${esc(d.id)}" ${org?`data-doc-id="${esc(d.id)}"`:''} style="--i:${Math.min(fs.length+i,8)}"><label class="lx-check gsel"><input class="cbx" type="checkbox" aria-label="Select ${esc(d.name)}" data-select="${esc(d.id)}" ${d.status!=='Ready'&&org?'disabled':''} ${ui.selection.has(d.id)?'checked':''}></label><button class="gopen lx-name" ${org?`data-org-open="${esc(d.id)}" ${d.status==='Ready'?'':'disabled'}`:`data-open="${d.id}"`}><span class="gthumb">${thumbHTML(d)}</span><span class="gb lx-name-text"><strong>${esc(d.name)}</strong><small>${meta(d)}</small></span></button><span class="gfoot">${statusHTML(d)}<span class="racts row-actions">${docActionHTML(d)}${org?orgRowDeleteHTML(d):`<button class="ibtn sm icon-button row-delete" data-delete-doc="${d.id}" aria-label="Delete ${esc(d.name)}" title="Delete ${esc(d.name)}">${RD.ico('trash')}</button>`}</span></span></div>`).join('');
+ return `<div class="lx-collection ${ui.fileView}${org?' org-sources'+(orgCan('view_activity').allowed?' org-with-activity':''):''}" data-key="collection-${ui.fileView}">${head}${ui.fileView==='grid'?`<div class="gridv">${folderItemsHTML(fs,'grid')}${docs}</div>`:folderItemsHTML(fs,'list')+docs}</div>`}
+// Folder rows and cards in the library (#52): open on click, and accept files dropped from the computer or dragged from the list.
+function folderItemsHTML(fs,view){return fs.map((f,i)=>{const n=docsIn(f.id).length,count=`${n} ${n===1?'file':'files'}`,arrive=newFolderId===f.id?' lx-arrive':'';
+ return view==='list'?`<div class="trow lx-item lx-folder-row${arrive}" data-key="f:${esc(f.id)}" data-drop-folder="${esc(f.id)}" style="--i:${Math.min(i,8)}"><span class="lx-check"></span><button class="fcell lx-name" data-folder="${esc(f.id)}">${folderThumbHTML(f)}<span class="t lx-name-text"><strong>${esc(f.name)}</strong><small>${count}</small></span></button><span class="cat lx-type">Folder</span><span></span><span></span><span class="racts row-actions"><button class="btn sm ghost row-action" data-folder="${esc(f.id)}" aria-label="Open ${esc(f.name)}">Open ${RD.ico('arrow','i i-sm')}</button></span></div>`
+  :`<div class="gcard lx-item lx-folder-card${arrive}" data-key="f:${esc(f.id)}" data-drop-folder="${esc(f.id)}" style="--i:${Math.min(i,8)}"><button class="gopen lx-name" data-folder="${esc(f.id)}"><span class="gthumb">${folderThumbHTML(f)}</span><span class="gb lx-name-text"><strong>${esc(f.name)}</strong><small>${count}</small></span></button><span class="gfoot"><span class="st">Folder</span><span class="racts row-actions"></span></span></div>`}).join('')}
 
 // ---- In-place updates ---------------------------------------------------
 // Patches the live DOM to match freshly built HTML: same elements are kept
@@ -543,6 +598,9 @@ function patchNode(a,b){
  for(const {name} of [...a.attributes])if(!b.hasAttribute(name)&&!(a.tagName==='DETAILS'&&name==='open'))a.removeAttribute(name);
  if(a.tagName==='INPUT'){if(a.type==='checkbox'||a.type==='radio')a.checked=b.hasAttribute('checked');else if(a!==document.activeElement&&a.value!==(b.getAttribute('value')??''))a.value=b.getAttribute('value')??''}
  morphChildren(a,b);
+ // A select's choice is a property, not an attribute: once set by code or a person, a changed `selected` attribute no longer moves
+ // it, so a redraw left the old choice showing (#75: the role select kept the old role after the change was confirmed).
+ if(a.tagName==='SELECT'&&a!==document.activeElement){const want=b.querySelector('option[selected]');if(want&&a.value!==want.value)a.value=want.value}
 }
 
 // ---- Thumbnails ---------------------------------------------------------
@@ -605,7 +663,44 @@ function bindDrop(){const panel=$('#file-panel');if(!panel||panel.dataset.dropBo
  panel.addEventListener('drop',e=>{e.preventDefault();depth=0;panel.classList.remove('dragging');const files=[...(e.dataTransfer?.files||[])];if(!files.length)return;
   if(ORG.active&&orgUploadBlock()){toast(orgUploadBlock());return}
   if(window.CitelyAPI.demo){toast('In the demo, add sample files with Upload.');return}if(!ORG.active&&outOf('uploads')){notifyLimit('uploads');return}
-  const ok=files.filter(f=>UPLOAD_TYPES.test(f.name)),skipped=files.length-ok.length;if(skipped)toast(`${skipped} ${skipped===1?'file is':'files are'} not a supported type and ${skipped===1?'was':'were'} skipped.`);if(ok.length)void (ORG.active?orgUpload(ok):addDocuments(ok))})}
+  dropUpload(files)})}
+function dropUpload(files,folderId){
+ if(ORG.active&&orgUploadBlock()){toast(orgUploadBlock());return}
+ if(window.CitelyAPI.demo){toast('In the demo, add sample files with Upload.');return}if(!ORG.active&&outOf('uploads')){notifyLimit('uploads');return}
+ const ok=files.filter(f=>UPLOAD_TYPES.test(f.name)),skipped=files.length-ok.length;if(skipped)toast(`${skipped} ${skipped===1?'file is':'files are'} not a supported type and ${skipped===1?'was':'were'} skipped.`);if(ok.length)void (ORG.active?orgUpload(ok):addDocuments(ok,folderId))}
+// The dragged rows glide toward their folder and fade (one short movement; none with reduced motion).
+function glideRows(ids,folderId){
+ const to=(folderId&&document.querySelector(`[data-drop-folder="${CSS.escape(folderId)}"], .lx-folders [data-folder="${CSS.escape(folderId)}"]`))||document.querySelector('#file-items, .lx-collection');
+ if(!to||matchMedia('(prefers-reduced-motion: reduce)').matches)return Promise.resolve();
+ const t=to.getBoundingClientRect(),runs=ids.map(id=>document.querySelector(`[data-file-id="${CSS.escape(id)}"]`)).filter(Boolean).map(el=>{const r=el.getBoundingClientRect();
+  return el.animate([{transform:'none',opacity:1},{transform:`translate(${t.left+16-r.left}px,${t.top+8-r.top}px) scale(.35)`,opacity:0}],{duration:260,easing:'cubic-bezier(.23,1,.32,1)',fill:'forwards'}).finished.catch(()=>{})});
+ return Promise.all(runs);
+}
+async function moveInto(ids,folderId){
+ const w=librarySpace(),f=w.folders.find(x=>x.id===folderId);if(!f)return;
+ ids=ids.filter(id=>w.docs.some(d=>d.id===id&&(d.folder??null)!==folderId));if(!ids.length){toast(`Already in ${f.name}.`);return}
+ const spaceId=w.id,form=document.createElement('form');await glideRows(ids,folderId);
+ await catalogChange(form,{busyLabel:'',target:ids.join(','),
+  apply:()=>{librarySpace().docs.forEach(d=>{if(ids.includes(d.id))d.folder=folderId})},
+  landed:fresh=>ids.every(id=>(spaceIn(fresh,spaceId)?.docs.find(d=>d.id===id)?.folder??null)===folderId),
+  server:(_,workspace)=>window.CitelyAPI.moveDocuments(spaceId,folderId,ids,workspace),
+  done:()=>{},showError:m=>toast(m)});
+ if(ids.every(id=>(doc(id)?.folder??null)===folderId)){ids.forEach(id=>libraryUI().selection.delete(id));render();toast(`${ids.length} ${ids.length===1?'file':'files'} moved to ${f.name}.`)}else render();
+}
+let dragDocs=null;
+const dropFolderAt=e=>e.target.closest?.('[data-drop-folder], .lx-folders [data-folder]');
+document.addEventListener('dragstart',e=>{const row=e.target.closest?.('[data-drag-doc]');if(!row)return;const id=row.dataset.dragDoc,sel=libraryUI().selection;
+ dragDocs=sel.has(id)?[...sel]:[id];e.dataTransfer.setData('application/x-citely-docs',JSON.stringify(dragDocs));e.dataTransfer.effectAllowed='move';document.body.classList.add('lx-dragging-docs')});
+document.addEventListener('dragend',()=>{dragDocs=null;document.body.classList.remove('lx-dragging-docs');document.querySelectorAll('.drop-on').forEach(x=>x.classList.remove('drop-on'))});
+document.addEventListener('dragover',e=>{const t=dropFolderAt(e);if(!t||ORG.active)return;const types=[...(e.dataTransfer?.types||[])],files=types.includes('Files');if(!files&&!types.includes('application/x-citely-docs'))return;
+ e.preventDefault();e.stopPropagation();e.dataTransfer.dropEffect=files?'copy':'move';document.querySelectorAll('.drop-on').forEach(x=>x!==t&&x.classList.remove('drop-on'));t.classList.add('drop-on')},true);
+document.addEventListener('dragenter',e=>{if(dropFolderAt(e)&&!ORG.active){e.preventDefault();e.stopPropagation()}},true);
+document.addEventListener('dragleave',e=>{const t=dropFolderAt(e);if(t&&!t.contains(e.relatedTarget))t.classList.remove('drop-on')},true);
+document.addEventListener('drop',e=>{const t=dropFolderAt(e);if(!t||ORG.active)return;e.preventDefault();e.stopPropagation();t.classList.remove('drop-on');$('#file-panel')?.classList.remove('dragging');
+ const folderId=t.dataset.dropFolder||t.dataset.folder,files=[...(e.dataTransfer?.files||[])];
+ if(files.length){dropUpload(files,folderId);return}
+ let ids=dragDocs;if(!ids){try{ids=JSON.parse(e.dataTransfer.getData('application/x-citely-docs')||'null')}catch{ids=null}}
+ if(Array.isArray(ids)&&ids.length)void moveInto(ids.filter(x=>typeof x==='string'),folderId)},true);
 // Overview: the workspace at a glance, built only from its own documents,
 // folders, statuses and what this device opened recently.
 function sizeText(b){return b>=1073741824?(b/1073741824).toFixed(1)+' GB':b>=1048576?(b/1048576).toFixed(1)+' MB':Math.max(b>0?1:0,Math.round(b/1024))+' KB'}
@@ -613,11 +708,12 @@ const workspacePassages=new Map();
 function refreshWorkspacePassages(){const id=currentSpace,w=space(),key=id+':'+[...w.docs,...w.folders].map(d=>d.id).join(',');if(workspacePassages.has(key))return;workspacePassages.set(key,null);Promise.all([...w.docs,...w.folders].map(d=>window.CitelyAPI.annotations(id+':'+d.id))).then(lists=>{workspacePassages.set(key,new Set(lists.flat().map(a=>a.id)).size);if(!deskId&&currentSpace===id)render()}).catch(()=>{workspacePassages.set(key,null)})}
 function meterRows(){const org=ORG.active,q=org?ORG.allow?.organization?.questions:allow.data?.questions;if(!q)return [];
  const n=ORG.allow?.organization?.members,who=org?'Organization':'My';
- return [[`${who} 5-hour limit`,q.five_hour||q.day,org&&n?`Shared by ${n} active members`:'' ],[`${who} weekly limit`,q.week,'']].filter(r=>r[1]).map(([title,m,note])=>{const when=resetPhrase(m.resets_at);return {title,pct:meterPct(m.used_percent),note:[note,when?'Resets '+when:''].filter(Boolean).join(' · ')}})}
-function metersHTML2(){const rows=meterRows();if(!rows.length)return '';return `<div class="meters two lx-meters" data-key="meters">${rows.map((r,i)=>`<div class="meter" style="--i:${i}"><div class="meter-head"><span>${esc(r.title)}</span><strong>${pctText(r.pct)}</strong></div>${r.pct==null?'':`<div class="bar" role="meter" aria-label="${esc(r.title)}" aria-valuenow="${r.pct}" aria-valuemin="0" aria-valuemax="100"><i style="--p:${r.pct/100}"></i></div>`}<small>${esc(r.note)}</small></div>`).join('')}</div>`}
+ // note is HTML (the reset time counts down in place). An organization's five hours are each member's own: no one reset time.
+ return [[`${who} 5-hour limit`,q.five_hour||q.day,org&&n?`Shared by ${n} active members`:'',org?'Each member’s 5 hours start at their first question':'Your 5 hours start with your next question'],[`${who} weekly limit`,q.week,'','']].filter(r=>r[1]).map(([title,m,note,idle])=>{const when=resetPhrase(m.resets_at)?resetHTML(m.resets_at):'';return {title,pct:meterPct(m.used_percent),note:[esc(note),when?'Resets '+when:esc(idle)].filter(Boolean).join(' · ')}})}
+function metersHTML2(){const rows=meterRows();if(!rows.length)return '';return `<div class="meters two lx-meters" data-key="meters">${rows.map((r,i)=>`<div class="meter" style="--i:${i}"><div class="meter-head"><span>${esc(r.title)}</span><strong>${pctText(r.pct)}</strong></div>${r.pct==null?'':`<div class="bar" role="meter" aria-label="${esc(r.title)}" aria-valuenow="${r.pct}" aria-valuemin="0" aria-valuemax="100"><i style="--p:${r.pct/100}"></i></div>`}<small>${r.note}</small></div>`).join('')}</div>`}
 function overviewHTML(){const w=librarySpace(),recent=recentDocs()[0]||w.docs.find(d=>d.status==='Ready'),key=currentSpace+':'+[...w.docs,...w.folders].map(d=>d.id).join(',');if(!ORG.active)refreshWorkspacePassages();
  const legacy=!ORG.active&&allow.phase==='legacy';
- return `<div class="ovw lx-ov" data-key="ov">${workspaceHeading('Research starts here.')}<div class="ov original-dashboard-top"><button class="cont original-continue-card" ${recent?`data-open="${esc(recent.id)}"`:ORG.active&&orgUploadBlock()?'disabled aria-describedby="org-upload-why"':'data-upload'}><span class="pill original-badge">${recent?'Continue your thinking':'Start with a source'}</span><h3>${recent?esc(recent.name):'A place for your next question.'}</h3><p class="muted">${recent?(ORG.active?'Open file':'Open research conversation'):'Upload a source to begin'}</p><span class="go">${RD.ico('arrow')}</span></button><section class="stats original-stats"><span class="eyebrow">${ORG.active?'THIS ORGANIZATION':'YOUR WORKSPACE'}</span><div><strong>${w.docs.length}</strong><small>sources collected</small></div>${ORG.active?'':`<div><strong>${workspacePassages.get(key)??'—'}</strong><small>passages kept</small></div>`}</section></div>${legacy?`<div class="rd-legacy">${allowancePanelHTML()}</div>`:metersHTML2()}${filesHTML(true)}</div>`}
+ return `<div class="ovw lx-ov" data-key="ov"><div class="ov original-dashboard-top"><button class="cont original-continue-card" ${recent?`data-open="${esc(recent.id)}"`:ORG.active&&orgUploadBlock()?'disabled aria-describedby="org-upload-why"':'data-upload'}><span class="pill original-badge">${recent?'Continue your thinking':'Start with a source'}</span><h3>${recent?esc(recent.name):'A place for your next question.'}</h3><p class="muted">${recent?(ORG.active?'Open file':'Open research conversation'):'Upload a source to begin'}</p><span class="go">${RD.ico('arrow')}</span></button><section class="stats original-stats"><span class="eyebrow">${ORG.active?'THIS ORGANIZATION':'YOUR WORKSPACE'}</span><div><strong>${w.docs.length}</strong><small>sources collected</small></div>${ORG.active?'':`<div><strong>${workspacePassages.get(key)??'—'}</strong><small>passages kept</small></div>`}</section></div>${legacy?`<div class="rd-legacy">${allowancePanelHTML()}</div>`:metersHTML2()}${filesHTML(true)}</div>`}
 function workKey(){return 'chat:'+currentSpace+':'+desk.id}
 // ---- Conversation desk ----------------------------------------------------
 // Three flat columns divided by 1px rules: chat | document | notes, under one
@@ -634,8 +730,36 @@ function ms(n,size=20){return `<svg class="ms" viewBox="0 -960 960 960" width="$
 const dxNarrow=side=>side==='left'?innerWidth<=860:innerWidth<=1200;
 const dxShown=side=>dxNarrow(side)?dxDrawer===(side==='left'?'chat':'notes'):!dxCollapsed[side];
 function dxClasses(){return 'dx-shell'+(dxCollapsed.left?' dx-cl':'')+(dxCollapsed.right?' dx-cr':'')+(dxDrawer==='chat'?' dx-sc':'')+(dxDrawer==='notes'?' dx-sn':'')}
-function dxSyncPanels(){const root=$('.dx-shell');if(!root)return;root.classList.toggle('dx-cl',dxCollapsed.left);root.classList.toggle('dx-cr',dxCollapsed.right);root.classList.toggle('dx-sc',dxDrawer==='chat');root.classList.toggle('dx-sn',dxDrawer==='notes');
+function dxSyncPanels(){const root=$('.dx-shell');if(!root)return;root.querySelectorAll('.dx-edge').forEach(e=>{const side=e.dataset.edge,b=e.querySelector('button'),l=`${dxCollapsed[side]?'Show':'Hide'} the ${PANE_SIZE[side].name}`;b.setAttribute('aria-label',l);b.title=l});root.classList.toggle('dx-cl',dxCollapsed.left);root.classList.toggle('dx-cr',dxCollapsed.right);root.classList.toggle('dx-sc',dxDrawer==='chat');root.classList.toggle('dx-sn',dxDrawer==='notes');
  for(const [side,id,name] of [['left','dx-tgl-left','chat'],['right','dx-tgl-right','notes']]){const b=document.getElementById(id);if(!b)continue;const v=dxShown(side);b.setAttribute('aria-expanded',String(v));b.setAttribute('aria-label',(v?'Hide ':'Show ')+name);b.dataset.tip=(v?'Hide ':'Show ')+name+(side==='left'?'  (Ctrl [)':'  (Ctrl ])');b.innerHTML=ms(side+'_panel_'+(v?'close':'open'))}}
+// Pane edges (#23, #24). One splitter for each side of the document: a 12 px edge you can drag, with a pill that appears on
+// hover and collapses or reopens the pane. Widths are a per-device preference; the document never gets under 360 px.
+const PANE_SIZE={left:{min:300,max:640,def:400,name:'chat'},right:{min:260,max:520,def:320,name:'notes'}},DOC_MIN=360;
+const paneWidth=side=>{try{const v=Number(localStorage.getItem('citely-dx-w-'+side));return v>0?v:PANE_SIZE[side].def}catch{return PANE_SIZE[side].def}};
+function attachPanes(cols,isCollapsed,toggle){
+ if(!cols||cols.dataset.panes)return;cols.dataset.panes='1';
+ const pane={left:cols.querySelector(':scope>.chat'),right:cols.querySelector(':scope>.notes')};
+ const room=side=>cols.clientWidth-DOC_MIN-(isCollapsed(side==='left'?'right':'left')?0:paneWidth(side==='left'?'right':'left'))-24;
+ const apply=(side,w)=>{const z=PANE_SIZE[side],v=Math.round(Math.max(z.min,Math.min(z.max,room(side),w)));cols.style.setProperty(side==='left'?'--chat-w':'--notes-w',v+'px');edge[side].setAttribute('aria-valuenow',String(v));return v};
+ const edge={};
+ for(const side of ['left','right']){if(!pane[side])continue;const z=PANE_SIZE[side],e=document.createElement('div');edge[side]=e;
+  e.className='dx-edge';e.dataset.edge=side;e.tabIndex=0;e.setAttribute('role','separator');e.setAttribute('aria-orientation','vertical');
+  e.setAttribute('aria-label',`Resize the ${z.name}. Arrow keys resize, Enter hides or shows it.`);e.setAttribute('aria-valuemin',String(z.min));e.setAttribute('aria-valuemax',String(z.max));
+  const label=()=>`${isCollapsed(side)?'Show':'Hide'} the ${z.name}`;
+  e.innerHTML=`<button type="button" class="dx-edge-pill" aria-label="${label()}" title="${label()}">${RD.ico(side==='left'?'chevl':'chevr','i i-sm')}</button>`;
+  e.querySelector('button').onclick=ev=>{ev.stopPropagation();toggle(side)};
+  e.addEventListener('pointerdown',ev=>{if(ev.button!==0||ev.target.closest('button')||isCollapsed(side))return;ev.preventDefault();e.setPointerCapture(ev.pointerId);
+   const x0=ev.clientX,w0=paneWidth(side);let w=w0;cols.classList.add('dx-resizing');
+   const move=m=>{w=apply(side,w0+(side==='left'?1:-1)*(m.clientX-x0))};
+   const up=()=>{e.removeEventListener('pointermove',move);e.removeEventListener('pointerup',up);e.removeEventListener('pointercancel',up);cols.classList.remove('dx-resizing');try{localStorage.setItem('citely-dx-w-'+side,String(w))}catch{}};
+   e.addEventListener('pointermove',move);e.addEventListener('pointerup',up);e.addEventListener('pointercancel',up)});
+  e.addEventListener('keydown',ev=>{if(ev.key==='Enter'||ev.key===' '){ev.preventDefault();toggle(side);return}
+   const step={ArrowLeft:-16,ArrowRight:16}[ev.key];if(!step||isCollapsed(side))return;ev.preventDefault();
+   const w=apply(side,paneWidth(side)+(side==='left'?step:-step));try{localStorage.setItem('citely-dx-w-'+side,String(w))}catch{}});
+  if(side==='left')pane.left.after(e);else pane.right.before(e);
+  apply(side,paneWidth(side));
+ }
+}
 function dxTogglePanel(side){if(dxNarrow(side)){const want=side==='left'?'chat':'notes';dxDrawer=dxDrawer===want?null:want}else{dxCollapsed[side]=!dxCollapsed[side];try{localStorage.setItem('citely-dx-'+side,dxCollapsed[side]?'1':'0')}catch{}}dxSyncPanels()}
 function dxShowNotes(){if(dxNarrow('right'))dxDrawer='notes';else if(dxCollapsed.right){dxCollapsed.right=false;try{localStorage.setItem('citely-dx-right','0')}catch{}}}
 function dxClosePop(){document.querySelectorAll('.dx-pop').forEach(p=>p.hidden=true);document.querySelectorAll('[data-dx-pop][aria-expanded=true],#notes-history[aria-expanded=true]').forEach(b=>b.setAttribute('aria-expanded','false'));dxPop=null}
@@ -651,21 +775,6 @@ function citeLong(c){return anchorLabel(c.anchor)||'Page '+c.page}
 function pageWord(d){return viewerKind(d)==='pptx'?'Slide':'Page'}
 function dxAgo(t){const s=(Date.now()-t)/1000;return s<60?'Just now':s<3600?Math.floor(s/60)+' min ago':s<86400?Math.floor(s/3600)+' h ago':Math.floor(s/86400)+' d ago'}
 function dxChatText(){return work.messages.map(m=>`${m.name}: ${m.role==='assistant'?plainAnswer(m):m.text}`).join('\n\n')}
-// ---- Resizable side panels --------------------------------------------------
-// Drag the edge of the chat or notes column (or focus it and use the arrow
-// keys; double-click resets). Widths are remembered on this device.
-const DXW={left:[280,560,340],right:[260,520,320]};
-const dxWStore=k=>{try{return Number(localStorage.getItem('citely-dx-w-'+k))||0}catch{return 0}};
-let dxW={left:dxWStore('left')||DXW.left[2],right:dxWStore('right')||DXW.right[2]};
-function dxSaveW(side){try{localStorage.setItem('citely-dx-w-'+side,String(dxW[side]))}catch{}}
-function dxApplyW(){const s=$('.dx-shell');if(s){s.style.setProperty('--dx-chat-w',dxW.left+'px');s.style.setProperty('--dx-notes-w',dxW.right+'px')}$$('[data-dx-resize]').forEach(h=>h.setAttribute('aria-valuenow',String(dxW[h.dataset.dxResize])))}
-function dxClampW(side,v){const [min,max]=DXW[side],o=side==='left'?'right':'left',other=dxShown(o)&&!dxNarrow(o)?dxW[o]:0;return Math.round(Math.max(min,Math.min(max,innerWidth-56-other-360,v)))}
-function bindResize(){$$('[data-dx-resize]').forEach(h=>{const side=h.dataset.dxResize,sign=side==='left'?1:-1;
- h.onpointerdown=e=>{if(e.button!==0)return;e.preventDefault();h.setPointerCapture(e.pointerId);const x0=e.clientX,w0=dxW[side],shell=$('.dx-shell');shell.classList.add('dx-resizing');
-  h.onpointermove=ev=>{dxW[side]=dxClampW(side,w0+sign*(ev.clientX-x0));dxApplyW()};
-  h.onpointerup=h.onpointercancel=()=>{h.onpointermove=null;shell.classList.remove('dx-resizing');dxSaveW(side)}};
- h.onkeydown=e=>{const step=e.shiftKey?48:16;let v=dxW[side];if(e.key==='ArrowLeft')v-=sign*step;else if(e.key==='ArrowRight')v+=sign*step;else if(e.key==='Home')v=DXW[side][2];else return;e.preventDefault();dxW[side]=dxClampW(side,v);dxApplyW();dxSaveW(side)};
- h.ondblclick=()=>{dxW[side]=DXW[side][2];dxApplyW();dxSaveW(side)}})}
 // ---- Coming soon --------------------------------------------------------------
 const SOON={share:['Share this conversation','Sharing a conversation by link or email is coming soon. For now, export a copy and send it yourself.'],notes:['Share notes','Sharing notes with other people is coming soon. For now, export them as Markdown.'],collab:['Collaborate','Inviting people to ask, highlight and take notes in one conversation is coming soon.'],audio:['Audio overview','Turn your sources into a short episode to listen to, with formats, languages and lengths to choose from. Coming soon to your workspace. You can try it now in the interactive demo.']};
 function comingSoon(kind){const [title,text]=SOON[kind];if(typeof dxClosePop==='function')dxClosePop();modal(title,`<p class="modal-description">${text}</p>${(kind==='share'||kind==='notes')&&deskId?'<button class="button primary" id="soon-export">Export instead</button>':''}`,'COMING SOON');$('#soon-export')?.addEventListener('click',exportChatModal)}
@@ -734,6 +843,7 @@ function auDialog(){const a=au(),docs=scopeDocs();if(!window.CitelyAPI.demo){com
  $('#au-now').onclick=()=>{read();m.close();auGenerate(true)};
 }
 function auToggle(){if(!window.CitelyAPI.demo){comingSoon('audio');return}const a=au();if(a.state==='none'){auDialog();return}a.visible=!a.visible;if(!a.visible){a.playing=false;auHush()}render()}
+function keepButtonHTML(){return `<button class="btn sm" id="keep-citations" ${!tempCitations.length||annotationBusy||!annotationsReady?'disabled':''}>${RD.ico('quote','i i-sm')}${annotationBusy?'Saving…':'Keep citations'}</button>`}
 function dxNotesHTML(){
  const list=savedNotes(),open=dxNote&&list.find(n=>n.id===dxNote);
  if(open)return `<div class="dx-full"><div class="dx-crumb"><button data-close-note>Notes</button>${ms('chevron_right',15)}<span>Note</span><span class="dx-grow"></span><button class="dx-i" data-delete-note="${esc(open.id)}" data-tip="Delete" aria-label="Delete note">${ms('delete')}</button><button class="dx-i" data-close-note data-tip="Collapse" aria-label="Collapse note">${ms('close_fullscreen')}</button></div>
@@ -742,7 +852,7 @@ function dxNotesHTML(){
  const ad=activeDoc();
  return `<div class="note-ed"><label class="sr" for="notes-editor">Working notes</label><textarea id="notes-editor" class="dx-wn" aria-label="Working notes" ${!notesReady?'disabled':''} placeholder="What matters? Capture your thinking here...">${esc(work.notes)}</textarea>
   <div class="note-row dx-rev" role="status"><span class="saved"><span class="status-dot${noteError?' red':''}"></span>${notesReady?'Revision '+noteBase.revision+(noteBase.created_at?', saved '+esc(new Date(noteBase.created_at).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})):''):esc(noteError||'Loading notes…')}${noteError?' <button class="link" id="retry-notes">Retry</button>':''}</span><span class="grow"></span><button class="ibtn sm" id="notes-history" aria-haspopup="true" aria-expanded="false" data-tip="History" aria-label="Revision history">${RD.ico('history')}</button></div></div>
-  <div class="row" style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm" id="keep-citations" ${!tempCitations.length||annotationBusy||!annotationsReady?'disabled':''}>${RD.ico('quote','i i-sm')}${annotationBusy?'Saving…':'Keep citations'}</button><button class="btn sm" data-new-note>${RD.ico('plus','i i-sm')}New note</button></div>
+  <div class="row" style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm" data-new-note>${RD.ico('plus','i i-sm')}New note</button></div>
   ${dxComposing?`<div class="card dx-composer"><div class="input"><input id="dx-new-title" aria-label="Title" placeholder="Title"></div><textarea id="dx-new-body" class="dx-wn" aria-label="Note" placeholder="Write a note.${ad?` It will cite ${pageWord(ad).toLowerCase()} ${currentPage}.`:''}"></textarea><div class="row" style="display:flex;gap:8px;justify-content:flex-end"><button class="btn sm ghost" data-cancel-note>Cancel</button><button class="btn sm primary" data-add-note>Save note</button></div></div>`:''}
   ${list.map((n,i)=>`<article class="ncard dx-row" style="--i:${i};cursor:pointer" role="button" tabindex="0" data-open-note="${esc(n.id)}"><div class="ncard-head"><span class="av citely sm" aria-hidden="true">${CITELY_MARK_SVG}</span><div class="nm"><strong>${esc(n.title)}</strong><small>${dxAgo(n.at)}${n.cite?' · '+esc(n.cite.label):''}</small></div></div><p>${esc(n.body)}</p></article>`).join('')}
   ${!list.length&&!dxComposing?'<p class="pop-empty dx-empty"><b>No saved notes</b> Add one above, or save an answer from the chat.</p>':''}`}
@@ -750,7 +860,7 @@ function dxNotesHTML(){
 function qWhyHTML(){const wrap=(c,i,t)=>`<p class="q-why${c?' exhausted':''}" id="q-why" role="status">${i?ico(i):''}<span>${t}</span></p>`;
  if(gate.state==='cooldown')return wrap(1,'clock',`${esc(WAIT_TEXT[gate.key]||'Too many requests.')} Try again in <b role="timer" id="cd">${clockText(Math.max(1,Math.ceil((gate.until-Date.now())/1000)))}</b>.<span class="sub">Your question stays in the box.</span>`);
  const b=questionBlock();if(b)return wrap(1,'lock',esc(b.text));
- const quota=paidQuestionLimit();if(quota)return wrap(1,'lock',esc(quota)+' Repeat a question to check for a saved answer.');
+ const quota=paidQuestionLimit();if(quota)return wrap(1,'lock',quota+' Repeat a question to check for a saved answer.');
  if(ask.name==='idle'&&ask.notice)return wrap(0,'info',esc(ask.notice));
  const d=allow.data,q=d?.questions;
  const used=(label,m)=>{if(!m)return;const p=meterPct(m.used_percent);return typeof p==='number'?`${label} ${p}% used`:`${label} ${pctText(p)}`};
@@ -758,15 +868,21 @@ function qWhyHTML(){const wrap=(c,i,t)=>`<p class="q-why${c?' exhausted':''}" id
  return wrap(0,'',allow.phase==='unknown'?esc(USAGE_UNKNOWN):'')}
 // An answer that a limit cut short: the text so far, marked incomplete, and one line saying what happened. Nothing is saved.
 function stoppedHTML(){const stopped=ask.name==='idle'&&ask.cut;if(!stopped||stopped.where!==workKey())return '';
- return `<article class="message assistant"><div class="message-meta dx-who">${CitelyChatBuddy.html('sad')}<strong>CITELY</strong></div><div class="message-body"><div class="draft-text">${mdBlocks(esc(stopped.text))}</div><span class="partial-tag">Incomplete answer</span></div></article><div class="limit-line" role="alert">${ico('warn')}<div><strong>The answer stopped.</strong> ${esc(stopped.detail)} The text above is incomplete.</div></div>`}
+ return `<div class="m citely message assistant">${CitelyChatBuddy.html('sad')}<div class="body"><div class="who dx-who">Citely <span class="role">Assistant</span></div><div class="bubble md message-body">${mdBlocks(esc(stopped.text))}</div><div class="meta"><span class="tag amber partial-tag">Incomplete answer</span></div><div class="notice warn limit-line" role="alert">${RD.ico('alert')}<div><strong>The answer stopped.</strong> ${esc(stopped.detail)} The text above is incomplete.</div></div></div></div>`}
 let deskPane='chat';   // the phone's panels: chat, doc or notes (the design's tabs)
 const tico=n=>{const f=((window.RD_ORG_ICONS||{}).Tools||[]).find(x=>x[0]===n);return `<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${f?f[1]:''}</svg>`};
 const CITELY_MARK_SVG='<svg viewBox="0 0 256 256" aria-hidden="true"><path fill="currentColor" d="M208 32H108A76 76 0 0 0 32 108V148A76 76 0 0 0 108 224H208V188H112A44 44 0 0 1 68 144V112A44 44 0 0 1 112 68H208Z"/><rect x="172" y="108" width="48" height="40" fill="#EB503D"/></svg>';
 const COMING_SOON={whiteboard:['Whiteboard','Draw beside your document, sketch an idea next to the page you are reading, and keep the drawing with your notes. It is not available yet; it will appear here, in this menu, when it is ready.'],
  audio:['Audio overview','Listen to a spoken summary of your document or folder, as a short briefing or a deep dive, while you do something else. It is not available yet; it will appear here, in this menu, when it is ready.']};
+function deskFileLabel(name){
+ const [extension,color]=kindOf(name);
+ return `<span class="ext" style="background:${color}">${esc(extension)}</span><span class="dx-fn">${esc(name)}</span>`;
+}
+function deskFileChip(name){return `<span class="chip dx-file dx-file-static">${deskFileLabel(name)}</span>`}
+function deskToolsButton(attrs){return `<button type="button" class="ibtn sm" ${attrs} aria-expanded="false" aria-label="Tools">${tico('grip')}</button>`}
 function deskHTML(){
  if(mobilePane==='document'){deskPane='doc';mobilePane=''}   // opening a citation brings the document forward
- const docs=scopeDocs(),n=docs.length,folderDesk=desk.type==='folder',me=directory[0],ad=activeDoc(),total=ad?.pages||1,lim=outOf('questions'),demo=window.CitelyAPI.demo;
+ const docs=scopeDocs(),n=docs.length,folderDesk=desk.type!=='file',me=directory[0],ad=activeDoc(),total=ad?.pages||1,lim=outOf('questions'),demo=window.CitelyAPI.demo;
  const kind=ad?kindOf(ad.name):['FILE','#5F646C'],home=window.CitelyAPI.asset('/studio.html')+'?space='+encodeURIComponent(currentSpace);
  const pop=(name,html)=>`<div class="pop dx-pop" id="dx-pop-${name}" role="menu" hidden>${html}</div>`;
  const mi=(attrs,icon,label,hint='',extra='')=>`<button class="mi dx-mi${extra?' '+extra:''}" role="menuitem" ${attrs}>${icon}<span class="t"><strong>${label}</strong>${hint?`<small>${hint}</small>`:''}</span></button>`;
@@ -777,13 +893,13 @@ function deskHTML(){
  const soonTagRow=(k,icon)=>`<button class="mi dx-mi" role="menuitem" data-tool-soon="${k}">${icon}<span class="t"><strong>${COMING_SOON[k][0]}</strong><small>${k==='audio'?'Listen to a summary of this document':'Draw beside the document'}</small></span><span class="tag grey">Soon</span></button>`;
  const tab=dxTab;
  return `<div class="rd desk pdesk dx-shell" data-pane="${deskPane}">
- <nav class="rail dx-rail" aria-label="Workspace"><a class="rail-brand" href="${esc(window.CitelyAPI.asset('/'))}"${demo?' target="_top"':''} aria-label="Citely website">${CITELY_MARK_SVG}</a>
+ <nav class="rail dx-rail" aria-label="Workspace"><span class="rail-brand" role="img" aria-label="Citely">${CITELY_MARK_SVG}</span>
   <a class="ibtn" href="${home}" data-dx-home="overview" aria-label="Overview">${RD.ico('home')}</a>
   <button class="ibtn on" aria-label="Conversation" aria-current="page">${RD.ico('chat')}</button>
-  <a class="ibtn" href="${home}" data-dx-home="folders" aria-label="Folders">${RD.ico('folder')}</a>
   <span class="rail-grow"></span>
-  <a class="ibtn" href="${home}" data-dx-home="settings" aria-label="Settings">${RD.ico('settings')}</a>
-  <button class="dx-avatar ibtn" data-dx-pop="account" aria-haspopup="true" aria-expanded="false" aria-label="Account">${RD.personAv('#C93A26',initials(me.name),'sm')}</button></nav>
+  <button class="ibtn" type="button" data-field-guide aria-label="Field guide" title="Field guide">${RD.ico('info')}</button>
+  <button class="ibtn" type="button" data-quick-settings aria-label="Quick settings" title="Quick settings">${RD.ico('settings')}</button>
+  <button class="dx-avatar ibtn" data-dx-pop="account" aria-haspopup="true" aria-expanded="false" aria-label="Account"><span class="lx-avatar" data-avatar-peek>${RDAV.avatarHTML(catalog.profile?.avatar,30,me.name)}</span></button></nav>
  <header class="topbar"><a class="ibtn desk-back-home" href="${home}" aria-label="Back to Home">${RD.ico('back')}</a><span class="doc-title"><span class="ext" style="background:${kind[1]}">${esc(kind[0])}</span><span>${esc(desk.name)}</span></span><span class="crumb-sep">/</span><small class="crumb" style="color:var(--muted);font-size:12.5px;white-space:nowrap">${esc(space().name)} · ${folderDesk?'Folder conversation':'Document conversation'}</small>
   <div class="top-end"><span class="saved-pill save-state${dirty?' dirty':''}" id="save-state" role="status" aria-live="polite"><i></i><span>${busy?'Saving…':dirty?'Unsaved changes':'All changes saved'}</span></span>
    <button class="btn sm primary" id="save-changes" aria-label="Save changes" ${busy?'disabled':''}>${busy?'Saving…':'Save'}</button>
@@ -793,21 +909,22 @@ function deskHTML(){
  <div class="cols" data-pane="${deskPane}" style="flex:1;min-height:0">
   <section class="chat dx-chat conversation-pane" aria-label="${folderDesk?'Ask the collection':'Ask this document'}">
    <div class="chat-head"><div><span class="label">01 / Conversation</span><h2>${folderDesk?'Ask the collection':'Ask this document'}</h2></div>${work.members.length>1?`<span class="av-group" title="${work.members.map(u=>esc(u.name)).join(', ')}">${work.members.map(u=>RD.personAv('#6b6b66',initials(u.name),'sm')).join('')}</span>`:''}</div>
-   <div class="message-region" style="display:contents"><div class="msgs messages" id="messages" role="log" aria-label="Chat messages" aria-live="polite"><div class="m citely dx-welcome">${CitelyChatBuddy.html('idle')}<div class="body"><div class="who">Citely <span class="role">Assistant</span></div><div class="bubble">Ask anything about <b>${esc(desk.name)}</b>. Answers come only from your files, and each claim links to the ${n===1&&ad&&viewerKind(ad)==='pptx'?'slide':'passage'} it came from.</div></div></div>${work.messages.map(messageHTML).join('')}${stoppedHTML()?`<div class="rd-legacy">${stoppedHTML()}</div>`:''}</div></div>
+   <div class="message-region" style="display:contents"><div class="msgs messages" id="messages" role="log" aria-label="Chat messages" aria-live="polite"><div class="m citely dx-welcome">${CitelyChatBuddy.html('idle')}<div class="body"><div class="who">Citely <span class="role">Assistant</span></div><div class="bubble">Ask anything about <b>${esc(desk.name)}</b>. Answers come only from your files, and each claim links to the ${n===1&&ad&&viewerKind(ad)==='pptx'?'slide':'passage'} it came from.</div></div></div>${work.messages.map(messageHTML).join('')}${stoppedHTML()}</div></div>
    <button class="new-pill" id="new-messages" ${unreadMessages?'':'hidden'}>${RD.ico('down','i i-sm')}<span>New messages</span></button>
    <form id="chat-form" class="composer"><div class="cbox"><textarea id="message-input" aria-label="Message Citely" ${allow.phase!=='legacy'?'aria-describedby="q-why"':''} ${lim||isAsking()?'disabled':''} placeholder="${lim?esc(limitText('questions')):`Ask about ${folderDesk?'these files':'this document'}...`}" rows="2">${esc(draft)}</textarea><div class="crow"><span class="tag grey">${RD.ico('doc','i i-sm')}${n} ${n===1?'source':'sources'}</span>${m5&&meterPct(m5.used_percent)!==null?`<span class="count show">${q.five_hour?'My 5-hour limit':'My daily limit'} ${pctText(meterPct(m5.used_percent))}</span>`:''}${sendButtonHTML(lim)}</div></div>
-    <div class="sugg prompt-suggestions">${demo?demo.prompts(docs.map(d=>d.id)).map(p=>`<button type="button" data-prompt="${esc(p.question)}">${esc(p.label)}</button>`).join(''):'<button type="button" data-prompt="Summarize the key takeaways." '+(lim?'disabled':'')+'>Key takeaways</button><button type="button" data-prompt="What are the main risks?" '+(lim?'disabled':'')+'>Main risks</button>'+(n===1&&ad?`<button type="button" data-prompt="Explain ${pageWord(ad).toLowerCase()} ${currentPage}.">Explain this ${pageWord(ad).toLowerCase()}</button>`:'')}</div>
+    ${demo?`<div class="sugg prompt-suggestions">${demo.prompts(docs.map(d=>d.id)).map(p=>`<button type="button" data-prompt="${esc(p.question)}">${esc(p.label)}</button>`).join('')}</div>`:''}
     ${allow.phase!=='legacy'?qWhyHTML():usageInfo.limited||usageInfo.unknown?`<small class="usage-note${lim?' exhausted':''}" role="status">${esc(usageNote('questions'))}</small>`:''}</form></section>
   <section class="doc dx-doc document-pane" aria-label="Document"><div class="dbar">
-   ${highlightTool?`<button class="chip hl-chip" data-dx-hl aria-label="Turn the highlighter off">${RD.ico('pen','i i-sm')}Highlighting · select text${RD.ico('close','i i-sm')}</button>`:n>1||docFilter==='cited'?`<button class="chip dx-file" data-dx-pop="sources" aria-haspopup="true" aria-expanded="false" aria-label="Sources">${ad?`<span class="ext" style="background:${kind[1]}">${esc(kind[0])}</span><span class="dx-fn">${esc(ad.name)}</span>`:'<span class="dx-fn">No source</span>'}${RD.ico('chev','i i-sm')}</button>`:'<span></span>'}
+   ${highlightTool?`<button class="chip hl-chip" data-dx-hl aria-label="Turn the highlighter off">${RD.ico('pen','i i-sm')}Highlighting · select text${RD.ico('close','i i-sm')}</button>`:n>1||docFilter==='cited'?`<button class="chip dx-file" data-dx-pop="sources" aria-haspopup="true" aria-expanded="false" aria-label="Sources">${ad?`<span class="ext" style="background:${kind[1]}">${esc(kind[0])}</span><span class="dx-fn">${esc(ad.name)}</span>`:'<span class="dx-fn">No source</span>'}${RD.ico('chev','i i-sm')}</button>`:ad?deskFileChip(ad.name):'<span></span>'}
    <span class="pager page-control"><button class="ibtn sm" data-page="-1" aria-label="Previous ${ad?pageWord(ad).toLowerCase():'page'}">${RD.ico('chevl')}</button> <span>${currentPage} <em>/ ${total}</em></span> <button class="ibtn sm" data-page="1" aria-label="Next ${ad?pageWord(ad).toLowerCase():'page'}">${RD.ico('chevr')}</button></span>
-   <span class="tools-wrap"><button class="ibtn sm" data-dx-pop="tools" aria-haspopup="menu" aria-expanded="false" aria-label="Tools">${tico('grip')}</button></span></div>
+   <span class="tools-wrap">${ad&&window.CitelyAPI.outline?`<button class="ibtn sm" data-dx-pop="outline" aria-haspopup="menu" aria-expanded="false" aria-label="Outline" data-tip="Outline">${RD.ico('list')}</button>`:''}${deskToolsButton('data-dx-pop="tools" aria-haspopup="menu"')}</span></div>
    <div class="canvas dx-stage${highlightTool?' hlmode':''}"><div class="highlight-hint dx-hlnote" id="highlight-hint" role="status">${hint}</div><div class="paper-viewport rd-legacy" id="paper-viewport" tabindex="0" aria-label="Document">${paperHTML()}</div></div></section>
-  <aside class="notes dx-notes notes-pane" aria-label="Notes and highlights"><div class="notes-tabs" role="tablist"><button role="tab" class="dx-tab${tab==='notes'?' on':''}" data-dx-tab="notes" aria-selected="${tab==='notes'}">Notes <span class="n">${savedNotes().length}</span></button><button role="tab" class="dx-tab${tab==='hls'?' on':''}" data-dx-tab="hls" aria-selected="${tab==='hls'}">Highlights <span class="n">${savedAnnotations.length}</span></button></div>
-   <div class="notes-body"><div class="dx-npane" ${tab==='notes'?'':'hidden'}>${dxNotesHTML()}</div><div class="dx-npane saved-highlights" ${tab==='hls'?'':'hidden'}><div id="highlight-list">${highlightsHTML()}</div></div></div></aside>
+  <aside class="notes dx-notes notes-pane" aria-label="Notes and highlights"><div class="notes-tabs" role="tablist"><button role="tab" class="dx-tab${tab==='notes'?' on':''}" data-dx-tab="notes" aria-selected="${tab==='notes'}">Notes <span class="n">${savedNotes().length}</span></button><button role="tab" class="dx-tab${tab==='hls'?' on':''}" data-dx-tab="hls" aria-selected="${tab==='hls'}">Highlights <span class="n">${ownHighlights().length}</span></button><button role="tab" class="dx-tab${tab==='cites'?' on':''}" data-dx-tab="cites" aria-selected="${tab==='cites'}">Citations <span class="n">${keptCitations().length}</span></button></div>
+   <div class="notes-body">${tab==='notes'?`<div class="dx-npane">${dxNotesHTML()}</div>`:''}${tab==='hls'?`<div class="dx-npane saved-highlights"><div id="highlight-list">${highlightsHTML('hls')}</div></div>`:''}${tab==='cites'?`<div class="dx-npane saved-citations">${keepButtonHTML()}<div id="citation-list">${highlightsHTML('cites')}</div></div>`:''}</div></aside>
  </div></div>
- ${pop('account',`<div class="mi" style="cursor:default">${RD.personAv('#C93A26',initials(me.name))}<span class="t"><strong>${esc(me.name)}</strong><small>${esc(me.email)}</small></span></div><hr>${mi('data-dx-howto',RD.ico('info'),'How it works')}${demo?'':mi('data-trusted',RD.ico('lock'),'Trusted browsers')}${leave}`)}
+ ${pop('account',`<div class="mi" style="cursor:default"><span class="lx-avatar">${RDAV.avatarHTML(catalog.profile?.avatar,48,me.name)}</span><span class="t"><strong>${esc(me.name)}</strong><small>${esc(me.email)}</small></span></div><hr>${mi('data-quick-settings',RD.ico('settings'),'Settings')}${mi('data-dx-howto',RD.ico('info'),'How it works')}${demo?'':mi('data-trusted',RD.ico('lock'),'Trusted browsers')}${leave}`)}
  ${pop('sources',`<div class="source-filter"><button class="mi dx-mi${docFilter!=='cited'?' on':''}" role="menuitem" data-source-filter="all">${RD.ico('folder')}<span class="t"><strong>All files</strong></span></button><button class="mi dx-mi${docFilter==='cited'?' on':''}" role="menuitem" data-source-filter="cited" ${!cited?'disabled':''}>${RD.ico('quote')}<span class="t"><strong>Cited in this chat</strong></span></button></div><hr><div class="rd-legacy"><div class="source-tabs dx-sources">${sourceTabs()}</div></div>`)}
+ ${ad&&window.CitelyAPI.outline?(loadOutline(ad.id),pop('outline',outlineMenuHTML(ad))):''}
  ${pop('tools',`<button class="mi dx-mi${highlightTool?' on':''}" role="menuitemcheckbox" id="highlight-tool" aria-pressed="${highlightTool}" aria-checked="${highlightTool}">${tico('highlighter')}<span class="t"><strong>Highlighter</strong><small>${highlightTool?'On · select text to highlight':'Select text to highlight it'}</small></span>${highlightTool?RD.ico('check','i i-sm'):''}</button>
   <div class="mi zoom-control dx-zrow" style="cursor:default">${tico('zoom-in')}<span class="t"><strong>Zoom</strong></span><button class="ibtn sm" data-zoom="-10" aria-label="Zoom out">${tico('zoom-out')}</button><output>${zoom}%</output><button class="ibtn sm" data-zoom="10" aria-label="Zoom in">${tico('zoom-in')}</button><button class="ibtn sm" id="zoom-reset" aria-label="Reset zoom">${RD.ico('refresh')}</button></div>
   <button class="mi dx-mi${landscape?' on':''}" role="menuitem" data-layout="landscape">${RD.ico('doc')}<span class="t"><strong>Landscape page</strong></span>${landscape?RD.ico('check','i i-sm'):''}</button><button class="mi dx-mi${!landscape?' on':''}" role="menuitem" data-layout="portrait">${RD.ico('doc')}<span class="t"><strong>Portrait page</strong></span>${!landscape?RD.ico('check','i i-sm'):''}</button><hr>
@@ -835,7 +952,7 @@ function bindDx(){
  // vanishes under the pointer. History fills in on demand, so it just closes.
  const reopen=dxPop;
  dxPop=null;
- const go=(b,next)=>b.addEventListener('click',e=>{if(e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;e.preventDefault();if(leaveDesk()&&next!=='home'){personalLibraryUI.view=next;render()}});
+ const go=(b,next)=>b.addEventListener('click',e=>{if(e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;e.preventDefault();leaveDesk(true,()=>{if(next!=='home'){personalLibraryUI.view=next;render()}})});
  $$('[data-dx-home]').forEach(a=>go(a,a.dataset.dxHome));
  $$('[data-dx-panel]').forEach(b=>b.onclick=()=>dxTogglePanel(b.dataset.dxPanel));
  $$('[data-dx-pop]').forEach(b=>b.onclick=e=>{e.stopPropagation();dxOpenPop(b.dataset.dxPop,b)});
@@ -867,11 +984,11 @@ function bindDx(){
  const input=$('#message-input'),send=$('.dx-send'),fit=()=>{input.style.height='auto';input.style.height=Math.min(input.scrollHeight,140)+'px'};
  if(input){fit();input.addEventListener('input',()=>{fit();if(send&&!outOf('questions'))send.disabled=!input.value.trim()})}
  $('#notes-history')?.addEventListener('click',e=>{e.stopPropagation();dxHistory(e.currentTarget)});
- $$('.dx-pop button,.dx-pop a').forEach(b=>b.addEventListener('click',()=>{if(!b.matches('[data-zoom],[data-layout],[data-theme-choice],#zoom-reset,[data-source-filter],[data-history-retry]'))dxClosePop()}));
+ $$('.dx-pop button,.dx-pop a').forEach(b=>b.addEventListener('click',()=>{if(!b.matches('[data-zoom],[data-layout],[data-theme-choice],#zoom-reset,[data-source-filter],[data-history-retry],[data-outline-retry]'))dxClosePop()}));
  $$('[data-tool-soon]').forEach(b=>b.onclick=()=>{dxClosePop();const [t,d]=COMING_SOON[b.dataset.toolSoon];modal(t,`<p class="modal-description">${esc(d)}</p>`,'COMING SOON')});
  $$('[data-pane-tab]').forEach(b=>b.onclick=()=>{deskPane=b.dataset.paneTab;$$('.pdesk .cols').forEach(c=>c.dataset.pane=deskPane);$$('.ptabs [role=tab]').forEach(x=>x.setAttribute('aria-selected',String(x===b)))});
  $$('[data-dx-pop="tools"],#dx-pop-tools button').forEach(b=>b.addEventListener('pointerdown',e=>e.preventDefault()));
- bindAudio();bindResize();
+ bindAudio();
  dxSyncPanels();
  if(reopen&&reopen!=='history'){const anchor=$(`[data-dx-pop="${reopen}"]`);if(anchor)dxOpenPop(reopen,anchor,{keepFocus:true})}
 }
@@ -922,24 +1039,55 @@ function mdBlocks(text){
   if(k!==kind){flush();kind=k}
   buf.push(k==='list'?{kind:item,text:t,depth:Math.floor((raw.match(/^\s*/)[0].replace(/\t/g,'    ').length)/2)}:t)}
  flush();return out.join('')}
+// Epic 04 T4.2.1: citations whose passages overlap in the same document version are one reference (one number); a
+// passage that only sits next to them stays its own, so a nearby qualification is never hidden. Returns, per citation, the
+// reference it belongs to (the first citation of the group) and the references' numbers in order of first appearance.
+function citationReferences(cs){
+ const parent=cs.map((_,i)=>i),root=i=>parent[i]===i?i:(parent[i]=root(parent[i]));
+ const span=c=>Number.isInteger(c.page_char_start)&&Number.isInteger(c.page_char_end)&&c.page_char_end>c.page_char_start;
+ for(let i=0;i<cs.length;i++)for(let j=0;j<i;j++){const a=cs[i],b=cs[j];
+  const same=(a.citation_id&&a.citation_id===b.citation_id)||((a.docId??a.document_id)===(b.docId??b.document_id)&&a.page===b.page&&(a.extraction_version||'')===(b.extraction_version||'')&&span(a)&&span(b)&&a.page_char_start<b.page_char_end&&b.page_char_start<a.page_char_end);
+  if(same)parent[root(i)]=root(j)}
+ const refOf=new Map(),number=new Map();
+ cs.forEach((c,i)=>{const r=cs[root(i)];refOf.set(c,r);if(!number.has(r))number.set(r,number.size+1)});
+ return {refOf,number};
+}
+// Epic 04 T4.1.6.10: every answer says how it was made, and can be asked the other way. [how, button, mode asked for]
+const HOW={passages:['Answered from the passages found','Read the whole document instead','whole_document'],
+ multi_part:['Searched the passages for each question','Read the whole document instead','whole_document'],
+ overview:['Summary of the whole document','Calculate from every page instead','whole_document'],
+ whole_document:['Read the whole document','Answer from passages instead','passages'],
+ combined:['Read the whole document, and answered your other question from passages','Answer from passages instead','passages']};
+function howHTML(m,i){const how=HOW[m.strategy];if(!how||window.CitelyAPI.demo)return '';
+ const table=m.strategy==='whole_document'||m.strategy==='combined';
+ return `<div class="dx-how"><span>${RD.ico(table?'doc':'search','i i-sm')}${how[0]}</span>${m.question?`<button type="button" class="link" data-answer-other="${i}" data-answer-as="${how[2]}">${how[1]}</button>`:''}${table?`<button type="button" class="link" data-copy-analysis="${i}">Copy table and method</button>`:''}</div>`}
+// The copy keeps where each value came from: a citation number means nothing outside the app, a file and page does.
+function analysisMarkdown(m){const cs=m.citations||[];
+ const body=m.text.replace(/\[(\d+)\]/g,(all,n)=>{const c=cs[Number(n)-1];return c?`(${doc(c.docId)?.name||c.source||'Source'} p.${c.page})`:all});
+ return `**${m.question||'Calculation'}**\n\n${body}\n`}
+document.addEventListener('click',e=>{const t=e.target.closest?.('[data-answer-other],[data-copy-analysis]');if(!t||!deskId)return;
+ const m=work.messages[Number(t.dataset.answerOther??t.dataset.copyAnalysis)];if(!m)return;
+ if(t.hasAttribute('data-copy-analysis'))return void navigator.clipboard.writeText(analysisMarkdown(m)).then(()=>toast('Table and method copied.'),()=>toast('Copy did not work here. Select the answer and copy it.'));
+ if(isAsking())return void toast('Wait for the current answer first.');
+ void sendMessage({text:m.question,mode:t.dataset.answerAs})});
 function messageHTML(m,i){
  if(m.role!=='assistant'){const own=m.name===directory[0].name,txt=esc(m.text).replace(/\n/g,'<br>');return own?`<div class="m own message own" title="${esc(m.name)} · ${esc(m.time)}"><div class="body"><div class="bubble message-body">${txt}</div></div></div>`:`<div class="m other message peer" title="${esc(m.name)} · ${esc(m.time)}">${RD.personAv('#6b6b66',initials(m.name),'sm')}<div class="body"><div class="who">${esc(m.name)} <time>${esc(m.time)}</time></div><div class="bubble message-body">${txt}</div></div></div>`}
- const cs=m.citations||[],used=new Set();
- const chip=c=>{const name=doc(c.docId)?.name||'Source',number=cs.indexOf(c)+1,label=esc(name)+' · '+esc(citeLong(c));return `<span class="dx-evidence"><button class="cite dx-cite" data-citation="${esc(c.citation_id)}" data-turn="${esc(m.id)}" aria-pressed="${activeMessageId===m.id&&activeCitationId===c.citation_id}" aria-label="Open source ${number}: ${label}" title="${label}">${number}</button><span class="dx-evidence-preview"><strong>${label}</strong><span>${esc(c.quote||'Open source for context.')}</span></span></span>`};
+ const cs=m.citations||[],used=new Set(),{refOf,number:refNumber}=citationReferences(cs);
+ const chip=c=>{c=refOf.get(c)||c;const name=doc(c.docId)?.name||'Source',number=refNumber.get(c)||cs.indexOf(c)+1,label=esc(name)+' · '+esc(citeLong(c));return `<span class="dx-evidence"><button class="cite dx-cite" data-citation="${esc(c.citation_id)}" data-turn="${esc(m.id)}" aria-pressed="${activeMessageId===m.id&&activeCitationId===c.citation_id}" aria-label="Open source ${number}: ${label}" title="${label}">${number}</button><span class="dx-evidence-preview"><strong>${label}</strong><span>${esc(c.quote||'Open source for context.')}</span></span></span>`};
  const tokens=[],token=h=>{tokens.push(h);return '\u0001'+(tokens.length-1)+'\u0002'};
  // Deduplicate only within one citation group. Later claims must retain
  // their references, even when they draw on the same source sentence.
  const body=esc(m.text).replace(/\[\d+\](?:[ \t]*\[\d+\])*/g,group=>{
   const seen=new Set();return [...group.matchAll(/\[(\d+)\]/g)].map((match)=>{
-   const c=cs[Number(match[1])-1];if(!c)return match[0];
-   const key=c.citation_id||c;used.add(c);if(seen.has(key))return '';seen.add(key);return token(chip(c));
+   const c=refOf.get(cs[Number(match[1])-1]);if(!c)return match[0];
+   used.add(c);if(seen.has(c))return '';seen.add(c);return token(chip(c));
   }).join(' ');
  });
- const rest=cs.filter(c=>!used.has(c));
+ const rest=[...refNumber.keys()].filter(c=>!used.has(c));
  let blocks=mdBlocks(body).replace(/\u0001(\d+)\u0002/g,(_,n)=>tokens[Number(n)]);
  if(rest.length){const links=`<span class="citation-links">${rest.map(chip).join('')}</span>`;blocks+=used.size?`<details class="dx-answer-sources"><summary>More sources · ${rest.length}</summary>${links}</details>`:`<p class="citation-links-row">${links}</p>`;}
  const notes=[cs.some(c=>c.evidence_role==='legacy-context')?'Retrieved sources for this older answer; passage usage was not recorded.':'',...cs.filter(c=>citationUnavailable(c)).map(c=>`${citeLong(c)}: precise passage location unavailable.`)].filter(Boolean);
- return `<div class="m citely message assistant">${CitelyChatBuddy.html(CitelyChatBuddy.look({latest:i===work.messages.length-1}))}<div class="body"><div class="who dx-who">Citely <span class="role">Assistant</span></div><div class="bubble md message-body">${blocks}</div>${notes.map(t=>`<small class="dx-cnote">${esc(t)}</small>`).join('')}<div class="meta dx-acts"><button class="ibtn sm" data-note-answer="${i}" data-tip="Save to note" aria-label="Save to note">${RD.ico('note','i i-sm')}</button><button class="ibtn sm" data-copy-answer="${i}" data-tip="Copy" aria-label="Copy answer">${RD.ico('doc','i i-sm')}</button></div></div></div>`}
+ return `<div data-once="m:${esc(m.id)}"${playedOnce.has('m:'+m.id)?' data-played':''} class="m citely message assistant">${CitelyChatBuddy.html(CitelyChatBuddy.look({latest:i===work.messages.length-1}))}<div class="body"><div class="who dx-who">Citely <span class="role">Assistant</span></div><div class="bubble md message-body">${blocks}</div>${notes.map(t=>`<small class="dx-cnote">${esc(t)}</small>`).join('')}${howHTML(m,i)}<div class="meta dx-acts"><button class="ibtn sm" data-note-answer="${i}" data-tip="Save to note" aria-label="Save to note">${RD.ico('note','i i-sm')}</button><button class="ibtn sm" data-copy-answer="${i}" data-tip="Copy" aria-label="Copy answer">${RD.ico('doc','i i-sm')}</button></div></div></div>`}
 
 // "Regions A3:F3" or "Slide 4" reads better than a page number.
 function anchorLabel(a){return a?.format==='xlsx'?esc(a.sheet_name+' '+a.range):a?.format==='pptx'?'Slide '+(a.slide_index+1):''}
@@ -957,16 +1105,47 @@ const viewerModule=id=>viewerModules[viewerKinds.get(id)];
 // Spreadsheets and decks address their own units (cells, shapes) and scroll
 // themselves; documents are text ranges inside the paper.
 const pagedViewer=kind=>kind==='xlsx'||kind==='pptx';
+// Epic 04 T4.1.6.1: a document's outline (sections, tables, attached files), read from the server once per document and kept
+// for this page only; the server works it out from the page text, so there is nothing here to keep in step.
+const outlines=new Map();     // document id -> {state: 'loading'|'ready'|'failed', data}
+// Asked once per document; a failure stays failed (and said) until the person chooses Try again, so a redraw never asks again.
+// Only where an outline can be had (the guided demo has no server to work one out).
+function loadOutline(id,done){if(!window.CitelyAPI.outline||outlines.has(id))return;outlines.set(id,{state:'loading'});
+ window.CitelyAPI.outline(id).then(data=>outlines.set(id,{state:'ready',data}),()=>outlines.set(id,{state:'failed'})).finally(()=>{if(done)done();else if(activeDoc()?.id===id)render()})}
+const OUTLINE_REASON={unsupported:'this kind of file cannot be read',too_large:'it is larger than 25 MB',too_many:'only the first 20 attached files are read',
+ no_text:'it has no readable text',unreadable:'it could not be opened'};
+function outlineMenuHTML(d){if(!d)return '';const o=outlines.get(d.id);
+ if(!o||o.state==='loading')return '<div class="dx-pmsg" role="status">Loading the outline…</div>';
+ if(o.state==='failed')return `<div class="dx-pmsg" role="alert">The outline could not be loaded. <button type="button" class="text-button" data-outline-retry="${esc(d.id)}">Try again</button></div>`;
+ const items=o.data.sections.map(s=>`<button class="mi dx-mi" role="menuitem" data-outline-page="${Number(s.page)}">${RD.ico(s.kind==='attachment'?'ext':s.kind==='table'?'grid':'list','i i-sm')}<span class="t"><strong>${esc(s.title)}</strong><small>${s.kind==='attachment'?'Attached file · page ':'Page '}${Number(s.page)}</small></span></button>`).join('');
+ return (items||'<div class="dx-pmsg">No sections were found in this document.</div>')
+  +o.data.attachments.filter(a=>!a.read).map(a=>`<div class="dx-pmsg dx-unread">Not read: ${esc(a.name)} — ${OUTLINE_REASON[a.reason]||'it could not be read'}.</div>`).join('')}
+// The organization desk uses the same menu and handles its own clicks (public/citely-org-desk.js).
+document.addEventListener('click',e=>{const t=e.target.closest?.('[data-outline-page],[data-outline-retry]');if(!t||t.closest('.org-desk'))return;
+ // Try again keeps the menu open: nothing is replaced while this click is still being handled (the menu's own outside-click
+ // check would then find the button gone and close it); the menu says it is loading next, and the outline's arrival redraws it.
+ if(t.dataset.outlineRetry){const id=t.dataset.outlineRetry;outlines.delete(id);loadOutline(id);
+  setTimeout(()=>{const pop=document.getElementById('dx-pop-outline');if(pop&&outlines.get(id)?.state==='loading')pop.innerHTML=outlineMenuHTML(doc(id))});return}
+ currentPage=Math.max(1,Math.min(activeDoc()?.pages||1,Number(t.dataset.outlinePage)));dxClosePop();render()});
 function paperHTML(){
  const d=activeDoc();if(!d)return '<div class="empty"><h3>No source files yet.</h3><p>Add ready files to this folder to begin.</p></div>';
- const kind=viewerKind(d);
+ // A page from a file attached inside the PDF is not in the original: it is shown as its text, labelled (T4.1.6.1). The page
+ // text (read for every file when the desk opens) says which pages those are.
+ const attached=pageFor(d.id,currentPage)?.attachment,kind=attached?null:viewerKind(d);
  // Spreadsheets and decks scale themselves (CSS zoom would skew their geometry).
  if(kind)return `<div class="original-paper${kind==='xlsx'?' original-sheet':kind==='pptx'?' original-slides':''}${flashClass()}" id="paper"${flashAttrs().replace('style="',pagedViewer(kind)?'style="':`style="--zoom:${zoom/100};`)}><div class="original-host" data-original-host data-viewer-kind="${kind}" data-document-id="${esc(d.id)}">${viewerRoots.has(d.id)?'':'<p role="status" class="original-status">Opening the original document…</p>'}</div></div>`;
  const page=pageFor(d.id,currentPage);
  let text=page?`<p class="page-text" data-page-text data-document-id="${esc(d.id)}" data-page-number="${currentPage}"></p>`:`<p role="status">${pageLoading.has(d.id)?'Loading page text…':esc(pageErrors.get(d.id)||'Page text unavailable.')} ${pageLoading.has(d.id)?'':`<button class="text-button" data-retry-page="${esc(d.id)}">Retry</button>`}</p>`;
- return `<article class="paper ${landscape?'landscape':''} ${highlightTool?'highlight-enabled':''}${flashClass()}" id="paper"${flashAttrs().replace('style="',`style="--zoom:${zoom/100};`)}><header class="paper-brand"><strong>Citely</strong><span>${esc(d.name.replace('.pdf','').toUpperCase())}</span></header><div class="paper-kicker">${String(currentPage).padStart(2,'0')} / EXTRACTED DOCUMENT TEXT</div><h1>${esc(d.name)}</h1><div class="paper-rule"></div>${viewerFor(d)&&originalInfo.get(d.id)?.has&&viewerFailed.has(d.id)?`<p role="status" class="original-failed">The original could not be displayed, so the extracted text is shown. <button class="text-button" data-retry-viewer="${esc(d.id)}">Try the original again</button></p>`:''}<h3>Extracted document text</h3>${text}<div class="paper-foot"><span>EXTRACTED SOURCE TEXT</span><b>${currentPage}</b></div></article>`;
+ return `<article class="paper ${landscape?'landscape':''} ${highlightTool?'highlight-enabled':''}${flashClass()}" id="paper"${flashAttrs().replace('style="',`style="--zoom:${zoom/100};`)}><header class="paper-brand"><strong>Citely</strong><span>${esc(d.name.replace('.pdf','').toUpperCase())}</span></header><div class="paper-kicker">${attached?`ATTACHED FILE · PAGE ${Number(attached.page)} OF ${Number(attached.pages)}`:`${String(currentPage).padStart(2,'0')} / EXTRACTED DOCUMENT TEXT`}</div><h1>${esc(attached?attached.name:d.name)}</h1><div class="paper-rule"></div>${attached?`<p class="paper-attached" role="note">${RD.ico('ext','i i-sm')}Attached inside ${esc(d.name)}. Its pages follow the document’s own pages${viewerKind(d)?`; the other pages show ${esc(d.name)} itself`:''}.</p>`:''}${viewerFor(d)&&originalInfo.get(d.id)?.has&&viewerFailed.has(d.id)?`<p role="status" class="original-failed">The original could not be displayed, so the extracted text is shown. <button class="text-button" data-retry-viewer="${esc(d.id)}">Try the original again</button></p>`:''}<h3>Extracted document text</h3>${text}<div class="paper-foot"><span>EXTRACTED SOURCE TEXT</span><b>${currentPage}</b></div></article>`;
 }
-function highlightsHTML(){if(!annotationsReady)return `<p role="status" class="pop-empty empty-highlights">${esc(annotationError||'Loading annotations…')}${annotationError?' <button class="link" id="retry-annotations">Retry</button>':''}</p>`;const many=scopeDocs().length>1;return savedAnnotations.length?savedAnnotations.map((a,i)=>{const name=doc(a.document_id)?.name||'Document',where=anchorLabel(a.anchor)||'Page '+a.page_number;return `<article class="ncard highlight-card" style="--i:${i}"><div class="ncard-head">${RD.personAv('#2459c4',initials(directory[0].name),'sm')}<div class="nm"><strong>Your highlight</strong><small>${many?esc(name.replace(/\.[a-z]+$/i,''))+' · ':''}${where}</small></div><button class="ibtn sm dx-pg" data-annotation="${esc(a.id)}" title="${esc(name)} · ${where}" aria-label="Go to ${where}">${RD.ico('arrow','i i-sm')}</button><button class="ibtn sm remove-highlight" data-delete-annotation="${esc(a.id)}" aria-label="Delete highlight from ${esc(name)}, page ${a.page_number}" ${annotationBusy?'disabled':''}>${RD.ico('trash','i i-sm')}</button></div><p>“${esc(a.quote)}”</p>${annotationUnavailable(a)?'<small class="dx-cnote">Belongs to an older extraction or has no precise location.</small>':''}</article>`}).join(''):'<p class="pop-empty empty-highlights"><b>A good passage is worth keeping.</b> Turn on the highlighter and select text, or open a citation and choose Keep citations.</p>'}
+const ownHighlights=()=>savedAnnotations.filter(a=>a.kind!=='citation'),keptCitations=()=>savedAnnotations.filter(a=>a.kind==='citation');
+let annotationPick=new Set(),deletingAnnotations=new Set();   // screen state only: which cards are ticked, which are being removed
+function highlightsHTML(which='hls'){if(!annotationsReady)return `<p role="status" class="pop-empty empty-highlights">${esc(annotationError||'Loading annotations…')}${annotationError?' <button class="link" id="retry-annotations">Retry</button>':''}</p>`;
+ const cites=which==='cites',list=cites?keptCitations():ownHighlights(),many=scopeDocs().length>1,picked=list.filter(a=>annotationPick.has(a.id));
+ if(!list.length)return cites?'<p class="pop-empty empty-highlights"><b>No kept citations yet.</b> Open an answer\'s citation and choose Keep citations to save the ones you want.</p>':'<p class="pop-empty empty-highlights"><b>A good passage is worth keeping.</b> Turn on the highlighter and select text, or open a citation and choose Keep citations.</p>';
+ const bar=`<div class="dx-bulk" role="toolbar" aria-label="${cites?'Kept citations':'Highlights'}"><label class="dx-bulk-all"><input type="checkbox" data-pick-all="${which}" ${picked.length===list.length?'checked':''} aria-label="Select all"><span>${picked.length?picked.length+' selected':'Select'}</span></label>${picked.length?`<button class="btn sm danger" type="button" data-delete-picked="${which}">${RD.ico('trash','i i-sm')}Delete ${picked.length}</button>`:''}</div>`;
+ return bar+list.map((a,i)=>{const name=doc(a.document_id)?.name||'Document',where=anchorLabel(a.anchor)||'Page '+a.page_number,busy=deletingAnnotations.has(a.id);
+  return `<article class="ncard highlight-card${cites?' kept-citation':''}${busy?' deleting':''}" style="--i:${i}" data-once="a:${esc(a.id)}"${playedOnce.has('a:'+a.id)?' data-played':''}><div class="ncard-head"><input type="checkbox" class="dx-pick" data-pick-annotation="${esc(a.id)}" ${annotationPick.has(a.id)?'checked':''} aria-label="Select ${cites?'citation':'highlight'} from ${esc(name)}, ${where}">${cites?`<span class="av sm kept-mark" aria-hidden="true">${RD.ico('quote','i i-sm')}</span>`:RD.personAv('#2459c4',initials(directory[0].name),'sm')}<div class="nm"><strong>${cites?'Kept citation':'Your highlight'}</strong><small>${many||cites?esc(name.replace(/\.[a-z]+$/i,''))+' · ':''}${where}</small></div><button class="ibtn sm dx-pg" data-annotation="${esc(a.id)}" title="${esc(name)} · ${where}" aria-label="Go to ${where}">${RD.ico('arrow','i i-sm')}</button><button class="ibtn sm remove-highlight" data-delete-annotation="${esc(a.id)}" aria-label="Delete ${cites?'citation':'highlight'} from ${esc(name)}, page ${a.page_number}" ${busy?'disabled':''}>${RD.ico('trash','i i-sm')}</button></div><p>“${esc(a.quote)}”</p>${cites?citeTagsHTML(a,true):''}${annotationUnavailable(a)?'<small class="dx-cnote">Belongs to an older extraction or has no precise location.</small>':''}</article>`}).join('')}
 
 function markDirty(){editRevision++;dirty=true;const s=$('#save-state');if(s){s.classList.add('dirty');(s.querySelector('span')||s).textContent='Unsaved changes'}}
 async function saveChanges(){
@@ -980,14 +1159,37 @@ async function saveChanges(){
 }
 
 
-function bindCommon(){if(window.CitelyAPI.demo)$$('a.brand').forEach(a=>a.target='_top');$$('[data-logout]').forEach(b=>b.onclick=()=>window.CitelyAPI.logout());$$('[data-demo-reset]').forEach(b=>b.onclick=()=>window.CitelyAPI.demo?.reset());$$('[data-trusted]').forEach(b=>b.onclick=()=>{if(menu){menu=null;render()}if(typeof dxClosePop==='function')dxClosePop();trustedBrowsersModal()});$$('button[data-mode]').forEach(b=>b.onclick=()=>setThemeChoice(dark?'light':'dark'));$$('[data-view]').forEach(b=>b.onclick=()=>selectLibraryView(b.dataset.view));$$('[data-soon-back]').forEach(b=>b.onclick=()=>selectLibraryView('overview'));$$('[data-open]').forEach(b=>b.onclick=()=>ORG.active?orgOpen(b.dataset.open):openDesk(b.dataset.open));$$('[data-tour]').forEach(b=>b.onclick=()=>{if(menu){menu=null;render()}tourModal(0)});$$('[data-workspaces]').forEach(b=>b.onclick=workspacePicker);$$('[data-upload]').forEach(b=>b.onclick=uploadModal)}
+function bindCommon(){if(window.CitelyAPI.demo)$$('a.brand').forEach(a=>a.target='_top');$$('[data-logout]').forEach(b=>b.onclick=()=>window.CitelyAPI.logout());$$('[data-demo-reset]').forEach(b=>b.onclick=()=>window.CitelyAPI.demo?.reset());$$('[data-trusted]').forEach(b=>b.onclick=()=>{if(menu){menu=null;render()}if(typeof dxClosePop==='function')dxClosePop();trustedBrowsersModal()});$$('button[data-mode]').forEach(b=>b.onclick=()=>setThemeChoice(dark?'light':'dark'));$$('[data-view]').forEach(b=>b.onclick=()=>selectLibraryView(b.dataset.view));$$('[data-open]').forEach(b=>b.onclick=()=>ORG.active?orgOpen(b.dataset.open):openDesk(b.dataset.open));$$('[data-tour]').forEach(b=>b.onclick=()=>{if(menu){menu=null;render()}tourModal(0)});$$('[data-workspaces]').forEach(b=>b.onclick=workspacePicker);$$('[data-upload]').forEach(b=>b.onclick=uploadModal)}
 // Opening a menu item that leads to a dialog closes the menu first.
 function focusLibrarySearch(){
  const ui=libraryUI();
+ if(ORG.active&&OrgDesk.active())OrgDesk.leave(true);
  Object.assign(ui,{view:'home',folderId:null,collectionId:null});
  if(ORG.active){ui.filePlace='all';ORG.reading=null;ORG.readText=null}
  if(matchMedia('(max-width:760px)').matches)sideCollapsed=true;
  render();$('#file-search')?.focus();
+}
+// #76 A refresh stays on the same page: the library view is kept in the address (replaced, never pushed; Back is the in-page history).
+const URL_VIEWS=['home','overview','folders','collections','citations','team','settings'];
+function restoreLibraryLocation(){
+ const ui=libraryUI(),v=params.get('view'),section=params.get('section');
+ if(URL_VIEWS.includes(v)&&(v!=='team'||ORG.active))ui.view=v;
+ if(ui.view==='settings'){
+  if(ORG.active&&['general','documents','profile','limits'].includes(section))ORG.view=section;
+  if(!ORG.active&&personalSettingsTabs.includes(section))settingsTab=section;
+ }
+ const w=librarySpace();
+ if(w.folders.some(f=>f.id===params.get('folder')))ui.folderId=params.get('folder');
+ if(collections().some(c=>c.id===params.get('collection')))ui.collectionId=params.get('collection');
+ if(params.get('place')==='recent')ui.filePlace='recent';
+ if(params.get('layout')==='grid')ui.fileView='grid';
+}
+function writeLibraryLocation(){
+ const ui=libraryUI(),u=new URL(location.href);
+ const route={space:currentSpace,org:ORG.active?ORG.id:null,view:ui.view,section:ui.view==='settings'?(ORG.active?ORG.view:settingsTab):null,
+  folder:ui.folderId,collection:ui.collectionId,place:ui.filePlace==='recent'?'recent':null,layout:ui.fileView==='grid'?'grid':null,file:ORG.active?ORG.reading:null};
+ for(const [key,value] of Object.entries(route)){if(value)u.searchParams.set(key,value);else u.searchParams.delete(key)}
+ if(u.href!==location.href)history.replaceState(history.state,'',u);
 }
 function selectLibraryView(view){
  const ui=libraryUI();
@@ -996,7 +1198,7 @@ function selectLibraryView(view){
  ui.selection.clear();menu=null;
  if(ORG.active){
   ORG.reading=null;ORG.readText=null;
-  if(view==='team'){void OrgNotes.load();ORG.teamSeen=new Set();const had=JSON.stringify(ORG.members);   // read on every visit (an invitation may have been accepted); the cards greet again
+  if(view==='team'){ORG.teamSeen=new Set();const had=JSON.stringify(ORG.members);   // read on every visit (an invitation may have been accepted); the cards greet again
    void orgLoadMembers().then(()=>{if(JSON.stringify(ORG.members)!==had||ORG.memState!=='ready')render()})}                // an unchanged list is not redrawn: a redraw would cut the entrance short
  }
  if(matchMedia('(max-width:760px)').matches)sideCollapsed=true;
@@ -1024,7 +1226,7 @@ function bindSharedLibrary(){
  $$('[data-export-selected]').forEach(b=>b.onclick=()=>void exportSelected());
  bindFileItems();bindDrop();
 }
-function collectionModal(){const ids=[...libraryUI().selection],id=uid();modal('Create collection',`<form id="collection-form"><label class="field">Collection name<input id="collection-name" required maxlength="70" placeholder="What are you researching?"></label><p class="modal-description">${ids.length?ids.length+' selected sources will be added. ':''}Sources stay in their folders and can belong to multiple collections.</p><p class="form-error" id="collection-error"></p><button class="button primary">Create collection</button></form>`);$('#collection-form').onsubmit=async e=>{e.preventDefault();const name=$('#collection-name').value.trim(),spaceId=librarySpace().id;if(!name)return;if(collections().some(c=>c.name.toLowerCase()===name.toLowerCase())){$('#collection-error').textContent='A collection with that name already exists.';return}const c={id,name,documentIds:ids.filter(id=>librarySpace().docs.some(d=>d.id===id))};await catalogChange(e.target,{busyLabel:'Creating…',payload:c,apply:()=>{(spaceIn(catalog,spaceId).collections||=[]).push(c);return c},landed:(fresh,c)=>spaceIn(fresh,spaceId)?.collections?.some(x=>x.id===c.id),server:(c,workspace)=>window.CitelyAPI.createCollection(c.id,spaceId,c.name,c.documentIds,workspace),done:()=>{libraryUI().selection.clear();$('#modal').close();render();toast('Collection created.')},showError:m=>$('#collection-error').textContent=m})}}
+function collectionModal(chatArg){const chat=chatArg===true,ids=[...libraryUI().selection],id=uid();modal(chat?'Chat with selected files':'Create collection',`<form id="collection-form"><label class="field">Collection name<input id="collection-name" required maxlength="70" placeholder="What are you researching?"></label><p class="modal-description">${ids.length?ids.length+' selected sources will be added. ':''}Sources stay in their folders and can belong to multiple collections.</p><p class="form-error" id="collection-error"></p><button class="button primary">${chat?'Create and chat':'Create collection'}</button></form>`);if(chat)$('#collection-name').value=ids.length?`${doc(ids[0])?.name.replace(/\.[a-z0-9]+$/i,'')||'Selected files'}${ids.length>1?' + '+(ids.length-1):''}`:'';$('#collection-form').onsubmit=async e=>{e.preventDefault();const name=$('#collection-name').value.trim(),spaceId=librarySpace().id;if(!name)return;if(collections().some(c=>c.name.toLowerCase()===name.toLowerCase())){$('#collection-error').textContent='A collection with that name already exists.';return}const c={id,name,documentIds:ids.filter(id=>librarySpace().docs.some(d=>d.id===id))};await catalogChange(e.target,{busyLabel:'Creating…',payload:c,apply:()=>{(spaceIn(catalog,spaceId).collections||=[]).push(c);return c},landed:(fresh,c)=>spaceIn(fresh,spaceId)?.collections?.some(x=>x.id===c.id),server:(c,workspace)=>window.CitelyAPI.createCollection(c.id,spaceId,c.name,c.documentIds,workspace),done:()=>{libraryUI().selection.clear();$('#modal').close();render();toast('Collection created.');if(chat)void openDesk(c.id)},showError:m=>$('#collection-error').textContent=m})}}
 function collectionSourcesModal(id){const c=collections().find(c=>c.id===id);if(!c)return;modal('Manage collection sources',`<form id="collection-sources-form"><p>${esc(c.name)} · Sources stay in their folders.</p><div class="collection-source-picker">${librarySpace().docs.map(d=>`<label class="settings-check"><input type="checkbox" value="${esc(d.id)}" name="collection-source" ${(c.documentIds||[]).includes(d.id)?'checked':''}><span>${esc(d.name)}<small>${esc(librarySpace().folders.find(f=>f.id===d.folder)?.name||'Unfiled')}</small></span></label>`).join('')||'<p>Upload a source to your library first.</p>'}</div><p class="form-error" id="collection-error"></p><button class="button primary">Save sources</button></form>`);$('#collection-sources-form').onsubmit=async e=>{e.preventDefault();const ids=[...e.target.querySelectorAll('input:checked')].map(i=>i.value),spaceId=librarySpace().id;await catalogChange(e.target,{busyLabel:'Saving…',target:id,apply:()=>{collections().find(c=>c.id===id).documentIds=ids},landed:fresh=>JSON.stringify(spaceIn(fresh,spaceId)?.collections?.find(c=>c.id===id)?.documentIds)===JSON.stringify(ids),server:(_,workspace)=>window.CitelyAPI.updateCollection(id,{documentIds:ids},workspace),done:()=>{$('#modal').close();render();toast('Collection sources saved.')},showError:m=>$('#collection-error').textContent=m})}}
 function addToCollectionModal(){if(!collections().length){collectionModal();return}const ids=[...libraryUI().selection];modal('Add to collection',`<form id="add-collection-form"><label class="field">Collection<select id="collection-target">${collections().map(c=>`<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}</select></label><p>${ids.length} sources. Their folders will not change.</p><p class="form-error" id="collection-error"></p><button class="button primary">Add sources</button><button type="button" class="text-button" id="create-another-collection">New collection</button></form>`);$('#create-another-collection').onclick=collectionModal;$('#add-collection-form').onsubmit=async e=>{e.preventDefault();const id=$('#collection-target').value,spaceId=librarySpace().id;await catalogChange(e.target,{busyLabel:'Adding…',target:id,apply:()=>{const c=collections().find(c=>c.id===id);c.documentIds=[...new Set([...(c.documentIds||[]),...ids])]},landed:fresh=>ids.every(docId=>spaceIn(fresh,spaceId)?.collections?.find(c=>c.id===id)?.documentIds.includes(docId)),server:(_,workspace)=>window.CitelyAPI.addToCollection(id,ids,workspace),done:()=>{libraryUI().selection.clear();$('#modal').close();render();toast('Sources added to collection.')},showError:m=>$('#collection-error').textContent=m})}}
 function deleteCollectionModal(id){const c=collections().find(c=>c.id===id);if(!c)return;modal('Remove collection?',`<form id="remove-collection-form"><p>Remove “${esc(c.name)}”? ${ORG.active?'All sources and folders will be kept.':'All sources, folders and chats will be kept.'}</p><p class="form-error" id="collection-error"></p><button class="button primary">Remove collection</button></form>`);$('#remove-collection-form').onsubmit=async e=>{e.preventDefault();const spaceId=librarySpace().id;await catalogChange(e.target,{busyLabel:'Removing…',target:id,apply:()=>{spaceIn(catalog,spaceId).collections=collections().filter(c=>c.id!==id)},landed:fresh=>!spaceIn(fresh,spaceId)?.collections?.some(c=>c.id===id),server:(_,workspace)=>window.CitelyAPI.deleteCollection(id,workspace),done:()=>{libraryUI().collectionId=null;libraryUI().view='collections';$('#modal').close();render();toast('Collection removed. Sources kept.')},showError:m=>$('#collection-error').textContent=m})}}
@@ -1055,7 +1257,7 @@ function bindOriginalLibrary(){
  $$('[data-collection]').forEach(b=>b.onclick=()=>{ui.view='home';ui.collectionId=b.dataset.collection;ui.folderId=null;ui.categoryFilter='';ui.typeFilter='';ui.query='';if(ORG.active)ui.filePlace='all';ui.selection.clear();if(matchMedia('(max-width:760px)').matches)sideCollapsed=true;render()});
 }
 function categoryModal(ids){const w=librarySpace(),spaceId=w.id,current=ids.length===1?w.docs.find(d=>d.id===ids[0])?.category||'':'';modal('Set category',`<form id="category-form"><label class="field">Category name<input id="category-name" maxlength="70" list="category-options" value="${esc(current)}" placeholder="Category name"></label><datalist id="category-options">${workspaceCategories().filter(c=>c!=='Uncategorized').map(c=>`<option value="${esc(c)}">`).join('')}</datalist><p class="modal-description">Leave blank to remove the category.</p><p class="form-error" id="category-error"></p><button class="button primary">Save category</button></form>`);$('#category-form').onsubmit=async e=>{e.preventDefault();const category=$('#category-name').value.trim();await catalogChange(e.target,{busyLabel:'Saving…',target:ids.join(','),apply:()=>{spaceIn(catalog,spaceId).docs.forEach(d=>{if(ids.includes(d.id)){d.category=category;d.categorySource='user'}})},landed:fresh=>ids.every(id=>spaceIn(fresh,spaceId)?.docs.find(d=>d.id===id)?.category===category),server:async(_,workspace)=>{for(const id of ids)await window.CitelyAPI.setCategory(id,category,workspace)},done:()=>{libraryUI().selection.clear();$('#modal').close();render();toast('Category saved.')},showError:m=>{render();$('#category-error').textContent=m}})}}
-document.addEventListener('keydown',e=>{if(!deskId&&!$('#modal')?.open&&(!ORG.active||!orgSuspended())&&(e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'){e.preventDefault();focusLibrarySearch()}});
+document.addEventListener('keydown',e=>{if(!deskId&&!OrgDesk.active()&&!$('#modal')?.open&&(!ORG.active||!orgSuspended())&&(e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'){e.preventDefault();focusLibrarySearch()}});
 function bindFileItems(){$$('[data-select]').forEach(b=>b.onchange=()=>{b.checked?libraryUI().selection.add(b.dataset.select):libraryUI().selection.delete(b.dataset.select);render()});$$('[data-open]').forEach(b=>b.onclick=()=>ORG.active?orgOpen(b.dataset.open):openDesk(b.dataset.open));$$('[data-upload]').forEach(b=>b.onclick=uploadModal);$$('[data-retry]').forEach(b=>b.onclick=()=>ORG.active?orgRetryUpload(b.dataset.retry):retryUpload(b.dataset.retry));$$('[data-delete-doc]').forEach(b=>b.onclick=e=>{e.stopPropagation();confirmDeleteDocuments([b.dataset.deleteDoc])})}
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&menu&&!$('#modal')?.open){const was=menu;menu=null;render();$(`[data-menu="${was}"]`)?.focus()}});
 // ---- In-page navigation -------------------------------------------------
@@ -1095,44 +1297,112 @@ async function enterDesk(id){
  if(deskLoader!==loading)return;deskLoader=null;
  if(deskId===id&&!failed)loading?.ready();else loading?.cancel();
 }
-/** Returns false if the user chose to stay. */
-function leaveDesk(push=true){
- if(dirty&&!confirm('You have unsaved changes in this conversation. Leave without saving?'))return false;
+/** Leaves the desk. With unsaved changes it asks inside the app first (never the browser's dialog) and returns false;
+    `after` runs once the desk has really been left. Closing the tab keeps the browser's own warning: no page can replace it. */
+function leaveDesk(push=true,after){
+ if(dirty){askLeave(()=>{dirty=false;leaveDesk(push,after)});return false}
  const url=studioUrl('?space='+encodeURIComponent(currentSpace));
  if(!deskIdle()){leavingConfirmed=true;location.assign(url);return true}
  if(push)history.pushState({space:currentSpace},'',url);
- closeModal();resetDeskState();deskId=null;personalLibraryUI.view='home';render();return true;
+ closeModal();resetDeskState();deskId=null;personalLibraryUI.view='home';render();after?.();return true;
 }
+function askLeave(leave){
+ modal('Leave without saving?',`<p class="modal-description">You have unsaved changes in this conversation. If you leave now, they are lost.</p><div class="leave-acts"><button type="button" class="btn" data-leave-stay>Stay</button><button type="button" class="btn primary" data-leave-go>Leave without saving</button></div>`);
+ $('[data-leave-stay]').onclick=()=>closeModal();
+ $('[data-leave-go]').onclick=()=>{closeModal();leave()};
+}
+// Settings from the chat: the quick changes happen here, over the conversation (#45).
+function quickSettings(){
+ if(typeof dxClosePop==='function')dxClosePop();
+ const draw=()=>{const now=(()=>{try{return localStorage.getItem('citely-'+theme+'-mode')||'system'}catch{return 'system'}})();
+  modal('Quick settings',`<div class="quick-set"><div class="quick-row"><span>Theme</span><div class="seg" role="group" aria-label="Theme">${[['light','Light'],['dark','Dark'],['system','Device']].map(([v,l])=>`<button type="button" data-quick-theme="${v}" aria-pressed="${now===v}">${l}</button>`).join('')}</div></div><div class="quick-row"><span>Sign-in</span><button type="button" class="btn sm" data-quick-trusted>Trusted browsers</button></div><div class="quick-row"><span>Everything else</span><button type="button" class="btn sm" data-quick-all>All settings</button></div></div>`);
+  $$('[data-quick-theme]').forEach(b=>b.onclick=()=>{setThemeChoice(b.dataset.quickTheme);draw()});
+  $('[data-quick-trusted]').onclick=()=>{closeModal();trustedBrowsersModal()};
+  $('[data-quick-all]').onclick=()=>{closeModal();if(window.OrgDesk?.mounted())window.OrgDesk.goTo('settings');else leaveDesk(true,()=>{personalLibraryUI.view='settings';render()})};};   // #68: the organization desk opens its own settings
+ draw();
+}
+// Press and hold a profile picture to see it large (#12, decision 9). One timer; a release or a move cancels it, and the
+// click that ends a hold is swallowed, so the menu does not open underneath.
+let peekTimer=0,peekShown=false;
+function avatarPeek(){
+ if(menu){menu=null;render()}if(typeof dxClosePop==='function')dxClosePop();
+ modal('Profile picture',`<div class="avatar-peek">${RDAV.avatarHTML(catalog.profile?.avatar,272,displayName())}</div><div class="leave-acts"><button type="button" class="btn" data-peek-edit>Edit avatar</button></div>`);
+ $('[data-peek-edit]').onclick=()=>{closeModal();settingsTab='Profile';if(ORG.active){ORG.view='profile';if(window.OrgDesk?.mounted())window.OrgDesk.goTo('settings','profile');else selectLibraryView('settings');return}if(deskId)leaveDesk(true,()=>{personalLibraryUI.view='settings';render()});else selectLibraryView('settings')};
+}
+const peekCancel=()=>{clearTimeout(peekTimer);peekTimer=0};
+document.addEventListener('pointerdown',e=>{peekShown=false;if(e.button!==0||!e.target.closest?.('[data-avatar-peek]'))return;peekCancel();peekTimer=setTimeout(()=>{peekTimer=0;peekShown=true;avatarPeek()},450)},true);
+for(const type of ['pointerup','pointercancel','dragstart'])document.addEventListener(type,peekCancel,true);
+document.addEventListener('click',e=>{if(peekShown){peekShown=false;e.preventDefault();e.stopImmediatePropagation()}},true);
+function fieldGuide(){
+ modal('Field guide',`<p class="modal-description"><span class="tag grey">Coming soon</span></p><p>A short, in-app tour of this workspace: asking questions, checking citations, highlighting and notes.</p>`);
+}
+document.addEventListener('click',e=>{const t=e.target.closest?.('[data-quick-settings],[data-field-guide]');if(!t)return;e.preventDefault();if(t.hasAttribute('data-quick-settings'))quickSettings();else{if(menu){menu=null;render()}fieldGuide()}});
 window.addEventListener('popstate',()=>{
  const p=new URLSearchParams(location.search),target=p.get('desk');
  if(deskId&&target!==deskId){
-  if(dirty&&!confirm('You have unsaved changes in this conversation. Leave without saving?')){history.pushState({desk:deskId,space:currentSpace},'',deskUrl(deskId));return}
+  if(dirty){history.pushState({desk:deskId,space:currentSpace},'',deskUrl(deskId));askLeave(()=>{dirty=false;leaveDesk()});return}
   if(!deskIdle()){leavingConfirmed=true;location.reload();return}
   closeModal();resetDeskState();deskId=null;
  }
  currentSpace=p.get('space')||currentSpace;
  if(target&&target!==deskId)void enterDesk(target);else{personalLibraryUI.view='home';render()}
 });
-async function openDesk(id){if(!id){toast('Upload a document first.');return}noteOpened(id);const d=doc(id);if(d&&d.status!=='Ready'){toast('Wait until this document is ready.');return}const f=space().folders.find(f=>f.id===id);if(f&&!space().docs.some(d=>d.folder===id&&d.status==='Ready')){toast('Add a ready document to this folder first.');return}history.pushState({desk:id,space:currentSpace},'',deskUrl(id));void enterDesk(id)}
-function bindDesk(){$('.desk-back-home')?.addEventListener('click',e=>{if(e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;e.preventDefault();leaveDesk()});const m=$('#messages');m.scrollTop=chatScroll===null?m.scrollHeight:chatScroll;m.onscroll=()=>{chatScroll=m.scrollTop;if(m.scrollHeight-m.scrollTop-m.clientHeight<60){unreadMessages=false;$('#new-messages').hidden=true}};$('#new-messages').onclick=()=>{m.scrollTop=m.scrollHeight};$('#chat-form').onsubmit=e=>{e.preventDefault();sendMessage()};$('#message-input').oninput=e=>draft=e.target.value;$('#message-input').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();sendMessage()}};$$('[data-prompt]').forEach(b=>b.onclick=()=>{draft=b.dataset.prompt;sendMessage()});$('#notes-editor')?.addEventListener('input',e=>{work.notes=e.target.value;markDirty()});$('#retry-notes')?.addEventListener('click',loadNotes);$('#retry-annotations')?.addEventListener('click',loadAnnotations);$$('[data-retry-page]').forEach(b=>b.onclick=()=>loadPageText(b.dataset.retryPage));$$('[data-retry-viewer]').forEach(b=>b.onclick=()=>{viewerFailed.delete(b.dataset.retryViewer);render()});$('#save-changes').onclick=saveChanges;$$('[data-citation]').forEach(b=>b.onclick=()=>showCitation(b.dataset.turn,b.dataset.citation));$$('[data-source-filter]').forEach(b=>b.onclick=()=>{docFilter=b.dataset.sourceFilter;if(docFilter==='cited'&&!tempCitations.some(c=>c.docId===activeDocId)&&tempCitations.length){activeDocId=tempCitations[0].docId;setActiveView()}render()});$$('[data-source]').forEach(b=>b.onclick=()=>{activeDocId=b.dataset.source;currentPage=tempCitations.find(c=>c.docId===activeDocId)?.page||1;setActiveView();render()});$$('[data-zoom]').forEach(b=>b.onclick=()=>applyZoom(zoom+Number(b.dataset.zoom)));$('#zoom-reset').onclick=()=>applyZoom(100);bindZoomGestures();$$('[data-layout]').forEach(b=>b.onclick=()=>{landscape=b.dataset.layout==='landscape';updatePreviewSettings()});$$('[data-page]').forEach(b=>b.onclick=()=>{currentPage=Math.max(1,Math.min(activeDoc()?.pages||1,currentPage+Number(b.dataset.page)));render()});$$('button[data-pane]').forEach(b=>b.onclick=()=>{mobilePane=b.dataset.pane;render()});$('#highlight-tool').onpointerdown=e=>e.preventDefault();$('#highlight-tool').onclick=()=>{highlightTool=!highlightTool;if(highlightTool)statusMessage='';if(highlightTool&&window.getSelection()?.toString()){$('#highlight-tool').classList.add('active');captureHighlight();return}render()};$('#keep-citations').onclick=keepCitations;$('#paper')?.addEventListener('pointerup',captureHighlight);$('#paper')?.addEventListener('keyup',e=>{if(e.key==='Shift')captureHighlight()});$$('[data-delete-annotation]').forEach(b=>b.onclick=()=>deleteHighlight(b.dataset.deleteAnnotation));$$('[data-annotation]').forEach(b=>b.onclick=()=>openAnnotation(b.dataset.annotation));$$('[data-share-notes]').forEach(b=>b.onclick=()=>shareModal('notes'));$$('[data-share]').forEach(b=>b.onclick=()=>shareModal('chat'));$$('[data-collaborate]').forEach(b=>b.onclick=collaborateModal);$$('[data-delete-conversation]').forEach(b=>b.onclick=()=>{dxClosePop();confirmDeleteConversation()});bindDx();}
-async function sendMessage(){const text=draft.trim();if(!text||isAsking())return;if(outOf('questions')){notifyLimit('questions');return}
+async function openDesk(id){if(!id){toast('Upload a document first.');return}noteOpened(id);const d=doc(id);if(d&&d.status!=='Ready'){toast('Wait until this document is ready.');return}const f=space().folders.find(f=>f.id===id),col=collections().find(c=>c.id===id);if(f&&!space().docs.some(d=>d.folder===id&&d.status==='Ready')){toast('Add a ready document to this folder first.');return}if(col&&!space().docs.some(d=>(col.documentIds||[]).includes(d.id)&&d.status==='Ready')){toast('Add a ready document to this collection first.');return}history.pushState({desk:id,space:currentSpace},'',deskUrl(id));void enterDesk(id)}
+// A selection dragged to the edge of the document pane makes the browser scroll it, about a page a second, so a highlight could run
+// to the last page. While the highlighter is held down that scroll is kept to a reading pace; the wheel still scrolls freely.
+// Shared by the organization desk (citely-org-desk.js).
+const DRAG_SCROLL_PX_PER_S=200;
+let dragHold=null;
+function holdSelectionScroll(v,isOn){
+ if(!v||v.dataset.dragHold)return;v.dataset.dragHold='1';
+ v.addEventListener('pointerdown',e=>{if(e.button===0&&isOn())dragHold={v,top:v.scrollTop,at:performance.now(),wheel:0}});
+ v.addEventListener('wheel',()=>{if(dragHold?.v===v)dragHold.wheel=performance.now()},{passive:true});
+ v.addEventListener('scroll',()=>{const h=dragHold;if(!h||h.v!==v)return;const now=performance.now();
+  if(now-h.wheel<200){h.top=v.scrollTop;h.at=now;return}
+  const room=DRAG_SCROLL_PX_PER_S*(now-h.at)/1000,delta=v.scrollTop-h.top;
+  if(Math.abs(delta)>room)v.scrollTop=h.top+Math.sign(delta)*room;
+  h.top=v.scrollTop;h.at=now});
+}
+addEventListener('pointerup',()=>{dragHold=null});addEventListener('pointercancel',()=>{dragHold=null});
+// The page of a scrolled original: the page under a line a third of the way down the pane, or at the very end, the last page that
+// shows. Shared by the organization desk.
+function pageInView(v,pages){
+ const r=v.getBoundingClientRect(),end=v.scrollTop>=v.scrollHeight-v.clientHeight-2,line=r.top+v.clientHeight*.3;let n=1;
+ pages.forEach((p,i)=>{const t=p.getBoundingClientRect().top;if(end?t<r.bottom:t<=line)n=i+1});
+ return n;
+}
+// The page control follows the scroll, as in Acrobat. Only the number and arrows change: no redraw while scrolling.
+function followPaperScroll(){
+ const v=$('#paper-viewport'),d=activeDoc();if(!v||!d||pagedViewer(viewerKinds.get(d.id))||isOwnScroll(v))return;
+ const root=viewerRoots.get(d.id),pages=root&&v.contains(root)?viewerModule(d.id)?.pages?.(root):null;if(!pages?.length)return;
+ const n=pageInView(v,pages);if(n===currentPage)return;
+ currentPage=n;viewerPage.set(d.id,n);
+ const label=$('.page-control span');if(label)label.innerHTML=`${n} <em>/ ${d.pages||pages.length}</em>`;
+}
+let followFrame=0;
+function bindDesk(){attachPanes($('.dx-shell .cols'),side=>dxCollapsed[side],dxTogglePanel);{const v=$('#paper-viewport');if(v){holdSelectionScroll(v,()=>highlightTool);v.onscroll=()=>{if(!followFrame)followFrame=requestAnimationFrame(()=>{followFrame=0;followPaperScroll()})}}}$('.desk-back-home')?.addEventListener('click',e=>{if(e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;e.preventDefault();leaveDesk()});const m=$('#messages');m.scrollTop=chatScroll===null?m.scrollHeight:chatScroll;m.onscroll=()=>{chatScroll=m.scrollTop;if(m.scrollHeight-m.scrollTop-m.clientHeight<60){unreadMessages=false;$('#new-messages').hidden=true}};$('#new-messages').onclick=()=>{m.scrollTop=m.scrollHeight};$('#chat-form').onsubmit=e=>{e.preventDefault();sendMessage()};$('#message-input').oninput=e=>draft=e.target.value;$('#message-input').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();sendMessage()}};$$('[data-prompt]').forEach(b=>b.onclick=()=>{draft=b.dataset.prompt;sendMessage()});$('#notes-editor')?.addEventListener('input',e=>{work.notes=e.target.value;markDirty()});$('#retry-notes')?.addEventListener('click',loadNotes);$('#retry-annotations')?.addEventListener('click',loadAnnotations);$$('[data-retry-page]').forEach(b=>b.onclick=()=>loadPageText(b.dataset.retryPage));$$('[data-retry-viewer]').forEach(b=>b.onclick=()=>{viewerFailed.delete(b.dataset.retryViewer);render()});$('#save-changes').onclick=saveChanges;$$('[data-citation]').forEach(b=>b.onclick=()=>showCitation(b.dataset.turn,b.dataset.citation));$$('[data-source-filter]').forEach(b=>b.onclick=()=>{docFilter=b.dataset.sourceFilter;if(docFilter==='cited'&&!tempCitations.some(c=>c.docId===activeDocId)&&tempCitations.length){activeDocId=tempCitations[0].docId;setActiveView()}render()});$$('[data-source]').forEach(b=>b.onclick=()=>{activeDocId=b.dataset.source;currentPage=tempCitations.find(c=>c.docId===activeDocId)?.page||1;setActiveView();render()});$$('[data-zoom]').forEach(b=>b.onclick=()=>applyZoom(zoom+Number(b.dataset.zoom)));$('#zoom-reset').onclick=()=>applyZoom(100);bindZoomGestures();$$('[data-layout]').forEach(b=>b.onclick=()=>{landscape=b.dataset.layout==='landscape';updatePreviewSettings()});$$('[data-page]').forEach(b=>b.onclick=()=>{currentPage=Math.max(1,Math.min(activeDoc()?.pages||1,currentPage+Number(b.dataset.page)));render()});$$('button[data-pane]').forEach(b=>b.onclick=()=>{mobilePane=b.dataset.pane;render()});$('#highlight-tool').onpointerdown=e=>e.preventDefault();$('#highlight-tool').onclick=()=>{highlightTool=!highlightTool;if(highlightTool)statusMessage='';if(highlightTool&&window.getSelection()?.toString()){$('#highlight-tool').classList.add('active');captureHighlight();return}render()};if($('#keep-citations'))$('#keep-citations').onclick=keepPicker;$('#paper')?.addEventListener('pointerup',captureHighlight);$('#paper')?.addEventListener('keyup',e=>{if(e.key==='Shift')captureHighlight()});$$('[data-delete-annotation]').forEach(b=>b.onclick=()=>deleteHighlight(b.dataset.deleteAnnotation));$$('[data-annotation]').forEach(b=>b.onclick=()=>openAnnotation(b.dataset.annotation));$$('[data-share-notes]').forEach(b=>b.onclick=()=>shareModal('notes'));$$('[data-share]').forEach(b=>b.onclick=()=>shareModal('chat'));$$('[data-collaborate]').forEach(b=>b.onclick=collaborateModal);$$('[data-delete-conversation]').forEach(b=>b.onclick=()=>{dxClosePop();confirmDeleteConversation()});bindDx();}
+// `other` is set only by "answer the other way": the same words again, as a new question; the composer's draft is left alone.
+async function sendMessage(other){const again=other&&typeof other.text==='string'?other:null,mode=again?.mode,held=draft,text=(again?again.text:draft).trim();if(!text||isAsking())return;if(outOf('questions')){notifyLimit('questions');return}
  // One id per question, kept until it is answered here: asking the same question again in this conversation (after a failure,
  // a Stop, or leaving) reuses it (the ask machine's retry key), so the server answers and charges it once.
  const where=workKey(),epoch=deskEpoch;
- if(!askTo({t:'send',text,where,id:'q-'+uid().replace(/-/g,'')}))return;
- const id=ask.question.id;askController=new AbortController();draft='';
+ if(!askTo({t:'send',text,where,mode,id:'q-'+uid().replace(/-/g,'')}))return;
+ const id=ask.question.id;askController=new AbortController();draft=again?held:'';
  const question={role:'user',name:directory[0].name,text,time:clock(),citations:[]};appendMessage(question);
- const input=$('#message-input');input.value='';input.disabled=true;showSend();showThinking();let result;
+ const input=$('#message-input');input.value=draft;input.disabled=true;showSend();showThinking();let result;
  // Only the question still being asked may draw: a late piece from a conversation already left changes nothing.
  const ended=()=>{if(askingNow(id)){hideThinking();askController=null;return true}return false};
- try{result=await window.CitelyAPI.ask(scopeDocs().filter(d=>d.status==='Ready').map(d=>d.id),text,{onDelta:t=>{if(askTo({t:'delta',id,text:t}))showDraft(t)},onReset:()=>{if(askingNow(id))draftReset()},questionId:id,signal:askController.signal,conversationId:conversationId()})}
+ try{result=await window.CitelyAPI.ask(scopeDocs().filter(d=>d.status==='Ready').map(d=>d.id),text,{onDelta:t=>{if(askTo({t:'delta',id,text:t}))showDraft(t)},onReset:()=>{if(askingNow(id))draftReset()},questionId:id,signal:askController.signal,conversationId:conversationId(),mode,onStoppable:()=>{if(askTo({t:'stoppable',id}))showSend()}})}
  catch(e){
   // Not answered: the question goes back to the box (not left in the conversation to be sent twice).
-  const partial=askingNow(id)?ask.partial:'';
-  if(epoch===deskEpoch){work.messages=work.messages.filter(m=>m!==question);draft=text}
+  const partial=askingNow(id)?ask.partial:'',stoppedRun=askingNow(id)&&ask.stop==='stopping';
+  if(epoch===deskEpoch){work.messages=work.messages.filter(m=>m!==question);if(!again)draft=text}
   let outcome={t:'failed',id};
-  if(e?.isCancelled){outcome={t:'cancelled',id};notifyStatus('Stopped. Asking the same question again shows its answer without counting it twice.')}
+  if(e?.isCancelled){outcome={t:'cancelled',id};notifyStatus(stoppedRun?'Stopped. The pages already read are counted; asking again starts the calculation over.':'Stopped. Asking the same question again shows its answer without counting it twice.')}
   else if(e?.refusal){outcome={t:'refused',id,...refuseQuestion(e,epoch===deskEpoch?partial:'')};void refreshUsage()}
+  // Too large to run (a calculation over the page, size or plan limit): said at once, and the reason stays under the box until
+  // the next question (where an older server sends no allowance, there is no note under the box: the toast is all there is).
+  else if(e?.status===413){toast(e.detail||e.message);outcome={t:'refused',id,notice:e.detail||e.message,cut:null}}
   else if(e?.limit){await refreshUsage();notifyLimit(e.limit.startsWith('question')?'questions':'uploads',e.message)}else fail(e);
   // The question settles only after its effects, as it always has: the working indicator stays until then.
   if(ended())askTo(outcome);
@@ -1142,12 +1412,21 @@ async function sendMessage(){const text=draft.trim();if(!text||isAsking())return
  if(epoch!==deskEpoch){toast('The answer arrived after you left that conversation. Ask it there again to see it; it is not counted twice.');return}
  // The server saved the answer as a turn of this conversation: nothing to save here. Ids follow that turn, as on reload.
  if(result.turn_id)question.id=result.turn_id+'-question';
- const c=mapCitations(result.sources,desk.id);appendMessage({id:result.turn_id||undefined,role:'assistant',name:'Citely',text:result.answer,time:clock(),citations:c});tempCitations=c;activeMessageId=work.messages.at(-1).id;activeCitationId=null;docFilter=c.length?'cited':'all';if(c.length){activeDocId=c[0].docId;currentPage=c[0].page;setActiveView()}void refreshUsage();
+ const c=mapCitations(result.sources,desk.id);appendMessage({id:result.turn_id||undefined,role:'assistant',name:'Citely',text:result.answer,time:clock(),citations:c,strategy:result.strategy||'',question:text});tempCitations=c;activeMessageId=work.messages.at(-1).id;activeCitationId=null;docFilter=c.length?'cited':'all';if(c.length){activeDocId=c[0].docId;currentPage=c[0].page;setActiveView()}void refreshUsage();
  toast('Answer saved.');render()}
 // While a question is being answered, the send button is Stop.
-function sendButtonHTML(lim){return isAsking()?`<button class="send dx-send" type="button" data-stop-question aria-label="Stop answering">${ms('stop')}</button>`:`<button class="send dx-send" aria-label="Send message" type="submit" ${lim||!draft.trim()?'disabled':''}>${ms('arrow_upward')}</button>`}
+function sendButtonHTML(lim){return isAsking()?`<button class="send dx-send" type="button" data-stop-question ${ask.stop==='stopping'?'disabled aria-label="Stopping"':'aria-label="Stop answering"'}>${ms('stop')}</button>`:`<button class="send dx-send" aria-label="Send message" type="submit" ${lim||!draft.trim()?'disabled':''}>${ms('arrow_upward')}</button>`}
 function showSend(){const b=$('.dx-send');if(b)b.outerHTML=sendButtonHTML(outOf('questions'))}
-document.addEventListener('click',e=>{if(e.target.closest?.('[data-stop-question]'))askController?.abort()});
+document.addEventListener('click',e=>{if(e.target.closest?.('[data-stop-question]'))void stopQuestion()});
+// Stop: a whole-document run the server can stop is asked to stop (the work done is charged, the stream then ends); any other answer
+// only stops being waited for, as before. A stop that did not go through can be pressed again; the run goes on meanwhile.
+async function stopQuestion(){
+ if(!isAsking())return;const id=ask.question.id;
+ if(ask.stop==='none'){askController?.abort();return}
+ if(!askTo({t:'stop',id}))return;showSend();
+ try{await window.CitelyAPI.stopQuestion(id)}
+ catch{if(askTo({t:'stop-failed',id})){showSend();toast('Stopping did not go through. Try again.')}}
+}
 // A Citely message that stays until the answer arrives, so a slow answer (the
 // documents are long, or the answer is checked against the sources) never
 // looks like nothing is happening. The wording moves on as time passes.
@@ -1180,6 +1459,7 @@ async function showCitation(turnId,citationId){
  const navigation=++citationNavigation;flashCitation();activeMessageId=m.id;activeCitationId=c.citation_id;tempCitations=m.citations;docFilter='cited';activeDocId=c.docId;currentPage=c.page;mobilePane='document';setActiveView();currentPage=c.page;statusMessage='';render();
  if(!pageCache.has(c.docId))await loadPageText(c.docId);
  if(navigation!==citationNavigation)return;
+ if(pageGone.has(c.docId)){warnCitation(c);notifyStatus(SOURCE_GONE);render();return}
  // A spreadsheet or slide viewer places the citation by its cells or shape
  // (and says so itself if it can't); the text-offset check is for text views.
  const placedByAnchor=c.anchor?.format&&viewerKind(doc(c.docId))===c.anchor.format;
@@ -1198,7 +1478,7 @@ function applyZoom(value,point){
  const kind=viewerKind(d),root=viewerRoots.get(d.id),scales=pagedViewer(kind);          // sheets and slides scale themselves
  if(!scales)paper.style.setProperty('--zoom',zoom/100);
  if(root&&paper.contains(root))viewerModule(d.id)?.setZoom?.(root,zoom/100);
- if(!scales){const now=paper.getBoundingClientRect();view.scrollLeft+=now.left+fx*now.width-x;view.scrollTop+=now.top+fy*now.height-y}
+ if(!scales){const now=paper.getBoundingClientRect();view.scrollLeft+=now.left+fx*now.width-x;view.scrollTop+=now.top+fy*now.height-y;ownScroll(view)}
  $$('.zoom-control output').forEach(o=>o.textContent=zoom+'%');
  annotationRecords[activeDocId]={...annotations(activeDocId),zoom};dirtyAnn.add(activeDocId);markDirty();
 }
@@ -1227,9 +1507,18 @@ function keptAnchor(a){
  if(a?.format==='pptx'&&a.quote)return {format:'pptx',slide_index:a.slide_index,shape_id:a.shape_id,row:a.row??null,col:a.col??null,quote:a.quote,...(Number.isInteger(a.offset)?{offset:a.offset}:{})};
  return null;
 }
-async function keepCitations(){
+function keepPicker(){
+ if(annotationBusy||!annotationsReady)return;
+ const seen=new Set(),items=tempCitations.filter(c=>!seen.has(c.citation_id)&&seen.add(c.citation_id));
+ const kept=c=>savedAnnotations.some(a=>a.kind==='citation'&&a.citation_id===c.citation_id);
+ modal('Keep citations',`<form id="keep-form"><p class="modal-description">Choose the passages to keep. Kept citations stay in the Citations tab and on the Citations page.</p><label class="keep-all"><input type="checkbox" id="keep-all" checked> Select all</label><div class="keep-list">${items.map((c,i)=>{const done=kept(c),name=doc(c.docId)?.name||'Source';return `<label class="keep-item${done?' done':''}"><input type="checkbox" name="keep" value="${esc(c.citation_id)}" ${done?'disabled':'checked'}><span class="keep-n">${i+1}</span><span class="keep-t"><strong>${esc(name)} · ${esc(citeLong(c))}</strong><span>${esc((c.quote||c.content||'').slice(0,220))}</span>${done?'<small>Already kept</small>':''}</span></label>`}).join('')}</div><div class="leave-acts"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary" id="keep-go">Keep</button></div></form>`);
+ const boxes=()=>[...document.querySelectorAll('#keep-form input[name=keep]:not(:disabled)')],sync=()=>{const n=boxes().filter(b=>b.checked).length;$('#keep-go').textContent=n?`Keep ${n} ${n===1?'citation':'citations'}`:'Keep';$('#keep-go').disabled=!n;$('#keep-all').checked=n===boxes().length};
+ boxes().forEach(b=>b.onchange=sync);$('#keep-all').onchange=e=>{boxes().forEach(b=>b.checked=e.target.checked);sync()};sync();
+ $('#keep-form').onsubmit=e=>{e.preventDefault();const ids=new Set(boxes().filter(b=>b.checked).map(b=>b.value));closeModal();if(ids.size){dxTab='cites';void keepCitations(ids)}};
+}
+async function keepCitations(only){
  if(annotationBusy||!annotationsReady)return;annotationBusy=true;render();let added=0,existing=0,skipped=0,failed=0;
- try{for(const original of tempCitations){const page=pageFor(original.docId,original.page),c=R.browserCitation(page,original);if(!R.locatable(page,c)){warnCitation(c);skipped++;continue}try{const made=await addHighlight({document_id:c.docId,workspace_id:currentSpace,kind:'citation',citation_id:c.citation_id,page_number:c.page,quote:page.text.slice(c.page_char_start,c.page_char_end),page_char_start:c.page_char_start,page_char_end:c.page_char_end,extraction_version:page.extraction_version,...(keptAnchor(c.anchor)?{anchor:keptAnchor(c.anchor)}:{})});made?added++:existing++}catch(e){failed++;annotationError=e.message}}
+ try{for(const original of tempCitations.filter(c=>!only||only.has(c.citation_id))){const page=pageFor(original.docId,original.page),c=R.browserCitation(page,original);if(!R.locatable(page,c)){warnCitation(c);skipped++;continue}try{const made=await addHighlight({document_id:c.docId,workspace_id:currentSpace,kind:'citation',citation_id:c.citation_id,page_number:c.page,quote:page.text.slice(c.page_char_start,c.page_char_end),page_char_start:c.page_char_start,page_char_end:c.page_char_end,extraction_version:page.extraction_version,...(keptAnchor(c.anchor)?{anchor:keptAnchor(c.anchor)}:{})});made?added++:existing++}catch(e){failed++;annotationError=e.message}}
  notifyStatus(`${added} citations saved${existing?'; '+existing+' already saved':''}${skipped?'; '+skipped+' unavailable (no precise range)':''}${failed?'; '+failed+' failed: '+annotationError:''}.`);
  }finally{annotationBusy=false;render()}
 }
@@ -1312,7 +1601,7 @@ function folderModal(){const count=libraryUI().selection.size,id=uid();modal(cou
   apply:()=>{librarySpace().folders.push(folder);librarySpace().docs.forEach(d=>{if(chosen.includes(d.id))d.folder=folder.id});return folder},
   landed:(fresh,f)=>!!spaceIn(fresh,spaceId)?.folders.some(x=>x.id===f.id),
   server:(f,workspace)=>window.CitelyAPI.createFolder(f.id,spaceId,name,chosen,workspace),
-  done:()=>{libraryUI().selection.clear();libraryUI().folderId=null;$('#modal').close();render();toast('Folder created.')},
+  done:()=>{libraryUI().selection.clear();libraryUI().folderId=null;$('#modal').close();newFolderId=folder.id;glideRows(chosen,null).then(()=>{render();setTimeout(()=>{newFolderId=null},1200)});toast('Folder created.')},
   showError:m=>{$('#folder-error').textContent=m}})}}
 function moveModal(){modal('Move selected files',`<form id="move-form"><label class="field">Destination<select id="move-target"><option value="">All files (outside folders)</option>${librarySpace().folders.map(f=>`<option value="${f.id}">${esc(f.name)}</option>`).join('')}</select></label><p>${libraryUI().selection.size} documents selected.</p><p class="form-error" id="move-error"></p><button class="button primary">Move files</button></form>`);$('#move-form').onsubmit=async e=>{e.preventDefault();if(e.target.dataset.busy)return;const spaceId=librarySpace().id,f=$('#move-target').value||null,ids=[...libraryUI().selection];await catalogChange(e.target,{busyLabel:'Moving…',target:ids.join(','),
   apply:()=>{librarySpace().docs.forEach(d=>{if(libraryUI().selection.has(d.id))d.folder=f})},
@@ -1367,7 +1656,7 @@ function demoUploadModal(){
  $$('[data-sample-file]').forEach(b=>b.onclick=async()=>{b.disabled=true;try{const file=await window.CitelyAPI.demo.file(b.dataset.sampleFile);await addDocuments([file])}catch(e){$('#upload-error').textContent=e.message;b.disabled=false}});
 }
 function notifyLimit(kind,message){const text=message||limitText(kind);toast(text);statusMessage=text;const hint=$('#highlight-hint');if(hint)hint.textContent=text}
-async function addDocuments(files){const left=allowance('uploads');if(left){if(left.remaining<=0){notifyLimit('uploads');return}if(files.length>left.remaining){toast(`You can upload ${left.remaining} more ${left.remaining===1?'document':'documents'} in this demo, so only the first ${left.remaining===1?'one':left.remaining} will be added.`);files=[...files].slice(0,left.remaining)}}const target=space(),folder=personalLibraryUI.folderId,collection=collections().find(c=>c.id===personalLibraryUI.collectionId);$('#modal').close();const rows=[];uploadBatch=files.length>1?rows:null;for(const file of files){const d={id:uid(),name:file.name,size:sizeText(file.size),pages:0,kind:'document',folder,status:'Queued',added:'Just now'};target.docs.push(d);rows.push(d);if(collection)(collection.documentIds??=[]).push(d.id);window.CitelyAPI.pendingFiles.set(d.id,file);patchUploadRow(d,target.id);void processUpload(d,file,target.id);}}
+async function addDocuments(files,intoFolder){const left=allowance('uploads');if(left){if(left.remaining<=0){notifyLimit('uploads');return}if(files.length>left.remaining){toast(`You can upload ${left.remaining} more ${left.remaining===1?'document':'documents'} in this demo, so only the first ${left.remaining===1?'one':left.remaining} will be added.`);files=[...files].slice(0,left.remaining)}}const target=space(),folder=intoFolder!==undefined?intoFolder:personalLibraryUI.folderId,collection=collections().find(c=>c.id===personalLibraryUI.collectionId);$('#modal').close();const rows=[];uploadBatch=files.length>1?rows:null;for(const file of files){const d={id:uid(),name:file.name,size:sizeText(file.size),pages:0,kind:'document',folder,status:'Queued',added:'Just now'};target.docs.push(d);rows.push(d);if(collection)(collection.documentIds??=[]).push(d.id);window.CitelyAPI.pendingFiles.set(d.id,file);patchUploadRow(d,target.id);void processUpload(d,file,target.id);}}
 async function bundleFor(w){const records={};const ids=[...w.docs.map(d=>d.id),...w.folders.map(f=>f.id)];await Promise.all(ids.map(async id=>{const v=await readRecord('chat:'+w.id+':'+id);if(v){const note=await window.CitelyAPI.note(w.id+':'+id);records['chat:'+id]={...v,notes:note.content,annotations:await window.CitelyAPI.annotations(w.id+':'+id)}}}));await Promise.all(w.docs.map(async d=>{const v=await readRecord('annotation:'+d.id);if(v)records['annotation:'+d.id]=v}));return {format:'citely-workspace-v1',exportedAt:new Date().toISOString(),workspace:{...clone(w),collections:(w.collections||[]).map(c=>({...clone(c),documentIds:(c.documentIds||[]).filter(id=>w.docs.some(d=>d.id===id))}))},records,notice:'Contains document metadata, notes, conversations, and annotations. Original PDF bytes are not included.'}}
 function download(name,text,type='text/plain'){const u=URL.createObjectURL(new Blob([text],{type})),a=document.createElement('a');a.href=u;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(u),1000)}
 function manageWorkspace(){modal('Copy or export workspace',`<p class="modal-description">Keep your folder structure, conversations, notes, and saved highlights. Exports remain private until you share them.</p><div class="action-menu"><button id="copy-workspace">${ico('copy')}Copy to another workspace</button><button id="export-workspace">${ico('download')}Download workspace bundle (.json)</button><label class="import-action">${ico('upload')}Import a workspace bundle<input type="file" id="import-workspace" accept="application/json,.json"></label></div><p class="fine-print">The bundle contains document metadata, not original PDF files. Team membership and sharing access are not copied.</p><p id="bundle-status" class="modal-description" role="status"></p>`);$('#copy-workspace').onclick=()=>copyModal();$('#export-workspace').onclick=async()=>{const b=$('#export-workspace');b.disabled=true;$('#bundle-status').textContent='Preparing your workspace…';try{const bundle=await bundleFor(space());download('citely-workspace.json',JSON.stringify(bundle,null,2),'application/json');$('#bundle-status').textContent='Workspace exported.'}catch(e){$('#bundle-status').textContent=e.message}finally{b.disabled=false}};$('#import-workspace').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{if(f.size>5000000)throw Error('This bundle is too large. Maximum 5 MB.');const bundle=JSON.parse(await f.text());validateBundle(bundle);copyModal(bundle)}catch(e){$('#bundle-status').textContent=e.message}}}
@@ -1486,7 +1775,7 @@ function conversationId(){return currentSpace+':'+desk.id}
 // What this browser writes to the conversation record: everything but the notes (their own API) and the messages
 // (the server's turns); messages the record kept from before stay as they were.
 function chatSnapshot(){const {notes,messages,...chat}=work;return {...chat,messages:legacyMessages}}
-function turnMessages(turns){return turns.flatMap(t=>[{id:t.id+'-question',role:'user',name:directory[0].name,text:t.question,time:new Date(t.created_at).toLocaleTimeString(),citations:[]},{id:t.id,role:'assistant',name:'Citely',text:t.answer,time:new Date(t.created_at).toLocaleTimeString(),citations:mapCitations(t.sources,desk.id)}])}
+function turnMessages(turns){return turns.flatMap(t=>[{id:t.id+'-question',role:'user',name:directory[0].name,text:t.question,time:new Date(t.created_at).toLocaleTimeString(),citations:[]},{id:t.id,role:'assistant',name:'Citely',text:t.answer,time:new Date(t.created_at).toLocaleTimeString(),citations:mapCitations(t.sources,desk.id),strategy:t.strategy||'',question:t.question}])}
 function paintPageText(){const container=$('[data-page-text]'),d=activeDoc(),page=d&&pageFor(d.id,currentPage);if(container&&page)R.paintRanges(container,page,tempCitations.filter(c=>c.docId===d.id&&c.page===currentPage&&(c.evidence_role==='cited'||c.citation_id===activeCitationId)),savedAnnotations.filter(a=>a.document_id===d.id&&a.page_number===currentPage),activeCitationId)}
 function mountOriginal(){
  const shown=deskId&&activeDoc();
@@ -1497,6 +1786,7 @@ function mountOriginal(){
   viewerRoots.delete(id);viewerRoots.set(id,root);      // least recently used goes first when more than three are open
   if(root.parentNode!==host){host.replaceChildren(root);viewerModule(id)?.attached?.(root)}
   viewerModule(id)?.setZoom?.(root,zoom/100);
+  syncOriginalTools(id,root);
   paintOriginal(id);scrollOriginalToPage(id,root);return;
  }
  if(viewerLoads.has(id))return;
@@ -1506,7 +1796,7 @@ function mountOriginal(){
   const open=async()=>{
    const [mod,data]=await Promise.all([window.CitelyAPI.loadViewer(kind),window.CitelyAPI.originalFile(id)]);
    viewerModules[kind]=mod;viewerKinds.set(id,kind);
-   const made=await mod.render(data);
+   const made=await mod.render(data,kind==='pdf'?{pages:pageCache.get(id)||[],landscape}:undefined);
    if(late){mod.destroy?.(made);return}
    viewerRoots.set(id,made);
    if(pagedViewer(kind))bindPagedViewer(id,made);
@@ -1569,6 +1859,39 @@ async function captureCellHighlight(id,root,anchor){
  catch(e){notifyStatus('Highlight not saved: '+e.message+' Select the cells again to retry.')}
  finally{annotationBusy=false}
 }
+// The original's own tools follow the desk's state. Each is applied only when it changes, so a redraw never cancels a
+// drag in progress or rebuilds a text layer the reader is selecting in.
+const originalTools=new WeakMap();
+const playedOnce=new Set();   // answers and cards already shown once: a redraw must not replay their entrance
+function syncOriginalTools(id,root){
+ const mod=viewerModule(id);if(!mod)return;
+ const t=originalTools.get(root)||{};originalTools.set(root,t);
+ if(t.landscape!==landscape){t.landscape=landscape;void mod.setOrientation?.(root,landscape)}
+ const pages=pageCache.get(id);
+ if(mod.setOcrLayout&&pages&&t.pages!==pages){t.pages=pages;mod.setOcrLayout(root,pages)}
+ if(mod.setRegionSelect&&t.regions!==highlightTool){t.regions=highlightTool;mod.setRegionSelect(root,highlightTool?{enabled:true,mode:'auto',onSelect:sel=>void captureRegionHighlight(id,sel)}:null)}
+}
+// A highlight drawn as an area of a page (a scanned page, or a picture): saved with its box, and with the OCR words
+// inside it as its text when there are any (#30, decision 17).
+async function captureRegionHighlight(id,sel){
+ if(annotationBusy)return;
+ const page=pageFor(id,sel.page),[x,y,w,h]=sel.box||[];
+ if(![x,y,w,h].every(Number.isFinite)||w<=0||h<=0){notifyStatus('Drag across the part of the page to highlight.');return}
+ const inside=(page?.ocr_words||[]).filter(o=>{const [ox,oy,ow,oh]=o.box||[];return ox+ow/2>=x&&ox+ow/2<=x+w&&oy+oh/2>=y&&oy+oh/2<=y+h}).map(o=>o.text).join(' ').trim();
+ annotationBusy=true;notifyStatus('Saving highlight…');
+ try{await addHighlight({document_id:id,workspace_id:currentSpace,kind:'manual-highlight',page_number:sel.page,quote:(inside||`Area on page ${sel.page}`).slice(0,20000),bounding_boxes:[{page_number:sel.page,x,y,width:w,height:h}],extraction_version:page?.extraction_version||''});annotationBusy=false;notifyStatus('Highlight saved.');render()}
+ catch(e){notifyStatus('Highlight not saved: '+e.message+' Drag across the area again to retry.')}
+ finally{annotationBusy=false}
+}
+// A passage is looked for on its own page of a PDF, never across the whole file: an invoice repeats its header on every page,
+// and a search of the whole file could not tell those apart (the citation was then not marked at all). Other formats are one scope.
+// Used by both desks. Returns the element whose text is searched and painted for a page.
+function originalScope(kind,root,pageNo){return kind==='pdf'&&root.querySelector(`section.pdf-page[data-page="${Number(pageNo)}"]`)||root}
+function scopedMarks(mod,kind,root){
+ const scopes=new Map();
+ return {find(pageNo,anchor){const el=originalScope(kind,root,pageNo);let s=scopes.get(el);if(!s)scopes.set(el,s={collected:mod.collectText(el),targets:[]});return {hit:mod.locate(s.collected,anchor),s}},
+  paint(){for(const [el,s] of scopes)if(s.targets.length)mod.paintMarks(el,s.collected,s.targets)}};
+}
 function paintOriginal(id){
  const root=viewerRoots.get(id),mod=viewerModule(id);if(!root||!mod)return;
  if(pagedViewer(viewerKinds.get(id))){
@@ -1579,7 +1902,8 @@ function paintOriginal(id){
  // An original attached despite not matching the stored extraction: its
  // offsets describe other text. Never move highlights onto it.
  if(!originalInfo.get(id)?.compatible){setHint('Highlights from the extracted text are not shown on this original because it differs from it.');return}
- const collected=mod.collectText(root),targets=[],regions=[];let activeMissing=false;
+ syncOriginalTools(id,root);
+ const marks=scopedMarks(mod,viewerKinds.get(id),root),regions=[];let activeMissing=false;
  const place=(item,classes,active)=>{
   // Text read from a picture or a scanned page has no text in the original to find:
   // it is shown as a marked region of its page.
@@ -1587,13 +1911,15 @@ function paintOriginal(id){
   const page=pageFor(id,item.page??item.page_number);if(!page)return;
   const c=R.browserCitation(page,item);
   if(!R.locatable(page,c)){if(active)activeMissing=true;return}
-  const anchor=mod.anchorFromRaw(page.text,c.page_char_start,c.page_char_end),hit=anchor&&mod.locate(collected,anchor);
-  if(hit?.status==='resolved')targets.push({start:hit.start,end:hit.end,classes,id:active?'citation-'+encodeURIComponent(activeCitationId):undefined});
+  const anchor=mod.anchorFromRaw(page.text,c.page_char_start,c.page_char_end),found=anchor&&marks.find(page.page,anchor),hit=found?.hit;
+  if(hit?.status==='resolved')found.s.targets.push({start:hit.start,end:hit.end,classes,id:active?'citation-'+encodeURIComponent(activeCitationId):undefined});
   else if(active)activeMissing=true;
  };
  for(const c of tempCitations.filter(c=>c.docId===id&&(c.evidence_role==='cited'||c.citation_id===activeCitationId))){const active=c.citation_id===activeCitationId;place(c,active?['citation-range','current-citation']:['citation-range'],active)}
- for(const a of savedAnnotations.filter(a=>a.document_id===id)){const active=activeCitationId==='saved:'+a.id;place(a,active?['permanent-mark','current-citation']:['permanent-mark'],active)}
- mod.paintMarks(root,collected,targets);mod.paintRegions?.(root,regions);
+ for(const a of savedAnnotations.filter(a=>a.document_id===id)){const active=activeCitationId==='saved:'+a.id,cls=active?['permanent-mark','current-citation']:['permanent-mark'];
+  if(a.bounding_boxes?.length&&!Number.isInteger(a.page_char_start)&&mod.paintRegions){regions.push({page:a.page_number,boxes:a.bounding_boxes.map(b=>[b.x,b.y,b.width,b.height]),classes:cls,id:active?'citation-'+encodeURIComponent(activeCitationId):undefined});continue}
+  place(a,cls,active)}
+ marks.paint();mod.paintRegions?.(root,regions);
  if(activeMissing)setHint('This passage could not be placed precisely in the original. It is highlighted in the extracted text.');
 }
 function setHint(message){statusMessage=message;const hint=$('#highlight-hint');if(hint)hint.textContent=message}
@@ -1613,10 +1939,10 @@ async function captureOriginalHighlight(id,range,selection){
  const root=viewerRoots.get(id),mod=viewerModule(id);if(!root||!mod)return;
  if(!originalInfo.get(id)?.compatible){notifyStatus('Highlights can only be saved in the extracted text for this document.');return}
  const anchor=mod.selectionAnchor(root,mod.collectText(root),range);
- if(!anchor||anchor.quote.length<3){notifyStatus('Select a longer passage to highlight.');return}
+ if(!anchor||!anchor.quote.trim()){notifyStatus('Select some text to highlight.');return}
  const pages=(pageCache.get(id)||[]).filter(p=>p.extraction_version);
  const spot=mod.locateOnPages(anchor,pages.map(p=>({page:p.page,text:p.text})));
- if(spot.status!=='resolved'){notifyStatus(spot.status==='ambiguous'?'That passage appears more than once. Select a longer passage so it can be saved precisely.':'That passage could not be matched to the document text, so it was not saved.');return}
+ if(spot.status!=='resolved'){notifyStatus(spot.status==='ambiguous'?'That text appears more than once and its place could not be told apart. Select a little more around it.':'That passage could not be matched to the document text, so it was not saved.');return}
  const page=pageFor(id,spot.page);
  annotationBusy=true;notifyStatus('Saving highlight…');
  try{await addHighlight({document_id:id,workspace_id:currentSpace,kind:'manual-highlight',page_number:spot.page,quote:page.text.slice(spot.start,spot.end),page_char_start:spot.start,page_char_end:spot.end,extraction_version:page.extraction_version});selection.removeAllRanges();annotationBusy=false;notifyStatus('Highlight saved.');render()}
@@ -1628,15 +1954,18 @@ function notifyStatus(message){statusMessage=message;toast(message);const hint=$
 function warnCitation(c){if(!window.CitelyAPI.development||warnedCitations.has(c.citation_id))return;warnedCitations.add(c.citation_id);console.warn('Unlocatable citation',{citation_id:c.citation_id,page_char_start:c.page_char_start,page_char_end:c.page_char_end})}
 function citationUnavailable(c){const page=pageFor(c.docId,c.page);if(c.anchor?.format&&viewerKind(doc(c.docId))===c.anchor.format)return !!page&&page.extraction_version!==c.extraction_version;if(!page)return !Number.isInteger(c.page_char_start)||!Number.isInteger(c.page_char_end);const missing=!R.locatable(page,c);if(missing)warnCitation(c);return missing}
 function annotationUnavailable(a){const page=pageFor(a.document_id,a.page_number);if(a.anchor)return !!page&&page.extraction_version!==a.extraction_version;return page&&!R.locatable(page,a)}
+// Epic 04 T4.2.2: the server answered that this document cannot be read by this person (removed, or access changed).
+const pageGone=new Set(),SOURCE_GONE='This source is no longer available to you. It may have been removed, or your access changed.';
+// The request is recorded before the page is redrawn, so a redraw that asks for the same text joins it instead of starting another.
 function loadPageText(id){
  if(pageRequests.has(id))return pageRequests.get(id);
- const pending=(async()=>{pageLoading.add(id);pageErrors.delete(id);render();
- try{await window.CitelyAPI.loadPages(id)}catch(e){pageErrors.set(id,e.message);notifyStatus('Page text could not be loaded. Retry in the reader.')}finally{pageLoading.delete(id);pageRequests.delete(id);render()}})();
- pageRequests.set(id,pending);return pending;
+ pageLoading.add(id);pageErrors.delete(id);pageGone.delete(id);
+ const pending=(async()=>{try{await window.CitelyAPI.loadPages(id)}catch(e){pageErrors.set(id,e.message);if(e?.status===404||e?.status===403)pageGone.add(id);notifyStatus('Page text could not be loaded. Retry in the reader.')}finally{pageLoading.delete(id);pageRequests.delete(id);render()}})();
+ pageRequests.set(id,pending);render();return pending;
 }
 async function loadAnnotations(){
  const epoch=deskEpoch;annotationsReady=false;annotationError='';render();
- try{const list=await window.CitelyAPI.annotations(conversationId());if(epoch!==deskEpoch)return;savedAnnotations=list;annotationsReady=true}catch(e){if(epoch===deskEpoch)annotationError=e.message}finally{if(epoch===deskEpoch)render()}
+ try{const list=await window.CitelyAPI.annotations(conversationId());if(epoch!==deskEpoch)return;savedAnnotations=list;annotationsReady=true}catch(e){if(epoch===deskEpoch)annotationError=e.message}finally{if(epoch===deskEpoch){render();const want=openAfterLoad;openAfterLoad=null;if(want&&savedAnnotations.some(a=>a.id===want))void openAnnotation(want)}}
 }
 async function loadNotes(){
  const epoch=deskEpoch;notesReady=false;noteError='';render();
@@ -1646,9 +1975,14 @@ async function loadNotes(){
  notesReady=true;
  }catch(e){if(epoch===deskEpoch)noteError=e.message}finally{if(epoch===deskEpoch)render()}
 }
-async function deleteHighlight(id){
- if(annotationBusy)return;annotationBusy=true;render();
- try{await window.CitelyAPI.deleteAnnotation(id);savedAnnotations=savedAnnotations.filter(a=>a.id!==id);if(activeCitationId==='saved:'+id){activeCitationId=null;tempCitations=[]}notifyStatus('Highlight deleted.')}catch(e){notifyStatus('Highlight was not deleted: '+e.message)}finally{annotationBusy=false;render()}
+async function deleteHighlight(id){return deleteHighlights([id])}
+// Removes highlights or kept citations one by one. Each card waits on its own; a failure keeps that card and says why.
+async function deleteHighlights(ids){
+ ids=ids.filter(id=>!deletingAnnotations.has(id));if(!ids.length)return;
+ ids.forEach(id=>deletingAnnotations.add(id));render();
+ let done=0;const failed=[];
+ for(const id of ids){try{await window.CitelyAPI.deleteAnnotation(id);savedAnnotations=savedAnnotations.filter(a=>a.id!==id);annotationPick.delete(id);done++;if(activeCitationId==='saved:'+id){activeCitationId=null;tempCitations=[]}}catch(e){failed.push(e.message)}finally{deletingAnnotations.delete(id)}}
+ notifyStatus(failed.length?`${done} deleted; ${failed.length} not deleted: ${failed[0]}`:done===1?'Deleted.':`${done} deleted.`);render();
 }
 async function openAnnotation(id){
  const a=savedAnnotations.find(a=>a.id===id);if(!a)return;
@@ -1686,3 +2020,123 @@ function previewNoteRevision(version){
 }
 
 boot();
+
+document.addEventListener('change',e=>{const t=e.target;if(!t?.closest?.('.dx-notes'))return;
+ if(t.matches('[data-pick-annotation]')){t.checked?annotationPick.add(t.dataset.pickAnnotation):annotationPick.delete(t.dataset.pickAnnotation);render()}
+ else if(t.matches('[data-pick-all]')){const list=t.dataset.pickAll==='cites'?keptCitations():ownHighlights();list.forEach(a=>t.checked?annotationPick.add(a.id):annotationPick.delete(a.id));render()}});
+document.addEventListener('click',e=>{const b=e.target.closest?.('[data-delete-picked]');if(!b)return;
+ const which=b.dataset.deletePicked,ids=(which==='cites'?keptCitations():ownHighlights()).filter(a=>annotationPick.has(a.id)).map(a=>a.id);if(!ids.length)return;
+ modal(`Delete ${ids.length} ${which==='cites'?(ids.length===1?'citation':'citations'):(ids.length===1?'highlight':'highlights')}?`,`<p class="modal-description">They are removed from this conversation. This cannot be undone.</p><div class="leave-acts"><button type="button" class="btn" data-close>Cancel</button><button type="button" class="btn primary danger" id="delete-picked-go">Delete</button></div>`);
+ $('#delete-picked-go').onclick=()=>{closeModal();void deleteHighlights(ids)}});
+
+// ---- Saved citations (#14, #37; Epic 04 T4.2.2, T4.2.3) ----
+// Owner of the citations: the server (annotations of kind "citation", one list per document conversation). This page only
+// reads them; nothing is stored twice. Bibliographic details are the person's own, kept per document in their record store.
+let citesView={space:null,status:'idle',items:[],sel:null,q:'',tag:null,fmt:'ieee',bib:{},bibSaving:false},openAfterLoad=null;
+// Owner, 2026-12-01: a kept citation's folder and file, shown as tags; one tag (or the filter) shows only its citations. Both come
+// from the library the page already holds (the catalog owns folders and files), so nothing is stored for them. tag: 'kind:id'.
+function citeTags(a){const d=doc(a.document_id),f=d?.folder&&librarySpace().folders.find(x=>x.id===d.folder);
+ return [f&&{kind:'folder',id:f.id,name:f.name},{kind:'file',id:a.document_id,name:d?.name||'Document'}].filter(Boolean)}
+const citeTagKey=t=>t.kind+':'+t.id,citeTagWord=t=>t.kind==='folder'?'Folder':'File';
+// Inside a list item (itself a button) a tag is a plain span the click handler reads; on a card it is its own button.
+const citeTagHTML=(t,asButton)=>asButton
+ ?`<button type="button" class="tag cite-tag ${t.kind}" data-cite-goto="${esc(citeTagKey(t))}" aria-label="Show kept citations from ${t.kind} ${esc(t.name)}">${esc(t.name)}</button>`
+ :`<span class="tag cite-tag ${t.kind}" data-cite-tag="${esc(citeTagKey(t))}" title="Show only this ${t.kind}'s kept citations">${esc(t.name)}</span>`;
+const citeTagsHTML=(a,asButton)=>`<span class="cite-tags">${citeTags(a).map(t=>citeTagHTML(t,asButton)).join('')}</span>`;
+function filterCitations(key){citesView.tag=key||null;const shown=citesView.items.filter(citeShown);
+ if(!shown.some(a=>a.id===citesView.sel))citesView.sel=shown[0]?.id||null;render();if(citesView.sel)void selectCitation(citesView.sel)}
+const citeShown=a=>!citesView.tag||citeTags(a).some(t=>citeTagKey(t)===citesView.tag);
+function loadCitationsPage(force=false){
+ const orgId=ORG.active?ORG.id:null,id=orgId?'org:'+orgId:currentSpace,w=orgId?null:space();if(!force&&citesView.space===id&&citesView.status!=='idle')return;
+ citesView={...citesView,space:id,status:'loading',items:[],error:'',bib:{},bibRev:{}};
+ // #66 an organization keeps each member's citations behind its own routes; the personal ones are per conversation
+ (orgId?orgApi().citations.list(orgId).then(r=>[r.citations]):Promise.all(w.docs.map(d=>window.CitelyAPI.annotations(id+':'+d.id)))).then(lists=>{if(citesView.space!==id)return;
+  citesView.items=lists.flat().filter(a=>a.kind==='citation').sort((a,b)=>String(b.created_at||'').localeCompare(String(a.created_at||'')));
+  citesView.status='ready';if(!citesView.items.some(a=>a.id===citesView.sel))citesView.sel=citesView.items[0]?.id||null;render();if(citesView.sel)selectCitation(citesView.sel)})
+ .catch(e=>{if(citesView.space!==id)return;citesView.status='failed';citesView.error=e.message||'The citations could not be loaded.';render()});
+}
+async function selectCitation(id){
+ const a=citesView.items.find(x=>x.id===id);if(!a)return;citesView.sel=id;citesView.flash=Date.now();render();
+ if(!pageCache.has(a.document_id)){try{await window.CitelyAPI.loadPages(a.document_id)}catch{}}
+ if(!citesView.bib[a.document_id]){try{if(ORG.active){const r=await orgApi().citations.reference(ORG.id,a.document_id);citesView.bibRev[a.document_id]=r.revision;citesView.bib[a.document_id]={...r.reference}}else citesView.bib[a.document_id]={...(await readRecord('bib:'+a.document_id)||{})}}catch{citesView.bib[a.document_id]={}}}
+ if(citesView.sel===id)render();
+}
+const bibName=n=>String(n||'').replace(/\.[a-z0-9]+$/i,'');
+const bibAuthors=b=>String(b?.authors||'').split(/;|\n/).map(x=>x.trim()).filter(Boolean);
+const ieeeName=n=>{const parts=n.split(/\s+/),last=parts.pop();return [...parts.map(p=>p[0].toUpperCase()+'.'),last].join(' ')};
+const apaName=n=>{const parts=n.split(/\s+/),last=parts.pop();return last+(parts.length?', '+parts.map(p=>p[0].toUpperCase()+'.').join(' '):'')};
+const joinList=(l,and)=>l.length<=1?l.join(''):l.length===2?l.join(` ${and} `):l.slice(0,-1).join(', ')+`, ${and} `+l[l.length-1];
+// One reference in a chosen style. Missing details stay missing ("n.d.", no author): nothing is invented (T4.2.3).
+function bibEntry(fmt,b,docName,page){
+ const title=(b?.title||bibName(docName)).trim(),au=bibAuthors(b),year=String(b?.year||'').trim(),pub=String(b?.publisher||'').trim(),url=String(b?.url||'').trim();
+ if(fmt==='bibtex'){const key=((au[0]||title).split(/\s+/).pop()+(year||'nd')).toLowerCase().replace(/[^a-z0-9]/g,'');
+  return `@misc{${key},\n  title = {${title}},${au.length?`\n  author = {${au.join(' and ')}},`:''}${year?`\n  year = {${year}},`:''}${pub?`\n  publisher = {${pub}},`:''}${url?`\n  url = {${url}},`:''}\n  note = {p. ${page}}\n}`}
+ if(fmt==='apa')return `${au.length?joinList(au.map(apaName),'&')+' ':''}(${year||'n.d.'}). ${title}.${pub?' '+pub+'.':''}${url?' '+url:''}`;
+ if(fmt==='mla')return `${au.length?au.length>2?au[0].split(/\s+/).reverse().join(', ')+', et al. ':joinList(au.map((n,i)=>i?n:n.split(/\s+/).reverse().join(', ')),'and')+'. ':''}${title}.${pub?' '+pub+',':''} ${year||'n.d.'}, p. ${page}.`;
+ return `${au.length?joinList(au.map(ieeeName),'and')+', ':''}"${title}," ${pub?pub+', ':''}${year||'n.d.'}, p. ${page}.${url?' [Online]. Available: '+url:''}`;
+}
+function citationsPageHTML(){
+ loadCitationsPage();
+ const v=citesView,q=v.q.toLowerCase(),items=v.items.filter(a=>(!q||[a.quote,doc(a.document_id)?.name].join(' ').toLowerCase().includes(q))&&citeShown(a));
+ if(v.status==='loading'||v.status==='idle')return `<div class="cites"><p class="cites-empty" role="status">Loading your kept citations…</p></div>`;
+ if(v.status==='failed')return `<div class="cites"><div class="cites-empty" role="alert"><p>${esc(v.error)}</p><button class="btn" data-cites-retry>Try again</button></div></div>`;
+ if(!v.items.length)return `<div class="cites"><div class="cites-empty"><span class="eglyph">${RD.ico('quote')}</span><h3>No kept citations yet</h3><p>In a conversation, open an answer's citations and choose <b>Keep citations</b>. Every passage you keep appears here with its file and page.</p></div></div>`;
+ const sel=v.items.find(a=>a.id===v.sel);
+ const folderOf=a=>{const d=doc(a.document_id),f=d?.folder&&librarySpace().folders.find(f=>f.id===d.folder);return f?f.name:''};
+ const list=`<aside class="cites-list" aria-label="Kept citations"><label class="search lx-search">${RD.ico('search')}<input id="cites-search" value="${esc(v.q)}" placeholder="Search kept citations" aria-label="Search kept citations"></label>${citeFilterHTML()}<small class="cites-count">${items.length} of ${v.items.length}</small><div class="cites-items" role="listbox" aria-label="Kept citations">${items.map(a=>{const name=doc(a.document_id)?.name||'Document',f=folderOf(a);return `<button type="button" class="cite-item${a.id===v.sel?' on':''}" role="option" aria-selected="${a.id===v.sel}" data-cite-item="${esc(a.id)}"><span class="cite-q">“${esc(a.quote)}”</span>${citeTagsHTML(a,false)}<small>${f?esc(f)+' › ':''}${esc(name)} · Page ${a.page_number}</small></button>`}).join('')||'<p class="cites-empty">No kept citation matches.</p>'}</div></aside>`;
+ let source='<section class="cites-source"></section>';
+ if(sel){const name=doc(sel.document_id)?.name||'Document',page=pageFor(sel.document_id,sel.page_number),f=folderOf(sel),b=v.bib[sel.document_id];
+  const stale=page&&sel.extraction_version&&page.extraction_version!==sel.extraction_version,ok=page&&!stale&&Number.isInteger(sel.page_char_start)&&page.text.slice(sel.page_char_start,sel.page_char_end)===sel.quote;
+  const text=!page?'<p class="cites-wait" role="status">Loading the page…</p>':ok?`<div class="cites-page">${esc(page.text.slice(Math.max(0,sel.page_char_start-400),sel.page_char_start))}<mark class="cite-flash" data-flash="${v.flash}">${esc(sel.quote)}</mark>${esc(page.text.slice(sel.page_char_end,sel.page_char_end+400))}</div>`:`<div class="notice">${RD.ico('info')}<div>${stale?'This document was processed again since you kept this citation, so its exact place may have moved.':'The exact place of this passage is not available.'} The kept text is shown below.</div></div><blockquote class="cites-page">${esc(sel.quote)}</blockquote>`;
+  const missing=b?[!bibAuthors(b).length&&'Author',!String(b.year||'').trim()&&'Year'].filter(Boolean):[];
+  const bib=!b?'<p class="cites-wait" role="status">Loading details…</p>':`<form class="cites-bib" id="bib-form"><div class="bib-head"><h3>Reference details</h3>${missing.map(m=>`<span class="tag amber bib-missing">${m} missing</span>`).join('')}</div><div class="bib-grid">${[['title','Title',bibName(name)],['authors','Authors','Separate names with ;'],['year','Year','e.g. 2024'],['publisher','Publisher or source',''],['url','Link or DOI','']].map(([k,l,ph])=>`<label class="field"><span>${l}</span><input name="${k}" aria-label="${l}" value="${esc(b[k]||'')}" placeholder="${esc(ph)}"></label>`).join('')}</div><div class="bib-row"><label class="select"><span class="sr">Format</span><select class="bare" id="bib-fmt" aria-label="Format">${[['ieee','IEEE'],['apa','APA'],['mla','MLA'],['bibtex','BibTeX']].map(([k,l])=>`<option value="${k}" ${v.fmt===k?'selected':''}>${l}</option>`).join('')}</select>${RD.ico('chev','i i-sm')}</label><button type="button" class="btn sm" data-bib-copy>${RD.ico('note','i i-sm')}Copy</button><button type="button" class="btn sm" data-bib-download>${RD.ico('download','i i-sm')}Download</button><span class="grow"></span><button class="btn sm primary" ${v.bibSaving?'disabled':''}>${v.bibSaving?'Saving…':'Save details'}</button></div><pre class="bib-preview" aria-label="Reference preview">${esc(bibEntry(v.fmt,b,name,sel.page_number))}</pre></form>`;
+  source=`<section class="cites-source" aria-label="Source"><header class="cites-src-head"><div><small>${f?esc(f)+' › ':''}${esc(name)} · Page ${sel.page_number}</small><h2>${esc(bibName(name))}</h2></div><button type="button" class="btn sm primary" data-cite-open="${esc(sel.id)}">${RD.ico('arrow','i i-sm')}Open in document</button></header>${text}${bib}</section>`}
+ return `<div class="cites">${list}${source}</div>`;
+}
+function citeFilterHTML(){const v=citesView,all=new Map();v.items.forEach(a=>citeTags(a).forEach(t=>all.set(citeTagKey(t),t)));
+ const on=v.tag&&all.get(v.tag),list=[...all.values()].sort((a,b)=>a.kind.localeCompare(b.kind)*-1||a.name.localeCompare(b.name));
+ return `<div class="cites-filter">${on?`<span class="tag cite-tag ${on.kind} on">${citeTagWord(on)}: ${esc(on.name)}</span><button type="button" class="link" data-cite-tag-clear aria-label="Show all kept citations">Show all</button>`:''}<select class="bare" id="cites-filter" aria-label="Show kept citations from"><option value="">All files and folders</option>${list.map(t=>`<option value="${esc(citeTagKey(t))}" ${citeTagKey(t)===v.tag?'selected':''}>${citeTagWord(t)}: ${esc(t.name)}</option>`).join('')}</select></div>`}
+function bibFromForm(){const f=$('#bib-form');if(!f)return null;return Object.fromEntries(['title','authors','year','publisher','url'].map(k=>[k,f.elements[k].value.trim()]))}
+document.addEventListener('click',e=>{const tag=e.target.closest?.('[data-cite-tag],[data-cite-tag-clear],[data-cite-goto]');if(!tag)return;e.preventDefault();e.stopPropagation();
+ if(tag.dataset.citeGoto){citesView.tag=tag.dataset.citeGoto;citesView.sel=null;     // from a document's Citations tab: to the page, filtered
+  if(ORG.active)return void OrgDesk.goTo('citations');return void leaveDesk(true,()=>selectLibraryView('citations'))}
+ filterCitations(tag.hasAttribute('data-cite-tag-clear')?null:tag.dataset.citeTag)},true);
+document.addEventListener('change',e=>{if(e.target.id==='cites-filter')filterCitations(e.target.value)});
+document.addEventListener('click',e=>{const t=e.target.closest?.('[data-cite-item],[data-cite-open],[data-cites-retry],[data-bib-copy],[data-bib-download]');if(!t)return;
+ if(t.dataset.citeItem)return void selectCitation(t.dataset.citeItem);
+ if(t.hasAttribute('data-cites-retry'))return loadCitationsPage(true);
+ const a=citesView.items.find(x=>x.id===citesView.sel);if(!a)return;const name=doc(a.document_id)?.name||'Document';
+ if(t.dataset.citeOpen&&ORG.active){OrgDesk.state.openAt={doc:a.document_id,page:a.page_number,start:a.page_char_start,end:a.page_char_end};return void orgOpen(a.document_id)}
+ if(t.dataset.citeOpen){openAfterLoad=t.dataset.citeOpen;return void openDesk(a.document_id)}
+ const text=bibEntry(citesView.fmt,{...citesView.bib[a.document_id],...bibFromForm()},name,a.page_number);
+ if(t.hasAttribute('data-bib-copy'))return void navigator.clipboard?.writeText(text).then(()=>toast('Reference copied.'),()=>toast('Copy did not work here. Select the reference and copy it.'));
+ download(bibName(name)+(citesView.fmt==='bibtex'?'.bib':'.txt'),text);
+});
+document.addEventListener('input',e=>{const t=e.target;
+ if(t.id==='cites-search'){citesView.q=t.value;render();const i=$('#cites-search');i?.focus();i?.setSelectionRange(t.value.length,t.value.length);return}
+ if(t.closest?.('#bib-form')){const a=citesView.items.find(x=>x.id===citesView.sel);if(!a)return;const b={...citesView.bib[a.document_id],...bibFromForm()};const pre=$('.bib-preview');if(pre)pre.textContent=bibEntry(citesView.fmt,b,doc(a.document_id)?.name||'Document',a.page_number)}});
+document.addEventListener('change',e=>{if(e.target.id!=='bib-fmt')return;citesView.fmt=e.target.value;const a=citesView.items.find(x=>x.id===citesView.sel);if(a)citesView.bib[a.document_id]={...citesView.bib[a.document_id],...bibFromForm()};render()});
+document.addEventListener('submit',async e=>{if(e.target.id!=='bib-form')return;e.preventDefault();const a=citesView.items.find(x=>x.id===citesView.sel);if(!a||citesView.bibSaving)return;
+ const value=bibFromForm();citesView.bib[a.document_id]={...citesView.bib[a.document_id],...value};citesView.bibSaving=true;render();
+ try{if(ORG.active){const r=await orgApi().citations.saveReference(ORG.id,a.document_id,value,citesView.bibRev[a.document_id]||0);citesView.bibRev[a.document_id]=r.revision}else await writeRecord('bib:'+a.document_id,value);toast('Reference details saved.')}catch(err){toast('Details not saved: '+(err.message||'try again.'))}finally{citesView.bibSaving=false;render()}});
+
+window.CitelyPanes={attach:attachPanes};   // the organization desk uses the same edges
+document.addEventListener('click',e=>{if(e.target.closest?.('[data-chat-selected]')){e.preventDefault();collectionModal(true)}});   // chat with chosen files (#55)
+
+// #86 #89 Arriving from an invitation email (/home/?invited=1, kept through sign-in by the home page): say where to answer, once.
+// The mark only asks; the invitations themselves are the server's (no pending invitation, no pop-up).
+function inviteArrival(){
+ let marked=false;
+ try{marked=new URLSearchParams(location.search).get('invited')==='1'||sessionStorage.getItem('citely.invited')==='1';sessionStorage.removeItem('citely.invited')}catch{}
+ if(marked){try{const u=new URL(location.href);u.searchParams.delete('invited');history.replaceState(history.state,'',u)}catch{}}
+ if(!marked||!ORG.invites?.length)return;
+ // Not over the loading screen: the pop-up opens once the loader has lifted.
+ if(document.querySelector('[data-citely-loader]')){const o=new MutationObserver(()=>{if(!document.querySelector('[data-citely-loader]')){o.disconnect();showInviteArrival()}});o.observe(document.body,{childList:true,subtree:true});return}
+ showInviteArrival();
+}
+function showInviteArrival(){
+ const names=[...new Set(ORG.invites.map(i=>i.org_name))],list=names.length>2?names.slice(0,-1).join(', ')+' and '+names.at(-1):names.join(' and ');
+ modal('You have an invitation',`<p class="modal-description">You have been invited to ${esc(list)}. Go to Workspace to accept or decline.</p><div class="leave-acts"><button type="button" class="btn" data-close>Later</button><button type="button" class="btn primary" id="inv-show">Show invitation</button></div>`);
+ $('#modal [data-close]')?.addEventListener('click',()=>$('#modal').close());
+ $('#inv-show')?.addEventListener('click',()=>{$('#modal').close();menu='ws';render()});
+}

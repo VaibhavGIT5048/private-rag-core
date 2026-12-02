@@ -132,12 +132,11 @@ def reserve(model: str, kwargs: dict):
     except db.LedgerLimitReached as exc:
         if exc.key == "azure_daily_budget":
             wait = max(1, math.ceil((windows["day_reset"] - now).total_seconds()))
-            raise gateway.Refused(exc.key, "New AI answers are paused for today. They reset at midnight.",
-                                  retry_after_seconds=wait) from exc
+            raise gateway.Refused(exc.key, "New AI answers are paused for today.",            # the refusal adds the exact wait
+                                  retry_after_seconds=wait, resets_at=windows["day_reset"]) from exc
         wait = max(1, math.ceil((month_reset - now).total_seconds()))
-        local_reset = month_reset.astimezone(allowance.zone())
-        raise gateway.Refused(exc.key, f"New AI answers are paused until the monthly budget resets on {local_reset:%B %d}.",
-                              retry_after_seconds=wait) from exc
+        raise gateway.Refused(exc.key, "New AI answers are paused until the monthly budget resets.",
+                              retry_after_seconds=wait, resets_at=month_reset) from exc
     charge = Charge(entry_id, maximum, pilot.rates)
     try:
         yield charge

@@ -64,6 +64,7 @@ async function setup(page: Page) {
     if (p.endsWith('/notes')) return json({conversation_id: 'x', workspace_id: 'org', content: '', revision: 0});
     if (p === '/me') return json({id: 'test-owner', email: 'test@example.com', name: null, status: 'approved', is_admin: false, privacy_policy_accepted: true, privacy_policy_version: '1.4', accepted_privacy_policy_version: '1.4'});
     if (p === '/me/workspaces') return json({workspaces: [], invitations: []});   // answered as the Story A backend does, so the browser logs no 404 for it
+    if (p.endsWith('/outline')) return json({sections: [], attachments: []});   // Epic 04 T4.1.6.1, as the backend answers
     return json({detail: 'unexpected ' + p}, 404);
   });
   return state;
@@ -212,6 +213,7 @@ test('a highlight made on a slide is saved as a shape anchor and survives a relo
   await expect(page.locator('#highlight-hint')).toHaveText('Highlight saved.');
   expect(state.annotations[0]).toMatchObject({kind: 'manual-highlight', page_number: 4, extraction_version: 'v1',
     anchor: {format: 'pptx', slide_index: 3, shape_id: 3, row: null, col: null, quote: 'hedging covers 60%', occurrence: 0}});
+  await page.locator('[data-dx-tab="hls"]').click();
   await expect(page.locator('.highlight-card small').first()).toContainText('Slide 4');
   await select('Fuel price', 'Driver attrition');                             // two text boxes
   await expect(page.locator('#highlight-hint')).toContainText('within one text box');

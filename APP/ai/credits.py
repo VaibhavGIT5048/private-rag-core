@@ -37,3 +37,10 @@ def ocr_points(pages) -> int:
 def charge_points(feature: str, points) -> int:
     _count("points", points)
     return 0 if feature in CHARGED_ZERO else points
+
+
+def analysis_points(input_tokens, output_tokens) -> int:
+    """A whole-document calculation (Epic 04 T4.1.6): the same rate as a question, with no per-question ceiling, because it
+    reads every page. The page cap bounds it; the plan's own limits can still refuse it before it starts."""
+    weighted = _count("input_tokens", input_tokens) + OUTPUT_WEIGHT * _count("output_tokens", output_tokens)
+    return max(round(100 * weighted / W_REF), FLOOR)

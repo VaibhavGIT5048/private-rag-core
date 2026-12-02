@@ -1,0 +1,496 @@
+"""The calculation engine (Epic 04 T4.1.6.4, .5, .8; design: docs/EPIC4-4.1.6-CALCULATION-DESIGN.md).
+
+The model only reads and labels: it returns records whose every value is a piece of text copied from a page. This module checks
+that text is on that page, reads the number in it, and does every sum with Decimal. Nothing is guessed: a value that is missing,
+unreadable, unverified or in conflict is left out with its reason, and the result then says it is partial. Two currencies are
+never added unless the person gave the rate. Pure functions: no model, network or database here.
+"""
+from __future__ import annotations
+
+import re
+from collections import defaultdict
+from dataclasses import dataclass
+from datetime import date, datetime
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+
+MAX_RECORDS = 2000
+MAX_DIGITS = 24
+OPERATIONS = ("sum", "count", "average", "min", "max", "compare")
+_SYMBOLS = {"₹": "INR", "$": "USD", "€": "EUR", "£": "GBP", "¥": "JPY"}
+_CODES = ("INR", "USD", "EUR", "GBP", "JPY", "AUD", "CAD", "CHF", "CNY", "SGD", "AED", "NZD", "HKD", "SEK", "NOK", "DKK", "ZAR")
+# Currencies written with commas between thousands, so "INR 7,042" is seven thousand. A euro or an unmarked amount stays ambiguous.
+_COMMA_GROUPING = frozenset(("INR", "USD", "GBP", "JPY", "AUD", "CAD", "SGD", "HKD", "NZD", "CNY", "AED"))
+_CURRENCY = re.compile(r"(?<![A-Za-z])(?:" + "|".join(_CODES) + r")(?![A-Za-z])|Rs\.?(?![A-Za-z])|[₹$€£¥]")
+_NUMBER = re.compile(r"\d[\d.,  ]*\d|\d")
+_DATE_FORMATS = ("%d %b %Y", "%d %B %Y", "%Y-%m-%d", "%b %d, %Y", "%B %d, %Y", "%d-%b-%Y")
+
+
+class PlanError(ValueError):
+    """The plan asks for something the engine does not do. Raised before anything is computed."""
+
+
+@dataclass(frozen=True)
+class Amount:
+    number: Decimal | None
+    currency: str | None
+    problem: str | None
+
+
+# An amount written against its currency: "INR 57,417.62", "$-4.50", "1.234,56 EUR".
+_SIGNED = r"-?\s?(?:" + _NUMBER.pattern + r")"
+_AGAINST = re.compile(r"(?:(?:" + _CURRENCY.pattern + r")\s?\(?" + _SIGNED + r"\)?)|(?:\(?" + _SIGNED + r"\)?\s?(?:" + _CURRENCY.pattern + r"))")
+
+
+def _unlabelled(text: str) -> str:
+    """A value a model copied with its label (found on a real invoice: "TOTAL AMOUNT DUE INR 57,417.62") is read only where it
+    cannot be mistaken: exactly one currency in the text and one number written against it; or, with no currency, one number
+    after the label's last colon. Anything else is left as it is, to be reported unreadable, never guessed."""
+    if len(_CURRENCY.findall(text)) == 1:
+        against = [m.group(0) for m in _AGAINST.finditer(text)]
+        return against[0] if len(against) == 1 else text
+    if not _CURRENCY.search(text) and ":" in text:
+        after = text.rsplit(":", 1)[1].strip()
+        return after if re.fullmatch(r"\(?" + _SIGNED + r"\)?", after) else text
+    return text
+
+
+def parse_amount(raw: str, currency: str | None = None) -> Amount:
+    """`currency` is the record's own stated currency, used when the amount itself names none."""
+    text = _unlabelled((raw or "").strip())
+    if not text:
+        return Amount(None, None, "empty")
+    found = [_SYMBOLS.get(m, "INR" if m.startswith("Rs") else m) for m in _CURRENCY.findall(text)]
+    rest = _CURRENCY.sub(" ", text)
+    if re.search(r"\d[eE][+-]?\d", rest):
+        return Amount(None, None, "not_a_number")                      # scientific notation is not how amounts are written
+    tokens = [t.strip() for t in _NUMBER.findall(rest)]
+    if not tokens:
+        return Amount(None, None, "not_a_number")
+    if len(tokens) > 1:
+        return Amount(None, None, "several_amounts")
+    if len(set(found)) > 1:
+        return Amount(None, None, "several_amounts")
+    leftover = rest.replace(tokens[0], "", 1)
+    negative = leftover.strip().startswith("-") or (text.startswith("(") and text.endswith(")"))
+    if re.sub(r"[\s()\-.:]", "", leftover):
+        return Amount(None, None, "not_a_number")
+    known = found[0] if found else currency
+    number, problem = _read_number(tokens[0].replace('\u00a0', ' ').replace(' ', ''), known in _COMMA_GROUPING)
+    if problem:
+        return Amount(None, None, problem)
+    return Amount(-number if negative else number, known, None)
+
+
+def _read_number(token: str, commas_group: bool = False) -> tuple[Decimal | None, str | None]:
+    if len(re.sub(r"\D", "", token)) > MAX_DIGITS:
+        return None, "too_large"
+    dots, commas = token.count("."), token.count(",")
+    if dots and commas:
+        decimal_sep = "." if token.rfind(".") > token.rfind(",") else ","
+        group_sep = "," if decimal_sep == "." else "."
+        whole, _, fraction = token.rpartition(decimal_sep)
+        if decimal_sep in whole or not _grouped(whole, group_sep):
+            return None, "not_a_number"
+        token = whole.replace(group_sep, "") + "." + fraction
+    elif commas:
+        whole, _, fraction = token.rpartition(",")
+        if commas == 1 and len(fraction) == 3 and not commas_group:
+            return None, "ambiguous_separator"                      # 1,234 is a thousand in one country and 1.234 in another
+        if commas == 1 and len(fraction) in (1, 2):
+            token = whole + "." + fraction
+        elif _grouped(token, ","):
+            token = token.replace(",", "")
+        else:
+            return None, "not_a_number"
+    elif dots > 1:
+        if not _grouped(token, "."):
+            return None, "not_a_number"
+        token = token.replace(".", "")
+    try:
+        number = Decimal(token)
+    except InvalidOperation:
+        return None, "not_a_number"
+    return (number, None) if number.is_finite() else (None, "not_a_number")
+
+
+def _grouped(whole: str, sep: str) -> bool:
+    """Thousands groups of three (1,234,567), or the Indian lakh grouping (12,34,567)."""
+    parts = whole.split(sep)
+    if len(parts) == 1:
+        return parts[0].isdigit()
+    if not all(p.isdigit() for p in parts) or not 1 <= len(parts[0]) <= 3 or len(parts[-1]) != 3:
+        return False
+    middle = parts[1:-1]
+    return all(len(p) == 3 for p in middle) or (len(parts[0]) <= 2 and all(len(p) == 2 for p in middle))
+
+
+def parse_date(raw: str) -> date | None:
+    text = re.sub(r"\s+", " ", (raw or "").strip())
+    for candidate in dict.fromkeys((text, text.rsplit(":", 1)[-1].strip())):      # "Invoice date: 01 Nov 2026"
+        for fmt in _DATE_FORMATS:
+            try:
+                return datetime.strptime(candidate, fmt).date()
+            except ValueError:
+                continue
+    return None                                                     # 05/11/2026 is May or November: never guessed
+
+
+def verify(value: dict, pages: dict[int, str]) -> bool:
+    """True if the value's text is on its page. Sets its exact place (page_char_start, page_char_end). A given place is used
+    only to choose between several occurrences of the same text; it is never trusted on its own."""
+    raw, page = value.get("raw"), value.get("page")
+    if not isinstance(raw, str) or not raw or type(page) is not int or page not in pages:
+        return False
+    text, starts, at = pages[page], [], -1
+    while (at := pages[page].find(raw, at + 1)) >= 0:
+        starts.append(at)
+    if not starts:
+        return False
+    given = value.get("page_char_start")
+    if len(starts) > 1 and given not in starts:
+        return False
+    start = starts[0] if len(starts) == 1 else given
+    value["page_char_start"], value["page_char_end"] = start, start + len(raw)
+    return text[start:start + len(raw)] == raw
+
+
+def _text(value: dict) -> str:
+    return re.sub(r"\s+", " ", value.get("raw", "")).strip().casefold()
+
+
+def _check_plan(records: list, plan: dict) -> None:
+    if len(records) > MAX_RECORDS:
+        raise PlanError(f"At most {MAX_RECORDS} records can be calculated at once.")
+    for rule in plan.get("filters") or []:
+        _check_filter(rule)
+    operations = plan.get("operations") or []
+    if not operations:
+        raise PlanError("No calculation was asked for.")
+    for op in operations:
+        if op.get("op") not in OPERATIONS:
+            raise PlanError(f"Unknown calculation: {op.get('op')!r}.")
+        if op["op"] != "count" and not op.get("field"):
+            raise PlanError(f"{op['op']} needs a field.")
+        if op["op"] == "compare" and not op.get("group_by"):
+            raise PlanError("A comparison needs something to compare by.")
+        for currency, rate in (op.get("rates") or {}).items():
+            try:
+                if Decimal(str(rate)) <= 0:
+                    raise InvalidOperation
+            except InvalidOperation:
+                raise PlanError(f"The rate for {currency} is not a positive number.") from None
+
+
+def _record_currency(fields: dict) -> str | None:
+    value = fields.get("currency")
+    if not value or not value.get("_verified"):
+        return None
+    found = {_SYMBOLS.get(m, "INR" if m.startswith("Rs") else m) for m in _CURRENCY.findall(value["raw"])}
+    return found.pop() if len(found) == 1 else None
+
+
+def _check_filter(rule) -> None:
+    try:
+        if "pages" in rule:
+            low, high = rule["pages"]
+            if type(low) is not int or type(high) is not int:
+                raise ValueError
+            return
+        if not isinstance(rule["field"], str) or not ({"equals", "from", "to"} & set(rule)):
+            raise ValueError
+        for edge in ("from", "to"):
+            if edge in rule:
+                date.fromisoformat(rule[edge])
+    except (KeyError, TypeError, ValueError):
+        raise PlanError("A filter could not be understood.") from None
+
+
+def _matches(record: dict, filters: list) -> bool | None:
+    """True or False, or None when the record lacks a field a filter needs (it is then left out with that reason)."""
+    for rule in filters:
+        if "pages" in rule:
+            low, high = rule["pages"]
+            if not any(low <= p <= high for p in record["pages"]):
+                return False
+            continue
+        value = record["fields"].get(rule.get("field"))
+        if value is None or not value.get("_verified"):
+            return None
+        if "equals" in rule and _text(value) != str(rule["equals"]).strip().casefold():
+            return False
+        if "from" in rule or "to" in rule:
+            when = parse_date(value["raw"])
+            if when is None:
+                return None
+            if ("from" in rule and when < date.fromisoformat(rule["from"])) or ("to" in rule and when > date.fromisoformat(rule["to"])):
+                return False
+    return True
+
+
+def _label(text: str, at: int) -> str:
+    """The words before a number on its line, without a currency in front of it: "Total INR 5.00" and "Total: 7.00" both give
+    "total". How a document labels its amounts, so one printed like the ones used can be found."""
+    before = text[text.rfind("\n", 0, at) + 1:at]
+    before = re.sub(r"(?:" + _CURRENCY.pattern + r")\s*$", "", before.rstrip())
+    return re.sub(r"[\W_]+", " ", before).strip().casefold()
+
+
+MAX_UNACCOUNTED_SHOWN = 20
+
+
+def _unaccounted(rows: list[dict], fields: list[str], pages: dict[int, str], unread: dict) -> list[tuple[int, str]]:
+    """Amounts on read pages labelled like an amount that was used ("Total ...") that belong to no record: the model may have
+    left a record out. A line item, a subtotal or tax has its own label and is not listed. (page, line) pairs."""
+    taken, labels = defaultdict(list), set()
+    for row in rows:
+        for name, value in row["fields"].items():
+            if value["_verified"]:
+                taken[value["page"]].append((value["page_char_start"], value["page_char_end"]))
+                numbers = list(_NUMBER.finditer(value["raw"]))
+                digits = numbers[-1] if numbers else None               # the amount, after any label's own numbers ("(18%)")
+                if name in fields and digits:
+                    labels.add(_label(pages[value["page"]], value["page_char_start"] + digits.start()))
+    labels.discard("")
+    found = []
+    for page, text in sorted(pages.items()):
+        if page in unread or not labels:
+            continue
+        for number in _NUMBER.finditer(text):
+            at = number.start()
+            if any(s <= at < e for s, e in taken[page]) or _label(text, at) not in labels:
+                continue
+            line = text[text.rfind("\n", 0, at) + 1:].split("\n", 1)[0].strip()
+            found.append((page, line[:80]))
+    return found
+
+
+_ADJUSTMENT = re.compile(r"discount|shipping|freight|delivery|rounding|round.?off|adjustment|credit|advance|deposit|fee|charge|previous balance", re.I)
+
+
+def _adjusted(difference: Decimal, texts: list[str]) -> bool:
+    """True when the record's pages write an adjustment (a discount, shipping, rounding…) of exactly the difference, on the amount's
+    own line or the line above it (a scan often puts the label and the amount on two lines). The sign is not required: a discount is
+    often printed without its minus."""
+    for text in texts:
+        lines = [line for line in text.split("\n") if line.strip()]
+        for at, line in enumerate(lines):
+            if not (_ADJUSTMENT.search(line) or at and _ADJUSTMENT.search(lines[at - 1])):
+                continue
+            for number in _NUMBER.findall(line):
+                value, problem = _read_number(number.replace("\u00a0", "").replace(" ", ""), True)
+                if not problem and value == abs(difference):
+                    return True
+    return False
+
+
+def _q(number: Decimal, places: int) -> Decimal:
+    return number.quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP)
+
+
+def compute(records: list[dict], plan: dict, pages: dict[int, str], unread: dict[int, str] | None = None) -> dict:
+    """Records: [{fields: {name: {raw, page, page_char_start?, page_char_end?, kind}}, pages: [...]}]. Plan: {operations,
+    filters, key_fields}. Returns the result the person sees: computations with their inputs and steps, what was left out and
+    why, warnings, coverage and whether the result is partial."""
+    _check_plan(records, plan)
+    unread = unread or {}
+    warnings, excluded = [], []
+    note = lambda code, message, **more: warnings.append({"code": code, "message": message, **more})
+    # A summed value or a key is cited, so its exact place must be known. Other text (a currency, a vendor) only has to be on
+    # its page: a real invoice writes "INR" many times, and which copy it came from changes nothing.
+    exact = {op.get("field") for op in plan["operations"]} | set(plan.get("key_fields") or [])
+    rows = []
+    for index, record in enumerate(records):
+        fields = {}
+        for name, value in (record.get("fields") or {}).items():
+            value = dict(value)
+            if name not in exact and isinstance(value.get("raw"), str) and value["raw"] and type(value.get("page")) is int \
+                    and value["raw"] in pages.get(value["page"], "") and value.get("page_char_start") is None:
+                value["page_char_start"] = pages[value["page"]].find(value["raw"])
+            value["_verified"] = verify(value, pages)
+            fields[name] = value
+        rows.append({"index": index, "fields": fields, "pages": sorted({int(p) for p in record.get("pages") or []})})
+
+    kept = []
+    for row in rows:
+        verdict = _matches(row, plan.get("filters") or [])
+        if verdict is None:
+            excluded.append({"record": row["index"], "field": None, "reason": "filter_field_missing"})
+        elif verdict:
+            kept.append(row)
+
+    # One record per key (T4.1.6.3): the same invoice seen twice is counted once; one key with different amounts is a conflict.
+    money_fields = sorted({op["field"] for op in plan["operations"] if op.get("field")})
+    def amounts(row):
+        return tuple(parse_amount(row["fields"][f]["raw"], _record_currency(row["fields"])).number if f in row["fields"] else None for f in money_fields)
+    keys = plan.get("key_fields") or []
+    groups = defaultdict(list)
+    for row in kept:
+        key = tuple(_text(row["fields"][k]) if k in row["fields"] and row["fields"][k]["_verified"] else None for k in keys)
+        groups[key if keys and None not in key else ("row", row["index"])].append(row)
+    unique, conflicted = [], False
+    for key, same in groups.items():
+        # Copies conflict only when two of them state different amounts. A copy without an amount contradicts nothing: it is a
+        # part of the record (on the owner's real invoice, page 1 carries only a page subtotal and page 2 the total).
+        stated = [{a[i] for a in map(amounts, same) if a[i] is not None} for i in range(len(money_fields))]
+        # They must also agree on every name and date they both state: one key on two different records is a conflict.
+        kinds = {f["name"]: f["type"] for f in plan.get("fields") or ()}
+        named = [{_text(r["fields"][n]) for r in same if n in r["fields"] and r["fields"][n]["_verified"]}
+                 for n, kind in kinds.items() if kind in ("text", "date")]
+        if len(same) > 1 and any(len(values) > 1 for values in named):
+            stated.append({"disagree", "disagree-too"})
+        if len(same) == 1:
+            unique.append(same[0])
+        elif all(len(values) <= 1 for values in stated):
+            base = max(same, key=lambda r: sum(a is not None for a in amounts(r)))
+            merged = {**base, "fields": dict(base["fields"]), "pages": sorted({p for r in same for p in r["pages"]})}
+            for other in same:
+                for name, value in other["fields"].items():
+                    merged["fields"].setdefault(name, value)
+            unique.append(merged)
+            if any(sum(amounts(r)[i] is not None for r in same) > 1 for i in range(len(money_fields))):      # an amount written twice
+                note("duplicate_record", "The same record appears more than once; it was counted once.",
+                     records=[r["index"] for r in same], pages=merged["pages"])
+        else:
+            conflicted = True
+            excluded.extend({"record": r["index"], "field": None, "reason": "conflict"} for r in same)
+            note("conflicting_records", "Records with the same key disagree on an amount, a name or a date. Neither was used.",
+                 records=[r["index"] for r in same], pages=sorted({p for r in same for p in r["pages"]}))
+
+    # A record's own lines that do not add up to its stated total (T4.1.6.8).
+    for row in unique:
+        parts = [row["fields"].get(k) for k in ("subtotal", "tax", "total")]
+        if all(p and p["_verified"] for p in parts):
+            sub, tax, total = (parse_amount(p["raw"], _record_currency(row["fields"])) for p in parts)
+            if None not in (sub.number, tax.number, total.number) and len({sub.currency, tax.currency, total.currency} - {None}) <= 1 \
+                    and sub.number + tax.number != total.number \
+                    and not _adjusted(total.number - sub.number - tax.number, [pages.get(p, "") for p in row["pages"]]):
+                note("total_mismatch", f"Subtotal {sub.number} + tax {tax.number} is not the stated total {total.number}.",
+                     records=[row["index"]], pages=row["pages"])
+
+    # One printed amount belongs to one record. If two records point at the same text (the model repeating or inventing a
+    # record), which one it is cannot be told, so neither uses it.
+    used = defaultdict(list)
+    for row in unique:
+        for name in money_fields:
+            value = row["fields"].get(name)
+            if value and value["_verified"]:
+                used[(name, value["page"], value["page_char_start"])].append(row)
+    for (name, page, _), owners in used.items():
+        if len(owners) > 1:
+            note("shared_amount", "One amount on a page was given to more than one record, so it was not used.",
+                 records=[r["index"] for r in owners], pages=[page])
+            for row in owners:
+                row["fields"][name]["_shared"] = True
+
+    # T4.1.6.8: a record the model left out. Its amount is on a read page, labelled like the amounts used, and in no record. It is
+    # named, and the result is partial: a total never looks complete when part of it may be missing.
+    missed = _unaccounted(rows, money_fields, pages, unread)
+    if missed:
+        shown = "; ".join(f"“{line}”" for _, line in missed[:MAX_UNACCOUNTED_SHOWN])        # the pages are listed after it
+        more = f" and {len(missed) - MAX_UNACCOUNTED_SHOWN} more" if len(missed) > MAX_UNACCOUNTED_SHOWN else ""
+        note("unaccounted_amounts", f"These amounts are printed like the ones used but are in no record, so a record may be missing "
+             f"from the figures: {shown}{more}.", pages=sorted({page for page, _ in missed}))
+
+    computations, left_out = [], set()
+    for op in plan["operations"]:
+        if op["op"] == "count":
+            computations.append({"op": "count", "field": None, "currency": None, "group": None, "value": str(len(unique)),
+                                 "inputs": [{"record": r["index"]} for r in unique], "steps": [f"{len(unique)} records"]})
+            continue
+        field, group_by = op["field"], op.get("group_by")
+        buckets = defaultdict(list)
+        for row in unique:
+            value = row["fields"].get(field)
+            reason = "missing" if value is None else "unverified" if not value["_verified"] else "shared" if value.get("_shared") else None
+            amount = None if reason else parse_amount(value["raw"], _record_currency(row["fields"]))
+            if amount is not None and amount.problem:
+                reason = "unreadable"
+            if reason:
+                if (row["index"], field) not in left_out:
+                    left_out.add((row["index"], field))
+                    excluded.append({"record": row["index"], "field": field, "reason": reason,
+                                     **({"problem": amount.problem} if reason == "unreadable" else {}),
+                                     **({"raw": value["raw"], "page": value.get("page")} if value else {})})
+                continue
+            group = row["fields"][group_by]["raw"].strip() if group_by and group_by in row["fields"] else None
+            buckets[(group, amount.currency)].append({"record": row["index"], "page": value["page"], "raw": value["raw"],
+                                                      "page_char_start": value["page_char_start"], "page_char_end": value["page_char_end"],
+                                                      "value": amount.number})
+        if len({c for _, c in buckets}) > 1:
+            note("mixed_currencies", "These values are in different currencies; each currency is totalled on its own.", field=field)
+        if op["op"] == "compare":
+            for currency in sorted({c for _, c in buckets}, key=str):
+                groups_here = {g: items for (g, c), items in buckets.items() if c == currency}
+                if len(groups_here) < 2:
+                    note("nothing_to_compare", f"Only one group has values in {currency or 'an unnamed currency'}, so there is nothing to compare it with.", field=field)
+                computations.append(_compare(field, currency, groups_here))
+        else:
+            for (group, currency), inputs in sorted(buckets.items(), key=lambda kv: (kv[0][0] or "", kv[0][1] or "")):
+                computations.append(_calculate(op["op"], field, group, currency, inputs))
+        target = op.get("convert_to")
+        if target and op["op"] == "sum" and buckets:          # nothing to convert: no converted total, least of all a zero
+            rates = {k: Decimal(str(v)) for k, v in (op.get("rates") or {}).items()}
+            needed = sorted({c for _, c in buckets if c not in (target, None) and c not in rates})
+            if any(c is None for _, c in buckets):
+                note("unknown_currency", "Some amounts name no currency, so they cannot be converted or added to another currency.", field=field)
+            elif needed:
+                note("rate_needed", f"Give the rate for {', '.join(needed)} to {target} to add them together. No rate is assumed.", field=field)
+            else:
+                computations.append(_convert(field, target, rates, [i for (_, c), items in buckets.items() for i in items
+                                                                    for i in [dict(i, currency=c)]]))
+    coverage = {"pages_total": len(pages), "pages_read": len(pages) - len([p for p in unread if p in pages]),
+                "unread": [{"page": p, "reason": r} for p, r in sorted(unread.items())],
+                "pages_without_records": sorted(p for p in pages if p not in unread and not any(p in r["pages"] for r in rows))}
+    return {"computations": computations, "excluded": excluded, "warnings": warnings, "coverage": coverage,
+            "records": [{"record": r["index"], "pages": r["pages"],
+                         "fields": {k: {key: v[key] for key in ("raw", "page", "page_char_start", "page_char_end") if key in v} | {"verified": v["_verified"]}
+                                    for k, v in r["fields"].items()}} for r in unique],
+            "partial": bool(excluded or conflicted or unread or missed)}
+
+
+def _calculate(op: str, field: str, group, currency, inputs: list[dict]) -> dict:
+    values = [i["value"] for i in inputs]
+    places = max((-v.as_tuple().exponent for v in values), default=0)
+    places = max(places, 0)
+    shown = [f"{v}" for v in values]
+    if op == "sum":
+        total = sum(values, Decimal(0))
+        result, steps = total, [f"{' + '.join(shown)} = {total}"]
+    elif op == "average":
+        total = sum(values, Decimal(0))
+        result = _q(total / len(values), places)
+        steps = [f"({' + '.join(shown)}) / {len(values)} = {result}"]
+    else:
+        result = (min if op == "min" else max)(values)
+        steps = [f"{op} of {', '.join(shown)} = {result}"]
+    return {"op": op, "field": field, "currency": currency, "group": group, "value": str(result),
+            "inputs": [{k: (str(v) if k == "value" else v) for k, v in i.items()} for i in inputs], "steps": steps}
+
+
+def _compare(field: str, currency, groups: dict) -> dict:
+    """Each group's total, highest first, with how far below the highest it is. Its value is the spread (highest - lowest)."""
+    totals = sorted(((sum((i["value"] for i in items), Decimal(0)), group or "(not stated)") for group, items in groups.items()),
+                    key=lambda pair: (-pair[0], pair[1]))
+    top, ranking, steps = totals[0][0], [], []
+    for total, group in totals:
+        ranking.append({"group": group, "value": str(total), "below_highest": str(top - total)})
+    for total, group in totals[1:]:
+        steps.append(f"{top} - {total} = {top - total} ({totals[0][1]} compared with {group})")
+    inputs = [i for items in groups.values() for i in items]
+    return {"op": "compare", "field": field, "currency": currency, "group": None, "value": str(top - totals[-1][0]), "ranking": ranking,
+            "inputs": [{k: (str(v) if k == "value" else v) for k, v in i.items()} for i in inputs], "steps": steps}
+
+
+def _convert(field: str, target: str, rates: dict, inputs: list[dict]) -> dict:
+    steps, total = [], Decimal(0)
+    for i in inputs:
+        if i["currency"] in (target, None):
+            total += i["value"]
+            continue
+        converted = i["value"] * rates[i["currency"]]
+        steps.append(f"{i['value']} × {rates[i['currency']]} ({i['currency']}→{target}, rate given by you) = {converted}")
+        total += converted
+    result = _q(total, 2)
+    steps.append(f"total in {target} = {result}")
+    return {"op": "sum", "field": field, "currency": target, "converted_to": target, "group": None, "value": str(result),
+            "inputs": [{k: (str(v) if k == "value" else v) for k, v in i.items()} for i in inputs], "steps": steps}

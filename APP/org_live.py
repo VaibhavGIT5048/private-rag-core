@@ -210,7 +210,7 @@ def chat_head(ticket: dict) -> int | None:
 
 def member_cards(org_id: str) -> list[dict]:
     roles = {"owner": "owner", **{stored: label for label, stored in db.ORG_ROLES.items()}}
-    return [{"id": person["id"], "name": person["name"], "role": roles[person["role"]]}
+    return [{"id": person["id"], "name": person["name"], "role": roles[person["role"]], "avatar": person["avatar"]}
             for person in db.org_members(org_id)]
 
 

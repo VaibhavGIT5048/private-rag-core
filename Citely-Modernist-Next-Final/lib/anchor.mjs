@@ -82,9 +82,24 @@ function startsMatch(a, b) {        // shared prefix length / longer length
   return m / Math.max(a.length, b.length);
 }
 
+const WORD = /[\p{L}\p{N}_]/u;
+/** Where `quote` occurs in `text` as a whole word: a match inside a longer word ("a" in "alpha") does not count. Ends of the
+ *  quote that are not letters or digits need no boundary. Both the selection side (which occurrence was picked) and the
+ *  lookup side use this, so a short or repeated quote lands on the same spot it was taken from. */
+export function wordOccurrences(text, quote) {
+  const out = [];
+  if (!quote) return out;
+  const first = WORD.test(quote[0]), last = WORD.test(quote[quote.length - 1]);
+  for (let i = text.indexOf(quote); i >= 0; i = text.indexOf(quote, i + 1)) {
+    const before = i > 0 ? text[i - 1] : '', after = text[i + quote.length] || '';
+    if ((!first || !before || !WORD.test(before)) && (!last || !after || !WORD.test(after))) out.push(i);
+  }
+  return out;
+}
+
 /** Finds `anchor` in normalised text `T`.
  *  → {status:'resolved', index} | {status:'ambiguous', reason} | {status:'not_found'} */
-export function resolveAnchor(T, anchor, { minScore = 0.6, minMargin = 0.15, minDistinctiveLen = 20 } = {}) {
+export function resolveAnchor(T, anchor, { minScore = 0.6, minMargin = 0.15, minDistinctiveLen = 20, occurrence } = {}) {
   const Q = anchor?.quote;
   if (!Q) return { status: 'not_found' };
   const hits = []; let i = -1;
@@ -92,16 +107,31 @@ export function resolveAnchor(T, anchor, { minScore = 0.6, minMargin = 0.15, min
   if (!hits.length) return { status: 'not_found' };
   const scored = hits.map(h => ({
     index: h,
-    score: (endsMatch(anchor.before, T.slice(Math.max(0, h - anchor.before.length), h))
-          + startsMatch(anchor.after, T.slice(h + Q.length, h + Q.length + anchor.after.length))) / 2,
+    score: (endsMatch(anchor.before || '', T.slice(Math.max(0, h - (anchor.before?.length || 0)), h))
+          + startsMatch(anchor.after || '', T.slice(h + Q.length, h + Q.length + (anchor.after?.length || 0)))) / 2,
   })).sort((a, b) => b.score - a.score);
   const [best, runner] = scored;
   // A quote unique in the target and long enough to be distinctive is trusted
   // even where its surroundings differ (a page break that repeats a header).
   const distinctive = hits.length === 1 && Q.length >= minDistinctiveLen;
+  const resolvedNormally = (best.score >= minScore || distinctive) && (!runner || best.score - runner.score >= minMargin);
+  if (resolvedNormally) {
+    return { status: 'resolved', index: best.index, length: Q.length, candidates: hits.length };
+  }
+
+  const occ = occurrence !== undefined ? occurrence : anchor?.occurrence;
+  const words = wordOccurrences(T, Q), counted = words.length ? words : hits;
+  if (Number.isInteger(occ) && occ >= 0 && occ < counted.length) {
+    const target = scored.find(s => s.index === counted[occ]);
+    const contextLen = (anchor.before?.length || 0) + (anchor.after?.length || 0);
+    if (target && !(contextLen >= 10 && target.score < 0.2)) {
+      return { status: 'resolved', index: target.index, length: Q.length, candidates: hits.length };
+    }
+    return { status: 'ambiguous', reason: 'context mismatch at occurrence', candidates: hits.length };
+  }
+
   if (best.score < minScore && !distinctive) return { status: 'ambiguous', reason: 'low context confidence', candidates: hits.length };
-  if (runner && best.score - runner.score < minMargin) return { status: 'ambiguous', reason: 'tie between candidates', candidates: hits.length };
-  return { status: 'resolved', index: best.index, length: Q.length, candidates: hits.length };
+  return { status: 'ambiguous', reason: 'tie between candidates', candidates: hits.length };
 }
 
 /** Maps normalised [a, b) back to raw [start, end) through `map`. */
@@ -112,9 +142,23 @@ export function toRaw(map, a, b) {
 /** Places a passage chosen in a rendered original back onto the extracted
  *  pages. Exactly one page must resolve; anything else is refused.
  *  pages: [{page, text}] → {page, start, end} | {status, reason} */
-export function locateOnPages(anchor, pages) {
+export function locateOnPages(anchor, pages, opts = {}) {
+  const pageHint = opts?.pageHint ?? anchor?.pageHint;
+  const occurrence = opts?.occurrence ?? anchor?.occurrence;
+
+  if (pageHint != null) {
+    const hinted = pages.find(p => p.page === pageHint);
+    if (hinted) {
+      const map = normalizeWithMap(hinted.text);
+      const r = resolveAnchor(map.text, anchor, { occurrence });
+      if (r.status === 'resolved') return { status: 'resolved', page: hinted.page, ...toRaw(map, r.index, r.index + r.length) };
+      if (r.status === 'ambiguous') return { status: 'ambiguous', reason: r.reason };
+    }
+  }
+
   const found = [];
   for (const p of pages) {
+    if (pageHint != null && p.page === pageHint) continue;
     const map = normalizeWithMap(p.text);
     const r = resolveAnchor(map.text, anchor);
     if (r.status === 'resolved') found.push({ page: p.page, ...toRaw(map, r.index, r.index + r.length) });

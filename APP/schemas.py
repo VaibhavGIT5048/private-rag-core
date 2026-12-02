@@ -126,6 +126,11 @@ class UpgradeFeedbackRequest(BaseModel):
         return self
 
 
+class CancelRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    client_question_id: str = Field(pattern=r"^[A-Za-z0-9_-]{8,64}$")
+
+
 class QueryRequest(BaseModel):
     document_id: str = Field(max_length=64)
     question: str = Field(min_length=1, max_length=4000)
@@ -139,6 +144,8 @@ class QueryRequest(BaseModel):
     # The conversation this question belongs to (the workspace's "<space>:<desk>"): its turn is saved there, and
     # the question is read in that conversation's context. The server is the only writer of chat history.
     conversation_id: str | None = Field(default=None, pattern=CONVERSATION_ID_PATTERN)
+    # How to answer (Epic 04 T4.1.6.10). "auto" lets Citely decide; the person can ask for the other way.
+    mode: Literal["auto", "passages", "whole_document"] = "auto"
 
 
 class QueryResponse(BaseModel):
@@ -148,6 +155,8 @@ class QueryResponse(BaseModel):
     sources: list[SourceChunk] = Field(default_factory=list)
     model: str
     collection_name: str
+    # How it was answered: passages, multi_part, overview, whole_document or combined.
+    strategy: str = "passages"
 
 
 # --------------------------------------------------------------------------- #
@@ -285,6 +294,7 @@ class DocumentSummary(BaseModel):
 
 
 class ChatTurnSummary(BaseModel):
+    strategy: str = ""
     id: str
     client_question_id: str | None = None
     question: str
@@ -354,9 +364,26 @@ class StateWriteResult(BaseModel):
     updated: str
 
 
+class OcrWord(BaseModel):
+    """One word of a scanned page: where it is (x, y, width, height as fractions of the page) and its span in the page text."""
+    text: str
+    box: list[float]
+    start: int
+    end: int
+
+
+class PageAttachment(BaseModel):
+    """A page that came from a file embedded in the PDF (T4.1.6.1): which file, and which of its pages."""
+    name: str
+    page: int
+    pages: int
+
+
 class DocumentPage(BaseModel):
     page: int
     text: str
+    ocr_words: list[OcrWord] | None = None
+    attachment: PageAttachment | None = None
     # Empty for documents ingested before page text was stored: their offsets
     # cannot be trusted, so citations against them must degrade honestly.
     extraction_version: str = ""

@@ -6,7 +6,8 @@ import {ME, Role} from './org-mock';
  *  route, and it records every request (`calls`) and every frame the page sent over the socket (`frames`). */
 
 export type Msg = {id: string; seq: number; body: string; author_id: string | null; author_name: string; created_at: string; reply_to: string | null; kind: 'user' | 'citely';
-  greeting?: string | null; sources?: any[]; cache_hit?: boolean; error_code?: string | null};
+  greeting?: string | null; sources?: any[]; cache_hit?: boolean; error_code?: string | null; client_message_id?: string | null;
+  reactions?: {emoji: string; user_id: string}[]};
 export type Answer = {body: string; sources?: any[]; error_code?: string | null};
 export type LiveOptions = {
   org?: string; doc?: string; role?: Role;
@@ -15,6 +16,12 @@ export type LiveOptions = {
   answerMs?: number; answer?: (question: string) => Answer;
   pages?: {page: number; text: string; extraction_version: string}[];
   ticketFails?: number;
+  /** Holds the POST reply this long after the live copy is pushed, so the socket echo reaches the page first. */
+  postReplyMs?: number;
+  /** Saved profile avatars by member id, sent in hello like the server's member cards. */
+  avatars?: Record<string, any>;
+  /** Tickets start with this (default 'tk-'): the local preview tells two files' sockets apart by it. */
+  ticketPrefix?: string;
 };
 
 export const PAGE1 = 'Reversible processes pass through equilibrium states.\nIrreversible processes generate entropy; free expansion is the standard example.';
@@ -77,7 +84,7 @@ export async function liveApi(page: Page, opts: LiveOptions = {}) {
       const prior = clientIds.get(body.client_message_id);
       if (prior) return answer(200, prior);
       if (typeof body.body !== 'string' || !body.body.trim() || body.body.length > 4000) return answer(422, {detail: 'Message is empty or too long.'});
-      const msg = userMsg(nextSeq++, ME.id, body.body, {created_at: iso()});
+      const msg = userMsg(nextSeq++, ME.id, body.body, {created_at: iso(), client_message_id: body.client_message_id});
       messages.push(msg); clientIds.set(body.client_message_id, msg);
       pushChat({t: 'message', message: msg});
       if (/(^|[^\w@])@citely(?![\w@])/i.test(body.body)) {
@@ -89,7 +96,17 @@ export async function liveApi(page: Page, opts: LiveOptions = {}) {
           messages.push(reply); pushChat({t: 'message', message: reply});
         }, opts.answerMs ?? 150);
       }
+      if (opts.postReplyMs) await new Promise(r => setTimeout(r, opts.postReplyMs));
       return answer(201, msg);
+    }
+    if ((m = new RegExp(`^${chatPath}/messages/([^/]+)/reactions/([^/]+)$`).exec(path)) && (method === 'PUT' || method === 'DELETE')) {   // #72
+      if (!speaks) return notFound();
+      const msg = messages.find(x => x.id === m![1]); if (!msg) return notFound();
+      if (!['thumbs_up', 'heart', 'party', 'joy', 'fire', 'clap'].includes(m[2])) return answer(422, {detail: 'That reaction is not available.'});
+      const rest = (msg.reactions || []).filter(r => !(r.emoji === m![2] && r.user_id === ME.id));
+      msg.reactions = method === 'PUT' ? [...rest, {emoji: m[2], user_id: ME.id}] : rest;
+      pushChat({t: 'reactions', message_id: msg.id, reactions: msg.reactions});
+      return answer(200, {message_id: msg.id, reactions: msg.reactions});
     }
     if ((m = new RegExp(`^${chatPath}/messages/([^/]+)/retry$`).exec(path)) && method === 'POST') {
       if (!speaks) return notFound();
@@ -104,7 +121,7 @@ export async function liveApi(page: Page, opts: LiveOptions = {}) {
     }
     if (path === `${base}/documents/${docId}/live-ticket` && method === 'POST') {
       if (ticketFails > 0) { ticketFails--; return answer(503, {detail: 'Live updates unavailable'}); }
-      const ticket = 'tk-' + (++ticketN); tickets.add(ticket);
+      const ticket = (opts.ticketPrefix ?? 'tk-') + (++ticketN); tickets.add(ticket);
       return answer(200, {ticket, expires_in: 30});
     }
     if (path === `${base}/documents/${docId}/notes` && method === 'GET') { if (!speaks) return notFound(); return answer(200, {notes}); }
@@ -134,9 +151,11 @@ export async function liveApi(page: Page, opts: LiveOptions = {}) {
       const prior = hlIds.get(body.client_id); if (prior) return answer(200, prior);
       const p = pages.find(x => x.page === body.page_number);
       if (!p || p.extraction_version !== body.extraction_version) return answer(409, {detail: 'The document extraction changed. Reload the page before highlighting.'});
-      if (p.text.slice(body.page_char_start, body.page_char_end) !== body.quote) return answer(422, {detail: 'Highlight range and quote must match the exact page text (UTF-16 offsets).'});
+      // Like the server: a cell or slide highlight carries its anchor and no offsets; a text highlight carries offsets and no anchor.
+      if (body.anchor) { const at = body.anchor.format === 'xlsx' ? body.anchor.sheet_index : body.anchor.slide_index; if (body.page_number !== at + 1 || body.page_char_start != null) return answer(422, {detail: 'page_number must be the anchor\'s sheet or slide position + 1'}); }
+      else if (p.text.slice(body.page_char_start, body.page_char_end) !== body.quote) return answer(422, {detail: 'Highlight range and quote must match the exact page text (UTF-16 offsets).'});
       const h = {id: 'h' + nextHighlight++, document_id: docId, author_id: ME.id, author_name: who[ME.id], created_at: iso(), page_number: body.page_number, quote: body.quote,
-        page_char_start: body.page_char_start, page_char_end: body.page_char_end, extraction_version: body.extraction_version};
+        ...(body.anchor ? {anchor: body.anchor} : {page_char_start: body.page_char_start, page_char_end: body.page_char_end}), extraction_version: body.extraction_version};
       highlights.push(h); hlIds.set(body.client_id, h); push({t: 'highlight', highlight: h});
       return answer(201, h);
     }
@@ -174,7 +193,7 @@ export async function liveApi(page: Page, opts: LiveOptions = {}) {
         if (hooks.refuseUpgrade > 0) { hooks.refuseUpgrade--; return ws.close({code: 4403}); }
         authed = true; sockets.push(entry);
         const hello = () => {
-          const members = [{id: ME.id, name: who[ME.id]}, {id: 'u-asha', name: who['u-asha']}, {id: 'u-priya', name: who['u-priya']}, {id: 'u-arjun', name: who['u-arjun']}];
+          const members = [ME.id, 'u-asha', 'u-priya', 'u-arjun'].map(id => ({id, name: who[id], avatar: opts.avatars?.[id] ?? null}));
           send({t: 'hello', you: {id: ME.id, name: who[ME.id], role}, members, presence: [{id: ME.id}, {id: 'u-asha'}],
             ...(speaks ? {head: messages.at(-1)?.seq ?? 0, limits: {message_chars: 4000, typing_ms: 5000}} : {})});
           if (hooks.closeAfterHello) { const code = hooks.closeAfterHello; hooks.closeAfterHello = 0; setTimeout(() => entry.close(code), 50); }

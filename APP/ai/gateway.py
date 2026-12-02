@@ -42,10 +42,11 @@ class Refused(Exception):
     """A paid call that may not go out. `key` is a limit key from db.LedgerLimitReached, or one of workspace_closed,
     workspace_suspended, workspace_provisioning, workspace_unknown, expired, in_progress, replay, policy."""
 
-    def __init__(self, key: str, detail: str = "", *, retry_after_seconds: int = 0, used: int = 0, limit: int = 0, public_detail: str | None = None):
+    def __init__(self, key: str, detail: str = "", *, retry_after_seconds: int = 0, used: int = 0, limit: int = 0, public_detail: str | None = None,
+                 resets_at: datetime | None = None):
         super().__init__(detail or key)
         self.key, self.retry_after_seconds, self.used, self.limit = key, retry_after_seconds, used, limit
-        self.public_detail = public_detail
+        self.public_detail, self.resets_at = public_detail, resets_at
 
 
 def policy_check(ctx: Context, feature: str, model) -> None:
@@ -124,16 +125,17 @@ def call(ctx: Context, feature: str, *, model: str | None = None, units: int = 1
                                   min_credits=None if min_points is None else (min_points if charged else 0),
                                   document_ids=ctx.document_ids, pool_limits=allowance.pool_limits(feature) if site_limited else None)
     except db.LedgerLimitReached as full:
-        reset = allowance.CREDIT_RESET.get(full.key, "day_reset")
+        # The ledger says when the limit that refused frees up (the five hours, the week, the day); else the day ends it.
+        resets_at = full.resets_at or (None if full.retry_after_seconds or full.key == "concurrent" else allowance.windows(now)["day_reset"])
         wait = full.retry_after_seconds or (CONCURRENT_RETRY_SECONDS if full.key == "concurrent"
-                                            else math.ceil((allowance.windows(now)[reset] - now).total_seconds()))
+                                            else max(1, math.ceil((resets_at - now).total_seconds())))
         public_detail = None
         if full.pool_scope:
             from APP.accounts.usage import MESSAGES
 
             public_detail = MESSAGES[(feature, full.pool_scope)]
         raise Refused(full.key, str(full), retry_after_seconds=wait, used=full.used, limit=full.limit,
-                      public_detail=public_detail) from full
+                      public_detail=public_detail, resets_at=resets_at) from full
 
     if entry["pool_warning"]:
         from APP.accounts.usage import report_budget_warning

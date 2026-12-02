@@ -23,7 +23,7 @@ const CITATIONS = [
 ];
 
 async function setup(page: Page) {
-  const state: any = {viewerRequests: 0, workerRequests: 0, errors: [] as string[]};
+  const state: any = {viewerRequests: 0, workerRequests: 0, errors: [] as string[], posted: [] as any[], ocr: null as any};
   page.on('request', r => { if (/\/viewers\/pdf\.js/.test(r.url())) state.viewerRequests++; if (/pdf\.worker/.test(r.url())) state.workerRequests++; });
   page.on('pageerror', e => state.errors.push(e.message));
   page.on('console', m => { if (m.type() === 'error') state.errors.push(m.text()); });
@@ -47,7 +47,7 @@ async function setup(page: Page) {
     if (p === '/documents') return json([{id: 'doc1', filename: 'Report.pdf', pages: 3, ingested_at: '2026-10-01', has_original: true, original_compatible: true},
                                          {id: 'doc9', filename: 'Notes.txt', pages: 1, ingested_at: '2026-10-01', has_original: true, original_compatible: true}]);
     if (docId === 'doc1' && p.endsWith('/file')) return route.fulfill({status: 200, contentType: 'application/pdf', body: PDF});
-    if (p.endsWith('/pages')) return json(docId === 'doc1' ? PAGES.map((text, i) => ({page: i + 1, text, extraction_version: 'v1'})) : [{page: 1, text: 'Plain notes text.', extraction_version: 'v1'}]);
+    if (p.endsWith('/pages')) return json(docId === 'doc1' ? PAGES.map((text, i) => ({page: i + 1, text, extraction_version: 'v1', ...(i === 2 && state.ocr ? {ocr_words: state.ocr} : {})})) : [{page: 1, text: 'Plain notes text.', extraction_version: 'v1'}]);
     if (p.endsWith('/turns')) return json([]);   // a conversation's turns: none yet
     if (p.endsWith('/history')) return json(docId === 'doc1' ? [{id: 't1', question: 'Where?', answer: 'Here.', sources: CITATIONS, created_at: '2026-10-01T00:00:00Z'}] : []);
     if (p.startsWith('/state/catalog')) {
@@ -56,9 +56,13 @@ async function setup(page: Page) {
         {id: 'doc1', name: 'Report.pdf', status: 'Ready', folder: null, pages: 3}, {id: 'doc9', name: 'Notes.txt', status: 'Ready', folder: null, pages: 1}]}]}]}, revision: 1});
     }
     if (p.startsWith('/state/')) return json(m === 'PUT' ? {revision: 1, updated: 'now'} : {value: null, revision: 0});
-    if (p.endsWith('/annotations')) return json([]);
+    if (p.endsWith('/annotations')) {
+      if (m === 'POST') { const a = {...req.postDataJSON(), id: 'h' + (state.posted.length + 1), conversation_id: 'x', created_at: 'n', updated_at: 'n'}; state.posted.push(a); return json(a, 201); }
+      return json([]);
+    }
     if (p.endsWith('/notes/versions')) return json([]);
     if (p.endsWith('/notes')) return json({conversation_id: 'x', workspace_id: 'org', content: '', revision: 0});
+    if (p.endsWith('/outline')) return json({sections: [], attachments: []});   // Epic 04 T4.1.6.1, as the backend answers
     return json({detail: 'unexpected ' + p}, 404);
   });
   return state;
@@ -152,6 +156,59 @@ test('the page itself never scrolls: only the document pane does, and the top ba
   }
   // The app's frame starts at the very top of the window, so nothing of its top bar is cut off.
   expect(await page.evaluate(() => Math.round(document.querySelector('.dx-shell')!.getBoundingClientRect().top))).toBe(0);
+});
+
+// UI/UX Phase 1, Issue 19 (#39): the redraw that follows a page click must not put the old scroll position back.
+test('the page arrows move the document page by page and back', async ({page}) => {
+  await setup(page);
+  await page.goto('studio.html?desk=doc1&space=org');
+  const pages = page.locator('.original-pdf [data-page]');
+  await expect(pages).toHaveCount(PAGES.length);
+  const offset = (n: number) => page.evaluate(n => {const v = document.querySelector('#paper-viewport')!, p = document.querySelectorAll('.original-pdf [data-page]')[n - 1]; return Math.round(p.getBoundingClientRect().top - v.getBoundingClientRect().top);}, n);
+  const atTop = async (n: number) => {
+    await expect(page.locator('.page-control span')).toHaveText(new RegExp(`^${n}\\s*/\\s*${PAGES.length}$`));
+    // the page is at the top of the pane, or the pane is scrolled as far as it goes
+    await expect.poll(async () => {const end = await page.evaluate(() => {const v = document.querySelector('#paper-viewport')!; return v.scrollTop >= v.scrollHeight - v.clientHeight - 2;}); return end || Math.abs(await offset(n)) <= 4;}).toBe(true);
+  };
+  await page.setViewportSize({width: 1440, height: 520});   // short pane: each page click has somewhere to scroll to
+  for (const n of [2, 3]) { await page.locator('.page-control button[data-page="1"]').click(); await atTop(n); }
+  for (const n of [2, 1]) { await page.locator('.page-control button[data-page="-1"]').click(); await atTop(n); }
+});
+
+// Owner, 2026-12-02: the page number follows the scroll, as in Acrobat: scrolling the original to a page shows that page's number.
+test('the page number follows the scroll, down and back up', async ({page}) => {
+  await setup(page);
+  await page.goto('studio.html?desk=doc1&space=org');
+  await expect(page.locator('.original-pdf [data-page]')).toHaveCount(PAGES.length);
+  await page.setViewportSize({width: 1440, height: 520});
+  const scrollTo = (n: number) => page.evaluate(n => {const v = document.querySelector('#paper-viewport')!, p = document.querySelectorAll('.original-pdf [data-page]')[n - 1] as HTMLElement;
+    v.scrollTop += p.getBoundingClientRect().top - v.getBoundingClientRect().top + 20;}, n);
+  for (const n of [2, 3, 1]) {
+    await scrollTo(n);
+    await expect(page.locator('.page-control span')).toHaveText(new RegExp(`^${n}\\s*/\\s*${PAGES.length}$`));
+  }
+  await page.locator('.page-control button[data-page="1"]').click();                 // the arrows still work from where the scroll left it
+  await expect(page.locator('.page-control span')).toHaveText(new RegExp(`^2\\s*/\\s*${PAGES.length}$`));
+});
+
+// Owner, 2026-12-02: a highlight dragged to the bottom edge of the pane must not race to the last page. The browser scrolls a
+// selection that reaches the edge, about a page per second; with the highlighter on it is held to a reading pace.
+test('holding a highlight drag at the bottom edge does not race through the document', async ({page}) => {
+  await setup(page);
+  await page.goto('studio.html?desk=doc1&space=org');
+  await expect(viewer(page).locator('section.pdf-page').nth(0).locator('.pdf-text')).toContainText('Enterprise');
+  await page.setViewportSize({width: 1440, height: 620});
+  await tools(page); await page.locator('#highlight-tool').click();
+  const word = viewer(page).locator('section.pdf-page').nth(0).locator('.pdf-text span', {hasText: 'Enterprise'}).first();
+  const w = (await word.boundingBox())!, vp = (await page.locator('#paper-viewport').boundingBox())!;
+  const top = () => page.evaluate(() => document.querySelector('#paper-viewport')!.scrollTop);
+  const before = await top();
+  await page.mouse.move(w.x + 2, w.y + w.height / 2); await page.mouse.down();
+  await page.mouse.move(w.x + 40, vp.y + vp.height - 3, {steps: 8});
+  await page.waitForTimeout(1500);
+  const moved = await top() - before;
+  await page.mouse.up();
+  expect(moved).toBeLessThan(400);
 });
 
 test('the document keeps its place when the workspace redraws', async ({page}) => {
@@ -249,4 +306,126 @@ test('a zoom saved with the document applies when it is opened again', async ({p
   await page.evaluate(() => (window as any).render());                                 // the desk is redrawn around the kept viewer
   await expect.poll(async () => (await width()) / at100).toBeGreaterThan(1.35);
   expect(await page.evaluate(() => document.querySelector('.zoom-control output')!.textContent)).toBe('150%');
+});
+
+// UI/UX Phase 1, Issue 14 (#30-#32), decisions 17 and 18.
+const pageBox = (page: Page, n: number) => viewer(page).locator(`section.pdf-page[data-page="${n}"]`).boundingBox();
+const tools = async (page: Page) => { if (await page.locator('#dx-pop-tools').isHidden()) await page.locator('[data-dx-pop="tools"]').click(); };   // the menu stays open after a layout choice
+
+test('Landscape page turns the pages sideways and Portrait turns them back', async ({page}) => {
+  const state = await setup(page);
+  await open(page, state);
+  const before = (await pageBox(page, 1))!;
+  expect(before.height).toBeGreaterThan(before.width);
+  await tools(page); await page.locator('[data-layout="landscape"]').click();
+  await expect.poll(async () => { const b = (await pageBox(page, 1))!; return b.width > b.height; }).toBe(true);
+  await tools(page); await page.locator('[data-layout="portrait"]').click();
+  await expect.poll(async () => { const b = (await pageBox(page, 1))!; return b.height > b.width; }).toBe(true);
+});
+
+test('the highlighter saves a single character', async ({page}) => {
+  const state = await setup(page);
+  await open(page, state);
+  await expect(viewer(page).locator('section.pdf-page').nth(0).locator('.pdf-text')).toContainText('Enterprise');
+  await tools(page); await page.locator('#highlight-tool').click();
+  await page.evaluate(() => {
+    const layer = document.querySelector('.original-pdf section.pdf-page[data-page="1"] .pdf-text')!;
+    const walker = document.createTreeWalker(layer, NodeFilter.SHOW_TEXT);
+    let node: Node | null; while ((node = walker.nextNode()) && !(node.nodeValue || '').includes('Enterprise'));
+    const at = node!.nodeValue!.indexOf('Enterprise'), range = document.createRange();
+    range.setStart(node!, at); range.setEnd(node!, at + 1);
+    const sel = getSelection()!; sel.removeAllRanges(); sel.addRange(range);
+    document.querySelector('#paper')!.dispatchEvent(new Event('pointerup', {bubbles: true}));
+  });
+  await expect.poll(() => state.posted.length).toBe(1);
+  expect(state.posted[0].quote).toBe('E');
+  expect(state.posted[0].page_number).toBe(1);
+});
+
+test('a scanned page gets a selectable OCR text layer, and the highlighter marks an area on it', async ({page}) => {
+  const state = await setup(page);
+  state.ocr = [{text: 'Revenue', box: [0.1, 0.2, 0.2, 0.05], start: 0, end: 7}, {text: '10', box: [0.32, 0.2, 0.05, 0.05], start: 8, end: 10}];
+  await open(page, state);
+  await page.locator('.page-control button[data-page="1"]').click();
+  await page.locator('.page-control button[data-page="1"]').click();
+  const scan = viewer(page).locator('section.pdf-page[data-page="3"]');
+  await expect(scan.locator('.ocr-text')).toContainText('Revenue');
+  await tools(page); await page.locator('#highlight-tool').click();
+  const b = (await scan.boundingBox())!;
+  await page.mouse.move(b.x + b.width * 0.55, b.y + b.height * 0.5);
+  await page.mouse.down();
+  await page.mouse.move(b.x + b.width * 0.8, b.y + b.height * 0.7, {steps: 8});
+  await page.mouse.up();
+  await expect.poll(() => state.posted.length).toBe(1);
+  const saved = state.posted[0];
+  expect(saved.page_number).toBe(3);
+  expect(saved.bounding_boxes).toHaveLength(1);
+  const box = saved.bounding_boxes[0];
+  expect(box.page_number).toBe(3);
+  expect(Math.abs(box.x - 0.55)).toBeLessThan(0.03); expect(Math.abs(box.width - 0.25)).toBeLessThan(0.03);
+  await expect(scan.locator('.pdf-region.permanent-mark')).toHaveCount(1);
+});
+
+// Found on the owner's real scanned invoice (2026-12-02): a saved highlight on a PDF was stored and listed, but drawn with a fully
+// transparent background (".original-pdf .textLayer mark" beat the highlight colour), so it looked as if nothing had happened.
+const SAVED = 'rgba(255, 213, 0, 0.28)';
+
+test('a highlight saved on a PDF page with real text is drawn in the highlight colour', async ({page}) => {
+  const state = await setup(page);
+  await open(page, state);
+  await expect(viewer(page).locator('section.pdf-page').nth(0).locator('.pdf-text')).toContainText('Enterprise');
+  await tools(page); await page.locator('#highlight-tool').click();
+  await page.evaluate(() => {
+    const layer = document.querySelector('.original-pdf section.pdf-page[data-page="1"] .pdf-text')!;
+    const walker = document.createTreeWalker(layer, NodeFilter.SHOW_TEXT);
+    let node: Node | null; while ((node = walker.nextNode()) && !(node.nodeValue || '').includes('Enterprise'));
+    const at = node!.nodeValue!.indexOf('Enterprise'), range = document.createRange();
+    range.setStart(node!, at); range.setEnd(node!, at + 'Enterprise'.length);
+    const sel = getSelection()!; sel.removeAllRanges(); sel.addRange(range);
+    document.querySelector('#paper')!.dispatchEvent(new Event('pointerup', {bubbles: true}));
+  });
+  await expect.poll(() => state.posted.length).toBe(1);
+  const mark = viewer(page).locator('mark.permanent-mark').first();
+  await expect(mark).toBeVisible();
+  await expect(mark).toHaveCSS('background-color', SAVED);
+});
+
+test('a saved-highlight mark inside the OCR text of a scanned page is drawn in the highlight colour, a cited one is not', async ({page}) => {
+  const state = await setup(page);
+  state.ocr = [{text: 'Revenue', box: [0.1, 0.2, 0.2, 0.05], start: 0, end: 7}, {text: '10', box: [0.32, 0.2, 0.05, 0.05], start: 8, end: 10}];
+  await open(page, state);
+  await page.locator('.page-control button[data-page="1"]').click();
+  await page.locator('.page-control button[data-page="1"]').click();
+  const scan = viewer(page).locator('section.pdf-page[data-page="3"]');
+  await expect(scan.locator('.ocr-text')).toContainText('Revenue');
+  // The viewer wraps saved text in <mark class="permanent-mark"> and a cited passage in <mark class="citation-range">.
+  const colours = await page.evaluate(() => {
+    const layer = document.querySelector('.original-pdf section.pdf-page[data-page="3"] .ocr-text')!;
+    const make = (cls: string) => { const m = document.createElement('mark'); m.className = cls; m.textContent = 'x'; layer.appendChild(m); return getComputedStyle(m).backgroundColor; };
+    return {saved: make('permanent-mark'), cited: make('citation-range')};
+  });
+  expect(colours.saved).toBe(SAVED);
+  expect(colours.cited).toBe('rgba(0, 0, 0, 0)');             // a citation is shown by its flash, not by a lasting colour
+});
+
+// Found on the owner's scanned invoice (2026-12-02): a highlight or a cited passage covered only 65 to 80 percent of each scanned word,
+// because the invisible text kept its natural width instead of being stretched to the word's box.
+test('the text of a scanned word is as wide as the word itself, so a highlight covers all of it', async ({page}) => {
+  const state = await setup(page);
+  state.ocr = [{text: 'Revenue', box: [0.1, 0.2, 0.2, 0.05], start: 0, end: 7}, {text: '10', box: [0.32, 0.2, 0.05, 0.05], start: 8, end: 10}];
+  await open(page, state);
+  await page.locator('.page-control button[data-page="1"]').click();
+  await page.locator('.page-control button[data-page="1"]').click();
+  const scan = viewer(page).locator('section.pdf-page[data-page="3"]');
+  await expect(scan.locator('.ocr-text')).toContainText('Revenue');
+  const fits = await page.evaluate(() => {
+    const section = document.querySelector('.original-pdf section.pdf-page[data-page="3"]') as HTMLElement, page = section.getBoundingClientRect();
+    const wanted = [['Revenue', 0.2], ['10', 0.05]] as const;
+    return wanted.map(([text, share]) => {
+      const span = [...section.querySelectorAll('.ocr-text span')].find(s => s.textContent === text)!;
+      const range = document.createRange(); range.selectNodeContents(span);
+      return {text, textShare: range.getBoundingClientRect().width / page.width, wanted: share};
+    });
+  });
+  for (const f of fits) expect(Math.abs(f.textShare - f.wanted) / f.wanted, JSON.stringify(f)).toBeLessThan(0.06);
 });

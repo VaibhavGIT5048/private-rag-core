@@ -7,11 +7,12 @@ test('the Citations page has no buttons for other pages, in the personal workspa
   await orgApi(page, {orgs: [studyGroup('owner')]});
   await page.goto('studio.html?space=org');
   await page.locator('[data-view="citations"]').click();
-  await expect(page.locator('.soon-card')).toBeVisible();
+  await expect(page.locator('.cites-empty')).toBeVisible();                     // the saved-citations workspace (decision 1)
   await expect(page.locator('main [data-new-folder], main [data-new-collection], main [data-upload], main [data-org-upload]')).toHaveCount(0);
   await page.goto('studio.html?space=org&org=org-sg');
   await page.locator('[data-org-tab="citations"]').click();
-  await expect(page.locator('.soon-card')).toBeVisible();
+  await expect(page.locator('.cites, .cites-empty').first()).toBeVisible();         // #66: the organization has the page too
+  await expect(page.locator('.soon-card')).toHaveCount(0);
   await expect(page.locator('main [data-new-folder], main [data-new-collection], main [data-upload], main [data-org-upload]')).toHaveCount(0);
 });
 
@@ -33,7 +34,7 @@ test.describe('cards lift on hover once they have arrived', () => {
   test('avatar tiles', async ({page}) => {
     await signedIn(page); await mockApi(page);
     await page.goto('studio.html?space=org');
-    await page.locator('[data-view="settings"]').click();
+    await page.locator('[data-menu="avatar"]').first().click();await page.locator('[data-view="settings"]').first().click();
     const tile = page.locator('.av-tile').first(); await tile.waitFor(); await page.waitForTimeout(900);
     await tile.hover(); await expect.poll(() => lift(tile)).toBeLessThan(-1);
   });

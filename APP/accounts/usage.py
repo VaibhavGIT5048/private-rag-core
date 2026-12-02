@@ -29,7 +29,7 @@ import re
 import threading
 import time
 import zipfile
-from datetime import datetime
+from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 import structlog
@@ -152,11 +152,12 @@ MESSAGES = {
     (UPLOAD, "account_daily"): "You've used today's {limit} document uploads. They reset tomorrow.",
     (QUESTION, "account_daily"): "You've used today's {limit} questions. They reset tomorrow.",
     (UPLOAD, "account"): "You've used all {limit} document uploads in this demo. Thank you for trying Citely!",
-    (UPLOAD, "daily"): "The live demo has reached today's upload limit. Please try again tomorrow, or explore the guided demo.",
-    (UPLOAD, "share"): "You've used your share of today's live demo uploads, so everyone gets a turn. Please try again tomorrow.",
-    (QUESTION, "share"): "You've used your share of today's live demo questions, so everyone gets a turn. Please try again tomorrow.",
+    # No "tomorrow": the demo's day ends at midnight in QUOTA_TIMEZONE, which is not the reader's. The refusal adds the exact wait.
+    (UPLOAD, "daily"): "The live demo has reached today's upload limit. Meanwhile, explore the guided demo.",
+    (UPLOAD, "share"): "You've used your share of today's live demo uploads, so everyone gets a turn.",
+    (QUESTION, "share"): "You've used your share of today's live demo questions, so everyone gets a turn.",
     (QUESTION, "account"): "You've used all {limit} questions in this demo. Thank you for trying Citely!",
-    (QUESTION, "daily"): "The live demo has reached today's question limit. Please try again tomorrow, or explore the guided demo.",
+    (QUESTION, "daily"): "The live demo has reached today's question limit. Meanwhile, explore the guided demo.",
 }
 
 
@@ -210,7 +211,8 @@ def snapshot(user) -> dict:
     if values[short_key] == entitlements.KEYS[short_key].max:
         return {"limited": False, "storage": storage}
     windows = allowance.windows()
-    short_window = db.ledger_balance(workspace, windows["five_hour_start"])
+    block = allowance.five_hours(workspace, datetime.now(timezone.utc))
+    short_window = db.ledger_balance(workspace, block[0]) if block else {"units": 0, "credits": 0}
     week = db.ledger_balance(workspace, windows["week_start"])
     held = db.workspace_holdings(workspace)["documents"]
     uploads = db.ledger_balance(workspace, windows["day_start"], feature=UPLOAD)["units"]
@@ -246,7 +248,14 @@ def page_count(raw: bytes, filename: str) -> int | None:
     try:
         if name.endswith(".pdf"):
             from pypdf import PdfReader
-            return len(PdfReader(io.BytesIO(raw)).pages)
+            reader = PdfReader(io.BytesIO(raw))
+            own = len(reader.pages)
+            if "/EmbeddedFiles" not in (reader.trailer["/Root"].get("/Names") or {}):
+                return own
+            # Embedded files are read at upload (T4.1.6.1), so their pages count here, before anything is paid for. Opening them
+            # means decompressing an untrusted person's streams, so that happens in the memory-capped parse child, never here.
+            from APP.parsers import isolation
+            return own + isolation.run("APP.parsers.attachments:pages", raw)
         if name.endswith((".pptx", ".xlsx", ".docx")):
             with zipfile.ZipFile(io.BytesIO(raw)) as archive:
                 names = archive.namelist()

@@ -1,6 +1,7 @@
 """The allowance a workspace may spend right now (Epic 03, story 3.2, T3.2.3; docs/EPIC3-3.2-PLAN.md section 9).
 
-Questions are metered in credit points (100 = one average question) over a fixed five-hour window and a calendar week; uploads have an optional
+Questions are metered in credit points (100 = one average question) over five hours that start at the workspace's first question
+(owner's decision, 2026-12-01; db._credit_block) and a calendar week; uploads have an optional
 per-day count. This module turns a workspace's entitlements into the limits `db.ledger_reserve` checks, and computes the windows
 in ONE timezone (QUOTA_TIMEZONE, as the old counter did) so no meter runs on another clock. It reads entitlements on every call
 (nothing is cached), so a plan change or an override applies to the very next request."""
@@ -14,25 +15,19 @@ from APP import db
 from APP.accounts import entitlements
 
 UTC = timezone.utc
-FIVE_HOUR_PERIOD = timedelta(hours=5)
-FIVE_HOUR_ANCHOR = datetime(1970, 1, 1, tzinfo=UTC)
+FIVE_HOUR_PERIOD = db.CREDIT_BLOCK              # starts at a workspace's first question (db._credit_block), not on a shared clock
 FIVE_HOUR_CREDIT_LIMIT = "credits_per_5_hours"
 # Preserve the persisted key for existing plans, overrides and rollback.
 SHORT_CREDIT_PLAN_KEY = "credits_per_day"
 CREDIT_RESET = {FIVE_HOUR_CREDIT_LIMIT: "five_hour_reset", "credits_per_week": "week_reset"}
 LEGACY_QUESTION_POINTS = 100
 MAX_UNANSWERED_REFUNDS = 5
-SITE_DAILY_LIMITS = {"question": 1000, "upload": 10}
+SITE_DAILY_LIMITS = {"question": 20_000, "upload": 10}     # owner, 2026-12-01: 20,000 points a day for everyone, 10,000 for one
 
 
 def pool_limits(feature: str) -> tuple[int, int] | None:
     from APP.accounts.usage import ACCOUNT_DAY_SHARE_PERCENT
 
-    if feature == "question":
-        from APP.ai import azure_cost
-
-        if azure_cost.configured() is not None:
-            return 4000, 800
     limit = SITE_DAILY_LIMITS.get(feature)
     return None if limit is None else (limit, max(1, limit * ACCOUNT_DAY_SHARE_PERCENT // 100))
 
@@ -46,11 +41,7 @@ def zone() -> ZoneInfo:
 
 
 def windows(now: datetime | None = None) -> dict:
-    """Return the fixed credit block and the local calendar day and week as UTC instants.
-
-    Five-hour blocks use one UTC anchor for all workspaces. The calendar day
-    still controls daily budgets and other daily limits.
-    """
+    """The local calendar day and week as UTC instants. The five hours are each workspace's own: see five_hours()."""
     now = now or datetime.now(UTC)
     if now.tzinfo is None:
         raise ValueError("now must be timezone-aware")
@@ -62,10 +53,7 @@ def windows(now: datetime | None = None) -> dict:
     def midnight(d) -> datetime:                       # local midnight of a calendar date, as a UTC instant (daylight saving safe)
         return datetime(d.year, d.month, d.day, tzinfo=tz).astimezone(UTC)
 
-    block = (now - FIVE_HOUR_ANCHOR) // FIVE_HOUR_PERIOD
-    block_start = FIVE_HOUR_ANCHOR + block * FIVE_HOUR_PERIOD
     return {
-        "five_hour_start": block_start, "five_hour_reset": block_start + FIVE_HOUR_PERIOD,
         "day_start": midnight(day), "day_reset": midnight(day + timedelta(days=1)),
         "week_start": midnight(monday), "week_reset": midnight(monday + timedelta(days=7)),
     }
@@ -79,10 +67,11 @@ def limits_for(workspace_id: str, feature: str, now: datetime | None = None, *, 
     values, w = entitlements.effective(workspace_id), windows(now)
     # Organization members each spend from their own plan credit amount.
     each = db.workspace_kind(workspace_id) == "org"
-    out = [db.LedgerLimit(FIVE_HOUR_CREDIT_LIMIT, "credits", values[SHORT_CREDIT_PLAN_KEY], w["five_hour_start"], per_member=each),
-           db.LedgerLimit("credits_per_week", "credits", values["credits_per_week"], w["week_start"], per_member=each)]
+    out = [db.LedgerLimit(FIVE_HOUR_CREDIT_LIMIT, "credits", values[SHORT_CREDIT_PLAN_KEY], now, per_member=each, block=True),
+           db.LedgerLimit("credits_per_week", "credits", values["credits_per_week"], w["week_start"], per_member=each, resets=w["week_reset"])]
     if feature == "upload":
-        out.append(db.LedgerLimit("uploads_per_day", "units", values["uploads_per_day"], w["day_start"], "upload", per_member=each))
+        out.append(db.LedgerLimit("uploads_per_day", "units", values["uploads_per_day"], w["day_start"], "upload", per_member=each,
+                                  resets=w["day_reset"]))
     if rates and feature == "question":
         if each:
             out.append(db.LedgerLimit("concurrent", "concurrent", 1, now, "question", per_member=True))
@@ -93,7 +82,7 @@ def limits_for(workspace_id: str, feature: str, now: datetime | None = None, *, 
         if document_ids:
             # The entitlement does not name a window: per allowance day (docs/decisions.md, 2026-11-21, T3.2.5).
             out.append(db.LedgerLimit("questions_per_document", "units", values["questions_per_document"], w["day_start"], "question",
-                                      documents=tuple(document_ids), per_member=each))
+                                      documents=tuple(document_ids), per_member=each, resets=w["day_reset"]))
     return out
 
 
@@ -106,8 +95,14 @@ def _percent(used: int, limit) -> int | None:
     return None if limit is None else max(0, min(100, 100 * used // limit if limit else 100))
 
 
-def _utc(when: datetime) -> str:
-    return when.strftime("%Y-%m-%dT%H:%M:%SZ")
+def _utc(when: datetime | None) -> str | None:
+    return None if when is None else when.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def five_hours(workspace_id: str, now: datetime, user_id: str | None = None) -> tuple[datetime, datetime] | None:
+    """(start, reset) of the five hours running for a workspace (an organization: a member), or None if none is running."""
+    start = db.credit_block(workspace_id, now, user_id=user_id)
+    return None if start is None else (start, start + FIVE_HOUR_PERIOD)
 
 
 def snapshot(workspace_id: str, now: datetime | None = None, *, user_id: str | None = None) -> dict:
@@ -130,8 +125,17 @@ def snapshot(workspace_id: str, now: datetime | None = None, *, user_id: str | N
         for period, key in (("five_hour", SHORT_CREDIT_PLAN_KEY), ("week", "credits_per_week")):
             limit = _limit(values, key)
             capacity = None if limit is None else limit * seats
-            used = db.ledger_balance(workspace_id, w[f"{period}_start"], user_id=member_id)["credits"]
-            result[period] = {"used_percent": _percent(used, capacity), "resets_at": _utc(w[f"{period}_reset"])}
+            if period == "week":
+                used, resets = db.ledger_balance(workspace_id, w["week_start"], user_id=member_id)["credits"], w["week_reset"]
+            elif seats > 1 or (is_org and member_id is None):
+                # The organization's total: each member's own running five hours, added up. No single reset time.
+                used, resets = sum(db.ledger_balance(workspace_id, block[0], user_id=member)["credits"]
+                                   for member in db.ledger_recent_users(workspace_id, now - FIVE_HOUR_PERIOD)
+                                   for block in [five_hours(workspace_id, now, member)] if block), None
+            else:
+                block = five_hours(workspace_id, now, member_id)
+                used, resets = (0, None) if block is None else (db.ledger_balance(workspace_id, block[0], user_id=member_id)["credits"], block[1])
+            result[period] = {"used_percent": _percent(used, capacity), "resets_at": _utc(resets)}
         # Older tabs read the short window via `day`.
         return {"day": result["five_hour"], **result}
 

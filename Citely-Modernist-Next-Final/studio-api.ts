@@ -2,13 +2,13 @@ import * as api from './services/api';
 import { adapter } from './lib/adapter';
 import { asset, INGEST_DEFAULTS, TIMEOUTS } from './config';
 const pendingFiles = new Map<string, File>();
-import type { DocumentPage, Annotation, AnnotationCreate, Note, NoteRevision, ChatTurnSummary } from './types/api';
+import type { DocumentPage, DocumentOutline, Annotation, AnnotationCreate, Note, NoteRevision, ChatTurnSummary } from './types/api';
 import * as ranges from './lib/ranges.mjs';
 import * as orgKit from './lib/org-people.mjs';
 import {pollUpload} from './lib/upload-poll.mjs';
 import {readCatalog} from './lib/catalog-reply.mjs';
 import {startUpload as startUploadSafely} from './lib/upload-start.mjs';
-import {workspacePresence} from './lib/presence.mjs';
+import {workspacePresence, whilePresent} from './lib/presence.mjs';
 import {clearSnapshots} from './lib/snapshot.mjs';
 import { ensureReachable, markServerReady, markServerUnknown } from './lib/reach';
 import { loaderMarkup, type LoaderKind } from './lib/citely-loader';
@@ -40,6 +40,7 @@ function showLoader(kind: LoaderKind, graceMs = 0) {
 // workspace (and the conversation in the address, if any) is on screen.
 const bootLoader = showLoader(new URLSearchParams(location.search).get('desk') ? 'document' : 'workspace');
 const pages = new Map<string, DocumentPage[]>();
+const pagesInFlight = new Map<string, Promise<DocumentPage[]>>();
 // Writes (and answers being generated) currently in flight. The workspace only
 // swaps views in-page when this is zero: a write's continuation updates local
 // bookkeeping for the view that started it, so it must not outlive that view.
@@ -80,6 +81,7 @@ const bridge = {
  viewers: { docx: process.env.NEXT_PUBLIC_VIEWER_DOCX === 'true', pdf: process.env.NEXT_PUBLIC_VIEWER_PDF === 'true', xlsx: process.env.NEXT_PUBLIC_VIEWER_XLSX === 'true', pptx: process.env.NEXT_PUBLIC_VIEWER_PPTX === 'true' },
  loadViewer: (kind: 'docx' | 'xlsx' | 'pptx' | 'pdf') => (viewerModules[kind] ||= import(/* webpackIgnore: true */ asset(`/viewers/${kind}.js`))),
  originalFile: (id: string, signal?: AbortSignal, workspace?:string) => api.fetchOriginal(id, signal, workspace),
+ whilePresent: (options: Parameters<typeof whilePresent>[0]) => whilePresent(options),
  inflightWrites: () => inflightWrites,
  /** Demo allowance for the signed-in account (404 from an older backend reads as unlimited). */
  usage: () => retryRead(() => api.getUsage()),
@@ -103,10 +105,6 @@ const bridge = {
   invitations: (signal?: AbortSignal) => retryRead(() => api.listMyInvitations(signal), signal),
   library: (id: string, signal?: AbortSignal) => retryRead(() => api.orgLibrary(id, signal), signal),
   members: (id: string, signal?: AbortSignal) => retryRead(() => api.orgMembers(id, signal), signal),
-  quickNotes: (id: string, signal?: AbortSignal) => retryRead(() => api.quickNotes(id, signal), signal),
-  postQuickNote: (id: string, note: Parameters<typeof api.postQuickNote>[1]) => trackWrite(api.postQuickNote(id, note)),
-  deleteQuickNote: (id: string, noteId: string) => trackWrite(api.deleteQuickNote(id, noteId)),
-  reactQuickNote: (id: string, noteId: string, emoji: string, on: boolean) => trackWrite(api.reactQuickNote(id, noteId, emoji, on)),
   create: (name: string) => trackWrite(api.createOrg(name)),
   accept: (id: string) => trackWrite(api.acceptInvitation(id)),
   decline: (id: string) => trackWrite(api.declineInvitation(id)),
@@ -124,10 +122,18 @@ const bridge = {
   removeLogo: (id: string) => trackWrite(api.deleteOrgLogo(id)),
   logo: (id: string, signal?: AbortSignal) => api.fetchOrgLogo(id, signal),
   invitationLogo: (invitationId: string, signal?: AbortSignal) => api.fetchInvitationLogo(invitationId, signal),
+  citations: {
+   list: (orgId: string) => api.orgKeptCitations(orgId),
+   keep: (orgId: string, docId: string, messageId: string, sources: number[]) => trackWrite(api.orgKeepCitations(orgId, docId, messageId, sources)),
+   remove: (orgId: string, id: string) => trackWrite(api.orgDropCitation(orgId, id)),
+   reference: (orgId: string, docId: string) => api.orgReference(orgId, docId),
+   saveReference: (orgId: string, docId: string, value: Record<string, string>, revision: number) => trackWrite(api.orgSaveReference(orgId, docId, value, revision)),
+  },
   chat: {
    history: (orgId: string, docId: string, after?: number, signal?: AbortSignal) => api.orgChatHistory(orgId, docId, after, signal),
    post: (orgId: string, docId: string, clientMessageId: string, body: string) => trackWrite(api.orgPostMessage(orgId, docId, clientMessageId, body)),
    retry: (orgId: string, docId: string, messageId: string) => trackWrite(api.orgRetryAnswer(orgId, docId, messageId)),
+   react: (orgId: string, docId: string, messageId: string, emoji: string, on: boolean) => trackWrite(api.orgReactMessage(orgId, docId, messageId, emoji, on)),
    ticket: (orgId: string, docId: string) => api.orgLiveTicket(orgId, docId),
    url: () => api.orgLiveUrl(),
   },
@@ -218,7 +224,15 @@ const bridge = {
  documents: (workspace?: string | null, signal?:AbortSignal) => retryRead(() => api.listDocuments(signal, workspace), signal),
  deleteDocument: api.deleteDocument,
  previewPage: (id:string, workspace:string) => request<DocumentPage[]>('/documents/' + enc(id) + '/pages?preview=true', 'GET', undefined, undefined, api.workspaceHeader(workspace)),
- async loadPages(id:string, signal?:AbortSignal, workspace?:string) { pages.set(id,await request<DocumentPage[]>('/documents/'+encodeURIComponent(id)+'/pages','GET',undefined,signal,workspace?api.workspaceHeader(workspace):scopedFor(id))); return pages.get(id)!; },
+ /** Epic 04 T4.1.6.1: the document's sections, tables and attached files, and the attached files read or not. */
+ outline: (id:string) => request<DocumentOutline>('/documents/'+encodeURIComponent(id)+'/outline','GET',undefined,undefined,scopedFor(id)),
+ // One request per document's page text at a time: a reader, a thumbnail and a citation asking together share it. A caller with
+ // its own abort signal gets its own request, so cancelling it never cancels anyone else's.
+ loadPages(id:string, signal?:AbortSignal, workspace?:string): Promise<DocumentPage[]> {
+  const key=id+'|'+(workspace||''),shared=!signal&&pagesInFlight.get(key);if(shared)return shared;
+  const p=(async()=>{ pages.set(id,await request<DocumentPage[]>('/documents/'+encodeURIComponent(id)+'/pages','GET',undefined,signal,workspace?api.workspaceHeader(workspace):scopedFor(id))); return pages.get(id)!; })();
+  if(!signal){pagesInFlight.set(key,p);p.then(()=>pagesInFlight.delete(key),()=>pagesInFlight.delete(key))}
+  return p; },
  annotations: (conversation:string) => request<Annotation[]>('/conversations/'+encodeURIComponent(conversation)+'/annotations','GET',undefined,undefined,scoped()),
  createAnnotation: (conversation:string, value:AnnotationCreate) => request<Annotation>('/conversations/'+encodeURIComponent(conversation)+'/annotations','POST',value,undefined,scoped()),
  deleteAnnotation: (id:string) => request('/annotations/'+encodeURIComponent(id),'DELETE',undefined,undefined,scoped()),
@@ -246,6 +260,7 @@ const bridge = {
   ]);
  },
  deleteState: (key:string) => request(statePath(key),'DELETE',undefined,undefined,stateScope(key)),
+ stopQuestion: (questionId:string) => api.stopQuestion(questionId),
  async ask(ids:string[],question:string,progress:api.AnswerProgress={}) {
   if (!ids.length) throw Error('Add a ready document before asking a question.');
   if (ids.length > 25) throw Error('Folder conversations support up to 25 connected documents.');

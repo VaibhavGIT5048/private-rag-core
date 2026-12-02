@@ -697,6 +697,19 @@ export interface AnswerProgress {
   signal?: AbortSignal
   /** The conversation ("<space>:<desk>") the server saves the answer to. */
   conversationId?: string
+  /** The person asked for the other way of answering; unset lets Citely decide. */
+  mode?: 'passages' | 'whole_document'
+  /** The server said this is a whole-document run it can stop (stopQuestion); Stop then asks it to, instead of only stopping waiting. */
+  onStoppable?: () => void
+}
+
+/** Asks the server to stop a whole-document run before its next model call; it is charged for the work done and its stream ends
+ *  with a "cancelled" line. Resolves when the stop is asked for, not when the run has ended. */
+export function stopQuestion(questionId: string, workspace?: Workspace) {
+  return request<{ requested: boolean }>(`${ROUTES.query}/cancel`, {
+    method: 'POST', body: JSON.stringify({ client_question_id: questionId }),
+    headers: workspaceHeaders(workspace, { ...jsonHeaders }), timeout: TIMEOUTS.health,
+  })
 }
 
 /** The same answer as query(), shown while it is written. Falls back to
@@ -704,7 +717,9 @@ export interface AnswerProgress {
 export async function queryStream(documentId: string, question: string, topK: number, documentIds: string[] = [], progress: AnswerProgress = {}): Promise<QueryResponse> {
   const workspace = workspaceNow()   // fixed now: the ordinary-route fallback below acts in the same workspace
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), TIMEOUTS.query)
+  // The time limit is for silence: every piece of the answer (a whole-document run reports its progress) starts it again.
+  let timer = setTimeout(() => controller.abort(), TIMEOUTS.query)
+  const heard = () => { clearTimeout(timer); timer = setTimeout(() => controller.abort(), TIMEOUTS.query) }
   const stop = () => controller.abort()
   if (progress.signal?.aborted) controller.abort()
   progress.signal?.addEventListener('abort', stop)
@@ -718,7 +733,8 @@ export async function queryStream(documentId: string, question: string, topK: nu
         credentials: BEARER_SESSION ? 'omit' : 'include',
         body: JSON.stringify({ document_id: documentId, question, top_k: topK, document_ids: documentIds,
           ...(progress.questionId ? { client_question_id: progress.questionId } : {}),
-          ...(progress.conversationId ? { conversation_id: progress.conversationId } : {}) }),
+          ...(progress.conversationId ? { conversation_id: progress.conversationId } : {}),
+          ...(progress.mode ? { mode: progress.mode } : {}) }),
         signal: controller.signal,
       })
     } catch (err) {
@@ -746,6 +762,7 @@ export async function queryStream(documentId: string, question: string, topK: nu
       try { chunk = await reader.read() }
       catch { throw stopped() ?? new ApiError(null, controller.signal.aborted ? `Request timed out after ${Math.round(TIMEOUTS.query / 1000)}s` : 'The answer was interrupted. Please ask again.', null) }
       if (chunk.done) break
+      heard()
       buffer += decoder.decode(chunk.value, { stream: true })
       let newline: number
       while ((newline = buffer.indexOf('\n')) >= 0) {
@@ -755,7 +772,9 @@ export async function queryStream(documentId: string, question: string, topK: nu
         let event: any
         try { event = JSON.parse(line) }
         catch { throw new ApiError(null, 'The answer could not be read. Please ask again.', response.headers.get('X-Request-ID')) }
-        if (event.type === 'delta') progress.onDelta?.(event.text)
+        if (event.type === 'started') { if (event.stoppable) progress.onStoppable?.() }
+        else if (event.type === 'cancelled') throw new ApiError(null, CANCELLED, response.headers.get('X-Request-ID'))   // the run was stopped on the server
+        else if (event.type === 'delta') progress.onDelta?.(event.text)
         else if (event.type === 'reset') progress.onReset?.()
         else if (event.type === 'done') return event.response as QueryResponse
         else if (event.type === 'error') throw new ApiError(event.status ?? null, event.detail || 'The question could not be answered.', response.headers.get('X-Request-ID'), event.limit_key ?? null, refusalFrom(event))
@@ -790,13 +809,6 @@ const org = (id: string) => '/orgs/' + encodeURIComponent(id)
 export const listMyWorkspaces = (signal?: AbortSignal) => orgCall<{ workspaces: MyWorkspace[]; invitations: InvitationForMe[] }>('GET', '/me/workspaces', undefined, signal)
 /** The person's own name (never the email). An empty name clears it. */
 export const setMyName = (name: string | null) => orgCall<{ name: string | null }>('PATCH', '/me/name', { name })
-/** Quick notes (P8): a member's short status for the whole team or chosen teammates, 24 hours at most. */
-export type QuickReaction = { emoji: string; count: number; mine: boolean }
-export type QuickNote = { id: string; author: { id: string; name: string | null }; text: string; audience: 'everyone' | 'chosen'; recipients?: string[]; created_at: string; expires_at: string; reactions: QuickReaction[] }
-export const quickNotes = (id: string, signal?: AbortSignal) => orgCall<{ notes: QuickNote[] }>('GET', org(id) + '/quick-notes', undefined, signal)
-export const postQuickNote = (id: string, note: { text: string; audience: 'everyone' | 'chosen'; recipients: string[]; client_id: string }) => orgCall<{ note: QuickNote }>('PUT', org(id) + '/quick-notes/mine', note)
-export const deleteQuickNote = (id: string, noteId: string) => orgCall<{ deleted: boolean }>('DELETE', org(id) + '/quick-notes/' + encodeURIComponent(noteId))
-export const reactQuickNote = (id: string, noteId: string, emoji: string, on: boolean) => orgCall<{ reactions: QuickReaction[] }>(on ? 'PUT' : 'DELETE', org(id) + '/quick-notes/' + encodeURIComponent(noteId) + '/reactions/' + encodeURIComponent(emoji))
 /** An organization's icon: a Lucide icon on a colour, or initials on a colour. A logo is only ever set by uploadOrgLogo. */
 export type OrgIconSetting = { kind: 'mono'; color: number } | { kind: 'icon'; set: string; name: string; color: number }
 export type OrgIconValue = OrgIconSetting | { kind: 'photo'; v: string }
@@ -847,8 +859,20 @@ export const orgChatHistory = (orgId: string, docId: string, after?: number, sig
   orgCall<{ messages: OrgChatMessage[]; head: number; has_more: boolean }>('GET', doc(orgId, docId) + '/chat' + (after === undefined ? '' : '?after=' + after + '&limit=100'), undefined, signal)
 export const orgPostMessage = (orgId: string, docId: string, clientMessageId: string, body: string) =>
   orgCall<OrgChatMessage>('POST', doc(orgId, docId) + '/chat/messages', { client_message_id: clientMessageId, body })
+/** #72: one reaction (from a fixed set of names) on a chat message; PUT adds, DELETE removes, both idempotent. The message's reactions come back. */
+export type ChatReaction = { emoji: string; user_id: string }
+export const orgReactMessage = (orgId: string, docId: string, messageId: string, emoji: string, on: boolean) =>
+  orgCall<{ message_id: string; reactions: ChatReaction[] }>(on ? 'PUT' : 'DELETE', doc(orgId, docId) + '/chat/messages/' + encodeURIComponent(messageId) + '/reactions/' + encodeURIComponent(emoji))
 export const orgRetryAnswer = (orgId: string, docId: string, messageId: string) =>
   orgCall<{ reply: OrgChatMessage | null }>('POST', doc(orgId, docId) + '/chat/messages/' + encodeURIComponent(messageId) + '/retry')
+/** #66 Kept citations on the organization desk: the member's own. The server copies the quote from its stored answer. */
+export type OrgKeptCitation = { id: string; document_id: string; kind: 'citation'; citation_id: string | null; page_number: number; quote: string; page_char_start: number | null; page_char_end: number | null; extraction_version: string; anchor: Record<string, unknown> | null; created_at: string }
+export type OrgReference = { reference: Record<string, string>; revision: number }
+export const orgKeptCitations = (orgId: string) => orgCall<{ citations: OrgKeptCitation[] }>('GET', org(orgId) + '/citations')
+export const orgKeepCitations = (orgId: string, docId: string, messageId: string, sources: number[]) => orgCall<{ added: number; already: number }>('POST', doc(orgId, docId) + '/citations', { message_id: messageId, sources })
+export const orgDropCitation = (orgId: string, id: string) => orgCall<{ deleted: boolean }>('DELETE', org(orgId) + '/citations/' + encodeURIComponent(id))
+export const orgReference = (orgId: string, docId: string) => orgCall<OrgReference>('GET', doc(orgId, docId) + '/reference')
+export const orgSaveReference = (orgId: string, docId: string, value: Record<string, string>, expectedRevision: number) => orgCall<OrgReference>('PUT', doc(orgId, docId) + '/reference', { ...value, expected_revision: expectedRevision })
 export const orgLiveTicket = (orgId: string, docId: string) => orgCall<{ ticket: string; expires_in: number }>('POST', doc(orgId, docId) + '/live-ticket')
 export const orgNotes = (orgId: string, docId: string, signal?: AbortSignal) => orgCall<{ notes: OrgNote[] }>('GET', doc(orgId, docId) + '/notes', undefined, signal)
 export const orgNoteRevisions = (orgId: string, docId: string, noteId: string) => orgCall<{ revisions: OrgNote[] }>('GET', doc(orgId, docId) + '/notes/' + encodeURIComponent(noteId) + '/revisions')
