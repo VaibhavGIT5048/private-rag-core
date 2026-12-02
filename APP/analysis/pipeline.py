@@ -43,6 +43,10 @@ _CONVERT = re.compile(r"\bconver(?:t|ted|sion)\b|\b(?:in|to|into)\s+(?:" + _CODE
 _RATE = re.compile(rf"\b1\s*({_CODES})\s*(?:=|is|equals|:)\s*(\d+(?:\.\d+)?)\s*({_CODES})\b", re.I)
 
 
+class Cancelled(Exception):
+    """The person stopped the run: raised between two steps, before the next model call."""
+
+
 class TooLarge(ValueError):
     """Over the page or file limit. Raised before anything is charged."""
 

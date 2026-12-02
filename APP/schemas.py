@@ -126,6 +126,11 @@ class UpgradeFeedbackRequest(BaseModel):
         return self
 
 
+class CancelRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    client_question_id: str = Field(pattern=r"^[A-Za-z0-9_-]{8,64}$")
+
+
 class QueryRequest(BaseModel):
     document_id: str = Field(max_length=64)
     question: str = Field(min_length=1, max_length=4000)

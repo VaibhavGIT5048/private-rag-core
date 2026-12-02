@@ -56,6 +56,16 @@ def count(name: str, key: str, expiry: int) -> int:
     return _storage.incr(f"{_NAMESPACE}:{name}:{key}", expiry)
 
 
+def peek(name: str, key: str) -> int:
+    """The counter `name`/`key` as it stands (zero when unused or forgotten), without changing it."""
+    return int(_storage.get(f"{_NAMESPACE}:{name}:{key}") or 0)
+
+
+def forget(name: str, key: str) -> None:
+    """Deletes the counter `name`/`key`."""
+    _storage.clear(f"{_NAMESPACE}:{name}:{key}")
+
+
 def allowed(rule: str, *key: str) -> bool:
     """Whether `take` would succeed now, without using anything."""
     return _window.test(parse(rule), _NAMESPACE, *key)

@@ -19,6 +19,7 @@ from qdrant_client import models as qdrant_models
 from APP import db
 from APP.analysis import pipeline as analysis_pipeline
 from APP.analysis import router as analysis_router
+from APP.ops import cancel
 from APP.parsers import ocr_words
 from APP.accounts import usage
 from APP.rag import cache as doc_cache
@@ -1052,6 +1053,8 @@ class RAGService:
         document_ids = list(passages)
         def still_allowed() -> None:
             self._still_allowed_to_ask(owner_id)
+            if request.client_question_id and cancel.requested(owner_id, request.client_question_id):
+                raise analysis_pipeline.Cancelled()
             if any(db.get_document(ident, owner_id) is None for ident in document_ids):
                 raise FileNotFoundError("Not found")
         result = analysis_pipeline.run(request.question, self.analysis_docs(owner_id, document_ids, passages), chat_provider,

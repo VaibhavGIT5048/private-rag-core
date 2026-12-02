@@ -37,7 +37,7 @@ from APP.rag import outline
 from APP.analysis import router as analysis_router
 from APP.accounts import account_access as access
 from APP import auth, db
-from APP.ops import activity, alerts, jobs, metrics, request_guard, throttle
+from APP.ops import activity, alerts, cancel, jobs, metrics, request_guard, throttle
 from APP.security import environment as environment_guard
 from APP.parsers import ooxml_guard
 from APP.accounts import email_policy, presence, usage
@@ -65,6 +65,7 @@ from APP.ops.warmup import Warmup
 from APP.schemas import (
     CONVERSATION_ID_PATTERN,
     AuthTokenResponse,
+    CancelRequest,
     ChatTurnSummary,
     DeleteDocumentResponse,
     DocumentSummary,
@@ -1190,6 +1191,8 @@ def create_app() -> FastAPI:
             return HTTPException(status_code=422, detail="The AI provider rejected the API key. Check it and try again.")
         if isinstance(exc, FileNotFoundError):
             return HTTPException(status_code=404, detail=str(exc))
+        if isinstance(exc, analysis_pipeline.Cancelled):
+            return HTTPException(status_code=409, detail="The calculation was stopped.")
         if isinstance(exc, RuntimeError):
             return HTTPException(status_code=422, detail=str(exc))
         return None
@@ -1398,6 +1401,11 @@ def create_app() -> FastAPI:
                                                    x_openai_api_key, on_event, byo=bool(x_openai_api_key), repeat=repeat, whole_run=whole_run)
             except BaseException as exc:  # noqa: BLE001 — reported in the stream, never swallowed
                 await asyncio.to_thread(_forget_question, payload, current_user)
+                if isinstance(exc, analysis_pipeline.Cancelled):    # the person's Stop: the work done is charged, the question can be asked again
+                    if payload.client_question_id:
+                        await asyncio.to_thread(cancel.clear, current_user["id"], payload.client_question_id)
+                    await events.put({"type": "cancelled"})
+                    return
                 if isinstance(exc, gateway.Refused):    # after the stream started: one error line in the contract's shape
                     status, body, _ = await asyncio.to_thread(_refusal_parts, exc, workspace)
                     await events.put({"type": "error", "status": status,
@@ -1420,7 +1428,7 @@ def create_app() -> FastAPI:
             try:
                 # A first line at once, then a ping whenever nothing else was written for HEARTBEAT_S: the proxy in front
                 # cuts a connection that is silent for about 100 seconds, and a calculation can be silent for longer.
-                yield json.dumps({"type": "started"}) + "\n"
+                yield json.dumps({"type": "started", "stoppable": whole_run is not None}) + "\n"
                 while True:
                     try:
                         event = await asyncio.wait_for(events.get(), HEARTBEAT_S)
@@ -1428,7 +1436,7 @@ def create_app() -> FastAPI:
                         yield json.dumps({"type": "ping"}) + "\n"
                         continue
                     yield json.dumps(event, ensure_ascii=False) + "\n"
-                    if event["type"] in ("done", "error"):
+                    if event["type"] in ("done", "error", "cancelled"):
                         break
             finally:
                 # The reader left early: the answer still finishes (and is
@@ -1438,6 +1446,19 @@ def create_app() -> FastAPI:
 
         return StreamingResponse(lines(), media_type="application/x-ndjson",
                                  headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"})
+
+    @app.post("/query/cancel", status_code=202, dependencies=[Depends(authorized('ask'))])
+    @limiter.limit("120/hour")
+    async def query_cancel(request: Request, payload: CancelRequest, current_user=Depends(get_current_user)) -> dict:
+        """Asks a running whole-document calculation to stop before its next model call (the one after it is not started). The
+        run ends with a `cancelled` line and is charged for the work done. 202: the stop is asked for, not yet carried out; a
+        run that is already finished is not changed. Only the caller's own run can be stopped (the signal is scoped to the account)."""
+        try:
+            await asyncio.to_thread(cancel.request, current_user["id"], payload.client_question_id)
+        except Exception:
+            logger.exception("run_cancel_failed")
+            raise HTTPException(status_code=503, detail="Stopping did not go through. Try again.") from None
+        return {"requested": True}
 
     # ----------------------------------------------------------------- #
     # Auth — GitHub/Google OAuth, email+password+OTP. None of these
