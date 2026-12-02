@@ -175,6 +175,42 @@ test('the page arrows move the document page by page and back', async ({page}) =
   for (const n of [2, 1]) { await page.locator('.page-control button[data-page="-1"]').click(); await atTop(n); }
 });
 
+// Owner, 2026-12-02: the page number follows the scroll, as in Acrobat: scrolling the original to a page shows that page's number.
+test('the page number follows the scroll, down and back up', async ({page}) => {
+  await setup(page);
+  await page.goto('studio.html?desk=doc1&space=org');
+  await expect(page.locator('.original-pdf [data-page]')).toHaveCount(PAGES.length);
+  await page.setViewportSize({width: 1440, height: 520});
+  const scrollTo = (n: number) => page.evaluate(n => {const v = document.querySelector('#paper-viewport')!, p = document.querySelectorAll('.original-pdf [data-page]')[n - 1] as HTMLElement;
+    v.scrollTop += p.getBoundingClientRect().top - v.getBoundingClientRect().top + 20;}, n);
+  for (const n of [2, 3, 1]) {
+    await scrollTo(n);
+    await expect(page.locator('.page-control span')).toHaveText(new RegExp(`^${n}\\s*/\\s*${PAGES.length}$`));
+  }
+  await page.locator('.page-control button[data-page="1"]').click();                 // the arrows still work from where the scroll left it
+  await expect(page.locator('.page-control span')).toHaveText(new RegExp(`^2\\s*/\\s*${PAGES.length}$`));
+});
+
+// Owner, 2026-12-02: a highlight dragged to the bottom edge of the pane must not race to the last page. The browser scrolls a
+// selection that reaches the edge, about a page per second; with the highlighter on it is held to a reading pace.
+test('holding a highlight drag at the bottom edge does not race through the document', async ({page}) => {
+  await setup(page);
+  await page.goto('studio.html?desk=doc1&space=org');
+  await expect(viewer(page).locator('section.pdf-page').nth(0).locator('.pdf-text')).toContainText('Enterprise');
+  await page.setViewportSize({width: 1440, height: 620});
+  await tools(page); await page.locator('#highlight-tool').click();
+  const word = viewer(page).locator('section.pdf-page').nth(0).locator('.pdf-text span', {hasText: 'Enterprise'}).first();
+  const w = (await word.boundingBox())!, vp = (await page.locator('#paper-viewport').boundingBox())!;
+  const top = () => page.evaluate(() => document.querySelector('#paper-viewport')!.scrollTop);
+  const before = await top();
+  await page.mouse.move(w.x + 2, w.y + w.height / 2); await page.mouse.down();
+  await page.mouse.move(w.x + 40, vp.y + vp.height - 3, {steps: 8});
+  await page.waitForTimeout(1500);
+  const moved = await top() - before;
+  await page.mouse.up();
+  expect(moved).toBeLessThan(400);
+});
+
 test('the document keeps its place when the workspace redraws', async ({page}) => {
   const state = await setup(page);
   await open(page, state);

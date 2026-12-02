@@ -128,15 +128,25 @@
     const t = target.getBoundingClientRect(), r = vp.getBoundingClientRect();
     let top = vp.scrollTop + (t.top - r.top);
     if (block === 'center') top -= (vp.clientHeight - t.height) / 2;
-    vp.scrollTo({top: Math.max(0, top), behavior: 'auto'});
+    vp.scrollTo({top: Math.max(0, top), behavior: 'auto'}); ownScroll(vp);
   }
   // A saved highlight's classes; the one the reader opened from the list is also the current one, so it alone flashes.
   const hlClasses = h => ['permanent-mark', h.author_id === userId() ? 'org-mine' : 'org-theirs', ...(OD.cite?.highlight === h.id ? ['current-citation'] : [])];
+  // The page control follows the scroll of the original, as in Acrobat (citely.js pageInView); only the pager is redrawn.
+  let followFrame = 0;
+  function followOriginalScroll(vp) {
+    if (isOwnScroll(vp)) return;
+    const o = OD.orig; if (!o || o.state !== 'shown' || o.kind === 'xlsx' || o.kind === 'pptx') return;
+    const pages = o.mod.pages?.(o.root); if (!pages?.length) return;
+    const n = pageInView(vp, pages); if (n === OD.page) return;
+    OD.page = o.shownPage = n;
+    const pg = q('#pager'); if (pg) pg.innerHTML = pagerHTML();
+  }
   function paintOriginal(canvas) {
     const o = OD.orig, {mod, root} = o;
     // Inside .rd-legacy, like the personal desk's paper: the viewers' own styles (annotations.css) sit in the legacy layer.
     let host = canvas.querySelector(':scope>.orig-viewport>.original-paper');
-    if (!host) { canvas.innerHTML = `<div class="orig-viewport rd-legacy"><div class="original-paper${o.kind === 'xlsx' ? ' original-sheet' : o.kind === 'pptx' ? ' original-slides' : ''}"></div></div>`; host = canvas.querySelector('.original-paper'); }
+    if (!host) { canvas.innerHTML = `<div class="orig-viewport rd-legacy"><div class="original-paper${o.kind === 'xlsx' ? ' original-sheet' : o.kind === 'pptx' ? ' original-slides' : ''}"></div></div>`; host = canvas.querySelector('.original-paper');  const vp = canvas.querySelector('.orig-viewport'); holdSelectionScroll(vp, () => !!OD.tool); vp.onscroll = () => { if (!followFrame) followFrame = requestAnimationFrame(() => { followFrame = 0; followOriginalScroll(vp); }); }; }
     if (root.parentNode !== host) { host.replaceChildren(root); mod.attached?.(root); }
     canvas.classList.add('orig-on'); canvas.classList.toggle('hl-on', !!OD.tool);
     if (mod.setOcrLayout && OD.pages.length && o.ocrFor !== OD.pages) { o.ocrFor = OD.pages; mod.setOcrLayout(root, OD.pages); }

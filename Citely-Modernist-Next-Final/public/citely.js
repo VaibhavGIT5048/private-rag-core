@@ -352,16 +352,21 @@ function render(){if(!catalog||(deskId&&desk&&!work))return;
 function paperScrollState(){const v=$('#paper-viewport'),id=activeDoc()?.id;return v&&deskId&&desk?{doc:id,page:viewerPage.get(id)??currentPage,top:v.scrollTop}:null}
 function restorePaperScroll(keep){
  if(!keep||!keep.top||!deskId||!desk||activeDoc()?.id!==keep.doc||currentPage!==keep.page)return;
- const put=()=>{const v=$('#paper-viewport');if(!v)return;const before=v.style.scrollBehavior;v.style.scrollBehavior='auto';v.scrollTop=keep.top;v.style.scrollBehavior=before};
+ const put=()=>{const v=$('#paper-viewport');if(!v)return;const before=v.style.scrollBehavior;v.style.scrollBehavior='auto';v.scrollTop=keep.top;ownScroll(v);v.style.scrollBehavior=before};
  put();requestAnimationFrame(put);   // again once the original has laid itself out
 }
 // Scrolls the document pane only. scrollIntoView also scrolls every ancestor, the window included,
 // which pushed the top of the app out of view whenever the page had any spare height.
+// Where the app itself last scrolled the original (a citation, a page arrow, zoom, a restored place): a scroll that lands there is
+// the app's, and the page control already names the page it went to.
+let ownScrollTop=-1;
+const ownScroll=v=>{ownScrollTop=v.scrollTop};
+const isOwnScroll=v=>Math.abs(v.scrollTop-ownScrollTop)<2;
 function scrollPaperTo(target,block='start',behavior='auto'){
  const v=$('#paper-viewport');if(!v||!target||!v.contains(target))return;
  const t=target.getBoundingClientRect(),r=v.getBoundingClientRect();
  let top=v.scrollTop+(t.top-r.top);if(block==='center')top-=(v.clientHeight-t.height)/2;
- v.scrollTo({top:Math.max(0,top),behavior})}
+ v.scrollTo({top:Math.max(0,top),behavior});ownScroll(v)}
 function renderNow(){queueMicrotask(()=>document.querySelectorAll('[data-once]').forEach(e=>playedOnce.add(e.dataset.once)));syncUploadScope();if(!deskId&&!guest&&(!ORG.active||!orgSuspended()&&!ORG.reading))syncLibraryHistory();if(deskId)workspacePassages.clear();const oldFiles=$('#file-items');if(oldFiles)fileScrollPositions.set(oldFiles.dataset.scrollKey,oldFiles.scrollTop);const old=$('#messages');if(old)chatScroll=old.scrollTop;const paperKeep=paperScrollState();document.body.dataset.theme=theme;document.body.dataset.mode=dark?'dark':'light';document.documentElement.dataset.mode=document.body.dataset.mode;const orgDesk=!deskId&&OrgDesk.active();document.body.className=deskId||orgDesk?'desk-body':!guest?'library-files':'';const markup=orgDesk?'':background()+(deskId&&desk?deskHTML():libraryHTML()),rootEl=$('#root');if(orgDesk){OrgDesk.mounted()?OrgDesk.refresh():rootEl.innerHTML=OrgDesk.html()}else if(!(deskId&&desk)&&rootEl.querySelector(':scope>.lx-shell'))morph(rootEl,markup);else rootEl.innerHTML=markup;if(deskId&&desk){paintPageText();mountOriginal();restorePaperScroll(paperKeep);const ne=$('#notes-editor');if(ne)ne.value=work.notes;}bindCommon();if(orgDesk)OrgDesk.bind();else if(deskId&&desk)bindDesk();else{bindLibrary();paintThumbs()}OrgExports.bind();const files=$('#file-items');if(files)files.scrollTop=fileScrollPositions.get(files.dataset.scrollKey)||0}
 // ---- Original+ library ---------------------------------------------------
 // Collections use existing folder records, preserving their conversation IDs.
@@ -1343,7 +1348,39 @@ window.addEventListener('popstate',()=>{
  if(target&&target!==deskId)void enterDesk(target);else{personalLibraryUI.view='home';render()}
 });
 async function openDesk(id){if(!id){toast('Upload a document first.');return}noteOpened(id);const d=doc(id);if(d&&d.status!=='Ready'){toast('Wait until this document is ready.');return}const f=space().folders.find(f=>f.id===id),col=collections().find(c=>c.id===id);if(f&&!space().docs.some(d=>d.folder===id&&d.status==='Ready')){toast('Add a ready document to this folder first.');return}if(col&&!space().docs.some(d=>(col.documentIds||[]).includes(d.id)&&d.status==='Ready')){toast('Add a ready document to this collection first.');return}history.pushState({desk:id,space:currentSpace},'',deskUrl(id));void enterDesk(id)}
-function bindDesk(){attachPanes($('.dx-shell .cols'),side=>dxCollapsed[side],dxTogglePanel);$('.desk-back-home')?.addEventListener('click',e=>{if(e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;e.preventDefault();leaveDesk()});const m=$('#messages');m.scrollTop=chatScroll===null?m.scrollHeight:chatScroll;m.onscroll=()=>{chatScroll=m.scrollTop;if(m.scrollHeight-m.scrollTop-m.clientHeight<60){unreadMessages=false;$('#new-messages').hidden=true}};$('#new-messages').onclick=()=>{m.scrollTop=m.scrollHeight};$('#chat-form').onsubmit=e=>{e.preventDefault();sendMessage()};$('#message-input').oninput=e=>draft=e.target.value;$('#message-input').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();sendMessage()}};$$('[data-prompt]').forEach(b=>b.onclick=()=>{draft=b.dataset.prompt;sendMessage()});$('#notes-editor')?.addEventListener('input',e=>{work.notes=e.target.value;markDirty()});$('#retry-notes')?.addEventListener('click',loadNotes);$('#retry-annotations')?.addEventListener('click',loadAnnotations);$$('[data-retry-page]').forEach(b=>b.onclick=()=>loadPageText(b.dataset.retryPage));$$('[data-retry-viewer]').forEach(b=>b.onclick=()=>{viewerFailed.delete(b.dataset.retryViewer);render()});$('#save-changes').onclick=saveChanges;$$('[data-citation]').forEach(b=>b.onclick=()=>showCitation(b.dataset.turn,b.dataset.citation));$$('[data-source-filter]').forEach(b=>b.onclick=()=>{docFilter=b.dataset.sourceFilter;if(docFilter==='cited'&&!tempCitations.some(c=>c.docId===activeDocId)&&tempCitations.length){activeDocId=tempCitations[0].docId;setActiveView()}render()});$$('[data-source]').forEach(b=>b.onclick=()=>{activeDocId=b.dataset.source;currentPage=tempCitations.find(c=>c.docId===activeDocId)?.page||1;setActiveView();render()});$$('[data-zoom]').forEach(b=>b.onclick=()=>applyZoom(zoom+Number(b.dataset.zoom)));$('#zoom-reset').onclick=()=>applyZoom(100);bindZoomGestures();$$('[data-layout]').forEach(b=>b.onclick=()=>{landscape=b.dataset.layout==='landscape';updatePreviewSettings()});$$('[data-page]').forEach(b=>b.onclick=()=>{currentPage=Math.max(1,Math.min(activeDoc()?.pages||1,currentPage+Number(b.dataset.page)));render()});$$('button[data-pane]').forEach(b=>b.onclick=()=>{mobilePane=b.dataset.pane;render()});$('#highlight-tool').onpointerdown=e=>e.preventDefault();$('#highlight-tool').onclick=()=>{highlightTool=!highlightTool;if(highlightTool)statusMessage='';if(highlightTool&&window.getSelection()?.toString()){$('#highlight-tool').classList.add('active');captureHighlight();return}render()};if($('#keep-citations'))$('#keep-citations').onclick=keepPicker;$('#paper')?.addEventListener('pointerup',captureHighlight);$('#paper')?.addEventListener('keyup',e=>{if(e.key==='Shift')captureHighlight()});$$('[data-delete-annotation]').forEach(b=>b.onclick=()=>deleteHighlight(b.dataset.deleteAnnotation));$$('[data-annotation]').forEach(b=>b.onclick=()=>openAnnotation(b.dataset.annotation));$$('[data-share-notes]').forEach(b=>b.onclick=()=>shareModal('notes'));$$('[data-share]').forEach(b=>b.onclick=()=>shareModal('chat'));$$('[data-collaborate]').forEach(b=>b.onclick=collaborateModal);$$('[data-delete-conversation]').forEach(b=>b.onclick=()=>{dxClosePop();confirmDeleteConversation()});bindDx();}
+// A selection dragged to the edge of the document pane makes the browser scroll it, about a page a second, so a highlight could run
+// to the last page. While the highlighter is held down that scroll is kept to a reading pace; the wheel still scrolls freely.
+// Shared by the organization desk (citely-org-desk.js).
+const DRAG_SCROLL_PX_PER_S=200;
+let dragHold=null;
+function holdSelectionScroll(v,isOn){
+ if(!v||v.dataset.dragHold)return;v.dataset.dragHold='1';
+ v.addEventListener('pointerdown',e=>{if(e.button===0&&isOn())dragHold={v,top:v.scrollTop,at:performance.now(),wheel:0}});
+ v.addEventListener('wheel',()=>{if(dragHold?.v===v)dragHold.wheel=performance.now()},{passive:true});
+ v.addEventListener('scroll',()=>{const h=dragHold;if(!h||h.v!==v)return;const now=performance.now();
+  if(now-h.wheel<200){h.top=v.scrollTop;h.at=now;return}
+  const room=DRAG_SCROLL_PX_PER_S*(now-h.at)/1000,delta=v.scrollTop-h.top;
+  if(Math.abs(delta)>room)v.scrollTop=h.top+Math.sign(delta)*room;
+  h.top=v.scrollTop;h.at=now});
+}
+addEventListener('pointerup',()=>{dragHold=null});addEventListener('pointercancel',()=>{dragHold=null});
+// The page of a scrolled original: the page under a line a third of the way down the pane, or at the very end, the last page that
+// shows. Shared by the organization desk.
+function pageInView(v,pages){
+ const r=v.getBoundingClientRect(),end=v.scrollTop>=v.scrollHeight-v.clientHeight-2,line=r.top+v.clientHeight*.3;let n=1;
+ pages.forEach((p,i)=>{const t=p.getBoundingClientRect().top;if(end?t<r.bottom:t<=line)n=i+1});
+ return n;
+}
+// The page control follows the scroll, as in Acrobat. Only the number and arrows change: no redraw while scrolling.
+function followPaperScroll(){
+ const v=$('#paper-viewport'),d=activeDoc();if(!v||!d||pagedViewer(viewerKinds.get(d.id))||isOwnScroll(v))return;
+ const root=viewerRoots.get(d.id),pages=root&&v.contains(root)?viewerModule(d.id)?.pages?.(root):null;if(!pages?.length)return;
+ const n=pageInView(v,pages);if(n===currentPage)return;
+ currentPage=n;viewerPage.set(d.id,n);
+ const label=$('.page-control span');if(label)label.innerHTML=`${n} <em>/ ${d.pages||pages.length}</em>`;
+}
+let followFrame=0;
+function bindDesk(){attachPanes($('.dx-shell .cols'),side=>dxCollapsed[side],dxTogglePanel);{const v=$('#paper-viewport');if(v){holdSelectionScroll(v,()=>highlightTool);v.onscroll=()=>{if(!followFrame)followFrame=requestAnimationFrame(()=>{followFrame=0;followPaperScroll()})}}}$('.desk-back-home')?.addEventListener('click',e=>{if(e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;e.preventDefault();leaveDesk()});const m=$('#messages');m.scrollTop=chatScroll===null?m.scrollHeight:chatScroll;m.onscroll=()=>{chatScroll=m.scrollTop;if(m.scrollHeight-m.scrollTop-m.clientHeight<60){unreadMessages=false;$('#new-messages').hidden=true}};$('#new-messages').onclick=()=>{m.scrollTop=m.scrollHeight};$('#chat-form').onsubmit=e=>{e.preventDefault();sendMessage()};$('#message-input').oninput=e=>draft=e.target.value;$('#message-input').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();sendMessage()}};$$('[data-prompt]').forEach(b=>b.onclick=()=>{draft=b.dataset.prompt;sendMessage()});$('#notes-editor')?.addEventListener('input',e=>{work.notes=e.target.value;markDirty()});$('#retry-notes')?.addEventListener('click',loadNotes);$('#retry-annotations')?.addEventListener('click',loadAnnotations);$$('[data-retry-page]').forEach(b=>b.onclick=()=>loadPageText(b.dataset.retryPage));$$('[data-retry-viewer]').forEach(b=>b.onclick=()=>{viewerFailed.delete(b.dataset.retryViewer);render()});$('#save-changes').onclick=saveChanges;$$('[data-citation]').forEach(b=>b.onclick=()=>showCitation(b.dataset.turn,b.dataset.citation));$$('[data-source-filter]').forEach(b=>b.onclick=()=>{docFilter=b.dataset.sourceFilter;if(docFilter==='cited'&&!tempCitations.some(c=>c.docId===activeDocId)&&tempCitations.length){activeDocId=tempCitations[0].docId;setActiveView()}render()});$$('[data-source]').forEach(b=>b.onclick=()=>{activeDocId=b.dataset.source;currentPage=tempCitations.find(c=>c.docId===activeDocId)?.page||1;setActiveView();render()});$$('[data-zoom]').forEach(b=>b.onclick=()=>applyZoom(zoom+Number(b.dataset.zoom)));$('#zoom-reset').onclick=()=>applyZoom(100);bindZoomGestures();$$('[data-layout]').forEach(b=>b.onclick=()=>{landscape=b.dataset.layout==='landscape';updatePreviewSettings()});$$('[data-page]').forEach(b=>b.onclick=()=>{currentPage=Math.max(1,Math.min(activeDoc()?.pages||1,currentPage+Number(b.dataset.page)));render()});$$('button[data-pane]').forEach(b=>b.onclick=()=>{mobilePane=b.dataset.pane;render()});$('#highlight-tool').onpointerdown=e=>e.preventDefault();$('#highlight-tool').onclick=()=>{highlightTool=!highlightTool;if(highlightTool)statusMessage='';if(highlightTool&&window.getSelection()?.toString()){$('#highlight-tool').classList.add('active');captureHighlight();return}render()};if($('#keep-citations'))$('#keep-citations').onclick=keepPicker;$('#paper')?.addEventListener('pointerup',captureHighlight);$('#paper')?.addEventListener('keyup',e=>{if(e.key==='Shift')captureHighlight()});$$('[data-delete-annotation]').forEach(b=>b.onclick=()=>deleteHighlight(b.dataset.deleteAnnotation));$$('[data-annotation]').forEach(b=>b.onclick=()=>openAnnotation(b.dataset.annotation));$$('[data-share-notes]').forEach(b=>b.onclick=()=>shareModal('notes'));$$('[data-share]').forEach(b=>b.onclick=()=>shareModal('chat'));$$('[data-collaborate]').forEach(b=>b.onclick=collaborateModal);$$('[data-delete-conversation]').forEach(b=>b.onclick=()=>{dxClosePop();confirmDeleteConversation()});bindDx();}
 // `other` is set only by "answer the other way": the same words again, as a new question; the composer's draft is left alone.
 async function sendMessage(other){const again=other&&typeof other.text==='string'?other:null,mode=again?.mode,held=draft,text=(again?again.text:draft).trim();if(!text||isAsking())return;if(outOf('questions')){notifyLimit('questions');return}
  // One id per question, kept until it is answered here: asking the same question again in this conversation (after a failure,
@@ -1432,7 +1469,7 @@ function applyZoom(value,point){
  const kind=viewerKind(d),root=viewerRoots.get(d.id),scales=pagedViewer(kind);          // sheets and slides scale themselves
  if(!scales)paper.style.setProperty('--zoom',zoom/100);
  if(root&&paper.contains(root))viewerModule(d.id)?.setZoom?.(root,zoom/100);
- if(!scales){const now=paper.getBoundingClientRect();view.scrollLeft+=now.left+fx*now.width-x;view.scrollTop+=now.top+fy*now.height-y}
+ if(!scales){const now=paper.getBoundingClientRect();view.scrollLeft+=now.left+fx*now.width-x;view.scrollTop+=now.top+fy*now.height-y;ownScroll(view)}
  $$('.zoom-control output').forEach(o=>o.textContent=zoom+'%');
  annotationRecords[activeDocId]={...annotations(activeDocId),zoom};dirtyAnn.add(activeDocId);markDirty();
 }

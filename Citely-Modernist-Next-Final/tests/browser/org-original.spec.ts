@@ -94,6 +94,19 @@ test('clicking a shared highlight marks and flashes that one only', async ({page
   for (const a of anims) expect(a.cur ? /citation-flash/.test(a.anim) : a.anim === 'none').toBe(true);
 });
 
+// Owner, 2026-12-02: in the organization desk too, the page number follows the scroll of the original.
+test('the page number follows the scroll of the original', async ({page}) => {
+  await desk(page, 'ok');
+  await expect(page.locator('#canvas section.pdf-page')).toHaveCount(3);
+  await page.setViewportSize({width: 1440, height: 520});
+  const scrollTo = (n: number) => page.evaluate(n => {const v = document.querySelector('#canvas > .orig-viewport')!, p = document.querySelectorAll('#canvas section.pdf-page')[n - 1] as HTMLElement;
+    v.scrollTop += p.getBoundingClientRect().top - v.getBoundingClientRect().top + 20;}, n);
+  for (const n of [2, 3, 1]) {
+    await scrollTo(n);
+    await expect(page.locator('#pager')).toContainText(new RegExp(`${n}\\s*/\\s*3`));
+  }
+});
+
 test('no original: the extracted text, with no warning', async ({page}) => {
   await desk(page, 'none');
   await expect(page.locator('#canvas .pgtext')).toContainText('Quarterly revenue');
