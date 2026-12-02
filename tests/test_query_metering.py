@@ -123,7 +123,7 @@ class TheQuestionIsMetered(Metering):
     def test_the_stream_route_meters_the_same_way(self):
         r = self.ask("/query/stream")
         lines = [json.loads(line) for line in r.text.splitlines() if line]
-        self.assertEqual([e["type"] for e in lines], ["done"])
+        self.assertEqual([e["type"] for e in lines], ["started", "done"])     # the stream opens with its keep-alive line
         (done,) = self.questions()
         self.assertEqual((done["state"], done["charged_credits"], done["measured"]), ("settled", 87, True))
         self.assertEqual(self.reserved(), [])
@@ -280,7 +280,8 @@ class TheAllowanceRefuses(Metering):
             r = self.ask()
             s = self.ask("/query/stream")
         self.assertEqual((r.status_code, r.json()["limit_key"], r.headers["X-Citely-Limit"]), (409, "in_progress", "in_progress"))
-        (line,) = [json.loads(x) for x in s.text.splitlines() if x]
+        started, line = [json.loads(x) for x in s.text.splitlines() if x]
+        self.assertEqual(started, {"type": "started", "stoppable": False})     # the keep-alive line, then the one error line
         self.assertEqual((line["type"], line["status"], line["limit_key"]), ("error", 409, "in_progress"))
         self.assertEqual(set(line), {"type", "status", "detail", "limit_key", "retry_after_seconds", "resets_at"})
         self.assertEqual((len(self.seen), self.reserved(), self.charged()), (0, [], 0))
