@@ -1392,13 +1392,13 @@ async function sendMessage(other){const again=other&&typeof other.text==='string
  const input=$('#message-input');input.value=draft;input.disabled=true;showSend();showThinking();let result;
  // Only the question still being asked may draw: a late piece from a conversation already left changes nothing.
  const ended=()=>{if(askingNow(id)){hideThinking();askController=null;return true}return false};
- try{result=await window.CitelyAPI.ask(scopeDocs().filter(d=>d.status==='Ready').map(d=>d.id),text,{onDelta:t=>{if(askTo({t:'delta',id,text:t}))showDraft(t)},onReset:()=>{if(askingNow(id))draftReset()},questionId:id,signal:askController.signal,conversationId:conversationId(),mode})}
+ try{result=await window.CitelyAPI.ask(scopeDocs().filter(d=>d.status==='Ready').map(d=>d.id),text,{onDelta:t=>{if(askTo({t:'delta',id,text:t}))showDraft(t)},onReset:()=>{if(askingNow(id))draftReset()},questionId:id,signal:askController.signal,conversationId:conversationId(),mode,onStoppable:()=>{if(askTo({t:'stoppable',id}))showSend()}})}
  catch(e){
   // Not answered: the question goes back to the box (not left in the conversation to be sent twice).
-  const partial=askingNow(id)?ask.partial:'';
+  const partial=askingNow(id)?ask.partial:'',stoppedRun=askingNow(id)&&ask.stop==='stopping';
   if(epoch===deskEpoch){work.messages=work.messages.filter(m=>m!==question);if(!again)draft=text}
   let outcome={t:'failed',id};
-  if(e?.isCancelled){outcome={t:'cancelled',id};notifyStatus('Stopped. Asking the same question again shows its answer without counting it twice.')}
+  if(e?.isCancelled){outcome={t:'cancelled',id};notifyStatus(stoppedRun?'Stopped. The pages already read are counted; asking again starts the calculation over.':'Stopped. Asking the same question again shows its answer without counting it twice.')}
   else if(e?.refusal){outcome={t:'refused',id,...refuseQuestion(e,epoch===deskEpoch?partial:'')};void refreshUsage()}
   // Too large to run (a calculation over the page, size or plan limit): said at once, and the reason stays under the box until
   // the next question (where an older server sends no allowance, there is no note under the box: the toast is all there is).
@@ -1415,9 +1415,18 @@ async function sendMessage(other){const again=other&&typeof other.text==='string
  const c=mapCitations(result.sources,desk.id);appendMessage({id:result.turn_id||undefined,role:'assistant',name:'Citely',text:result.answer,time:clock(),citations:c,strategy:result.strategy||'',question:text});tempCitations=c;activeMessageId=work.messages.at(-1).id;activeCitationId=null;docFilter=c.length?'cited':'all';if(c.length){activeDocId=c[0].docId;currentPage=c[0].page;setActiveView()}void refreshUsage();
  toast('Answer saved.');render()}
 // While a question is being answered, the send button is Stop.
-function sendButtonHTML(lim){return isAsking()?`<button class="send dx-send" type="button" data-stop-question aria-label="Stop answering">${ms('stop')}</button>`:`<button class="send dx-send" aria-label="Send message" type="submit" ${lim||!draft.trim()?'disabled':''}>${ms('arrow_upward')}</button>`}
+function sendButtonHTML(lim){return isAsking()?`<button class="send dx-send" type="button" data-stop-question ${ask.stop==='stopping'?'disabled aria-label="Stopping"':'aria-label="Stop answering"'}>${ms('stop')}</button>`:`<button class="send dx-send" aria-label="Send message" type="submit" ${lim||!draft.trim()?'disabled':''}>${ms('arrow_upward')}</button>`}
 function showSend(){const b=$('.dx-send');if(b)b.outerHTML=sendButtonHTML(outOf('questions'))}
-document.addEventListener('click',e=>{if(e.target.closest?.('[data-stop-question]'))askController?.abort()});
+document.addEventListener('click',e=>{if(e.target.closest?.('[data-stop-question]'))void stopQuestion()});
+// Stop: a whole-document run the server can stop is asked to stop (the work done is charged, the stream then ends); any other answer
+// only stops being waited for, as before. A stop that did not go through can be pressed again; the run goes on meanwhile.
+async function stopQuestion(){
+ if(!isAsking())return;const id=ask.question.id;
+ if(ask.stop==='none'){askController?.abort();return}
+ if(!askTo({t:'stop',id}))return;showSend();
+ try{await window.CitelyAPI.stopQuestion(id)}
+ catch{if(askTo({t:'stop-failed',id})){showSend();toast('Stopping did not go through. Try again.')}}
+}
 // A Citely message that stays until the answer arrives, so a slow answer (the
 // documents are long, or the answer is checked against the sources) never
 // looks like nothing is happening. The wording moves on as time passes.

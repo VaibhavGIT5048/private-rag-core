@@ -260,6 +260,7 @@ const bridge = {
   ]);
  },
  deleteState: (key:string) => request(statePath(key),'DELETE',undefined,undefined,stateScope(key)),
+ stopQuestion: (questionId:string) => api.stopQuestion(questionId),
  async ask(ids:string[],question:string,progress:api.AnswerProgress={}) {
   if (!ids.length) throw Error('Add a ready document before asking a question.');
   if (ids.length > 25) throw Error('Folder conversations support up to 25 connected documents.');

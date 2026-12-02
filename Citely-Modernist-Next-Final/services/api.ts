@@ -699,6 +699,17 @@ export interface AnswerProgress {
   conversationId?: string
   /** The person asked for the other way of answering; unset lets Citely decide. */
   mode?: 'passages' | 'whole_document'
+  /** The server said this is a whole-document run it can stop (stopQuestion); Stop then asks it to, instead of only stopping waiting. */
+  onStoppable?: () => void
+}
+
+/** Asks the server to stop a whole-document run before its next model call; it is charged for the work done and its stream ends
+ *  with a "cancelled" line. Resolves when the stop is asked for, not when the run has ended. */
+export function stopQuestion(questionId: string, workspace?: Workspace) {
+  return request<{ requested: boolean }>(`${ROUTES.query}/cancel`, {
+    method: 'POST', body: JSON.stringify({ client_question_id: questionId }),
+    headers: workspaceHeaders(workspace, { ...jsonHeaders }), timeout: TIMEOUTS.health,
+  })
 }
 
 /** The same answer as query(), shown while it is written. Falls back to
@@ -761,7 +772,9 @@ export async function queryStream(documentId: string, question: string, topK: nu
         let event: any
         try { event = JSON.parse(line) }
         catch { throw new ApiError(null, 'The answer could not be read. Please ask again.', response.headers.get('X-Request-ID')) }
-        if (event.type === 'delta') progress.onDelta?.(event.text)
+        if (event.type === 'started') { if (event.stoppable) progress.onStoppable?.() }
+        else if (event.type === 'cancelled') throw new ApiError(null, CANCELLED, response.headers.get('X-Request-ID'))   // the run was stopped on the server
+        else if (event.type === 'delta') progress.onDelta?.(event.text)
         else if (event.type === 'reset') progress.onReset?.()
         else if (event.type === 'done') return event.response as QueryResponse
         else if (event.type === 'error') throw new ApiError(event.status ?? null, event.detail || 'The question could not be answered.', response.headers.get('X-Request-ID'), event.limit_key ?? null, refusalFrom(event))

@@ -83,3 +83,27 @@ test('asking the same words another way is another question: a new id, not the r
   const again = step(step(other, {t: 'failed', id: 'q-two'}), {t: 'send', text: 'What is X?', where: 'w1', id: 'q-three', mode: 'whole_document'});
   assert.equal(again.question.id, 'q-two');
 });
+
+// Stop for a whole-document run (owner, 2026-12-02): the server says a run can be stopped; Stop asks the server to stop it (it is
+// charged for the work done) and waits for the run to end. A stop that did not go through can be asked again.
+test('a run the server says can be stopped: available, then stopping, then it settles like any stop', () => {
+  let s = send(initial());
+  assert.equal(s.stop, 'none');
+  assert.equal(step(s, {t: 'stop', id: 'q-new'}), s);                                  // nothing to stop on the server yet
+  s = step(s, {t: 'stoppable', id: 'q-new'}); assert.equal(s.stop, 'available');
+  assert.equal(step(s, {t: 'stoppable', id: 'q-new'}), s);
+  s = step(s, {t: 'stop', id: 'q-new'}); assert.equal(s.stop, 'stopping');
+  assert.equal(step(s, {t: 'stop', id: 'q-new'}), s);                                  // a second click sends nothing more
+  assert.equal(step(s, {t: 'stoppable', id: 'q-new'}), s);
+  s = step(s, {t: 'delta', id: 'q-new', text: 'Reading pages 1 to 6'}); assert.equal(s.stop, 'stopping');
+  s = step(s, {t: 'cancelled', id: 'q-new'}); assert.equal(s.name, 'idle'); assert.equal(s.retry.id, 'q-new');
+});
+
+test('a stop that did not go through can be asked again; events for another question change nothing', () => {
+  let s = step(step(send(initial()), {t: 'stoppable', id: 'q-new'}), {t: 'stop', id: 'q-new'});
+  s = step(s, {t: 'stop-failed', id: 'q-new'}); assert.equal(s.stop, 'available');
+  assert.equal(step(s, {t: 'stop-failed', id: 'q-new'}), s);
+  for (const t of ['stoppable', 'stop', 'stop-failed']) assert.equal(step(s, {t, id: 'q-other'}), s, t);
+  assert.equal(step(initial(), {t: 'stop', id: 'q-new'}).name, 'idle');
+  s = step(s, {t: 'answered', id: 'q-new'}); assert.equal(s.name, 'idle');               // the answer may still arrive: it wins
+});

@@ -135,6 +135,54 @@ test('the keep-alive lines of a long silent run are ignored and the answer still
   await expect(page.locator('#messages')).not.toContainText('interrupted');
 });
 
+// Stop for a whole-document run (owner, 2026-12-02): the server says the run can be stopped, Stop asks it to stop (the work done is
+// charged) and the run ends with a "cancelled" line; the question goes back to the box. A stop that did not go through says so and
+// can be pressed again; the run goes on meanwhile.
+async function stoppableRun(page: Page, cancelStatus: number) {
+  await page.addInitScript((cancelStatus: number) => {
+    const real = window.fetch, w = window as any; w.__cancels = [];
+    window.fetch = ((input: any, init?: any) => {
+      const url = String(input);
+      if (url.endsWith('/query/cancel')) {
+        w.__cancels.push(JSON.parse(init.body));
+        if (cancelStatus === 202) setTimeout(() => w.__end?.({type: 'cancelled'}), 50);
+        return Promise.resolve(new Response(JSON.stringify(cancelStatus === 202 ? {requested: true} : {detail: 'Stopping did not go through. Try again.'}),
+          {status: cancelStatus, headers: {'content-type': 'application/json'}}));
+      }
+      if (!url.endsWith('/query/stream')) return real(input, init);
+      const body = new ReadableStream({start(controller) {
+        const send = (o: any) => controller.enqueue(new TextEncoder().encode(JSON.stringify(o) + '\n'));
+        send({type: 'started', stoppable: true}); send({type: 'delta', text: 'Reading pages 1 to 6 of 20…'});
+        w.__end = (o: any) => { send(o); controller.close(); };
+      }});
+      return Promise.resolve(new Response(body, {status: 200, headers: {'content-type': 'application/x-ndjson'}}));
+    }) as typeof fetch;
+  }, cancelStatus);
+  await desk(page);
+  await ask(page, 'Total of all invoices');
+  await expect(page.locator('#messages')).toContainText('Reading pages 1 to 6');
+}
+
+test('Stop asks the server to stop a whole-document run, and the question comes back to the box', async ({page}) => {
+  await stoppableRun(page, 202);
+  const stop = page.getByRole('button', {name: 'Stop answering'});
+  await stop.click();
+  await expect.poll(() => page.evaluate(() => (window as any).__cancels.map((c: any) => Object.keys(c)))).toEqual([['client_question_id']]);
+  await expect(page.locator('#message-input')).toHaveValue('Total of all invoices');
+  await expect(page.locator('#toast')).toContainText('Stopped');
+  await expect(page.getByRole('button', {name: 'Send message'})).toBeVisible();
+  expect(await page.evaluate(() => (window as any).__cancels.length)).toBe(1);
+});
+
+test('a Stop that did not go through says so, can be pressed again, and the answer still arrives', async ({page}) => {
+  await stoppableRun(page, 503);
+  await page.getByRole('button', {name: 'Stop answering'}).click();
+  await expect(page.locator('#toast')).toContainText('Stopping did not go through');
+  await expect(page.getByRole('button', {name: 'Stop answering'})).toBeEnabled();
+  await page.evaluate(() => (window as any).__end({type: 'done', response: {request_id: 'q', answer: 'FINISHED ANYWAY', sources: [], model: 'm', strategy: 'whole_document'}}));
+  await expect(answers(page).last()).toContainText('FINISHED ANYWAY');
+});
+
 test('a calculation too large for the plan says why under the box and keeps saying it, with the question kept', async ({page}) => {
   const words = 'This calculation needs more than your whole 5-hour question allowance, so it cannot run on your plan. Ask about fewer pages, for example “pages 1 to 18”.';
   const meter = {used_percent: 5, resets_at: new Date(Date.now() + 3 * 3600_000).toISOString()};
