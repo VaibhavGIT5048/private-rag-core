@@ -71,3 +71,35 @@ class AMemberWhoseAccountIsDeleted(LibraryBase):
         self.assertEqual(owner_rows("SELECT owner_id FROM documents WHERE id = ?", (self.doc,)), [(self.owner["id"],)])     # the owner holds them now
         self.assertIsNone(self.role_of(self.org_id, self.editor))
         self.assertEqual(db.org_seats(self.org_id)["members"], 2)
+
+
+class UploadsInProgress(LibraryBase):
+    """Every member sees the uploads still being read, by whom, so a file another member is adding shows before it is ready
+    (the jobs themselves stay private: only these fields, of live jobs, of this organization, are read)."""
+
+    def start(self, user, filename, tenant=None):
+        from APP.ops.jobs import job_store
+        with db.as_tenant(tenant or self.org_id, user["id"]):
+            return job_store.create(user["id"], filename)
+
+    def test_a_queued_or_running_upload_is_listed_with_its_uploader_for_every_member(self):
+        from APP.ops.jobs import job_store
+        queued = self.start(self.editor, "chapter-1.pdf")
+        running = self.start(self.owner, "chapter-2.pdf")
+        job_store.mark(running.id, "running")
+        rows = db.org_uploads_in_progress(self.org_id)
+        self.assertEqual([(r["filename"], r["status"]) for r in rows], [("chapter-1.pdf", "queued"), ("chapter-2.pdf", "running")])
+        self.assertEqual(rows[0]["uploaded_by"], {"id": self.editor["id"], "email": self.editor["email"], "name": None})
+        self.assertEqual(set(rows[0]), {"id", "filename", "status", "started_at", "uploaded_by"})   # never the result, error or key
+
+    def test_finished_failed_stale_and_other_workspaces_uploads_are_not_listed(self):
+        from APP.ops.jobs import job_store, JOB_STALE_SECONDS
+        done = self.start(self.editor, "done.pdf"); job_store.mark(done.id, "running"); job_store.mark(done.id, "succeeded", result={})
+        failed = self.start(self.editor, "failed.pdf"); job_store.mark(failed.id, "failed", error="x")
+        old = self.start(self.editor, "old.pdf")
+        with db._connect(owner=True) as conn:
+            conn.execute("UPDATE ingest_jobs SET updated_at = updated_at - ? WHERE id = ?", (JOB_STALE_SECONDS + 60, old.id))
+        self.start(self.owner, "personal.pdf", tenant=self.owner["id"])                           # the owner's own workspace
+        other = self.org("Another Group", owner=self.reader)
+        self.start(self.reader, "elsewhere.pdf", tenant=other)
+        self.assertEqual(db.org_uploads_in_progress(self.org_id), [])

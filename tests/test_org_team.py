@@ -37,6 +37,21 @@ class Team(LiveBase):
             for email in self.emails():
                 self.assertNotIn(email, answer.text)
 
+    def test_uploads_in_progress_reach_every_member_and_only_the_owner_sees_the_uploaders_email(self):
+        from APP.ops.jobs import job_store
+        with db.as_tenant(self.org, self.editor["id"]):
+            job = job_store.create(self.editor["id"], "chapter-9.pdf")
+        owner = self.get(f"/orgs/{self.org}/library", self.owner).json()
+        self.assertEqual([(u["id"], u["filename"], u["status"]) for u in owner["uploading"]], [(job.id, "chapter-9.pdf", "queued")])
+        self.assertEqual(owner["uploading"][0]["uploaded_by"]["email"], self.editor["email"])
+        self.assertIsInstance(owner["uploading"][0]["started_at"], str)
+        for person in (self.editor, self.reader):
+            answer = self.get(f"/orgs/{self.org}/library", person)
+            self.assertEqual([u["filename"] for u in answer.json()["uploading"]], ["chapter-9.pdf"])
+            self.assertIsNone(answer.json()["uploading"][0]["uploaded_by"]["email"])
+            for email in self.emails():
+                self.assertNotIn(email, answer.text)
+
     def open_socket(self, person):
         ticket = self.post(self.path, person).json()["ticket"]
         context = self.connect()

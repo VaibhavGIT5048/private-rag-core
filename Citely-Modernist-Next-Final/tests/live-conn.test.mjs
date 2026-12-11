@@ -87,6 +87,15 @@ test('frames from the server are checked before anything uses them: malformed on
 
 // #69 "Connecting" for ever: a ticket, socket or hello that never comes must end. connecting now has a timer exit,
 // counted as one failed try (the same backoff and the same MAX_TRIES end offline, with Retry).
+test('a reply frame carries its quote; a malformed quote drops the frame, and its text is never HTML here', () => {
+  const {frameOk} = context.CitelyLive;
+  const m = extra => ({t: 'message', message: {id: 'm4', seq: 4, body: 'Thanks', kind: 'user', author_id: 'u2', ...extra}});
+  for (const q of [undefined, null, {id: 'm2', kind: 'user', author_name: 'Asha', excerpt: 'Yes'}, {id: 'c3', kind: 'citely', author_name: 'Citely', excerpt: '<img src=x onerror=alert(1)>'}])
+    assert.equal(frameOk(m({quoted: q})), true, JSON.stringify(q));
+  for (const q of ['m2', [], {id: 'm2', kind: 'admin', author_name: 'A', excerpt: 'x'}, {id: 2, kind: 'user', author_name: 'A', excerpt: 'x'}, {id: 'm2', kind: 'user', author_name: 'A'}, {id: 'm2', kind: 'user', excerpt: 'x'}])
+    assert.equal(frameOk(m({quoted: q})), false, JSON.stringify(q));
+});
+
 test('#69 connecting ends by its timer: one more try, then the same backoff', () => {
   const s = step(at('connecting', {tries: 2}), {t: 'timer'});
   assert.equal(s.name, 'reconnecting'); assert.equal(s.tries, 3); assert.equal(s.delay, BACKOFF_MS[2]);

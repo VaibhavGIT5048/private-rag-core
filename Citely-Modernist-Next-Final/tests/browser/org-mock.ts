@@ -17,6 +17,8 @@ export type MockOrg = {
   limit?: number; docLimit?: number; logo?: Buffer; logoCount?: number;
   /** The server's inactivity warning in the library payload (every member sees it; only the owner has the controls). */
   inactivity?: {deadline: string};
+  /** Upload jobs still being read, listed with the library for every member (the uploader's email for the owner only). */
+  uploading?: {id: string; filename: string; status: 'queued' | 'running'; started_at: string; uploaded_by: {id: string; email: string | null; name: string | null}}[];
 };
 export type InvitationForMe = {id: string; org_name: string; invited_by: string | null; invited_by_name?: string | null; role: 'editor' | 'reader'; expires_at: string;
   /** What Accept answers: the code of a refusal (status as the server maps it), or join this organization (default: a new one). */
@@ -290,6 +292,7 @@ export async function orgApi(page: Page, opts: OrgMockOptions = {}) {
     // Quick notes were dropped (#71): the server has no such routes, so neither does the mock (they fall through to 404).
     if (rest === '/library' && method === 'GET') {
       return answer(200, {documents: o.docs!.map(({last_viewed_at, last_viewer, last_viewer_name, ...d}) => owner ? {...d, last_viewed_at, last_viewer, last_viewer_name: last_viewer_name ?? null} : d),
+        uploading: (o.uploading || []).map(u => ({...u, uploaded_by: {...u.uploaded_by, email: owner ? u.uploaded_by.email : null}})),
         ...(o.inactivity ? {inactivity: {deadline: o.inactivity.deadline, controls: owner}} : {})});
     }
     if (rest === '/members' && method === 'GET') {

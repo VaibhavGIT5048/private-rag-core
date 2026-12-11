@@ -1339,6 +1339,8 @@ function fieldGuide(){
 document.addEventListener('click',e=>{const t=e.target.closest?.('[data-quick-settings],[data-field-guide]');if(!t)return;e.preventDefault();if(t.hasAttribute('data-quick-settings'))quickSettings();else{if(menu){menu=null;render()}fieldGuide()}});
 window.addEventListener('popstate',()=>{
  const p=new URLSearchParams(location.search),target=p.get('desk');
+ if(p.get('org')){void orgFollowUrl().catch(orgFail);return}           // an organization's address: citely-org.js
+ if(ORG.active){orgNav++;orgLeaveView();personalLibraryUI.view='home'}    // Back out of an organization to Personal
  if(deskId&&target!==deskId){
   if(dirty){history.pushState({desk:deskId,space:currentSpace},'',deskUrl(deskId));askLeave(()=>{dirty=false;leaveDesk()});return}
   if(!deskIdle()){leavingConfirmed=true;location.reload();return}

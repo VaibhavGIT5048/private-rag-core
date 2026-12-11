@@ -93,3 +93,32 @@ for (const [tab, read] of [['library', /\/library$/], ['team', /\/members$/]] as
     void api;
   });
 }
+
+test('a file another member is still uploading shows as Reading with their name, then turns Ready within seconds', async ({page}) => {
+  const api = await org(page);
+  api.orgs[0].uploading = [{id: 'job-9', filename: 'Added by Priya.pdf', status: 'running', started_at: new Date().toISOString(),
+    uploaded_by: {id: 'u-priya', email: 'priya.shah@example.com', name: 'Priya Shah'}}];
+  await page.clock.fastForward(11_000);
+  const row = page.locator('[data-file-id="upload-job-9"]');
+  await expect(row).toContainText('Added by Priya.pdf');
+  await expect(row).toContainText('Reading');
+  await expect(row).toContainText('Being added by Priya Shah');
+  await expect(row.locator('[data-org-open]')).toBeDisabled();            // not ready: it cannot be opened or selected yet
+  await expect(row.locator('[data-select]')).toBeDisabled();
+  api.orgs[0].uploading = [];
+  api.orgs[0].docs!.unshift(newFile());
+  await page.clock.fastForward(3_500);                                     // read again every 3 seconds while something uploads
+  await expect(page.locator('[data-file-id="upload-job-9"]')).toHaveCount(0);
+  await expect(page.locator('[data-file-id="od9"]')).toContainText('Added by Priya.pdf');
+});
+
+test('with nothing uploading the library is read on the 10-second clock, not every 3 seconds', async ({page}) => {
+  const api = await org(page);
+  const reads = () => api.calls.filter((c: any) => c.method === 'GET' && c.path === '/orgs/org-sg/library').length;
+  const before = reads();
+  await page.clock.fastForward(3_500);
+  await page.clock.fastForward(3_500);
+  expect(reads()).toBe(before);
+  await page.clock.fastForward(4_000);
+  await expect.poll(reads).toBe(before + 1);
+});

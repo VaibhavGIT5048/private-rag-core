@@ -946,6 +946,8 @@ _MIGRATIONS += (
            UNIQUE (tenant_id, document_id, author_id, client_message_id),
            FOREIGN KEY (document_id, tenant_id) REFERENCES documents (id, tenant_id) ON DELETE CASCADE
        )""",
+    # A reply quotes one earlier message of the same document's chat (2026-12-10). The previous image never writes the column.
+    "ALTER TABLE org_messages ADD COLUMN quotes_message_id TEXT",
     """CREATE INDEX IF NOT EXISTS org_messages_cache_idx ON org_messages
        (tenant_id, document_id, cache_key, updated_at DESC) WHERE cache_key IS NOT NULL AND NOT cache_hit""",
     # Epic 04 T4.1.6.10: how a saved answer was made, so the page can say so and offer the other way. '' for older turns.
@@ -982,6 +984,14 @@ _PG_CONSTRAINTS = (
          END IF;
        END $$""",
     "ALTER TABLE chat_turns DROP CONSTRAINT IF EXISTS chat_turns_document_owner_fk",
+    # A quoted message is one of the same document's chat in the same workspace; when it is deleted the reply stays and only
+    # its quote goes (ON DELETE SET NULL of that one column: the tenant and document of the reply are never cleared).
+    """DO $$ BEGIN
+         IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'org_messages_quote_fk' AND conrelid = 'org_messages'::regclass) THEN
+           ALTER TABLE org_messages ADD CONSTRAINT org_messages_quote_fk FOREIGN KEY (quotes_message_id, tenant_id, document_id)
+             REFERENCES org_messages (id, tenant_id, document_id) ON DELETE SET NULL (quotes_message_id);
+         END IF;
+       END $$""",
     # The same key name (a space id such as `org`) exists in every workspace a person belongs to. The previous image only
     # ever inserts here with a plain INSERT, so dropping the old key cannot break it: uniqueness now comes from
     # idx_user_state_tenant_owner_key (tenant, owner, key).
@@ -1602,6 +1612,25 @@ def org_library(org_id: str, *, with_activity: bool = False) -> list[dict]:
     return out
 
 
+def org_uploads_in_progress(org_id: str) -> list[dict]:
+    """The organization's uploads still being read (queued or running, and not past the stale limit), oldest first, each with
+    who started it, so every member sees a file another member is adding before it is ready. Upload jobs are private to their
+    uploader under row-level security (APP/rls.py); this named read is the one exception, in service mode, and it returns only
+    these fields of live jobs of this organization: never the result, the error, the retry key or anything of another workspace.
+    The caller has already been authorized for this workspace (list_documents)."""
+    from APP.ops.jobs import JOB_STALE_SECONDS          # the same limit after which a job is failed when it is next read
+    with _connect() as conn:
+        _service_in(conn)
+        _org_row(conn, org_id)
+        rows = conn.execute(
+            "SELECT j.id, j.filename, j.status, j.created_at, j.owner_id, u.email AS uploader_email, u.display_name AS uploader_name "
+            "FROM ingest_jobs j LEFT JOIN users u ON u.id = j.owner_id WHERE j.tenant_id = ? AND j.status IN ('queued', 'running') "
+            "AND j.updated_at >= ? ORDER BY j.created_at, j.id", (org_id, time.time() - JOB_STALE_SECONDS)).fetchall()
+    return [{"id": r["id"], "filename": r["filename"], "status": r["status"],
+             "started_at": datetime.fromtimestamp(r["created_at"], timezone.utc).isoformat(),
+             "uploaded_by": {"id": r["owner_id"], "email": r["uploader_email"], "name": r["uploader_name"]}} for r in rows]
+
+
 ORG_PURGE_AFTER_MINUTES = 60
 ORG_PURGE_LOCK_NS = 0x4F53
 _ORG_TENANT_TABLES = ("org_message_reactions", "org_note_revisions", "org_highlights", "org_messages", "annotations", "chat_turns", "answer_cache", "notes", "user_state", "storage_reservations", "storage_ledger",
@@ -2181,7 +2210,12 @@ _ORG_MESSAGES = (
     "(SELECT asker.display_name FROM org_messages q JOIN users asker ON asker.id = q.author_id "
     "WHERE q.id = m.reply_to AND q.tenant_id = m.tenant_id AND q.document_id = m.document_id) AS greeting, "
     "(SELECT COALESCE(json_agg(json_build_object('emoji', r.emoji, 'user_id', r.user_id) ORDER BY r.created_at, r.user_id, r.emoji), '[]'::json) "
-    "FROM org_message_reactions r WHERE r.message_id = m.id AND r.tenant_id = m.tenant_id) AS reactions"
+    "FROM org_message_reactions r WHERE r.message_id = m.id AND r.tenant_id = m.tenant_id) AS reactions, "
+    # The message this one replies to, as it reads now: who wrote it and its first 160 characters (never an email address).
+    "(SELECT json_build_object('id', q.id, 'kind', CASE WHEN q.reply_to IS NULL THEN 'user' ELSE 'citely' END, "
+    "'author_name', CASE WHEN q.reply_to IS NOT NULL THEN 'Citely' WHEN q.author_id IS NULL THEN 'Former member' ELSE qa.display_name END, "
+    "'excerpt', left(q.body, 160)) FROM org_messages q LEFT JOIN users qa ON qa.id = q.author_id "
+    "WHERE q.id = m.quotes_message_id AND q.tenant_id = m.tenant_id AND q.document_id = m.document_id) AS quoted"
 )
 
 
@@ -2210,7 +2244,10 @@ def org_chat_history(org_id: str, doc_id: str, actor: str, after: int | None, li
     return {"messages": messages, "head": rows[0]["head"], "has_more": after is not None and len(rows) > limit}
 
 
-def org_post_message(org_id: str, doc_id: str, actor: str, client_id: str, body: str) -> tuple[dict, bool]:
+def org_post_message(org_id: str, doc_id: str, actor: str, client_id: str, body: str, quoted: str | None = None) -> tuple[dict, bool]:
+    """Posts a message, once per client id. `quoted` makes it a reply to that earlier message of the same document's chat; an
+    answer from Citely that failed cannot be quoted (it is rewritten when it is tried again). A retry must repeat the same text
+    and the same quote."""
     with _connect() as conn:
         _service_in(conn)
         # The organization lock also serializes sequence allocation through commit.
@@ -2223,14 +2260,19 @@ def org_post_message(org_id: str, doc_id: str, actor: str, client_id: str, body:
         args = (org_id, doc_id, actor, client_id)
         original = conn.execute(select, args).fetchone()
         if original:
-            if original["body"] != body:
+            stored = conn.execute("SELECT quotes_message_id FROM org_messages WHERE id = ?", (original["id"],)).fetchone()[0]
+            if original["body"] != body or stored != quoted:
                 raise OrgError("id_reused", "This message ID was already used for different text.")
             return dict(original), False
+        if quoted is not None and not conn.execute(
+                "SELECT 1 FROM org_messages WHERE tenant_id = ? AND document_id = ? AND id = ? AND error_code IS NULL",
+                (org_id, doc_id, quoted)).fetchone():
+            raise OrgError("not_found", "That message is no longer in this chat.")
         conn.execute(
-            "INSERT INTO org_messages (id, tenant_id, document_id, author_id, client_message_id, body, seq) "
-            "SELECT ?, ?, ?, ?, ?, ?, COALESCE(MAX(seq), 0) + 1 FROM org_messages "
+            "INSERT INTO org_messages (id, tenant_id, document_id, author_id, client_message_id, body, quotes_message_id, seq) "
+            "SELECT ?, ?, ?, ?, ?, ?, ?, COALESCE(MAX(seq), 0) + 1 FROM org_messages "
             "WHERE tenant_id = ? AND document_id = ?",
-            (_new_id(), *args, body, org_id, doc_id),
+            (_new_id(), *args, body, quoted, org_id, doc_id),
         )
         _stamp_org_activity_in(conn, org_id, time.time())
         return dict(conn.execute(select, args).fetchone()), True
