@@ -37,6 +37,16 @@ class Team(LiveBase):
             for email in self.emails():
                 self.assertNotIn(email, answer.text)
 
+    def test_an_upload_in_progress_shows_its_uploaders_avatar(self):
+        from APP.accounts import catalog_store
+        from APP.ops.jobs import job_store
+        from tests.test_avatar_settings import GOOD
+        self.assertIsNotNone(catalog_store.write_profile(self.editor["id"], {"avatar": GOOD}, 0))
+        with db.as_tenant(self.org, self.editor["id"]):
+            job_store.create(self.editor["id"], "chapter-9.pdf")
+        answer = self.get(f"/orgs/{self.org}/library", self.reader).json()
+        self.assertEqual(answer["uploading"][0]["uploaded_by"]["avatar"], GOOD)
+
     def test_uploads_in_progress_reach_every_member_and_only_the_owner_sees_the_uploaders_email(self):
         from APP.ops.jobs import job_store
         with db.as_tenant(self.org, self.editor["id"]):
@@ -97,6 +107,23 @@ class Team(LiveBase):
                 if frame["t"] == "ping":
                     ws.send_json({"t": "pong"})
             self.assertNotIn("role", seen)
+
+    def test_a_changed_avatar_is_sent_once_to_every_open_socket_at_the_next_heartbeat_and_nothing_else_is(self):
+        from APP.accounts import catalog_store
+        from tests.test_avatar_settings import GOOD
+        with patch.object(org_live, "PING_SECONDS", 1):
+            ws = self.open_socket(self.reader)
+            self.assertIsNotNone(catalog_store.write_profile(self.editor["id"], {"avatar": GOOD}, 0))
+            frame = self.until(ws, "members")
+            self.assertEqual(next(m for m in frame["members"] if m["id"] == self.editor["id"])["avatar"], GOOD)
+            self.assertNotIn(self.reader["email"], str(frame))
+            seen = []
+            for _ in range(6):
+                got = ws.receive_json()
+                seen.append(got["t"])
+                if got["t"] == "ping":
+                    ws.send_json({"t": "pong"})
+            self.assertNotIn("members", seen)                                  # unchanged cards are not sent again
 
     def test_role_changes_are_owner_only_and_never_touch_the_owner(self):
         path = f"/orgs/{self.org}/members/"

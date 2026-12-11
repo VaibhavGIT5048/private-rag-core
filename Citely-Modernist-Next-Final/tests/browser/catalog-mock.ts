@@ -122,5 +122,7 @@ export async function catalogApi(page: Page, opts: CatalogOptions = {}) {
     }
     return answer(404, {detail: 'Unexpected catalog path ' + path});
   });
-  return {catalog, calls, gets, uploads, legacy, revision: () => revision, setRevision: (n: number) => { revision = n; }};
+  return {catalog, calls, gets, uploads, legacy, revision: () => revision, setRevision: (n: number) => { revision = n; },
+    /** The profile saved by another tab or device: the server's copy changes and its revision moves, as a real save does. */
+    saveElsewhere: (profile: object) => { catalog.profile = profile; revision += 1; }};
 }

@@ -1590,7 +1590,7 @@ def record_document_view(document_id: str, user_id: str) -> None:
 
 
 def org_library(org_id: str, *, with_activity: bool = False) -> list[dict]:
-    """The files of an organization's library, newest first, each with who uploaded it ({"id", "email", "former"}; a deleted
+    """The files of an organization's library, newest first, each with who uploaded it ({"id", "email", "name", "former", "avatar"}; a deleted
     uploader is {"id": None, "email": None, "former": True}). With `with_activity` (the owner's view only) also when it was last
     opened and by whom. The caller has already been authorized for this workspace."""
     with _connect() as conn:
@@ -1598,14 +1598,17 @@ def org_library(org_id: str, *, with_activity: bool = False) -> list[dict]:
         _org_row(conn, org_id)
         rows = conn.execute(
             "SELECT d.id, d.filename, d.ingested_at, d.pages, d.owner_id, d.uploader_label, u.email AS uploader_email, u.display_name AS uploader_name, "
+            "up.value AS uploader_profile, "
             "lv.viewed_at AS last_viewed_at, lu.email AS last_viewer, lu.display_name AS last_viewer_name FROM documents d LEFT JOIN users u ON u.id = d.owner_id "
+            "LEFT JOIN person_profile up ON up.owner_id = d.owner_id "
             "LEFT JOIN LATERAL (SELECT v.user_id, v.viewed_at FROM document_views v WHERE v.document_id = d.id ORDER BY v.viewed_at DESC LIMIT 1) lv ON true "
             "LEFT JOIN users lu ON lu.id = lv.user_id WHERE d.tenant_id = ? AND d.status = 'ready' ORDER BY d.ingested_at DESC", (org_id,)).fetchall()
     out = []
     for r in rows:
         former = r["uploader_label"] is not None
         item = {"id": r["id"], "filename": r["filename"], "ingested_at": r["ingested_at"], "pages": r["pages"],
-                "uploaded_by": {"id": None, "email": None, "name": None, "former": True} if former else {"id": r["owner_id"], "email": r["uploader_email"], "name": r["uploader_name"], "former": False}}
+                "uploaded_by": {"id": None, "email": None, "name": None, "former": True, "avatar": None} if former else
+                {"id": r["owner_id"], "email": r["uploader_email"], "name": r["uploader_name"], "former": False, "avatar": _profile_avatar(r["uploader_profile"])}}
         if with_activity:
             item.update(last_viewed_at=r["last_viewed_at"], last_viewer=r["last_viewer"], last_viewer_name=r["last_viewer_name"])
         out.append(item)
@@ -1623,12 +1626,13 @@ def org_uploads_in_progress(org_id: str) -> list[dict]:
         _service_in(conn)
         _org_row(conn, org_id)
         rows = conn.execute(
-            "SELECT j.id, j.filename, j.status, j.created_at, j.owner_id, u.email AS uploader_email, u.display_name AS uploader_name "
-            "FROM ingest_jobs j LEFT JOIN users u ON u.id = j.owner_id WHERE j.tenant_id = ? AND j.status IN ('queued', 'running') "
+            "SELECT j.id, j.filename, j.status, j.created_at, j.owner_id, u.email AS uploader_email, u.display_name AS uploader_name, p.value AS uploader_profile "
+            "FROM ingest_jobs j LEFT JOIN users u ON u.id = j.owner_id LEFT JOIN person_profile p ON p.owner_id = j.owner_id WHERE j.tenant_id = ? AND j.status IN ('queued', 'running') "
             "AND j.updated_at >= ? ORDER BY j.created_at, j.id", (org_id, time.time() - JOB_STALE_SECONDS)).fetchall()
     return [{"id": r["id"], "filename": r["filename"], "status": r["status"],
              "started_at": datetime.fromtimestamp(r["created_at"], timezone.utc).isoformat(),
-             "uploaded_by": {"id": r["owner_id"], "email": r["uploader_email"], "name": r["uploader_name"]}} for r in rows]
+             "uploaded_by": {"id": r["owner_id"], "email": r["uploader_email"], "name": r["uploader_name"],
+                             "avatar": _profile_avatar(r["uploader_profile"])}} for r in rows]
 
 
 ORG_PURGE_AFTER_MINUTES = 60

@@ -193,7 +193,9 @@ function orgMainHTML(){
   return `${OrgExports.bannerHTML()}<section class="org-page org-library-page" data-org-page="${page}">${content}</section>`;
 }
 const orgDate=iso=>{const t=Date.parse(iso);return Number.isNaN(t)?'':new Date(t).toLocaleDateString([],{day:'numeric',month:'short',year:'numeric'})};
-function orgAvatar(by,size=''){const k=orgKit();return orgAvatarClass(RD.personAv(k.colourOf(by?.id),by&&!by.former&&(by.name||by.email)?k.initialsOf(by.name||by.email):'–',size,!by||by.former||!(by.name||by.email)))}
+function orgAvatar(by,size=''){const k=orgKit();
+  if(by&&!by.former&&by.avatar&&!by.avatar.initials&&window.RDAV?.valid(by.avatar))return `<span class="av pic org-av ${size}" aria-hidden="true">${RDAV.avatarHTML(by.avatar,size==='sm'?22:28,by.name||by.email||'')}</span>`;   // the saved picture; initials only when none is saved
+  return orgAvatarClass(RD.personAv(k.colourOf(by?.id),by&&!by.former&&(by.name||by.email)?k.initialsOf(by.name||by.email):'–',size,!by||by.former||!(by.name||by.email)))}
 const orgAvatarClass=html=>html.replace('class="av ','class="av org-av ')
 function orgLimit(key){return ORG.allow?.[key]?.limit}
 function orgUploadBlock(){
@@ -687,7 +689,7 @@ function orgFastLibrary(){
 }
 // The three live reads above share one clock, and only while someone is here: the same rule that lets the server sleep
 // (lib/presence.mjs: the tab is visible and there was input in the last 10 minutes). Coming back to the window reads at once.
-const orgLiveTick=()=>{void orgTeamTick();void orgInviteTick();void orgLibraryTick()};
+const orgLiveTick=()=>{void orgTeamTick();void orgInviteTick();void orgLibraryTick();void window.refreshProfile?.(false)};
 let orgLiveClock=null;
 function orgStartLive(){
   if(orgLiveClock||!window.CitelyAPI.whilePresent)return;

@@ -417,7 +417,29 @@ function headActionsHTML(){const coll=libraryUI().view==='collections';return `<
 // The avatar picker (citely-avatar.js) edits catalog.profile.avatar; each pick redraws at once and is saved one at a time (the profile has a revision).
 RDAV.initialsOf=n=>initials(n||'');RDAV.current=()=>catalog.profile?.avatar;RDAV.rerender=()=>render();
 let avatarSaves=Promise.resolve();
-RDAV.onChange=cfg=>{catalog.profile={...catalog.profile,avatar:cfg};render();avatarSaves=avatarSaves.then(()=>catalogMode==='server'?window.CitelyAPI.saveProfile({...catalog.profile,avatar:cfg},profileRevision).then(r=>{profileRevision=r.revision},async e=>{toast(e?.message||'The avatar could not be saved. Try again.');try{const fresh=await window.CitelyAPI.catalog();if(fresh.mode==='server'){catalog.profile=fresh.catalog.profile;profileRevision=fresh.revision}}catch(err){toast(err?.message||'Your profile could not be read again. Reload the page.')}render()}):catalogChange(document.createElement('div'),{busyLabel:'Saving…',apply:()=>{},landed:fresh=>JSON.stringify(fresh.profile?.avatar)===JSON.stringify(cfg),server:async()=>{},done:()=>{},showError:m=>toast(m)}))};
+// Your profile (name, avatar) is one record on the server; this page holds a copy. A save in another tab of this browser says so
+// over a BroadcastChannel, and coming back to the page reads it at once; the organization's 10-second clock reads it at most every
+// 30 seconds, so a change made on another device shows too. The copy is replaced only when the server's revision moved, never while
+// your own save is on its way or a field is being typed in.
+const profileTabs=typeof BroadcastChannel==='function'?new BroadcastChannel('citely-profile'):null;
+let profileReading=false,profileReadAt=0;
+async function refreshProfile(force=true){
+  if(catalogMode!=='server'||profileReading||document.visibilityState!=='visible'||(!force&&Date.now()-profileReadAt<30000))return;
+  profileReading=true;profileReadAt=Date.now();
+  try{
+    await avatarSaves;
+    const fresh=await window.CitelyAPI.catalog();
+    if(fresh.mode!=='server'||fresh.revision===profileRevision||document.activeElement?.matches?.('input,textarea,select'))return;
+    const had=JSON.stringify(catalog.profile);
+    catalog.profile=fresh.catalog.profile;profileRevision=fresh.revision;
+    if(JSON.stringify(catalog.profile)!==had)render();
+  }catch{}finally{profileReading=false}
+}
+window.refreshProfile=refreshProfile;
+if(profileTabs)profileTabs.onmessage=()=>void refreshProfile();
+window.addEventListener('focus',()=>void refreshProfile());
+document.addEventListener('visibilitychange',()=>void refreshProfile());
+RDAV.onChange=cfg=>{catalog.profile={...catalog.profile,avatar:cfg};render();avatarSaves=avatarSaves.then(()=>catalogMode==='server'?window.CitelyAPI.saveProfile({...catalog.profile,avatar:cfg},profileRevision).then(r=>{profileRevision=r.revision;profileTabs?.postMessage('saved')},async e=>{toast(e?.message||'The avatar could not be saved. Try again.');try{const fresh=await window.CitelyAPI.catalog();if(fresh.mode==='server'){catalog.profile=fresh.catalog.profile;profileRevision=fresh.revision}}catch(err){toast(err?.message||'Your profile could not be read again. Reload the page.')}render()}):catalogChange(document.createElement('div'),{busyLabel:'Saving…',apply:()=>{},landed:fresh=>JSON.stringify(fresh.profile?.avatar)===JSON.stringify(cfg),server:async()=>{},done:()=>{},showError:m=>toast(m)}))};
 const personalSettingsTabs=['Profile','Appearance','Notifications','Data & privacy','Your exports','Billing'];
 let settingsTab=params.get('export')?'Your exports':'Profile';   // the export email opens Your exports
 if(params.get('export'))personalLibraryUI.view='settings';

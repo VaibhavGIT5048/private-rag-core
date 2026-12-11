@@ -13,12 +13,12 @@ export type MockOrg = {
   icon?: any;
   members: {id: string; email: string; name?: string | null; role: Role; joined_at?: string; avatar?: any}[];
   invitations?: {id: string; email: string; role: 'editor' | 'reader'; created_at?: string; expires_at?: string}[];
-  docs?: {id: string; filename: string; pages?: number; ingested_at?: string; uploaded_by: {id: string | null; email: string | null; name?: string | null; former: boolean}; last_viewed_at?: string | null; last_viewer?: string | null; last_viewer_name?: string | null}[];
+  docs?: {id: string; filename: string; pages?: number; ingested_at?: string; uploaded_by: {id: string | null; email: string | null; name?: string | null; former: boolean; avatar?: any}; last_viewed_at?: string | null; last_viewer?: string | null; last_viewer_name?: string | null}[];
   limit?: number; docLimit?: number; logo?: Buffer; logoCount?: number;
   /** The server's inactivity warning in the library payload (every member sees it; only the owner has the controls). */
   inactivity?: {deadline: string};
   /** Upload jobs still being read, listed with the library for every member (the uploader's email for the owner only). */
-  uploading?: {id: string; filename: string; status: 'queued' | 'running'; started_at: string; uploaded_by: {id: string; email: string | null; name: string | null}}[];
+  uploading?: {id: string; filename: string; status: 'queued' | 'running'; started_at: string; uploaded_by: {id: string; email: string | null; name: string | null; avatar?: any}}[];
 };
 export type InvitationForMe = {id: string; org_name: string; invited_by: string | null; invited_by_name?: string | null; role: 'editor' | 'reader'; expires_at: string;
   /** What Accept answers: the code of a refusal (status as the server maps it), or join this organization (default: a new one). */

@@ -96,6 +96,14 @@ test('a reply frame carries its quote; a malformed quote drops the frame, and it
     assert.equal(frameOk(m({quoted: q})), false, JSON.stringify(q));
 });
 
+test('a members frame carries the member cards; anything that is not a list of cards drops the frame', () => {
+  const {frameOk} = context.CitelyLive;
+  assert.equal(frameOk({t: 'members', members: [{id: 'u1', name: 'Asha', role: 'owner', avatar: null}, {id: 'u2', name: 'Priya'}]}), true);
+  assert.equal(frameOk({t: 'members', members: []}), true);
+  for (const bad of [undefined, null, 'u1', {}, [{id: 7}], [{name: 'no id'}], [null], [{id: 'u1', name: {}}]])
+    assert.equal(frameOk({t: 'members', members: bad}), false, JSON.stringify(bad));
+});
+
 test('#69 connecting ends by its timer: one more try, then the same backoff', () => {
   const s = step(at('connecting', {tries: 2}), {t: 'timer'});
   assert.equal(s.name, 'reconnecting'); assert.equal(s.tries, 3); assert.equal(s.delay, BACKOFF_MS[2]);

@@ -64,6 +64,7 @@
     switch (f.t) {
       case 'ping': return true;
       case 'hello': return (f.members === undefined || (Array.isArray(f.members) && f.members.every(idName))) && (f.presence === undefined || (Array.isArray(f.presence) && f.presence.every(p => isObj(p) && str(p.id))));
+      case 'members': return Array.isArray(f.members) && f.members.every(idName);
       case 'message': return messageOk(f.message);
       case 'highlight': return highlightOk(f.highlight);
       case 'highlight_deleted': case 'note_deleted': return str(f.id);
@@ -105,6 +106,7 @@
         case 'highlight_deleted': on.highlight_deleted?.(frame.id); break;
         case 'note': on.note?.(frame.note); break;
         case 'note_deleted': on.note_deleted?.(frame.id); break;
+        case 'members': on.members?.(frame.members); break;
         case 'presence': on.presence?.(frame.users); break;
         case 'typing': on.typing?.(frame); break;
         case 'reactions': on.reactions?.(frame); break;

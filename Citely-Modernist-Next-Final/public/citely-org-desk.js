@@ -244,6 +244,8 @@
         highlight_deleted: id => { OD.highlights = OD.highlights.filter(h => h.id !== id); paintDoc(); paintNotes(); },
         note: n => { if (n.author_id === userId()) return; const i = OD.notes.findIndex(x => x.id === n.id); i < 0 ? OD.notes.push(n) : (OD.notes[i] = n); paintNotes(); },
         note_deleted: id => { OD.notes = OD.notes.filter(n => n.id !== id); paintNotes(); },
+        // A member's avatar, name or role changed (or someone joined): the desk redraws every picture from the new cards.
+        members: list => { OD.members = list; paintPresence(); paintChat(false); paintNotes(); },
         presence: users => { OD.present = new Set((users || []).map(p => p.id || p)); for (const u of users || []) if (u.name && !OD.members.some(m => m.id === u.id)) OD.members.push({id: u.id, name: u.name}); paintPresence(); },
         typing: f => showTyping(f.user, f.ms),
         // My role changed: what I may do is read again from the server, and the desk opens again as that role.

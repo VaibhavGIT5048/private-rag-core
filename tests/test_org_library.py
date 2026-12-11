@@ -18,12 +18,31 @@ class LibraryBase(OrgBase):
 
 
 class TheLibrary(LibraryBase):
+    def save_avatar(self, person, avatar):
+        from APP.accounts import catalog_store
+        _, revision = catalog_store.read_profile(person["id"])
+        self.assertIsNotNone(catalog_store.write_profile(person["id"], {"avatar": avatar}, revision))
+
     def test_each_file_names_who_uploaded_it_and_nothing_about_other_workspaces(self):
         db.create_document(self.owner["id"], "personal.pdf", pages=1)                            # the owner's own workspace
         rows = db.org_library(self.org_id)
         self.assertEqual([r["filename"] for r in rows], ["report.pdf"])
-        self.assertEqual(rows[0]["uploaded_by"], {"id": self.editor["id"], "email": self.editor["email"], "name": None, "former": False})
+        self.assertEqual(rows[0]["uploaded_by"], {"id": self.editor["id"], "email": self.editor["email"], "name": None, "former": False, "avatar": None})
         self.assertNotIn("last_viewed_at", rows[0])                                                # members never get view times
+
+    def test_each_file_carries_its_uploaders_avatar_as_they_saved_it_and_a_changed_avatar_shows_at_the_next_read(self):
+        from tests.test_avatar_settings import GOOD as PICK
+        self.save_avatar(self.editor, PICK)
+        self.assertEqual(db.org_library(self.org_id)[0]["uploaded_by"]["avatar"], PICK)
+        newer = {**PICK, "bg": 5}
+        self.save_avatar(self.editor, newer)
+        self.assertEqual(db.org_library(self.org_id)[0]["uploaded_by"]["avatar"], newer)
+
+    def test_a_stored_avatar_the_picker_could_not_make_is_never_sent(self):
+        with db._connect(owner=True) as conn:
+            conn.execute("INSERT INTO person_profile (owner_id, value, revision, updated_at) VALUES (?, ?, 1, 0)",
+                         (self.editor["id"], '{"avatar": {"theme": "<script>"}}'))
+        self.assertIsNone(db.org_library(self.org_id)[0]["uploaded_by"]["avatar"])
 
     def test_the_owners_view_adds_when_and_by_whom_it_was_last_opened(self):
         db.record_document_view(self.doc, self.reader["id"])
@@ -67,7 +86,7 @@ class AMemberWhoseAccountIsDeleted(LibraryBase):
         db.delete_user_rows(self.editor["id"])
         [row] = db.org_library(self.org_id)
         self.assertEqual(row["filename"], "report.pdf")
-        self.assertEqual(row["uploaded_by"], {"id": None, "email": None, "name": None, "former": True})
+        self.assertEqual(row["uploaded_by"], {"id": None, "email": None, "name": None, "former": True, "avatar": None})
         self.assertEqual(owner_rows("SELECT owner_id FROM documents WHERE id = ?", (self.doc,)), [(self.owner["id"],)])     # the owner holds them now
         self.assertIsNone(self.role_of(self.org_id, self.editor))
         self.assertEqual(db.org_seats(self.org_id)["members"], 2)
@@ -89,7 +108,7 @@ class UploadsInProgress(LibraryBase):
         job_store.mark(running.id, "running")
         rows = db.org_uploads_in_progress(self.org_id)
         self.assertEqual([(r["filename"], r["status"]) for r in rows], [("chapter-1.pdf", "queued"), ("chapter-2.pdf", "running")])
-        self.assertEqual(rows[0]["uploaded_by"], {"id": self.editor["id"], "email": self.editor["email"], "name": None})
+        self.assertEqual(rows[0]["uploaded_by"], {"id": self.editor["id"], "email": self.editor["email"], "name": None, "avatar": None})
         self.assertEqual(set(rows[0]), {"id", "filename", "status", "started_at", "uploaded_by"})   # never the result, error or key
 
     def test_finished_failed_stale_and_other_workspaces_uploads_are_not_listed(self):
