@@ -621,3 +621,140 @@ class EstimationPlansAndWords(unittest.TestCase):
         result = _ask("What would all the invoices total if costs rise by 10%?", [{"op": "what_if", "field": "total", "change": 10}])
         self.assertIn("Estimate if Total were 10% higher: **INR 6,600.00**", result.answer)
         self.assertIn("INR 6,000.00 read from the file", result.answer)
+
+
+from APP.analysis import expression as ex
+
+
+class Expressions(unittest.TestCase):
+    """Brackets, powers and roots, in exact decimals, by a small parser that never runs the text as code. Expected values by hand."""
+
+    def test_arithmetic_with_the_usual_order(self):
+        for text, expected in (("(120 * 1.18) / 4", "35.4"),         # 141.6 / 4
+                               ("2 + 3 * 4 ^ 2", "50"),              # 2 + 3 × 16
+                               ("2 ^ 3 ^ 2", "512"),                 # a power groups to the right: 2 ^ 9
+                               ("(3 + 4) ^ 2", "49"), ("-(2 + 3) * 4", "-20"), ("10 / 4", "2.5"), ("7 - 2 - 1", "4"),
+                               ("1 / 3", "0.3333333333"),            # at most ten decimal places
+                               ("sqrt(144)", "12"), ("sqrt(2)", "1.4142135624"), ("root(27, 3)", "3"), ("2 ^ -2", "0.25"), ("0.1 + 0.2", "0.3")):
+            with self.subTest(text=text):
+                self.assertEqual(ex.evaluate(text)["value"], expected)
+
+    def test_the_numbers_and_names_in_it_are_listed_so_each_can_be_checked(self):
+        parsed = ex.evaluate("(subtotal + 18.5) ^ 2", {"subtotal": Decimal(100)})
+        self.assertEqual(parsed["value"], "14042.25")                 # 118.5 × 118.5
+        self.assertEqual((parsed["numbers"], parsed["names"]), (["18.5"], ["subtotal"]))        # the exponent 2 is part of the shape, not a figure
+
+    def test_what_is_not_arithmetic_is_refused_before_anything_runs(self):
+        for text in ("1 / 0", "sqrt(-1)", "root(-8, 3)", "root(8, 0)", "root(8, 11)", "2 ^ 0.5", "10 ^ 1000", "9 ^ 99999", "2 ^ 101", "99999999999999999999 ^ 10",
+                     "", "   ", "(" * 40 + "1" + ")" * 40, "1 + " * 100 + "1", "1e5", "٣ + ٤", "os.system('x')", "__import__('os')", "a.b", "1 +", "(1", "1)", "2 3",
+                     "sin(1)", "x + 1", "1 + 1; 2", "1 // 2", "1 ** 2", "x" * 300):
+            with self.subTest(text=text[:40]), self.assertRaises(ex.BadExpression):
+                ex.evaluate(text)
+
+
+class Units(unittest.TestCase):
+    """Conversions use exact factors from a table in the code. A unit the table does not have, or two of different kinds, is refused."""
+
+    def test_conversions_by_exact_factors(self):
+        for value, source, target, expected in (("12", "km", "mi", "7.456454"),            # 12 × 1000 / 1609.344
+                                                ("5", "lb", "kg", "2.267962"),             # 5 × 0.45359237 = 2.26796185, shown to six places
+                                                ("1", "gal", "l", "3.785412"), ("2", "h", "min", "120"), ("100", "c", "f", "212"),
+                                                ("0", "f", "c", "-17.777778"), ("300", "k", "c", "26.85"), ("1", "ft", "in", "12"),
+                                                ("1", "mi", "km", "1.609344")):
+            with self.subTest(value=value, source=source, target=target):
+                self.assertEqual(ex.convert(Decimal(value), source, target)["value"], expected)
+
+    def test_kinds_must_match_and_units_must_be_known(self):
+        for source, target in (("km", "kg"), ("h", "m"), ("c", "kg"), ("parsec", "km"), ("km", "furlong"), ("", "km"), ("km", "km; drop")):
+            with self.subTest(source=source, target=target), self.assertRaises(ex.BadExpression):
+                ex.convert(Decimal(1), source, target)
+
+    def test_a_temperature_below_absolute_zero_is_refused(self):
+        with self.assertRaises(ex.BadExpression):
+            ex.convert(Decimal(-300), "c", "k")
+
+
+class ExpressionsInTheEngine(unittest.TestCase):
+    def test_an_expression_over_a_figure_from_the_pages(self):
+        # the invoices total 1000 + 2000 + 3000 = 6000; 6000 × 0.9 + 100 = 5500
+        records, pages = _totals("1000.00", "2000.00", "3000.00")
+        made = _one(engine.compute(records, _plan({"op": "expression", "expression": "total * 0.9 + 100"}), pages), "expression")
+        self.assertEqual((made["value"], made["currency"]), ("5500", "INR"))
+        self.assertEqual(len(made["inputs"]), 3)
+
+    def test_an_expression_of_numbers_alone_needs_no_pages(self):
+        made = _one(engine.compute([], _plan({"op": "expression", "expression": "(120 * 1.18) / 4"}), {}), "expression")
+        self.assertEqual((made["value"], made["currency"]), ("35.4", None))
+
+    def test_a_conversion_of_a_number_the_person_wrote(self):
+        made = _one(engine.compute([], _plan({"op": "convert_units", "value": 12, "from": "km", "to": "mi"}), {}), "convert_units")
+        self.assertEqual((made["value"], made["unit"]), ("7.456454", "mi"))
+
+    def test_the_plan_is_checked(self):
+        for op in ({"op": "expression"}, {"op": "expression", "expression": "1 / 0"}, {"op": "expression", "expression": "x" * 300},
+                   {"op": "expression", "expression": "nope + 1"}, {"op": "expression", "expression": 5},
+                   {"op": "convert_units", "from": "km", "to": "mi"}, {"op": "convert_units", "value": 1, "from": "km", "to": "kg"},
+                   {"op": "convert_units", "value": 1, "from": "km"}, {"op": "convert_units", "value": "a", "from": "km", "to": "mi"}):
+            with self.subTest(op=op), self.assertRaises(engine.PlanError):
+                engine.compute([], _plan(op), {})
+
+
+class ExpressionPlans(unittest.TestCase):
+    def plan(self, question, **op):
+        import json
+        return pipeline._clean_plan(json.dumps({"record_type": "invoice", "fields": [{"name": "total", "type": "money"}], "key_fields": [],
+                                                "operations": [op]}), question)["operations"][0]
+
+    def test_every_number_in_an_expression_must_be_one_the_person_wrote(self):
+        got = self.plan("What is (120 * 1.18) / 4?", op="expression", expression="(120 * 1.18) / 4")
+        self.assertEqual(got["expression"], "(120 * 1.18) / 4")
+        self.assertEqual(self.plan("What is 12 squared?", op="expression", expression="12 ^ 2")["expression"], "12 ^ 2")
+        for question, expression in (("What is (120 * 1.18) / 4?", "(120 * 1.2) / 4"), ("What is 12 squared?", "12 ^ 3 + 99"), ("What is the total times 0.9?", "total * 0.95")):
+            with self.subTest(expression=expression), self.assertRaises(engine.NeedsNumber):
+                self.plan(question, op="expression", expression=expression)
+
+    def test_a_name_must_be_a_number_field_and_the_text_must_be_arithmetic(self):
+        self.assertEqual(self.plan("What is the total times 0.9?", op="expression", expression="total * 0.9")["expression"], "total * 0.9")
+        for expression in ("vendor * 2", "os.system('x')", "1 +", "x" * 300, 7, None):
+            with self.subTest(expression=expression), self.assertRaises(engine.PlanError):
+                self.plan("What is the total times 2?", op="expression", expression=expression)
+
+    def test_units_and_the_value_come_from_the_question(self):
+        got = self.plan("Convert 12 km to miles", op="convert_units", value=12, **{"from": "km", "to": "mi"})
+        self.assertEqual((got["value"], got["from"], got["to"]), (Decimal(12), "km", "mi"))
+        for change in ({"value": 13}, {"from": "kg"}, {"to": "kg"}, {"to": "furlong"}):
+            with self.subTest(change=change), self.assertRaises(engine.PlanError):
+                self.plan("Convert 12 km to miles", **{"op": "convert_units", "value": 12, "from": "km", "to": "mi", **change})
+
+
+class WithoutPages(unittest.TestCase):
+    def test_a_calculation_of_numbers_alone_reads_no_page_and_asks_the_model_only_to_plan(self):
+        plan = {"record_type": "none", "fields": [{"name": "total", "label": "Total", "type": "money"}], "key_fields": [], "filters": [],
+                "operations": [{"op": "expression", "expression": "(120 * 1.18) / 4"}]}
+        chat = FakeChat(plan)
+        result = pipeline.run("What is (120 * 1.18) / 4?", [doc(invoices(3))], chat)
+        self.assertEqual(len(chat.calls), 1)                                            # the plan only: no page was sent to the model
+        self.assertIn("**35.4**", result.answer)
+        self.assertIn("No pages were read", result.answer)
+        self.assertEqual(result.sources, [])
+
+    def test_a_conversion_is_written_with_its_working(self):
+        plan = {"record_type": "none", "fields": [{"name": "total", "label": "Total", "type": "money"}], "key_fields": [], "filters": [],
+                "operations": [{"op": "convert_units", "value": 12, "from": "km", "to": "mi"}]}
+        result = pipeline.run("Convert 12 km to miles", [doc(invoices(3))], FakeChat(plan))
+        self.assertIn("12 km = **7.456454 mi**", result.answer)
+
+
+class ExpressionRouting(unittest.TestCase):
+    def test_arithmetic_and_conversions_are_calculations(self):
+        for q in ("What is (120 * 1.18) / 4?", "Calculate 15 + 27 * 3", "What is the square root of 144?", "What is 12 squared?",
+                  "Convert 12 km to miles", "How many pounds is 5 kg?", "Convert 100 C to F"):
+            with self.subTest(q=q):
+                self.assertTrue(router.is_calculation(q), q)
+
+    def test_dates_ranges_and_lookups_are_not(self):
+        for q in ("What is the date 12/05/2026?", "Summarise pages 3-5", "What is the ISBN 978-3-16-148410-0?", "Convert the document to PDF",
+                  "How do I convert units, according to this guide?", "What is 3 + 4 in section 2?", "What does the root of the problem mean?",
+                  "Who is the contact at 555-1234?"):
+            with self.subTest(q=q):
+                self.assertFalse(router.is_calculation(q), q)

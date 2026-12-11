@@ -110,10 +110,39 @@ _A_RECORD = re.compile(r"\b(?:an?|any|one|each|every|the)\s+(?:invoice|receipt|b
                        r"\b(?:invoices|receipts|bills|payments|transactions|orders|expenses|records|entries|claims|purchases|outcomes?)\b", re.I)
 
 
+# Arithmetic written out, a root or a power, or a unit conversion. Dates, page ranges and numbers like 978-3-16 are not arithmetic: an
+# operator needs digits and spaces around it, except + * ^ which are only ever arithmetic between digits.
+_ARITHMETIC = re.compile(r"\d\s*[+*^×÷x]\s*\d|\d\s+[-/]\s+\d|\)\s*[-+*/^]\s*[\d(]|\b(?:square|cube)\s+root\b|\bsqrt\b|\b(?:squared|cubed)\b|\bto\s+the\s+power\b", re.I)
+_LOOKUP_PHRASE = re.compile(r"\b(according\s+to|stated\s+in|described\s+in|in\s+section|on\s+page|in\s+this\s+(?:guide|document|paper))\b", re.I)
+_ARITHMETIC_ASK = re.compile(r"\b(calculate|compute|work\s+out|evaluate|solve|what\s+is|what's|how\s+much\s+is|what\s+would)\b", re.I)
+_CONVERSION = re.compile(r"\b(\d[\d,]*(?:\.\d+)?)\s*([A-Za-z]+)\s+(?:to|in|into|as)\s+([A-Za-z]+)\b", re.I)
+
+
+def _asks_for_arithmetic_or_units(text: str) -> bool:
+    if _LOOKUP_PHRASE.search(text):
+        return False
+    if _ARITHMETIC.search(text) and _ARITHMETIC_ASK.search(text):
+        return True
+    if re.search(r"\bconvert\b", text, re.I) or _ASKS_TO_COMPUTE.search(text) or re.search(r"\bhow\s+many\b", text, re.I):
+        return any(_unit_kind(a) and _unit_kind(a) == _unit_kind(b) for _, a, b in _CONVERSION.findall(text)) or \
+            bool(re.search(r"\bhow\s+many\s+(\w+)\s+is\s+\d", text, re.I) and any(_unit_kind(w) for w in re.findall(r"[A-Za-z]+", text)))
+    return False
+
+
+def _unit_kind(word: str) -> str | None:
+    from APP.analysis import expression
+    unit = expression._unit(word)
+    if unit in expression._TEMPERATURE:
+        return "temperature"
+    return next((kind for kind, table in expression._FACTORS.items() if unit in table), None)
+
+
 def is_calculation(question: str) -> bool:
     text = normal(question)
     if _NOT_RECORDS.search(text):
         return False
+    if _asks_for_arithmetic_or_units(text):
+        return True
     if _ESTIMATE.search(text) and _A_RECORD.search(text) and not _ONE_RECORD.search(text) \
             and not re.search(r"\b(according\s+to|stated\s+in|described\s+in|in\s+section|does\s+the\s+(?:report|contract|agreement)|what\s+is\s+the\s+(?:forecast|projection|estimate))\b", text, re.I):
         return True

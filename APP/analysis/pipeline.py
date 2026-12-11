@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from datetime import date
 
 from APP.ai import credits, meter
-from APP.analysis import engine
+from APP.analysis import engine, expression
 from APP.analysis.router import split_for_calculation
 from APP.rag import outline as structure
 from APP.rag.evidence import utf16_offset
@@ -145,7 +145,7 @@ def _clean_plan(raw: str, question: str, sections: tuple = ()) -> dict:
         if not isinstance(op, dict) or op.get("op") not in engine.OPERATIONS or (op.get("op") in ("compare", "share") and not op.get("group_by")):
             raise engine.PlanError("A calculation is not one Citely does.")
         entry = {"op": op["op"]}
-        if op["op"] != "count" and not (op["op"] in ("share", "probability") and op.get("field") is None) and not (op["op"] in engine.INTEREST_OPERATIONS and op.get("field") is None):      # a share of records counts them
+        if op["op"] not in ("count", "expression") and not (op["op"] in ("share", "probability", "convert_units") and op.get("field") is None) and not (op["op"] in engine.INTEREST_OPERATIONS and op.get("field") is None):      # a share of records counts them
             if _name(op.get("field")) not in clean or clean[op["field"]]["type"] not in ("money", "number"):
                 raise engine.PlanError("A calculation is over a field that is not a number.")
             entry["field"] = op["field"]
@@ -161,6 +161,10 @@ def _clean_plan(raw: str, question: str, sections: tuple = ()) -> dict:
             if _name(op.get("weight")) not in clean or clean[op["weight"]]["type"] not in ("money", "number") or op["weight"] == op["field"]:
                 raise engine.PlanError("A weighted average needs a second number field to weight by.")
             entry["weight"] = op["weight"]
+        if op["op"] == "expression":
+            entry["expression"] = _clean_expression(op.get("expression"), question, clean)
+        if op["op"] == "convert_units":
+            entry.update(_conversion_inputs(op, question, clean))
         if op["op"] in engine.INTEREST_OPERATIONS:
             entry.update(_interest_inputs(op, question, clean))
         if op["op"] in ("what_if", "scenarios"):
@@ -279,6 +283,41 @@ _DOWN = re.compile(r"\b(fall\w*|fell|drop\w*|decreas\w+|cut|reduc\w+|lower\w*|le
 _AHEAD = re.compile(r"\bnext\s+(\d+)\s+months?\b|\b(\d+)\s+months?\s+(?:ahead|from\s+now|out|on|after)\b|\b(next|following|coming)\s+month\b", re.I)
 
 
+def _written_numbers(question: str) -> set:
+    return {engine._read_number(t, True)[0] for t in _NUMBER_WRITTEN.findall(question)} - {None}
+
+
+def _clean_expression(text, question: str, clean: dict) -> str:
+    """An expression the model wrote, kept only if it is arithmetic, names number fields, and every number in it is one the person wrote
+    (an exponent or a root's degree is part of its shape). Nothing else enters a calculation."""
+    numeric = {n for n, f in clean.items() if f["type"] in ("money", "number")}
+    try:
+        shape = expression.shape(text, numeric)
+    except expression.BadExpression as exc:
+        raise engine.PlanError(str(exc)) from None
+    written = _written_numbers(question)
+    if any(Decimal(n) not in written for n in shape["numbers"]):
+        raise engine.NeedsNumber("Every number in a calculation has to be one written in your question")
+    return text.strip()
+
+
+def _conversion_inputs(op: dict, question: str, clean: dict) -> dict:
+    """The units are words in the question and the value is a number written there (or a figure in the document)."""
+    words = {expression._unit(w) for w in re.findall(r"[A-Za-z]+", question)} - {""}
+    source, target = expression._unit(op.get("from")), expression._unit(op.get("to"))
+    if not source or not target or source not in words or target not in words:
+        raise engine.NeedsNumber("Name the units in your question, for example “convert 12 km to miles”")
+    entry = {"from": source, "to": target}
+    value = engine._bounded(op.get("value"), 10 ** 24, low=-10 ** 24)
+    if value is not None and value in _written_numbers(question):
+        entry["value"] = value
+    elif _name(op.get("field")) in clean and clean[op["field"]]["type"] in ("money", "number"):
+        entry["field"] = op["field"]
+    else:
+        raise engine.NeedsNumber("The number to convert has to be written in your question or be a figure in the document")
+    return entry
+
+
 def _estimate_inputs(op: dict, question: str) -> dict:
     """A what-if change or the scenario percentages: numbers the person wrote, with their direction (a minus sign, or "rises" / "falls")."""
     written = [(m[1] is not None, Decimal(m[2])) for m in _SIGNED_PERCENT.finditer(question)]
@@ -342,15 +381,15 @@ def _plan_messages(question: str, sections: tuple = ()) -> list[dict]:
     return [
         {"role": "system", "content": "You plan a calculation over records in a document. Reply with one JSON object and nothing else: "
             '{"record_type": str, "fields": [{"name": snake_case, "label": str, "type": "money"|"number"|"date"|"text"}], "key_fields": [names that identify one record], '
-            '"operations": [{"op": "sum"|"count"|"average"|"min"|"max"|"compare"|"share"|"ratio"|"change"|"median"|"variance"|"stdev"|"quantile"|"weighted_average"|"add_tax"|"remove_tax"|"discount"|"margin"|"markup"|"simple_interest"|"compound_interest"|"loan_payment"|"present_value"|"probability"|"expected_value"|"what_if"|"scenarios"|"trend", "field": money or number field (not for count), "group_by": field or null (required for compare and share: what is compared, such as vendor or invoice_number; a share with no field counts records, as in what percent of the invoices are from each vendor), "convert_to": currency code or null, '
+            '"operations": [{"op": "sum"|"count"|"average"|"min"|"max"|"compare"|"share"|"ratio"|"change"|"median"|"variance"|"stdev"|"quantile"|"weighted_average"|"add_tax"|"remove_tax"|"discount"|"margin"|"markup"|"simple_interest"|"compound_interest"|"loan_payment"|"present_value"|"probability"|"expected_value"|"what_if"|"scenarios"|"trend"|"expression"|"convert_units", "field": money or number field (not for count), "group_by": field or null (required for compare and share: what is compared, such as vendor or invoice_number; a share with no field counts records, as in what percent of the invoices are from each vendor), "convert_to": currency code or null, '
             '"of": for ratio only, the money or number field the field is divided by (tax as a percentage of subtotal: field tax, of subtotal), '
             '"weight": for weighted_average only, the number field each value is weighted by (average price weighted by quantity: field price, weight quantity), "p": for quantile only, the percentile number written in the question (the 90th percentile: 90), '
-            '"rate": for add_tax, remove_tax and discount, the percentage written in the question (18% GST: 18), "cost": for margin and markup, the field that holds the cost (the field is the price), "rate": also for simple_interest, compound_interest, loan_payment and present_value (the annual percentage written in the question), "term": a number of years or months written in the question and "unit": "years" or "months", "event" and "given": for probability only, two filters (the event to count, and optionally the records it is counted among: the probability that an invoice is from Acme given it is from October), "weight": also for expected_value, the number field that holds the probability of each outcome (the field holds the value of the outcome), "change": for what_if only, the percentage written in the question (if costs rise by 10%: 10), "growth": for scenarios only, the percentages written in the question as a list (2%, 5% and 8%: [2, 5, 8]), "by" and "ahead": for trend only, the date field to group by month and the number of months ahead written in the question (next month: 1), "principal": the amount if the question writes one (otherwise name the money field that holds it in "field"), '
+            '"rate": for add_tax, remove_tax and discount, the percentage written in the question (18% GST: 18), "cost": for margin and markup, the field that holds the cost (the field is the price), "rate": also for simple_interest, compound_interest, loan_payment and present_value (the annual percentage written in the question), "term": a number of years or months written in the question and "unit": "years" or "months", "event" and "given": for probability only, two filters (the event to count, and optionally the records it is counted among: the probability that an invoice is from Acme given it is from October), "weight": also for expected_value, the number field that holds the probability of each outcome (the field holds the value of the outcome), "change": for what_if only, the percentage written in the question (if costs rise by 10%: 10), "growth": for scenarios only, the percentages written in the question as a list (2%, 5% and 8%: [2, 5, 8]), "by" and "ahead": for trend only, the date field to group by month and the number of months ahead written in the question (next month: 1), "expression": for expression only, arithmetic with only digits, + - * / ^, brackets, sqrt(x), root(x, n) and names of your number fields (each field stands for its total over the records), using only numbers written in the question, "value", "from" and "to": for convert_units only (convert 12 km to miles: value 12, from km, to mi; or name a money or number field instead of value), "principal": the amount if the question writes one (otherwise name the money field that holds it in "field"), '
             '"base" and "compare": for change only, two filters choosing the records to start from and the records to compare with them (October to November: base {"field": "date", "from": ..., "to": ...}, compare the same for November)}], '
             '"filters": [{"field": name, "equals": text} or {"field": date field, "from": "YYYY-MM-DD", "to": "YYYY-MM-DD"}]}. '
             "For invoices use fields such as invoice_number, vendor, date, currency, subtotal, tax, total, with key_fields [invoice_number, vendor]. "
             "Use filters only if the question asks for them. If it asks for a list or table with no sum, use count. "
-            "Use add_tax to add a tax rate to amounts, remove_tax to take it out of amounts that include it, discount to take a discount off; margin is profit over the price, markup is profit over the cost. Use what_if for a stated rise or fall applied to a total, scenarios for low, base and high cases from stated percentages, trend for a forecast of the next months from the monthly totals. Use probability for how often something happened among the records (probability, chance, odds), expected_value for the probability-weighted sum of outcomes in a table. Use simple_interest or compound_interest for the interest on an amount, loan_payment for the instalment that repays it, present_value for what a future amount is worth now. Use median for the middle value, variance or stdev (standard deviation) for spread, quantile for a percentile, weighted_average when each value counts by a quantity. "
+            "Use add_tax to add a tax rate to amounts, remove_tax to take it out of amounts that include it, discount to take a discount off; margin is profit over the price, markup is profit over the cost. Use expression for arithmetic the person wrote out (brackets, powers, roots) and convert_units for a unit conversion; these need no pages when every number is in the question. Use what_if for a stated rise or fall applied to a total, scenarios for low, base and high cases from stated percentages, trend for a forecast of the next months from the monthly totals. Use probability for how often something happened among the records (probability, chance, odds), expected_value for the probability-weighted sum of outcomes in a table. Use simple_interest or compound_interest for the interest on an amount, loan_payment for the instalment that repays it, present_value for what a future amount is worth now. Use median for the middle value, variance or stdev (standard deviation) for spread, quantile for a percentile, weighted_average when each value counts by a quantity. "
             "For each group's percentage of the whole use share; for one field as a percentage of another use ratio; for a percentage rise or fall between two periods or groups use change. "
             '"section": one of the listed section titles exactly, only if the question asks for that part of the document; otherwise null.'},
         {"role": "user", "content": f"PLAN REQUEST\nQuestion: {question}" + (f"\nSections: {'; '.join(sections)}" if sections else "")}]
@@ -699,6 +738,12 @@ def _present(plan: dict, result: dict, numbered: dict, many_files: bool, span) -
         if c["op"] in ("what_if", "scenarios", "trend"):
             lines += _estimate_lines(c, name, amount)
             continue
+        if c["op"] == "expression":
+            lines.append(f"- {_cell(c['expression'])} = **{amount(c['value'])}**")
+            continue
+        if c["op"] == "convert_units":
+            lines.append(f"- {c['steps'][0].split(' × ')[0]} = **{c['value']} {c['unit']}**")
+            continue
         if c["op"] == "expected_value":
             lines.append(f"- Expected value of {name}: **{amount(c['value'])}** (each outcome times its probability, added up)")
             continue
@@ -723,6 +768,9 @@ def _present(plan: dict, result: dict, numbered: dict, many_files: bool, span) -
         lines.append("- Nothing could be calculated from the values found.")
     lines += _assumptions(result)
     coverage = result["coverage"]
+    if coverage.get("literal_only"):
+        lines += ["", "No pages were read: every figure is in your question."]
+        return "\n".join(lines), sources
     scope = (f" (only pages {span[0]} to {span[1]}, as you asked)." if span else f" (only the section “{_cell(plan['section'])}”, as you asked)."
              if plan.get("section") else ".")
     lines += ["", f"Read {coverage['pages_read']} of {coverage['pages_total']} pages{scope}"]
@@ -799,6 +847,14 @@ def run(question: str, docs: list[Doc], chat, *, on_progress=None, check_access=
         return Result("I could not work out what to calculate from that question. Name the records and the figure you want, "
                       "for example “total of all invoices” or “total spend per vendor”.", [], {"partial": True, "computations": [], "warnings": [],
                       "excluded": [], "records": [], "coverage": {"pages_total": len(chosen), "pages_read": 0, "unread": [], "pages_without_records": []}})
+
+    if not any(engine.needs_pages(op) for op in plan["operations"]):
+        # Every figure is in the question: nothing to read, so the model was asked to plan and nothing more.
+        result = engine.compute([], plan, {}, {})
+        result["coverage"] = {"pages_total": len(chosen), "pages_read": 0, "unread": [], "pages_without_records": [], "literal_only": True}
+        result["sections"] = []
+        answer, sources = _present(plan, result, numbered, len({d.document_id for d, _ in chosen}) > 1, span)
+        return Result(answer, sources, result)
 
     if plan["section"]:                   # the part the person named, and only it: the answer says so
         numbered = {n: pair for n, pair in numbered.items() if section_of[n] == plan["section"]}

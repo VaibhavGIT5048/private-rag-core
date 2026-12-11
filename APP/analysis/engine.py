@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation, localcontext
 
+from APP.analysis import expression as ex
 from APP.analysis import finance
 
 MAX_RECORDS = 2000
@@ -20,7 +21,7 @@ MAX_DIGITS = 24
 OPERATIONS = ("sum", "count", "average", "min", "max", "compare", "share", "ratio", "change",
               "median", "variance", "stdev", "quantile", "weighted_average", "add_tax", "remove_tax", "discount", "margin", "markup",
               "simple_interest", "compound_interest", "loan_payment", "present_value", "probability", "expected_value",
-              "what_if", "scenarios", "trend")
+              "what_if", "scenarios", "trend", "expression", "convert_units")
 MAX_SCENARIOS, MAX_MONTHS_AHEAD, MIN_PERIODS_FOR_TREND = 3, 24, 3
 INTEREST_OPERATIONS = ("simple_interest", "compound_interest", "loan_payment", "present_value")
 MAX_TAX_RATE = 1000                     # a tax or duty rate in percent; a discount is at most 100
@@ -184,7 +185,7 @@ def _check_plan(records: list, plan: dict) -> None:
     for op in operations:
         if op.get("op") not in OPERATIONS:
             raise PlanError(f"Unknown calculation: {op.get('op')!r}.")
-        if op["op"] not in ("count", "share", "probability") + INTEREST_OPERATIONS and not op.get("field"):
+        if op["op"] not in ("count", "share", "probability", "expression", "convert_units") + INTEREST_OPERATIONS and not op.get("field"):
             raise PlanError(f"{op['op']} needs a field.")
         if op["op"] in ("compare", "share") and not op.get("group_by"):
             raise PlanError(f"{op['op']} needs something to group by.")
@@ -206,6 +207,18 @@ def _check_plan(records: list, plan: dict) -> None:
         if op["op"] == "trend" and (not isinstance(op.get("by"), str) or op["by"] == op["field"] or type(op.get("ahead")) is not int
                                     or not 1 <= op["ahead"] <= MAX_MONTHS_AHEAD):
             raise PlanError(f"A trend needs a date field and a number of months ahead from 1 to {MAX_MONTHS_AHEAD}.")
+        if op["op"] == "expression":
+            try:
+                ex.shape(op.get("expression"), {f["name"] for f in plan.get("fields") or () if f.get("type") in ("money", "number")})
+            except ex.BadExpression as exc:
+                raise PlanError(str(exc)) from None
+        if op["op"] == "convert_units":
+            if not (op.get("field") or _bounded(op.get("value"), ex.MAX_RESULT, low=-ex.MAX_RESULT) is not None):
+                raise PlanError("A conversion needs a number you wrote or a figure from the document.")
+            try:
+                ex.convert(Decimal(1), op.get("from"), op.get("to"))
+            except ex.BadExpression as exc:
+                raise PlanError(str(exc)) from None
         if op["op"] in INTEREST_OPERATIONS:
             _check_interest(op)
         if op["op"] == "probability":
@@ -497,6 +510,9 @@ def _compute(records: list[dict], plan: dict, pages: dict[int, str], unread: dic
         if op["op"] == "probability":
             computations.extend(_probability(op, unique, leave_out, note))
             continue
+        if op["op"] in ("expression", "convert_units"):
+            computations.extend(_expression(op, unique, read, note))
+            continue
         if op["op"] == "trend":
             computations.extend(_trend(field, op["by"], op["ahead"], unique, read, leave_out, note))
             continue
@@ -586,6 +602,8 @@ def _compute(records: list[dict], plan: dict, pages: dict[int, str], unread: dic
 
 def _fields(op: dict) -> list[str]:
     """The fields a calculation reads: its own, and for a ratio the one it divides by."""
+    if op.get("op") == "expression":
+        return _expression_names(op)
     second = op.get("of") if op.get("op") == "ratio" else op.get("weight") if op.get("op") in ("weighted_average", "expected_value") else \
         op.get("cost") if op.get("op") in ("margin", "markup") else None
     return [f for f in (op.get("field"), second) if isinstance(f, str) and f]
@@ -600,6 +618,26 @@ def _bounded(value, top: int, low: int = 0) -> Decimal | None:
     except InvalidOperation:
         return None
     return number if number.is_finite() and low <= number <= top else None
+
+
+def _expression_names(op: dict) -> list[str]:
+    """The fields an expression refers to (from its text alone); a text that is not an expression refers to none and fails its own check."""
+    text = op.get("expression")
+    if not isinstance(text, str):
+        raise PlanError("An expression is text.")
+    try:
+        return sorted({v for kind, v in ex._tokens(text) if kind == "name"} - {"sqrt", "root"})
+    except ex.BadExpression as exc:
+        raise PlanError(str(exc)) from None
+
+
+def needs_pages(op: dict) -> bool:
+    """False for a calculation whose every figure is in the question: no page has to be read for it."""
+    if op.get("op") == "expression":
+        return bool(_expression_names(op))
+    if op.get("op") in INTEREST_OPERATIONS or op.get("op") == "convert_units":
+        return bool(op.get("field"))
+    return True
 
 
 def _percentile(p) -> Decimal | None:
@@ -754,6 +792,43 @@ def _interest(op: dict, rows: list[dict], read, note) -> list[dict]:
         made.append({"op": kind, "field": op.get("field"), "currency": currency, "group": None, "value": got[main], "amount": str(amount),
                      "rate": _shown(rate), "term": _shown(term), "unit": unit, "frequency": frequency, "frequency_stated": bool(op.get("frequency_stated")),
                      **{k: v for k, v in got.items() if k not in ("steps", main)}, "inputs": _as_text(items), "steps": got["steps"]})
+    return made
+
+
+def _expression(op: dict, rows: list[dict], read, note) -> list[dict]:
+    """An expression over figures from the pages (their sums) or numbers the person wrote, or a unit conversion, one result per currency."""
+    convert = op["op"] == "convert_units"
+    names = [op["field"]] if convert and op.get("field") else [] if convert else _expression_names(op)
+    sums = {}
+    for name in names:
+        per_currency = defaultdict(list)
+        for row in rows:
+            found = read(row, name)
+            if found is not None:
+                per_currency[found[1]].append(found[0])
+        sums[name] = per_currency
+    if names:
+        shared = set.intersection(*(set(s) for s in sums.values())) if sums else set()
+        if len({c for s in sums.values() for c in s}) > 1 and not shared:
+            note("mixed_currencies", "These values are in different currencies, so they cannot be combined in one expression.")
+        currencies = sorted(shared, key=str)
+    else:
+        currencies = [None]
+    made = []
+    for currency in currencies:
+        values = {n: sum((i["value"] for i in sums[n][currency]), Decimal(0)) for n in names}
+        items = [i for n in names for i in sums[n][currency]]
+        try:
+            if convert:
+                got = ex.convert(values[op["field"]] if names else Decimal(str(op["value"])), op["from"], op["to"])
+                extra = {"unit": got["unit"], "from_unit": got["from_unit"], "numbers": []}
+            else:
+                got = ex.evaluate(op["expression"], values)
+                extra = {"expression": op["expression"].strip(), "numbers": got["numbers"]}
+        except ex.BadExpression as exc:
+            raise PlanError(str(exc)) from None
+        made.append({"op": op["op"], "field": op.get("field"), "currency": currency, "group": None, "value": got["value"], **extra,
+                     "inputs": _as_text(items), "steps": got["steps"]})
     return made
 
 
