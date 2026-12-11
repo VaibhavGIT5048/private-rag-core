@@ -102,4 +102,25 @@ test.describe('avatars follow a change without a refresh', () => {
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
     await expect(page.locator('.lx-avatar .rd-avatar')).toHaveCount(1);
   });
+
+  test('pen test: a forged message on the avatar channel changes nothing by itself (the page reads the server, never the message) and runs no markup', async ({page}) => {
+    await signedIn(page); await mockApi(page);
+    const server = await catalogApi(page);
+    await page.goto('studio.html?space=org');
+    await expect(page.locator('#file-search')).toBeVisible();
+    const before = server.calls.length, reads = () => 0;
+    void before; void reads;
+    await page.evaluate(() => {
+      const evil = new BroadcastChannel('citely-profile');
+      evil.postMessage({avatar: {theme: '<img src=x onerror="window.__pwned=1">'}, profile: {name: '<img src=x onerror="window.__pwned=1">'}});
+      evil.postMessage('<img src=x onerror="window.__pwned=1">');
+    });
+    await page.waitForTimeout(500);
+    await expect(page.locator('.lx-avatar .rd-avatar')).toHaveCount(0);                     // the server holds no avatar: none is drawn
+    await expect(page.locator('body')).not.toContainText('onerror');
+    expect(await page.evaluate(() => (window as any).__pwned)).toBeUndefined();
+    server.saveElsewhere({...server.catalog.profile, avatar: AV1});                          // only a real change on the server shows
+    await page.evaluate(() => new BroadcastChannel('citely-profile').postMessage('saved'));
+    await expect(page.locator('.lx-avatar .rd-avatar')).toHaveCount(1);
+  });
 });
