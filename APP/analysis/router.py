@@ -93,10 +93,21 @@ def resolve(question: str, earlier: list, _depth: int = 0) -> str:
     return f"{calculation.strip()[:room]}{FOLLOW_UP}{text}"
 
 
+# A rate, a term and a way of asking ("calculate", "what would") together ask for interest, a loan payment or a present value; the words
+# alone ("what is the interest rate in the agreement?") only look something up.
+_FINANCE = re.compile(r"\b(compound\s+interest|simple\s+interest|interest|loan\s+payments?|(?:monthly|weekly|quarterly)\s+payments?|instal?lments?|emi|amorti[sz]\w*|present\s+value|future\s+value)\b", re.I)
+_PERCENT = re.compile(r"\d\s*(?:%|percent\b|per\s?cent\b)", re.I)
+_TERM = re.compile(r"\d\s*-?\s*(?:years?|yrs?|months?)\b", re.I)
+_ASKS_TO_COMPUTE = re.compile(r"\b(calculate|compute|work\s+out|what\s+(?:would|will)|how\s+much\s+(?:would|will|is|are)|what\s+is\s+the)\b", re.I)
+
+
 def is_calculation(question: str) -> bool:
     text = normal(question)
     if _NOT_RECORDS.search(text):
         return False
+    if _FINANCE.search(text) and _PERCENT.search(text) and _TERM.search(text) and _ASKS_TO_COMPUTE.search(text) \
+            and not re.search(r"\b(according\s+to|stated\s+in|described\s+in|in\s+section)\b", text, re.I):
+        return True
     many = bool(_RECORDS.search(text))
     scope = bool(_SCOPE.search(text))
     if _ONE_RECORD.search(text) and not scope:

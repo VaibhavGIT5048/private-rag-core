@@ -145,7 +145,7 @@ def _clean_plan(raw: str, question: str, sections: tuple = ()) -> dict:
         if not isinstance(op, dict) or op.get("op") not in engine.OPERATIONS or (op.get("op") in ("compare", "share") and not op.get("group_by")):
             raise engine.PlanError("A calculation is not one Citely does.")
         entry = {"op": op["op"]}
-        if op["op"] != "count" and not (op["op"] == "share" and op.get("field") is None):      # a share of records counts them
+        if op["op"] != "count" and not (op["op"] == "share" and op.get("field") is None) and not (op["op"] in engine.INTEREST_OPERATIONS and op.get("field") is None):      # a share of records counts them
             if _name(op.get("field")) not in clean or clean[op["field"]]["type"] not in ("money", "number"):
                 raise engine.PlanError("A calculation is over a field that is not a number.")
             entry["field"] = op["field"]
@@ -161,6 +161,8 @@ def _clean_plan(raw: str, question: str, sections: tuple = ()) -> dict:
             if _name(op.get("weight")) not in clean or clean[op["weight"]]["type"] not in ("money", "number") or op["weight"] == op["field"]:
                 raise engine.PlanError("A weighted average needs a second number field to weight by.")
             entry["weight"] = op["weight"]
+        if op["op"] in engine.INTEREST_OPERATIONS:
+            entry.update(_interest_inputs(op, question, clean))
         if op["op"] in ("add_tax", "remove_tax", "discount"):
             top = 100 if op["op"] == "discount" else engine.MAX_TAX_RATE
             written = {Decimal(m[1]) for m in _PERCENT_WRITTEN.finditer(question)}
@@ -242,6 +244,44 @@ _POPULATION = re.compile(r"\bpopulation\b", re.I)
 _PERCENTILE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:st|nd|rd|th)?\s*(?:percentile|quantile)|(?:percentile|quantile)\s*(?:of\s*)?(\d+(?:\.\d+)?)|\bp(\d{1,3})\b", re.I)
 
 
+_TERM_WRITTEN = re.compile(r"(\d+(?:\.\d+)?)\s*-?\s*(year|yr|month)s?\b", re.I)
+_NUMBER_WRITTEN = re.compile(r"\d[\d,]*(?:\.\d+)?")
+_COMPOUNDING = (("half-yearly", r"half[- ]?year|semi[- ]?annual|twice a year|six[- ]monthly"), ("quarterly", r"quarter"), ("monthly", r"month(?:ly)?\b(?!s)|per month|a month|every month"),
+                ("weekly", r"week"), ("daily", r"daily|per day|a day"), ("yearly", r"annual|yearly|per year|a year|per annum|p\.a\."))
+_DEFAULT_FREQUENCY = {"simple_interest": "yearly", "compound_interest": "yearly", "loan_payment": "monthly", "present_value": "yearly"}
+
+
+def _frequency(question: str, kind: str) -> tuple[str, bool]:
+    """How often interest is added or a loan is paid: from the person's words, else the stated default (the answer says it was assumed)."""
+    for name, pattern in _COMPOUNDING:
+        if re.search(pattern, question, re.I):
+            return name, True
+    return _DEFAULT_FREQUENCY[kind], False
+
+
+def _interest_inputs(op: dict, question: str, clean: dict) -> dict:
+    """The rate and the term are numbers the person wrote, the compounding comes from their words, and the amount is a figure in the
+    document or a number they wrote. Nothing here is taken from the model's own numbers."""
+    rate = engine._bounded(op.get("rate"), 100)
+    if rate is None or rate not in {Decimal(m[1]) for m in _PERCENT_WRITTEN.finditer(question)}:
+        raise engine.NeedsNumber("A rate has to be a percentage written in your question, such as 8%")
+    term = engine._bounded(op.get("term"), 1200)
+    written = {(Decimal(m[1]), "months" if m[2].lower() == "month" else "years") for m in _TERM_WRITTEN.finditer(question)}
+    if term is None or (term, op.get("unit")) not in written:
+        raise engine.NeedsNumber("A term has to be written in your question, such as 5 years or 18 months")
+    frequency, stated = _frequency(question, op["op"])
+    entry = {"rate": rate, "term": term, "unit": op["unit"], "frequency": frequency, "frequency_stated": stated}
+    numbers = {engine._read_number(t, True)[0] for t in _NUMBER_WRITTEN.findall(question)} - {None}
+    principal = engine._bounded(op.get("principal"), 10 ** 24)
+    if principal is not None and principal in numbers:
+        entry["principal"] = principal
+    elif _name(op.get("field")) in clean and clean[op["field"]]["type"] in ("money", "number"):
+        entry["field"] = op["field"]
+    else:
+        raise engine.NeedsNumber("An amount has to be a figure in the document or a number written in your question")
+    return entry
+
+
 def _name(value) -> str | None:
     """A field name from model output, or None: a list or a number where a name belongs is not one."""
     return value if isinstance(value, str) else None
@@ -251,15 +291,15 @@ def _plan_messages(question: str, sections: tuple = ()) -> list[dict]:
     return [
         {"role": "system", "content": "You plan a calculation over records in a document. Reply with one JSON object and nothing else: "
             '{"record_type": str, "fields": [{"name": snake_case, "label": str, "type": "money"|"number"|"date"|"text"}], "key_fields": [names that identify one record], '
-            '"operations": [{"op": "sum"|"count"|"average"|"min"|"max"|"compare"|"share"|"ratio"|"change"|"median"|"variance"|"stdev"|"quantile"|"weighted_average"|"add_tax"|"remove_tax"|"discount"|"margin"|"markup", "field": money or number field (not for count), "group_by": field or null (required for compare and share: what is compared, such as vendor or invoice_number; a share with no field counts records, as in what percent of the invoices are from each vendor), "convert_to": currency code or null, '
+            '"operations": [{"op": "sum"|"count"|"average"|"min"|"max"|"compare"|"share"|"ratio"|"change"|"median"|"variance"|"stdev"|"quantile"|"weighted_average"|"add_tax"|"remove_tax"|"discount"|"margin"|"markup"|"simple_interest"|"compound_interest"|"loan_payment"|"present_value", "field": money or number field (not for count), "group_by": field or null (required for compare and share: what is compared, such as vendor or invoice_number; a share with no field counts records, as in what percent of the invoices are from each vendor), "convert_to": currency code or null, '
             '"of": for ratio only, the money or number field the field is divided by (tax as a percentage of subtotal: field tax, of subtotal), '
             '"weight": for weighted_average only, the number field each value is weighted by (average price weighted by quantity: field price, weight quantity), "p": for quantile only, the percentile number written in the question (the 90th percentile: 90), '
-            '"rate": for add_tax, remove_tax and discount, the percentage written in the question (18% GST: 18), "cost": for margin and markup, the field that holds the cost (the field is the price), '
+            '"rate": for add_tax, remove_tax and discount, the percentage written in the question (18% GST: 18), "cost": for margin and markup, the field that holds the cost (the field is the price), "rate": also for simple_interest, compound_interest, loan_payment and present_value (the annual percentage written in the question), "term": a number of years or months written in the question and "unit": "years" or "months", "principal": the amount if the question writes one (otherwise name the money field that holds it in "field"), '
             '"base" and "compare": for change only, two filters choosing the records to start from and the records to compare with them (October to November: base {"field": "date", "from": ..., "to": ...}, compare the same for November)}], '
             '"filters": [{"field": name, "equals": text} or {"field": date field, "from": "YYYY-MM-DD", "to": "YYYY-MM-DD"}]}. '
             "For invoices use fields such as invoice_number, vendor, date, currency, subtotal, tax, total, with key_fields [invoice_number, vendor]. "
             "Use filters only if the question asks for them. If it asks for a list or table with no sum, use count. "
-            "Use add_tax to add a tax rate to amounts, remove_tax to take it out of amounts that include it, discount to take a discount off; margin is profit over the price, markup is profit over the cost. Use median for the middle value, variance or stdev (standard deviation) for spread, quantile for a percentile, weighted_average when each value counts by a quantity. "
+            "Use add_tax to add a tax rate to amounts, remove_tax to take it out of amounts that include it, discount to take a discount off; margin is profit over the price, markup is profit over the cost. Use simple_interest or compound_interest for the interest on an amount, loan_payment for the instalment that repays it, present_value for what a future amount is worth now. Use median for the middle value, variance or stdev (standard deviation) for spread, quantile for a percentile, weighted_average when each value counts by a quantity. "
             "For each group's percentage of the whole use share; for one field as a percentage of another use ratio; for a percentage rise or fall between two periods or groups use change. "
             '"section": one of the listed section titles exactly, only if the question asks for that part of the document; otherwise null.'},
         {"role": "user", "content": f"PLAN REQUEST\nQuestion: {question}" + (f"\nSections: {'; '.join(sections)}" if sections else "")}]
@@ -458,6 +498,34 @@ def _amount(value: str, currency: str | None) -> str:
     return f"{sign}{whole}{dot}{fraction}"
 
 
+def _interest_lines(c: dict, name: str, amount) -> list[str]:
+    start = amount(c["amount"])
+    if c["op"] == "loan_payment":
+        return [f"- Payment on {start}: **{amount(c['value'])}** a {_PERIOD[c['frequency']]}, {c['payments']} payments",
+                f"  - paid in total {amount(c['total_paid'])}, of which interest {amount(c['total_interest'])}"]
+    if c["op"] == "present_value":
+        return [f"- Present value of {start}: **{amount(c['value'])}** ({amount(c['discount'])} less than the amount due)"]
+    title = "Simple" if c["op"] == "simple_interest" else "Compound"
+    return [f"- {title} interest on {start}: **{amount(c['value'])}**", f"  - amount at the end: {amount(c['total'])}"]
+
+
+_PERIOD = {"yearly": "year", "half-yearly": "half-year", "quarterly": "quarter", "monthly": "month", "weekly": "week", "daily": "day"}
+
+
+def _assumptions(result: dict) -> list[str]:
+    """What an interest or loan result depends on, written out, with the compounding marked when the question did not state it."""
+    shown = [c for c in result["computations"] if c["op"] in engine.INTEREST_OPERATIONS]
+    if not shown:
+        return []
+    lines = ["", "**Assumptions**"]
+    for c in shown:
+        used = f"rate {c['rate']}% a year, term {c['term']} {c['unit']}"
+        if c["op"] != "simple_interest":
+            used += f", {c['frequency']}" + ("" if c["frequency_stated"] else " (assumed: the question does not say)")
+        lines.append(f"- {used}; calculated in exact decimals and rounded once, half up, to two places.")
+    return lines
+
+
 def _rate_line(c: dict, name: str, amount) -> str:
     """A rate applied to a total, with the rate and the figure it was applied to beside the result."""
     if c["op"] == "add_tax":
@@ -549,6 +617,9 @@ def _present(plan: dict, result: dict, numbered: dict, many_files: bool, span) -
         if c["op"] in ("margin", "markup"):
             lines.append(f"- {c['op'].title()} on {name}: **{c['value']}%** (profit {amount(c['profit'])} over the {label.get(c['base'], c['base'])}, {amount(c['base_value'])})")
             continue
+        if c["op"] in engine.INTEREST_OPERATIONS:
+            lines += _interest_lines(c, name, amount)
+            continue
         if c["op"] in ("median", "variance", "stdev", "quantile", "weighted_average"):
             lines.append(_stat_line(c, name, label, amount))
             continue
@@ -568,6 +639,7 @@ def _present(plan: dict, result: dict, numbered: dict, many_files: bool, span) -
         lines.append(f"- {what}{extra}: **{amount(c['value'])}**")
     if not result["computations"]:
         lines.append("- Nothing could be calculated from the values found.")
+    lines += _assumptions(result)
     coverage = result["coverage"]
     scope = (f" (only pages {span[0]} to {span[1]}, as you asked)." if span else f" (only the section “{_cell(plan['section'])}”, as you asked)."
              if plan.get("section") else ".")

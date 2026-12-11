@@ -239,3 +239,133 @@ class Written(unittest.TestCase):
         self.assertIn("I need a number from you", result.answer)
         self.assertIn("written in your question", result.answer)
         self.assertNotIn("7,080", result.answer)
+
+
+from APP.analysis import finance
+
+
+class Interest(unittest.TestCase):
+    """Interest, loan payments and present value. Every expected value is worked out by hand (the working is beside it)."""
+
+    def test_simple_interest_is_principal_times_rate_times_years(self):
+        # 100000 × 8 / 100 × 5 = 40000.00
+        r = finance.simple_interest(Decimal(100000), Decimal(8), Decimal(5), "years")
+        self.assertEqual((r["interest"], r["total"]), ("40000.00", "140000.00"))
+        self.assertEqual(finance.simple_interest(Decimal(120000), Decimal(6), Decimal(6), "months")["interest"], "3600.00")   # 120000 × 6% × 6/12
+
+    def test_compound_interest_grows_by_the_rate_each_period(self):
+        # yearly: 100000 × 1.08^5 = 100000 × 1.4693280768 = 146932.80768 -> 146932.81, interest 46932.81
+        r = finance.compound_interest(Decimal(100000), Decimal(8), Decimal(5), "years", "yearly")
+        self.assertEqual((r["total"], r["interest"], r["periods"]), ("146932.81", "46932.81", 5))
+        # monthly: 1000 × (1 + 12/100/12)^12 = 1000 × 1.01^12 = 1000 × 1.12682503013… = 1126.83, interest 126.83
+        r = finance.compound_interest(Decimal(1000), Decimal(12), Decimal(1), "years", "monthly")
+        self.assertEqual((r["total"], r["interest"], r["periods"]), ("1126.83", "126.83", 12))
+
+    def test_a_loan_payment_repays_principal_and_interest_in_equal_instalments(self):
+        # 100000 at 12% a year paid monthly for 12 months: i = 0.01; payment = 100000 × 0.01 / (1 − 1.01^−12) = 8884.8788…
+        r = finance.loan_payment(Decimal(100000), Decimal(12), Decimal(12), "months", "monthly")
+        self.assertEqual((r["payment"], r["payments"]), ("8884.88", 12))
+        self.assertEqual((r["total_paid"], r["total_interest"]), ("106618.55", "6618.55"))      # 8884.8788… × 12 = 106618.5457…
+        # no interest: 12000 over 12 months is 1000 a month
+        self.assertEqual(finance.loan_payment(Decimal(12000), Decimal(0), Decimal(12), "months", "monthly")["payment"], "1000.00")
+
+    def test_present_value_discounts_a_future_amount(self):
+        # 1000 in 2 years at 10% a year: 1000 / 1.1^2 = 1000 / 1.21 = 826.446… -> 826.45
+        r = finance.present_value(Decimal(1000), Decimal(10), Decimal(2), "years", "yearly")
+        self.assertEqual((r["value"], r["discount"]), ("826.45", "173.55"))
+
+    def test_out_of_range_inputs_are_refused_before_any_arithmetic(self):
+        bad = [(Decimal(-1), Decimal(8), Decimal(5), "years", "yearly"), (Decimal(1000), Decimal(101), Decimal(5), "years", "yearly"),
+               (Decimal(1000), Decimal(-1), Decimal(5), "years", "yearly"), (Decimal(1000), Decimal(8), Decimal(0), "years", "yearly"),
+               (Decimal(1000), Decimal(8), Decimal(101), "years", "daily"),          # 36,865 periods
+               (Decimal(1000), Decimal(8), Decimal("2.5"), "years", "yearly"),       # 2.5 whole periods do not exist
+               (Decimal(1000), Decimal(8), Decimal(5), "decades", "yearly"), (Decimal(1000), Decimal(8), Decimal(5), "years", "hourly"),
+               (Decimal("NaN"), Decimal(8), Decimal(5), "years", "yearly"), (Decimal(10) ** 30, Decimal(8), Decimal(5), "years", "yearly")]
+        for args in bad:
+            for fn in (finance.compound_interest, finance.loan_payment, finance.present_value):
+                with self.subTest(fn=fn.__name__, args=args), self.assertRaises(finance.OutOfRange):
+                    fn(*args)
+
+    def test_the_longest_allowed_term_still_works_and_is_exact(self):
+        r = finance.compound_interest(Decimal(1000), Decimal(1), Decimal(100), "years", "yearly")      # 1000 × 1.01^100 = 2704.813829…
+        self.assertEqual(r["total"], "2704.81")
+
+
+class InterestInTheEngine(unittest.TestCase):
+    def test_interest_on_an_amount_read_from_the_pages(self):
+        # the three invoices total 6000.00; compound interest at 10% a year for 2 years: 6000 × 1.1^2 = 7260.00, interest 1260.00
+        records, pages = _totals("1000.00", "2000.00", "3000.00")
+        op = {"op": "compound_interest", "field": "total", "rate": 10, "term": 2, "unit": "years", "frequency": "yearly"}
+        made = _one(engine.compute(records, _plan(op), pages), "compound_interest")
+        self.assertEqual((made["value"], made["total"], made["currency"]), ("1260.00", "7260.00", "INR"))
+        self.assertEqual(len(made["inputs"]), 3)                          # the page figures it started from, each citable
+
+    def test_an_amount_the_person_wrote_needs_no_page(self):
+        op = {"op": "loan_payment", "principal": 100000, "rate": 12, "term": 12, "unit": "months", "frequency": "monthly"}
+        made = _one(engine.compute([], _plan(op), {}), "loan_payment")
+        self.assertEqual((made["value"], made["total_interest"], made["currency"]), ("8884.88", "6618.55", None))
+
+    def test_the_plan_is_checked(self):
+        base = {"op": "present_value", "principal": 1000, "rate": 10, "term": 2, "unit": "years", "frequency": "yearly"}
+        for change in ({"rate": 101}, {"rate": -1}, {"rate": "x"}, {"term": 0}, {"term": 2.5}, {"unit": "decades"}, {"frequency": "hourly"},
+                       {"principal": -5}, {"principal": None}, {"term": 1300}, {"principal": 10 ** 30}):
+            op = {**base, **change}
+            with self.subTest(change=change), self.assertRaises(engine.PlanError):
+                engine.compute([], _plan(op), {})
+
+
+class InterestPlans(unittest.TestCase):
+    def plan(self, question, **op):
+        import json
+        return pipeline._clean_plan(json.dumps({"record_type": "loan", "fields": [{"name": "total", "type": "money"}], "key_fields": [],
+                                                "operations": [op]}), question)["operations"][0]
+
+    def test_every_input_is_the_persons_own_number_and_the_compounding_is_their_words(self):
+        q = "Calculate the compound interest on 1,00,000 at 8% for 5 years compounded monthly"
+        got = self.plan(q, op="compound_interest", principal=100000, rate=8, term=5, unit="years", frequency="daily")
+        self.assertEqual((got["principal"], got["rate"], got["term"], got["unit"], got["frequency"], got["frequency_stated"]),
+                         (Decimal(100000), Decimal(8), Decimal(5), "years", "monthly", True))
+
+    def test_the_amount_may_be_a_figure_in_the_document(self):
+        got = self.plan("Calculate the interest on the total at 8% for 18 months", op="simple_interest", field="total", rate=8, term=18, unit="months")
+        self.assertEqual((got["field"], got["term"], got["unit"], got["frequency_stated"]), ("total", Decimal(18), "months", False))
+
+    def test_a_number_the_person_did_not_write_is_asked_for_never_used(self):
+        q = "Calculate the compound interest on 1,00,000 at 8% for 5 years"
+        for change in ({"rate": 9}, {"term": 6}, {"unit": "months"}, {"principal": 99999, "field": None}, {"rate": None}, {"term": None}):
+            op = {"op": "compound_interest", "principal": 100000, "rate": 8, "term": 5, "unit": "years", **change}
+            with self.subTest(change=change), self.assertRaises(engine.NeedsNumber):
+                self.plan(q, **op)
+        with self.assertRaises(engine.NeedsNumber):
+            self.plan("Calculate the compound interest on the loan for 5 years", op="compound_interest", principal=100000, rate=8, term=5, unit="years")
+
+
+class InterestWritten(unittest.TestCase):
+    def test_the_answer_shows_the_result_the_working_figures_and_the_assumptions(self):
+        # 6,000.00 at 10% a year for 2 years, compounded yearly (not stated): 6000 × 1.1^2 = 7,260.00; interest 1,260.00
+        op = {"op": "compound_interest", "field": "total", "rate": 10, "term": 2, "unit": "years", "principal": None}
+        result = _ask("Calculate the compound interest on the total of all invoices at 10% for 2 years", [op])
+        self.assertIn("Compound interest on INR 6,000.00: **INR 1,260.00**", result.answer)
+        self.assertIn("amount at the end: INR 7,260.00", result.answer)
+        self.assertIn("**Assumptions**", result.answer)
+        self.assertIn("yearly (assumed: the question does not say)", result.answer)
+
+    def test_a_loan_payment_from_figures_the_person_wrote(self):
+        op = {"op": "loan_payment", "principal": 100000, "rate": 12, "term": 12, "unit": "months"}
+        result = _ask("Calculate the monthly payment on a loan of 1,00,000 at 12% for 12 months", [op])
+        self.assertIn("**8,884.88** a month, 12 payments", result.answer)
+        self.assertIn("interest INR 6,618.55".replace("INR ", ""), result.answer.replace("INR ", ""))
+
+
+class InterestRouting(unittest.TestCase):
+    def test_asking_to_calculate_with_a_rate_and_a_term_reads_the_document(self):
+        for q in ("Calculate the compound interest on the loan amount at 8% for 5 years", "What would the monthly payment be at 9% over 20 years?",
+                  "Work out the present value of the payment due in 3 years at 6% a year"):
+            with self.subTest(q=q):
+                self.assertTrue(router.is_calculation(q), q)
+
+    def test_a_lookup_of_the_words_is_not_a_calculation(self):
+        for q in ("What is the interest rate in the agreement?", "The interest is 8% for 5 years according to section 2, is that right?",
+                  "Explain what compound interest means", "How long is the loan term?", "What is the late payment interest described in section 4?"):
+            with self.subTest(q=q):
+                self.assertFalse(router.is_calculation(q), q)

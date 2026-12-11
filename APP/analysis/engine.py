@@ -13,10 +13,14 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation, localcontext
 
+from APP.analysis import finance
+
 MAX_RECORDS = 2000
 MAX_DIGITS = 24
 OPERATIONS = ("sum", "count", "average", "min", "max", "compare", "share", "ratio", "change",
-              "median", "variance", "stdev", "quantile", "weighted_average", "add_tax", "remove_tax", "discount", "margin", "markup")
+              "median", "variance", "stdev", "quantile", "weighted_average", "add_tax", "remove_tax", "discount", "margin", "markup",
+              "simple_interest", "compound_interest", "loan_payment", "present_value")
+INTEREST_OPERATIONS = ("simple_interest", "compound_interest", "loan_payment", "present_value")
 MAX_TAX_RATE = 1000                     # a tax or duty rate in percent; a discount is at most 100
 BASES = ("sample", "population")       # what a variance or a deviation is of: the figures read are a sample, or all there is
 PERCENT_OPERATIONS = ("share", "ratio", "change")
@@ -178,7 +182,7 @@ def _check_plan(records: list, plan: dict) -> None:
     for op in operations:
         if op.get("op") not in OPERATIONS:
             raise PlanError(f"Unknown calculation: {op.get('op')!r}.")
-        if op["op"] not in ("count", "share") and not op.get("field"):
+        if op["op"] not in ("count", "share") + INTEREST_OPERATIONS and not op.get("field"):
             raise PlanError(f"{op['op']} needs a field.")
         if op["op"] in ("compare", "share") and not op.get("group_by"):
             raise PlanError(f"{op['op']} needs something to group by.")
@@ -192,6 +196,8 @@ def _check_plan(records: list, plan: dict) -> None:
             raise PlanError("A percentile is a number from 0 to 100.")
         if op["op"] in ("add_tax", "remove_tax", "discount") and _bounded(op.get("rate"), 100 if op["op"] == "discount" else MAX_TAX_RATE) is None:
             raise PlanError("A rate is a number in percent" + (" from 0 to 100." if op["op"] == "discount" else f" up to {MAX_TAX_RATE}."))
+        if op["op"] in INTEREST_OPERATIONS:
+            _check_interest(op)
         if op["op"] in ("margin", "markup") and (not isinstance(op.get("cost"), str) or op["cost"] == op["field"]):
             raise PlanError(f"A {op['op']} needs the field that holds the cost.")
         if op["op"] == "change":
@@ -465,6 +471,9 @@ def _compute(records: list[dict], plan: dict, pages: dict[int, str], unread: dic
         if op["op"] == "ratio":
             computations.extend(_ratio(field, op["of"], unique, read, leave_out, note))
             continue
+        if op["op"] in INTEREST_OPERATIONS:
+            computations.extend(_interest(op, unique, read, note))
+            continue
         if op["op"] in ("margin", "markup"):
             computations.extend(_margins(op["op"], field, op["cost"], unique, read, leave_out, note))
             continue
@@ -669,6 +678,53 @@ def _weighted(field: str, weight: str, rows: list[dict], read, leave_out, note) 
         made.append({"op": "weighted_average", "field": field, "weight": weight, "currency": currency, "group": None, "value": str(result),
                      "inputs": _as_text([i for pair in items for i in pair]),
                      "steps": [f"({weighted_sum}) / ({weights}) = {result}"]})
+    return made
+
+
+def _check_interest(op: dict) -> None:
+    """Every input of an interest, loan or present-value calculation is checked before any is used (APP/analysis/finance.py)."""
+    rate, term = _bounded(op.get("rate"), finance.MAX_RATE), _bounded(op.get("term"), finance.MAX_PERIODS)
+    if rate is None or term is None or term == 0 or op.get("unit") not in finance.UNITS or op.get("frequency") not in finance.PER_YEAR:
+        raise PlanError("An interest calculation needs a rate, a term in years or months, and a compounding period.")
+    if not op.get("field") and _bounded(op.get("principal"), finance.MAX_PRINCIPAL) is None:
+        raise PlanError("An interest calculation needs an amount: a figure in the document or a number you wrote.")
+    try:
+        finance._periods(term, op["unit"], op["frequency"])
+    except finance.OutOfRange as exc:
+        raise PlanError(str(exc)) from None
+
+
+def _interest(op: dict, rows: list[dict], read, note) -> list[dict]:
+    """Interest, a loan payment or a present value on an amount read from the pages (one result per currency) or one the person wrote."""
+    if op.get("field"):
+        by_currency = defaultdict(list)
+        for row in rows:
+            found = read(row, op["field"])
+            if found is not None:
+                by_currency[found[1]].append(found[0])
+        starts = [(currency, sum((i["value"] for i in items), Decimal(0)), items) for currency, items in sorted(by_currency.items(), key=lambda kv: str(kv[0]))]
+        if len(starts) > 1:
+            note("mixed_currencies", "These values are in different currencies; each currency is worked out on its own.", field=op["field"])
+    else:
+        starts = [(None, Decimal(str(op["principal"])), [])]
+    rate, term = Decimal(str(op["rate"])), Decimal(str(op["term"]))
+    kind, unit, frequency = op["op"], op["unit"], op["frequency"]
+    made = []
+    for currency, amount, items in starts:
+        try:
+            if kind == "simple_interest":
+                got, main = finance.simple_interest(amount, rate, term, unit), "interest"
+            elif kind == "compound_interest":
+                got, main = finance.compound_interest(amount, rate, term, unit, frequency), "interest"
+            elif kind == "loan_payment":
+                got, main = finance.loan_payment(amount, rate, term, unit, frequency), "payment"
+            else:
+                got, main = finance.present_value(amount, rate, term, unit, frequency), "value"
+        except finance.OutOfRange as exc:
+            raise PlanError(str(exc)) from None
+        made.append({"op": kind, "field": op.get("field"), "currency": currency, "group": None, "value": got[main], "amount": str(amount),
+                     "rate": _shown(rate), "term": _shown(term), "unit": unit, "frequency": frequency, "frequency_stated": bool(op.get("frequency_stated")),
+                     **{k: v for k, v in got.items() if k not in ("steps", main)}, "inputs": _as_text(items), "steps": got["steps"]})
     return made
 
 
