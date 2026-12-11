@@ -3,7 +3,8 @@ keep the earlier calculation's scope, percentages, and answers that give the res
 tests/answer_quality_cases.py); how a real model plans and reads is measured by scripts/answer_quality_scorecard.py --real."""
 import json
 import unittest
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
+from unittest.mock import patch
 
 import answer_quality_cases as aq
 from APP.analysis import engine, pipeline, router
@@ -317,3 +318,70 @@ class ResultFirst(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ExtremeFigures(unittest.TestCase):
+    """A figure the page really prints can be enormous or microscopic. Dividing or averaging such figures must give an answer or a plain
+    refusal, never an uncaught decimal error that fails the whole request (pen test of PR 213, finding 1)."""
+    BIG, TINY = "9" * 24, "0." + "0" * 22 + "1"            # the largest and smallest figures the engine reads (24 digits)
+
+    def _ledger(self, subtotal, tax):
+        return _ledger([("Acme", f"INR {subtotal}", f"INR {tax}", "INR 1.00", "05 Oct 2026")])
+
+    def test_a_rate_between_figures_of_wildly_different_size_is_calculated_or_refused_never_a_crash(self):
+        records, pages = self._ledger(self.TINY, self.BIG)
+        result = engine.compute(records, _plan({"op": "ratio", "field": "tax", "of": "subtotal"}), pages)
+        ratio = next(c for c in result["computations"] if c["op"] == "ratio")
+        self.assertTrue(ratio["value"] is None or Decimal(ratio["value"]) > 0)
+
+    def test_an_average_over_figures_of_wildly_different_size_does_not_crash(self):
+        records, pages = _ledger([("Acme", f"INR {self.BIG}", "INR 1.00", "INR 1.00", "05 Oct 2026"),
+                                  ("Bright", f"INR {self.TINY}", "INR 1.00", "INR 1.00", "06 Oct 2026")])
+        result = engine.compute(records, _plan({"op": "average", "field": "subtotal"}), pages)
+        self.assertIn("computations", result)
+
+    def test_when_a_figure_still_cannot_be_handled_the_engine_reports_a_plan_it_cannot_work_out_not_a_crash(self):
+        records, pages = self._ledger(self.TINY, self.BIG)
+        with patch.object(engine, "_q", side_effect=InvalidOperation):
+            with self.assertRaises(engine.PlanError):
+                engine.compute(records, _plan({"op": "ratio", "field": "tax", "of": "subtotal"}), pages)
+
+
+class WeakWordsAlone(unittest.TestCase):
+    """"How much" and "come to" ask for a figure but do not by themselves ask for every page to be read. With a record word and no
+    word for all of them, the question is an ordinary one about the document (pen test of PR 213, finding 2)."""
+
+    def test_a_question_that_only_sounds_like_a_calculation_is_answered_from_passages(self):
+        for question in ("How much did the company earn according to the statements?", "How much is owed according to the invoices?",
+                         "What do the payments come to in the contract?"):
+            with self.subTest(question=question):
+                self.assertFalse(router.is_calculation(question))
+                self.assertEqual(router.strategy(question), "passages")
+
+    def test_the_same_words_with_a_word_for_all_of_them_still_read_every_page(self):
+        for question in ("How much did we pay across all the invoices?", "How much did the statements come to in total?",
+                         "What is owed on every invoice?", "How much did the company earn across all the statements?"):
+            with self.subTest(question=question):
+                self.assertTrue(router.is_calculation(question))
+
+
+class MultiPartFollowUps(unittest.TestCase):
+    EARLIER = [{"question": "What is the total of all invoices from Acme?", "strategy": "whole_document"}]
+
+    def test_the_calculation_part_of_a_follow_up_is_planned_and_the_rest_is_answered_from_passages(self):
+        resolved = router.resolve("And the average of those? Also who signed the contract?", self.EARLIER)
+        calculation, other = router.split_for_calculation(resolved)
+        self.assertIn("from Acme", calculation)
+        self.assertIn("average of those", calculation)
+        self.assertNotIn("signed", calculation)
+        self.assertEqual(other, "who signed the contract?")             # the parser drops a leading "also"
+
+    def test_a_follow_up_alone_is_one_calculation_with_nothing_left_over(self):
+        resolved = router.resolve("And what's the average for those?", self.EARLIER)
+        self.assertEqual(router.split_for_calculation(resolved), (resolved, ""))
+
+    def test_the_other_part_may_come_first(self):
+        resolved = router.resolve("Who signed the contract? And the average of those?", self.EARLIER)
+        calculation, other = router.split_for_calculation(resolved)
+        self.assertIn("average of those", calculation)
+        self.assertEqual(other, "Who signed the contract?")

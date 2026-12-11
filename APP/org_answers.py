@@ -11,8 +11,11 @@ import redis
 import structlog
 
 from APP import db, org_live
+from fastapi import HTTPException
+
 from APP.accounts import authz, usage
 from APP.ai import gateway
+from APP.analysis import router as analysis_router
 from APP.extraction import store as evidence_store
 from APP.rag.vector_store import document_index_dir
 from APP.schemas import QueryRequest
@@ -55,8 +58,16 @@ def evidence_key(org_id: str, doc_id: str, question: str, top_k: int) -> str:
     return hashlib.sha256(json.dumps([org_id, doc_id, revision, file_stamp, normalized, top_k, models]).encode()).hexdigest()
 
 
+def follow_up_context(org_id: str, doc_id: str, actor: str, message_id: str, mode: str) -> list[dict]:
+    """The asker's own earlier questions in this file's chat, shaped as the follow-up resolver reads a person's turns (a question and
+    how it was answered). Whether one was a calculation is decided from its words, as the router decides it for a new question."""
+    asked = (question_text(body) for body in db.org_earlier_questions(org_id, doc_id, actor, message_id))
+    return [{"question": q, "strategy": "whole_document" if analysis_router.strategy(q, mode) == "whole_document" else "passages"}
+            for q in asked if q]
+
+
 def respond(request, org_id: str, doc_id: str, user, message_id: str, *, retry: bool = False) -> dict | None:
-    from APP.main import QUESTION_RESERVATION_SECONDS, _answer_metered, _open_question, _refusal_parts, get_service
+    from APP.main import QUESTION_RESERVATION_SECONDS, _answer_metered, _open_question, _refusal_parts, get_service, whole_run_points
 
     actor = user["id"]
     if not authz.authorize(actor, "chat_post", tenant_id=org_id, only_kind="org").allowed:
@@ -92,16 +103,27 @@ def respond(request, org_id: str, doc_id: str, user, message_id: str, *, retry: 
             if db.get_document(doc_id, actor) is None:
                 raise db.OrgError("not_found", "Not found")
             payload = QueryRequest(document_id=doc_id, question=question)
+            # The same decision personal chat makes: a calculation reads every page, is sized and priced as a run, and is never
+            # answered from (or kept in) the repeat cache. A follow-up carries the asker's own last calculation.
+            routed = analysis_router.routed(question, lambda: follow_up_context(org_id, doc_id, actor, message_id, payload.mode))
+            whole = analysis_router.strategy(routed, payload.mode) == "whole_document"
             key = evidence_key(org_id, doc_id, question, payload.top_k)
-            cached = db.org_cached_reply(org_id, doc_id, actor, key)
+            cached = None if whole else db.org_cached_reply(org_id, doc_id, actor, key)
             if cached and evidence_key(org_id, doc_id, question, payload.top_k) == key:
                 return save(cached["body"], cached["sources"], cached=True)
             request_key = f"org-question:{message_id}"
             if db.ledger_attempts(org_id, request_key) >= 3:
                 return save("This answer has reached its retry limit.", error="retry_limit")
             try:
-                manager, call = _open_question(org_id, actor, request_key, (doc_id,), usage.is_limited(user))
-                response = _answer_metered(manager, call, partial(get_service(request).answer, shared=True), actor, payload)
+                service = get_service(request)
+                try:
+                    run = whole_run_points(service, actor, [doc_id], routed, payload.mode, org_id, usage.is_limited(user))
+                except HTTPException as refused:
+                    if refused.status_code == 404:
+                        raise db.OrgError("not_found", "Not found") from None
+                    return save(refused.detail, error="run_too_large")
+                manager, call = _open_question(org_id, actor, request_key, (doc_id,), usage.is_limited(user), run)
+                response = _answer_metered(manager, call, partial(service.answer, shared=True, routed=routed), actor, payload, whole_run=run)
             except gateway.Refused as error:
                 detail = "One answer at a time." if error.key == "concurrent" else _refusal_parts(error, org_id)[1]["detail"]
                 return save(detail, error=error.key)
@@ -109,7 +131,7 @@ def respond(request, org_id: str, doc_id: str, user, message_id: str, *, retry: 
                 log.warning("org_answer_failed")
                 return save("Citely couldn't answer this question. Try again.", error="answer_failed")
             sources = [source.model_dump(mode="json") for source in response.sources if source.document_id == doc_id]
-            grounded = sources and evidence_key(org_id, doc_id, question, payload.top_k) == key
+            grounded = not whole and sources and evidence_key(org_id, doc_id, question, payload.top_k) == key
             return save(response.answer, sources, key if grounded else None)
     except db.OrgError:
         if retry:

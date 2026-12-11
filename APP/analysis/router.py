@@ -8,6 +8,9 @@ import re
 _CALCULATE = re.compile(r"\b(totals?|totall?ed|sum|sums|add(?:ed)?\s+up|add\s+together|combined|aggregate|average|avg|mean|count|how many|highest|lowest|largest|"
                         r"smallest|maximum|minimum|consolidat\w+|break\s?down|tabulate|how\s+much|come\s+to|overall|owed|"
                         r"percent(?:age)?s?|per\s?cent|share|proportion|ratio)\b|%", re.I)
+# Words that ask for a figure but, alone, not for every page to be read ("how much did the company earn according to the statements?").
+# They count only with a word for all of them (all, every, each, across, entire, whole).
+_WEAK = re.compile(r"\b(how\s+much|come\s+to|owed|overall)\b", re.I)
 _RECORDS = re.compile(r"\b(invoices|receipts|bills|transactions|orders|payments|expenses|records|entries|statements|purchases|claims|line items)\b|"
                       r"\b(?:every|each|per|average|avg|mean)\s+(?:invoice|receipt|bill|transaction|order|payment|expense|record|entry|statement|purchase|claim)\b", re.I)
 _SCOPE = re.compile(r"\b(all(?:\s+(?:the|of\s+the|these))?|every|each|across|entire|whole)\b", re.I)
@@ -99,7 +102,9 @@ def is_calculation(question: str) -> bool:
         return False
     if _GROUPED.search(text) or _RANKED.search(text) or _LISTING.search(text):
         return True
-    return bool(_CALCULATE.search(text)) and (many or (scope and bool(re.search(r"\bpages\b", text, re.I))))
+    strong = bool(_CALCULATE.search(_WEAK.sub(" ", text)))
+    asks = strong or (bool(_WEAK.search(text)) and scope)
+    return asks and (many or (scope and bool(re.search(r"\bpages\b", text, re.I))))
 
 
 def parts(question: str) -> list[str]:
@@ -113,7 +118,14 @@ def parts(question: str) -> list[str]:
 def split_for_calculation(question: str) -> tuple[str, str]:
     """(the calculation part, the other questions) of one message."""
     if FOLLOW_UP in (question or ""):
-        return question.strip(), ""
+        # A follow-up joined to the calculation it follows ("<earlier>\nFollow-up: <new>"): the new text may hold other questions too
+        # ("and the average of those? Also who signed it?"). Its follow-up part is planned with the earlier question; the rest is not.
+        head, tail = question.split(FOLLOW_UP, 1)
+        pieces = parts(tail)
+        mine = next((p for p in pieces if _REFERS_BACK.search(p) and _CALCULATE.search(normal(p))), None)
+        if mine is None:
+            return question.strip(), ""
+        return f"{head}{FOLLOW_UP}{mine}".strip(), " ".join(p for p in pieces if p is not mine)
     pieces = parts(question)
     calc = [p for p in pieces if is_calculation(p)]
     if not calc:

@@ -62,6 +62,15 @@ class AnalysisRoutes(Base):
             return [dict(r) for r in conn.execute("SELECT feature, state, reserved_credits, charged_credits FROM ledger_entries "
                                                   "WHERE user_id = ? AND feature = 'question' ORDER BY created_at", (self.member["id"],)).fetchall()]
 
+    def test_a_follow_up_with_another_question_answers_both_the_calculation_and_the_other_question(self):
+        self.assertEqual(self.ask(client_question_id="calc-first-0001").status_code, 200)
+        r = self.ask("And the average of those? What are the payment terms?", client_question_id="calc-second-0002")
+        self.assertEqual(r.status_code, 200, r.text)
+        body = r.json()
+        self.assertEqual(body["strategy"], "combined")
+        self.assertIn("**Your other question**", body["answer"])
+        self.assertIn("Thirty days", body["answer"])
+
     def test_a_calculation_is_answered_from_every_page_saved_and_charged_once(self):
         r = self.ask(client_question_id="calc-question-0001")
         self.assertEqual(r.status_code, 200, r.text)

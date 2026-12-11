@@ -11,7 +11,7 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime
-from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation, localcontext
 
 MAX_RECORDS = 2000
 MAX_DIGITS = 24
@@ -295,7 +295,24 @@ def _q(number: Decimal, places: int) -> Decimal:
     return number.quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP)
 
 
+# Every figure read has at most MAX_DIGITS digits, so a quotient of two of them, rounded to places, needs about twice that and a sum of
+# MAX_RECORDS of them a few more. The default 28-digit arithmetic is narrower, so a ratio of a huge figure to a tiny one failed
+# with an uncaught decimal error (pen test of PR 213, finding 1); this is wide enough for anything that can be read.
+_PRECISION = 4 * MAX_DIGITS + 20
+
+
 def compute(records: list[dict], plan: dict, pages: dict[int, str], unread: dict[int, str] | None = None) -> dict:
+    """The calculation (see _compute) in wide arithmetic. A figure that still cannot be handled is the plan's problem: the answer says
+    so in words instead of failing the request."""
+    with localcontext() as context:
+        context.prec = _PRECISION
+        try:
+            return _compute(records, plan, pages, unread)
+        except ArithmeticError as exc:       # InvalidOperation and Overflow are both ArithmeticErrors
+            raise PlanError("a figure here is too large or too small to calculate with") from exc
+
+
+def _compute(records: list[dict], plan: dict, pages: dict[int, str], unread: dict[int, str] | None = None) -> dict:
     """Records: [{fields: {name: {raw, page, page_char_start?, page_char_end?, kind}}, pages: [...]}]. Plan: {operations,
     filters, key_fields}. Returns the result the person sees: computations with their inputs and steps, what was left out and
     why, warnings, coverage and whether the result is partial."""
