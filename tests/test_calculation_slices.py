@@ -115,3 +115,127 @@ class StatisticsRouting(unittest.TestCase):
                   "What is the weighted average cost of capital described in section 2?", "Define percentile in this guide"):
             with self.subTest(q=q):
                 self.assertFalse(router.is_calculation(q))
+
+
+class Financial(unittest.TestCase):
+    """Tax, discounts, margins and markups over the figures a document states. The rate is a number the person wrote; the base of each
+    percentage is named (a margin is over the price, a markup over the cost)."""
+
+    def test_adding_a_tax_rate_to_amounts_that_exclude_it(self):
+        # 100.00 + 200.00 = 300.00; 300.00 × (1 + 18/100) = 354.00
+        records, pages = _totals("100.00", "200.00")
+        made = _one(engine.compute(records, _plan({"op": "add_tax", "field": "total", "rate": 18}), pages), "add_tax")
+        self.assertEqual((made["value"], made["rate"], made["base_value"]), ("354.00", 18, "300.00"))
+        self.assertIn("300.00 × (1 + 18 / 100) = 354.00", " ".join(made["steps"]))
+
+    def test_taking_a_tax_rate_out_of_amounts_that_include_it(self):
+        # 118.00 + 236.00 = 354.00; 354.00 / (1 + 18/100) = 354.00 / 1.18 = 300.00
+        records, pages = _totals("118.00", "236.00")
+        made = _one(engine.compute(records, _plan({"op": "remove_tax", "field": "total", "rate": 18}), pages), "remove_tax")
+        self.assertEqual((made["value"], made["base_value"]), ("300.00", "354.00"))
+        self.assertEqual(made["tax_value"], "54.00")                                    # 354.00 - 300.00
+
+    def test_a_discount_is_taken_off_the_price(self):
+        # 200.00 + 100.00 = 300.00; 15% of it is 45.00; 300.00 - 45.00 = 255.00
+        records, pages = _totals("200.00", "100.00")
+        made = _one(engine.compute(records, _plan({"op": "discount", "field": "total", "rate": 15}), pages), "discount")
+        self.assertEqual((made["value"], made["discount_value"]), ("255.00", "45.00"))
+
+    def test_margin_is_over_the_price_and_markup_is_over_the_cost(self):
+        # price 200.00 and cost 150.00: profit 50.00. Margin 50 / 200 = 25.00%. Markup 50 / 150 = 33.33%.
+        records, pages = _ledger([("Acme", "INR 150.00", "INR 0.00", "INR 200.00", "05 Oct 2026")])
+        margin = _one(engine.compute(records, _plan({"op": "margin", "field": "total", "cost": "subtotal"}), pages), "margin")
+        markup = _one(engine.compute(records, _plan({"op": "markup", "field": "total", "cost": "subtotal"}), pages), "markup")
+        self.assertEqual((margin["value"], margin["unit"], margin["profit"]), ("25.00", "percent", "50.00"))
+        self.assertEqual((markup["value"], markup["unit"]), ("33.33", "percent"))
+        self.assertIn("50.00 / 200.00 × 100 = 25.00%", " ".join(margin["steps"]))
+        self.assertIn("50.00 / 150.00 × 100 = 33.33%", " ".join(markup["steps"]))
+
+    def test_a_zero_price_or_cost_gives_a_warning_not_a_number(self):
+        records, pages = _ledger([("Acme", "INR 0.00", "INR 0.00", "INR 0.00", "05 Oct 2026")])
+        for op, code in (("margin", "zero_whole"), ("markup", "zero_whole")):
+            result = engine.compute(records, _plan({"op": op, "field": "total", "cost": "subtotal"}), pages)
+            self.assertEqual([c for c in result["computations"] if c["op"] == op], [])
+            self.assertIn(code, [w["code"] for w in result["warnings"]])
+
+    def test_a_loss_is_a_negative_margin_not_hidden(self):
+        records, pages = _ledger([("Acme", "INR 200.00", "INR 0.00", "INR 150.00", "05 Oct 2026")])
+        made = _one(engine.compute(records, _plan({"op": "margin", "field": "total", "cost": "subtotal"}), pages), "margin")
+        self.assertEqual(made["value"], "-33.33")                                        # (150 - 200) / 150 × 100
+
+    def test_the_plan_is_checked(self):
+        records, pages = _totals("100.00")
+        for op in ({"op": "add_tax", "field": "total"}, {"op": "add_tax", "field": "total", "rate": -1}, {"op": "add_tax", "field": "total", "rate": 1001},
+                   {"op": "discount", "field": "total", "rate": 101}, {"op": "discount", "field": "total", "rate": "a lot"},
+                   {"op": "remove_tax", "field": "total", "rate": True}, {"op": "margin", "field": "total"},
+                   {"op": "margin", "field": "total", "cost": "total"}):
+            with self.subTest(op=op), self.assertRaises(engine.PlanError):
+                engine.compute(records, _plan(op), pages)
+
+
+class FinancialPlans(unittest.TestCase):
+    def plan(self, question, **op):
+        import json
+        return pipeline._clean_plan(json.dumps({"record_type": "invoice", "fields": [{"name": "total", "type": "money"}, {"name": "cost", "type": "money"}],
+                                                "key_fields": [], "operations": [{"field": "total", **op}]}), question)["operations"][0]
+
+    def test_a_rate_must_be_written_in_the_question(self):
+        self.assertEqual(self.plan("Total of all invoices with 18% tax added", op="add_tax", rate=18)["rate"], Decimal(18))
+        self.assertEqual(self.plan("Total of all invoices with 12.5 percent GST added", op="add_tax", rate=12.5)["rate"], Decimal("12.5"))
+        for question, rate in (("Total of all invoices with tax added", 18), ("Total of all invoices with 18% tax added", 28),
+                               ("Total of all invoices with 18% tax added", None), ("Total of all invoices with 18% tax added", "18; DROP")):
+            with self.subTest(question=question, rate=rate), self.assertRaises(engine.PlanError):
+                self.plan(question, op="add_tax", rate=rate)
+
+    def test_a_discount_rate_is_also_the_persons(self):
+        self.assertEqual(self.plan("Total of all invoices after a 10% discount", op="discount", rate=10)["rate"], Decimal(10))
+        with self.assertRaises(engine.PlanError):
+            self.plan("Total of all invoices after a discount", op="discount", rate=10)
+
+    def test_a_margin_names_the_cost_field(self):
+        self.assertEqual(self.plan("Margin across all invoices", op="margin", cost="cost")["cost"], "cost")
+        for cost in ("total", "nope", None):
+            with self.subTest(cost=cost), self.assertRaises(engine.PlanError):
+                self.plan("Margin across all invoices", op="margin", cost=cost)
+
+
+class FinancialRouting(unittest.TestCase):
+    def test_these_read_every_page(self):
+        for q in ("What is the total of all invoices with 18% GST added?", "Total across all invoices after a 10% discount",
+                  "What is the margin on every invoice?", "Average markup across all the invoices",
+                  "What would all the invoice totals be excluding tax at 18%?"):
+            with self.subTest(q=q):
+                self.assertTrue(router.is_calculation(q))
+
+    def test_a_lookup_that_uses_the_words_is_not_a_calculation(self):
+        for q in ("What discount does the contract allow?", "What is the tax rate in this agreement?", "What is the margin of error described in section 3?",
+                  "What is the discount on invoice INV-7?", "Does the price include tax?"):
+            with self.subTest(q=q):
+                self.assertFalse(router.is_calculation(q))
+
+
+from tests.test_analysis_pipeline import FakeChat, doc, invoices
+
+
+def _ask(question, operations, pages=None):
+    """The whole path with the fake model: planned from `operations`, read from `pages`, calculated in code, written."""
+    plan = {"record_type": "invoice", "key_fields": ["invoice_number"],
+            "fields": [{"name": "invoice_number", "label": "Invoice", "type": "text"}, {"name": "vendor", "label": "Vendor", "type": "text"},
+                       {"name": "total", "label": "Total", "type": "money"}],
+            "operations": operations, "filters": []}
+    return pipeline.run(question, [doc(pages or invoices(3))], FakeChat(plan))
+
+
+class Written(unittest.TestCase):
+    def test_a_tax_rate_added_to_every_invoice_total(self):
+        # the three invoices total 1,000 + 2,000 + 3,000 = 6,000.00; × 1.18 = 7,080.00
+        result = _ask("What is the total of all invoices with 18% tax added?", [{"op": "add_tax", "field": "total", "rate": 18}])
+        self.assertIn("7,080.00", result.answer)
+        self.assertIn("18% tax added", result.answer)
+        self.assertIn("6,000.00", result.answer)
+
+    def test_a_rate_the_model_made_up_is_refused_in_words(self):
+        result = _ask("What is the total of all invoices with tax added?", [{"op": "add_tax", "field": "total", "rate": 18}])
+        self.assertIn("I need a number from you", result.answer)
+        self.assertIn("written in your question", result.answer)
+        self.assertNotIn("7,080", result.answer)

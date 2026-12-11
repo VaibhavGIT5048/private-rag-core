@@ -16,7 +16,8 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation, localcontext
 MAX_RECORDS = 2000
 MAX_DIGITS = 24
 OPERATIONS = ("sum", "count", "average", "min", "max", "compare", "share", "ratio", "change",
-              "median", "variance", "stdev", "quantile", "weighted_average")
+              "median", "variance", "stdev", "quantile", "weighted_average", "add_tax", "remove_tax", "discount", "margin", "markup")
+MAX_TAX_RATE = 1000                     # a tax or duty rate in percent; a discount is at most 100
 BASES = ("sample", "population")       # what a variance or a deviation is of: the figures read are a sample, or all there is
 PERCENT_OPERATIONS = ("share", "ratio", "change")
 _SYMBOLS = {"₹": "INR", "$": "USD", "€": "EUR", "£": "GBP", "¥": "JPY"}
@@ -30,6 +31,11 @@ _DATE_FORMATS = ("%d %b %Y", "%d %B %Y", "%Y-%m-%d", "%b %d, %Y", "%B %d, %Y", "
 
 class PlanError(ValueError):
     """The plan asks for something the engine does not do. Raised before anything is computed."""
+
+
+class NeedsNumber(PlanError):
+    """A calculation needs a number (a rate, a percentile) that the question does not state. It is never taken from the model: the
+    answer asks for it."""
 
 
 @dataclass(frozen=True)
@@ -184,6 +190,10 @@ def _check_plan(records: list, plan: dict) -> None:
             raise PlanError("A variance or deviation is of a sample or of a population.")
         if op["op"] == "quantile" and _percentile(op.get("p")) is None:
             raise PlanError("A percentile is a number from 0 to 100.")
+        if op["op"] in ("add_tax", "remove_tax", "discount") and _bounded(op.get("rate"), 100 if op["op"] == "discount" else MAX_TAX_RATE) is None:
+            raise PlanError("A rate is a number in percent" + (" from 0 to 100." if op["op"] == "discount" else f" up to {MAX_TAX_RATE}."))
+        if op["op"] in ("margin", "markup") and (not isinstance(op.get("cost"), str) or op["cost"] == op["field"]):
+            raise PlanError(f"A {op['op']} needs the field that holds the cost.")
         if op["op"] == "change":
             for side in ("base", "compare"):
                 if not isinstance(op.get(side), dict):
@@ -455,6 +465,9 @@ def _compute(records: list[dict], plan: dict, pages: dict[int, str], unread: dic
         if op["op"] == "ratio":
             computations.extend(_ratio(field, op["of"], unique, read, leave_out, note))
             continue
+        if op["op"] in ("margin", "markup"):
+            computations.extend(_margins(op["op"], field, op["cost"], unique, read, leave_out, note))
+            continue
         if op["op"] == "weighted_average":
             computations.extend(_weighted(field, op["weight"], unique, read, leave_out, note))
             continue
@@ -535,19 +548,29 @@ def _compute(records: list[dict], plan: dict, pages: dict[int, str], unread: dic
 
 def _fields(op: dict) -> list[str]:
     """The fields a calculation reads: its own, and for a ratio the one it divides by."""
-    second = op.get("of") if op.get("op") == "ratio" else op.get("weight") if op.get("op") == "weighted_average" else None
+    second = op.get("of") if op.get("op") == "ratio" else op.get("weight") if op.get("op") == "weighted_average" else \
+        op.get("cost") if op.get("op") in ("margin", "markup") else None
     return [f for f in (op.get("field"), second) if isinstance(f, str) and f]
 
 
-def _percentile(p) -> Decimal | None:
-    """A percentile as a number from 0 to 100, or None (a word, a boolean or anything out of range is not one)."""
-    if isinstance(p, bool) or not isinstance(p, (int, float, Decimal, str)):
+def _bounded(value, top: int) -> Decimal | None:
+    """A number from 0 to `top`, or None (a word, a boolean, NaN or anything out of range is not one)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, Decimal, str)):
         return None
     try:
-        number = Decimal(str(p))
+        number = Decimal(str(value))
     except InvalidOperation:
         return None
-    return number if number.is_finite() and 0 <= number <= 100 else None
+    return number if number.is_finite() and 0 <= number <= top else None
+
+
+def _percentile(p) -> Decimal | None:
+    return _bounded(p, 100)
+
+
+def _shown(number: Decimal):
+    """A rate or percentile as the person wrote it: 18, or 12.5."""
+    return int(number) if number == number.to_integral_value() else float(number)
 
 
 def _percent(part: Decimal, whole: Decimal) -> Decimal:
@@ -649,6 +672,36 @@ def _weighted(field: str, weight: str, rows: list[dict], read, leave_out, note) 
     return made
 
 
+def _margins(kind: str, field: str, cost: str, rows: list[dict], read, leave_out, note) -> list[dict]:
+    """Profit as a percentage of the price (a margin) or of the cost (a markup), over the records where both are read, in one currency."""
+    sides = defaultdict(lambda: ([], []))
+    for row in rows:
+        price, spent = read(row, field), read(row, cost)
+        if price is None or spent is None:
+            continue
+        if price[1] != spent[1]:
+            leave_out(row, cost, "mixed_currency")
+            continue
+        sides[price[1]][0].append(price[0])
+        sides[price[1]][1].append(spent[0])
+    if len(sides) > 1:
+        note("mixed_currencies", "These values are in different currencies; each currency is worked out on its own.", field=field)
+    made = []
+    for currency in sorted(sides, key=str):
+        prices, costs = sides[currency]
+        price, spent = sum((i["value"] for i in prices), Decimal(0)), sum((i["value"] for i in costs), Decimal(0))
+        base, base_name = (price, field) if kind == "margin" else (spent, cost)
+        if base == 0:
+            note("zero_whole", f"The {base_name} values add up to zero, so a {kind} over them cannot be given.", field=field)
+            continue
+        profit = price - spent
+        value = _percent(profit, base)
+        made.append({"op": kind, "field": field, "cost": cost, "currency": currency, "group": None, "value": str(value), "unit": "percent",
+                     "price": str(price), "cost_value": str(spent), "profit": str(profit), "base": base_name, "base_value": str(base), "inputs": _as_text(prices + costs),
+                     "steps": [f"profit: {price} − {spent} = {profit}", f"{profit} / {base} × 100 = {value}% (over the {base_name})"]})
+    return made
+
+
 def _exact(number: Decimal, places: int) -> Decimal:
     """number shown with at least `places` decimals and as many more as it really has (a median of two cents is half a cent)."""
     needed = max(0, -number.normalize().as_tuple().exponent) if number else 0
@@ -683,6 +736,20 @@ def _calculate(op: str, field: str, group, currency, inputs: list[dict], spec: d
             result = _q(spread if op == "variance" else spread.sqrt(), max(places, 2))
             steps = [f"mean of {n} figures = {_q(mean, max(places, 2))}; sum of squared distances from the mean / {n - 1 if basis == 'sample' else n} "
                      f"({basis}){'' if op == 'variance' else ', square root'} = {result}"]
+    elif op in ("add_tax", "remove_tax", "discount"):
+        rate, base = _bounded(spec["rate"], 100 if op == "discount" else MAX_TAX_RATE), sum(values, Decimal(0))
+        factor = 1 + rate / 100 if op != "discount" else 1 - rate / 100
+        result = _q(base / factor if op == "remove_tax" else base * factor, 2)
+        shown_rate = _shown(rate)
+        extra = {"rate": shown_rate, "base_value": str(base)}
+        if op == "remove_tax":
+            extra["tax_value"] = str(base - result)
+            steps = [f"{base} / (1 + {shown_rate} / 100) = {result}", f"tax: {base} − {result} = {base - result}"]
+        elif op == "add_tax":
+            steps = [f"{base} × (1 + {shown_rate} / 100) = {result}"]
+        else:
+            extra["discount_value"] = str(base - result)
+            steps = [f"{base} × (1 − {shown_rate} / 100) = {result}", f"discount: {base} − {result} = {base - result}"]
     elif op == "quantile":
         p, ordered = _percentile(spec["p"]), sorted(values)
         position = (len(ordered) - 1) * p / 100
@@ -690,14 +757,14 @@ def _calculate(op: str, field: str, group, currency, inputs: list[dict], spec: d
         low_value = ordered[low]
         high_value = ordered[min(low + 1, len(ordered) - 1)]
         result = _q(low_value + (position - low) * (high_value - low_value), max(places, 2))
-        extra = {"p": int(p) if p == p.to_integral_value() else float(p)}
+        extra = {"p": _shown(p)}
         steps = [f"percentile {p} of {len(ordered)} figures in order: position (n − 1) × p / 100 = {position}; "
                  f"{low_value} + {position - low} × ({high_value} − {low_value}) = {result}"]
     else:
         result = (min if op == "min" else max)(values)
         steps = [f"{op} of {', '.join(shown)} = {result}"]
     return {"op": op, "field": field, "currency": currency, "group": group, "value": None if result is None else str(result),
-            **(extra if op in ("variance", "stdev", "quantile") else {}),
+            **(extra if op in ("variance", "stdev", "quantile", "add_tax", "remove_tax", "discount") else {}),
             "inputs": [{k: (str(v) if k == "value" else v) for k, v in i.items()} for i in inputs], "steps": steps}
 
 

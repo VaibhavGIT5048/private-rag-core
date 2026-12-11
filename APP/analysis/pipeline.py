@@ -161,12 +161,23 @@ def _clean_plan(raw: str, question: str, sections: tuple = ()) -> dict:
             if _name(op.get("weight")) not in clean or clean[op["weight"]]["type"] not in ("money", "number") or op["weight"] == op["field"]:
                 raise engine.PlanError("A weighted average needs a second number field to weight by.")
             entry["weight"] = op["weight"]
+        if op["op"] in ("add_tax", "remove_tax", "discount"):
+            top = 100 if op["op"] == "discount" else engine.MAX_TAX_RATE
+            written = {Decimal(m[1]) for m in _PERCENT_WRITTEN.finditer(question)}
+            rate = engine._bounded(op.get("rate"), top)
+            if rate is None or rate not in written:
+                raise engine.NeedsNumber("A rate has to be a percentage written in your question, such as 18%")
+            entry["rate"] = rate
+        if op["op"] in ("margin", "markup"):
+            if _name(op.get("cost")) not in clean or clean[op["cost"]]["type"] not in ("money", "number") or op["cost"] == op["field"]:
+                raise engine.PlanError("A margin or markup needs a second number field that holds the cost.")
+            entry["cost"] = op["cost"]
         if op["op"] in ("variance", "stdev"):
             entry["basis"] = "population" if _POPULATION.search(question) else "sample"       # from the person's words, never the model's
         if op["op"] == "quantile":
             asked = {Decimal(m[1]) for m in _PERCENTILE.finditer(question)}
             if not asked or engine._percentile(op.get("p")) not in asked:
-                raise engine.PlanError("A percentile has to be a number written in your question, such as the 90th percentile.")
+                raise engine.NeedsNumber("A percentile has to be a number written in your question, such as the 90th percentile")
             entry["p"] = engine._percentile(op["p"])
         if op["op"] == "change":
             for side in ("base", "compare"):
@@ -225,6 +236,7 @@ def _json(raw: str):
         return None
 
 
+_PERCENT_WRITTEN = re.compile(r"(\d+(?:\.\d+)?)\s*(?:%|percent\b|per\s?cent\b)", re.I)     # a rate the person wrote, never one the model chose
 _POPULATION = re.compile(r"\bpopulation\b", re.I)
 # "the 90th percentile", "90 percentile", "percentile 90", "p90": the number the person wrote, never one the model chose.
 _PERCENTILE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:st|nd|rd|th)?\s*(?:percentile|quantile)|(?:percentile|quantile)\s*(?:of\s*)?(\d+(?:\.\d+)?)|\bp(\d{1,3})\b", re.I)
@@ -239,14 +251,15 @@ def _plan_messages(question: str, sections: tuple = ()) -> list[dict]:
     return [
         {"role": "system", "content": "You plan a calculation over records in a document. Reply with one JSON object and nothing else: "
             '{"record_type": str, "fields": [{"name": snake_case, "label": str, "type": "money"|"number"|"date"|"text"}], "key_fields": [names that identify one record], '
-            '"operations": [{"op": "sum"|"count"|"average"|"min"|"max"|"compare"|"share"|"ratio"|"change"|"median"|"variance"|"stdev"|"quantile"|"weighted_average", "field": money or number field (not for count), "group_by": field or null (required for compare and share: what is compared, such as vendor or invoice_number; a share with no field counts records, as in what percent of the invoices are from each vendor), "convert_to": currency code or null, '
+            '"operations": [{"op": "sum"|"count"|"average"|"min"|"max"|"compare"|"share"|"ratio"|"change"|"median"|"variance"|"stdev"|"quantile"|"weighted_average"|"add_tax"|"remove_tax"|"discount"|"margin"|"markup", "field": money or number field (not for count), "group_by": field or null (required for compare and share: what is compared, such as vendor or invoice_number; a share with no field counts records, as in what percent of the invoices are from each vendor), "convert_to": currency code or null, '
             '"of": for ratio only, the money or number field the field is divided by (tax as a percentage of subtotal: field tax, of subtotal), '
             '"weight": for weighted_average only, the number field each value is weighted by (average price weighted by quantity: field price, weight quantity), "p": for quantile only, the percentile number written in the question (the 90th percentile: 90), '
+            '"rate": for add_tax, remove_tax and discount, the percentage written in the question (18% GST: 18), "cost": for margin and markup, the field that holds the cost (the field is the price), '
             '"base" and "compare": for change only, two filters choosing the records to start from and the records to compare with them (October to November: base {"field": "date", "from": ..., "to": ...}, compare the same for November)}], '
             '"filters": [{"field": name, "equals": text} or {"field": date field, "from": "YYYY-MM-DD", "to": "YYYY-MM-DD"}]}. '
             "For invoices use fields such as invoice_number, vendor, date, currency, subtotal, tax, total, with key_fields [invoice_number, vendor]. "
             "Use filters only if the question asks for them. If it asks for a list or table with no sum, use count. "
-            "Use median for the middle value, variance or stdev (standard deviation) for spread, quantile for a percentile, weighted_average when each value counts by a quantity. "
+            "Use add_tax to add a tax rate to amounts, remove_tax to take it out of amounts that include it, discount to take a discount off; margin is profit over the price, markup is profit over the cost. Use median for the middle value, variance or stdev (standard deviation) for spread, quantile for a percentile, weighted_average when each value counts by a quantity. "
             "For each group's percentage of the whole use share; for one field as a percentage of another use ratio; for a percentage rise or fall between two periods or groups use change. "
             '"section": one of the listed section titles exactly, only if the question asks for that part of the document; otherwise null.'},
         {"role": "user", "content": f"PLAN REQUEST\nQuestion: {question}" + (f"\nSections: {'; '.join(sections)}" if sections else "")}]
@@ -445,6 +458,15 @@ def _amount(value: str, currency: str | None) -> str:
     return f"{sign}{whole}{dot}{fraction}"
 
 
+def _rate_line(c: dict, name: str, amount) -> str:
+    """A rate applied to a total, with the rate and the figure it was applied to beside the result."""
+    if c["op"] == "add_tax":
+        return f"- {name} with {c['rate']}% tax added: **{amount(c['value'])}** (on {amount(c['base_value'])})"
+    if c["op"] == "remove_tax":
+        return f"- {name} without {c['rate']}% tax: **{amount(c['value'])}** (the tax in {amount(c['base_value'])} is {amount(c['tax_value'])})"
+    return f"- {name} after a {c['rate']}% discount: **{amount(c['value'])}** (the discount is {amount(c['discount_value'])} off {amount(c['base_value'])})"
+
+
 def _stat_line(c: dict, name: str, label: dict, amount) -> str:
     """A statistic of a field, with what it is of (a sample or a population) or how it was weighted written beside it."""
     if c["value"] is None:
@@ -520,6 +542,12 @@ def _present(plan: dict, result: dict, numbered: dict, many_files: bool, span) -
                     continue
                 note = "highest" if n == 0 else f"{amount(row['below_highest'])} below the highest"
                 lines.append(f"- {_cell(row['group'])}: **{amount(row['value'])}** ({note})")
+            continue
+        if c["op"] in ("add_tax", "remove_tax", "discount"):
+            lines.append(_rate_line(c, name, amount))
+            continue
+        if c["op"] in ("margin", "markup"):
+            lines.append(f"- {c['op'].title()} on {name}: **{c['value']}%** (profit {amount(c['profit'])} over the {label.get(c['base'], c['base'])}, {amount(c['base_value'])})")
             continue
         if c["op"] in ("median", "variance", "stdev", "quantile", "weighted_average"):
             lines.append(_stat_line(c, name, label, amount))
@@ -600,15 +628,19 @@ def run(question: str, docs: list[Doc], chat, *, on_progress=None, check_access=
     titles = tuple(dict.fromkeys(e["title"] for d in docs for e in outlines[d.document_id] if e["kind"] != "table"))[:40]
     progress = on_progress or (lambda text: None)
     calculation, _ = split_for_calculation(question)
-    plan = None
+    plan, needs = None, None
     for _ in range(2):
         check_access()
         try:
             plan = _clean_plan(chat.complete_messages(_plan_messages(calculation, titles), max_tokens=PLAN_TOKENS, temperature=0, purpose="answer",
                                                       timeout=max(0.001, deadline - clock())), question, titles)
             break
-        except engine.PlanError:
+        except engine.PlanError as exc:
+            needs = exc if isinstance(exc, engine.NeedsNumber) else None
             continue
+    if plan is None and needs is not None:        # never a guessed figure: the answer asks for it
+        return Result(f"I need a number from you to calculate that. {needs}. Ask again with it included.", [], {"partial": True, "computations": [], "warnings": [],
+                      "excluded": [], "records": [], "coverage": {"pages_total": len(chosen), "pages_read": 0, "unread": [], "pages_without_records": []}})
     if plan is None:
         return Result("I could not work out what to calculate from that question. Name the records and the figure you want, "
                       "for example “total of all invoices” or “total spend per vendor”.", [], {"partial": True, "computations": [], "warnings": [],
