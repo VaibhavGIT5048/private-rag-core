@@ -75,6 +75,7 @@ class RefBody(Body):
 class MessageBody(Body):
     client_message_id: StrictStr = Field(pattern=r"^[A-Za-z0-9_-]{8,64}$")
     body: StrictStr = Field(max_length=4000)
+    quoted_message_id: StrictStr | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")   # a reply: the message it quotes
 
     @field_validator("body")
     @classmethod
@@ -412,8 +413,9 @@ def _documents(org_id: str, with_activity: bool) -> dict:
 def library(org_id: str = OrgId, current_user=Depends(get_current_user)) -> dict:
     owner = authz.authorize(current_user["id"], "view_activity", tenant_id=org_id, record=False).allowed
     body = _documents(org_id, owner)                    # last viewed goes to the owner only
+    body["uploading"] = db.org_uploads_in_progress(org_id)   # files other members are adding, shown before they are ready
     if not owner:                                       # members' email addresses are the owner's to see
-        for item in body["documents"]:
+        for item in (*body["documents"], *body["uploading"]):
             item["uploaded_by"]["email"] = None      # the field stays, empty: the shape is the same for everyone
     notice = db.org_inactivity_notice(org_id, time.time())
     if notice:                                          # every member sees the warning; only the owner gets Keep, Export and Delete now
@@ -441,7 +443,7 @@ def document_chat(org_id: str = OrgId, doc_id: str = DocId, after: int | None = 
 def post_document_message(body: MessageBody, request: Request, org_id: str = OrgId, doc_id: str = DocId,
                           current_user=Depends(get_current_user)):
     try:
-        message, created = db.org_post_message(org_id, doc_id, current_user["id"], body.client_message_id, body.body)
+        message, created = db.org_post_message(org_id, doc_id, current_user["id"], body.client_message_id, body.body, body.quoted_message_id)
     except db.OrgError as error:
         return refuse(error)
     if created:

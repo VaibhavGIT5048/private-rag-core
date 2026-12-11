@@ -143,7 +143,7 @@ export function Shell({ children }: { children: ReactNode }) {
     try {
       await adapter.signOut();
       setSession(null);
-      router.push("/signin");
+      router.replace("/signin");   // Back must not return to a signed-in page
     } catch (e) {
       setError((e as Error).message);
     }

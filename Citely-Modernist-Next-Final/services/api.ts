@@ -564,12 +564,13 @@ export function deleteDocument(documentId: string, workspace = documentWorkspace
 // Ingest + query
 // ---------------------------------------------------------------------------
 
-function ingestForm({ file, chunkSize, chunkOverlap, qualityThreshold, clientUploadId, spaceId, folderId }: IngestParams) {
+function ingestForm({ file, chunkSize, chunkOverlap, qualityThreshold, clientUploadId, spaceId, folderId, collectionIds }: IngestParams) {
   const form = new FormData()
   if (clientUploadId) form.append('client_upload_id', clientUploadId)
   // Where the document goes once it is ready (the server places it). An older server ignores both fields.
   if (spaceId) form.append('space_id', spaceId)
   if (folderId) form.append('folder_id', folderId)
+  for (const id of collectionIds ?? []) form.append('collection_id', id)
   form.append('file', file)
   form.append('chunk_size', String(chunkSize))
   form.append('chunk_overlap', String(chunkOverlap))
@@ -608,8 +609,11 @@ export function listSamples(signal?: AbortSignal) {
 
 /** Adds a sample to the account like an upload (same job, limits and
  *  retry-safe client upload id); only the file comes from the server. */
-export function useSample(sampleId: string, clientUploadId?: string, signal?: AbortSignal, workspace?: Workspace) {
-  const query = clientUploadId ? '?client_upload_id=' + encodeURIComponent(clientUploadId) : ''
+export function useSample(sampleId: string, clientUploadId?: string, signal?: AbortSignal, workspace?: Workspace, collectionIds: string[] = []) {
+  const params = new URLSearchParams()
+  if (clientUploadId) params.set('client_upload_id', clientUploadId)
+  for (const id of collectionIds) params.append('collection_id', id)
+  const query = params.size ? '?' + params : ''
   return request<IngestJobStatus>(`/samples/${encodeURIComponent(sampleId)}/use${query}`, {
     method: 'POST',
     headers: workspaceHeaders(workspace),
@@ -850,15 +854,17 @@ export const revokeInvitation = (id: string, invitationId: string) => orgCall<{ 
 export const orgLibrary = (id: string, signal?: AbortSignal) => orgCall<{ documents: OrgDocument[] }>('GET', org(id) + '/library', undefined, signal)
 
 // ---------- Story B: group chat, shared notes and highlights, live ticket, exports, Keep (contract: docs/Story B contract.txt) ----------
-export type OrgChatMessage = { id: string; seq: number; body: string; author_id: string | null; author_name: string; created_at: string | number; reply_to: string | null; kind: 'user' | 'citely'; greeting?: string | null; sources?: unknown; cache_hit?: boolean; error_code?: string | null }
+export type OrgChatMessage = { id: string; seq: number; body: string; author_id: string | null; author_name: string; created_at: string | number; reply_to: string | null; kind: 'user' | 'citely'; greeting?: string | null; sources?: unknown; cache_hit?: boolean; error_code?: string | null; quoted?: OrgQuote | null }
+/** A reply's quote: the message it answers, as the server reads it now (null when that message is gone). */
+export type OrgQuote = { id: string; kind: 'user' | 'citely'; author_name: string; excerpt: string }
 export type OrgNote = { id: string; document_id: string; author_id: string | null; author_name: string; revision: number; content: string; updated_at: string | number }
 export type OrgHighlight = { id: string; document_id: string; author_id: string | null; author_name: string; created_at: string | number; page_number: number; quote: string; page_char_start: number; page_char_end: number; extraction_version: string }
 export type OrgExport = { id: string; org_id: string; org_name: string; status: string; created_at: number; error: string | null; expires_at: number | null }
 const doc = (orgId: string, docId: string) => org(orgId) + '/documents/' + encodeURIComponent(docId)
 export const orgChatHistory = (orgId: string, docId: string, after?: number, signal?: AbortSignal) =>
   orgCall<{ messages: OrgChatMessage[]; head: number; has_more: boolean }>('GET', doc(orgId, docId) + '/chat' + (after === undefined ? '' : '?after=' + after + '&limit=100'), undefined, signal)
-export const orgPostMessage = (orgId: string, docId: string, clientMessageId: string, body: string) =>
-  orgCall<OrgChatMessage>('POST', doc(orgId, docId) + '/chat/messages', { client_message_id: clientMessageId, body })
+export const orgPostMessage = (orgId: string, docId: string, clientMessageId: string, body: string, quotedMessageId?: string | null) =>
+  orgCall<OrgChatMessage>('POST', doc(orgId, docId) + '/chat/messages', quotedMessageId ? { client_message_id: clientMessageId, body, quoted_message_id: quotedMessageId } : { client_message_id: clientMessageId, body })
 /** #72: one reaction (from a fixed set of names) on a chat message; PUT adds, DELETE removes, both idempotent. The message's reactions come back. */
 export type ChatReaction = { emoji: string; user_id: string }
 export const orgReactMessage = (orgId: string, docId: string, messageId: string, emoji: string, on: boolean) =>

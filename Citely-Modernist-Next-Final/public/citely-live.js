@@ -55,7 +55,8 @@
   const str = v => typeof v === 'string';
   const int = v => Number.isInteger(v) && v >= 0;
   const idName = u => isObj(u) && str(u.id) && (u.name === undefined || u.name === null || str(u.name));
-  const messageOk = m => isObj(m) && str(m.id) && Number.isFinite(m.seq) && str(m.body) && (m.kind === 'user' || m.kind === 'citely') && (m.author_id === null || m.author_id === undefined || str(m.author_id));
+  const quoteOk = q => q === null || q === undefined || (isObj(q) && str(q.id) && str(q.excerpt) && str(q.author_name) && (q.kind === 'user' || q.kind === 'citely'));
+  const messageOk = m => isObj(m) && str(m.id) && Number.isFinite(m.seq) && str(m.body) && (m.kind === 'user' || m.kind === 'citely') && (m.author_id === null || m.author_id === undefined || str(m.author_id)) && quoteOk(m.quoted);
   const highlightOk = h => isObj(h) && str(h.id) && int(h.page_number) && str(h.quote) && int(h.page_char_start) && int(h.page_char_end) && h.page_char_end > h.page_char_start;
   const noteOk = n => isObj(n) && str(n.id) && int(n.revision) && str(n.content) && (n.author_id === null || n.author_id === undefined || str(n.author_id));
   function frameOk(f) {
@@ -63,6 +64,7 @@
     switch (f.t) {
       case 'ping': return true;
       case 'hello': return (f.members === undefined || (Array.isArray(f.members) && f.members.every(idName))) && (f.presence === undefined || (Array.isArray(f.presence) && f.presence.every(p => isObj(p) && str(p.id))));
+      case 'members': return Array.isArray(f.members) && f.members.every(idName);
       case 'message': return messageOk(f.message);
       case 'highlight': return highlightOk(f.highlight);
       case 'highlight_deleted': case 'note_deleted': return str(f.id);
@@ -104,6 +106,7 @@
         case 'highlight_deleted': on.highlight_deleted?.(frame.id); break;
         case 'note': on.note?.(frame.note); break;
         case 'note_deleted': on.note_deleted?.(frame.id); break;
+        case 'members': on.members?.(frame.members); break;
         case 'presence': on.presence?.(frame.users); break;
         case 'typing': on.typing?.(frame); break;
         case 'reactions': on.reactions?.(frame); break;

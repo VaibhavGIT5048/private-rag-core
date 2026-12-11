@@ -247,7 +247,7 @@ test('an upload in All files names the space and no folder', async ({page}) => {
   expect(server.legacy).toEqual([]);
 });
 
-test('a document uploaded while a collection is open joins that collection on the server once it is ready', async ({page}) => {
+test('a document uploaded while a collection is open joins that collection on the server, in the upload itself', async ({page}) => {
   const {server} = await open(page);
   await page.locator('[data-select="doc1"]').check();
   await page.locator('[data-add-collection]').click();
@@ -260,10 +260,9 @@ test('a document uploaded while a collection is open joins that collection on th
   await page.locator('[data-upload]').first().click();
   await page.locator('#upload-input').setInputFiles({name: 'inset.txt', mimeType: 'text/plain', buffer: Buffer.from('hello')});
   await expect(page.locator('[data-file-id]').filter({hasText: 'inset.txt'}).locator('.status')).toHaveText('Ready', {timeout: 15000});
-  const added = server.calls.filter(c => c.path === `/catalog/collections/${collection.id}/documents`);
-  expect(added).toHaveLength(1);
-  expect(added[0].body.document_ids).toHaveLength(1);
-  expect(added[0].body.document_ids[0]).toMatch(/^up-/);               // the document's real id, not the row's temporary one
+  // The upload itself names the collection and the server adds the document in the step that makes it ready: the page makes no call of its own.
+  expect(server.uploads.at(-1)!.collection_ids).toEqual([collection.id]);
+  expect(server.calls.filter(c => c.path === `/catalog/collections/${collection.id}/documents`)).toEqual([]);
   expect(server.legacy).toEqual([]);
 });
 
