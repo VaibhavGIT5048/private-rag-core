@@ -783,7 +783,7 @@ class RAGService:
         return "\n\n".join(contexts), kept
 
     def answer(self, owner_id: str, request: QueryRequest, byo_openai_key: str | None = None, on_event=None,
-               *, shared: bool = False, persist: bool = True) -> QueryResponse:
+               *, shared: bool = False, persist: bool = True, routed: str | None = None) -> QueryResponse:
         """The answer to one question. With on_event, progress is reported as
         it happens: on_event("delta", text) with the answer so far (checked,
         whole lines only), and on_event("reset", None) when that text is set
@@ -872,13 +872,14 @@ class RAGService:
         # A question about the document as a whole is answered from passages
         # read across all of it, and written as a summary, not looked up.
         overview = answer_style.is_overview(clean_question)
-        # T4.1.6.10, decided from the person's own words (the route sized and priced the same decision). Organization chat
-        # keeps the passage path for now: the whole-document path is personal only.
-        strategy = analysis_router.strategy(request.question, request.mode)
-        if strategy == "whole_document" and shared:
-            strategy = "overview" if overview else "passages"
+        # T4.1.6.10, decided from the person's own words (the route sized and priced the same decision), in personal and in an
+        # organization's shared chat alike. A follow-up to a calculation ("and the average for those?") is routed, priced and planned
+        # with the question it follows: personal chat reads the person's saved turns here, shared chat is handed it (`routed`), read
+        # from the asker's own earlier questions in that chat.
+        routed = (routed or request.question) if shared else analysis_router.routed(request.question, lambda: history)
+        strategy = analysis_router.strategy(routed, request.mode)
         if strategy == "whole_document":
-            return self._answer_by_analysis(owner_id, request, {a[0]: a[3] for a in artifacts}, chat_provider, byo_openai_key, on_event)
+            return self._answer_by_analysis(owner_id, request, {a[0]: a[3] for a in artifacts}, chat_provider, byo_openai_key, on_event, routed, shared=shared)
         if request.mode == "passages":
             overview = False if strategy != "overview" else overview
         searches = analysis_router.parts(clean_question) if strategy == "multi_part" and question == clean_question else [question]
@@ -1047,29 +1048,32 @@ class RAGService:
                                               chunks=list((passages or {}).get(ident) or [])))
         return docs
 
-    def _answer_by_analysis(self, owner_id: str, request: QueryRequest, passages: dict, chat_provider, byo_openai_key, on_event) -> QueryResponse:
+    def _answer_by_analysis(self, owner_id: str, request: QueryRequest, passages: dict, chat_provider, byo_openai_key, on_event,
+                            routed: str | None = None, *, shared: bool = False) -> QueryResponse:
         """Epic 04 T4.1.6: every page, records checked against their pages, sums done in code. Other questions asked in the
         same message are answered from passages and added below (the two workflows combined), under one saved turn."""
         document_ids = list(passages)
         def still_allowed() -> None:
-            self._still_allowed_to_ask(owner_id)
+            self._still_allowed_to_ask(owner_id, shared=shared)
             if request.client_question_id and cancel.requested(owner_id, request.client_question_id):
                 raise analysis_pipeline.Cancelled()
             if any(db.get_document(ident, owner_id) is None for ident in document_ids):
                 raise FileNotFoundError("Not found")
-        result = analysis_pipeline.run(request.question, self.analysis_docs(owner_id, document_ids, passages), chat_provider,
+        result = analysis_pipeline.run(routed or request.question, self.analysis_docs(owner_id, document_ids, passages), chat_provider,
                                        on_progress=(lambda text: on_event("delta", text)) if on_event else None, check_access=still_allowed)
         answer, sources, strategy = result.answer, list(result.sources), "whole_document"
-        _, other = analysis_router.split_for_calculation(request.question)
+        _, other = analysis_router.split_for_calculation(routed or request.question)
         if other:
             if on_event is not None:
                 on_event("delta", answer)
-            rest = self.answer(owner_id, request.model_copy(update={"question": other, "mode": "passages"}), byo_openai_key, None, persist=False)
+            rest = self.answer(owner_id, request.model_copy(update={"question": other, "mode": "passages"}), byo_openai_key, None, shared=shared, persist=False)
             offset = len(sources)
             added = re.sub(r"\[(\d+)\]", lambda m: f"[{int(m[1]) + offset}]", rest.answer)
             answer, sources, strategy = f"{answer}\n\n**Your other question**\n\n{added}", sources + list(rest.sources), "combined"
         still_allowed()
-        turn_id = self._save_turn(owner_id, request, answer, json.dumps([s.model_dump() for s in sources]), strategy)
+        # A shared answer is saved by the organization's chat as a message; a private turn here would put a person's private chat
+        # inside the organization, which nothing may do (APP/accounts/authz.py).
+        turn_id = None if shared else self._save_turn(owner_id, request, answer, json.dumps([s.model_dump() for s in sources]), strategy)
         logger.info("analysis_answered", document_id=request.document_id, files=len(document_ids), strategy=strategy,
                     records=len(result.data.get("records") or []), partial=bool(result.data.get("partial")))
         return QueryResponse(request_id=str(uuid4()), turn_id=turn_id, answer=answer, sources=sources, strategy=strategy,

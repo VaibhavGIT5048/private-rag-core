@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextvars
 import json
 import re
+from decimal import Decimal
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -19,7 +20,7 @@ from dataclasses import dataclass, field
 from datetime import date
 
 from APP.ai import credits, meter
-from APP.analysis import engine
+from APP.analysis import engine, expression
 from APP.analysis.router import split_for_calculation
 from APP.rag import outline as structure
 from APP.rag.evidence import utf16_offset
@@ -141,10 +142,10 @@ def _clean_plan(raw: str, question: str, sections: tuple = ()) -> dict:
     if not isinstance(data.get("operations"), list) or not 1 <= len(data["operations"]) <= 10:
         raise engine.PlanError("The plan names no calculation.")
     for op in data["operations"]:
-        if not isinstance(op, dict) or op.get("op") not in engine.OPERATIONS or (op.get("op") == "compare" and not op.get("group_by")):
+        if not isinstance(op, dict) or op.get("op") not in engine.OPERATIONS or (op.get("op") in ("compare", "share") and not op.get("group_by")):
             raise engine.PlanError("A calculation is not one Citely does.")
         entry = {"op": op["op"]}
-        if op["op"] != "count":
+        if op["op"] not in ("count", "expression") and not (op["op"] in ("share", "probability", "convert_units") and op.get("field") is None) and not (op["op"] in engine.INTEREST_OPERATIONS and op.get("field") is None):      # a share of records counts them
             if _name(op.get("field")) not in clean or clean[op["field"]]["type"] not in ("money", "number"):
                 raise engine.PlanError("A calculation is over a field that is not a number.")
             entry["field"] = op["field"]
@@ -152,6 +153,55 @@ def _clean_plan(raw: str, question: str, sections: tuple = ()) -> dict:
             if _name(op["group_by"]) not in clean:
                 raise engine.PlanError("A grouping is by an unknown field.")
             entry["group_by"] = op["group_by"]
+        if op["op"] == "ratio":
+            if _name(op.get("of")) not in clean or clean[op["of"]]["type"] not in ("money", "number") or op["of"] == op["field"]:
+                raise engine.PlanError("A ratio needs a second number field to divide by.")
+            entry["of"] = op["of"]
+        if op["op"] == "weighted_average":
+            if _name(op.get("weight")) not in clean or clean[op["weight"]]["type"] not in ("money", "number") or op["weight"] == op["field"]:
+                raise engine.PlanError("A weighted average needs a second number field to weight by.")
+            entry["weight"] = op["weight"]
+        if op["op"] == "expression":
+            entry["expression"] = _clean_expression(op.get("expression"), question, clean)
+        if op["op"] == "convert_units":
+            entry.update(_conversion_inputs(op, question, clean))
+        if op["op"] in engine.INTEREST_OPERATIONS:
+            entry.update(_interest_inputs(op, question, clean))
+        if op["op"] in ("what_if", "scenarios"):
+            entry.update(_estimate_inputs(op, question))
+        if op["op"] == "trend":
+            if _name(op.get("by")) not in clean or clean[op["by"]]["type"] != "date" or op["by"] == op["field"]:
+                raise engine.PlanError("A trend needs a date field to group the figures by month.")
+            entry["by"], entry["ahead"] = op["by"], _months_ahead(op, question)
+        if op["op"] == "probability":
+            entry["event"] = _clean_rule(op.get("event"), clean)
+            if op.get("given") is not None:
+                entry["given"] = _clean_rule(op["given"], clean)
+        if op["op"] == "expected_value":
+            if _name(op.get("weight")) not in clean or clean[op["weight"]]["type"] not in ("money", "number") or op["weight"] == op["field"]:
+                raise engine.PlanError("An expected value needs a second number field that holds each probability.")
+            entry["weight"] = op["weight"]
+        if op["op"] in ("add_tax", "remove_tax", "discount"):
+            top = 100 if op["op"] == "discount" else engine.MAX_TAX_RATE
+            written = {Decimal(m[1]) for m in _PERCENT_WRITTEN.finditer(question)}
+            rate = engine._bounded(op.get("rate"), top)
+            if rate is None or rate not in written:
+                raise engine.NeedsNumber("A rate has to be a percentage written in your question, such as 18%")
+            entry["rate"] = rate
+        if op["op"] in ("margin", "markup"):
+            if _name(op.get("cost")) not in clean or clean[op["cost"]]["type"] not in ("money", "number") or op["cost"] == op["field"]:
+                raise engine.PlanError("A margin or markup needs a second number field that holds the cost.")
+            entry["cost"] = op["cost"]
+        if op["op"] in ("variance", "stdev"):
+            entry["basis"] = "population" if _POPULATION.search(question) else "sample"       # from the person's words, never the model's
+        if op["op"] == "quantile":
+            asked = {Decimal(m[1]) for m in _PERCENTILE.finditer(question)}
+            if not asked or engine._percentile(op.get("p")) not in asked:
+                raise engine.NeedsNumber("A percentile has to be a number written in your question, such as the 90th percentile")
+            entry["p"] = engine._percentile(op["p"])
+        if op["op"] == "change":
+            for side in ("base", "compare"):
+                entry[side] = _clean_rule(op.get(side), clean)
         # A conversion only when the person asked for one (or gave a rate): the real model added one nobody asked for.
         if op.get("convert_to") is not None and (_CONVERT.search(question) or _RATE.search(question)):
             if str(op["convert_to"]).upper() not in engine._CODES:
@@ -164,20 +214,7 @@ def _clean_plan(raw: str, question: str, sections: tuple = ()) -> dict:
     if not isinstance(data.get("filters") or [], list):
         raise engine.PlanError("The filters are not a list.")
     for rule in (data.get("filters") or [])[:10]:
-        if not isinstance(rule, dict) or _name(rule.get("field")) not in clean:
-            raise engine.PlanError("A filter is not valid.")
-        entry = {"field": rule["field"]}
-        if isinstance(rule.get("equals"), str) and rule["equals"].strip():
-            entry["equals"] = rule["equals"][:200]
-        for edge in ("from", "to"):
-            if rule.get(edge):
-                try:
-                    entry[edge] = date.fromisoformat(str(rule[edge])).isoformat()
-                except ValueError:
-                    raise engine.PlanError("A date in a filter is not understood.") from None
-        if len(entry) == 1:
-            raise engine.PlanError("A filter says nothing.")
-        filters.append(entry)
+        filters.append(_clean_rule(rule, clean, cut=True))
     section = None
     if data.get("section") is not None:
         wanted = _name(data["section"])
@@ -188,12 +225,151 @@ def _clean_plan(raw: str, question: str, sections: tuple = ()) -> dict:
             "operations": operations, "filters": filters, "section": section}
 
 
+def _clean_rule(rule, clean: dict, cut: bool = False) -> dict:
+    """One filter rule from the model: a known field with a text to equal, or a date window. A change's two sides must each be a
+    whole window (from and to) or a text, and a text longer than 200 characters is refused there rather than cut."""
+    if not isinstance(rule, dict) or _name(rule.get("field")) not in clean:
+        raise engine.PlanError("A filter is not valid.")
+    entry = {"field": rule["field"]}
+    if isinstance(rule.get("equals"), str) and rule["equals"].strip():
+        if len(rule["equals"]) > 200 and not cut:
+            raise engine.PlanError("A filter's text is too long.")
+        entry["equals"] = rule["equals"][:200]
+    for edge in ("from", "to"):
+        if rule.get(edge):
+            try:
+                entry[edge] = date.fromisoformat(str(rule[edge])).isoformat()
+            except ValueError:
+                raise engine.PlanError("A date in a filter is not understood.") from None
+    if len(entry) == 1:
+        raise engine.PlanError("A filter says nothing.")
+    if not cut and ("from" in entry) != ("to" in entry):
+        raise engine.PlanError("A period to compare needs a start and an end.")
+    return entry
+
+
 def _json(raw: str):
     text = re.sub(r"^\s*```(?:json)?|```\s*$", "", raw or "").strip()
     try:
         return json.loads(text)
     except (ValueError, RecursionError):            # nested too deep to read is not an answer either
         return None
+
+
+_PERCENT_WRITTEN = re.compile(r"(?<![\d.])(\d{1,18}(?:\.\d{1,18})?)\s*(?:%|percent\b|per\s?cent\b)", re.I)     # a rate the person wrote, never one the model chose
+_POPULATION = re.compile(r"\bpopulation\b", re.I)
+# "the 90th percentile", "90 percentile", "percentile 90", "p90": the number the person wrote, never one the model chose.
+_PERCENTILE = re.compile(r"(?<![\d.])(\d{1,18}(?:\.\d{1,18})?)\s*(?:st|nd|rd|th)?\s*(?:percentile|quantile)|(?:percentile|quantile)\s*(?:of\s*)?(?<![\d.])(\d{1,18}(?:\.\d{1,18})?)|\bp(\d{1,3})\b", re.I)
+
+
+_TERM_WRITTEN = re.compile(r"(?<![\d.])(\d{1,18}(?:\.\d{1,18})?)\s*-?\s*(year|yr|month)s?\b", re.I)
+_NUMBER_WRITTEN = re.compile(r"(?<![\d,.])\d[\d,]{0,40}(?:\.\d{1,18})?")
+_COMPOUNDING = (("half-yearly", r"half[- ]?year|semi[- ]?annual|twice a year|six[- ]monthly"), ("quarterly", r"quarter"), ("monthly", r"month(?:ly)?\b(?!s)|per month|a month|every month"),
+                ("weekly", r"week"), ("daily", r"daily|per day|a day"), ("yearly", r"annual|yearly|per year|a year|per annum|p\.a\."))
+_DEFAULT_FREQUENCY = {"simple_interest": "yearly", "compound_interest": "yearly", "loan_payment": "monthly", "present_value": "yearly"}
+
+
+def _frequency(question: str, kind: str) -> tuple[str, bool]:
+    """How often interest is added or a loan is paid: from the person's words, else the stated default (the answer says it was assumed)."""
+    for name, pattern in _COMPOUNDING:
+        if re.search(pattern, question, re.I):
+            return name, True
+    return _DEFAULT_FREQUENCY[kind], False
+
+
+_SIGNED_PERCENT = re.compile(r"([-−–]|minus\s+)?\s*(?<![\d.])(\d{1,18}(?:\.\d{1,18})?)\s*(?:%|percent\b|per\s?cent\b)", re.I)
+_UP = re.compile(r"\b(ris(?:e|es|ing)|rose|increas\w+|grow\w*|up|higher|more|raise[sd]?|add(?:ed)?|gain\w*|goes\s+up)\b", re.I)
+_DOWN = re.compile(r"\b(fall\w*|fell|drop\w*|decreas\w+|cut|reduc\w+|lower\w*|less|down|fewer|shrink\w*|lose|loss)\b", re.I)
+_AHEAD = re.compile(r"\bnext\s+(\d{1,3})\s+months?\b|(?<![\d.])(\d{1,3})\s+months?\s+(?:ahead|from\s+now|out|on|after)\b|\b(next|following|coming)\s+month\b", re.I)
+
+
+def _written_numbers(question: str) -> set:
+    return {engine._read_number(t, True)[0] for t in _NUMBER_WRITTEN.findall(question)} - {None}
+
+
+def _clean_expression(text, question: str, clean: dict) -> str:
+    """An expression the model wrote, kept only if it is arithmetic, names number fields, and every number in it is one the person wrote
+    (an exponent or a root's degree is part of its shape). Nothing else enters a calculation."""
+    numeric = {n for n, f in clean.items() if f["type"] in ("money", "number")}
+    try:
+        shape = expression.shape(text, numeric)
+    except expression.BadExpression as exc:
+        raise engine.PlanError(str(exc)) from None
+    written = _written_numbers(question)
+    if any(Decimal(n) not in written for n in shape["numbers"]):
+        raise engine.NeedsNumber("Every number in a calculation has to be one written in your question")
+    return text.strip()
+
+
+def _conversion_inputs(op: dict, question: str, clean: dict) -> dict:
+    """The units are words in the question and the value is a number written there (or a figure in the document)."""
+    words = {expression._unit(w) for w in re.findall(r"[A-Za-z]+", question)} - {""}
+    source, target = expression._unit(op.get("from")), expression._unit(op.get("to"))
+    if not source or not target or source not in words or target not in words:
+        raise engine.NeedsNumber("Name the units in your question, for example “convert 12 km to miles”")
+    entry = {"from": source, "to": target}
+    value = engine._bounded(op.get("value"), 10 ** 24, low=-10 ** 24)
+    if value is not None and value in _written_numbers(question):
+        entry["value"] = value
+    elif _name(op.get("field")) in clean and clean[op["field"]]["type"] in ("money", "number"):
+        entry["field"] = op["field"]
+    else:
+        raise engine.NeedsNumber("The number to convert has to be written in your question or be a figure in the document")
+    return entry
+
+
+def _estimate_inputs(op: dict, question: str) -> dict:
+    """A what-if change or the scenario percentages: numbers the person wrote, with their direction (a minus sign, or "rises" / "falls")."""
+    written = [(m[1] is not None, Decimal(m[2])) for m in _SIGNED_PERCENT.finditer(question)]
+    if op["op"] == "scenarios":
+        allowed = {value for _, value in written} | {-value for negative, value in written if negative}
+        growth = op.get("growth")
+        if not isinstance(growth, list) or not growth or any(engine._bounded(g, 1000, low=-100) not in allowed for g in growth):
+            raise engine.NeedsNumber("Scenarios have to use percentages written in your question, such as 2%, 5% and 8%")
+        return {"growth": [engine._bounded(g, 1000, low=-100) for g in growth]}
+    change = engine._bounded(op.get("change"), 1000, low=-100)
+    magnitudes = {value for _, value in written}
+    if change is None or abs(change) not in magnitudes:
+        raise engine.NeedsNumber("A change has to be a percentage written in your question, such as 10%")
+    negative = any(neg for neg, value in written if value == abs(change))
+    up, down = bool(_UP.search(question)), bool(_DOWN.search(question))
+    if not negative and up == down:
+        raise engine.NeedsNumber("Say whether it goes up or down, for example “if costs rise by 10%”")
+    return {"change": -abs(change) if negative or (down and not up) else abs(change)}
+
+
+def _months_ahead(op: dict, question: str) -> int:
+    """How many months to look ahead: written in the question ("next month", "the next 3 months"), never chosen by the model."""
+    asked = set()
+    for m in _AHEAD.finditer(question):
+        asked.add(1 if m[3] else int(m[1] or m[2]))
+    ahead = op.get("ahead")
+    if type(ahead) is not int or ahead not in asked or not 1 <= ahead <= engine.MAX_MONTHS_AHEAD:
+        raise engine.NeedsNumber("Say how far ahead, for example “next month” or “the next 3 months”")
+    return ahead
+
+
+def _interest_inputs(op: dict, question: str, clean: dict) -> dict:
+    """The rate and the term are numbers the person wrote, the compounding comes from their words, and the amount is a figure in the
+    document or a number they wrote. Nothing here is taken from the model's own numbers."""
+    rate = engine._bounded(op.get("rate"), 100)
+    if rate is None or rate not in {Decimal(m[1]) for m in _PERCENT_WRITTEN.finditer(question)}:
+        raise engine.NeedsNumber("A rate has to be a percentage written in your question, such as 8%")
+    term = engine._bounded(op.get("term"), 1200)
+    written = {(Decimal(m[1]), "months" if m[2].lower() == "month" else "years") for m in _TERM_WRITTEN.finditer(question)}
+    if term is None or (term, op.get("unit")) not in written:
+        raise engine.NeedsNumber("A term has to be written in your question, such as 5 years or 18 months")
+    frequency, stated = _frequency(question, op["op"])
+    entry = {"rate": rate, "term": term, "unit": op["unit"], "frequency": frequency, "frequency_stated": stated}
+    numbers = {engine._read_number(t, True)[0] for t in _NUMBER_WRITTEN.findall(question)} - {None}
+    principal = engine._bounded(op.get("principal"), 10 ** 24)
+    if principal is not None and principal in numbers:
+        entry["principal"] = principal
+    elif _name(op.get("field")) in clean and clean[op["field"]]["type"] in ("money", "number"):
+        entry["field"] = op["field"]
+    else:
+        raise engine.NeedsNumber("An amount has to be a figure in the document or a number written in your question")
+    return entry
 
 
 def _name(value) -> str | None:
@@ -205,10 +381,16 @@ def _plan_messages(question: str, sections: tuple = ()) -> list[dict]:
     return [
         {"role": "system", "content": "You plan a calculation over records in a document. Reply with one JSON object and nothing else: "
             '{"record_type": str, "fields": [{"name": snake_case, "label": str, "type": "money"|"number"|"date"|"text"}], "key_fields": [names that identify one record], '
-            '"operations": [{"op": "sum"|"count"|"average"|"min"|"max"|"compare", "field": money or number field (not for count), "group_by": field or null (required for compare: what is compared, such as vendor or invoice_number), "convert_to": currency code or null}], '
+            '"operations": [{"op": "sum"|"count"|"average"|"min"|"max"|"compare"|"share"|"ratio"|"change"|"median"|"variance"|"stdev"|"quantile"|"weighted_average"|"add_tax"|"remove_tax"|"discount"|"margin"|"markup"|"simple_interest"|"compound_interest"|"loan_payment"|"present_value"|"probability"|"expected_value"|"what_if"|"scenarios"|"trend"|"expression"|"convert_units", "field": money or number field (not for count), "group_by": field or null (required for compare and share: what is compared, such as vendor or invoice_number; a share with no field counts records, as in what percent of the invoices are from each vendor), "convert_to": currency code or null, '
+            '"of": for ratio only, the money or number field the field is divided by (tax as a percentage of subtotal: field tax, of subtotal), '
+            '"weight": for weighted_average only, the number field each value is weighted by (average price weighted by quantity: field price, weight quantity), "p": for quantile only, the percentile number written in the question (the 90th percentile: 90), '
+            '"rate": for add_tax, remove_tax and discount, the percentage written in the question (18% GST: 18), "cost": for margin and markup, the field that holds the cost (the field is the price), "rate": also for simple_interest, compound_interest, loan_payment and present_value (the annual percentage written in the question), "term": a number of years or months written in the question and "unit": "years" or "months", "event" and "given": for probability only, two filters (the event to count, and optionally the records it is counted among: the probability that an invoice is from Acme given it is from October), "weight": also for expected_value, the number field that holds the probability of each outcome (the field holds the value of the outcome), "change": for what_if only, the percentage written in the question (if costs rise by 10%: 10), "growth": for scenarios only, the percentages written in the question as a list (2%, 5% and 8%: [2, 5, 8]), "by" and "ahead": for trend only, the date field to group by month and the number of months ahead written in the question (next month: 1), "expression": for expression only, arithmetic with only digits, + - * / ^, brackets, sqrt(x), root(x, n) and names of your number fields (each field stands for its total over the records), using only numbers written in the question, "value", "from" and "to": for convert_units only (convert 12 km to miles: value 12, from km, to mi; or name a money or number field instead of value), "principal": the amount if the question writes one (otherwise name the money field that holds it in "field"), '
+            '"base" and "compare": for change only, two filters choosing the records to start from and the records to compare with them (October to November: base {"field": "date", "from": ..., "to": ...}, compare the same for November)}], '
             '"filters": [{"field": name, "equals": text} or {"field": date field, "from": "YYYY-MM-DD", "to": "YYYY-MM-DD"}]}. '
             "For invoices use fields such as invoice_number, vendor, date, currency, subtotal, tax, total, with key_fields [invoice_number, vendor]. "
             "Use filters only if the question asks for them. If it asks for a list or table with no sum, use count. "
+            "Use add_tax to add a tax rate to amounts, remove_tax to take it out of amounts that include it, discount to take a discount off; margin is profit over the price, markup is profit over the cost. Use expression for arithmetic the person wrote out (brackets, powers, roots) and convert_units for a unit conversion; these need no pages when every number is in the question. Use what_if for a stated rise or fall applied to a total, scenarios for low, base and high cases from stated percentages, trend for a forecast of the next months from the monthly totals. Use probability for how often something happened among the records (probability, chance, odds), expected_value for the probability-weighted sum of outcomes in a table. Use simple_interest or compound_interest for the interest on an amount, loan_payment for the instalment that repays it, present_value for what a future amount is worth now. Use median for the middle value, variance or stdev (standard deviation) for spread, quantile for a percentile, weighted_average when each value counts by a quantity. "
+            "For each group's percentage of the whole use share; for one field as a percentage of another use ratio; for a percentage rise or fall between two periods or groups use change. "
             '"section": one of the listed section titles exactly, only if the question asks for that part of the document; otherwise null.'},
         {"role": "user", "content": f"PLAN REQUEST\nQuestion: {question}" + (f"\nSections: {'; '.join(sections)}" if sections else "")}]
 
@@ -391,6 +573,93 @@ def _place(records: list[dict], plan: dict, pages: dict[int, str]) -> None:
 
 
 # ---- the answer, written by code ----
+def _amount(value: str, currency: str | None) -> str:
+    """A computed figure with its thousands grouped: lakhs and crores for INR (4,37,780.00), threes otherwise (1,234,567.5)."""
+    sign, number = ("-", value[1:]) if value.startswith("-") else ("", value)
+    whole, dot, fraction = number.partition(".")
+    if not whole.isdigit():
+        return value
+    if currency == "INR" and len(whole) > 3:
+        head, tail = whole[:-3], whole[-3:]
+        groups = [head[max(i - 2, 0):i] for i in range(len(head), 0, -2)][::-1]
+        whole = ",".join(groups + [tail])
+    else:
+        whole = f"{int(whole):,}"
+    return f"{sign}{whole}{dot}{fraction}"
+
+
+def _estimate_lines(c: dict, name: str, amount) -> list[str]:
+    """An estimate, written as one: what it is built on is beside it, and it is kept apart from totals read from the file."""
+    if c["op"] == "what_if":
+        way = f"{abs(c['change'])}% {'higher' if c['change'] >= 0 else 'lower'}"
+        return [f"- Estimate if {name} were {way}: **{amount(c['value'])}** ({amount(c['difference'])} against {amount(c['base_value'])} read from the file)"]
+    if c["op"] == "scenarios":
+        return [f"- Scenarios for {name}, from {amount(c['base_value'])} read from the file (estimates, not totals in the file):"] + \
+               [f"  - {s['name']} ({s['rate']:+}%): **{amount(s['value'])}**" for s in c["scenarios"]]
+    return [f"- Estimate of {name} for {c['next_period']}: **{amount(c['value'])}** (a straight line through {c['points']} monthly totals, "
+            f"{c['first_period']} to {c['last_period']}, {c['slope']} a month; an extrapolation of the records read, not a total in the file)"]
+
+
+def _probability_lines(c: dict) -> list[str]:
+    """An observed frequency, said as one: a count of the records read, with a note when there are few of them."""
+    kind = "Conditional probability" if c["conditional"] else "Probability"
+    lines = [f"- {kind} (observed frequency): **{c['value']}%** ({c['successes']} of {c['population']} records)",
+             "  - this describes the records read; it is not a prediction for the next one"]
+    if c["population"] < 30:
+        lines.append(f"  - only {c['population']} records: a small sample, so the figure can move a lot with a few more")
+    return lines
+
+
+def _interest_lines(c: dict, name: str, amount) -> list[str]:
+    start = amount(c["amount"])
+    if c["op"] == "loan_payment":
+        return [f"- Payment on {start}: **{amount(c['value'])}** a {_PERIOD[c['frequency']]}, {c['payments']} payments",
+                f"  - paid in total {amount(c['total_paid'])}, of which interest {amount(c['total_interest'])}"]
+    if c["op"] == "present_value":
+        return [f"- Present value of {start}: **{amount(c['value'])}** ({amount(c['discount'])} less than the amount due)"]
+    title = "Simple" if c["op"] == "simple_interest" else "Compound"
+    return [f"- {title} interest on {start}: **{amount(c['value'])}**", f"  - amount at the end: {amount(c['total'])}"]
+
+
+_PERIOD = {"yearly": "year", "half-yearly": "half-year", "quarterly": "quarter", "monthly": "month", "weekly": "week", "daily": "day"}
+
+
+def _assumptions(result: dict) -> list[str]:
+    """What an interest or loan result depends on, written out, with the compounding marked when the question did not state it."""
+    shown = [c for c in result["computations"] if c["op"] in engine.INTEREST_OPERATIONS]
+    if not shown:
+        return []
+    lines = ["", "**Assumptions**"]
+    for c in shown:
+        used = f"rate {c['rate']}% a year, term {c['term']} {c['unit']}"
+        if c["op"] != "simple_interest":
+            used += f", {c['frequency']}" + ("" if c["frequency_stated"] else " (assumed: the question does not say)")
+        lines.append(f"- {used}; calculated in exact decimals and rounded once, half up, to two places.")
+    return lines
+
+
+def _rate_line(c: dict, name: str, amount) -> str:
+    """A rate applied to a total, with the rate and the figure it was applied to beside the result."""
+    if c["op"] == "add_tax":
+        return f"- {name} with {c['rate']}% tax added: **{amount(c['value'])}** (on {amount(c['base_value'])})"
+    if c["op"] == "remove_tax":
+        return f"- {name} without {c['rate']}% tax: **{amount(c['value'])}** (the tax in {amount(c['base_value'])} is {amount(c['tax_value'])})"
+    return f"- {name} after a {c['rate']}% discount: **{amount(c['value'])}** (the discount is {amount(c['discount_value'])} off {amount(c['base_value'])})"
+
+
+def _stat_line(c: dict, name: str, label: dict, amount) -> str:
+    """A statistic of a field, with what it is of (a sample or a population) or how it was weighted written beside it."""
+    if c["value"] is None:
+        return f"- {_cell(name)}: no {c['op'].replace('_', ' ')} can be given ({c.get('basis', '')} needs at least two figures)".replace("( ", "(")
+    if c["op"] == "weighted_average":
+        return f"- Average {name} weighted by {label.get(c['weight'], c['weight'])}: **{amount(c['value'])}**"
+    if c["op"] == "quantile":
+        return f"- {c['p']}th percentile of {name}: **{amount(c['value'])}** (interpolated between the closest ranks)"
+    word = {"median": "Median", "variance": "Variance", "stdev": "Standard deviation"}[c["op"]]
+    basis = f" ({c['basis']})" if c.get("basis") else ""
+    return f"- {word} of {name}{basis}: **{amount(c['value'])}**"
+
+
 def _result_name(op: str, label: str) -> str:
     word = {"sum": "Total", "average": "Average", "min": "Lowest", "max": "Highest"}[op]
     return label if label.casefold().startswith(word.casefold()) else f"{word} {label}"
@@ -431,13 +700,80 @@ def _present(plan: dict, result: dict, numbered: dict, many_files: bool, span) -
                                    offset_unit="utf16", evidence_role="cited", score=1.0))
         return f"[{len(sources)}]"
 
+    label = {f["name"]: f["label"] for f in plan["fields"]}
     lines = []
     if result["partial"]:
         lines += ["**Partial result.** Some values or pages could not be used (listed below), so these figures do not cover everything.", ""]
+    # The figures first: the reader asked for them. What was read, the table and the method follow.
+    lines.append("**Results**")
+    for c in result["computations"]:
+        money = f"{c['currency']} " if c.get("currency") else ""
+        amount = lambda value: f"{money}{_amount(value, c.get('currency'))}"
+        name = label.get(c.get("field"), c.get("field"))
+        if c["op"] in ("compare", "share"):
+            title = "Comparison" if c["op"] == "compare" else "Share"
+            lines += ["", f"**{title} of {name or 'the records'}**" + (f" ({c['currency']})" if c.get("currency") else "")]
+            for n, row in enumerate(c["ranking"]):
+                if c["op"] == "share" and not c.get("field"):
+                    lines.append(f"- {_cell(row['group'])}: **{row['share']}%** ({row['value']} of {c['value']} records)")
+                    continue
+                if c["op"] == "share":
+                    lines.append(f"- {_cell(row['group'])}: **{row['share']}%** of {amount(c['value'])} ({amount(row['value'])})")
+                    continue
+                note = "highest" if n == 0 else f"{amount(row['below_highest'])} below the highest"
+                lines.append(f"- {_cell(row['group'])}: **{amount(row['value'])}** ({note})")
+            continue
+        if c["op"] in ("add_tax", "remove_tax", "discount"):
+            lines.append(_rate_line(c, name, amount))
+            continue
+        if c["op"] in ("margin", "markup"):
+            lines.append(f"- {c['op'].title()} on {name}: **{c['value']}%** (profit {amount(c['profit'])} over the {label.get(c['base'], c['base'])}, {amount(c['base_value'])})")
+            continue
+        if c["op"] in engine.INTEREST_OPERATIONS:
+            lines += _interest_lines(c, name, amount)
+            continue
+        if c["op"] == "probability":
+            lines += _probability_lines(c)
+            continue
+        if c["op"] in ("what_if", "scenarios", "trend"):
+            lines += _estimate_lines(c, name, amount)
+            continue
+        if c["op"] == "expression":
+            lines.append(f"- {_cell(c['expression'])} = **{amount(c['value'])}**")
+            continue
+        if c["op"] == "convert_units":
+            lines.append(f"- {c['steps'][0].split(' × ')[0]} = **{c['value']} {c['unit']}**")
+            continue
+        if c["op"] == "expected_value":
+            lines.append(f"- Expected value of {name}: **{amount(c['value'])}** (each outcome times its probability, added up)")
+            continue
+        if c["op"] in ("median", "variance", "stdev", "quantile", "weighted_average"):
+            lines.append(_stat_line(c, name, label, amount))
+            continue
+        if c["op"] == "ratio":
+            of = label.get(c["of"], c["of"])
+            lines.append(f"- {name} as a percentage of {of}: **{c['value']}%** ({amount(c['part'])} of {amount(c['whole'])})")
+            continue
+        if c["op"] == "change":
+            moved = f"{amount(c['base_value'])} to {amount(c['compare_value'])}, a difference of {amount(c['difference'])}"
+            if c["value"] is None:
+                lines.append(f"- Change in {name}: no percentage can be given ({moved})")
+            else:
+                lines.append(f"- Change in {name}: **{c['value']}%** ({moved})")
+            continue
+        what = "Number of records" if c["op"] == "count" else _result_name(c["op"], name)
+        extra = (f" for {_cell(c['group'])}" if c.get("group") else "") + (f" (converted to {c['converted_to']})" if c.get("converted_to") else "")
+        lines.append(f"- {what}{extra}: **{amount(c['value'])}**")
+    if not result["computations"]:
+        lines.append("- Nothing could be calculated from the values found.")
+    lines += _assumptions(result)
     coverage = result["coverage"]
+    if coverage.get("literal_only"):
+        lines += ["", "No pages were read: every figure is in your question."]
+        return "\n".join(lines), sources
     scope = (f" (only pages {span[0]} to {span[1]}, as you asked)." if span else f" (only the section “{_cell(plan['section'])}”, as you asked)."
              if plan.get("section") else ".")
-    lines.append(f"Read {coverage['pages_read']} of {coverage['pages_total']} pages{scope}")
+    lines += ["", f"Read {coverage['pages_read']} of {coverage['pages_total']} pages{scope}"]
     kinds = {s["title"]: s["kind"] for s in result.get("sections") or ()}
     found_in = [f"{'attached file ' if kinds.get(s['title']) == 'attachment' else ''}{_cell(s['title'])} ({s['records']})"
                 for s in result.get("sections") or () if s["records"]]
@@ -448,7 +784,7 @@ def _present(plan: dict, result: dict, numbered: dict, many_files: bool, span) -
     if records and columns:
         heads = [f["label"] for f in columns] + (["File"] if many_files else [])
         lines += ["", "| " + " | ".join(heads) + " |", "| " + " | ".join("---" for _ in heads) + " |"]
-        key_names = set(plan["key_fields"][:1]) | {op["field"] for op in plan["operations"] if op.get("field")}
+        key_names = set(plan["key_fields"][:1]) | {f for op in plan["operations"] for f in engine._fields(op)}
         for record in records[:MAX_ROWS_SHOWN]:
             cells = []
             for f in columns:
@@ -464,22 +800,6 @@ def _present(plan: dict, result: dict, numbered: dict, many_files: bool, span) -
             lines.append("| " + " | ".join(cells) + " |")
         if len(records) > MAX_ROWS_SHOWN:
             lines.append(f"\nThe table shows the first {MAX_ROWS_SHOWN} of {len(records)} records; the totals cover all of them.")
-    label = {f["name"]: f["label"] for f in plan["fields"]}
-    lines += ["", "**Results**"]
-    for c in result["computations"]:
-        if c["op"] == "compare":
-            money = f"{c['currency']} " if c.get("currency") else ""
-            lines += ["", f"**Comparison of {label.get(c['field'], c['field'])}**" + (f" ({c['currency']})" if c.get("currency") else "")]
-            for n, row in enumerate(c["ranking"]):
-                note = "highest" if n == 0 else f"{row['below_highest']} below the highest"
-                lines.append(f"- {_cell(row['group'])}: **{money}{row['value']}** ({note})")
-            continue
-        what = "Number of records" if c["op"] == "count" else _result_name(c["op"], label.get(c["field"], c["field"]))
-        extra = (f" for {_cell(c['group'])}" if c.get("group") else "") + (f" (converted to {c['converted_to']})" if c.get("converted_to") else "")
-        money = f"{c['currency']} " if c.get("currency") else ""
-        lines.append(f"- {what}{extra}: **{money}{c['value']}**")
-    if not result["computations"]:
-        lines.append("- Nothing could be calculated from the values found.")
     method = [step for c in result["computations"] if c["op"] != "count" for step in c["steps"]]
     if method:
         lines += ["", "**How it was calculated** (by Citely's code, from the values above)"]
@@ -510,19 +830,31 @@ def run(question: str, docs: list[Doc], chat, *, on_progress=None, check_access=
     titles = tuple(dict.fromkeys(e["title"] for d in docs for e in outlines[d.document_id] if e["kind"] != "table"))[:40]
     progress = on_progress or (lambda text: None)
     calculation, _ = split_for_calculation(question)
-    plan = None
+    plan, needs = None, None
     for _ in range(2):
         check_access()
         try:
             plan = _clean_plan(chat.complete_messages(_plan_messages(calculation, titles), max_tokens=PLAN_TOKENS, temperature=0, purpose="answer",
                                                       timeout=max(0.001, deadline - clock())), question, titles)
             break
-        except engine.PlanError:
+        except engine.PlanError as exc:
+            needs = exc if isinstance(exc, engine.NeedsNumber) else None
             continue
+    if plan is None and needs is not None:        # never a guessed figure: the answer asks for it
+        return Result(f"I need a number from you to calculate that. {needs}. Ask again with it included.", [], {"partial": True, "computations": [], "warnings": [],
+                      "excluded": [], "records": [], "coverage": {"pages_total": len(chosen), "pages_read": 0, "unread": [], "pages_without_records": []}})
     if plan is None:
         return Result("I could not work out what to calculate from that question. Name the records and the figure you want, "
                       "for example “total of all invoices” or “total spend per vendor”.", [], {"partial": True, "computations": [], "warnings": [],
                       "excluded": [], "records": [], "coverage": {"pages_total": len(chosen), "pages_read": 0, "unread": [], "pages_without_records": []}})
+
+    if not any(engine.needs_pages(op) for op in plan["operations"]):
+        # Every figure is in the question: nothing to read, so the model was asked to plan and nothing more.
+        result = engine.compute([], plan, {}, {})
+        result["coverage"] = {"pages_total": len(chosen), "pages_read": 0, "unread": [], "pages_without_records": [], "literal_only": True}
+        result["sections"] = []
+        answer, sources = _present(plan, result, numbered, len({d.document_id for d, _ in chosen}) > 1, span)
+        return Result(answer, sources, result)
 
     if plan["section"]:                   # the part the person named, and only it: the answer says so
         numbered = {n: pair for n, pair in numbered.items() if section_of[n] == plan["section"]}

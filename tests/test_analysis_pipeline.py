@@ -102,7 +102,7 @@ class WholeDocument(unittest.TestCase):
         self.assertIn("| Invoice | Vendor | Total |", result.answer)
         self.assertIn("55000.00", result.answer)
         self.assertNotIn("Total Total", result.answer)
-        self.assertIn("- Total: **INR 55000.00**", result.answer)
+        self.assertIn("- Total: **INR 55,000.00**", result.answer)
         self.assertIn("Read 20 of 20 pages", result.answer)
 
     def test_every_value_in_the_table_cites_the_exact_text_on_its_page(self):
@@ -187,8 +187,8 @@ class WholeDocument(unittest.TestCase):
         plan = FakeChat().plan | {"operations": [{"op": "compare", "field": "total", "group_by": "invoice_number"}]}
         result, _ = run(FakeChat(plan=plan), [doc(invoices(3))], question="Compare the totals of all invoices")
         self.assertIn("**Comparison of Total** (INR)", result.answer)
-        self.assertIn("- LMT-003: **INR 3000.00** (highest)", result.answer)
-        self.assertIn("- LMT-001: **INR 1000.00** (2000.00 below the highest)", result.answer)
+        self.assertIn("- LMT-003: **INR 3,000.00** (highest)", result.answer)
+        self.assertIn("- LMT-001: **INR 1,000.00** (INR 2,000.00 below the highest)", result.answer)
 
     def test_the_same_amount_twice_on_a_page_is_each_given_to_its_own_record(self):
         page = ("Invoice A-1\nVendor: V\nTotal INR 5.00\n\nInvoice A-2\nVendor: V\nTotal INR 5.00")
@@ -308,7 +308,7 @@ class Structure(unittest.TestCase):
 
     def test_the_answer_names_the_sections_read_and_where_records_were_found(self):
         result, _ = run(FakeChat(), [self.sectioned()])
-        self.assertIn("INR 7009.00", result.answer)
+        self.assertIn("INR 7,009.00", result.answer)
         self.assertIn("Records were found in: FEBRUARY INVOICES (2), MARCH INVOICES (1), attached file inv-9.pdf (1).", result.answer)
         self.assertEqual([s["title"] for s in result.data["sections"]], ["FEBRUARY INVOICES", "MARCH INVOICES", "TERMS AND CONDITIONS", "inv-9.pdf"])
 
@@ -320,7 +320,7 @@ class Structure(unittest.TestCase):
     def test_one_section_the_person_names_is_all_that_is_read_and_the_answer_says_so(self):
         chat = FakeChat(plan=FakeChat().plan | {"section": "february invoices"})
         result, _ = run(chat, [self.sectioned()], question="Total of the February invoices only")
-        self.assertIn("INR 3000.00", result.answer)
+        self.assertIn("INR 3,000.00", result.answer)
         self.assertNotIn("LMT-003", "".join(chat.calls[1:]))
         self.assertIn("Read 2 of 2 pages (only the section “FEBRUARY INVOICES”, as you asked).", result.answer)
 

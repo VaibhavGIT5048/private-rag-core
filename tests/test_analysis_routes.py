@@ -62,6 +62,15 @@ class AnalysisRoutes(Base):
             return [dict(r) for r in conn.execute("SELECT feature, state, reserved_credits, charged_credits FROM ledger_entries "
                                                   "WHERE user_id = ? AND feature = 'question' ORDER BY created_at", (self.member["id"],)).fetchall()]
 
+    def test_a_follow_up_with_another_question_answers_both_the_calculation_and_the_other_question(self):
+        self.assertEqual(self.ask(client_question_id="calc-first-0001").status_code, 200)
+        r = self.ask("And the average of those? What are the payment terms?", client_question_id="calc-second-0002")
+        self.assertEqual(r.status_code, 200, r.text)
+        body = r.json()
+        self.assertEqual(body["strategy"], "combined")
+        self.assertIn("**Your other question**", body["answer"])
+        self.assertIn("Thirty days", body["answer"])
+
     def test_a_calculation_is_answered_from_every_page_saved_and_charged_once(self):
         r = self.ask(client_question_id="calc-question-0001")
         self.assertEqual(r.status_code, 200, r.text)
@@ -80,6 +89,29 @@ class AnalysisRoutes(Base):
         again = self.ask(client_question_id="calc-question-0001")                      # the same question again: kept, not charged
         self.assertEqual(again.json()["answer"], body["answer"])
         self.assertEqual(len(self.ledger()), 1)
+
+    def test_a_follow_up_to_a_calculation_is_routed_priced_and_planned_with_it(self):
+        first = self.ask(client_question_id="calc-question-0002")
+        self.assertEqual(first.json()["strategy"], "whole_document")
+        follow = self.ask("And what is the average of those?", client_question_id="calc-question-0003")
+        self.assertEqual(follow.status_code, 200, follow.text)
+        self.assertEqual(follow.json()["strategy"], "whole_document")
+        planned = [c for c in self.chat.calls if c.startswith("PLAN REQUEST")]
+        self.assertIn("all invoices", planned[-1])
+        self.assertIn("average of those", planned[-1])
+        turns = self.client.get(f"/conversations/org:{self.doc}/turns", headers=self.headers(self.member)).json()
+        self.assertEqual([t["question"] for t in turns], [ASK, "And what is the average of those?"])    # saved as asked
+        self.assertEqual(len(self.ledger()), 2)
+        self.assertTrue(all(row["state"] == "settled" for row in self.ledger()))
+
+    def test_only_the_askers_own_conversation_is_followed(self):
+        other = self.user("other-calc@example.org")
+        theirs = db.create_document(other["id"], "invoices.pdf", pages=6)       # their own calculation, in a conversation of the same name
+        db.create_chat_turn(theirs, other["id"], ASK, "x", "[]", conversation_id="org:" + self.doc, strategy="whole_document")
+        r = self.ask("And what is the average of those?")
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertNotEqual(r.json().get("strategy"), "whole_document")
+        self.assertFalse([c for c in self.chat.calls if c.startswith("PLAN REQUEST")])
 
     def test_the_reservation_is_the_runs_own_estimate_not_the_question_ceiling(self):
         big = invoices(40)

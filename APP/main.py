@@ -471,6 +471,46 @@ def _open_question(workspace_id: str, user_id: str, request_key: str, document_i
     return manager, manager.__enter__()
 
 
+def whole_run_points(service, actor: str, document_ids: list[str], question: str, mode: str, workspace: str,
+                     limited: bool, own_key: bool = False) -> int | None:
+    """The points a whole-document calculation reserves, or None for any other question. `question` is the question as routed
+    (a follow-up carries the calculation it follows); a second question in the same message adds one ordinary answer. Over the page or file limit, or bigger than the plan's whole allowance (it could never start, so no
+    reset time would help), it is refused here with an HTTPException (413), before anything is reserved or read by a model. The
+    person's own key pays for the run, so only the page and size limits apply. Personal chat and an organization's shared chat
+    both size a run here; `workspace` is the one whose plan pays."""
+    if analysis_router.strategy(question, mode) != "whole_document":
+        return None
+    try:
+        docs = service.analysis_docs(actor, document_ids)
+        points = analysis_pipeline.estimate(docs, question)
+    except analysis_pipeline.TooLarge as exc:
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Not found") from exc
+    points += credits.CEILING if analysis_router.split_for_calculation(question)[1] else 0
+    if not own_key:
+        refuse_a_run_bigger_than_the_plan(docs, question, points, workspace, limited)
+    return points
+
+
+def refuse_a_run_bigger_than_the_plan(docs, question: str, points: int, workspace: str, limited: bool) -> None:
+    values = entitlements.effective(workspace)
+    caps = [(values[allowance.SHORT_CREDIT_PLAN_KEY], "your whole 5-hour question allowance"),
+            (values["credits_per_week"], "your whole weekly question allowance")]
+    if limited:
+        caps.append((allowance.pool_limits("question")[1], "your whole daily share of the live demo's questions"))
+    cap, what = min(caps)
+    if points <= cap:
+        return
+    extra = points - analysis_pipeline.estimate(docs, question)              # another question asked with it
+    fit = len(analysis_pipeline._scope(docs, question)[0]) * cap // points
+    while fit >= 1 and analysis_pipeline.estimate(docs, f"pages 1 to {fit}") + extra > cap:
+        fit -= 1
+    hint = (f"Ask about fewer pages, for example “pages 1 to {fit}”." if fit >= 1 else
+            "Even one page is more than that. Ask about one record instead.")
+    raise HTTPException(status_code=413, detail=f"This calculation needs more than {what}, so it cannot run on your plan. {hint}")
+
+
 def _end_upload(manager, error: BaseException | None) -> None:
     """Closes an upload's ledger entry: settled when the job finished (or failed after paid work started), released when it
     failed before any paid work (the gateway decides from `error`)."""
@@ -1250,7 +1290,7 @@ def create_app() -> FastAPI:
         user_id = current_user["id"]
         try:
             # A whole-document calculation is never answered from (or kept in) the repeat cache: it is sized and priced as a run.
-            repeat = answer_cache.Repeat(user_id, payload, enabled=not provider_key and analysis_router.strategy(payload.question, payload.mode) != "whole_document",
+            repeat = answer_cache.Repeat(user_id, payload, enabled=not provider_key and analysis_router.strategy(_routed(payload, user_id), payload.mode) != "whole_document",
                                          timeout=QUESTION_RESERVATION_SECONDS)
             if repeat.busy:
                 raise HTTPException(status_code=409, detail="This question is still being answered. Try again shortly.")
@@ -1274,40 +1314,14 @@ def create_app() -> FastAPI:
         status, body, headers = await asyncio.to_thread(_refusal_parts, refused, workspace)
         return JSONResponse(status_code=status, content=body, headers=headers)
 
-    def _whole_run_estimate(service, payload: QueryRequest, current_user, own_key: bool = False) -> int | None:
-        """The points a whole-document calculation reserves, or None for any other question. Over the page or file limit, or
-        bigger than the plan's whole allowance (it could never start, so no reset time would help), it is refused here, before
-        anything is reserved or read by a model. The person's own key pays for the run, so only the page and size limits apply."""
-        if analysis_router.strategy(payload.question, payload.mode) != "whole_document":
-            return None
-        try:
-            docs = service.analysis_docs(current_user["id"], [payload.document_id, *payload.document_ids])
-            points = analysis_pipeline.estimate(docs, payload.question)
-        except analysis_pipeline.TooLarge as exc:
-            raise HTTPException(status_code=413, detail=str(exc)) from exc
-        except FileNotFoundError as exc:
-            raise HTTPException(status_code=404, detail="Not found") from exc
-        points += credits.CEILING if analysis_router.split_for_calculation(payload.question)[1] else 0
-        if not own_key:
-            _refuse_a_run_bigger_than_the_plan(docs, payload.question, points, db._ws(current_user["id"]), usage.is_limited(current_user))
-        return points
+    def _routed(payload: QueryRequest, user_id: str) -> str:
+        """The question as the service routes it: a follow-up to this person's own last calculation carries that calculation."""
+        return analysis_router.routed(payload.question, lambda: db.context_turns(payload.document_id, user_id, payload.conversation_id))
 
-    def _refuse_a_run_bigger_than_the_plan(docs, question: str, points: int, workspace: str, limited: bool) -> None:
-        values = entitlements.effective(workspace)
-        caps = [(values[allowance.SHORT_CREDIT_PLAN_KEY], "your whole 5-hour question allowance"),
-                (values["credits_per_week"], "your whole weekly question allowance")]
-        if limited:
-            caps.append((allowance.pool_limits("question")[1], "your whole daily share of the live demo's questions"))
-        cap, what = min(caps)
-        if points <= cap:
-            return
-        extra = points - analysis_pipeline.estimate(docs, question)              # another question asked with it
-        fit = len(analysis_pipeline._scope(docs, question)[0]) * cap // points
-        while fit >= 1 and analysis_pipeline.estimate(docs, f"pages 1 to {fit}") + extra > cap:
-            fit -= 1
-        hint = (f"Ask about fewer pages, for example “pages 1 to {fit}”." if fit >= 1 else
-                "Even one page is more than that. Ask about one record instead.")
-        raise HTTPException(status_code=413, detail=f"This calculation needs more than {what}, so it cannot run on your plan. {hint}")
+    def _whole_run_estimate(service, payload: QueryRequest, current_user, own_key: bool = False) -> int | None:
+        user_id = current_user["id"]
+        return whole_run_points(service, user_id, [payload.document_id, *payload.document_ids], _routed(payload, user_id), payload.mode,
+                                db._ws(user_id), usage.is_limited(current_user), own_key)
 
     def _question_key(user_id: str, payload: QueryRequest) -> str:
         """One actor's billing identity for a named question. Unnamed questions each get their own server key."""

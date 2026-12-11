@@ -297,7 +297,7 @@
   // Replies (2026-12-10). OD.replyTo is the message the box answers (null: a plain message). A reply shows what it quotes as the server
   // read it; a click on the quote brings the quoted message into view when it is loaded.
   // An answer is written in markdown; a quote of it is plain words (no asterisks, backticks, headings, bullets or [1] markers).
-  const plainWords = t => String(t).replace(/\[\d+(?:\s*,\s*\d+)*\]/g, '').replace(/^\s{0,3}(?:#{1,6}|[-*+]|\d+\.)\s+/gm, '').replace(/__([^_]+)__/g, '$1').replace(/[*`~]+/g, '').replace(/\s+/g, ' ').trim();
+  const plainWords = t => String(t).replace(/^[\s|:-]+$/gm, '').replace(/\|/g, ' ').replace(/\[\d+(?:\s*,\s*\d+)*\]/g, '').replace(/^\s{0,3}(?:#{1,6}|[-*+]|\d+\.)\s+/gm, '').replace(/__([^_]+)__/g, '$1').replace(/[*`~]+/g, '').replace(/\s+/g, ' ').trim();
   const quoteHTML = qt => qt ? `<button class="quote" type="button" data-act="quote-go" data-qid="${esc(qt.id)}" aria-label="Replying to ${esc(qt.author_name)}: show that message"><b>${esc(qt.author_name)}</b><span>${esc(plainWords(qt.excerpt))}</span></button>` : '';
   const quoteOf = m => ({id: m.id, kind: m.kind, author_name: m.kind === 'citely' ? 'Citely' : (m.author_name || 'Former member'), excerpt: plainWords(String(m.body).slice(0, 160))});
   const replyBtn = m => speaks() ? `<button class="link reply-btn" type="button" data-act="reply" data-mid="${esc(m.id)}" aria-label="Reply to ${esc(quoteOf(m).author_name)}">Reply</button>` : '';

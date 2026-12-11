@@ -2298,6 +2298,18 @@ def org_question(org_id: str, doc_id: str, actor: str, message_id: str) -> dict:
     return dict(row)
 
 
+def org_earlier_questions(org_id: str, doc_id: str, actor: str, message_id: str, limit: int = 10) -> list[str]:
+    """What this person wrote to Citely earlier in this file's chat and was answered (not a failed answer), oldest first: the
+    questions a follow-up ("and the average for those?") may carry. Only their own messages, never another member's."""
+    with as_tenant(org_id, actor), _connect() as conn:
+        rows = conn.execute(
+            "SELECT q.body FROM org_messages q WHERE q.tenant_id = ? AND q.document_id = ? AND q.author_id = ? AND q.reply_to IS NULL "
+            "AND q.seq < (SELECT seq FROM org_messages WHERE tenant_id = ? AND document_id = ? AND id = ?) "
+            "AND EXISTS (SELECT 1 FROM org_messages a WHERE a.reply_to = q.id AND a.tenant_id = q.tenant_id AND a.document_id = q.document_id "
+            "AND a.error_code IS NULL) ORDER BY q.seq DESC LIMIT ?", (org_id, doc_id, actor, org_id, doc_id, message_id, limit)).fetchall()
+    return [r["body"] for r in reversed(rows)]
+
+
 def org_cached_reply(org_id: str, doc_id: str, actor: str, key: str) -> dict | None:
     with as_tenant(org_id, actor), _connect() as conn:
         row = conn.execute(
