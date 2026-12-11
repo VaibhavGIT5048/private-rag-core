@@ -15,7 +15,9 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation, localcontext
 
 MAX_RECORDS = 2000
 MAX_DIGITS = 24
-OPERATIONS = ("sum", "count", "average", "min", "max", "compare", "share", "ratio", "change")
+OPERATIONS = ("sum", "count", "average", "min", "max", "compare", "share", "ratio", "change",
+              "median", "variance", "stdev", "quantile", "weighted_average")
+BASES = ("sample", "population")       # what a variance or a deviation is of: the figures read are a sample, or all there is
 PERCENT_OPERATIONS = ("share", "ratio", "change")
 _SYMBOLS = {"₹": "INR", "$": "USD", "€": "EUR", "£": "GBP", "¥": "JPY"}
 _CODES = ("INR", "USD", "EUR", "GBP", "JPY", "AUD", "CAD", "CHF", "CNY", "SGD", "AED", "NZD", "HKD", "SEK", "NOK", "DKK", "ZAR")
@@ -176,6 +178,12 @@ def _check_plan(records: list, plan: dict) -> None:
             raise PlanError(f"{op['op']} needs something to group by.")
         if op["op"] == "ratio" and (not isinstance(op.get("of"), str) or op["of"] == op["field"]):
             raise PlanError("A ratio needs a second field to divide by.")
+        if op["op"] == "weighted_average" and (not isinstance(op.get("weight"), str) or op["weight"] == op["field"]):
+            raise PlanError("A weighted average needs a second field to weight by.")
+        if op["op"] in ("variance", "stdev") and op.get("basis") not in BASES:
+            raise PlanError("A variance or deviation is of a sample or of a population.")
+        if op["op"] == "quantile" and _percentile(op.get("p")) is None:
+            raise PlanError("A percentile is a number from 0 to 100.")
         if op["op"] == "change":
             for side in ("base", "compare"):
                 if not isinstance(op.get(side), dict):
@@ -447,6 +455,9 @@ def _compute(records: list[dict], plan: dict, pages: dict[int, str], unread: dic
         if op["op"] == "ratio":
             computations.extend(_ratio(field, op["of"], unique, read, leave_out, note))
             continue
+        if op["op"] == "weighted_average":
+            computations.extend(_weighted(field, op["weight"], unique, read, leave_out, note))
+            continue
         rows_used = unique
         if op["op"] == "change":
             sides = {}
@@ -497,7 +508,10 @@ def _compute(records: list[dict], plan: dict, pages: dict[int, str], unread: dic
                 computations.append(_compare(field, currency, groups_here))
         else:
             for (group, currency), inputs in sorted(buckets.items(), key=lambda kv: (kv[0][0] or "", kv[0][1] or "")):
-                computations.append(_calculate(op["op"], field, group, currency, inputs))
+                made = _calculate(op["op"], field, group, currency, inputs, op)
+                if made["value"] is None:
+                    note("too_few", f"A {op.get('basis', '')} {op['op']} of {field} needs at least two figures.".replace("  ", " "), field=field)
+                computations.append(made)
         target = op.get("convert_to")
         if target and op["op"] == "sum" and buckets:          # nothing to convert: no converted total, least of all a zero
             rates = {k: Decimal(str(v)) for k, v in (op.get("rates") or {}).items()}
@@ -521,7 +535,19 @@ def _compute(records: list[dict], plan: dict, pages: dict[int, str], unread: dic
 
 def _fields(op: dict) -> list[str]:
     """The fields a calculation reads: its own, and for a ratio the one it divides by."""
-    return [f for f in (op.get("field"), op.get("of") if op.get("op") == "ratio" else None) if isinstance(f, str) and f]
+    second = op.get("of") if op.get("op") == "ratio" else op.get("weight") if op.get("op") == "weighted_average" else None
+    return [f for f in (op.get("field"), second) if isinstance(f, str) and f]
+
+
+def _percentile(p) -> Decimal | None:
+    """A percentile as a number from 0 to 100, or None (a word, a boolean or anything out of range is not one)."""
+    if isinstance(p, bool) or not isinstance(p, (int, float, Decimal, str)):
+        return None
+    try:
+        number = Decimal(str(p))
+    except InvalidOperation:
+        return None
+    return number if number.is_finite() and 0 <= number <= 100 else None
 
 
 def _percent(part: Decimal, whole: Decimal) -> Decimal:
@@ -592,7 +618,45 @@ def _change(field: str, currency, base: list[dict], compare: list[dict]) -> dict
             "inputs": _as_text(base + compare), "steps": steps}
 
 
-def _calculate(op: str, field: str, group, currency, inputs: list[dict]) -> dict:
+def _weighted(field: str, weight: str, rows: list[dict], read, leave_out, note) -> list[dict]:
+    """sum(value × weight) / sum(weight) over the records where both are read, one result per currency of the value."""
+    pairs = defaultdict(list)
+    for row in rows:
+        value, w = read(row, field), read(row, weight)
+        if value is None or w is None:
+            continue
+        if w[0]["value"] < 0:
+            leave_out(row, weight, "negative_weight")
+            continue
+        pairs[value[1]].append((value[0], w[0]))
+    if len(pairs) > 1:
+        note("mixed_currencies", "These values are in different currencies; each currency is worked out on its own.", field=field)
+    made = []
+    for currency in sorted(pairs, key=str):
+        items = pairs[currency]
+        whole = sum((w["value"] for _, w in items), Decimal(0))
+        if whole == 0:
+            note("zero_weight", f"The {weight} values add up to zero, so {field} cannot be averaged by them.", field=field)
+            continue
+        top = sum((v["value"] * w["value"] for v, w in items), Decimal(0))
+        places = max((-v["value"].as_tuple().exponent for v, _ in items), default=0)
+        result = _q(top / whole, max(places, 2))
+        weighted_sum = " + ".join(str(v["value"]) + " × " + str(w["value"]) for v, w in items)
+        weights = " + ".join(str(w["value"]) for _, w in items)
+        made.append({"op": "weighted_average", "field": field, "weight": weight, "currency": currency, "group": None, "value": str(result),
+                     "inputs": _as_text([i for pair in items for i in pair]),
+                     "steps": [f"({weighted_sum}) / ({weights}) = {result}"]})
+    return made
+
+
+def _exact(number: Decimal, places: int) -> Decimal:
+    """number shown with at least `places` decimals and as many more as it really has (a median of two cents is half a cent)."""
+    needed = max(0, -number.normalize().as_tuple().exponent) if number else 0
+    return _q(number, max(places, needed))
+
+
+def _calculate(op: str, field: str, group, currency, inputs: list[dict], spec: dict | None = None) -> dict:
+    spec = spec or {}
     values = [i["value"] for i in inputs]
     places = max((-v.as_tuple().exponent for v in values), default=0)
     places = max(places, 0)
@@ -604,10 +668,36 @@ def _calculate(op: str, field: str, group, currency, inputs: list[dict]) -> dict
         total = sum(values, Decimal(0))
         result = _q(total / len(values), places)
         steps = [f"({' + '.join(shown)}) / {len(values)} = {result}"]
+    elif op == "median":
+        ordered, n = sorted(values), len(values)
+        result = ordered[n // 2] if n % 2 else _exact((ordered[n // 2 - 1] + ordered[n // 2]) / 2, places)
+        steps = [f"middle of {n} figures in order ({', '.join(map(str, ordered))}) = {result}"]
+    elif op in ("variance", "stdev"):
+        basis, n = spec.get("basis", "sample"), len(values)
+        extra = {"basis": basis}
+        if n < (2 if basis == "sample" else 1):
+            result, steps = None, [f"a {basis} {op} needs at least {2 if basis == 'sample' else 1} figures; {n} found"]
+        else:
+            mean = sum(values, Decimal(0)) / n
+            spread = sum(((v - mean) ** 2 for v in values), Decimal(0)) / (n - 1 if basis == "sample" else n)
+            result = _q(spread if op == "variance" else spread.sqrt(), max(places, 2))
+            steps = [f"mean of {n} figures = {_q(mean, max(places, 2))}; sum of squared distances from the mean / {n - 1 if basis == 'sample' else n} "
+                     f"({basis}){'' if op == 'variance' else ', square root'} = {result}"]
+    elif op == "quantile":
+        p, ordered = _percentile(spec["p"]), sorted(values)
+        position = (len(ordered) - 1) * p / 100
+        low = int(position)
+        low_value = ordered[low]
+        high_value = ordered[min(low + 1, len(ordered) - 1)]
+        result = _q(low_value + (position - low) * (high_value - low_value), max(places, 2))
+        extra = {"p": int(p) if p == p.to_integral_value() else float(p)}
+        steps = [f"percentile {p} of {len(ordered)} figures in order: position (n − 1) × p / 100 = {position}; "
+                 f"{low_value} + {position - low} × ({high_value} − {low_value}) = {result}"]
     else:
         result = (min if op == "min" else max)(values)
         steps = [f"{op} of {', '.join(shown)} = {result}"]
-    return {"op": op, "field": field, "currency": currency, "group": group, "value": str(result),
+    return {"op": op, "field": field, "currency": currency, "group": group, "value": None if result is None else str(result),
+            **(extra if op in ("variance", "stdev", "quantile") else {}),
             "inputs": [{k: (str(v) if k == "value" else v) for k, v in i.items()} for i in inputs], "steps": steps}
 
 

@@ -7,11 +7,12 @@ import re
 
 _CALCULATE = re.compile(r"\b(totals?|totall?ed|sum|sums|add(?:ed)?\s+up|add\s+together|combined|aggregate|average|avg|mean|count|how many|highest|lowest|largest|"
                         r"smallest|maximum|minimum|consolidat\w+|break\s?down|tabulate|how\s+much|come\s+to|overall|owed|"
-                        r"percent(?:age)?s?|per\s?cent|share|proportion|ratio)\b|%", re.I)
+                        r"percent(?:age)?s?|per\s?cent|share|proportion|ratio|medians?|variance|std\.?\s*dev\w*|standard\s+deviation|percentiles?|quantiles?|weighted)\b|%", re.I)
 # Words that ask for a figure but, alone, not for every page to be read ("how much did the company earn according to the statements?").
 # They count only with a word for all of them (all, every, each, across, entire, whole).
 _WEAK = re.compile(r"\b(how\s+much|come\s+to|owed|overall)\b", re.I)
 _RECORDS = re.compile(r"\b(invoices|receipts|bills|transactions|orders|payments|expenses|records|entries|statements|purchases|claims|line items)\b|"
+                      r"\b(?:invoice|receipt|bill|payment|transaction|order|expense)\s+(?:totals?|amounts?|values?|figures?)\b|"
                       r"\b(?:every|each|per|average|avg|mean)\s+(?:invoice|receipt|bill|transaction|order|payment|expense|record|entry|statement|purchase|claim)\b", re.I)
 _SCOPE = re.compile(r"\b(all(?:\s+(?:the|of\s+the|these))?|every|each|across|entire|whole)\b", re.I)
 _GROUPED = re.compile(r"\b(total|spen[dt]|paid|pay|cost|amount|sum|count|average)\w*\b.{0,40}\b(per|by|(?:for|with|on|to|from)\s+each)\s+(vendor|supplier|month|category|customer|client|date)\b", re.I)

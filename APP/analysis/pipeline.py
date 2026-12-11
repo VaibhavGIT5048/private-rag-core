@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextvars
 import json
 import re
+from decimal import Decimal
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -156,6 +157,17 @@ def _clean_plan(raw: str, question: str, sections: tuple = ()) -> dict:
             if _name(op.get("of")) not in clean or clean[op["of"]]["type"] not in ("money", "number") or op["of"] == op["field"]:
                 raise engine.PlanError("A ratio needs a second number field to divide by.")
             entry["of"] = op["of"]
+        if op["op"] == "weighted_average":
+            if _name(op.get("weight")) not in clean or clean[op["weight"]]["type"] not in ("money", "number") or op["weight"] == op["field"]:
+                raise engine.PlanError("A weighted average needs a second number field to weight by.")
+            entry["weight"] = op["weight"]
+        if op["op"] in ("variance", "stdev"):
+            entry["basis"] = "population" if _POPULATION.search(question) else "sample"       # from the person's words, never the model's
+        if op["op"] == "quantile":
+            asked = {Decimal(m[1]) for m in _PERCENTILE.finditer(question)}
+            if not asked or engine._percentile(op.get("p")) not in asked:
+                raise engine.PlanError("A percentile has to be a number written in your question, such as the 90th percentile.")
+            entry["p"] = engine._percentile(op["p"])
         if op["op"] == "change":
             for side in ("base", "compare"):
                 entry[side] = _clean_rule(op.get(side), clean)
@@ -213,6 +225,11 @@ def _json(raw: str):
         return None
 
 
+_POPULATION = re.compile(r"\bpopulation\b", re.I)
+# "the 90th percentile", "90 percentile", "percentile 90", "p90": the number the person wrote, never one the model chose.
+_PERCENTILE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:st|nd|rd|th)?\s*(?:percentile|quantile)|(?:percentile|quantile)\s*(?:of\s*)?(\d+(?:\.\d+)?)|\bp(\d{1,3})\b", re.I)
+
+
 def _name(value) -> str | None:
     """A field name from model output, or None: a list or a number where a name belongs is not one."""
     return value if isinstance(value, str) else None
@@ -222,12 +239,14 @@ def _plan_messages(question: str, sections: tuple = ()) -> list[dict]:
     return [
         {"role": "system", "content": "You plan a calculation over records in a document. Reply with one JSON object and nothing else: "
             '{"record_type": str, "fields": [{"name": snake_case, "label": str, "type": "money"|"number"|"date"|"text"}], "key_fields": [names that identify one record], '
-            '"operations": [{"op": "sum"|"count"|"average"|"min"|"max"|"compare"|"share"|"ratio"|"change", "field": money or number field (not for count), "group_by": field or null (required for compare and share: what is compared, such as vendor or invoice_number; a share with no field counts records, as in what percent of the invoices are from each vendor), "convert_to": currency code or null, '
+            '"operations": [{"op": "sum"|"count"|"average"|"min"|"max"|"compare"|"share"|"ratio"|"change"|"median"|"variance"|"stdev"|"quantile"|"weighted_average", "field": money or number field (not for count), "group_by": field or null (required for compare and share: what is compared, such as vendor or invoice_number; a share with no field counts records, as in what percent of the invoices are from each vendor), "convert_to": currency code or null, '
             '"of": for ratio only, the money or number field the field is divided by (tax as a percentage of subtotal: field tax, of subtotal), '
+            '"weight": for weighted_average only, the number field each value is weighted by (average price weighted by quantity: field price, weight quantity), "p": for quantile only, the percentile number written in the question (the 90th percentile: 90), '
             '"base" and "compare": for change only, two filters choosing the records to start from and the records to compare with them (October to November: base {"field": "date", "from": ..., "to": ...}, compare the same for November)}], '
             '"filters": [{"field": name, "equals": text} or {"field": date field, "from": "YYYY-MM-DD", "to": "YYYY-MM-DD"}]}. '
             "For invoices use fields such as invoice_number, vendor, date, currency, subtotal, tax, total, with key_fields [invoice_number, vendor]. "
             "Use filters only if the question asks for them. If it asks for a list or table with no sum, use count. "
+            "Use median for the middle value, variance or stdev (standard deviation) for spread, quantile for a percentile, weighted_average when each value counts by a quantity. "
             "For each group's percentage of the whole use share; for one field as a percentage of another use ratio; for a percentage rise or fall between two periods or groups use change. "
             '"section": one of the listed section titles exactly, only if the question asks for that part of the document; otherwise null.'},
         {"role": "user", "content": f"PLAN REQUEST\nQuestion: {question}" + (f"\nSections: {'; '.join(sections)}" if sections else "")}]
@@ -426,6 +445,19 @@ def _amount(value: str, currency: str | None) -> str:
     return f"{sign}{whole}{dot}{fraction}"
 
 
+def _stat_line(c: dict, name: str, label: dict, amount) -> str:
+    """A statistic of a field, with what it is of (a sample or a population) or how it was weighted written beside it."""
+    if c["value"] is None:
+        return f"- {_cell(name)}: no {c['op'].replace('_', ' ')} can be given ({c.get('basis', '')} needs at least two figures)".replace("( ", "(")
+    if c["op"] == "weighted_average":
+        return f"- Average {name} weighted by {label.get(c['weight'], c['weight'])}: **{amount(c['value'])}**"
+    if c["op"] == "quantile":
+        return f"- {c['p']}th percentile of {name}: **{amount(c['value'])}** (interpolated between the closest ranks)"
+    word = {"median": "Median", "variance": "Variance", "stdev": "Standard deviation"}[c["op"]]
+    basis = f" ({c['basis']})" if c.get("basis") else ""
+    return f"- {word} of {name}{basis}: **{amount(c['value'])}**"
+
+
 def _result_name(op: str, label: str) -> str:
     word = {"sum": "Total", "average": "Average", "min": "Lowest", "max": "Highest"}[op]
     return label if label.casefold().startswith(word.casefold()) else f"{word} {label}"
@@ -488,6 +520,9 @@ def _present(plan: dict, result: dict, numbered: dict, many_files: bool, span) -
                     continue
                 note = "highest" if n == 0 else f"{amount(row['below_highest'])} below the highest"
                 lines.append(f"- {_cell(row['group'])}: **{amount(row['value'])}** ({note})")
+            continue
+        if c["op"] in ("median", "variance", "stdev", "quantile", "weighted_average"):
+            lines.append(_stat_line(c, name, label, amount))
             continue
         if c["op"] == "ratio":
             of = label.get(c["of"], c["of"])
