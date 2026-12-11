@@ -166,6 +166,21 @@ function useFreedOnRestore(free: () => void) {
     return () => window.removeEventListener("pageshow", restored);
   }, [free]);
 }
+/** Someone the server confirms as signed in never sees this form: at load, and when Back brings the page back from the
+ *  back-forward cache, the page goes on to where a sign-in would have taken them, replacing its own history entry.
+ *  Only GET /me's answer counts (never the record this browser keeps), and a page that says why the session ended
+ *  (?reason=suspended) stays. A form being filled in when the answer comes still goes on: that person is signed in. */
+function useSignedInGoesOn(stay: boolean, router: ReturnType<typeof useRouter>) {
+  useEffect(() => {
+    if (stay) return;
+    let live = true;
+    const check = () => { void adapter.confirmedSession().then(s => { if (live && s) router.replace(landingFor(s)); }, () => {}); };
+    const restored = (e: PageTransitionEvent) => { if (e.persisted) check(); };
+    check();
+    window.addEventListener("pageshow", restored);
+    return () => { live = false; window.removeEventListener("pageshow", restored); };
+  }, [stay, router]);
+}
 /** "Check your inbox": the code emailed to an approved account at sign-in.
  *  Trusting the browser skips this step there for 30 days. */
 export function CodeStep({ challenge, onDone, onCancel }: {
@@ -378,6 +393,7 @@ export function SignIn() {
     [resendWait, setResendWait] = useState(0);
   const signup = mode === "signup";
   const [suspended, setSuspended] = useState(query.get("reason") === "suspended");
+  useSignedInGoesOn(query.get("reason") === "suspended", router);
   // Signed out by a suspension while in the workspace: the note says why.
   useEffect(() => {
     try {
@@ -390,7 +406,7 @@ export function SignIn() {
     const t = setTimeout(() => setResendWait((n) => Math.max(0, n - 1)), 1000);
     return () => clearTimeout(t);
   }, [resendWait]);
-  const arrive = (session: Session) => { buddyAsk("cheer", "Welcome back!"); setSession(session); router.push(landingFor(session)); };
+  const arrive = (session: Session) => { buddyAsk("cheer", "Welcome back!"); setSession(session); router.replace(landingFor(session)); };
   useEffect(() => { if (error) buddyAsk("sad", "That didn’t work."); }, [error]);
   const waitForServer = useServer();
   // `busy` disables the form only after React re-renders; a second Enter
@@ -464,7 +480,8 @@ export function SignIn() {
       const target = new URL(url, window.location.origin);
       if (!["http:", "https:"].includes(target.protocol))
         throw Error("Invalid authentication redirect.");
-      window.location.assign(target.href);
+      // Replaced, not added: Back from the workspace must not land on this form again.
+      window.location.replace(target.href);
     } catch (err) {
       if (!isCancelled(err)) setError((err as Error).message);
       inFlight.current = false;

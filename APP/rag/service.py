@@ -264,7 +264,7 @@ class RAGService:
         return [vectors[text] for text in texts]
 
     def ingest(self, owner_id: str, filename: str, raw_bytes: bytes, chunk_size: int, chunk_overlap: int, quality_threshold: float,
-               max_pages: int | None = None, destination: tuple[str | None, str | None] | None = None,
+               max_pages: int | None = None, destination: tuple | None = None,
                workspace_id: str | None = None, reservation_id: str | None = None,
                max_pages_held: int | None = None) -> IngestResponse:
         """`owner_id` is the person who uploads (the document's creator); `workspace_id` is the workspace that owns it and is the
@@ -280,7 +280,7 @@ class RAGService:
             raise
 
     def _ingest(self, creator_id: str, owner_id: str, filename: str, raw_bytes: bytes, chunk_size: int, chunk_overlap: int,
-                quality_threshold: float, max_pages: int | None, destination: tuple[str | None, str | None] | None,
+                quality_threshold: float, max_pages: int | None, destination: tuple | None,
                 reservation_id: str | None, max_pages_held: int | None) -> IngestResponse:
         # From here `owner_id` is the WORKSPACE: the key everything is filed under. `creator_id` is the person.
         # Per-stage timings, same rationale as answer()'s query_timings: "large

@@ -26,7 +26,11 @@ const asSession = (user: StoredUser): Session =>
 /** Who is signed in is the server's answer: GET /me (identity, status, whether the current policy is accepted)
  *  replaces this browser's stored record on every read. The record is only a cache for when the server can't
  *  be asked right now (every request then checks the session again); a refusal ends the session. */
-export async function session(): Promise<Session | null> {
+export const session = () => readSession(false);
+/** Only a session GET /me answered for just now: the stored record alone (server unreachable or erroring) gives null.
+ *  The sign-in page acts on this, so a stale record never sends someone past the form. */
+export const confirmedSession = () => readSession(true);
+async function readSession(confirmedOnly: boolean): Promise<Session | null> {
  try {
   // A token stored by an earlier version is traded once for the cookie. If the API cannot be reached it
   // stays stored for the next load, and the session below is not checked now.
@@ -34,12 +38,12 @@ export async function session(): Promise<Session | null> {
   try { await api.adoptStoredToken(); } catch { reachable = false; }
   const cached: StoredUser | null = JSON.parse(localStorage.getItem(STORAGE_KEYS.user) || 'null');
   if (!cached) return null;
-  if (!reachable) return asSession(cached);
+  if (!reachable) return confirmedOnly ? null : asSession(cached);
   let me;
   try { me = await api.getMe(); }
   catch (e) {
    if (e instanceof api.ApiError && (e.status === 401 || e.status === 403)) return null;   // request() already ended a 401
-   return asSession(cached);
+   return confirmedOnly ? null : asSession(cached);
   }
   const user: StoredUser = { id: me.id, email: me.email, status: me.status, acceptedPrivacyVersion: me.accepted_privacy_policy_version || undefined };
   localStorage.setItem(STORAGE_KEYS.user, JSON.stringify(user));
@@ -67,6 +71,7 @@ function endSession() {
 }
 export const adapter = {
  session,
+ confirmedSession,
  /** Reports `online | degraded | offline` through `report`. A server that
   *  doesn't answer at once is given the short quiet retry (a restart during
   *  a deploy) before it is called offline. */

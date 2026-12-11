@@ -7,7 +7,9 @@ import {ME, Role} from './org-mock';
 
 export type Msg = {id: string; seq: number; body: string; author_id: string | null; author_name: string; created_at: string; reply_to: string | null; kind: 'user' | 'citely';
   greeting?: string | null; sources?: any[]; cache_hit?: boolean; error_code?: string | null; client_message_id?: string | null;
-  reactions?: {emoji: string; user_id: string}[]};
+  reactions?: {emoji: string; user_id: string}[];
+  /** A reply: the message it quotes, as the server reads it now (null when it quotes none or the quoted one is gone). */
+  quoted?: {id: string; kind: 'user' | 'citely'; author_name: string; excerpt: string} | null};
 export type Answer = {body: string; sources?: any[]; error_code?: string | null};
 export type LiveOptions = {
   org?: string; doc?: string; role?: Role;
@@ -82,9 +84,15 @@ export async function liveApi(page: Page, opts: LiveOptions = {}) {
     if (path === chatPath + '/messages' && method === 'POST') {
       if (!speaks) return notFound();
       const prior = clientIds.get(body.client_message_id);
-      if (prior) return answer(200, prior);
+      if (prior) return (prior.body === body.body.trim() && (prior.quoted?.id ?? null) === (body.quoted_message_id ?? null)) ? answer(200, prior) : answer(409, {detail: 'This message ID was already used for different text.', code: 'id_reused'});
       if (typeof body.body !== 'string' || !body.body.trim() || body.body.length > 4000) return answer(422, {detail: 'Message is empty or too long.'});
-      const msg = userMsg(nextSeq++, ME.id, body.body, {created_at: iso(), client_message_id: body.client_message_id});
+      let quoted = null;
+      if (body.quoted_message_id != null) {   // like the server: a message of this chat that is not a failed answer
+        const q = messages.find(x => x.id === body.quoted_message_id && !x.error_code);
+        if (!q) return answer(404, {detail: 'That message is no longer in this chat.', code: 'not_found'});
+        quoted = {id: q.id, kind: q.kind, author_name: q.author_name, excerpt: q.body.slice(0, 160)};
+      }
+      const msg = userMsg(nextSeq++, ME.id, body.body, {created_at: iso(), client_message_id: body.client_message_id, quoted});
       messages.push(msg); clientIds.set(body.client_message_id, msg);
       pushChat({t: 'message', message: msg});
       if (/(^|[^\w@])@citely(?![\w@])/i.test(body.body)) {

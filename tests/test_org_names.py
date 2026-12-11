@@ -115,7 +115,7 @@ class NamesBesideEmails(RouteBase):
         doc_id = db.create_document(self.editor["id"], "Notes.pdf", pages=1, tenant_id=self.org_id)
         db.delete_user_rows(self.editor["id"])
         item = next(d for d in self.get(f"/orgs/{self.org_id}/library", self.owner).json()["documents"] if d["id"] == doc_id)
-        self.assertEqual(item["uploaded_by"], {"id": None, "email": None, "name": None, "former": True})
+        self.assertEqual(item["uploaded_by"], {"id": None, "email": None, "name": None, "former": True, "avatar": None})
 
     def test_an_invitation_names_who_invited_you(self):
         invitee = self.person(3)

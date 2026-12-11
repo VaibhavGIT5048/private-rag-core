@@ -7,6 +7,7 @@ import json
 import math
 import hashlib
 import os
+import re
 import secrets
 import threading
 import time
@@ -955,6 +956,7 @@ def create_app() -> FastAPI:
         client_upload_id: str | None = Form(None, max_length=100),
         space_id: str | None = Form(None, pattern=r"^[A-Za-z0-9_.:-]{1,64}$"),
         folder_id: str | None = Form(None, pattern=r"^[A-Za-z0-9_.:-]{1,64}$"),
+        collection_id: list[str] = Form(default_factory=list),
         current_user=Depends(get_current_user),
     ) -> IngestJobStatus:
         """Non-blocking ingest: returns a job id immediately, poll
@@ -968,6 +970,7 @@ def create_app() -> FastAPI:
         timeout at all.
         """
         get_service(request)          # refuse before spooling the upload when the service is not ready
+        collections = _upload_collections(collection_id)
         _checked_upload_size(file)
         # A queued job waits for a worker as a temp file on the container's own
         # disk (not the SMB share), so a burst of uploads doesn't hold every
@@ -989,10 +992,20 @@ def create_app() -> FastAPI:
             raise
 
         return _queue_ingest(request, current_user, spool.name, file.filename or "upload",
-                             client_upload_id=client_upload_id, source="upload", destination=(space_id, folder_id))
+                             client_upload_id=client_upload_id, source="upload", destination=(space_id, folder_id), collections=collections)
+
+    _COLLECTION_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
+    MAX_UPLOAD_COLLECTIONS = 20
+
+    def _upload_collections(ids: list[str]) -> tuple[str, ...]:
+        """The collections an upload names, checked like every other id on the route; kept in order, without repeats."""
+        if len(ids) > MAX_UPLOAD_COLLECTIONS or not all(_COLLECTION_ID.fullmatch(i) for i in ids):
+            raise HTTPException(status_code=422, detail="Collections are named by up to 20 short ids.")
+        return tuple(dict.fromkeys(ids))
 
     def _queue_ingest(request: Request, current_user, spool_path: str, filename: str, *, client_upload_id: str | None = None,
-                      source: str = "upload", destination: tuple[str | None, str | None] = (None, None)) -> IngestJobStatus | JSONResponse:
+                      source: str = "upload", destination: tuple[str | None, str | None] = (None, None),
+                      collections: tuple[str, ...] = ()) -> IngestJobStatus | JSONResponse:
         """Checks limits, counts the upload, reserves its storage and queues the ingest of a file
         already spooled to local disk. Takes ownership of spool_path. The person who uploads (`owner_id`) and the workspace that
         owns the document (`workspace`, the one authorized() bound for this request) are kept apart."""
@@ -1020,7 +1033,7 @@ def create_app() -> FastAPI:
                                    ttl_seconds=jobs.JOB_STALE_SECONDS, site_limited=usage.is_limited(current_user))
             upload_call = manager.__enter__()
             upload_manager = manager
-            job, created = job_store.create_once(owner_id, filename, client_upload_id, destination=destination,
+            job, created = job_store.create_once(owner_id, filename, client_upload_id, destination=destination, collection_ids=collections,
                                                  reservation_id=reservation_id, job_id=job_id, admit=admit)
             if not created:
                 # A retry of an upload that already arrived: report that job, ingest nothing, and don't count it twice.
@@ -1106,7 +1119,7 @@ def create_app() -> FastAPI:
                         quality_threshold=INGEST_QUALITY_THRESHOLD,
                         max_pages=values["max_pages_per_document"],
                         max_pages_held=values["pages_held"],
-                        destination=(job.space_id, job.folder_id),        # from the job, so a retried upload keeps its first destination
+                        destination=(job.space_id, job.folder_id, job.collection_ids),        # from the job, so a retried upload keeps its first destination
                     )
                 _close_upload(None)
                 if not job_store.mark(job.id, jobs.SUCCEEDED, result=result.model_dump()):
@@ -1151,9 +1164,10 @@ def create_app() -> FastAPI:
     @app.post("/samples/{sample_id}/use", response_model=IngestJobStatus, status_code=202, dependencies=[Depends(authorized('upload'))])
     @limiter.shared_limit(lambda: INGEST_RATE_LIMIT, scope="ingest")
     def use_sample(request: Request, sample_id: str, client_upload_id: str | None = None,
-                   current_user=Depends(get_current_user)) -> IngestJobStatus:
+                   collection_id: list[str] = Query(default_factory=list), current_user=Depends(get_current_user)) -> IngestJobStatus:
+        collections = _upload_collections(collection_id)
         spool_path, filename = admin_api.spool_sample(sample_id)
-        return _queue_ingest(request, current_user, spool_path, filename, client_upload_id=client_upload_id, source="sample")
+        return _queue_ingest(request, current_user, spool_path, filename, client_upload_id=client_upload_id, source="sample", collections=collections)
 
     @app.get("/ingest/jobs/{job_id}", response_model=IngestJobStatus, dependencies=[Depends(authorized('upload', 'job', 'job_id'))])
     def ingest_job_status(job_id: str, current_user=Depends(get_current_user)) -> IngestJobStatus:

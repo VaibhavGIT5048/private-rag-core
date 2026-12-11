@@ -88,6 +88,8 @@ export interface IngestParams {
   /** The destination of the upload (the workspace and, if any, folder it was started in). */
   spaceId?: string
   folderId?: string | null
+  /** Collections the document joins when it is ready (the server adds it, in the step that makes it ready). */
+  collectionIds?: string[]
 }
 
 /** Connectivity state derived from polling /health. */

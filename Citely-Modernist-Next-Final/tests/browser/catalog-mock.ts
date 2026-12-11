@@ -28,7 +28,7 @@ export async function catalogApi(page: Page, opts: CatalogOptions = {}) {
   /** Every catalog write the page made, in order: {method, path, body}. */
   const calls: {method: string; path: string; body: any}[] = [];
   const gets: {client: string | undefined}[] = [];
-  const uploads: {space_id?: string; folder_id?: string; client_upload_id?: string}[] = [];
+  const uploads: {space_id?: string; folder_id?: string; client_upload_id?: string; collection_ids?: string[]}[] = [];
   const legacy: {method: string; path: string}[] = [];      // requests for the browser-written catalog record
   const spaceOf = (id: string) => catalog.orgs.flatMap((o: any) => o.spaces).find((s: any) => s.id === id);
   const spaceHolding = (kind: 'folders' | 'collections', id: string) =>
@@ -41,7 +41,8 @@ export async function catalogApi(page: Page, opts: CatalogOptions = {}) {
     if (path === '/state/catalog') legacy.push({method, path});
     if (path === '/ingest/async' && method === 'POST') {
       const form = req.postData() || '', field = (n: string) => new RegExp(`name="${n}"\\r\\n\\r\\n([^\\r]*)`).exec(form)?.[1];
-      uploads.push({space_id: field('space_id'), folder_id: field('folder_id'), client_upload_id: field('client_upload_id')});
+      uploads.push({space_id: field('space_id'), folder_id: field('folder_id'), client_upload_id: field('client_upload_id'),
+        collection_ids: [...form.matchAll(/name="collection_id"\r\n\r\n([^\r]*)/g)].map(m => m[1])});
       return route.fallback();
     }
     const isCatalog = path === '/catalog' || path.startsWith('/catalog/') || /^\/documents\/[^/]+\/category$/.test(path) || path === '/me/profile';
@@ -122,5 +123,7 @@ export async function catalogApi(page: Page, opts: CatalogOptions = {}) {
     }
     return answer(404, {detail: 'Unexpected catalog path ' + path});
   });
-  return {catalog, calls, gets, uploads, legacy, revision: () => revision, setRevision: (n: number) => { revision = n; }};
+  return {catalog, calls, gets, uploads, legacy, revision: () => revision, setRevision: (n: number) => { revision = n; },
+    /** The profile saved by another tab or device: the server's copy changes and its revision moves, as a real save does. */
+    saveElsewhere: (profile: object) => { catalog.profile = profile; revision += 1; }};
 }

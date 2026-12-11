@@ -806,7 +806,9 @@ TENANT_TABLES = ("documents", "answer_cache", "chat_turns", "annotations", "note
 # Where an upload is to land in the folder catalog, kept on the job so a reload cannot lose it (docs/EPIC3-3.1-DESIGN.md, section 16).
 _UPLOAD_DESTINATION = ("ALTER TABLE ingest_jobs ADD COLUMN space_id TEXT", "ALTER TABLE ingest_jobs ADD COLUMN folder_id TEXT",
                        # The storage reservation the upload holds, so every exit of the job can give it back (T3.2.6).
-                       "ALTER TABLE ingest_jobs ADD COLUMN reservation_id TEXT")
+                       "ALTER TABLE ingest_jobs ADD COLUMN reservation_id TEXT",
+                       # The collections the upload joins, a JSON list: the document is added to them in the step that makes it ready (2026-12-11).
+                       "ALTER TABLE ingest_jobs ADD COLUMN collection_ids TEXT")
 _TENANT_MIGRATIONS = tuple(
     statement
     for table in TENANT_TABLES
@@ -946,6 +948,8 @@ _MIGRATIONS += (
            UNIQUE (tenant_id, document_id, author_id, client_message_id),
            FOREIGN KEY (document_id, tenant_id) REFERENCES documents (id, tenant_id) ON DELETE CASCADE
        )""",
+    # A reply quotes one earlier message of the same document's chat (2026-12-10). The previous image never writes the column.
+    "ALTER TABLE org_messages ADD COLUMN quotes_message_id TEXT",
     """CREATE INDEX IF NOT EXISTS org_messages_cache_idx ON org_messages
        (tenant_id, document_id, cache_key, updated_at DESC) WHERE cache_key IS NOT NULL AND NOT cache_hit""",
     # Epic 04 T4.1.6.10: how a saved answer was made, so the page can say so and offer the other way. '' for older turns.
@@ -982,6 +986,14 @@ _PG_CONSTRAINTS = (
          END IF;
        END $$""",
     "ALTER TABLE chat_turns DROP CONSTRAINT IF EXISTS chat_turns_document_owner_fk",
+    # A quoted message is one of the same document's chat in the same workspace; when it is deleted the reply stays and only
+    # its quote goes (ON DELETE SET NULL of that one column: the tenant and document of the reply are never cleared).
+    """DO $$ BEGIN
+         IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'org_messages_quote_fk' AND conrelid = 'org_messages'::regclass) THEN
+           ALTER TABLE org_messages ADD CONSTRAINT org_messages_quote_fk FOREIGN KEY (quotes_message_id, tenant_id, document_id)
+             REFERENCES org_messages (id, tenant_id, document_id) ON DELETE SET NULL (quotes_message_id);
+         END IF;
+       END $$""",
     # The same key name (a space id such as `org`) exists in every workspace a person belongs to. The previous image only
     # ever inserts here with a plain INSERT, so dropping the old key cannot break it: uniqueness now comes from
     # idx_user_state_tenant_owner_key (tenant, owner, key).
@@ -1580,7 +1592,7 @@ def record_document_view(document_id: str, user_id: str) -> None:
 
 
 def org_library(org_id: str, *, with_activity: bool = False) -> list[dict]:
-    """The files of an organization's library, newest first, each with who uploaded it ({"id", "email", "former"}; a deleted
+    """The files of an organization's library, newest first, each with who uploaded it ({"id", "email", "name", "former", "avatar"}; a deleted
     uploader is {"id": None, "email": None, "former": True}). With `with_activity` (the owner's view only) also when it was last
     opened and by whom. The caller has already been authorized for this workspace."""
     with _connect() as conn:
@@ -1588,18 +1600,41 @@ def org_library(org_id: str, *, with_activity: bool = False) -> list[dict]:
         _org_row(conn, org_id)
         rows = conn.execute(
             "SELECT d.id, d.filename, d.ingested_at, d.pages, d.owner_id, d.uploader_label, u.email AS uploader_email, u.display_name AS uploader_name, "
+            "up.value AS uploader_profile, "
             "lv.viewed_at AS last_viewed_at, lu.email AS last_viewer, lu.display_name AS last_viewer_name FROM documents d LEFT JOIN users u ON u.id = d.owner_id "
+            "LEFT JOIN person_profile up ON up.owner_id = d.owner_id "
             "LEFT JOIN LATERAL (SELECT v.user_id, v.viewed_at FROM document_views v WHERE v.document_id = d.id ORDER BY v.viewed_at DESC LIMIT 1) lv ON true "
             "LEFT JOIN users lu ON lu.id = lv.user_id WHERE d.tenant_id = ? AND d.status = 'ready' ORDER BY d.ingested_at DESC", (org_id,)).fetchall()
     out = []
     for r in rows:
         former = r["uploader_label"] is not None
         item = {"id": r["id"], "filename": r["filename"], "ingested_at": r["ingested_at"], "pages": r["pages"],
-                "uploaded_by": {"id": None, "email": None, "name": None, "former": True} if former else {"id": r["owner_id"], "email": r["uploader_email"], "name": r["uploader_name"], "former": False}}
+                "uploaded_by": {"id": None, "email": None, "name": None, "former": True, "avatar": None} if former else
+                {"id": r["owner_id"], "email": r["uploader_email"], "name": r["uploader_name"], "former": False, "avatar": _profile_avatar(r["uploader_profile"])}}
         if with_activity:
             item.update(last_viewed_at=r["last_viewed_at"], last_viewer=r["last_viewer"], last_viewer_name=r["last_viewer_name"])
         out.append(item)
     return out
+
+
+def org_uploads_in_progress(org_id: str) -> list[dict]:
+    """The organization's uploads still being read (queued or running, and not past the stale limit), oldest first, each with
+    who started it, so every member sees a file another member is adding before it is ready. Upload jobs are private to their
+    uploader under row-level security (APP/rls.py); this named read is the one exception, in service mode, and it returns only
+    these fields of live jobs of this organization: never the result, the error, the retry key or anything of another workspace.
+    The caller has already been authorized for this workspace (list_documents)."""
+    from APP.ops.jobs import JOB_STALE_SECONDS          # the same limit after which a job is failed when it is next read
+    with _connect() as conn:
+        _service_in(conn)
+        _org_row(conn, org_id)
+        rows = conn.execute(
+            "SELECT j.id, j.filename, j.status, j.created_at, j.owner_id, u.email AS uploader_email, u.display_name AS uploader_name, p.value AS uploader_profile "
+            "FROM ingest_jobs j LEFT JOIN users u ON u.id = j.owner_id LEFT JOIN person_profile p ON p.owner_id = j.owner_id WHERE j.tenant_id = ? AND j.status IN ('queued', 'running') "
+            "AND j.updated_at >= ? ORDER BY j.created_at, j.id", (org_id, time.time() - JOB_STALE_SECONDS)).fetchall()
+    return [{"id": r["id"], "filename": r["filename"], "status": r["status"],
+             "started_at": datetime.fromtimestamp(r["created_at"], timezone.utc).isoformat(),
+             "uploaded_by": {"id": r["owner_id"], "email": r["uploader_email"], "name": r["uploader_name"],
+                             "avatar": _profile_avatar(r["uploader_profile"])}} for r in rows]
 
 
 ORG_PURGE_AFTER_MINUTES = 60
@@ -2181,7 +2216,12 @@ _ORG_MESSAGES = (
     "(SELECT asker.display_name FROM org_messages q JOIN users asker ON asker.id = q.author_id "
     "WHERE q.id = m.reply_to AND q.tenant_id = m.tenant_id AND q.document_id = m.document_id) AS greeting, "
     "(SELECT COALESCE(json_agg(json_build_object('emoji', r.emoji, 'user_id', r.user_id) ORDER BY r.created_at, r.user_id, r.emoji), '[]'::json) "
-    "FROM org_message_reactions r WHERE r.message_id = m.id AND r.tenant_id = m.tenant_id) AS reactions"
+    "FROM org_message_reactions r WHERE r.message_id = m.id AND r.tenant_id = m.tenant_id) AS reactions, "
+    # The message this one replies to, as it reads now: who wrote it and its first 160 characters (never an email address).
+    "(SELECT json_build_object('id', q.id, 'kind', CASE WHEN q.reply_to IS NULL THEN 'user' ELSE 'citely' END, "
+    "'author_name', CASE WHEN q.reply_to IS NOT NULL THEN 'Citely' WHEN q.author_id IS NULL THEN 'Former member' ELSE qa.display_name END, "
+    "'excerpt', left(q.body, 160)) FROM org_messages q LEFT JOIN users qa ON qa.id = q.author_id "
+    "WHERE q.id = m.quotes_message_id AND q.tenant_id = m.tenant_id AND q.document_id = m.document_id) AS quoted"
 )
 
 
@@ -2210,7 +2250,10 @@ def org_chat_history(org_id: str, doc_id: str, actor: str, after: int | None, li
     return {"messages": messages, "head": rows[0]["head"], "has_more": after is not None and len(rows) > limit}
 
 
-def org_post_message(org_id: str, doc_id: str, actor: str, client_id: str, body: str) -> tuple[dict, bool]:
+def org_post_message(org_id: str, doc_id: str, actor: str, client_id: str, body: str, quoted: str | None = None) -> tuple[dict, bool]:
+    """Posts a message, once per client id. `quoted` makes it a reply to that earlier message of the same document's chat; an
+    answer from Citely that failed cannot be quoted (it is rewritten when it is tried again). A retry must repeat the same text
+    and the same quote."""
     with _connect() as conn:
         _service_in(conn)
         # The organization lock also serializes sequence allocation through commit.
@@ -2223,14 +2266,19 @@ def org_post_message(org_id: str, doc_id: str, actor: str, client_id: str, body:
         args = (org_id, doc_id, actor, client_id)
         original = conn.execute(select, args).fetchone()
         if original:
-            if original["body"] != body:
+            stored = conn.execute("SELECT quotes_message_id FROM org_messages WHERE id = ?", (original["id"],)).fetchone()[0]
+            if original["body"] != body or stored != quoted:
                 raise OrgError("id_reused", "This message ID was already used for different text.")
             return dict(original), False
+        if quoted is not None and not conn.execute(
+                "SELECT 1 FROM org_messages WHERE tenant_id = ? AND document_id = ? AND id = ? AND error_code IS NULL",
+                (org_id, doc_id, quoted)).fetchone():
+            raise OrgError("not_found", "That message is no longer in this chat.")
         conn.execute(
-            "INSERT INTO org_messages (id, tenant_id, document_id, author_id, client_message_id, body, seq) "
-            "SELECT ?, ?, ?, ?, ?, ?, COALESCE(MAX(seq), 0) + 1 FROM org_messages "
+            "INSERT INTO org_messages (id, tenant_id, document_id, author_id, client_message_id, body, quotes_message_id, seq) "
+            "SELECT ?, ?, ?, ?, ?, ?, ?, COALESCE(MAX(seq), 0) + 1 FROM org_messages "
             "WHERE tenant_id = ? AND document_id = ?",
-            (_new_id(), *args, body, org_id, doc_id),
+            (_new_id(), *args, body, quoted, org_id, doc_id),
         )
         _stamp_org_activity_in(conn, org_id, time.time())
         return dict(conn.execute(select, args).fetchone()), True
@@ -3662,7 +3710,7 @@ def finish_ingest(
     original_bytes: int | None,
     original_sha256: str | None,
     original_extraction_version: str | None,
-    destination: tuple[str | None, str | None] | None = None,
+    destination: tuple | None = None,
     max_pages_held: int | None = None,
 ) -> bool:
     """Atomically marks an ingesting document ready, records its original and
@@ -3671,7 +3719,8 @@ def finish_ingest(
     nothing — if the row is no longer ingesting (it was deleted meanwhile).
     `destination` (space, folder) places the document in the folder catalog in the same transaction. A destination that does not
     exist (a folder deleted meanwhile) or a workspace with no catalog yet places nothing: the document is at the root of the
-    default space, where nothing is lost."""
+    default space, where nothing is lost. A third part of `destination` lists collections the document joins in the same transaction;
+    one that no longer exists, or belongs to another workspace, is skipped and never fails the upload."""
     with _immediate() as conn:
         if max_pages_held is not None:
             lock_workspace_holdings(conn, tenant_id)
@@ -3689,7 +3738,7 @@ def finish_ingest(
         if reservation_id is not None:
             _commit_reservation(conn, reservation_id)
         if destination and destination[0]:
-            space_id, folder_id = destination
+            space_id, folder_id = destination[:2]
             conn.execute(
                 "INSERT INTO catalog_placements (tenant_id, document_id, space_id, folder_id, owner_id) "
                 "SELECT d.tenant_id, d.id, ?, "
@@ -3698,6 +3747,14 @@ def finish_ingest(
                 "AND EXISTS (SELECT 1 FROM catalog_spaces WHERE tenant_id = d.tenant_id AND space_id = ?) "
                 "ON CONFLICT (tenant_id, document_id, space_id) DO NOTHING",
                 (space_id, folder_id, space_id, folder_id, document_id, tenant_id, space_id))
+        for collection_id in (destination[2] if destination and len(destination) > 2 and destination[2] else ()):
+            conn.execute(
+                "INSERT INTO catalog_collection_documents (tenant_id, collection_id, document_id, owner_id, sort_order) "
+                "SELECT d.tenant_id, c.collection_id, d.id, d.owner_id, COALESCE((SELECT MAX(x.sort_order) FROM catalog_collection_documents x "
+                "WHERE x.tenant_id = c.tenant_id AND x.collection_id = c.collection_id), -1) + 1 "
+                "FROM documents d JOIN catalog_collections c ON c.tenant_id = d.tenant_id AND c.collection_id = ? "
+                "WHERE d.id = ? AND d.tenant_id = ? ON CONFLICT (tenant_id, collection_id, document_id) DO NOTHING",
+                (collection_id, document_id, tenant_id))
     return True
 
 

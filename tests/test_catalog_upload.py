@@ -86,6 +86,74 @@ class UploadDestination(World):
         self.assertEqual(self.client.get("/catalog", headers=self.headers(self.bob)).json()["mode"], "legacy")
 
 
+class UploadCollections(UploadDestination):
+    """An upload also names the collections it joins (2026-12-11). The server adds the document to them in the same step that makes it
+    ready, so closing the tab, or losing the connection, after the upload started can no longer leave it out of its collection."""
+    def setUp(self):
+        super().setUp()
+        for cid, name in (("c-1", "Reading"), ("c-2", "Exam")):
+            made = self.send_catalog("post", "/catalog/collections", {"id": cid, "space_id": "org", "name": name, "document_ids": []})
+            self.assertEqual(made.status_code, 200, made.text)
+
+    def members(self, collection, user=None):
+        with db._connect(owner=True) as conn:
+            return [r[0] for r in conn.execute("SELECT document_id FROM catalog_collection_documents WHERE tenant_id = ? AND collection_id = ? "
+                                               "ORDER BY sort_order", (user or self.alice, collection)).fetchall()]
+
+    def test_a_document_uploaded_into_collections_joins_every_one_of_them_by_the_time_it_is_ready(self):
+        done = self.finish(self.upload(space_id="org", collection_id=["c-1", "c-2"]).json()["job_id"])
+        self.assertEqual(done["status"], "succeeded", done)
+        new = done["result"]["document_id"]
+        self.assertEqual((self.members("c-1"), self.members("c-2")), ([new], [new]))
+
+    def test_it_joins_at_the_end_after_what_is_already_there(self):
+        first = self.finish(self.upload(collection_id="c-1").json()["job_id"])["result"]["document_id"]
+        second = self.finish(self.upload(collection_id="c-1").json()["job_id"])["result"]["document_id"]
+        self.assertEqual(self.members("c-1"), [first, second])
+
+    def test_the_collections_are_stored_on_the_job_and_a_retry_keeps_the_first_ones(self):
+        first = self.upload(client_upload_id="row-7", collection_id="c-1").json()["job_id"]
+        again = self.upload(client_upload_id="row-7", collection_id="c-2").json()["job_id"]
+        self.assertEqual(first, again)
+        done = self.finish(first)
+        self.assertEqual((self.members("c-1"), self.members("c-2")), ([done["result"]["document_id"]], []))
+
+    def test_a_collection_deleted_meanwhile_does_not_fail_the_upload_and_the_others_still_apply(self):
+        job = self.upload(collection_id=["c-1", "c-2"]).json()["job_id"]
+        self.client.delete("/catalog/collections/c-1", headers=self.headers(self.alice))
+        done = self.finish(job)
+        self.assertEqual(done["status"], "succeeded", done)
+        self.assertEqual(self.members("c-2"), [done["result"]["document_id"]])
+
+    def test_somebody_elses_collection_and_an_unknown_one_are_ignored(self):
+        with db.as_personal(self.bob):
+            store.migrate(self.bob)
+        self.send_catalog("post", "/catalog/collections", {"id": "bob-c", "space_id": "org", "name": "Bobs", "document_ids": []}, user=self.bob)
+        done = self.finish(self.upload(collection_id=["bob-c", "nope"]).json()["job_id"])
+        self.assertEqual(done["status"], "succeeded", done)
+        self.assertEqual(self.members("bob-c", self.bob), [])
+        with db._connect(owner=True) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM catalog_collection_documents WHERE collection_id IN ('bob-c', 'nope')").fetchone()[0], 0)
+
+    def test_a_bad_collection_id_or_too_many_are_refused_before_anything_is_stored(self):
+        for fields in ({"collection_id": "a b"}, {"collection_id": "x" * 65}, {"collection_id": [f"c{i}" for i in range(21)]}):
+            self.assertEqual(self.upload(**fields).status_code, 422, str(fields)[:60])
+        with db._connect(owner=True) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM ingest_jobs WHERE collection_ids IS NOT NULL").fetchone()[0], 0)
+
+    def test_a_sample_can_join_collections_the_same_way(self):
+        from APP import admin as admin_api
+        from unittest.mock import patch
+        import tempfile, os
+        path = tempfile.NamedTemporaryFile(prefix="sample-", delete=False); path.write(b"SAMPLE-BODY " * 200); path.close()
+        with patch.object(admin_api, "spool_sample", return_value=(path.name, "sample.txt")):
+            job = self.client.post("/samples/s1/use?collection_id=c-1&collection_id=c-2", headers=self.headers(self.alice))
+        self.assertEqual(job.status_code, 202, job.text)
+        done = self.finish(job.json()["job_id"])
+        self.assertEqual(done["status"], "succeeded", done)
+        self.assertEqual((self.members("c-1"), self.members("c-2")), ([done["result"]["document_id"]],) * 2)
+
+
 if __name__ == "__main__":
     import unittest
     unittest.main()

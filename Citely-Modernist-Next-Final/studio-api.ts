@@ -1,6 +1,6 @@
 import * as api from './services/api';
 import { adapter } from './lib/adapter';
-import { asset, INGEST_DEFAULTS, TIMEOUTS } from './config';
+import { asset, INGEST_DEFAULTS, TIMEOUTS, STORAGE_KEYS } from './config';
 const pendingFiles = new Map<string, File>();
 import type { DocumentPage, DocumentOutline, Annotation, AnnotationCreate, Note, NoteRevision, ChatTurnSummary } from './types/api';
 import * as ranges from './lib/ranges.mjs';
@@ -131,7 +131,7 @@ const bridge = {
   },
   chat: {
    history: (orgId: string, docId: string, after?: number, signal?: AbortSignal) => api.orgChatHistory(orgId, docId, after, signal),
-   post: (orgId: string, docId: string, clientMessageId: string, body: string) => trackWrite(api.orgPostMessage(orgId, docId, clientMessageId, body)),
+   post: (orgId: string, docId: string, clientMessageId: string, body: string, quotedMessageId?: string | null) => trackWrite(api.orgPostMessage(orgId, docId, clientMessageId, body, quotedMessageId)),
    retry: (orgId: string, docId: string, messageId: string) => trackWrite(api.orgRetryAnswer(orgId, docId, messageId)),
    react: (orgId: string, docId: string, messageId: string, emoji: string, on: boolean) => trackWrite(api.orgReactMessage(orgId, docId, messageId, emoji, on)),
    ticket: (orgId: string, docId: string) => api.orgLiveTicket(orgId, docId),
@@ -192,7 +192,8 @@ const bridge = {
   const [me, profile] = await Promise.all([retryRead(() => api.getMe()), bridge.read('profile')]);
   return {...session.user,name:me.name || profile.value?.name || session.user.email.split('@')[0],hasName:!!me.name};
  },
- async logout() { await adapter.signOut(); location.assign(asset('/signin/')); },
+ // Replaced, not added: Back from the sign-in page must not bring the workspace back.
+ async logout() { await adapter.signOut(); location.replace(asset('/signin/')); },
  // Browsers trusted to skip the emailed sign-in code, and "sign out everywhere".
  trustedBrowsers: async () => (await api.listTrustedBrowsers()).items,
  removeTrustedBrowser: (id: string) => api.removeTrustedBrowser(id),
@@ -267,15 +268,15 @@ const bridge = {
   return trackWrite(api.queryStream(ids[0],question,INGEST_DEFAULTS.topK,ids.slice(1),progress));
  },
  /** destination: where the server places the document once it is ready (server-mode catalog only; an older server ignores it). */
- startUpload: (file:File,signal?:AbortSignal,clientUploadId?:string,onWait?:(text:string)=>void,destination?:{spaceId:string;folderId:string|null},workspace?:string|null) => trackWrite(startUploadSafely(
+ startUpload: (file:File,signal?:AbortSignal,clientUploadId?:string,onWait?:(text:string)=>void,destination?:{spaceId:string;folderId:string|null;collectionIds?:string[]},workspace?:string|null) => trackWrite(startUploadSafely(
   s => api.ingestAsync({file,...INGEST_DEFAULTS,clientUploadId,...destination},s,workspace),
   {signal,onWait,isTransient:(e:unknown) => { const t = e instanceof api.ApiError && e.isTransient; if (t) markServerUnknown(); return t; },
    reachable:({signal}:{signal?:AbortSignal}) => ensureReachable({signal})})),
  // Samples the admin offers in Upload. Listed once the server answers;
  // using one is an upload (same retry-safe start, job and limits).
  samples: async () => { await ensureReachable(); return (await api.listSamples()).groups; },
- startSample: (sampleId:string,signal?:AbortSignal,clientUploadId?:string,onWait?:(text:string)=>void,workspace?:string|null) => trackWrite(startUploadSafely(
-  s => api.useSample(sampleId,clientUploadId,s,workspace),
+ startSample: (sampleId:string,signal?:AbortSignal,clientUploadId?:string,onWait?:(text:string)=>void,workspace?:string|null,collectionIds?:string[]) => trackWrite(startUploadSafely(
+  s => api.useSample(sampleId,clientUploadId,s,workspace,collectionIds),
   {signal,onWait,isTransient:(e:unknown) => { const t = e instanceof api.ApiError && e.isTransient; if (t) markServerUnknown(); return t; },
    reachable:({signal}:{signal?:AbortSignal}) => ensureReachable({signal})})),
  // `options.workspace`: the workspace that started the job (a poll goes on after the person switches).
@@ -285,6 +286,15 @@ const bridge = {
 };
 (window as any).CitelyAPI = bridge;
 window.addEventListener('rag:signed-out',()=>location.replace(asset('/signin/')));
+// Back can bring this page from the back-forward cache, exactly as it was, after a sign-out elsewhere in this browser.
+// Nothing of the old library is shown: with no session stored the page is hidden and goes to the sign-in page at once;
+// otherwise the server is asked, and a session it ended goes there too (a server that can't be reached is not a sign-out).
+window.addEventListener('pageshow',e=>{
+ if(!e.persisted)return;
+ let stored:string|null=null;try{stored=localStorage.getItem(STORAGE_KEYS.user)}catch{}
+ if(!stored){document.documentElement.style.visibility='hidden';location.replace(asset('/signin/'));return}
+ void adapter.session().then(s=>{if(!s)location.replace(asset('/signin/'))},()=>{});
+});
 // Another account signed in from another tab: everything open here belongs to the old one, so start again as the new one.
 window.addEventListener('rag:identity-changed',()=>location.reload());
 // Tells services/api that this page already redirects when the session ends.

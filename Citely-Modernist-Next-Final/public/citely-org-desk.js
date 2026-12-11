@@ -29,7 +29,7 @@
     Object.assign(OD, {
       org: null, id: null, filename: '', ctl: new AbortController(), client: null, conn: live().initial(),
       load: {pages: 'loading', history: 'idle', notes: 'idle', highlights: 'loading'},
-      pages: [], page: 1, messages: [], pending: [], asking: new Set(), rxOpen: null, rxSending: new Set(), kept: null, keptBusy: new Set(), members: [], present: new Set(), typing: new Map(), unseen: 0,
+      pages: [], page: 1, messages: [], pending: [], replyTo: null, asking: new Set(), rxOpen: null, rxSending: new Set(), kept: null, keptBusy: new Set(), members: [], present: new Set(), typing: new Map(), unseen: 0,
       notes: [], my: {revision: 0, content: '', id: null}, noteState: 'saved', noteError: '', draft: '', histOpen: false, revisions: null,
       highlights: [], newSince: 0, paintQueued: false, tool: false, cite: null, tab: 'mine', pane: 'chat', menuOpen: false, answerErr: '',
     });
@@ -244,6 +244,8 @@
         highlight_deleted: id => { OD.highlights = OD.highlights.filter(h => h.id !== id); paintDoc(); paintNotes(); },
         note: n => { if (n.author_id === userId()) return; const i = OD.notes.findIndex(x => x.id === n.id); i < 0 ? OD.notes.push(n) : (OD.notes[i] = n); paintNotes(); },
         note_deleted: id => { OD.notes = OD.notes.filter(n => n.id !== id); paintNotes(); },
+        // A member's avatar, name or role changed (or someone joined): the desk redraws every picture from the new cards.
+        members: list => { OD.members = list; paintPresence(); paintChat(false); paintNotes(); },
         presence: users => { OD.present = new Set((users || []).map(p => p.id || p)); for (const u of users || []) if (u.name && !OD.members.some(m => m.id === u.id)) OD.members.push({id: u.id, name: u.name}); paintPresence(); },
         typing: f => showTyping(f.user, f.ms),
         // My role changed: what I may do is read again from the server, and the desk opens again as that role.
@@ -292,6 +294,13 @@
   };
   // "Asha, entropy never..." reads on from the name; an answer that opens with a list or a table gets the name on its own line.
   const greeted = (name, html) => !name ? html : html.startsWith('<p>') ? `<p>${esc(first(name))}, ${lowerFirst(html.slice(3))}` : `<p>${esc(first(name))},</p>${html}`;
+  // Replies (2026-12-10). OD.replyTo is the message the box answers (null: a plain message). A reply shows what it quotes as the server
+  // read it; a click on the quote brings the quoted message into view when it is loaded.
+  // An answer is written in markdown; a quote of it is plain words (no asterisks, backticks, headings, bullets or [1] markers).
+  const plainWords = t => String(t).replace(/\[\d+(?:\s*,\s*\d+)*\]/g, '').replace(/^\s{0,3}(?:#{1,6}|[-*+]|\d+\.)\s+/gm, '').replace(/__([^_]+)__/g, '$1').replace(/[*`~]+/g, '').replace(/\s+/g, ' ').trim();
+  const quoteHTML = qt => qt ? `<button class="quote" type="button" data-act="quote-go" data-qid="${esc(qt.id)}" aria-label="Replying to ${esc(qt.author_name)}: show that message"><b>${esc(qt.author_name)}</b><span>${esc(plainWords(qt.excerpt))}</span></button>` : '';
+  const quoteOf = m => ({id: m.id, kind: m.kind, author_name: m.kind === 'citely' ? 'Citely' : (m.author_name || 'Former member'), excerpt: plainWords(String(m.body).slice(0, 160))});
+  const replyBtn = m => speaks() ? `<button class="link reply-btn" type="button" data-act="reply" data-mid="${esc(m.id)}" aria-label="Reply to ${esc(quoteOf(m).author_name)}">Reply</button>` : '';
   function msgHTML(m, prev) {
     const day = dayLabel(m.created_at), pd = prev ? dayLabel(prev.created_at) : null;
     const divider = day && day !== pd ? `<div class="sys divider" role="separator">${esc(day)}</div>` : '';
@@ -302,19 +311,20 @@
         return `${divider}<div class="m citely" data-mid="${esc(m.id)}">${citelyAv('sad')}<div class="body" style="max-width:100%"><div class="notice warn" role="status">${RD.ico('clock')}<div><strong>Citely</strong><div>${esc(m.body)}</div>${retry}</div></div></div></div>`;
       }
       const cached = m.cache_hit ? `<span class="tag free">${RD.ico('clock', 'i i-sm')}Repeat answer · no charge</span>` : '';
-      return `${divider}<div class="m citely" data-mid="${esc(m.id)}">${citelyAv(CitelyChatBuddy.look({latest: m.id === latestCitely()}))}<div class="body"><div class="who">Citely <span class="role">Assistant</span></div><div class="bubble md">${greeted(asker, citedHTML(m))}</div><div class="meta"><span class="ok">${RD.ico('check', 'i i-sm')}</span>Answered · <time>${hhmm(m.created_at)}</time>${cached}${(m.sources || []).length ? `<button class="link" type="button" data-act="keep" data-mid="${esc(m.id)}">Keep citations</button>` : ''}</div></div></div>`;
+      return `${divider}<div class="m citely" data-mid="${esc(m.id)}">${citelyAv(CitelyChatBuddy.look({latest: m.id === latestCitely()}))}<div class="body"><div class="who">Citely <span class="role">Assistant</span></div><div class="bubble md">${greeted(asker, citedHTML(m))}</div><div class="meta"><span class="ok">${RD.ico('check', 'i i-sm')}</span>Answered · <time>${hhmm(m.created_at)}</time>${cached}${(m.sources || []).length ? `<button class="link" type="button" data-act="keep" data-mid="${esc(m.id)}">Keep citations</button>` : ''}${replyBtn(m)}</div></div></div>`;
     }
     const own = m.author_id === userId();
     const who = m.author_name || 'Former member';
     const rx = OrgReactions.html(m, userId(), OD.rxOpen === m.id);   // #72
-    if (own) return `${divider}<div class="m own" data-mid="${esc(m.id)}"><div class="body"><div class="bubble">${mentionHTML(m.body)}${rx}</div><div class="meta"><time>${hhmm(m.created_at)}</time><span class="ok">${RD.ico('check', 'i i-sm')}</span>Sent</div></div></div>`;
-    return `${divider}<div class="m other" data-mid="${esc(m.id)}">${authorAv(m.author_id, who)}<div class="body"><div class="who">${esc(who)} <time>${hhmm(m.created_at)}</time></div><div class="bubble">${mentionHTML(m.body)}${rx}</div></div></div>`;
+    if (own) return `${divider}<div class="m own" data-mid="${esc(m.id)}"><div class="body">${quoteHTML(m.quoted)}<div class="bubble">${mentionHTML(m.body)}${rx}</div><div class="meta"><time>${hhmm(m.created_at)}</time><span class="ok">${RD.ico('check', 'i i-sm')}</span>Sent${replyBtn(m)}</div></div></div>`;
+    return `${divider}<div class="m other" data-mid="${esc(m.id)}">${authorAv(m.author_id, who)}<div class="body"><div class="who">${esc(who)} <time>${hhmm(m.created_at)}</time>${replyBtn(m)}</div>${quoteHTML(m.quoted)}<div class="bubble">${mentionHTML(m.body)}${rx}</div></div></div>`;
   }
   function pendingHTML(p) {
-    const status = p.state === 'failed' ? `<span class="err">${RD.ico('alert', 'i i-sm')}${esc(p.error || 'Not sent')}</span><button class="link" data-act="resend" data-key="${esc(p.key)}">Retry</button>` : `<span>${RD.ico('clock', 'i i-sm')}</span>Sending`;
+    const again = p.quoteGone ? `<button class="link" data-act="resend-plain" data-key="${esc(p.key)}">Send without the quote</button>` : `<button class="link" data-act="resend" data-key="${esc(p.key)}">Retry</button>`;
+    const status = p.state === 'failed' ? `<span class="err">${RD.ico('alert', 'i i-sm')}${esc(p.error || 'Not sent')}</span>${again}` : `<span>${RD.ico('clock', 'i i-sm')}</span>Sending`;
     // #62 Citely is thinking from the moment an @citely message is sent, not from the server's reply.
     const thinking = p.state === 'sending' && TAG.test(p.body) ? answeringHTML(p.key) : '';
-    return `<div class="m own" data-key="${esc(p.key)}"><div class="body"><div class="bubble">${mentionHTML(p.body)}</div><div class="meta"><time>${hhmm(p.at)}</time>${status}</div></div></div>${thinking}`;
+    return `<div class="m own" data-key="${esc(p.key)}"><div class="body">${quoteHTML(p.quoted)}<div class="bubble">${mentionHTML(p.body)}</div><div class="meta"><time>${hhmm(p.at)}</time>${status}</div></div></div>${thinking}`;
   }
   const answeringHTML = id => `<div class="m citely" data-asking="${esc(id)}">${citelyAv('thinking')}<div class="body"><div class="who">Citely <span class="role">Assistant</span></div><div class="state-row"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>Citely is answering…</div>${CitelyChatBuddy.quips('thinking')}</div></div>`;
   function chatListHTML() {
@@ -329,10 +339,12 @@
     if (!speaks()) return `<div class="composer"><div class="locked">${RD.ico('lock')}<div><strong>You're watching this conversation.</strong> Read-only members can read the document and add their own highlights. Ask the owner to make you an editor to chat or ask Citely.</div></div></div>`;
     if (OD.conn.name === 'offline') return `<div class="composer"><div class="locked">${RD.ico('off')}<div><strong>You're offline.</strong> Messages can't be sent until the connection is back. Nothing you typed is lost.</div></div></div>`;
     return `<div class="composer"><div class="tmenu" id="tmenu" role="listbox" aria-label="Mention"><button class="opt" role="option" aria-selected="true" data-act="pick-citely" id="opt-citely">${citelyAv('idle')}<span class="t"><strong>@citely</strong><small>Ask Citely about ${esc(curOrg().name)}'s files. Uses your questions.</small></span></button><div class="foot">${RD.ico('info', 'i i-sm')}Only messages with @citely ask Citely. Other messages are free.</div></div>
-      <div class="cbox"><label class="sr" for="msg">Message ${esc(curOrg().name)}</label><textarea id="msg" rows="2" maxlength="${MSG_MAX}" placeholder="Message ${esc(curOrg().name)}… Type @citely to ask" aria-controls="tmenu" aria-autocomplete="list"></textarea>
+      <div id="replybar">${replyBarHTML()}</div><div class="cbox"><label class="sr" for="msg">Message ${esc(curOrg().name)}</label><textarea id="msg" rows="2" maxlength="${MSG_MAX}" placeholder="Message ${esc(curOrg().name)}… Type @citely to ask" aria-controls="tmenu" aria-autocomplete="list"></textarea>
       <div class="crow"><button class="ibtn sm" data-act="open-mention" aria-label="Mention Citely">${RD.ico('at')}</button><span class="count" id="count">0 / ${MSG_MAX.toLocaleString()}</span><button class="send" data-act="send" aria-label="Send message" disabled>${RD.ico('send')}</button></div></div>
       <div class="chint"><kbd>Enter</kbd> to send · <kbd>Shift</kbd>+<kbd>Enter</kbd> for a new line</div></div>`;
   }
+  const replyBarHTML = () => OD.replyTo ? `<div class="reply-bar" role="status"><span class="t">Replying to <b>${esc(OD.replyTo.author_name)}</b><span>${esc(OD.replyTo.excerpt)}</span></span><button class="ibtn sm" type="button" data-act="reply-cancel" aria-label="Cancel reply">${RD.ico('close', 'i i-sm')}</button></div>` : '';
+  function setReply(m) { OD.replyTo = m ? quoteOf(m) : null; const s = q('#replybar'); if (s) s.innerHTML = replyBarHTML(); q('#msg')?.focus(); }
   const typingHTML = () => { const names = [...OD.typing.values()].map(first); if (!names.length) return ''; const text = names.length === 1 ? names[0] + ' is typing' : names.length === 2 ? names.join(' and ') + ' are typing' : 'Several people are typing'; return `<span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span>${esc(text)}</span>`; };
   const legendHTML = () => {
     const ids = [...new Set(OD.highlights.filter(h => h.page_number === OD.page).map(h => h.author_id))];
@@ -586,17 +598,18 @@
     finally { OD.rxSending.delete(mid); if (active()) paintRx(mid); }
   }
   // ---------- doing things (each action has its own failure, and its own retry key) ----------
-  async function sendMessage(retryKey) {
+  async function sendMessage(retryKey, plain) {
     let p = retryKey && OD.pending.find(x => x.key === retryKey);
-    if (!p) {
+    if (plain && p) { OD.pending = OD.pending.filter(x => x !== p); p = {key: newKey(), body: p.body, at: Date.now() / 1000, state: 'sending', quoted: null}; OD.pending.push(p); }   // a new message: the refused one keeps its key
+    else if (!p) {
       const ta = q('#msg'); if (!ta) return;
       const body = ta.value.trim(); if (!body || body.length > MSG_MAX) return;
-      p = {key: newKey(), body, at: Date.now() / 1000, state: 'sending'};   // seconds, like the server's times (hhmm)
-      OD.pending.push(p); ta.value = ''; updateCount();
+      p = {key: newKey(), body, at: Date.now() / 1000, state: 'sending', quoted: OD.replyTo};   // seconds, like the server's times (hhmm)
+      OD.pending.push(p); ta.value = ''; updateCount(); setReply(null);
     } else { p.state = 'sending'; p.error = ''; }
     paintChat(true);
     try {
-      const msg = await api().chat.post(OD.org, OD.id, p.key, p.body);
+      const msg = await api().chat.post(OD.org, OD.id, p.key, p.body, p.quoted?.id);
       if (!live().messageOk(msg)) throw new Error('bad reply');
       OD.pending = OD.pending.filter(x => x !== p);
       OD.messages = cap(live().mergeMessages(OD.messages, [msg]));
@@ -604,7 +617,8 @@
       paintChat(true);
     } catch (e) {
       if (OD.id == null) return;
-      p.state = 'failed'; p.error = e?.status === 404 ? 'Not allowed' : e?.status === 422 ? 'Not sent: ' + (e.message || 'invalid message') : 'Not sent';
+      p.quoteGone = !!p.quoted && e?.status === 404 && e?.code === 'not_found';
+      p.state = 'failed'; p.error = p.quoteGone ? 'The message you replied to is gone' : e?.status === 404 ? 'Not allowed' : e?.status === 422 ? 'Not sent: ' + (e.message || 'invalid message') : 'Not sent';
       if (e?.status === 401) return;
       paintChat(true);
     }
@@ -734,6 +748,7 @@
         const open = q('#tmenu')?.classList.contains('open');
         if (open && (e.key === 'Enter' || e.key === 'Tab')) { e.preventDefault(); pickCitely(); return; }
         if (open && e.key === 'Escape') { e.preventDefault(); menu(false); return; }
+        if (e.key === 'Escape' && OD.replyTo) { e.preventDefault(); setReply(null); return; }
         if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); void sendMessage(); }
       }
       if (e.key === 'Escape' && OD.rxOpen) { const was = OD.rxOpen; OD.rxOpen = null; paintRx(was); }
@@ -767,6 +782,10 @@
       if (act === 'outline') { showOutline(outlinePop()?.hidden !== false); return; }
       if (act === 'send') void sendMessage();
       else if (act === 'resend') void sendMessage(a.dataset.key);
+      else if (act === 'resend-plain') void sendMessage(a.dataset.key, true);
+      else if (act === 'reply') { const m = OD.messages.find(x => x.id === a.dataset.mid); if (m && !m.error_code) setReply(m); }
+      else if (act === 'reply-cancel') setReply(null);
+      else if (act === 'quote-go') { const el = q(`#msgs .m[data-mid="${CSS.escape(a.dataset.qid)}"]`); if (!el) toast('That message is further back in the conversation.'); else { el.scrollIntoView({block: 'center', behavior: 'smooth'}); el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash'); setTimeout(() => el.classList.remove('flash'), 1600); } }
       else if (act === 'keep') keepPickerFor(a.dataset.mid);
       else if (act === 'kept-delete') void dropKept(a.dataset.id);
       else if (act === 'kept-retry') { OD.kept = null; paintNotes(); void loadKept(); }
