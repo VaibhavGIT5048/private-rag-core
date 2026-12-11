@@ -61,7 +61,8 @@
 .rd .cat .category-cell .cat-sub{font-size:12.5px;color:var(--muted)}
 .rd .cat-skel{display:block;height:10px;width:70px;border-radius:5px;background:var(--hover);margin:3px 0}
 .rd .cat-skel.short{width:44px}
-.rd .st small{display:block;font-weight:500;color:var(--muted);font-size:12px}
+.rd .st:has(small){display:flex;flex-wrap:wrap}
+.rd .st small{display:block;flex-basis:100%;font-weight:500;color:var(--muted);font-size:12px}   /* a note sits under the status word, not squeezed beside it */
 .rd .st{align-items:flex-start}
 .rd .st i{margin-top:6px;flex:none}
 .rd .blocked-note{display:flex;gap:6px;align-items:center;width:100%;font-size:12.5px;color:var(--muted)}

@@ -103,6 +103,9 @@ test('a file another member is still uploading shows as Reading with their name,
   await expect(row).toContainText('Added by Priya.pdf');
   await expect(row).toContainText('Reading');
   await expect(row).toContainText('Being added by Priya Shah');
+  const note = await row.locator('.st small').boundingBox(), label = await row.locator('.st').boundingBox();
+  expect(note!.width).toBeGreaterThan(100);   // the whole status column, not a 34px sliver                                // the note sits under the word Reading, not squeezed beside it
+  expect(note!.y).toBeGreaterThanOrEqual(label!.y + 10);
   await expect(row.locator('[data-org-open]')).toBeDisabled();            // not ready: it cannot be opened or selected yet
   await expect(row.locator('[data-select]')).toBeDisabled();
   api.orgs[0].uploading = [];

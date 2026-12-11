@@ -8,10 +8,10 @@ import {liveApi, userMsg, citelyMsg, DEFAULT_PAGES} from './live-mock';
 const q1 = userMsg(1, 'u-asha', 'Has anyone read chapter 4? The entropy part is hard.');
 const SEED = [q1, userMsg(2, 'u1', 'Yes, the second law part.'), citelyMsg(3, userMsg(2, 'u1', 'x'), 'Entropy never decreases in an isolated system.')];
 
-async function openDesk(page: Page, role: Role = 'owner') {
+async function openDesk(page: Page, role: Role = 'owner', extra: typeof SEED = []) {
   await mockApi(page);
   await orgApi(page, {orgs: [studyGroup(role)]});
-  const live = await liveApi(page, {role, messages: role === 'reader' ? [] : structuredClone(SEED), pages: DEFAULT_PAGES()});
+  const live = await liveApi(page, {role, messages: role === 'reader' ? [] : structuredClone([...SEED, ...extra]), pages: DEFAULT_PAGES()});
   await page.goto('studio.html?space=org&org=org-sg');
   await page.locator('[data-org-open="od1"]').first().click();
   await expect(page.locator('.conn')).toHaveAttribute('data-state', 'live');
@@ -22,6 +22,21 @@ const replyTo = (page: Page, id: string) => bubble(page, id).getByRole('button',
 
 test.describe('replying in an organization chat', () => {
   test.beforeEach(async ({page}) => { await signedIn(page); });
+
+  test('a reply to a formatted answer quotes plain words: no asterisks, brackets or hashes, in the bar and in the sent quote', async ({page}) => {
+    const formatted = citelyMsg(4, userMsg(2, 'u1', 'x'), '**Direct answer:** The fleet has `14` tugboats [1][2].\n\n## Explanation\n- The oldest is the *Marguerite* [2].');
+    await openDesk(page, 'owner', [formatted]);
+    await bubble(page, formatted.id).hover();
+    await replyTo(page, formatted.id).click();
+    const bar = page.locator('.reply-bar');
+    await expect(bar).toContainText('Direct answer: The fleet has 14 tugboats');
+    await expect(bar).not.toContainText(/[*`#\[\]]/);
+    await page.locator('#msg').fill('Thanks.');
+    await page.locator('#msg').press('Enter');
+    const quote = page.locator('#msgs .m.own').last().locator('.quote');
+    await expect(quote).toContainText('Direct answer: The fleet has 14 tugboats');
+    await expect(quote).not.toContainText(/[*`#\[\]]/);
+  });
 
   test('Reply quotes the message above the box, sends the quote with the message, and the sent reply shows what it answers', async ({page}) => {
     const live = await openDesk(page);
