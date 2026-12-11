@@ -19,7 +19,7 @@ from tests.test_org_routes import RouteBase
 ASK = "@citely Make a table of all invoices and give the total"
 
 
-class OrgCalculations(RouteBase):
+class OrgBase(RouteBase):
     def setUp(self):
         super().setUp()
         self.org = self.make_org()
@@ -51,6 +51,8 @@ class OrgCalculations(RouteBase):
         return owner_rows("SELECT workspace_id, user_id, state, reserved_credits, charged_credits FROM ledger_entries "
                           "WHERE feature = 'question' AND workspace_id = ? ORDER BY created_at", (self.org,))
 
+
+class OrgCalculations(OrgBase):
     def test_a_calculation_reads_every_page_and_is_answered_in_the_chat(self):
         self.room()
         self.assertEqual(self.send(self.editor, "calc-0001", ASK).status_code, 201)
@@ -130,3 +132,47 @@ class OrgCalculations(RouteBase):
         self.join(self.org, reader, "reader")
         self.assertEqual(self.send(reader, "calc-0011", ASK).status_code, 404)
         self.assertEqual(self.ledger(), [])
+
+
+class EverySliceReachesTheSharedChat(OrgBase):
+    """The later slices of the calculation plan run through the same pipeline, so an organization's @citely does them too: one case per
+    family, each answered as a shared message, charged as a run, and writing no private turn."""
+    FIELDS = [{"name": "invoice_number", "label": "Invoice", "type": "text"}, {"name": "vendor", "label": "Vendor", "type": "text"},
+              {"name": "total", "label": "Total", "type": "money"}]
+    CASES = (
+        ("statistics", "What is the median of all invoice totals?", {"op": "median", "field": "total"}, "INR 2,000.00"),
+        ("financial", "What is the total of all invoices with 18% tax added?", {"op": "add_tax", "field": "total", "rate": 18}, "INR 7,080.00"),
+        ("interest", "Calculate the compound interest on the total of all invoices at 10% for 2 years",
+         {"op": "compound_interest", "field": "total", "rate": 10, "term": 2, "unit": "years"}, "INR 1,260.00"),
+        ("probability", "What is the probability that an invoice is from Lucerne Office Services?",
+         {"op": "probability", "event": {"field": "vendor", "equals": "Lucerne Office Services"}}, "100.00%"),
+        ("estimation", "What would all the invoices total if costs rise by 10%?", {"op": "what_if", "field": "total", "change": 10}, "INR 6,600.00"),
+    )
+
+    def ask_with(self, question, operation):
+        plan = {"record_type": "invoice", "key_fields": ["invoice_number"], "fields": self.FIELDS, "operations": [operation], "filters": []}
+        self.chat_model = MeteredChat(plan)
+        app.state.rag_service = service_with({self.doc: invoices(3)}, self.chat_model)
+        self.room()
+        self.assertEqual(self.send(self.editor, f"slice-{abs(hash(question)) % 10**8:08d}", "@citely " + question).status_code, 201)
+        return self.replies()[-1]
+
+    def test_each_family_is_answered_in_the_shared_chat(self):
+        for family, question, operation, expected in self.CASES:
+            with self.subTest(family=family):
+                reply = self.ask_with(question, operation)
+                self.assertFalse(reply.get("error_code"), reply["body"])
+                self.assertIn(expected, reply["body"])
+        self.assertEqual(owner_rows("SELECT COUNT(*) FROM chat_turns WHERE tenant_id = ?", (self.org,)), [(0,)])
+        self.assertEqual(len(self.ledger()), len(self.CASES))
+
+    def test_a_calculation_of_numbers_alone_reads_no_page_in_the_shared_chat_either(self):
+        reply = self.ask_with("What is (120 * 1.18) / 4?", {"op": "expression", "expression": "(120 * 1.18) / 4"})
+        self.assertIn("**35.4**", reply["body"])
+        self.assertIn("No pages were read", reply["body"])
+        self.assertEqual(len(self.chat_model.calls), 1)
+
+    def test_a_missing_number_is_asked_for_in_the_chat_and_nothing_is_guessed(self):
+        reply = self.ask_with("What is the total of all invoices with tax added?", {"op": "add_tax", "field": "total", "rate": 18})
+        self.assertIn("I need a number from you", reply["body"])
+        self.assertNotIn("7,080", reply["body"])

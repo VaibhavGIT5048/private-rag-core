@@ -115,7 +115,7 @@ _A_RECORD = re.compile(r"\b(?:an?|any|one|each|every|the)\s+(?:invoice|receipt|b
 _ARITHMETIC = re.compile(r"\d\s*[+*^×÷x]\s*\d|\d\s+[-/]\s+\d|\)\s*[-+*/^]\s*[\d(]|\b(?:square|cube)\s+root\b|\bsqrt\b|\b(?:squared|cubed)\b|\bto\s+the\s+power\b", re.I)
 _LOOKUP_PHRASE = re.compile(r"\b(according\s+to|stated\s+in|described\s+in|in\s+section|on\s+page|in\s+this\s+(?:guide|document|paper))\b", re.I)
 _ARITHMETIC_ASK = re.compile(r"\b(calculate|compute|work\s+out|evaluate|solve|what\s+is|what's|how\s+much\s+is|what\s+would)\b", re.I)
-_CONVERSION = re.compile(r"\b(\d[\d,]*(?:\.\d+)?)\s*([A-Za-z]+)\s+(?:to|in|into|as)\s+([A-Za-z]+)\b", re.I)
+_CONVERSION = re.compile(r"\b(?<![\d,.])(\d[\d,]{0,40}(?:\.\d{1,18})?)\s*([A-Za-z]+)\s+(?:to|in|into|as)\s+([A-Za-z]+)\b", re.I)
 
 
 def _asks_for_arithmetic_or_units(text: str) -> bool:

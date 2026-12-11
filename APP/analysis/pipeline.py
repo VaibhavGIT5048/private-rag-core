@@ -256,14 +256,14 @@ def _json(raw: str):
         return None
 
 
-_PERCENT_WRITTEN = re.compile(r"(\d+(?:\.\d+)?)\s*(?:%|percent\b|per\s?cent\b)", re.I)     # a rate the person wrote, never one the model chose
+_PERCENT_WRITTEN = re.compile(r"(?<![\d.])(\d{1,18}(?:\.\d{1,18})?)\s*(?:%|percent\b|per\s?cent\b)", re.I)     # a rate the person wrote, never one the model chose
 _POPULATION = re.compile(r"\bpopulation\b", re.I)
 # "the 90th percentile", "90 percentile", "percentile 90", "p90": the number the person wrote, never one the model chose.
-_PERCENTILE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:st|nd|rd|th)?\s*(?:percentile|quantile)|(?:percentile|quantile)\s*(?:of\s*)?(\d+(?:\.\d+)?)|\bp(\d{1,3})\b", re.I)
+_PERCENTILE = re.compile(r"(?<![\d.])(\d{1,18}(?:\.\d{1,18})?)\s*(?:st|nd|rd|th)?\s*(?:percentile|quantile)|(?:percentile|quantile)\s*(?:of\s*)?(?<![\d.])(\d{1,18}(?:\.\d{1,18})?)|\bp(\d{1,3})\b", re.I)
 
 
-_TERM_WRITTEN = re.compile(r"(\d+(?:\.\d+)?)\s*-?\s*(year|yr|month)s?\b", re.I)
-_NUMBER_WRITTEN = re.compile(r"\d[\d,]*(?:\.\d+)?")
+_TERM_WRITTEN = re.compile(r"(?<![\d.])(\d{1,18}(?:\.\d{1,18})?)\s*-?\s*(year|yr|month)s?\b", re.I)
+_NUMBER_WRITTEN = re.compile(r"(?<![\d,.])\d[\d,]{0,40}(?:\.\d{1,18})?")
 _COMPOUNDING = (("half-yearly", r"half[- ]?year|semi[- ]?annual|twice a year|six[- ]monthly"), ("quarterly", r"quarter"), ("monthly", r"month(?:ly)?\b(?!s)|per month|a month|every month"),
                 ("weekly", r"week"), ("daily", r"daily|per day|a day"), ("yearly", r"annual|yearly|per year|a year|per annum|p\.a\."))
 _DEFAULT_FREQUENCY = {"simple_interest": "yearly", "compound_interest": "yearly", "loan_payment": "monthly", "present_value": "yearly"}
@@ -277,10 +277,10 @@ def _frequency(question: str, kind: str) -> tuple[str, bool]:
     return _DEFAULT_FREQUENCY[kind], False
 
 
-_SIGNED_PERCENT = re.compile(r"([-−–]|minus\s+)?\s*(\d+(?:\.\d+)?)\s*(?:%|percent\b|per\s?cent\b)", re.I)
+_SIGNED_PERCENT = re.compile(r"([-−–]|minus\s+)?\s*(?<![\d.])(\d{1,18}(?:\.\d{1,18})?)\s*(?:%|percent\b|per\s?cent\b)", re.I)
 _UP = re.compile(r"\b(ris(?:e|es|ing)|rose|increas\w+|grow\w*|up|higher|more|raise[sd]?|add(?:ed)?|gain\w*|goes\s+up)\b", re.I)
 _DOWN = re.compile(r"\b(fall\w*|fell|drop\w*|decreas\w+|cut|reduc\w+|lower\w*|less|down|fewer|shrink\w*|lose|loss)\b", re.I)
-_AHEAD = re.compile(r"\bnext\s+(\d+)\s+months?\b|\b(\d+)\s+months?\s+(?:ahead|from\s+now|out|on|after)\b|\b(next|following|coming)\s+month\b", re.I)
+_AHEAD = re.compile(r"\bnext\s+(\d{1,3})\s+months?\b|(?<![\d.])(\d{1,3})\s+months?\s+(?:ahead|from\s+now|out|on|after)\b|\b(next|following|coming)\s+month\b", re.I)
 
 
 def _written_numbers(question: str) -> set:
