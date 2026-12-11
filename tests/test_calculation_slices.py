@@ -494,3 +494,130 @@ class ProbabilityPlansAndWords(unittest.TestCase):
         self.assertIn("**100.00%** (3 of 3 records)", result.answer)
         self.assertIn("not a prediction", result.answer)
         self.assertIn("only 3 records: a small sample", result.answer)
+
+
+def _months(*pairs):
+    """One invoice per (amount, date)."""
+    return _ledger([("Acme", "INR 1.00", "INR 0.00", f"INR {amount}", when) for amount, when in pairs])
+
+
+class WhatIfAndScenarios(unittest.TestCase):
+    def test_a_stated_rise_or_fall_applied_to_the_total(self):
+        # 100.00 + 200.00 = 300.00. Up 10%: 300 × 1.10 = 330.00 (+30.00). Down 20%: 300 × 0.80 = 240.00 (−60.00).
+        records, pages = _totals("100.00", "200.00")
+        up = _one(engine.compute(records, _plan({"op": "what_if", "field": "total", "change": 10}), pages), "what_if")
+        self.assertEqual((up["value"], up["base_value"], up["difference"], up["change"]), ("330.00", "300.00", "30.00", 10))
+        down = _one(engine.compute(records, _plan({"op": "what_if", "field": "total", "change": -20}), pages), "what_if")
+        self.assertEqual((down["value"], down["difference"]), ("240.00", "-60.00"))
+
+    def test_low_base_and_high_scenarios_from_stated_rates(self):
+        # base total 1000.00 grown by 2%, 5% and 8%: 1020.00, 1050.00, 1080.00, named low, base, high by their rates
+        records, pages = _totals("400.00", "600.00")
+        made = _one(engine.compute(records, _plan({"op": "scenarios", "field": "total", "growth": [8, 2, 5]}), pages), "scenarios")
+        self.assertEqual([(s["name"], s["rate"], s["value"]) for s in made["scenarios"]], [("low", 2, "1020.00"), ("base", 5, "1050.00"), ("high", 8, "1080.00")])
+        self.assertEqual(made["base_value"], "1000.00")
+        two = _one(engine.compute(records, _plan({"op": "scenarios", "field": "total", "growth": [-10, 10]}), pages), "scenarios")
+        self.assertEqual([(s["name"], s["value"]) for s in two["scenarios"]], [("low", "900.00"), ("high", "1100.00")])
+
+    def test_the_plan_is_checked(self):
+        records, pages = _totals("100.00")
+        for op in ({"op": "what_if", "field": "total"}, {"op": "what_if", "field": "total", "change": 1001}, {"op": "what_if", "field": "total", "change": -101},
+                   {"op": "what_if", "field": "total", "change": "up"}, {"op": "scenarios", "field": "total", "growth": []},
+                   {"op": "scenarios", "field": "total", "growth": [1, 2, 3, 4, 5, 6]}, {"op": "scenarios", "field": "total", "growth": ["x"]},
+                   {"op": "scenarios", "field": "total", "growth": [1001]}):
+            with self.subTest(op=op), self.assertRaises(engine.PlanError):
+                engine.compute(records, _plan(op), pages)
+
+
+class Trend(unittest.TestCase):
+    def forecast(self, pairs, ahead=1):
+        records, pages = _months(*pairs)
+        result = engine.compute(records, _plan({"op": "trend", "field": "total", "by": "date", "ahead": ahead}), pages)
+        return result, next((c for c in result["computations"] if c["op"] == "trend"), None)
+
+    def test_a_straight_line_through_the_monthly_totals_carried_one_month_on(self):
+        # 100, 200, 300 in Jan, Feb, Mar: slope 100 a month, so April is 400.00
+        result, made = self.forecast([("100.00", "05 Jan 2026"), ("200.00", "05 Feb 2026"), ("300.00", "05 Mar 2026")])
+        self.assertEqual((made["value"], made["next_period"], made["points"]), ("400.00", "2026-04", 3))
+        self.assertEqual((made["first_period"], made["last_period"]), ("2026-01", "2026-03"))
+
+    def test_least_squares_over_uneven_months(self):
+        # 100, 150, 250, 300 at x = 0..3: slope (4 × 1550 − 6 × 800) / (4 × 14 − 36) = 70, intercept (800 − 420) / 4 = 95; May (x = 4) = 375.00
+        _, made = self.forecast([("100.00", "05 Jan 2026"), ("150.00", "05 Feb 2026"), ("250.00", "05 Mar 2026"), ("300.00", "05 Apr 2026")])
+        self.assertEqual(made["value"], "375.00")
+
+    def test_a_missing_month_is_a_gap_in_the_line_not_a_zero(self):
+        # Jan 100, Mar 300, Apr 400 at x = 0, 2, 3: slope 100, intercept 100; May (x = 4) = 500.00
+        _, made = self.forecast([("100.00", "05 Jan 2026"), ("300.00", "05 Mar 2026"), ("400.00", "05 Apr 2026")])
+        self.assertEqual(made["value"], "500.00")
+
+    def test_several_months_ahead_and_several_invoices_in_one_month(self):
+        # Jan 60 + 40 = 100, Feb 200, Mar 300 at x = 0, 1, 2: intercept 100, slope 100. Three months after March is June, x = 5: 100 + 100 × 5 = 600.00
+        _, made = self.forecast([("60.00", "05 Jan 2026"), ("40.00", "20 Jan 2026"), ("200.00", "05 Feb 2026"), ("300.00", "05 Mar 2026")], ahead=3)
+        self.assertEqual((made["value"], made["next_period"]), ("600.00", "2026-06"))     # intercept 100, slope 100, x = 2 + 3 = 5
+
+    def test_fewer_than_three_months_is_a_warning_not_a_forecast(self):
+        result, made = self.forecast([("100.00", "05 Jan 2026"), ("200.00", "05 Feb 2026")])
+        self.assertIsNone(made)
+        self.assertIn("too_few_periods", [w["code"] for w in result["warnings"]])
+
+    def test_a_record_with_no_readable_date_is_left_out(self):
+        records, pages = _months(("100.00", "05 Jan 2026"), ("200.00", "05 Feb 2026"), ("300.00", "05 Mar 2026"), ("900.00", "sometime"))
+        result = engine.compute(records, _plan({"op": "trend", "field": "total", "by": "date", "ahead": 1}), pages)
+        self.assertEqual(_one(result, "trend")["value"], "400.00")
+        self.assertTrue(result["partial"])
+
+    def test_the_plan_is_checked(self):
+        records, pages = _months(("100.00", "05 Jan 2026"), ("200.00", "05 Feb 2026"), ("300.00", "05 Mar 2026"))
+        for op in ({"op": "trend", "field": "total", "ahead": 1}, {"op": "trend", "field": "total", "by": "total", "ahead": 1},
+                   {"op": "trend", "field": "total", "by": "date", "ahead": 0}, {"op": "trend", "field": "total", "by": "date", "ahead": 25},
+                   {"op": "trend", "field": "total", "by": "date", "ahead": 1.5}, {"op": "trend", "field": "total", "by": "date", "ahead": "next"}):
+            with self.subTest(op=op), self.assertRaises(engine.PlanError):
+                engine.compute(records, _plan(op), pages)
+
+
+class EstimationPlansAndWords(unittest.TestCase):
+    def plan(self, question, **op):
+        import json
+        return pipeline._clean_plan(json.dumps({"record_type": "invoice", "fields": [{"name": "date", "type": "date"}, {"name": "total", "type": "money"}],
+                                                "key_fields": [], "operations": [{"field": "total", **op}]}), question)["operations"][0]
+
+    def test_a_what_if_change_is_the_persons_number_and_the_direction_is_their_words(self):
+        self.assertEqual(self.plan("What would all the invoices total if costs rise by 10%?", op="what_if", change=10)["change"], Decimal(10))
+        self.assertEqual(self.plan("What would all the invoices total if costs fall by 10%?", op="what_if", change=10)["change"], Decimal(-10))
+        self.assertEqual(self.plan("What would all the invoices total at -5%?", op="what_if", change=5)["change"], Decimal(-5))
+        for question, change, kind in (("What would all the invoices total if costs rise?", 10, "number"), ("What would all the invoices total if costs rise by 10%?", 12, "number"),
+                                       ("What would all the invoices total with a 10% change?", 10, "direction")):
+            with self.subTest(question=question), self.assertRaises(engine.NeedsNumber):
+                self.plan(question, op="what_if", change=change)
+
+    def test_scenario_percentages_must_all_be_written(self):
+        got = self.plan("Low, base and high estimate of all the invoices if they grow 2%, 5% or 8%", op="scenarios", growth=[2, 5, 8])
+        self.assertEqual(got["growth"], [Decimal(2), Decimal(5), Decimal(8)])
+        with self.assertRaises(engine.NeedsNumber):
+            self.plan("Low, base and high estimate of all the invoices if they grow 2%, 5% or 8%", op="scenarios", growth=[2, 5, 9])
+
+    def test_how_far_ahead_comes_from_the_question(self):
+        self.assertEqual(self.plan("Forecast next month's invoice total", op="trend", by="date", ahead=1)["ahead"], 1)
+        self.assertEqual(self.plan("Forecast the invoice totals for the next 3 months", op="trend", by="date", ahead=3)["ahead"], 3)
+        for question, ahead in (("Forecast the invoice totals", 1), ("Forecast the invoice totals for the next 3 months", 6), ("Forecast next month", "1")):
+            with self.subTest(question=question, ahead=ahead), self.assertRaises(engine.NeedsNumber):
+                self.plan(question, op="trend", by="date", ahead=ahead)
+        with self.assertRaises(engine.PlanError):
+            self.plan("Forecast next month", op="trend", by="total", ahead=1)
+
+    def test_estimation_words_with_records_read_every_page_and_a_lookup_does_not(self):
+        for q in ("Forecast next month's total from all the invoices", "What would all the invoices total if costs rise by 10%?",
+                  "Give low, base and high scenarios for the invoices if they grow 2%, 5% or 8%", "Extrapolate the monthly invoice totals to the next 3 months"):
+            with self.subTest(q=q):
+                self.assertTrue(router.is_calculation(q), q)
+        for q in ("What is the forecast in the report?", "What does the contract say about the projected costs?", "Explain what a trend line is",
+                  "Which scenarios are described in section 4?", "What is the estimate on invoice INV-9?"):
+            with self.subTest(q=q):
+                self.assertFalse(router.is_calculation(q), q)
+
+    def test_the_answer_marks_an_estimate_as_one(self):
+        # the three invoices total 6,000.00; 10% more is 6,600.00
+        result = _ask("What would all the invoices total if costs rise by 10%?", [{"op": "what_if", "field": "total", "change": 10}])
+        self.assertIn("Estimate if Total were 10% higher: **INR 6,600.00**", result.answer)
+        self.assertIn("INR 6,000.00 read from the file", result.answer)

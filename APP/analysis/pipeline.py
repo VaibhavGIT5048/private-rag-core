@@ -163,6 +163,12 @@ def _clean_plan(raw: str, question: str, sections: tuple = ()) -> dict:
             entry["weight"] = op["weight"]
         if op["op"] in engine.INTEREST_OPERATIONS:
             entry.update(_interest_inputs(op, question, clean))
+        if op["op"] in ("what_if", "scenarios"):
+            entry.update(_estimate_inputs(op, question))
+        if op["op"] == "trend":
+            if _name(op.get("by")) not in clean or clean[op["by"]]["type"] != "date" or op["by"] == op["field"]:
+                raise engine.PlanError("A trend needs a date field to group the figures by month.")
+            entry["by"], entry["ahead"] = op["by"], _months_ahead(op, question)
         if op["op"] == "probability":
             entry["event"] = _clean_rule(op.get("event"), clean)
             if op.get("given") is not None:
@@ -267,6 +273,43 @@ def _frequency(question: str, kind: str) -> tuple[str, bool]:
     return _DEFAULT_FREQUENCY[kind], False
 
 
+_SIGNED_PERCENT = re.compile(r"([-−–]|minus\s+)?\s*(\d+(?:\.\d+)?)\s*(?:%|percent\b|per\s?cent\b)", re.I)
+_UP = re.compile(r"\b(ris(?:e|es|ing)|rose|increas\w+|grow\w*|up|higher|more|raise[sd]?|add(?:ed)?|gain\w*|goes\s+up)\b", re.I)
+_DOWN = re.compile(r"\b(fall\w*|fell|drop\w*|decreas\w+|cut|reduc\w+|lower\w*|less|down|fewer|shrink\w*|lose|loss)\b", re.I)
+_AHEAD = re.compile(r"\bnext\s+(\d+)\s+months?\b|\b(\d+)\s+months?\s+(?:ahead|from\s+now|out|on|after)\b|\b(next|following|coming)\s+month\b", re.I)
+
+
+def _estimate_inputs(op: dict, question: str) -> dict:
+    """A what-if change or the scenario percentages: numbers the person wrote, with their direction (a minus sign, or "rises" / "falls")."""
+    written = [(m[1] is not None, Decimal(m[2])) for m in _SIGNED_PERCENT.finditer(question)]
+    if op["op"] == "scenarios":
+        allowed = {value for _, value in written} | {-value for negative, value in written if negative}
+        growth = op.get("growth")
+        if not isinstance(growth, list) or not growth or any(engine._bounded(g, 1000, low=-100) not in allowed for g in growth):
+            raise engine.NeedsNumber("Scenarios have to use percentages written in your question, such as 2%, 5% and 8%")
+        return {"growth": [engine._bounded(g, 1000, low=-100) for g in growth]}
+    change = engine._bounded(op.get("change"), 1000, low=-100)
+    magnitudes = {value for _, value in written}
+    if change is None or abs(change) not in magnitudes:
+        raise engine.NeedsNumber("A change has to be a percentage written in your question, such as 10%")
+    negative = any(neg for neg, value in written if value == abs(change))
+    up, down = bool(_UP.search(question)), bool(_DOWN.search(question))
+    if not negative and up == down:
+        raise engine.NeedsNumber("Say whether it goes up or down, for example “if costs rise by 10%”")
+    return {"change": -abs(change) if negative or (down and not up) else abs(change)}
+
+
+def _months_ahead(op: dict, question: str) -> int:
+    """How many months to look ahead: written in the question ("next month", "the next 3 months"), never chosen by the model."""
+    asked = set()
+    for m in _AHEAD.finditer(question):
+        asked.add(1 if m[3] else int(m[1] or m[2]))
+    ahead = op.get("ahead")
+    if type(ahead) is not int or ahead not in asked or not 1 <= ahead <= engine.MAX_MONTHS_AHEAD:
+        raise engine.NeedsNumber("Say how far ahead, for example “next month” or “the next 3 months”")
+    return ahead
+
+
 def _interest_inputs(op: dict, question: str, clean: dict) -> dict:
     """The rate and the term are numbers the person wrote, the compounding comes from their words, and the amount is a figure in the
     document or a number they wrote. Nothing here is taken from the model's own numbers."""
@@ -299,15 +342,15 @@ def _plan_messages(question: str, sections: tuple = ()) -> list[dict]:
     return [
         {"role": "system", "content": "You plan a calculation over records in a document. Reply with one JSON object and nothing else: "
             '{"record_type": str, "fields": [{"name": snake_case, "label": str, "type": "money"|"number"|"date"|"text"}], "key_fields": [names that identify one record], '
-            '"operations": [{"op": "sum"|"count"|"average"|"min"|"max"|"compare"|"share"|"ratio"|"change"|"median"|"variance"|"stdev"|"quantile"|"weighted_average"|"add_tax"|"remove_tax"|"discount"|"margin"|"markup"|"simple_interest"|"compound_interest"|"loan_payment"|"present_value"|"probability"|"expected_value", "field": money or number field (not for count), "group_by": field or null (required for compare and share: what is compared, such as vendor or invoice_number; a share with no field counts records, as in what percent of the invoices are from each vendor), "convert_to": currency code or null, '
+            '"operations": [{"op": "sum"|"count"|"average"|"min"|"max"|"compare"|"share"|"ratio"|"change"|"median"|"variance"|"stdev"|"quantile"|"weighted_average"|"add_tax"|"remove_tax"|"discount"|"margin"|"markup"|"simple_interest"|"compound_interest"|"loan_payment"|"present_value"|"probability"|"expected_value"|"what_if"|"scenarios"|"trend", "field": money or number field (not for count), "group_by": field or null (required for compare and share: what is compared, such as vendor or invoice_number; a share with no field counts records, as in what percent of the invoices are from each vendor), "convert_to": currency code or null, '
             '"of": for ratio only, the money or number field the field is divided by (tax as a percentage of subtotal: field tax, of subtotal), '
             '"weight": for weighted_average only, the number field each value is weighted by (average price weighted by quantity: field price, weight quantity), "p": for quantile only, the percentile number written in the question (the 90th percentile: 90), '
-            '"rate": for add_tax, remove_tax and discount, the percentage written in the question (18% GST: 18), "cost": for margin and markup, the field that holds the cost (the field is the price), "rate": also for simple_interest, compound_interest, loan_payment and present_value (the annual percentage written in the question), "term": a number of years or months written in the question and "unit": "years" or "months", "event" and "given": for probability only, two filters (the event to count, and optionally the records it is counted among: the probability that an invoice is from Acme given it is from October), "weight": also for expected_value, the number field that holds the probability of each outcome (the field holds the value of the outcome), "principal": the amount if the question writes one (otherwise name the money field that holds it in "field"), '
+            '"rate": for add_tax, remove_tax and discount, the percentage written in the question (18% GST: 18), "cost": for margin and markup, the field that holds the cost (the field is the price), "rate": also for simple_interest, compound_interest, loan_payment and present_value (the annual percentage written in the question), "term": a number of years or months written in the question and "unit": "years" or "months", "event" and "given": for probability only, two filters (the event to count, and optionally the records it is counted among: the probability that an invoice is from Acme given it is from October), "weight": also for expected_value, the number field that holds the probability of each outcome (the field holds the value of the outcome), "change": for what_if only, the percentage written in the question (if costs rise by 10%: 10), "growth": for scenarios only, the percentages written in the question as a list (2%, 5% and 8%: [2, 5, 8]), "by" and "ahead": for trend only, the date field to group by month and the number of months ahead written in the question (next month: 1), "principal": the amount if the question writes one (otherwise name the money field that holds it in "field"), '
             '"base" and "compare": for change only, two filters choosing the records to start from and the records to compare with them (October to November: base {"field": "date", "from": ..., "to": ...}, compare the same for November)}], '
             '"filters": [{"field": name, "equals": text} or {"field": date field, "from": "YYYY-MM-DD", "to": "YYYY-MM-DD"}]}. '
             "For invoices use fields such as invoice_number, vendor, date, currency, subtotal, tax, total, with key_fields [invoice_number, vendor]. "
             "Use filters only if the question asks for them. If it asks for a list or table with no sum, use count. "
-            "Use add_tax to add a tax rate to amounts, remove_tax to take it out of amounts that include it, discount to take a discount off; margin is profit over the price, markup is profit over the cost. Use probability for how often something happened among the records (probability, chance, odds), expected_value for the probability-weighted sum of outcomes in a table. Use simple_interest or compound_interest for the interest on an amount, loan_payment for the instalment that repays it, present_value for what a future amount is worth now. Use median for the middle value, variance or stdev (standard deviation) for spread, quantile for a percentile, weighted_average when each value counts by a quantity. "
+            "Use add_tax to add a tax rate to amounts, remove_tax to take it out of amounts that include it, discount to take a discount off; margin is profit over the price, markup is profit over the cost. Use what_if for a stated rise or fall applied to a total, scenarios for low, base and high cases from stated percentages, trend for a forecast of the next months from the monthly totals. Use probability for how often something happened among the records (probability, chance, odds), expected_value for the probability-weighted sum of outcomes in a table. Use simple_interest or compound_interest for the interest on an amount, loan_payment for the instalment that repays it, present_value for what a future amount is worth now. Use median for the middle value, variance or stdev (standard deviation) for spread, quantile for a percentile, weighted_average when each value counts by a quantity. "
             "For each group's percentage of the whole use share; for one field as a percentage of another use ratio; for a percentage rise or fall between two periods or groups use change. "
             '"section": one of the listed section titles exactly, only if the question asks for that part of the document; otherwise null.'},
         {"role": "user", "content": f"PLAN REQUEST\nQuestion: {question}" + (f"\nSections: {'; '.join(sections)}" if sections else "")}]
@@ -506,6 +549,18 @@ def _amount(value: str, currency: str | None) -> str:
     return f"{sign}{whole}{dot}{fraction}"
 
 
+def _estimate_lines(c: dict, name: str, amount) -> list[str]:
+    """An estimate, written as one: what it is built on is beside it, and it is kept apart from totals read from the file."""
+    if c["op"] == "what_if":
+        way = f"{abs(c['change'])}% {'higher' if c['change'] >= 0 else 'lower'}"
+        return [f"- Estimate if {name} were {way}: **{amount(c['value'])}** ({amount(c['difference'])} against {amount(c['base_value'])} read from the file)"]
+    if c["op"] == "scenarios":
+        return [f"- Scenarios for {name}, from {amount(c['base_value'])} read from the file (estimates, not totals in the file):"] + \
+               [f"  - {s['name']} ({s['rate']:+}%): **{amount(s['value'])}**" for s in c["scenarios"]]
+    return [f"- Estimate of {name} for {c['next_period']}: **{amount(c['value'])}** (a straight line through {c['points']} monthly totals, "
+            f"{c['first_period']} to {c['last_period']}, {c['slope']} a month; an extrapolation of the records read, not a total in the file)"]
+
+
 def _probability_lines(c: dict) -> list[str]:
     """An observed frequency, said as one: a count of the records read, with a note when there are few of them."""
     kind = "Conditional probability" if c["conditional"] else "Probability"
@@ -640,6 +695,9 @@ def _present(plan: dict, result: dict, numbered: dict, many_files: bool, span) -
             continue
         if c["op"] == "probability":
             lines += _probability_lines(c)
+            continue
+        if c["op"] in ("what_if", "scenarios", "trend"):
+            lines += _estimate_lines(c, name, amount)
             continue
         if c["op"] == "expected_value":
             lines.append(f"- Expected value of {name}: **{amount(c['value'])}** (each outcome times its probability, added up)")

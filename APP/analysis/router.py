@@ -101,6 +101,9 @@ _TERM = re.compile(r"\d\s*-?\s*(?:years?|yrs?|months?)\b", re.I)
 _ASKS_TO_COMPUTE = re.compile(r"\b(calculate|compute|work\s+out|what\s+(?:would|will)|how\s+much\s+(?:would|will|is|are)|what\s+is\s+the)\b", re.I)
 
 
+# Estimates (a what-if, scenarios, a forecast) are worked out from the records read, so they need records, and a lookup of the word
+# ("what is the forecast in the report?") is not one.
+_ESTIMATE = re.compile(r"\b(forecast\w*|project(?:ion|ed)?s?|extrapolat\w+|trend|scenarios?|what[- ]?if|estimate[sd]?|predict\w*)\b|\bif\b.{0,60}\d\s*(?:%|percent)", re.I)
 # Probability and expected value are worked out from the records read: the words need a record to count.
 _PROBABILITY = re.compile(r"\b(probabilit(?:y|ies)|chances?|likelihood|odds|expected\s+value)\b", re.I)
 _A_RECORD = re.compile(r"\b(?:an?|any|one|each|every|the)\s+(?:invoice|receipt|bill|payment|transaction|order|expense|record|entry|claim|purchase)s?\b|"
@@ -111,6 +114,9 @@ def is_calculation(question: str) -> bool:
     text = normal(question)
     if _NOT_RECORDS.search(text):
         return False
+    if _ESTIMATE.search(text) and _A_RECORD.search(text) and not _ONE_RECORD.search(text) \
+            and not re.search(r"\b(according\s+to|stated\s+in|described\s+in|in\s+section|does\s+the\s+(?:report|contract|agreement)|what\s+is\s+the\s+(?:forecast|projection|estimate))\b", text, re.I):
+        return True
     if _PROBABILITY.search(text) and _A_RECORD.search(text) and not _ONE_RECORD.search(text) \
             and not re.search(r"\b(according\s+to|stated\s+in|described\s+in|in\s+section|the\s+(?:contract|agreement|policy)\s+say)\b", text, re.I):
         return True

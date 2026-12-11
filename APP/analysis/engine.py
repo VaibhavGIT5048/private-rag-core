@@ -19,7 +19,9 @@ MAX_RECORDS = 2000
 MAX_DIGITS = 24
 OPERATIONS = ("sum", "count", "average", "min", "max", "compare", "share", "ratio", "change",
               "median", "variance", "stdev", "quantile", "weighted_average", "add_tax", "remove_tax", "discount", "margin", "markup",
-              "simple_interest", "compound_interest", "loan_payment", "present_value", "probability", "expected_value")
+              "simple_interest", "compound_interest", "loan_payment", "present_value", "probability", "expected_value",
+              "what_if", "scenarios", "trend")
+MAX_SCENARIOS, MAX_MONTHS_AHEAD, MIN_PERIODS_FOR_TREND = 3, 24, 3
 INTEREST_OPERATIONS = ("simple_interest", "compound_interest", "loan_payment", "present_value")
 MAX_TAX_RATE = 1000                     # a tax or duty rate in percent; a discount is at most 100
 BASES = ("sample", "population")       # what a variance or a deviation is of: the figures read are a sample, or all there is
@@ -196,6 +198,14 @@ def _check_plan(records: list, plan: dict) -> None:
             raise PlanError("A percentile is a number from 0 to 100.")
         if op["op"] in ("add_tax", "remove_tax", "discount") and _bounded(op.get("rate"), 100 if op["op"] == "discount" else MAX_TAX_RATE) is None:
             raise PlanError("A rate is a number in percent" + (" from 0 to 100." if op["op"] == "discount" else f" up to {MAX_TAX_RATE}."))
+        if op["op"] == "what_if" and _bounded(op.get("change"), 1000, low=-100) is None:
+            raise PlanError("A what-if change is a percentage from -100 to 1000.")
+        if op["op"] == "scenarios" and (not isinstance(op.get("growth"), list) or not 1 <= len(op["growth"]) <= MAX_SCENARIOS
+                                        or any(_bounded(r, 1000, low=-100) is None for r in op["growth"])):
+            raise PlanError(f"Scenarios take one to {MAX_SCENARIOS} percentages from -100 to 1000.")
+        if op["op"] == "trend" and (not isinstance(op.get("by"), str) or op["by"] == op["field"] or type(op.get("ahead")) is not int
+                                    or not 1 <= op["ahead"] <= MAX_MONTHS_AHEAD):
+            raise PlanError(f"A trend needs a date field and a number of months ahead from 1 to {MAX_MONTHS_AHEAD}.")
         if op["op"] in INTEREST_OPERATIONS:
             _check_interest(op)
         if op["op"] == "probability":
@@ -487,6 +497,9 @@ def _compute(records: list[dict], plan: dict, pages: dict[int, str], unread: dic
         if op["op"] == "probability":
             computations.extend(_probability(op, unique, leave_out, note))
             continue
+        if op["op"] == "trend":
+            computations.extend(_trend(field, op["by"], op["ahead"], unique, read, leave_out, note))
+            continue
         if op["op"] == "expected_value":
             computations.extend(_expected(field, op["weight"], unique, read, leave_out, note))
             continue
@@ -578,15 +591,15 @@ def _fields(op: dict) -> list[str]:
     return [f for f in (op.get("field"), second) if isinstance(f, str) and f]
 
 
-def _bounded(value, top: int) -> Decimal | None:
-    """A number from 0 to `top`, or None (a word, a boolean, NaN or anything out of range is not one)."""
+def _bounded(value, top: int, low: int = 0) -> Decimal | None:
+    """A number from `low` (0) to `top`, or None (a word, a boolean, NaN or anything out of range is not one)."""
     if isinstance(value, bool) or not isinstance(value, (int, float, Decimal, str)):
         return None
     try:
         number = Decimal(str(value))
     except InvalidOperation:
         return None
-    return number if number.is_finite() and 0 <= number <= top else None
+    return number if number.is_finite() and low <= number <= top else None
 
 
 def _percentile(p) -> Decimal | None:
@@ -744,6 +757,48 @@ def _interest(op: dict, rows: list[dict], read, note) -> list[dict]:
     return made
 
 
+def _trend(field: str, by: str, ahead: int, rows: list[dict], read, leave_out, note) -> list[dict]:
+    """A straight line (least squares) through the monthly totals of `field`, carried `ahead` months past the last month read. An
+    estimate from the records read, kept apart from the totals they state. A month with no record is a gap in the line, not a zero."""
+    months = defaultdict(lambda: defaultdict(Decimal))
+    inputs = defaultdict(list)
+    for row in rows:
+        found = read(row, field)
+        if found is None:
+            continue
+        stamp = row["fields"].get(by)
+        when = parse_date(stamp["raw"]) if stamp and stamp.get("_verified") else None
+        if when is None:
+            leave_out(row, by, "unreadable_date" if stamp else "missing")
+            continue
+        months[found[1]][when.year * 12 + when.month - 1] += found[0]["value"]
+        inputs[found[1]].append(found[0])
+    made = []
+    for currency in sorted(months, key=str):
+        series = sorted(months[currency].items())
+        if len(series) < MIN_PERIODS_FOR_TREND:
+            note("too_few_periods", f"A trend needs at least {MIN_PERIODS_FOR_TREND} different months; {len(series)} found.", field=field)
+            continue
+        first = series[0][0]
+        xs, ys = [Decimal(m - first) for m, _ in series], [v for _, v in series]
+        n = Decimal(len(series))
+        sx, sy = sum(xs), sum(ys)
+        sxy, sxx = sum(x * y for x, y in zip(xs, ys)), sum(x * x for x in xs)
+        slope = (n * sxy - sx * sy) / (n * sxx - sx * sx)
+        intercept = (sy - slope * sx) / n
+        last = series[-1][0]
+        target = Decimal(last - first + ahead)
+        value = _q(intercept + slope * target, 2)
+        period = lambda index: f"{index // 12:04d}-{index % 12 + 1:02d}"
+        made.append({"op": "trend", "field": field, "by": by, "currency": currency, "group": None, "value": str(value), "points": len(series),
+                     "first_period": period(first), "last_period": period(last), "next_period": period(last + ahead), "ahead": ahead,
+                     "slope": str(_q(slope, 2)), "series": [{"period": period(m), "value": str(v)} for m, v in series],
+                     "inputs": _as_text(inputs[currency]),
+                     "steps": [f"straight line through {len(series)} monthly totals, {period(first)} to {period(last)}: slope {_q(slope, 2)} a month, "
+                               f"intercept {_q(intercept, 2)}", f"{_q(intercept, 2)} + {_q(slope, 2)} × {target} = {value} for {period(last + ahead)}"]})
+    return made
+
+
 def _probability(op: dict, rows: list[dict], leave_out, note) -> list[dict]:
     """How often an event happened among the records read: its count over the count of the records given (all of them when none is
     given). An observed frequency of those records, not a prediction. A record that lacks the field it is judged by is left out."""
@@ -864,6 +919,21 @@ def _calculate(op: str, field: str, group, currency, inputs: list[dict], spec: d
             result = _q(spread if op == "variance" else spread.sqrt(), max(places, 2))
             steps = [f"mean of {n} figures = {_q(mean, max(places, 2))}; sum of squared distances from the mean / {n - 1 if basis == 'sample' else n} "
                      f"({basis}){'' if op == 'variance' else ', square root'} = {result}"]
+    elif op in ("what_if", "scenarios"):
+        base = sum(values, Decimal(0))
+        extra = {"base_value": str(base)}
+        if op == "what_if":
+            change = _bounded(spec["change"], 1000, low=-100)
+            result = _q(base * (1 + change / 100), 2)
+            extra.update(change=_shown(change), difference=str(result - base))
+            steps = [f"{base} × (1 {'+' if change >= 0 else '−'} {abs(change)} / 100) = {result}"]
+        else:
+            rates = sorted(_bounded(r, 1000, low=-100) for r in spec["growth"])
+            names = {1: ["base"], 2: ["low", "high"], 3: ["low", "base", "high"]}[len(rates)]
+            built = [{"name": n, "rate": _shown(r), "value": str(_q(base * (1 + r / 100), 2))} for n, r in zip(names, rates)]
+            extra["scenarios"] = built
+            result = base
+            steps = [f"{base} × (1 + {s['rate']} / 100) = {s['value']} ({s['name']})" for s in built]
     elif op in ("add_tax", "remove_tax", "discount"):
         rate, base = _bounded(spec["rate"], 100 if op == "discount" else MAX_TAX_RATE), sum(values, Decimal(0))
         factor = 1 + rate / 100 if op != "discount" else 1 - rate / 100
@@ -892,7 +962,7 @@ def _calculate(op: str, field: str, group, currency, inputs: list[dict], spec: d
         result = (min if op == "min" else max)(values)
         steps = [f"{op} of {', '.join(shown)} = {result}"]
     return {"op": op, "field": field, "currency": currency, "group": group, "value": None if result is None else str(result),
-            **(extra if op in ("variance", "stdev", "quantile", "add_tax", "remove_tax", "discount") else {}),
+            **(extra if op in ("variance", "stdev", "quantile", "add_tax", "remove_tax", "discount", "what_if", "scenarios") else {}),
             "inputs": [{k: (str(v) if k == "value" else v) for k, v in i.items()} for i in inputs], "steps": steps}
 
 
