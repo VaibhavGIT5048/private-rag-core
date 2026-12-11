@@ -101,10 +101,19 @@ _TERM = re.compile(r"\d\s*-?\s*(?:years?|yrs?|months?)\b", re.I)
 _ASKS_TO_COMPUTE = re.compile(r"\b(calculate|compute|work\s+out|what\s+(?:would|will)|how\s+much\s+(?:would|will|is|are)|what\s+is\s+the)\b", re.I)
 
 
+# Probability and expected value are worked out from the records read: the words need a record to count.
+_PROBABILITY = re.compile(r"\b(probabilit(?:y|ies)|chances?|likelihood|odds|expected\s+value)\b", re.I)
+_A_RECORD = re.compile(r"\b(?:an?|any|one|each|every|the)\s+(?:invoice|receipt|bill|payment|transaction|order|expense|record|entry|claim|purchase)s?\b|"
+                       r"\b(?:invoices|receipts|bills|payments|transactions|orders|expenses|records|entries|claims|purchases|outcomes?)\b", re.I)
+
+
 def is_calculation(question: str) -> bool:
     text = normal(question)
     if _NOT_RECORDS.search(text):
         return False
+    if _PROBABILITY.search(text) and _A_RECORD.search(text) and not _ONE_RECORD.search(text) \
+            and not re.search(r"\b(according\s+to|stated\s+in|described\s+in|in\s+section|the\s+(?:contract|agreement|policy)\s+say)\b", text, re.I):
+        return True
     if _FINANCE.search(text) and _PERCENT.search(text) and _TERM.search(text) and _ASKS_TO_COMPUTE.search(text) \
             and not re.search(r"\b(according\s+to|stated\s+in|described\s+in|in\s+section)\b", text, re.I):
         return True

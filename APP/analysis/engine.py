@@ -19,7 +19,7 @@ MAX_RECORDS = 2000
 MAX_DIGITS = 24
 OPERATIONS = ("sum", "count", "average", "min", "max", "compare", "share", "ratio", "change",
               "median", "variance", "stdev", "quantile", "weighted_average", "add_tax", "remove_tax", "discount", "margin", "markup",
-              "simple_interest", "compound_interest", "loan_payment", "present_value")
+              "simple_interest", "compound_interest", "loan_payment", "present_value", "probability", "expected_value")
 INTEREST_OPERATIONS = ("simple_interest", "compound_interest", "loan_payment", "present_value")
 MAX_TAX_RATE = 1000                     # a tax or duty rate in percent; a discount is at most 100
 BASES = ("sample", "population")       # what a variance or a deviation is of: the figures read are a sample, or all there is
@@ -182,7 +182,7 @@ def _check_plan(records: list, plan: dict) -> None:
     for op in operations:
         if op.get("op") not in OPERATIONS:
             raise PlanError(f"Unknown calculation: {op.get('op')!r}.")
-        if op["op"] not in ("count", "share") + INTEREST_OPERATIONS and not op.get("field"):
+        if op["op"] not in ("count", "share", "probability") + INTEREST_OPERATIONS and not op.get("field"):
             raise PlanError(f"{op['op']} needs a field.")
         if op["op"] in ("compare", "share") and not op.get("group_by"):
             raise PlanError(f"{op['op']} needs something to group by.")
@@ -198,6 +198,16 @@ def _check_plan(records: list, plan: dict) -> None:
             raise PlanError("A rate is a number in percent" + (" from 0 to 100." if op["op"] == "discount" else f" up to {MAX_TAX_RATE}."))
         if op["op"] in INTEREST_OPERATIONS:
             _check_interest(op)
+        if op["op"] == "probability":
+            if not isinstance(op.get("event"), dict):
+                raise PlanError("A probability needs the event to count.")
+            _check_filter(op["event"])
+            if op.get("given") is not None:
+                if not isinstance(op["given"], dict):
+                    raise PlanError("A condition for a probability is a filter.")
+                _check_filter(op["given"])
+        if op["op"] == "expected_value" and (not isinstance(op.get("weight"), str) or op["weight"] == op["field"]):
+            raise PlanError("An expected value needs the field that holds each outcome's probability.")
         if op["op"] in ("margin", "markup") and (not isinstance(op.get("cost"), str) or op["cost"] == op["field"]):
             raise PlanError(f"A {op['op']} needs the field that holds the cost.")
         if op["op"] == "change":
@@ -474,6 +484,12 @@ def _compute(records: list[dict], plan: dict, pages: dict[int, str], unread: dic
         if op["op"] in INTEREST_OPERATIONS:
             computations.extend(_interest(op, unique, read, note))
             continue
+        if op["op"] == "probability":
+            computations.extend(_probability(op, unique, leave_out, note))
+            continue
+        if op["op"] == "expected_value":
+            computations.extend(_expected(field, op["weight"], unique, read, leave_out, note))
+            continue
         if op["op"] in ("margin", "markup"):
             computations.extend(_margins(op["op"], field, op["cost"], unique, read, leave_out, note))
             continue
@@ -557,7 +573,7 @@ def _compute(records: list[dict], plan: dict, pages: dict[int, str], unread: dic
 
 def _fields(op: dict) -> list[str]:
     """The fields a calculation reads: its own, and for a ratio the one it divides by."""
-    second = op.get("of") if op.get("op") == "ratio" else op.get("weight") if op.get("op") == "weighted_average" else \
+    second = op.get("of") if op.get("op") == "ratio" else op.get("weight") if op.get("op") in ("weighted_average", "expected_value") else \
         op.get("cost") if op.get("op") in ("margin", "markup") else None
     return [f for f in (op.get("field"), second) if isinstance(f, str) and f]
 
@@ -725,6 +741,62 @@ def _interest(op: dict, rows: list[dict], read, note) -> list[dict]:
         made.append({"op": kind, "field": op.get("field"), "currency": currency, "group": None, "value": got[main], "amount": str(amount),
                      "rate": _shown(rate), "term": _shown(term), "unit": unit, "frequency": frequency, "frequency_stated": bool(op.get("frequency_stated")),
                      **{k: v for k, v in got.items() if k not in ("steps", main)}, "inputs": _as_text(items), "steps": got["steps"]})
+    return made
+
+
+def _probability(op: dict, rows: list[dict], leave_out, note) -> list[dict]:
+    """How often an event happened among the records read: its count over the count of the records given (all of them when none is
+    given). An observed frequency of those records, not a prediction. A record that lacks the field it is judged by is left out."""
+    pool = []
+    for row in rows:
+        verdict = True if not op.get("given") else _matches(row, [op["given"]])
+        if verdict is None:
+            leave_out(row, op["given"].get("field"), "filter_field_missing")
+        elif verdict:
+            pool.append(row)
+    hits, counted = [], []
+    for row in pool:
+        verdict = _matches(row, [op["event"]])
+        if verdict is None:
+            leave_out(row, op["event"].get("field"), "filter_field_missing")
+            continue
+        counted.append(row)
+        if verdict:
+            hits.append(row)
+    if not counted:
+        note("empty_population", "No record could be counted for that probability.")
+        return []
+    value = _percent(Decimal(len(hits)), Decimal(len(counted)))
+    return [{"op": "probability", "field": None, "currency": None, "group": None, "value": str(value), "unit": "percent", "successes": len(hits),
+             "population": len(counted), "conditional": bool(op.get("given")), "inputs": [{"record": r["index"]} for r in counted],
+             "steps": [f"{len(hits)} / {len(counted)} × 100 = {value}%"]}]
+
+
+def _expected(field: str, weight: str, rows: list[dict], read, leave_out, note) -> list[dict]:
+    """The probability-weighted sum of the outcomes' values. The probabilities must each be from 0 to 1 (or 0 to 100) and add up to 1
+    (or 100); otherwise no value is given."""
+    items = defaultdict(list)
+    for row in rows:
+        value, chance = read(row, field), read(row, weight)
+        if value is None or chance is None:
+            continue
+        if not 0 <= chance[0]["value"] <= 100:
+            leave_out(row, weight, "not_a_probability")
+            continue
+        items[value[1]].append((value[0], chance[0]))
+    made = []
+    for currency in sorted(items, key=str):
+        pairs = items[currency]
+        total = sum((c["value"] for _, c in pairs), Decimal(0))
+        scale = Decimal(1) if abs(total - 1) <= Decimal("0.001") else Decimal(100) if abs(total - 100) <= Decimal("0.1") else None
+        if scale is None or (scale == 1 and any(c["value"] > 1 for _, c in pairs)):
+            note("probabilities_do_not_add_up", f"The {weight} values add up to {total}, not 1 (or 100%), so no expected value can be given.", field=field)
+            continue
+        expected = _q(sum((v["value"] * c["value"] / scale for v, c in pairs), Decimal(0)), 2)
+        mark = "" if scale == 1 else "%"
+        made.append({"op": "expected_value", "field": field, "weight": weight, "currency": currency, "group": None, "value": str(expected),
+                     "inputs": _as_text([i for pair in pairs for i in pair]),
+                     "steps": [" + ".join(f"{v['value']} × {c['value']}{mark}" for v, c in pairs) + f" = {expected}"]})
     return made
 
 

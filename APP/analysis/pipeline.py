@@ -145,7 +145,7 @@ def _clean_plan(raw: str, question: str, sections: tuple = ()) -> dict:
         if not isinstance(op, dict) or op.get("op") not in engine.OPERATIONS or (op.get("op") in ("compare", "share") and not op.get("group_by")):
             raise engine.PlanError("A calculation is not one Citely does.")
         entry = {"op": op["op"]}
-        if op["op"] != "count" and not (op["op"] == "share" and op.get("field") is None) and not (op["op"] in engine.INTEREST_OPERATIONS and op.get("field") is None):      # a share of records counts them
+        if op["op"] != "count" and not (op["op"] in ("share", "probability") and op.get("field") is None) and not (op["op"] in engine.INTEREST_OPERATIONS and op.get("field") is None):      # a share of records counts them
             if _name(op.get("field")) not in clean or clean[op["field"]]["type"] not in ("money", "number"):
                 raise engine.PlanError("A calculation is over a field that is not a number.")
             entry["field"] = op["field"]
@@ -163,6 +163,14 @@ def _clean_plan(raw: str, question: str, sections: tuple = ()) -> dict:
             entry["weight"] = op["weight"]
         if op["op"] in engine.INTEREST_OPERATIONS:
             entry.update(_interest_inputs(op, question, clean))
+        if op["op"] == "probability":
+            entry["event"] = _clean_rule(op.get("event"), clean)
+            if op.get("given") is not None:
+                entry["given"] = _clean_rule(op["given"], clean)
+        if op["op"] == "expected_value":
+            if _name(op.get("weight")) not in clean or clean[op["weight"]]["type"] not in ("money", "number") or op["weight"] == op["field"]:
+                raise engine.PlanError("An expected value needs a second number field that holds each probability.")
+            entry["weight"] = op["weight"]
         if op["op"] in ("add_tax", "remove_tax", "discount"):
             top = 100 if op["op"] == "discount" else engine.MAX_TAX_RATE
             written = {Decimal(m[1]) for m in _PERCENT_WRITTEN.finditer(question)}
@@ -291,15 +299,15 @@ def _plan_messages(question: str, sections: tuple = ()) -> list[dict]:
     return [
         {"role": "system", "content": "You plan a calculation over records in a document. Reply with one JSON object and nothing else: "
             '{"record_type": str, "fields": [{"name": snake_case, "label": str, "type": "money"|"number"|"date"|"text"}], "key_fields": [names that identify one record], '
-            '"operations": [{"op": "sum"|"count"|"average"|"min"|"max"|"compare"|"share"|"ratio"|"change"|"median"|"variance"|"stdev"|"quantile"|"weighted_average"|"add_tax"|"remove_tax"|"discount"|"margin"|"markup"|"simple_interest"|"compound_interest"|"loan_payment"|"present_value", "field": money or number field (not for count), "group_by": field or null (required for compare and share: what is compared, such as vendor or invoice_number; a share with no field counts records, as in what percent of the invoices are from each vendor), "convert_to": currency code or null, '
+            '"operations": [{"op": "sum"|"count"|"average"|"min"|"max"|"compare"|"share"|"ratio"|"change"|"median"|"variance"|"stdev"|"quantile"|"weighted_average"|"add_tax"|"remove_tax"|"discount"|"margin"|"markup"|"simple_interest"|"compound_interest"|"loan_payment"|"present_value"|"probability"|"expected_value", "field": money or number field (not for count), "group_by": field or null (required for compare and share: what is compared, such as vendor or invoice_number; a share with no field counts records, as in what percent of the invoices are from each vendor), "convert_to": currency code or null, '
             '"of": for ratio only, the money or number field the field is divided by (tax as a percentage of subtotal: field tax, of subtotal), '
             '"weight": for weighted_average only, the number field each value is weighted by (average price weighted by quantity: field price, weight quantity), "p": for quantile only, the percentile number written in the question (the 90th percentile: 90), '
-            '"rate": for add_tax, remove_tax and discount, the percentage written in the question (18% GST: 18), "cost": for margin and markup, the field that holds the cost (the field is the price), "rate": also for simple_interest, compound_interest, loan_payment and present_value (the annual percentage written in the question), "term": a number of years or months written in the question and "unit": "years" or "months", "principal": the amount if the question writes one (otherwise name the money field that holds it in "field"), '
+            '"rate": for add_tax, remove_tax and discount, the percentage written in the question (18% GST: 18), "cost": for margin and markup, the field that holds the cost (the field is the price), "rate": also for simple_interest, compound_interest, loan_payment and present_value (the annual percentage written in the question), "term": a number of years or months written in the question and "unit": "years" or "months", "event" and "given": for probability only, two filters (the event to count, and optionally the records it is counted among: the probability that an invoice is from Acme given it is from October), "weight": also for expected_value, the number field that holds the probability of each outcome (the field holds the value of the outcome), "principal": the amount if the question writes one (otherwise name the money field that holds it in "field"), '
             '"base" and "compare": for change only, two filters choosing the records to start from and the records to compare with them (October to November: base {"field": "date", "from": ..., "to": ...}, compare the same for November)}], '
             '"filters": [{"field": name, "equals": text} or {"field": date field, "from": "YYYY-MM-DD", "to": "YYYY-MM-DD"}]}. '
             "For invoices use fields such as invoice_number, vendor, date, currency, subtotal, tax, total, with key_fields [invoice_number, vendor]. "
             "Use filters only if the question asks for them. If it asks for a list or table with no sum, use count. "
-            "Use add_tax to add a tax rate to amounts, remove_tax to take it out of amounts that include it, discount to take a discount off; margin is profit over the price, markup is profit over the cost. Use simple_interest or compound_interest for the interest on an amount, loan_payment for the instalment that repays it, present_value for what a future amount is worth now. Use median for the middle value, variance or stdev (standard deviation) for spread, quantile for a percentile, weighted_average when each value counts by a quantity. "
+            "Use add_tax to add a tax rate to amounts, remove_tax to take it out of amounts that include it, discount to take a discount off; margin is profit over the price, markup is profit over the cost. Use probability for how often something happened among the records (probability, chance, odds), expected_value for the probability-weighted sum of outcomes in a table. Use simple_interest or compound_interest for the interest on an amount, loan_payment for the instalment that repays it, present_value for what a future amount is worth now. Use median for the middle value, variance or stdev (standard deviation) for spread, quantile for a percentile, weighted_average when each value counts by a quantity. "
             "For each group's percentage of the whole use share; for one field as a percentage of another use ratio; for a percentage rise or fall between two periods or groups use change. "
             '"section": one of the listed section titles exactly, only if the question asks for that part of the document; otherwise null.'},
         {"role": "user", "content": f"PLAN REQUEST\nQuestion: {question}" + (f"\nSections: {'; '.join(sections)}" if sections else "")}]
@@ -498,6 +506,16 @@ def _amount(value: str, currency: str | None) -> str:
     return f"{sign}{whole}{dot}{fraction}"
 
 
+def _probability_lines(c: dict) -> list[str]:
+    """An observed frequency, said as one: a count of the records read, with a note when there are few of them."""
+    kind = "Conditional probability" if c["conditional"] else "Probability"
+    lines = [f"- {kind} (observed frequency): **{c['value']}%** ({c['successes']} of {c['population']} records)",
+             "  - this describes the records read; it is not a prediction for the next one"]
+    if c["population"] < 30:
+        lines.append(f"  - only {c['population']} records: a small sample, so the figure can move a lot with a few more")
+    return lines
+
+
 def _interest_lines(c: dict, name: str, amount) -> list[str]:
     start = amount(c["amount"])
     if c["op"] == "loan_payment":
@@ -619,6 +637,12 @@ def _present(plan: dict, result: dict, numbered: dict, many_files: bool, span) -
             continue
         if c["op"] in engine.INTEREST_OPERATIONS:
             lines += _interest_lines(c, name, amount)
+            continue
+        if c["op"] == "probability":
+            lines += _probability_lines(c)
+            continue
+        if c["op"] == "expected_value":
+            lines.append(f"- Expected value of {name}: **{amount(c['value'])}** (each outcome times its probability, added up)")
             continue
         if c["op"] in ("median", "variance", "stdev", "quantile", "weighted_average"):
             lines.append(_stat_line(c, name, label, amount))

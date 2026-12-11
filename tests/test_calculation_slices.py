@@ -369,3 +369,128 @@ class InterestRouting(unittest.TestCase):
                   "Explain what compound interest means", "How long is the loan term?", "What is the late payment interest described in section 4?"):
             with self.subTest(q=q):
                 self.assertFalse(router.is_calculation(q), q)
+
+
+def _rows(*rows):
+    """Records of (vendor, date): one page each."""
+    return _ledger([(vendor, "INR 1.00", "INR 0.00", "INR 10.00", when) for vendor, when in rows])
+
+
+class Probability(unittest.TestCase):
+    """An observed frequency is a count of the records read, said as such. It is never a prediction, and a probability is never
+    outside 0 to 100%."""
+    DATA = (("Acme", "05 Oct 2026"), ("Acme", "12 Oct 2026"), ("Bright", "20 Oct 2026"), ("Acme", "03 Nov 2026"), ("Bright", "09 Nov 2026"))
+
+    def test_the_observed_frequency_of_an_event(self):
+        # 3 of the 5 records are Acme: 3 / 5 = 60.00%
+        records, pages = _rows(*self.DATA)
+        made = _one(engine.compute(records, _plan({"op": "probability", "event": {"field": "vendor", "equals": "Acme"}}), pages), "probability")
+        self.assertEqual((made["value"], made["successes"], made["population"], made["conditional"]), ("60.00", 3, 5, False))
+        self.assertIn("3 / 5 × 100 = 60.00%", " ".join(made["steps"]))
+
+    def test_a_conditional_probability_counts_within_the_given_records_only(self):
+        # October has 3 records and 2 are Acme: 2 / 3 = 66.67%
+        records, pages = _rows(*self.DATA)
+        op = {"op": "probability", "event": {"field": "vendor", "equals": "Acme"}, "given": {"field": "date", "from": "2026-10-01", "to": "2026-10-31"}}
+        made = _one(engine.compute(records, _plan(op), pages), "probability")
+        self.assertEqual((made["value"], made["successes"], made["population"], made["conditional"]), ("66.67", 2, 3, True))
+
+    def test_no_records_to_count_in_gives_a_warning_not_a_number(self):
+        records, pages = _rows(*self.DATA)
+        op = {"op": "probability", "event": {"field": "vendor", "equals": "Acme"}, "given": {"field": "vendor", "equals": "Nobody"}}
+        result = engine.compute(records, _plan(op), pages)
+        self.assertEqual([c for c in result["computations"] if c["op"] == "probability"], [])
+        self.assertIn("empty_population", [w["code"] for w in result["warnings"]])
+
+    def test_an_event_that_never_happens_is_zero_and_one_that_always_does_is_a_hundred(self):
+        records, pages = _rows(*self.DATA)
+        for name, expected in (("Nobody", "0.00"), ):
+            made = _one(engine.compute(records, _plan({"op": "probability", "event": {"field": "vendor", "equals": name}}), pages), "probability")
+            self.assertEqual(made["value"], expected)
+        only, pages = _rows(("Acme", "05 Oct 2026"), ("Acme", "06 Oct 2026"))
+        made = _one(engine.compute(only, _plan({"op": "probability", "event": {"field": "vendor", "equals": "Acme"}}), pages), "probability")
+        self.assertEqual(made["value"], "100.00")
+
+    def test_the_plan_is_checked(self):
+        records, pages = _rows(*self.DATA)
+        for op in ({"op": "probability"}, {"op": "probability", "event": "Acme"}, {"op": "probability", "event": {"field": "vendor"}},
+                   {"op": "probability", "event": {"field": "vendor", "equals": "Acme"}, "given": 5}):
+            with self.subTest(op=op), self.assertRaises(engine.PlanError):
+                engine.compute(records, _plan(op), pages)
+
+
+def _outcomes(*pairs):
+    """Records of (value, probability) as 'Outcome: 100' / 'Chance: 0.5'."""
+    texts = [f"Outcome {n}\nValue: INR {v}\nChance: {p}" for n, (v, p) in enumerate(pairs, 1)]
+    records = []
+    for n, text in enumerate(texts, 1):
+        value, chance = pairs[n - 1]
+        r = _record(n, outcome=(f"Outcome {n}", n), value=(f"INR {value}", n), chance=(str(chance), n))
+        for name, label in (("value", "Value: "), ("chance", "Chance: ")):
+            raw = r["fields"][name]["raw"]
+            r["fields"][name]["page_char_start"] = text.index(label + raw) + len(label)
+            r["fields"][name]["page_char_end"] = r["fields"][name]["page_char_start"] + len(raw)
+        records.append(r)
+    plan = {"operations": [{"op": "expected_value", "field": "value", "weight": "chance"}], "filters": [], "key_fields": ["outcome"],
+            "fields": [{"name": "outcome", "type": "text"}, {"name": "value", "type": "money"}, {"name": "chance", "type": "number"}]}
+    return records, plan, _page_texts(texts)
+
+
+class ExpectedValue(unittest.TestCase):
+    def test_each_outcome_times_its_probability_added_up(self):
+        # 100 × 0.5 + 200 × 0.3 + 500 × 0.2 = 50 + 60 + 100 = 210.00
+        records, plan, pages = _outcomes((100, "0.5"), (200, "0.3"), (500, "0.2"))
+        made = _one(engine.compute(records, plan, pages), "expected_value")
+        self.assertEqual((made["value"], made["currency"]), ("210.00", "INR"))
+        self.assertIn("100 × 0.5 + 200 × 0.3 + 500 × 0.2 = 210.00", " ".join(made["steps"]))
+
+    def test_probabilities_given_in_percent_that_add_to_100_are_read_as_percent(self):
+        records, plan, pages = _outcomes((100, "50"), (200, "30"), (500, "20"))
+        self.assertEqual(_one(engine.compute(records, plan, pages), "expected_value")["value"], "210.00")
+
+    def test_probabilities_that_do_not_add_up_give_a_warning_not_a_value(self):
+        for chances in (("0.5", "0.3", "0.1"), ("0.5", "0.3", "0.3")):
+            records, plan, pages = _outcomes((100, chances[0]), (200, chances[1]), (500, chances[2]))
+            result = engine.compute(records, plan, pages)
+            self.assertEqual([c for c in result["computations"] if c["op"] == "expected_value"], [])
+            self.assertIn("probabilities_do_not_add_up", [w["code"] for w in result["warnings"]])
+
+    def test_a_probability_below_zero_or_above_one_is_left_out_and_the_result_says_so(self):
+        records, plan, pages = _outcomes((100, "1.5"), (200, "-0.5"), (500, "0.0"))
+        result = engine.compute(records, plan, pages)
+        self.assertEqual([c for c in result["computations"] if c["op"] == "expected_value"], [])
+        self.assertTrue(result["partial"])
+        self.assertEqual({e["reason"] for e in result["excluded"]}, {"not_a_probability"})
+
+
+class ProbabilityPlansAndWords(unittest.TestCase):
+    def plan(self, question, **op):
+        import json
+        return pipeline._clean_plan(json.dumps({"record_type": "invoice", "fields": [{"name": "vendor", "type": "text"}, {"name": "date", "type": "date"},
+                                                {"name": "total", "type": "money"}], "key_fields": [], "operations": [op]}), question)["operations"][0]
+
+    def test_an_event_and_a_condition_are_filters_on_known_fields(self):
+        got = self.plan("Probability that an invoice is from Acme given it is from October", op="probability", event={"field": "vendor", "equals": "Acme"},
+                        given={"field": "date", "from": "2026-10-01", "to": "2026-10-31"})
+        self.assertEqual((got["event"], got["given"]["field"]), ({"field": "vendor", "equals": "Acme"}, "date"))
+        for bad in ({"event": None}, {"event": {"field": "nope", "equals": "x"}}, {"event": {"field": "vendor", "equals": "A"}, "given": "x"},
+                    {"event": {"field": ["vendor"], "equals": "A"}}):
+            with self.subTest(bad=bad), self.assertRaises(engine.PlanError):
+                self.plan("Probability that an invoice is from Acme", op="probability", **bad)
+
+    def test_the_words_with_records_to_count_read_every_page_and_a_lookup_does_not(self):
+        for q in ("What is the probability that an invoice is from Acme?", "What are the chances that a payment is late across all the invoices?",
+                  "What is the expected value of the outcomes in the table?"):
+            with self.subTest(q=q):
+                self.assertTrue(router.is_calculation(q), q)
+        for q in ("What is the probability of rain according to the report?", "What chance of default does the contract describe in section 3?",
+                  "Explain the odds ratio in this paper", "What is the probability that invoice INV-7 was paid?"):
+            with self.subTest(q=q):
+                self.assertFalse(router.is_calculation(q), q)
+
+    def test_the_answer_says_it_is_an_observed_frequency_not_a_prediction(self):
+        op = {"op": "probability", "event": {"field": "vendor", "equals": "Lucerne Office Services"}}
+        result = _ask("What is the probability that an invoice is from Lucerne Office Services?", [op])
+        self.assertIn("**100.00%** (3 of 3 records)", result.answer)
+        self.assertIn("not a prediction", result.answer)
+        self.assertIn("only 3 records: a small sample", result.answer)
