@@ -1,14 +1,14 @@
 import * as api from './services/api';
 import { adapter } from './lib/adapter';
-import { asset, INGEST_DEFAULTS, TIMEOUTS } from './config';
+import { asset, INGEST_DEFAULTS, TIMEOUTS, STORAGE_KEYS } from './config';
 const pendingFiles = new Map<string, File>();
-import type { DocumentPage, Annotation, AnnotationCreate, Note, NoteRevision, ChatTurnSummary } from './types/api';
+import type { DocumentPage, DocumentOutline, Annotation, AnnotationCreate, Note, NoteRevision, ChatTurnSummary } from './types/api';
 import * as ranges from './lib/ranges.mjs';
 import * as orgKit from './lib/org-people.mjs';
 import {pollUpload} from './lib/upload-poll.mjs';
 import {readCatalog} from './lib/catalog-reply.mjs';
 import {startUpload as startUploadSafely} from './lib/upload-start.mjs';
-import {workspacePresence} from './lib/presence.mjs';
+import {workspacePresence, whilePresent} from './lib/presence.mjs';
 import {clearSnapshots} from './lib/snapshot.mjs';
 import { ensureReachable, markServerReady, markServerUnknown } from './lib/reach';
 import { loaderMarkup, type LoaderKind } from './lib/citely-loader';
@@ -40,6 +40,7 @@ function showLoader(kind: LoaderKind, graceMs = 0) {
 // workspace (and the conversation in the address, if any) is on screen.
 const bootLoader = showLoader(new URLSearchParams(location.search).get('desk') ? 'document' : 'workspace');
 const pages = new Map<string, DocumentPage[]>();
+const pagesInFlight = new Map<string, Promise<DocumentPage[]>>();
 // Writes (and answers being generated) currently in flight. The workspace only
 // swaps views in-page when this is zero: a write's continuation updates local
 // bookkeeping for the view that started it, so it must not outlive that view.
@@ -80,6 +81,7 @@ const bridge = {
  viewers: { docx: process.env.NEXT_PUBLIC_VIEWER_DOCX === 'true', pdf: process.env.NEXT_PUBLIC_VIEWER_PDF === 'true', xlsx: process.env.NEXT_PUBLIC_VIEWER_XLSX === 'true', pptx: process.env.NEXT_PUBLIC_VIEWER_PPTX === 'true' },
  loadViewer: (kind: 'docx' | 'xlsx' | 'pptx' | 'pdf') => (viewerModules[kind] ||= import(/* webpackIgnore: true */ asset(`/viewers/${kind}.js`))),
  originalFile: (id: string, signal?: AbortSignal, workspace?:string) => api.fetchOriginal(id, signal, workspace),
+ whilePresent: (options: Parameters<typeof whilePresent>[0]) => whilePresent(options),
  inflightWrites: () => inflightWrites,
  /** Demo allowance for the signed-in account (404 from an older backend reads as unlimited). */
  usage: () => retryRead(() => api.getUsage()),
@@ -120,10 +122,18 @@ const bridge = {
   removeLogo: (id: string) => trackWrite(api.deleteOrgLogo(id)),
   logo: (id: string, signal?: AbortSignal) => api.fetchOrgLogo(id, signal),
   invitationLogo: (invitationId: string, signal?: AbortSignal) => api.fetchInvitationLogo(invitationId, signal),
+  citations: {
+   list: (orgId: string) => api.orgKeptCitations(orgId),
+   keep: (orgId: string, docId: string, messageId: string, sources: number[]) => trackWrite(api.orgKeepCitations(orgId, docId, messageId, sources)),
+   remove: (orgId: string, id: string) => trackWrite(api.orgDropCitation(orgId, id)),
+   reference: (orgId: string, docId: string) => api.orgReference(orgId, docId),
+   saveReference: (orgId: string, docId: string, value: Record<string, string>, revision: number) => trackWrite(api.orgSaveReference(orgId, docId, value, revision)),
+  },
   chat: {
    history: (orgId: string, docId: string, after?: number, signal?: AbortSignal) => api.orgChatHistory(orgId, docId, after, signal),
-   post: (orgId: string, docId: string, clientMessageId: string, body: string) => trackWrite(api.orgPostMessage(orgId, docId, clientMessageId, body)),
+   post: (orgId: string, docId: string, clientMessageId: string, body: string, quotedMessageId?: string | null) => trackWrite(api.orgPostMessage(orgId, docId, clientMessageId, body, quotedMessageId)),
    retry: (orgId: string, docId: string, messageId: string) => trackWrite(api.orgRetryAnswer(orgId, docId, messageId)),
+   react: (orgId: string, docId: string, messageId: string, emoji: string, on: boolean) => trackWrite(api.orgReactMessage(orgId, docId, messageId, emoji, on)),
    ticket: (orgId: string, docId: string) => api.orgLiveTicket(orgId, docId),
    url: () => api.orgLiveUrl(),
   },
@@ -182,7 +192,8 @@ const bridge = {
   const [me, profile] = await Promise.all([retryRead(() => api.getMe()), bridge.read('profile')]);
   return {...session.user,name:me.name || profile.value?.name || session.user.email.split('@')[0],hasName:!!me.name};
  },
- async logout() { await adapter.signOut(); location.assign(asset('/signin/')); },
+ // Replaced, not added: Back from the sign-in page must not bring the workspace back.
+ async logout() { await adapter.signOut(); location.replace(asset('/signin/')); },
  // Browsers trusted to skip the emailed sign-in code, and "sign out everywhere".
  trustedBrowsers: async () => (await api.listTrustedBrowsers()).items,
  removeTrustedBrowser: (id: string) => api.removeTrustedBrowser(id),
@@ -214,7 +225,15 @@ const bridge = {
  documents: (workspace?: string | null, signal?:AbortSignal) => retryRead(() => api.listDocuments(signal, workspace), signal),
  deleteDocument: api.deleteDocument,
  previewPage: (id:string, workspace:string) => request<DocumentPage[]>('/documents/' + enc(id) + '/pages?preview=true', 'GET', undefined, undefined, api.workspaceHeader(workspace)),
- async loadPages(id:string, signal?:AbortSignal, workspace?:string) { pages.set(id,await request<DocumentPage[]>('/documents/'+encodeURIComponent(id)+'/pages','GET',undefined,signal,workspace?api.workspaceHeader(workspace):scopedFor(id))); return pages.get(id)!; },
+ /** Epic 04 T4.1.6.1: the document's sections, tables and attached files, and the attached files read or not. */
+ outline: (id:string) => request<DocumentOutline>('/documents/'+encodeURIComponent(id)+'/outline','GET',undefined,undefined,scopedFor(id)),
+ // One request per document's page text at a time: a reader, a thumbnail and a citation asking together share it. A caller with
+ // its own abort signal gets its own request, so cancelling it never cancels anyone else's.
+ loadPages(id:string, signal?:AbortSignal, workspace?:string): Promise<DocumentPage[]> {
+  const key=id+'|'+(workspace||''),shared=!signal&&pagesInFlight.get(key);if(shared)return shared;
+  const p=(async()=>{ pages.set(id,await request<DocumentPage[]>('/documents/'+encodeURIComponent(id)+'/pages','GET',undefined,signal,workspace?api.workspaceHeader(workspace):scopedFor(id))); return pages.get(id)!; })();
+  if(!signal){pagesInFlight.set(key,p);p.then(()=>pagesInFlight.delete(key),()=>pagesInFlight.delete(key))}
+  return p; },
  annotations: (conversation:string) => request<Annotation[]>('/conversations/'+encodeURIComponent(conversation)+'/annotations','GET',undefined,undefined,scoped()),
  createAnnotation: (conversation:string, value:AnnotationCreate) => request<Annotation>('/conversations/'+encodeURIComponent(conversation)+'/annotations','POST',value,undefined,scoped()),
  deleteAnnotation: (id:string) => request('/annotations/'+encodeURIComponent(id),'DELETE',undefined,undefined,scoped()),
@@ -242,21 +261,22 @@ const bridge = {
   ]);
  },
  deleteState: (key:string) => request(statePath(key),'DELETE',undefined,undefined,stateScope(key)),
+ stopQuestion: (questionId:string) => api.stopQuestion(questionId),
  async ask(ids:string[],question:string,progress:api.AnswerProgress={}) {
   if (!ids.length) throw Error('Add a ready document before asking a question.');
   if (ids.length > 25) throw Error('Folder conversations support up to 25 connected documents.');
   return trackWrite(api.queryStream(ids[0],question,INGEST_DEFAULTS.topK,ids.slice(1),progress));
  },
  /** destination: where the server places the document once it is ready (server-mode catalog only; an older server ignores it). */
- startUpload: (file:File,signal?:AbortSignal,clientUploadId?:string,onWait?:(text:string)=>void,destination?:{spaceId:string;folderId:string|null},workspace?:string|null) => trackWrite(startUploadSafely(
+ startUpload: (file:File,signal?:AbortSignal,clientUploadId?:string,onWait?:(text:string)=>void,destination?:{spaceId:string;folderId:string|null;collectionIds?:string[]},workspace?:string|null) => trackWrite(startUploadSafely(
   s => api.ingestAsync({file,...INGEST_DEFAULTS,clientUploadId,...destination},s,workspace),
   {signal,onWait,isTransient:(e:unknown) => { const t = e instanceof api.ApiError && e.isTransient; if (t) markServerUnknown(); return t; },
    reachable:({signal}:{signal?:AbortSignal}) => ensureReachable({signal})})),
  // Samples the admin offers in Upload. Listed once the server answers;
  // using one is an upload (same retry-safe start, job and limits).
  samples: async () => { await ensureReachable(); return (await api.listSamples()).groups; },
- startSample: (sampleId:string,signal?:AbortSignal,clientUploadId?:string,onWait?:(text:string)=>void,workspace?:string|null) => trackWrite(startUploadSafely(
-  s => api.useSample(sampleId,clientUploadId,s,workspace),
+ startSample: (sampleId:string,signal?:AbortSignal,clientUploadId?:string,onWait?:(text:string)=>void,workspace?:string|null,collectionIds?:string[]) => trackWrite(startUploadSafely(
+  s => api.useSample(sampleId,clientUploadId,s,workspace,collectionIds),
   {signal,onWait,isTransient:(e:unknown) => { const t = e instanceof api.ApiError && e.isTransient; if (t) markServerUnknown(); return t; },
    reachable:({signal}:{signal?:AbortSignal}) => ensureReachable({signal})})),
  // `options.workspace`: the workspace that started the job (a poll goes on after the person switches).
@@ -266,6 +286,15 @@ const bridge = {
 };
 (window as any).CitelyAPI = bridge;
 window.addEventListener('rag:signed-out',()=>location.replace(asset('/signin/')));
+// Back can bring this page from the back-forward cache, exactly as it was, after a sign-out elsewhere in this browser.
+// Nothing of the old library is shown: with no session stored the page is hidden and goes to the sign-in page at once;
+// otherwise the server is asked, and a session it ended goes there too (a server that can't be reached is not a sign-out).
+window.addEventListener('pageshow',e=>{
+ if(!e.persisted)return;
+ let stored:string|null=null;try{stored=localStorage.getItem(STORAGE_KEYS.user)}catch{}
+ if(!stored){document.documentElement.style.visibility='hidden';location.replace(asset('/signin/'));return}
+ void adapter.session().then(s=>{if(!s)location.replace(asset('/signin/'))},()=>{});
+});
 // Another account signed in from another tab: everything open here belongs to the old one, so start again as the new one.
 window.addEventListener('rag:identity-changed',()=>location.reload());
 // Tells services/api that this page already redirects when the session ends.

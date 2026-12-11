@@ -67,6 +67,7 @@ async function setup(page: Page) {
     if (p.endsWith('/notes')) return json({conversation_id: 'x', workspace_id: 'org', content: '', revision: 0});
     if (p === '/me') return json({id: 'test-owner', email: 'test@example.com', name: null, status: 'approved', is_admin: false, privacy_policy_accepted: true, privacy_policy_version: '1.4', accepted_privacy_policy_version: '1.4'});
     if (p === '/me/workspaces') return json({workspaces: [], invitations: []});   // answered as the Story A backend does, so the browser logs no 404 for it
+    if (p.endsWith('/outline')) return json({sections: [], attachments: []});   // Epic 04 T4.1.6.1, as the backend answers
     return json({detail: 'unexpected ' + p}, 404);
   });
   return state;
@@ -81,6 +82,65 @@ async function open(page: Page, doc: string) {
   await page.goto(`studio.html?desk=${doc}&space=org`);
   await expect(grid(page).locator('.ag-row').first()).toBeVisible();
 }
+
+// UI/UX Phase 1, Issue 21 (#41–#43): the tabs render as tabs below the grid, and the sheet fills the document pane.
+test('sheet tabs look like tabs, sit below the grid, and the sheet fills the pane', async ({page}) => {
+  await setup(page);
+  await open(page, 'doc1');
+  const t = tab(page, 'Wide');
+  expect(parseFloat(await t.evaluate(e => getComputedStyle(e).paddingLeft))).toBeGreaterThanOrEqual(10);
+  const bar = (await grid(page).locator('.xl-tabs').boundingBox())!, frame = (await grid(page).locator('.xl-frame').boundingBox())!;
+  expect(bar.y).toBeGreaterThanOrEqual(frame.y + frame.height - 1);
+  const pane = (await page.locator('#paper-viewport').boundingBox())!;
+  expect(frame.width).toBeGreaterThanOrEqual(pane.width - 40);
+});
+
+// Issue 21 (#44): read-only like a spreadsheet — resize columns and rows, select cells, copy them. No editing, no cut.
+const ready = async (page: Page, doc: string) => { await open(page, doc); await expect(page.locator('[data-citely-loader]')).toHaveCount(0); };
+const cellBox = async (page: Page, r: number, col: string) => (await grid(page).locator(`.ag-row[row-index="${r}"] .ag-cell[col-id="${col}"]`).first().boundingBox())!;
+const drag = async (page: Page, x: number, y: number, dx: number, dy: number) => { await page.mouse.move(x, y); await page.mouse.down(); await page.mouse.move(x + dx, y + dy, {steps: 6}); await page.mouse.up(); };
+
+test('a column edge can be dragged wider, and the width stays after switching sheets', async ({page}) => {
+  await setup(page); await ready(page, 'doc1');
+  const head = grid(page).locator('.ag-header-cell[col-id="c0"]'), before = (await head.boundingBox())!;
+  const handle = (await head.locator('.ag-header-cell-resize').boundingBox())!;
+  await drag(page, handle.x + handle.width / 2, handle.y + handle.height / 2, 90, 0);
+  await expect.poll(async () => Math.round((await head.boundingBox())!.width)).toBeGreaterThanOrEqual(Math.round(before.width) + 80);
+  await tab(page, 'Wide').click(); await tab(page, 'Summary').click();
+  await expect.poll(async () => Math.round((await head.boundingBox())!.width)).toBeGreaterThanOrEqual(Math.round(before.width) + 80);
+});
+
+test('a row number edge can be dragged taller', async ({page}) => {
+  await setup(page); await ready(page, 'doc1');
+  const before = (await cellBox(page, 1, 'c0')).height;
+  const handle = (await grid(page).locator('.ag-row[row-index="1"] .xl-row-resize').boundingBox())!;
+  await drag(page, handle.x + handle.width / 2, handle.y + handle.height / 2, 0, 40);
+  await expect.poll(async () => Math.round((await cellBox(page, 1, 'c0')).height)).toBeGreaterThanOrEqual(Math.round(before) + 34);
+});
+
+test('selected cells copy as tab-separated text, and cut changes nothing', async ({page, context}) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await setup(page); await ready(page, 'doc1');
+  const text = async (r: number, col: string) => (await grid(page).locator(`.ag-row[row-index="${r}"] .ag-cell[col-id="${col}"]`).first().innerText()).trim();
+  const want = `${await text(2, 'c0')}\t${await text(2, 'c1')}\n${await text(3, 'c0')}\t${await text(3, 'c1')}`;
+  const a = await cellBox(page, 2, 'c0'), b = await cellBox(page, 3, 'c1');
+  await drag(page, a.x + a.width / 2, a.y + a.height / 2, b.x + b.width / 2 - a.x - a.width / 2, b.y + b.height / 2 - a.y - a.height / 2);
+  await page.keyboard.press('ControlOrMeta+c');
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(want);
+  await page.keyboard.press('ControlOrMeta+x');
+  expect(`${await text(2, 'c0')}\t${await text(2, 'c1')}`).toBe(want.split('\n')[0]);
+});
+
+// The same blanket rule stripped dialog buttons (#51, #74): a primary button in a dialog must look like one.
+test('a dialog primary button keeps its button look', async ({page}) => {
+  await setup(page);
+  await page.goto('studio.html?space=org');
+  await page.locator('[data-view="folders"]').first().click();
+  await page.locator('[data-new-folder]').first().click();
+  const b = page.locator('#modal .button.primary');
+  expect(await b.evaluate(e => getComputedStyle(e).backgroundColor)).not.toBe('rgba(0, 0, 0, 0)');
+  expect((await b.boundingBox())!.height).toBeGreaterThanOrEqual(32);
+});
 
 test('a spreadsheet original opens as a grid with sheet tabs, column letters and row numbers, lazily', async ({page}) => {
   const state = await setup(page);
@@ -215,6 +275,7 @@ test('mouse selection saves a cell highlight that survives a reload', async ({pa
   expect(state.annotations[0]).toMatchObject({kind: 'manual-highlight', document_id: 'doc2', page_number: 2, extraction_version: 'v1',
     anchor: {format: 'xlsx', sheet_name: 'Formulas', sheet_index: 1, range: 'A2:B5'}});
   expect(state.annotations[0].quote.split('\n')).toHaveLength(4);
+  await page.locator('[data-dx-tab="hls"]').click();
   await expect(page.locator('.highlight-card small').first()).toContainText('Formulas A2:B5');
   await page.reload();
   await expect(grid(page).locator('.ag-row').first()).toBeVisible();
@@ -229,6 +290,7 @@ test('a click inside a merge selects the whole merge; keyboard selection extends
   await tab(page, 'Merges').click();                                        // the desk opens on its first citation's sheet
   await page.locator('[data-dx-pop="tools"]').click();await page.locator('#highlight-tool').click();
   await cell(page, 4, 1).click();                                           // B5, the anchor of B5:B9
+  await page.locator('[data-dx-tab="hls"]').click();
   await expect(page.locator('.highlight-card')).toHaveCount(1);
   expect(state.annotations[0].anchor.range).toBe('B5:B9');
   await tab(page, 'Formulas').click();
@@ -284,6 +346,7 @@ test('moving on while a highlight is saving keeps the new selection', async ({pa
   await page.locator('[data-dx-pop="tools"]').click();await page.locator('#highlight-tool').click();
   await cell(page, 1, 0).click();                                           // saves A2 (slowly)
   await page.keyboard.press('ArrowDown');                                   // reader moves on to A3 at once
+  await page.locator('[data-dx-tab="hls"]').click();
   await expect(page.locator('.highlight-card')).toHaveCount(1);
   expect(state.annotations[0].anchor.range).toBe('A2');
   await expect(grid(page).locator('.ag-cell.xl-selected')).toHaveCount(1);  // A3 is still selected

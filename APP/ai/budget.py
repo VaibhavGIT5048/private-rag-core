@@ -130,9 +130,9 @@ def refuse_if_paused(gate: dict, now: datetime | None = None) -> None:
         return
     if window.endswith("/month"):
         _, reset = azure_cost.month_window(now)
-        key, ends = "azure_monthly_budget", "when the monthly budget resets"
+        key, ends = "azure_monthly_budget", " They resume when the monthly budget resets."
     else:
         reset = allowance.windows(now)["day_reset"]
-        key, ends = "azure_daily_budget", "at midnight"
-    raise gateway.Refused(key, f"Free answers are paused to protect the budget. They resume {ends}.",
-                          retry_after_seconds=max(1, math.ceil((reset - now).total_seconds())))
+        key, ends = "azure_daily_budget", ""                    # the refusal adds the exact wait: midnight here is not the reader's
+    raise gateway.Refused(key, f"Free answers are paused to protect the budget.{ends}",
+                          retry_after_seconds=max(1, math.ceil((reset - now).total_seconds())), resets_at=reset)

@@ -10,7 +10,7 @@ from unittest.mock import patch
 from APP import db
 from APP.accounts import allowance
 from APP.ai import credits, gateway
-from tests.test_rls import Rls, needs_server
+from tests.test_rls import Rls, needs_server, small_limits
 
 UTC = timezone.utc
 # Saturday 21 Nov 2026, 12:00 UTC = 17:30 in Asia/Kolkata
@@ -84,6 +84,10 @@ class TheWorkspaceStateRead(Rls):
 
 @needs_server
 class TheGateway(Rls):
+    def setUp(self):
+        super().setUp()
+        small_limits(self)
+
     def ctx(self, request_id="r1", *, seq=0, workspace=None):
         return gateway.Context(workspace_id=workspace or self.a, user_id=self.a, request_id=request_id, call_seq=seq)
 
@@ -291,7 +295,8 @@ class TheGateway(Rls):
                 self.fail("the body must not run when the call is refused")
         e = caught.exception
         self.assertEqual((e.key, e.used, e.limit), ("credits_per_5_hours", 400, 400))
-        self.assertEqual(e.retry_after_seconds, int((allowance.windows(NOW)["five_hour_reset"] - NOW).total_seconds()))
+        self.assertEqual(e.retry_after_seconds, 5 * 3600)                     # the five hours began with the first question, at NOW
+        self.assertEqual(e.resets_at, NOW + allowance.FIVE_HOUR_PERIOD)
         self.assertEqual(self.entries("q4"), [])
 
     def test_a_refusal_over_the_week_limit_names_the_week_and_its_reset(self):

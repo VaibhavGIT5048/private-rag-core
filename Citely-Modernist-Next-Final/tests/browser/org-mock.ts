@@ -11,12 +11,14 @@ export type MockOrg = {
   id: string; name: string; state?: string;
   /** What the server keeps: {kind:'mono',color} or {kind:'icon',set,name,color} or {kind:'photo',v}. Default: initials on colour 0. */
   icon?: any;
-  members: {id: string; email: string; name?: string | null; role: Role; joined_at?: string}[];
+  members: {id: string; email: string; name?: string | null; role: Role; joined_at?: string; avatar?: any}[];
   invitations?: {id: string; email: string; role: 'editor' | 'reader'; created_at?: string; expires_at?: string}[];
-  docs?: {id: string; filename: string; pages?: number; ingested_at?: string; uploaded_by: {id: string | null; email: string | null; name?: string | null; former: boolean}; last_viewed_at?: string | null; last_viewer?: string | null; last_viewer_name?: string | null}[];
+  docs?: {id: string; filename: string; pages?: number; ingested_at?: string; uploaded_by: {id: string | null; email: string | null; name?: string | null; former: boolean; avatar?: any}; last_viewed_at?: string | null; last_viewer?: string | null; last_viewer_name?: string | null}[];
   limit?: number; docLimit?: number; logo?: Buffer; logoCount?: number;
   /** The server's inactivity warning in the library payload (every member sees it; only the owner has the controls). */
   inactivity?: {deadline: string};
+  /** Upload jobs still being read, listed with the library for every member (the uploader's email for the owner only). */
+  uploading?: {id: string; filename: string; status: 'queued' | 'running'; started_at: string; uploaded_by: {id: string; email: string | null; name: string | null; avatar?: any}}[];
 };
 export type InvitationForMe = {id: string; org_name: string; invited_by: string | null; invited_by_name?: string | null; role: 'editor' | 'reader'; expires_at: string;
   /** What Accept answers: the code of a refusal (status as the server maps it), or join this organization (default: a new one). */
@@ -24,6 +26,9 @@ export type InvitationForMe = {id: string; org_name: string; invited_by: string 
 export type Failure = {status: number; code?: string; detail: string; times?: number};
 export type OrgMockOptions = {
   orgs?: MockOrg[];
+  /** Quick notes already posted (P8), in the server's shape plus `to` for the audience check. */
+  /** Both question windows have no limit (used_percent null). */
+  unlimitedQuestions?: boolean;
   invitations?: InvitationForMe[];
   /** "METHOD /path" -> answered instead (`times` leading calls, default every call). */
   fail?: Record<string, Failure>;
@@ -173,8 +178,8 @@ export async function orgApi(page: Page, opts: OrgMockOptions = {}) {
       }
       if (/^\/documents\/[^/]+\/(?:file|original)$/.test(path)) return notFound();
       if (path === '/workspace/allowance') return answer(200, {workspace: {id: wsOrg.id, name: wsOrg.name, kind: 'org'}, plan: {id: 'organization', name: 'Organization'},
-        scope: 'member', questions: {day: {used_percent: 100}, week: {used_percent: 50}},
-        organization: {members: 5, questions: {day: {used_percent: 20}, week: {used_percent: 10}}},
+        scope: 'member', questions: opts.unlimitedQuestions ? {day: {used_percent: null}, week: {used_percent: null}} : {day: {used_percent: 100}, week: {used_percent: 50}},
+        organization: {members: 5, questions: opts.unlimitedQuestions ? {day: {used_percent: null}, week: {used_percent: null}} : {day: {used_percent: 20}, week: {used_percent: 10}}},
         documents: {used: wsOrg.docs!.length, limit: wsOrg.docLimit}, pages: {used: 9, limit: 300}, storage: {used_mb: 4, limit_mb: 100},
         questions_per_document: {limit: 10}, members: {used: wsOrg.members.length, limit: wsOrg.limit}, upgrade: {payments: false, interest_form: true}});
       const sample = opts.samples?.find(item => path === '/samples/' + item.id + '/use');
@@ -284,12 +289,14 @@ export async function orgApi(page: Page, opts: OrgMockOptions = {}) {
     if (rest === '/icon/logo' && method === 'GET') {
       return o.icon?.kind === 'photo' ? route.fulfill({status: 200, contentType: 'image/png', body: o.logo ?? LOGO_PNG}).catch(() => {}) : notFound();
     }
+    // Quick notes were dropped (#71): the server has no such routes, so neither does the mock (they fall through to 404).
     if (rest === '/library' && method === 'GET') {
       return answer(200, {documents: o.docs!.map(({last_viewed_at, last_viewer, last_viewer_name, ...d}) => owner ? {...d, last_viewed_at, last_viewer, last_viewer_name: last_viewer_name ?? null} : d),
+        uploading: (o.uploading || []).map(u => ({...u, uploaded_by: {...u.uploaded_by, email: owner ? u.uploaded_by.email : null}})),
         ...(o.inactivity ? {inactivity: {deadline: o.inactivity.deadline, controls: owner}} : {})});
     }
     if (rest === '/members' && method === 'GET') {
-      const members = o.members.map(x => ({id: x.id, email: x.email, name: x.name ?? null, role: x.role, joined_at: x.joined_at || '2026-11-12T10:00:00Z'}));
+      const members = o.members.map(x => ({id: x.id, ...(owner ? {email: x.email} : {}), name: x.name ?? null, role: x.role, joined_at: x.joined_at || '2026-11-12T10:00:00Z', avatar: x.avatar ?? null}));
       return answer(200, owner ? {members, invitations: o.invitations, seats: seats(o)} : {members});
     }
     if (!owner) return notFound();

@@ -12,7 +12,9 @@ from tests.test_dev_key_gate import KEY
 from tests.test_org_routes import RouteBase
 
 
-class LiveTickets(RouteBase):
+class LiveBase(RouteBase):
+    """An organization with an editor, a read-only member and one shared file; no tests of its own."""
+
     def setUp(self):
         super().setUp()
         self.org = self.make_org()
@@ -22,6 +24,11 @@ class LiveTickets(RouteBase):
         self.doc = db.create_document(self.owner["id"], "shared.pdf", tenant_id=self.org)
         self.path = f"/orgs/{self.org}/documents/{self.doc}/live-ticket"
 
+    def connect(self, origin="http://localhost:3000", path="/ws/orgs"):
+        return self.client.websocket_connect(path, headers={"Origin": origin} if origin else {})
+
+
+class LiveTickets(LiveBase):
     def test_ticket_is_scoped_has_expiry_and_is_consumed_once(self):
         from APP import org_live
 
@@ -58,9 +65,6 @@ class LiveTickets(RouteBase):
         self.assertEqual(response.status_code, 503)
         self.assertNotIn("ticket", response.json())
 
-
-    def connect(self, origin="http://localhost:3000", path="/ws/orgs"):
-        return self.client.websocket_connect(path, headers={"Origin": origin} if origin else {})
 
     def test_origin_is_checked_before_accepting(self):
         for origin in ("", "https://foreign.example"):

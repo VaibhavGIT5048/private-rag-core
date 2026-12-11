@@ -127,9 +127,16 @@ class ChatProvider:
             return azure_cost.reserve(kwargs.get("model", self.chat_model), kwargs)
         return nullcontext()
 
+    def _client_for(self, kwargs: dict):
+        """The client for one call: as configured, or, for a call with a deadline, one that stops then and never retries."""
+        timeout = kwargs.pop("timeout", None)
+        return self.client if timeout is None else self.client.with_options(timeout=timeout, max_retries=0)
+
     def _completion(self, kwargs):
+        kwargs = dict(kwargs)
+        client = ChatProvider._client_for(self, kwargs)
         with ChatProvider._reservation(self, kwargs) as charge:
-            response = self.client.chat.completions.create(**kwargs)
+            response = client.chat.completions.create(**kwargs)
             if charge is not None:
                 charge.record(getattr(response, "usage", None))
             return response
@@ -140,8 +147,9 @@ class ChatProvider:
         that stops the answer part-way raises ContentFilterError, like a
         refused request; anything on_delta raises is the caller's own."""
         text, reported = [], None
+        client = ChatProvider._client_for(self, kwargs)
         with ChatProvider._reservation(self, kwargs) as charge:
-            for chunk in self.client.chat.completions.create(stream=True, **kwargs):
+            for chunk in client.chat.completions.create(stream=True, **kwargs):
                 # Azure sends a first chunk with no choices (prompt filter results); with include_usage the last one has none
                 # either and carries the usage.
                 reported = getattr(chunk, "usage", None) or reported
@@ -174,9 +182,12 @@ class ChatProvider:
         temperature: float = 0,
         on_delta=None,
         purpose: str = "other",
+        timeout: float | None = None,
     ) -> str:
         """Complete an explicitly structured chat turn. With on_delta, the
         answer is streamed: on_delta(text_so_far) is called as it is written.
+        With timeout (seconds), the call stops then and is not retried by the
+        client: a caller with a deadline gets its time back, and is not billed twice.
 
         Keeping system guidance in a system message is important for both
         instruction hierarchy and Azure's safety classifier: a long policy
@@ -195,6 +206,8 @@ class ChatProvider:
         }
         if self.reasoning_effort:
             kwargs["reasoning_effort"] = self.reasoning_effort
+        if timeout is not None:
+            kwargs["timeout"] = timeout              # taken out again before the request is built (_client_for)
         return self._create(on_delta, purpose=purpose, **kwargs)
 
     def is_healthy(self) -> bool:

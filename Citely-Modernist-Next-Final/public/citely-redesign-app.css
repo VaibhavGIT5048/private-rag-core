@@ -30,7 +30,6 @@
 .rd .org-library-history .org-forward svg{transform:rotate(180deg)}
 .rd .org-library-history .icon-button{width:28px;height:28px;border-radius:var(--r-el);display:inline-flex;align-items:center;justify-content:center;color:var(--muted)}
 .rd .org-library-history .icon-button:disabled{opacity:.35;cursor:default}
-
 /* wrappers the existing code adds around what the design draws as siblings: they pass through */
 .rd .ovw,.rd .lx-files,.rd .org-page,.rd .org-library-page,.rd .lx-ov{display:contents}
 .rd .wbody{display:grid;gap:20px;align-content:start}
@@ -62,7 +61,8 @@
 .rd .cat .category-cell .cat-sub{font-size:12.5px;color:var(--muted)}
 .rd .cat-skel{display:block;height:10px;width:70px;border-radius:5px;background:var(--hover);margin:3px 0}
 .rd .cat-skel.short{width:44px}
-.rd .st small{display:block;font-weight:500;color:var(--muted);font-size:12px}
+.rd .st:has(small){display:flex;flex-wrap:wrap}
+.rd .st small{display:block;flex-basis:100%;font-weight:500;color:var(--muted);font-size:12px}   /* a note sits under the status word, not squeezed beside it */
 .rd .st{align-items:flex-start}
 .rd .st i{margin-top:6px;flex:none}
 .rd .blocked-note{display:flex;gap:6px;align-items:center;width:100%;font-size:12.5px;color:var(--muted)}
@@ -77,21 +77,22 @@
 .rd .ov .cont.original-continue-card{text-align:left;color:inherit;width:100%}
 .rd .meters.two{grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr))}
 .rd .ibtn.icon-button{width:var(--h-sm);height:var(--h-sm)}
-
 /* legacy .lx-search svg is absolutely placed; the design lays the icon out in the flex row */
-.rd .tools .search svg{position:static;left:auto;width:16px;height:16px;color:var(--muted)}
+.rd .tools .search svg,.rd .cites-list .search svg{position:static;left:auto;width:16px;height:16px;flex:none;color:var(--muted)}
+.rd .cites-list .search input{padding:0;min-height:0;border:0;background:none}
 .rd .acct{text-align:left;width:100%}
-
 [data-motion=reduced] *,[data-motion=reduced] *::before,[data-motion=reduced] *::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}
 .rd .settings-page .tabs{margin-bottom:16px}
 .rd .original-content>.whead{margin-bottom:22px}
 .rd .thead.org-head,.rd .trow.org-row{grid-template-columns:36px minmax(0,2.2fr) minmax(0,1.1fr) minmax(0,1.2fr) minmax(0,1fr) minmax(0,.8fr) 120px}
 .rd .set-main .org-page{display:block;min-width:0}
+.rd .set-main h2{font-size:20px;font-weight:700;letter-spacing:-.02em;margin:0}
+.rd .org-muted{color:var(--muted);font-size:13.5px;line-height:1.55;margin:0;max-width:62ch}
 .rd .set-main .org-page .inline{flex-wrap:nowrap}
 .rd .set-main .org-page .inline .input{flex:1 1 0;min-width:0}
 @media(max-width:760px){.rd.shell{grid-template-columns:minmax(0,1fr)}.rd.shell:not(.side-collapsed) .side{display:flex;position:fixed;inset:0 auto 0 0;width:260px;max-width:86vw;height:100dvh;z-index:30;overflow-y:auto;box-shadow:0 0 0 100vmax rgba(0,0,0,.28)}}
 /* Dialogs: the design's dialog frame on the native <dialog id="modal"> (tokens come from the rd class on the dialog itself) */
-dialog.rd{background:var(--raised);color:var(--text);border:0;border-radius:var(--r-page);box-shadow:var(--shadow-high);padding:var(--s6);width:min(480px,calc(100% - 32px));max-width:none;max-height:calc(100dvh - 48px)}
+dialog.rd{box-sizing:border-box;position:fixed;inset:0;margin:auto;height:fit-content;overflow:auto;background:var(--raised);color:var(--text);border:0;border-radius:var(--r-page);box-shadow:var(--shadow-high);padding:var(--s6);width:min(480px,calc(100% - 32px));max-width:none;max-height:calc(100dvh - 48px)}
 dialog.rd.wide{width:min(760px,calc(100% - 32px))}
 dialog.rd::backdrop{background:var(--scrim);backdrop-filter:none}
 dialog.rd .dhead{display:flex;justify-content:space-between;align-items:flex-start;gap:var(--s3);margin-bottom:var(--s3)}
@@ -117,7 +118,6 @@ dialog.rd .dz label.btn{cursor:pointer}
 .rd.org-desk .notes-tabs button{white-space:nowrap;padding-inline:var(--s3)}
 /* a field with its button (invite, rename, profile name): its grid column may shrink, so the row wraps on a phone instead of running past the edge */
 .rd form.field{grid-template-columns:minmax(0,1fr)}
-
 /* The personal desk in the saved design's structure: it fills the window; the document viewers keep their own (legacy) look inside the canvas */
 .rd.desk.pdesk{height:100dvh;min-height:0;width:100%}
 .rd.pdesk .canvas{align-items:stretch;padding:0;overflow:hidden}
@@ -147,10 +147,452 @@ dialog.rd .dz label.btn{cursor:pointer}
 .rd.pdesk .q-why.exhausted{color:var(--red)}
 .rd.pdesk .dx-pop[hidden]{display:none}
 .rd.pdesk .crow .send{margin-left:auto}
-
 @media (max-width:767px){.rd.desk.pdesk{grid-template-rows:auto minmax(0,1fr);height:100dvh}}
 .rd.pdesk .msgs,.rd.pdesk #paper-viewport{position:relative}
 .rd.pdesk .dx-evidence-preview{pointer-events:none;top:auto;bottom:calc(100% + 6px)}
 .rd.pdesk .msgs,.rd.pdesk #paper-viewport{scroll-behavior:auto}
 @media (min-width:768px) and (max-width:1100px){.rd.pdesk .chat{width:300px}.rd.pdesk .notes{width:260px}}
 @media (min-width:768px) and (max-width:1100px){.rd.pdesk .topbar .crumb,.rd.pdesk .topbar .crumb-sep{display:none}.rd.pdesk .topbar .doc-title{min-width:0;flex:1 1 0}}
+/* Settings, Billing (P1): the design's labelled rows hold the plan tags, the meter cards and the limits list. */
+.rd .plan-line{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+@media (min-width:1101px){.rd .plan-line .btn{margin-left:auto}}
+/* Below a wide desktop the Billing rows stack, so the cards and the limits list get the panel's whole width. */
+@media (max-width:1100px){.rd .settings-page .form-row:has(.plan-line,.allow,.plan-limits){grid-template-columns:minmax(0,1fr);gap:10px}}
+.rd .plan-limits .lrow strong{text-align:right}
+.rd ul.meters{list-style:none;margin:0;padding:0}
+/* The Team page (P7): a card for each member and pending invitation. */
+.rd .team-page{display:grid;gap:var(--s4);grid-template-columns:minmax(0,1fr)}
+.rd .team-counts{margin:0;font-weight:700}.rd .team-role,.rd .team-alone{margin:0;font-size:13px;color:var(--muted)}
+.rd .team-grid{display:grid;gap:var(--s3);grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr))}
+.rd .team-grid .mem-card{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px 12px;align-items:start;padding:var(--s4);border:1px solid var(--rule);border-radius:var(--r-box);background:var(--raised)}
+.rd .team-grid .mem-card .t{display:grid;gap:2px;min-width:0;overflow-wrap:anywhere}.rd .team-grid .mem-card small{color:var(--muted);font-size:12px}
+.rd .team-grid .mem-card.pending{border-style:dashed}
+.rd .team-grid .mem-acts{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+/* The sidebar's edge handle (P3, desktop): a strip on the sidebar's edge; the control shows on hover or keyboard focus. The phone
+   keeps its top bar button, and a touch screen (no hover) always shows the handle. */
+.rd .side-edge{position:absolute;top:0;bottom:0;left:229px;width:22px;z-index:25;display:flex;align-items:center;justify-content:center}
+.rd.shell.side-collapsed .side-edge{left:0;justify-content:flex-start}
+.rd .side-handle{width:22px;height:52px;display:flex;align-items:center;justify-content:center;border:1px solid var(--rule);border-radius:10px;background:var(--raised);color:var(--muted);box-shadow:var(--shadow-med);opacity:0;transition:opacity var(--dur-state) var(--ease-move)}
+.rd .side-edge:hover .side-handle,.rd .side:hover+.side-edge .side-handle,.rd .side-handle:focus-visible{opacity:1}
+.rd .side-handle:hover{color:var(--text)}
+@media (hover:none){.rd .side-handle{opacity:1}}
+@media (min-width:761px){.rd.shell{position:relative}.rd.shell .wtop .lx-side-toggle{display:none}}
+@media (max-width:760px){.rd .side-edge{display:none}}
+/* The chat buddy (P2, made lively on 2026-11-30): a white face on a round tile beside the answer. Faces and lines take turns in
+   CSS only; each mood has its own tile colour and badge so it reads at a glance; hovering shows a short line. */
+.rd .m .av.chat-buddy,.rd .message-meta .av.chat-buddy{position:relative;width:38px;height:38px;background:transparent;overflow:visible;flex:none;align-self:flex-start}
+.rd .m.citely .av.chat-buddy{margin-top:16px}
+.rd .tmenu .av.chat-buddy{width:28px;height:28px;margin:0}
+.rd .chat-buddy .cb-face{position:absolute;inset:0;border-radius:999px;background:var(--fill);overflow:hidden;transition:transform var(--dur-quick) var(--spring-quick)}
+.rd .av.chat-buddy .cb-face svg{position:absolute;inset:0;width:100%;height:100%}
+.rd .chat-buddy[data-look=sad] .cb-face{background:var(--amber)}
+.rd .chat-buddy .cb-badge{position:absolute;right:-4px;bottom:-3px;width:17px;height:17px;display:flex;align-items:center;justify-content:center;border-radius:999px;background:var(--raised);color:var(--text);box-shadow:var(--shadow-low)}
+.rd .av.chat-buddy .cb-badge svg{width:11px;height:11px}
+.rd .chat-buddy .cb-say{position:absolute;left:-2px;bottom:calc(100% + 6px);z-index:6;width:max-content;max-width:220px;padding:6px 10px;border:1px solid var(--rule);border-radius:12px 12px 12px 4px;background:var(--raised);color:var(--text);box-shadow:var(--shadow-med);font-size:12px;font-weight:600;line-height:1.35;letter-spacing:0;text-align:left;white-space:normal;opacity:0;pointer-events:none;transform:translateY(4px) scale(.94);transform-origin:bottom left;transition:opacity var(--dur-state) var(--ease-move),transform var(--dur-quick) var(--spring-quick)}
+.rd .chat-buddy:hover .cb-say{opacity:1;transform:none}
+.rd .chat-buddy:hover .cb-face{transform:rotate(-8deg) scale(1.1)}
+/* thinking: the tile bobs, three faces take turns, the glass searches round, and the lines change */
+.rd .chat-buddy[data-look=thinking] .cb-face{animation:cb-bob 1.5s var(--ease-move) infinite}
+.rd .chat-buddy[data-look=thinking] .cb-face svg{opacity:0;animation:cb-turn3 4.8s linear infinite}
+.rd .chat-buddy[data-look=thinking] .cb-face svg:nth-child(2){animation-delay:1.6s}.rd .chat-buddy[data-look=thinking] .cb-face svg:nth-child(3){animation-delay:3.2s}
+.rd .chat-buddy .cb-badge[data-badge=search] svg{animation:cb-search 1.8s var(--ease-move) infinite}
+.rd .cb-quips{display:grid;flex-basis:100%;font-size:12px;color:var(--muted);margin-top:2px}
+.rd .cb-quips span{grid-area:1/1;opacity:0;animation:cb-turn4 9.6s linear infinite}
+.rd .cb-quips span:nth-child(2){animation-delay:2.4s}.rd .cb-quips span:nth-child(3){animation-delay:4.8s}.rd .cb-quips span:nth-child(4){animation-delay:7.2s}
+.rd .message-thinking .message-body{flex-wrap:wrap}
+/* happy lands with a little jump and a twinkle; sad sags */
+.rd .chat-buddy[data-look=happy] .cb-face{animation:cb-jump .8s var(--ease-move) backwards}
+.rd .chat-buddy .cb-badge[data-badge=sparkle]{color:var(--accent)}
+.rd .chat-buddy .cb-badge[data-badge=sparkle] svg{animation:cb-twinkle 2.2s var(--ease-move) infinite}
+.rd .chat-buddy[data-look=sad] .cb-face{animation:cb-sag .9s var(--ease-move) backwards}
+@keyframes cb-turn3{0%,30%{opacity:1}34%,96%{opacity:0}100%{opacity:1}}
+@keyframes cb-turn4{0%{opacity:0;transform:translateY(5px)}3%,22%{opacity:1;transform:none}25%,100%{opacity:0;transform:translateY(-5px)}}
+@keyframes cb-bob{0%,100%{transform:translateY(0) rotate(0)}25%{transform:translateY(-3px) rotate(-6deg)}75%{transform:translateY(-1px) rotate(6deg)}}
+@keyframes cb-search{0%,100%{transform:translate(0,0) rotate(0)}33%{transform:translate(1.5px,-1.5px) rotate(18deg)}66%{transform:translate(-1.5px,1px) rotate(-18deg)}}
+@keyframes cb-jump{0%{transform:scale(.7)}35%{transform:translateY(-7px) scale(1.08)}60%{transform:translateY(0) scale(.96,1.04)}80%{transform:translateY(-2px)}100%{transform:none}}
+@keyframes cb-twinkle{0%,100%{transform:scale(1) rotate(0)}50%{transform:scale(1.3) rotate(45deg)}}
+@keyframes cb-sag{0%{transform:none}40%{transform:translateY(3px) scale(1.05,.9)}70%{transform:rotate(-6deg)}100%{transform:none}}
+.rd .m.citely .body{max-width:calc(100% - 46px)}
+.rd .m.message-thinking{margin:0;padding:0;border:0}
+/* reduced motion: one face, one line, nothing moves */
+html[data-motion=reduced] .rd .chat-buddy *,html[data-motion=reduced] .rd .cb-quips span{animation:none!important;transition:none!important}
+html[data-motion=reduced] .rd .chat-buddy .cb-face svg:not(:first-child),html[data-motion=reduced] .rd .cb-quips span:not(:first-child){display:none}
+html[data-motion=reduced] .rd .chat-buddy[data-look=thinking] .cb-face svg,html[data-motion=reduced] .rd .cb-quips span{opacity:1}
+@media (prefers-reduced-motion:reduce){.rd .chat-buddy *,.rd .cb-quips span{animation:none!important;transition:none!important}.rd .chat-buddy .cb-face svg:not(:first-child),.rd .cb-quips span:not(:first-child){display:none}.rd .chat-buddy[data-look=thinking] .cb-face svg,.rd .cb-quips span{opacity:1}}
+/* Answers (P9): both desks draw the same markdown. A table keeps natural columns and whole words and scrolls inside its own box. */
+.rd .bubble.md p{margin:0 0 .6em}.rd .bubble.md p:last-child{margin:0}
+.rd .bubble.md ul,.rd .bubble.md ol{margin:.3em 0 .6em;padding-left:1.3em}.rd .bubble.md ul{list-style:disc}.rd .bubble.md ol{list-style:decimal}.rd .bubble.md ol[type=a]{list-style:lower-alpha}.rd .bubble.md ol[type=i]{list-style:lower-roman}
+.rd .bubble.md h4{margin:.7em 0 .35em;font-size:14.5px}
+.rd .m.citely .body:has(.md-table){align-self:stretch;max-width:100%;flex:1 1 0}
+.rd .bubble .md-table{max-width:100%;max-height:min(60vh,460px);overflow:auto;margin:.5em 0;border:1px solid var(--rule);border-radius:var(--r-inner)}
+.rd .bubble .md-table table{width:max-content;min-width:100%;border-collapse:separate;border-spacing:0;font-size:13px;line-height:1.45;overflow-wrap:normal;word-break:normal}
+.rd .bubble .md-table th,.rd .bubble .md-table td{min-width:6ch;max-width:28ch;padding:7px 10px;text-align:left;vertical-align:top;overflow-wrap:normal;word-break:normal;white-space:normal;hyphens:manual;border-bottom:1px solid var(--rule);border-right:1px solid var(--rule)}
+.rd .bubble .md-table tr>:last-child{border-right:0}.rd .bubble .md-table tbody tr:last-child td{border-bottom:0}
+.rd .bubble .md-table thead th{position:sticky;top:0;z-index:1;background:var(--raised);font-weight:700}
+.rd .bubble .md-cut{font-size:12px;color:var(--muted)}
+.rd ul.meters .meter{align-content:start}
+.rd .meter-head strong small{font-size:13px;font-weight:500;letter-spacing:0;color:var(--muted)}
+.rd .meter.is-warn .bar i{background:var(--amber)}
+.rd .meter.is-full .bar i{background:var(--red)}
+.rd .allow-hint{display:flex;align-items:flex-start;gap:6px;margin:0;font-size:12px;line-height:1.45;color:var(--amber)}
+.rd .is-full .allow-hint{color:var(--red)}
+.rd .allow-hint .i{flex:none;margin-top:1px}
+.rd .allow-banner{align-items:center;flex-wrap:wrap;margin-bottom:var(--s3)}
+.rd .allow-banner .btn{margin-left:auto}
+.rd .allow .tag-last{margin-bottom:var(--s3)}
+.rd .allow-skel .skel.big{height:22px;width:40%}
+.rd .team-page .org-inline{flex-wrap:nowrap}.rd .team-page .org-inline>.input{flex:1 1 0;min-width:0}.rd .team-page .org-inline input{width:100%;min-width:0}
+@media (max-width:500px){.rd .team-page .org-inline .btn{padding:0 10px;font-size:12.5px;white-space:nowrap}.rd .team-page .org-inline .btn .i{display:none}.rd .team-page .org-inline .rolesel{max-width:96px}}
+/* Owner decision b: the question for a name, on the library and the Team page. */
+.rd .name-ask{align-items:flex-start}.rd .name-ask .t{display:grid;gap:6px;flex:1;min-width:0}.rd .name-ask small{color:var(--muted);font-size:12.5px}.rd .name-ask .org-inline{flex-wrap:wrap}.rd .name-ask .input{flex:1 1 200px}
+.rd .org-page .name-ask,.rd .lx-main>.original-content .name-ask{margin:var(--s3) 0}
+/* Team card motion (owner, 2026-11-30): the design's card pattern (.fcard). Cards rise in one after another on arrival, lift on hover
+   or keyboard focus, and the details rows arrive in turn. The global reduced-motion plan keeps them still (mouse) or fades (touch). */
+.rd .team-grid .mem-card{transition:transform var(--dur-state) var(--ease-move),box-shadow var(--dur-state) var(--ease-move),border-color var(--dur-state) var(--ease-move)}
+.rd .team-grid .mem-card.enter{animation:row-in .55s var(--ease-row) backwards;animation-delay:calc(var(--i,0)*55ms)}
+.rd .team-grid .mem-card:hover,.rd .team-grid .mem-card:focus-within{transform:translateY(-2px);box-shadow:var(--shadow-med)}
+.rd .team-grid .mem-card:active{transform:translateY(-1px) scale(.995);transition-duration:var(--dur-flash)}
+.rd .person-panel .lrow{animation:row-in .4s var(--ease-row) both;animation-delay:calc(60ms + var(--i,0)*40ms)}
+@media (prefers-reduced-motion:reduce) and (pointer:coarse){.rd .team-grid .mem-card.enter,.rd .person-panel .lrow{animation-name:fade-only!important}.rd .team-grid .mem-card:hover,.rd .team-grid .mem-card:focus-within{transform:none}}
+.rd .team-grid .mem-card{align-content:start}
+/* #72 Reactions on organization chat messages, WhatsApp style: a pill on the bubble's lower edge (emoji and a total), a smile button
+   beside the bubble on hover or focus, and a floating row of six choices that pushes nothing down. */
+.rd .m .bubble{position:relative}
+.rd .m .bubble:has(.rx.reacted){margin-bottom:12px}
+.rd .rx-pill{position:absolute;left:10px;bottom:-14px;z-index:2;display:inline-flex;align-items:center;gap:2px;height:22px;padding:0 6px;border:1px solid var(--rule);border-radius:999px;background:var(--raised);box-shadow:var(--shadow-low);font-size:11px;font-weight:600;color:var(--muted);animation:pop-in var(--dur-quick) var(--spring-quick) backwards;transition:transform var(--dur-quick) var(--spring-quick)}
+.rd .m.own .rx-pill{left:auto;right:10px}
+.rd .rx-pill span{margin-left:2px;font-variant-numeric:tabular-nums}.rd .rx-pill.mine{border-color:color-mix(in srgb,var(--fill) 45%,var(--rule))}.rd .rx-pill:active{transform:scale(.94)}
+.rd .rx-pill img{width:13px;height:13px;flex:none}
+.rd .rx-btn{position:absolute;top:50%;right:-32px;transform:translateY(-50%);width:24px;height:24px;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--rule);border-radius:999px;background:var(--raised);color:var(--muted);box-shadow:var(--shadow-low);opacity:0;transition:opacity var(--dur-state) var(--ease-move),color var(--dur-state) var(--ease-move)}
+.rd .m.own .rx-btn{right:auto;left:-32px}
+.rd .rx-btn svg{width:14px;height:14px}.rd .rx-btn:hover{color:var(--text)}
+.rd .m:hover .rx-btn,.rd .m:focus-within .rx-btn,.rd .rx-btn[aria-expanded=true]{opacity:1}
+@media (hover:none){.rd .rx-btn{opacity:1}}
+.rd .rx-palette{position:absolute;left:0;bottom:calc(100% + 6px);z-index:5;display:flex;gap:2px;padding:3px 5px;border:1px solid var(--rule);border-radius:999px;background:var(--raised);box-shadow:var(--shadow-med);animation:pop-in var(--dur-quick) var(--spring-quick) backwards;transform-origin:left bottom}
+.rd .m.own .rx-palette{left:auto;right:0;transform-origin:right bottom}
+.rd .rx-palette button{width:30px;height:30px;display:inline-flex;align-items:center;justify-content:center;border-radius:999px;transition:background var(--dur-highlight-out) var(--ease-move),transform var(--dur-quick) var(--spring-quick)}
+.rd .rx-palette button:hover{background:var(--hover);transform:translateY(-2px) scale(1.12)}.rd .rx-palette button[aria-pressed=true]{background:var(--hover)}
+.rd .rx-palette img{width:19px;height:19px}
+.rd .org-intro{display:grid;gap:var(--s3);min-width:0}
+/* A page row never shrinks below its content: the library's file list sat in a row that could collapse to 2px on a phone and spill behind the rows above. */
+.rd .wbody{grid-auto-rows:max-content}
+/* A card that animates in and also lifts on hover keeps its entrance's start only before it plays: an entrance that held its end
+   state ("both") overrode the hover transform, so these cards never lifted. */
+.rd .fcard,.rd .gcard,.rd .av-tile{animation-fill-mode:backwards}
+/* Improvement D, scroll shadows: a soft shadow sits on each edge of a table's box (fixed to the box); a cover the colour of the
+   bubble travels with the table and hides the shadow on any side with nothing more to see. So the shadow shows exactly where you
+   can scroll, with no script. The sticky header row has its own background, so the shadow shows from the first body row down. */
+.rd .bubble .md-table{background:
+  linear-gradient(to right,var(--raised) 40%,transparent) left center/40px 100% no-repeat local,
+  linear-gradient(to left,var(--raised) 40%,transparent) right center/40px 100% no-repeat local,
+  linear-gradient(to right,color-mix(in srgb,var(--text) 26%,transparent),transparent) left center/18px 100% no-repeat scroll,
+  linear-gradient(to left,color-mix(in srgb,var(--text) 26%,transparent),transparent) right center/18px 100% no-repeat scroll;
+  background-color:var(--raised)}
+
+/* UI/UX Phase 1, Issues 1–3 (#1–#9). Slots (dimensional drawing): TITLE · HUG | ACTIONS · HUG in the top bar;
+   SEARCH · FILL (2) | type · HUG | CATEGORY · FILL (1) | sort · HUG | clear · HUG | view · HUG | ┆ | actions · HUG in the bar.
+   Every control is --h-md (36) tall on one centre line; gaps are --s2 (8) inside a group, --s3 (12) between groups. */
+.rd .wtop .lx-title{margin:0;font-size:20px;line-height:28px;font-weight:600;letter-spacing:-.01em;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.rd .wtop .lx-title span{color:var(--muted);font-weight:500}
+.rd .wtop .lx-top-actions{margin-left:auto;display:flex;align-items:center;gap:var(--s2);flex:none}
+.rd .wtop .lx-top-actions .blocked-note{display:none}   /* shown beside the disabled button through aria-describedby; the bar has no room for it */
+.rd .tools.lx-toolbar{gap:var(--s2);padding:var(--s3)}
+.rd .tools.lx-toolbar .search{flex:2 1 200px;min-width:160px}
+.rd .tools.lx-toolbar .select{flex:none}
+.rd .tools.lx-toolbar .select:has(#source-category){flex:1 1 140px;min-width:120px}
+.rd .tools.lx-toolbar .select:has(#source-category) select{flex:1;min-width:0;width:100%;overflow:hidden;text-overflow:ellipsis}
+.rd .tools.lx-toolbar>.text-button{flex:none;height:var(--h-md);padding:0 var(--s1);display:inline-flex;align-items:center}
+.rd .tools.lx-toolbar>.text-button[aria-disabled="true"]{color:var(--faint);pointer-events:none}
+.rd .tools.lx-toolbar .vtoggle{flex:none}
+.rd .lx-bar-actions{display:contents}
+.rd .lx-bar-actions::before{content:"";flex:none;width:1px;height:20px;margin:0 var(--s1);background:var(--rule)}
+.rd .lx-bar-actions .btn{flex:none}
+.rd .lx-bar-actions .blocked-note{flex-basis:100%;margin:0}   /* the reason wraps to its own row; Upgrade lives in Settings, Billing */
+/* Grid (#9): wider tracks so names breathe; one 16 px gap inside and around; the footer keeps status and actions apart. */
+.rd .gridv{grid-template-columns:repeat(auto-fill,minmax(min(100%,240px),1fr));gap:var(--s4);padding:var(--s4)}
+.rd .gcard,.rd .gcard .gopen,.rd .gcard .gb{min-width:0}
+.rd .gcard .gb{padding:var(--s3) var(--s3) var(--s2)}
+.rd .gcard .gfoot{gap:var(--s2);padding:0 var(--s3) var(--s3)}
+.rd .gcard .gfoot .racts{flex:none;display:inline-flex;align-items:center;gap:var(--s1)}
+
+/* Root cause (#41, #51, #74): citely-redesign.css's `.rd button{background:none;border:0;padding:0}` is unlayered, so it beat
+   every layered button style, also inside .rd-legacy areas (viewers, dialog bodies) that are meant to keep them. In those
+   areas buttons roll back to their own layered styles. Same specificity as the blanket rule, so .btn and friends still win. */
+.rd :where(.rd-legacy) button{background:revert-layer;border:revert-layer;padding:revert-layer}
+/* Excel (#41–#43): the sheet fills the document pane, and the tabs sit under the grid like a spreadsheet's. */
+.rd.pdesk #paper-viewport:has(.original-sheet),.rd.org-desk .canvas.orig-on>.orig-viewport:has(.original-sheet){padding:12px}   /* a grid needs the room; page margins are for paper */
+.rd .original-xlsx .xl-frame{order:1}
+.rd .original-xlsx .xl-tabs{order:2;flex:none;border-top:1px solid #d9dce1;border-bottom:0;padding:0 6px 6px;scrollbar-width:thin}
+.rd .original-xlsx .xl-tabs button{flex:none;white-space:nowrap;min-height:30px;padding:5px 12px;border:1px solid transparent;border-top:0;border-radius:0 0 6px 6px;font-size:12.5px;color:#4b5563;cursor:pointer}
+.rd .original-xlsx .xl-tabs button:hover{background:#e9ebef;color:#111827}
+.rd .original-xlsx .xl-tabs button[aria-selected="true"]{background:#fff;border-color:#d9dce1;color:#111827;font-weight:600;margin-top:-1px;box-shadow:inset 0 -2px 0 var(--accent)}
+.rd .original-xlsx .xl-tabs button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+
+/* Chat answers (#19, #20), personal and organization desks. Dimensional slots:
+   Z1 buddy 44 · S5 lead gap 10 · NAME centred on Z1/2 · S3 stack gap 8 · ANSWER · FILL from x0 (no margin column).
+   Header row + full-width answer, as BoardUI's agent chat message does. .body is display:contents so its rows join the grid. */
+.rd .m.citely{display:grid;grid-template-columns:44px minmax(0,1fr);column-gap:10px;row-gap:8px;align-items:center}
+.rd .m.citely>.body{display:contents}
+.rd .m.citely>.av.chat-buddy,.rd .m.citely>.av{grid-column:1;grid-row:1;width:44px;height:44px;margin:0;align-self:center}
+.rd .m.citely>.body>.who{grid-column:2;grid-row:1;padding-left:0;font-size:13px}
+.rd .m.citely>.body>:not(.who){grid-column:1/-1;min-width:0;padding-left:0}
+.rd .m.citely .bubble{padding:0}
+.rd .m.citely>.body>.meta{margin-top:-2px}
+.rd .original-xlsx .xl-rownum .ag-cell-wrapper,.rd .original-xlsx .ag-cell.xl-rownum{overflow:visible}
+.rd .original-xlsx .xl-row-resize{position:absolute;left:0;right:0;bottom:0;height:6px;cursor:row-resize}
+.rd .original-xlsx .xl-row-resize:hover{background:color-mix(in srgb,var(--accent) 40%,transparent)}
+.rd .original-xlsx .ag-header-cell-resize{cursor:col-resize}
+.rd .original-xlsx .ag-header-cell-resize:hover{background:color-mix(in srgb,var(--accent) 40%,transparent)}
+
+/* Chat chrome (#26, #29, #45-#47, #49): the original mark (black, or white in dark mode, with its orange square). */
+.rd .rail .rail-brand,.rd.org-desk .rail-brand{color:var(--text);text-decoration:none}
+.rd .dx-rail .dx-avatar .lx-avatar,.rd .dx-pop .mi .lx-avatar{display:inline-flex;border-radius:999px;overflow:hidden;line-height:0}
+.rd .dx-doc .dbar .dx-file-static{cursor:default}
+.rd.pdesk .q-why{font-size:13px;line-height:20px}
+.rd .leave-acts{display:flex;justify-content:flex-end;gap:var(--s2);margin-top:var(--s4)}
+.rd .quick-set{display:grid;gap:var(--s3)}
+.rd .quick-row{display:flex;align-items:center;justify-content:space-between;gap:var(--s4);min-height:var(--h-md);font-size:13.5px;font-weight:600}
+.rd .lx-side-foot button.lx-place{width:100%;text-align:left}
+
+/* Profile picture (#11, #12): fills a 40 px circle edge to edge, no ring or tinted backing. Data & privacy (#16, #17):
+   three equal 36 px buttons on one line with an 8 px gap, icons centred on the label. */
+.rd .lx-side-foot .lx-avatar{width:44px;height:44px;flex:none;display:block;padding:0;border:0;box-shadow:none;background:none;border-radius:50%;overflow:hidden;line-height:0}
+.rd .lx-side-foot .lx-avatar>*{width:100%!important;height:100%!important;border:0;box-shadow:none;margin:0}
+.rd .lx-side-foot .lx-avatar>.mono-ic{display:grid;place-items:center;line-height:1}
+.rd .lx-side-foot .lx-avatar>.mono-ic svg{width:100%;height:100%}
+.rd [data-avatar-peek]{touch-action:none;-webkit-user-select:none;user-select:none}
+.rd .avatar-peek{display:grid;place-items:center;padding:var(--s4) 0}
+.rd .avatar-peek>*{width:min(272px,100%)!important;height:auto!important;aspect-ratio:1;border-radius:50%}
+.rd .avatar-peek>.mono-ic{display:grid;place-items:center}
+.rd .privacy-acts{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2)}
+.rd .privacy-acts>.btn{height:var(--h-md);white-space:nowrap;text-decoration:none}
+
+/* Kept citations and highlights (#33-#36). Picker rows and cards share one 8 px rhythm; a ticked or removing card is
+   shown in place; entrance animations run once per item, so a redraw never replays the buddy's jump or the cards. */
+.rd [data-played] .chat-buddy:is([data-look=happy],[data-look=sad]) .cb-face,.rd .ncard[data-played]{animation:none}
+.rd .dx-bulk{display:flex;align-items:center;justify-content:space-between;gap:var(--s2);min-height:var(--h-md);margin-bottom:var(--s2)}
+.rd .dx-bulk-all{display:inline-flex;align-items:center;gap:var(--s2);font-size:12.5px;font-weight:600;color:var(--muted);cursor:pointer}
+.rd .ncard .ncard-head .dx-pick{width:16px;height:16px;margin:0;flex:none;accent-color:var(--accent)}
+.rd .ncard.deleting{opacity:.5;pointer-events:none;transition:opacity var(--dur-state) var(--ease-move)}
+.rd .kept-mark{display:inline-flex;align-items:center;justify-content:center;background:var(--hover);color:var(--text)}
+.rd .keep-all{display:flex;align-items:center;gap:var(--s2);font-weight:600;margin:var(--s3) 0 var(--s2)}
+.rd .keep-list{display:grid;gap:var(--s2);max-height:min(52vh,420px);overflow:auto}
+.rd .keep-item{display:grid;grid-template-columns:16px 24px minmax(0,1fr);gap:var(--s2);align-items:start;padding:var(--s2) var(--s3);border:1px solid var(--rule);border-radius:var(--r-el);cursor:pointer}
+.rd .keep-item:has(input:checked){border-color:var(--accent);background:color-mix(in srgb,var(--accent) 6%,transparent)}
+.rd .keep-item.done{opacity:.6;cursor:default}
+.rd .keep-item input{margin:2px 0 0;accent-color:var(--accent)}
+.rd .keep-n{display:inline-flex;align-items:center;justify-content:center;height:20px;min-width:20px;border:1px solid var(--blue);border-radius:var(--r-inner);color:var(--blue);font-size:11.5px;font-weight:600}
+.rd .keep-t{display:grid;gap:2px;min-width:0;font-size:13px}.rd .keep-t span{color:var(--muted);overflow-wrap:anywhere}.rd .keep-t small{color:var(--muted)}
+
+/* Saved citations (#14, #37). Dimensional slots: LIST 340 (fixed) | gap 24 | SOURCE fill. One 12 px rhythm inside the list,
+   16 px inside the source; the cited passage flashes once when chosen (decision 1), then stays marked. */
+.rd .cites{display:grid;grid-template-columns:340px minmax(0,1fr);gap:var(--s6);align-items:start;padding:var(--s6)}
+.rd .cites-list{display:grid;gap:var(--s3);position:sticky;top:var(--s4);max-height:calc(100dvh - 120px);min-height:0;grid-template-rows:auto auto minmax(0,1fr)}
+.rd .cites-list .search{display:flex;align-items:center;gap:var(--s2);height:var(--h-md);padding:0 10px;border-radius:var(--r-el);background:var(--col);color:var(--muted)}
+.rd .cites-list .search input{flex:1;min-width:0;border:0;background:none;outline:none;font-size:13.5px;color:var(--text)}
+.rd .cites-count{font-size:12px;color:var(--muted)}
+.rd .cites-items{display:grid;gap:var(--s2);overflow:auto;align-content:start;padding-right:2px}
+.rd .cite-item{display:grid;gap:4px;text-align:left;padding:var(--s3);border:1px solid var(--rule);border-radius:var(--r-box);background:var(--raised);transition:border-color var(--dur-state) var(--ease-move),background var(--dur-state) var(--ease-move)}
+.rd .cite-item:hover{background:var(--hover)}
+.rd .cite-item.on{border-color:var(--accent);box-shadow:inset 3px 0 0 var(--accent)}
+.rd .cite-item .cite-q{font-size:13.5px;line-height:1.45;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.rd .cite-item small{font-size:12px;color:var(--muted)}
+.rd .cites-source{display:grid;gap:var(--s4);min-width:0;padding:var(--s5);border:1px solid var(--rule);border-radius:var(--r-box);background:var(--raised)}
+.rd .cites-src-head{display:flex;align-items:flex-start;justify-content:space-between;gap:var(--s4)}
+.rd .cites-src-head small{font-size:12px;color:var(--muted)}
+.rd .cites-src-head h2{margin:2px 0 0;font-size:18px;line-height:24px;font-weight:600}
+.rd .cites-page{margin:0;padding:var(--s4);border-radius:var(--r-el);background:var(--col);font-size:14px;line-height:1.65;white-space:pre-wrap;overflow-wrap:anywhere;max-height:320px;overflow:auto}
+.rd mark.cite-flash{background:color-mix(in srgb,var(--accent) 22%,transparent);color:inherit;border-radius:3px;padding:1px 0;animation:cite-flash 1.8s var(--ease-move) 1}
+@keyframes cite-flash{0%,30%{background:color-mix(in srgb,var(--accent) 55%,transparent)}100%{background:color-mix(in srgb,var(--accent) 22%,transparent)}}
+@media (prefers-reduced-motion:reduce){.rd mark.cite-flash{animation:none}}
+.rd .cites-bib{display:grid;gap:var(--s3);border-top:1px solid var(--rule);padding-top:var(--s4)}
+.rd .bib-head{display:flex;align-items:center;gap:var(--s2);flex-wrap:wrap}.rd .bib-head h3{margin:0 auto 0 0;font-size:14px;font-weight:600}
+.rd .bib-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--s3)}
+.rd .bib-grid .field{display:grid;gap:4px;font-size:12.5px;font-weight:600;color:var(--muted)}
+.rd .bib-grid .field:first-child{grid-column:1/-1}
+.rd .bib-grid input{height:var(--h-md);padding:0 10px;border:1px solid var(--rule);border-radius:var(--r-el);background:var(--raised);color:var(--text);font-size:13.5px;font-weight:400}
+.rd .bib-row{display:flex;align-items:center;gap:var(--s2);flex-wrap:wrap}.rd .bib-row .grow{flex:1}
+.rd .bib-preview{margin:0;padding:var(--s3);border-radius:var(--r-el);background:var(--col);font:12.5px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+.rd .cites-empty{display:grid;justify-items:center;gap:var(--s2);text-align:center;padding:var(--s10) var(--s6);color:var(--muted);grid-column:1/-1}
+.rd .cites-empty h3{margin:0;color:var(--text)}.rd .cites-wait{color:var(--muted);font-size:13px}
+
+/* Pane edges (#23, #24). Slots: CHAT var(--chat-w) | EDGE 8 | DOC fill (min 360) | EDGE 8 | NOTES var(--notes-w).
+   The pill is 22 x 52, centred on the edge, shown on hover or focus (same as the library sidebar). */
+@media (min-width:768px){
+.rd .cols>.chat{width:var(--chat-w,400px)}
+.rd .cols>.notes{width:var(--notes-w,320px)}
+.rd .cols>.doc{min-width:360px}
+.rd .dx-edge{position:relative;flex:none;width:8px;margin:0 -4px;z-index:6;cursor:col-resize;display:flex;align-items:center;justify-content:center;touch-action:none;outline:none}
+.rd .dx-edge::before{content:"";position:absolute;top:0;bottom:0;left:50%;width:2px;transform:translateX(-50%);background:transparent;transition:background var(--dur-state) var(--ease-move)}
+.rd .dx-edge:hover::before,.rd .dx-edge:focus-visible::before,.rd .cols.dx-resizing .dx-edge::before{background:color-mix(in srgb,var(--accent) 45%,transparent)}
+.rd .dx-edge-pill{position:relative;width:22px;height:52px;display:flex;align-items:center;justify-content:center;border:1px solid var(--rule);border-radius:10px;background:var(--raised);color:var(--muted);box-shadow:var(--shadow-low);cursor:pointer;opacity:0;transition:opacity 150ms var(--ease-move),color 150ms var(--ease-move)}
+.rd .dx-edge:hover .dx-edge-pill,.rd .dx-edge:focus-visible .dx-edge-pill,.rd .dx-edge-pill:focus-visible{opacity:1}
+.rd .dx-edge-pill:hover{color:var(--text)}
+.rd .cols.dx-resizing{cursor:col-resize;user-select:none}
+.rd.dx-cl .cols>.chat,.rd.dx-cr .cols>.notes{width:0;min-width:0;overflow:hidden;border:0;padding:0}
+.rd.dx-cl .dx-edge[data-edge=left] .dx-edge-pill,.rd.dx-cr .dx-edge[data-edge=right] .dx-edge-pill{opacity:1}
+.rd.dx-cl .dx-edge[data-edge=left] svg,.rd.dx-cr .dx-edge[data-edge=right] svg{transform:scaleX(-1)}
+.rd.dx-cl .dx-edge[data-edge=left],.rd.dx-cr .dx-edge[data-edge=right]{cursor:default}
+}
+@media (hover:none){.rd .dx-edge-pill{opacity:1}}
+@media (prefers-reduced-motion:reduce){.rd .dx-edge-pill,.rd .dx-edge::before{transition:none}}
+
+/* Folders in the library (#52, #53) and drag and drop (#93, #94): a drop target gets an accent ring; the overlay over the
+   file panel never blocks the rows under it; a new folder glows once. */
+.rd .lx-drop{pointer-events:none}
+.rd .lx-folder-row .lx-name strong,.rd .lx-folder-card .lx-name strong{font-weight:600}
+.rd [data-drop-folder].drop-on,.rd .lx-folders [data-folder].drop-on{outline:2px solid var(--accent);outline-offset:-2px;background:color-mix(in srgb,var(--accent) 8%,transparent)}
+.rd [data-drag-doc]{cursor:grab}.rd [data-drag-doc]:active{cursor:grabbing}
+body.lx-dragging-docs .rd [data-drop-folder],body.lx-dragging-docs .rd .lx-folders [data-folder]{transition:background 120ms var(--ease-move)}
+.rd .lx-arrive{animation:lx-arrive 900ms cubic-bezier(.23,1,.32,1) 1}
+@keyframes lx-arrive{0%{background:color-mix(in srgb,var(--accent) 22%,transparent)}100%{background:transparent}}
+@media (prefers-reduced-motion:reduce){.rd .lx-arrive{animation:none}}
+
+/* Organization library facts (#57): quiet meta in the results line, separated by a middle dot, never pills. */
+.rd .results-line .org-facts{display:inline-flex;align-items:center;gap:var(--s2);flex-wrap:wrap;justify-content:flex-end;min-width:0}
+.rd .results-line .org-facts .org-chip{display:inline;padding:0;border:0;background:none;font-size:12.5px;color:var(--muted);font-weight:500}
+.rd .results-line .org-facts>*+*::before{content:"·";margin-right:var(--s2);color:var(--faint)}
+.rd .results-line .org-facts .ws-lede{font-size:12.5px;color:var(--muted)}
+
+/* #67 A member's saved avatar in the organization desk: the picture fills the same circle as the initials. */
+.rd .av.pic{background:none;overflow:hidden}
+.rd .av.pic>.mono-ic{width:100%!important;height:100%!important}
+.rd .av.pic>.mono-ic>svg{width:100%;height:100%;display:block}
+
+/* Team, phase 1 (#79-#85). Slots, left to right on one 44 px row: SEARCH fill (min 220) | PLACES LEFT auto | CARDS/LIST seg | INVITE btn.
+   The bar sits on the same 8 px grid as the Library toolbar; the counts line under it is 12.5 px muted, like the results line. */
+.rd .lx-brand-row{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
+.rd .lx-brand-row .org-library-history{margin-left:0}
+.rd .team-page{display:grid;gap:var(--s3)}
+.rd .team-bar{display:flex;align-items:center;gap:var(--s2);flex-wrap:wrap;min-height:44px}
+.rd .team-bar .team-search{flex:1 1 220px;min-width:0}
+.rd .team-bar .team-search input{width:100%}
+.rd .team-bar .team-left{font-size:12.5px;font-weight:600;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.rd .team-bar .team-layout button{padding:0 8px}
+.rd .team-full{display:flex;gap:6px;align-items:center;margin:0;font-size:12.5px;color:var(--muted)}
+.rd .team-counts{margin:0;font-size:12.5px;color:var(--muted)}
+/* List view (#85): one row per person: PICTURE 28 | NAME, EMAIL, JOINED fill | ACTIONS auto. */
+.rd .team-grid.as-list{grid-template-columns:1fr;gap:0;border:1px solid var(--rule);border-radius:var(--r-box);overflow:hidden;background:var(--raised)}
+.rd .team-grid.as-list .mem-card{grid-template-columns:auto minmax(0,1fr) auto;align-items:center;border:0;border-radius:0;border-bottom:1px solid var(--rule);padding:10px var(--s4);box-shadow:none}
+.rd .team-grid.as-list .mem-card:last-child{border-bottom:0}
+.rd .team-grid.as-list .mem-card:hover{transform:none}
+.rd .team-grid.as-list .mem-who{display:flex;flex-wrap:wrap;gap:2px 12px;align-items:baseline}
+.rd .team-grid.as-list .mem-acts{grid-column:auto;justify-content:flex-end;flex-wrap:nowrap}
+/* A member's saved picture (#78) and the profile view's large one (#77). */
+.rd .av.xl{width:112px;height:112px}
+.rd .person-hero{display:grid;justify-items:center;gap:6px;padding:var(--s2) 0 var(--s4);text-align:center}
+.rd .person-hero strong{font-size:18px}
+.rd .person-hero small{color:var(--muted);font-size:12.5px}
+.rd .team-bar .search{display:flex;align-items:center;gap:8px;height:var(--h-md);padding:0 10px;border-radius:var(--r-el);background:var(--col);color:var(--muted)}
+.rd .team-bar .search input{border:0;background:transparent;outline:none;color:var(--text);font:inherit;min-width:0}
+/* #88 The workspace button carries the number of invitations waiting: an 18 px accent dot on the button's right edge. */
+.rd .lx-ws-btn{position:relative}
+.rd .lx-ws-btn .lx-badge{position:absolute;top:-4px;left:22px;min-width:18px;height:18px;padding:0 5px;border-radius:999px;background:var(--accent);color:#fff;font-size:11px;font-weight:700;line-height:18px;text-align:center;box-shadow:0 0 0 2px var(--col);font-variant-numeric:tabular-nums}
+/* The invitation dialog (#84). Row: EMAIL fill | ROLE 132, both var(--h-md) tall, centred on one line; the dialog keeps its own surface. */
+#modal .rd{background:transparent;min-height:0}
+#modal #org-invite-form{display:grid;gap:var(--s3)}
+#modal #org-invite-form .org-inline{display:flex;gap:var(--s2);align-items:center}
+#modal #org-invite-form .org-inline .input{flex:1 1 auto;min-width:0;height:var(--h-md)}
+#modal #org-invite-form .org-inline .rolesel{flex:0 0 132px;height:var(--h-md)}
+#modal #org-invite-form .form-error:empty{display:none}
+#modal #org-invite-form .leave-acts{display:flex;justify-content:flex-end;gap:var(--s2)}
+
+/* #60 #65 #66 The original file on the organization desk: the viewer fills the canvas and scrolls itself, like the personal desk.
+   A shared highlight uses the personal marks; mine reads a little stronger. The text fallback says why it is shown. */
+.rd.org-desk .canvas.orig-on{padding:0;align-items:stretch;justify-content:stretch}
+.rd.org-desk .canvas.orig-on>.orig-viewport{flex:1;min-width:0;height:100%;overflow:auto;background:var(--canvas)}
+.rd.org-desk .canvas .org-mine{background:color-mix(in srgb,var(--accent) 22%,transparent)}
+.rd.org-desk .orig-note{display:flex;gap:6px;align-items:center;margin:0 0 var(--s3);font-size:12.5px;color:var(--muted)}
+.rd.org-desk .canvas:has(.orig-note){flex-direction:column;align-items:center}
+
+/* #66 Organization desk, as the personal one. Zoom row in the document bar: [-] 28 | VALUE 44 | [+] 28 | ORIENTATION 28. */
+.rd.org-desk .od-zoom{display:inline-flex;align-items:center;gap:4px}
+.rd.org-desk .od-zoom output{min-width:44px;text-align:center;font-size:12.5px;font-weight:600;font-variant-numeric:tabular-nums;color:var(--muted)}
+.rd.org-desk .od-zoom [aria-pressed=true]{background:var(--hover);color:var(--text)}
+.rd.org-desk .canvas .pgtext{font-size:calc(13px * var(--od-zoom,1))}
+.rd.org-desk .od-kept p{margin:0;font-size:13px;line-height:1.5;overflow-wrap:anywhere}
+.rd.org-desk .od-kept .actions{display:flex;gap:12px}
+#modal .od-account{display:grid;gap:var(--s2)}
+#modal .od-account-who{display:flex;gap:10px;align-items:center;padding-bottom:var(--s2);border-bottom:1px solid var(--rule)}
+#modal .od-account-who strong,#modal .od-account-who small{display:block}
+#modal .od-account-item{justify-content:flex-start;gap:8px}
+
+/* Epic 04 T4.1.6 How an answer was made. One wrapping row under the bubble: LABEL auto | OTHER WAY link | COPY link, 12px apart. */
+.rd .dx-how{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;font-size:12px;color:var(--muted)}
+.rd .dx-how>span{display:inline-flex;align-items:center;gap:6px}
+.rd .dx-how .link{font-size:12px;font-weight:600}
+
+/* Owner, 2026-12-01: a kept citation's folder and file as tags. A wrapping row 4px apart; a tag is quiet until hovered; the active
+   filter's tag is accent-tinted. The filter row sits between the search and the count. */
+.rd .cite-tags{display:flex;flex-wrap:wrap;gap:4px}
+.rd .cite-tag{background:var(--col);color:var(--muted);cursor:pointer;max-width:100%;overflow:hidden;text-overflow:ellipsis;border:0;font:inherit;font-size:11.5px;font-weight:600}
+.rd .cite-tag:hover{color:var(--text)}
+.rd .cite-tag.on{background:color-mix(in srgb, var(--accent) 14%, transparent);color:var(--accent);cursor:default}
+.rd .cites-filter{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.rd .cites-filter select{max-width:100%;height:30px;padding:0 8px;border:1px solid var(--rule);border-radius:var(--r-el);background:var(--raised);color:var(--text);font-size:12.5px}
+.rd .cites-list{grid-template-rows:auto auto auto minmax(0,1fr)}
+
+/* Epic 04 T4.1.6.1: the outline menu (a row per section, its page under it) and an attached file's page label. */
+.rd #dx-pop-outline{max-height:min(60vh,420px);overflow:auto;min-width:240px;max-width:340px}
+.rd #dx-pop-outline .dx-unread{font-size:12px;color:var(--muted)}
+.rd .paper .paper-attached{display:flex;align-items:center;gap:6px;margin:0 0 12px;font-size:12.5px;color:var(--muted)}
+/* The organization desk's outline menu: under its button, right edges aligned, scrolling when long. */
+.rd.org-desk .tools-wrap{position:relative;display:inline-flex;align-items:center;gap:8px}
+.rd.org-desk .od-outline{position:absolute;top:calc(100% + 6px);right:0;z-index:30;min-width:260px;max-width:340px;max-height:min(60vh,420px);overflow:auto}
+.rd.org-desk .od-outline[hidden]{display:none}
+.rd .od-outline .dx-pmsg{padding:8px 10px;font-size:12.5px}
+.rd .od-outline .dx-unread{color:var(--muted);font-size:12px}
+
+/* Size the portrait itself wherever the account appears, including inside icon buttons. */
+.rd .mono-ic.rd-avatar > svg{display:block;width:100%;height:100%;max-width:none;padding:0}
+.rd .lx-account-card .mono-ic,.rd .dx-pop .mi .mono-ic{border-radius:999px}
+.rd .lx-account-card small,.rd .od-account-who small{white-space:normal;overflow-wrap:anywhere}
+
+.rd .org-documents{container-type:inline-size;margin-top:var(--s3)}
+.rd .org-documents table{display:block;width:100%;font-size:14px}
+.rd .org-documents :is(thead,tbody){display:block}
+.rd .org-documents tr{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1.35fr) minmax(80px,.8fr) minmax(56px,.5fr) minmax(84px,.7fr);align-items:center;gap:var(--s3);padding:var(--s3) var(--s4)}
+.rd .org-documents th{text-align:left;font-size:12px;font-weight:600;color:var(--muted)}
+.rd .org-documents td{min-width:0;overflow-wrap:anywhere}
+.rd .org-documents tbody tr{border-top:1px solid var(--rule)}
+.rd .org-documents .org-file{display:flex;align-items:center;gap:var(--s2)}
+.rd .org-documents .org-name{text-align:left;font-weight:600;overflow-wrap:anywhere}
+.rd .org-documents .org-name:hover{text-decoration:underline}
+.rd .org-documents .org-by :is(strong,small){display:block}
+.rd .org-documents :is(.org-by small,.org-date){font-size:12px;color:var(--muted)}
+.rd .org-documents .org-act{display:flex;justify-content:flex-end}
+.rd .org-documents .uploading td:first-child{grid-column:span 3}
+@container (max-width:640px){
+ .rd .org-documents thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+ .rd .org-documents tr{grid-template-columns:minmax(0,1fr) auto;gap:var(--s2) var(--s3)}
+ .rd .org-documents .org-file{grid-column:1/-1}
+ .rd .org-documents .org-date{text-align:right}
+ .rd .org-documents .org-act button{min-height:44px}
+ .rd .org-documents .uploading td:first-child{grid-column:1}
+}
+
+.rd.org-desk .topbar .crumb{color:var(--muted);font-size:12.5px;white-space:nowrap}
+.rd.org-desk #od-file,.rd.pdesk .dbar>.dx-file{display:flex;min-width:0;max-width:50%}
+.rd .dbar .dx-file-static{max-width:100%;padding-inline:8px}
+.rd .dbar .dx-fn{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rd.org-desk .od-tools{right:0;top:calc(100% + 6px);width:min(300px,calc(100vw - 32px));min-width:0;z-index:30}
+.rd.org-desk .od-tools[hidden],.rd.org-desk #legend:empty{display:none}
+.rd.org-desk .od-tools .od-zoom{display:flex}
+.rd.org-desk .od-tools [aria-pressed=true]{background:var(--hover)}
+.rd.org-desk .notes-tabs,.rd.pdesk .notes-tabs{flex-wrap:wrap;overflow:visible}
+.rd.org-desk .notes-tabs button{padding-inline:8px;font-size:12px}
+@media(max-width:1100px){.rd.org-desk .topbar :is(.crumb,.crumb-sep){display:none}}
+/* Chat replies (2026-12-10): the Reply link shows on hover or keyboard focus; a reply carries the message it answers above its bubble. */
+.rd .m .reply-btn{font-size:11.5px;opacity:0;transition:opacity .12s}
+.rd .m:hover .reply-btn,.rd .m:focus-within .reply-btn{opacity:1}
+@media (hover:none){.rd .m .reply-btn{opacity:1}}
+.rd .m .who .reply-btn{margin-left:6px}
+.rd .m .quote{display:flex;flex-direction:column;align-items:flex-start;gap:1px;max-width:100%;margin:0 0 4px;padding:4px 10px;border:0;border-left:3px solid var(--rule);border-radius:var(--r-inner);background:var(--raised);color:var(--muted);font:inherit;font-size:12px;text-align:left;cursor:pointer}
+.rd .m.own .quote{align-self:flex-end}
+.rd .m .quote b{color:var(--text);font-weight:600}
+.rd .m .quote span,.rd .reply-bar .t span{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.rd .reply-bar{display:flex;align-items:flex-start;gap:8px;margin-bottom:6px;padding:6px 8px 6px 10px;border-left:3px solid var(--fill);border-radius:var(--r-inner);background:var(--raised);font-size:12.5px;color:var(--muted)}
+.rd .reply-bar .t{flex:1;min-width:0;display:flex;flex-direction:column}
+.rd .reply-bar b{color:var(--text);font-weight:600}
+.rd .m.flash .bubble{outline:2px solid var(--fill);outline-offset:2px;transition:outline-color 1.4s}
+@media (prefers-reduced-motion:reduce){.rd .m .reply-btn,.rd .m.flash .bubble{transition:none}}

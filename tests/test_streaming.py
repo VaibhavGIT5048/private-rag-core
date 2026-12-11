@@ -18,6 +18,7 @@ from APP.main import app
 from APP.providers.chat import ChatProvider, ContentFilterError
 from APP.rag.service import RAGService
 from APP.rag.streaming import StreamGate, json_answer_so_far
+from tests.test_rls import small_limits
 
 SECTIONS = [
     "OCR stands for Optical Character Recognition. It converts scanned documents and photographs into machine-readable text.",
@@ -162,10 +163,12 @@ class StreamEndpointTest(Base):
         self.model()
         self.service._load_document_artifacts = Mock(side_effect=FileNotFoundError("No index found for document x."))
         events = self.stream("anything at all?")
-        self.assertEqual(events, [{"type": "error", "status": 404, "detail": "No index found for document x."}])
+        self.assertEqual(events, [{"type": "started", "stoppable": False},              # the keep-alive line, then the error
+                                  {"type": "error", "status": 404, "detail": "No index found for document x."}])
         self.assertEqual(db.ledger_balance(self.owner, allowance.windows()["day_start"], feature="question")["units"], 0)
 
     def test_a_limit_reached_is_an_ordinary_429_before_any_stream(self):
+        small_limits(self)
         db.ledger_adjust(self.owner, feature="question", credits=400, units=4, reason="test setup")
         response = self.client.post("/query/stream", json={"document_id": self.document, "question": "hi"})
         self.assertEqual(response.status_code, 429)

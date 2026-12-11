@@ -14,6 +14,8 @@ _TENANT = "owner_id = current_setting('app.tenant_id', true)"
 # Content and its keepers, by who may see a row (docs/EPIC3-3.1-DESIGN.md, section 4):
 #   WORKSPACE: every member of the row's workspace (documents, their evidence, the workspace's storage and OCR cache);
 #   PRIVATE:   only the member who created it, inside the workspace (chats, notes, highlights, state, uploads, retries);
+#              one named exception: db.org_uploads_in_progress lets every member of an organization see the filename, status,
+#              start time and uploader of its live upload jobs (asked for on 2026-12-10, so others see a file being added);
 #   ACCOUNT:   the person, whatever workspace the request names (their usage).
 WORKSPACE = ("documents", "evidence_files", "extraction_cache", "extraction_charges", "storage_ledger", "storage_reservations",
              "catalog_spaces", "catalog_folders", "catalog_collections", "catalog_collection_documents", "catalog_placements")
@@ -77,6 +79,13 @@ GATED = {
         "tenant_id = current_setting('app.tenant_id', true) AND "
         "EXISTS (SELECT 1 FROM memberships m JOIN workspaces w ON w.id = m.workspace_id "
         f"WHERE m.workspace_id = org_note_revisions.tenant_id AND m.user_id = {_ACTING} "
+        "AND m.state = 'active' AND m.role IN ('owner', 'content_manager') AND w.kind = 'org' AND w.state = 'active')"
+    ),
+    # #72: a reaction is seen by whoever may read the chat it is on (the same rule as org_messages).
+    "org_message_reactions": (
+        "tenant_id = current_setting('app.tenant_id', true) AND "
+        "EXISTS (SELECT 1 FROM memberships m JOIN workspaces w ON w.id = m.workspace_id "
+        f"WHERE m.workspace_id = org_message_reactions.tenant_id AND m.user_id = {_ACTING} "
         "AND m.state = 'active' AND m.role IN ('owner', 'content_manager') AND w.kind = 'org' AND w.state = 'active')"
     ),
     "org_messages": (

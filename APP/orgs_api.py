@@ -6,9 +6,10 @@ moves themselves are in APP/db.py; a refused move answers its stable `code` with
 from __future__ import annotations
 
 import time
+import json
 import unicodedata
 from datetime import datetime, timezone
-from typing import Literal
+from typing import Annotated, Literal
 
 import jwt
 import redis
@@ -16,7 +17,7 @@ import structlog
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Path, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator, model_validator
 
 from APP import db, org_answers, org_live
 from APP.accounts import authz, avatars, org_exports, org_logos
@@ -25,7 +26,7 @@ from APP.auth import email as mail, email_templates as templates, get_current_us
 from APP.auth.service import session_token
 from APP.ops import metrics, throttle
 from APP.rag.evidence import codepoint_offset
-from APP.schemas import BoundingBox
+from APP.schemas import BoundingBox, PptxAnchor, XlsxAnchor
 
 router = APIRouter(tags=["organizations"])
 log = structlog.get_logger("rag_api")
@@ -34,7 +35,7 @@ DocId = Path(pattern=r"^[^\x00]{1,64}$")
 STATUS = {"name_invalid": 422, "email_invalid": 422, "bad_role": 422, "bad_action": 400, "not_approved": 403, "already_owner": 409,
           "already_member": 409, "already_invited": 409, "org_full": 409, "last_owner": 409, "closed": 404, "unavailable": 409,
           "not_found": 404, "too_many": 429, "used": 409, "revoked": 409, "expired": 410, "wrong_email": 403, "email_unverified": 403,
-          "not_allowed": 403, "not_closed": 409, "owns_organization": 409, "unlock_limit": 403, "id_reused": 409, "export_active": 409}
+          "not_allowed": 403, "not_closed": 409, "owns_organization": 409, "unlock_limit": 403, "id_reused": 409, "export_active": 409, "bad_recipients": 422}
 ROLE_LABEL = {"owner": "owner", "content_manager": "editor", "member": "reader"}
 LOCKS = ("list_documents", "upload", "delete_document", "organize", "manage_members", "manage_workspace", "view_activity", "ask", "leave_organization", "chat_read", "chat_post")
 OWNER_ONLY = {"manage_members": "Only the owner can do this.", "manage_workspace": "Only the owner can do this.",
@@ -74,6 +75,7 @@ class RefBody(Body):
 class MessageBody(Body):
     client_message_id: StrictStr = Field(pattern=r"^[A-Za-z0-9_-]{8,64}$")
     body: StrictStr = Field(max_length=4000)
+    quoted_message_id: StrictStr | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")   # a reply: the message it quotes
 
     @field_validator("body")
     @classmethod
@@ -95,11 +97,25 @@ class HighlightBoundingBox(BoundingBox):
 class HighlightBody(Body):
     client_id: StrictStr = Field(pattern=r"^[A-Za-z0-9_-]{8,64}$")
     page_number: int = Field(ge=1)
-    quote: StrictStr = Field(min_length=2, max_length=20_000)
-    page_char_start: int = Field(ge=0)
-    page_char_end: int = Field(ge=0)
+    quote: StrictStr = Field(min_length=1, max_length=20_000)
+    # Text highlights carry page offsets; a spreadsheet cell or slide highlight carries its anchor instead, never both.
+    page_char_start: int | None = Field(default=None, ge=0)
+    page_char_end: int | None = Field(default=None, ge=0)
     extraction_version: StrictStr = Field(min_length=1, max_length=100)
     bounding_boxes: list[HighlightBoundingBox] | None = Field(default=None, max_length=500)
+    anchor: Annotated[XlsxAnchor | PptxAnchor, Field(discriminator="format")] | None = None
+
+    @model_validator(mode="after")
+    def _text_or_anchor(self):
+        offsets = (self.page_char_start is not None, self.page_char_end is not None)
+        if self.anchor is None:
+            if not all(offsets) or len(self.quote) < 2:
+                raise ValueError("A highlight needs page offsets and a quote of at least 2 characters, or an anchor.")
+        elif any(offsets) or self.bounding_boxes:
+            raise ValueError("A cell or slide highlight carries its anchor, not page offsets or boxes.")
+        elif self.anchor.format == "pptx" and (self.anchor.row is None) != (self.anchor.col is None):
+            raise ValueError("A table cell needs both row and col.")
+        return self
 
 
 def refuse(error: db.OrgError) -> JSONResponse:
@@ -304,8 +320,10 @@ def leave_organization(org_id: str = OrgId, current_user=Depends(get_current_use
 
 @router.get("/orgs/{org_id}/members", dependencies=[Depends(authorized_org("list_documents"))])
 def organization_members(org_id: str = OrgId, current_user=Depends(get_current_user)) -> dict:
-    out = {"members": [{"id": m["id"], "email": m["email"], "name": m["name"], "role": ROLE_LABEL[m["role"]], "joined_at": iso(m["joined_at"])} for m in db.org_members(org_id)]}
-    if authz.authorize(current_user["id"], "manage_members", tenant_id=org_id, record=False).allowed:       # the owner's extras
+    owner = authz.authorize(current_user["id"], "manage_members", tenant_id=org_id, record=False).allowed
+    out = {"members": [{"id": m["id"], **({"email": m["email"]} if owner else {}), "name": m["name"], "role": ROLE_LABEL[m["role"]],
+                        "joined_at": iso(m["joined_at"]), "avatar": m["avatar"]} for m in db.org_members(org_id)]}
+    if owner:                                                                                              # the owner's extras
         out["invitations"] = [{**i, "created_at": iso(i["created_at"]), "expires_at": iso(i["expires_at"])} for i in db.org_invitations(org_id)]
         out["seats"] = db.org_seats(org_id)
     return out
@@ -332,7 +350,8 @@ def remove_member(org_id: str = OrgId, user_id: str = Path(pattern=r"^[^\x00]{1,
 def send_invitation_email(org_id: str, invitation: dict, inviter_email: str) -> bool:
     """Mails the invited person (a fixed subject; the names are escaped in the body). A refusal is logged and counted and the
     invitation stays: the owner sees `emailed: false` and can resend."""
-    name, url = _org_name(org_id), templates.APP_PUBLIC_URL
+    # #86: the workspace, with the invitation marked (/home sends a signed-out person to sign in first).
+    name, url = _org_name(org_id), templates.APP_PUBLIC_URL.rstrip("/") + "/home/?invited=1"
     label = {"editor": "an editor", "reader": "read-only"}[invitation["role"]]
     try:
         mail.send_message(invitation["email"], templates.ORG_INVITATION_SUBJECT,
@@ -394,6 +413,10 @@ def _documents(org_id: str, with_activity: bool) -> dict:
 def library(org_id: str = OrgId, current_user=Depends(get_current_user)) -> dict:
     owner = authz.authorize(current_user["id"], "view_activity", tenant_id=org_id, record=False).allowed
     body = _documents(org_id, owner)                    # last viewed goes to the owner only
+    body["uploading"] = db.org_uploads_in_progress(org_id)   # files other members are adding, shown before they are ready
+    if not owner:                                       # members' email addresses are the owner's to see
+        for item in (*body["documents"], *body["uploading"]):
+            item["uploaded_by"]["email"] = None      # the field stays, empty: the shape is the same for everyone
     notice = db.org_inactivity_notice(org_id, time.time())
     if notice:                                          # every member sees the warning; only the owner gets Keep, Export and Delete now
         body["inactivity"] = {"deadline": datetime.fromtimestamp(notice["deadline"], timezone.utc).isoformat(), "controls": owner}
@@ -420,7 +443,7 @@ def document_chat(org_id: str = OrgId, doc_id: str = DocId, after: int | None = 
 def post_document_message(body: MessageBody, request: Request, org_id: str = OrgId, doc_id: str = DocId,
                           current_user=Depends(get_current_user)):
     try:
-        message, created = db.org_post_message(org_id, doc_id, current_user["id"], body.client_message_id, body.body)
+        message, created = db.org_post_message(org_id, doc_id, current_user["id"], body.client_message_id, body.body, body.quoted_message_id)
     except db.OrgError as error:
         return refuse(error)
     if created:
@@ -453,6 +476,100 @@ def document_live_ticket(request: Request, org_id: str = OrgId, doc_id: str = Do
 
 
 
+# ---- reactions on chat messages (#72): the people who may post may react; a change is published live after it is saved ----
+def _react(org_id: str, doc_id: str, message_id: str, emoji: str, actor: str, on: bool):
+    if emoji not in db.REACTIONS:
+        return JSONResponse(status_code=422, content={"detail": "That reaction is not available.", "code": "bad_reaction"})
+    if (slow := too_fast("60/minute", "org-chat-reaction", actor)) is not None:
+        return slow
+    try:
+        reactions = db.org_message_react(org_id, doc_id, actor, message_id, emoji, on)
+    except db.OrgError as error:
+        return refuse(error)
+    org_live.publish_event(org_id, doc_id, {"t": "reactions", "message_id": message_id, "reactions": reactions})
+    return {"message_id": message_id, "reactions": reactions}
+
+
+@router.put("/orgs/{org_id}/documents/{doc_id}/chat/messages/{message_id}/reactions/{emoji}", dependencies=[Depends(authorized_org("chat_post"))])
+def add_chat_reaction(emoji: Annotated[str, Path(max_length=32)], org_id: str = OrgId, doc_id: str = DocId,
+                      message_id: str = Path(pattern=r"^[^\x00]{1,64}$"), current_user=Depends(get_current_user)):
+    return _react(org_id, doc_id, message_id, emoji, current_user["id"], True)
+
+
+@router.delete("/orgs/{org_id}/documents/{doc_id}/chat/messages/{message_id}/reactions/{emoji}", dependencies=[Depends(authorized_org("chat_post"))])
+def remove_chat_reaction(emoji: Annotated[str, Path(max_length=32)], org_id: str = OrgId, doc_id: str = DocId,
+                         message_id: str = Path(pattern=r"^[^\x00]{1,64}$"), current_user=Depends(get_current_user)):
+    return _react(org_id, doc_id, message_id, emoji, current_user["id"], False)
+
+
+# ---- kept citations and reference details (#66): private to the member; the people who read the chat ----
+class KeepCitationsBody(Body):
+    message_id: StrictStr = Field(min_length=1, max_length=64, pattern=r"^[^\x00]*$")
+    sources: list[Annotated[int, Field(ge=1, le=50, strict=True)]] = Field(min_length=1, max_length=50)
+
+
+class ReferenceBody(Body):
+    title: StrictStr = Field(max_length=1000, pattern=r"^[^\x00]*$")
+    authors: StrictStr = Field(max_length=1000, pattern=r"^[^\x00]*$")
+    year: StrictStr = Field(max_length=40, pattern=r"^[^\x00]*$")
+    publisher: StrictStr = Field(max_length=1000, pattern=r"^[^\x00]*$")
+    url: StrictStr = Field(max_length=2000, pattern=r"^[^\x00]*$")
+    expected_revision: int = Field(ge=0, le=2**62, strict=True)
+
+
+def _kept(row) -> dict:
+    return {**{k: row[k] for k in ("id", "document_id", "kind", "citation_id", "page_number", "quote", "page_char_start", "page_char_end", "extraction_version")},
+            "anchor": json.loads(row["anchor"]) if row["anchor"] else None, "created_at": iso(row["created_at"])}
+
+
+@router.post("/orgs/{org_id}/documents/{doc_id}/citations", dependencies=[Depends(authorized_org("chat_post"))])
+def keep_citations(body: KeepCitationsBody, org_id: str = OrgId, doc_id: str = DocId, current_user=Depends(get_current_user)):
+    if (slow := too_fast("30/minute", "org-keep-citations", current_user["id"])) is not None:
+        return slow
+    try:
+        added, already = db.org_keep_citations(org_id, doc_id, current_user["id"], body.message_id, body.sources)
+    except db.OrgError as error:
+        if error.code == "bad_source":
+            return JSONResponse(status_code=422, content={"detail": str(error), "code": error.code})
+        return refuse(error)
+    return {"added": added, "already": already}
+
+
+@router.get("/orgs/{org_id}/citations", dependencies=[Depends(authorized_org("chat_read"))])
+def kept_citations(org_id: str = OrgId, current_user=Depends(get_current_user)):
+    return {"citations": [_kept(row) for row in db.org_kept_citations(org_id, current_user["id"])]}
+
+
+@router.delete("/orgs/{org_id}/citations/{citation_row}", dependencies=[Depends(authorized_org("chat_read"))])
+def drop_kept_citation(org_id: str = OrgId, citation_row: str = Path(pattern=r"^[^\x00]{1,64}$"), current_user=Depends(get_current_user)):
+    if not db.org_drop_kept_citation(org_id, current_user["id"], citation_row):
+        return JSONResponse(status_code=404, content={"detail": "Not found"})
+    return {"deleted": True}
+
+
+@router.get("/orgs/{org_id}/documents/{doc_id}/reference", dependencies=[Depends(authorized_org("chat_read"))])
+def read_reference(org_id: str = OrgId, doc_id: str = DocId, current_user=Depends(get_current_user)):
+    with db.as_tenant(org_id, current_user["id"]):
+        if db.get_document(doc_id, current_user["id"]) is None:
+            return JSONResponse(status_code=404, content={"detail": "Not found"})
+        value, revision = db.read_state(current_user["id"], "bib:" + doc_id)
+    return {"reference": json.loads(value) if value else {}, "revision": revision}
+
+
+@router.put("/orgs/{org_id}/documents/{doc_id}/reference", dependencies=[Depends(authorized_org("chat_read"))])
+def save_reference(body: ReferenceBody, org_id: str = OrgId, doc_id: str = DocId, current_user=Depends(get_current_user)):
+    if (slow := too_fast("30/minute", "org-reference", current_user["id"])) is not None:
+        return slow
+    value = {k: v for k, v in body.model_dump().items() if k != "expected_revision"}
+    with db.as_tenant(org_id, current_user["id"]):
+        if db.get_document(doc_id, current_user["id"]) is None:
+            return JSONResponse(status_code=404, content={"detail": "Not found"})
+        revision = db.write_state(current_user["id"], "bib:" + doc_id, json.dumps(value), body.expected_revision)
+    if revision is None:
+        return JSONResponse(status_code=409, content={"detail": "These details were changed somewhere else. Reload and try again.", "code": "revision_conflict"})
+    return {"reference": value, "revision": revision}
+
+
 @router.get("/orgs/{org_id}/documents/{doc_id}/highlights", dependencies=[Depends(authorized_org("read_document"))])
 def list_document_highlights(org_id: str = OrgId, doc_id: str = DocId, current_user=Depends(get_current_user)):
     try:
@@ -475,12 +592,21 @@ def add_document_highlight(body: HighlightBody, request: Request, org_id: str = 
     page = next((p for p in pages if p["page"] == body.page_number), None)
     if page is None or page["extraction_version"] != body.extraction_version:
         raise HTTPException(409, "The document extraction changed. Reload the page before highlighting.")
-    start = codepoint_offset(page["text"], body.page_char_start)
-    end = codepoint_offset(page["text"], body.page_char_end)
-    if start is None or end is None or start >= end or page["text"][start:end] != body.quote:
-        raise HTTPException(422, "Highlight range and quote must match the exact page text (UTF-16 offsets).")
+    selection = body.model_dump(exclude={"client_id"})
+    if body.anchor is None:
+        start = codepoint_offset(page["text"], body.page_char_start)
+        end = codepoint_offset(page["text"], body.page_char_end)
+        if start is None or end is None or start >= end or page["text"][start:end] != body.quote:
+            raise HTTPException(422, "Highlight range and quote must match the exact page text (UTF-16 offsets).")
+        del selection["anchor"]
+    else:
+        position = body.anchor.sheet_index if body.anchor.format == "xlsx" else body.anchor.slide_index
+        if body.page_number != position + 1:
+            raise HTTPException(422, "page_number must be the anchor's sheet or slide position + 1")
+        selection = {k: v for k, v in selection.items() if k not in ("page_char_start", "page_char_end", "bounding_boxes")}
+        selection["anchor"] = body.anchor.model_dump(exclude_none=True)
     try:
-        highlight, created = db.org_add_highlight(org_id, doc_id, actor, body.client_id, body.model_dump(exclude={"client_id"}))
+        highlight, created = db.org_add_highlight(org_id, doc_id, actor, body.client_id, selection)
     except db.OrgError as error:
         return refuse(error)
     if created:

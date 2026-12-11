@@ -27,7 +27,15 @@ const inOrg = async (page: Page, role: Role, over: any = {}, opts: OrgMockOption
   await expect(orgPage(page, 'library')).toBeVisible();
   return api;
 };
-const settings = async (page: Page, view: string) => { await page.locator('[data-org-tab="settings"]').click(); await page.locator(`.set-nav [data-org-view="${view}"]`).click(); await expect(orgPage(page, view)).toBeVisible(); };
+// Settings lives in the profile menu (decision 8). On a phone the sidebar is closed, so it opens first.
+const openProfileMenu = async (page: Page) => {
+  const toggle = page.locator('.original-mobile-toggle');
+  if (await toggle.isVisible() && await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+  await page.locator('[data-menu="avatar"]').first().click();
+};
+const settings = async (page: Page, view: string) => {
+  if (view === 'members') { await page.locator('[data-org-tab="team"]').click(); await expect(orgPage(page, view)).toBeVisible(); return; }   // Members moved to the Team page
+  await openProfileMenu(page);await page.locator('[data-org-tab="settings"]').first().click(); await page.locator(`.set-nav [data-org-view="${view}"]`).click(); await expect(orgPage(page, view)).toBeVisible(); };
 
 test.describe('organizations', () => {
   test.beforeEach(async ({page}) => { await signedIn(page); });
@@ -49,6 +57,18 @@ test.describe('organizations', () => {
       await expect(region.getByText('Your questions this week', {exact: true}).locator('..')).toContainText('50%');
       await expect(region.getByText('Organization questions this week', {exact: true}).locator('..')).toContainText('10%');
     }
+  });
+
+  test('an organization with no question limit reads "Unlimited" on the Overview and in Limits, never "null"', async ({page}) => {
+    await inOrg(page, 'owner', {}, {unlimitedQuestions: true});
+    await page.locator('[data-view="overview"]').click();
+    await expect(page.locator('.lx-meters .meter').filter({hasText: 'Organization 5-hour limit'})).toContainText('Unlimited');
+    await expect(page.locator('main')).not.toContainText('null');
+    await settings(page, 'limits');
+    const region = orgPage(page, 'limits');
+    for (const label of ['Your questions today', 'Organization questions today', 'Your questions this week', 'Organization questions this week'])
+      await expect(region.getByText(label, {exact: true}).locator('..')).toContainText('Unlimited');
+    await expect(region).not.toContainText(/null|No limit%/);
   });
 
   test('the switcher lists Personal first, then the organization with its role, then an invitation; "Coming soon" is gone', async ({page}) => {
@@ -80,7 +100,7 @@ test.describe('organizations', () => {
     await page.locator('#org-create-form button[type=submit]').dblclick();
     await expect(loader(page)).toBeVisible();
     await expect(orgPage(page, 'library')).toBeVisible();
-    await expect(page.locator('.org-page h1')).toHaveText('Study Group library');
+    await expect(page.locator('.wtop h1')).toHaveText('Study Group / Library');
     await expect(toast(page)).toHaveText('Study Group is ready. You are the owner.');
     expect(api.count('POST', '/orgs')).toBe(1);
     expect(api.calls.find(c => c.path === '/orgs')!.body).toEqual({name: 'Study Group'});
@@ -138,7 +158,7 @@ test.describe('organizations', () => {
     await menu(page).locator('[data-inv-accept="i1"]').dblclick();
     await expect(loader(page)).toBeVisible();
     await expect(orgPage(page, 'library')).toBeVisible();
-    await expect(page.locator('.org-page h1')).toHaveText('Design Club library');
+    await expect(page.locator('.wtop h1')).toHaveText('Design Club / Library');
     await expect(toast(page)).toHaveText('You joined Design Club as an editor.');
     expect(api.count('POST', '/invitations/accept')).toBe(1);
     await expect(page.locator('.org-head')).not.toContainText('Last viewed');
@@ -196,9 +216,10 @@ test.describe('organizations', () => {
   test('organization library shares the personal navigation, search, filters and view controls', async ({page}) => {
     await inOrg(page, 'owner');
     const nav = page.getByRole('navigation', {name: 'Sections'});
-    for (const name of ['Overview', 'Library', 'Folders', 'Collections', 'Citations', 'Team', 'Settings']) {
+    for (const name of ['Overview', 'Library', 'Folders', 'Collections', 'Citations', 'Team']) {
       await expect(nav.getByRole('button', {name: new RegExp(name)})).toBeVisible();
     }
+    await expect(nav.getByRole('button', {name: /Settings/})).toHaveCount(0);   // decision 8: Settings is in the profile menu
     const panel = orgPage(page, 'library').getByRole('region', {name: 'Sources'});
     await expect(panel.getByRole('combobox', {name: 'File type'})).toBeVisible();
     await expect(panel.getByRole('combobox', {name: 'Category'})).toBeVisible();
@@ -266,13 +287,19 @@ test.describe('organizations', () => {
       };
       const noOverflow = () => page.evaluate(() =>
         [...document.querySelectorAll('html, .lx-main, .org-page')].every(el => el.scrollWidth <= el.clientWidth + 1));
-      for (const view of ['profile', 'members', 'documents', 'limits']) {
+      for (const view of ['profile', 'documents', 'limits']) {
         await page.locator(`.set-nav [data-org-view="${view}"]`).click();
         const current = orgPage(page, view);
         await expect(current).toBeVisible();
         expect(await noOverflow()).toBe(true);
-        if (view === 'profile' || view === 'members') await aligned(current.locator('.org-inline'));
+        if (view === 'profile') await aligned(current.locator('.org-inline'));
       }
+      await page.locator('[data-org-tab="team"]').click();                    // Members is the Team page now
+      await expect(orgPage(page, 'members')).toBeVisible();
+      expect(await noOverflow()).toBe(true);
+      await page.locator('[data-invite-open]').click();                       // the invitation is a dialog from the bar now (#84)
+      await aligned(page.locator('#modal #org-invite-form .org-inline'));
+      await page.keyboard.press('Escape');
       await page.locator('[data-org-tab="library"]').click();
       const nav = page.locator('[data-org-tab="library"]');
       await expect(nav.locator('span').first()).toBeVisible();
@@ -312,7 +339,7 @@ test.describe('organizations', () => {
     await page.getByRole('button', {name: 'Previous library view'}).click();
     await expect(orgPage(page, 'folders')).toBeVisible();
     await page.getByRole('button', {name: 'Next library view'}).click();
-    await expect(orgPage(page, 'library').getByRole('heading', {name: 'Thermodynamics'})).toBeVisible();
+    await expect(page.locator('.wtop h1')).toHaveText('Study Group / Library / Thermodynamics');   // the folder's name is in the title
 
     await chapter.getByRole('button', {name: /Set category/}).click();
     await page.locator('#category-name').fill('Science');
@@ -335,7 +362,7 @@ test.describe('organizations', () => {
     expect(writes.every(c => c.workspace === 'org-sg')).toBe(true);
     await openMenu(page);
     await menu(page).locator('[data-switch="org"]').click();
-    await expect(page.getByRole('heading', {name: 'Your library'})).toBeVisible();
+    await expect(page.getByRole('heading', {name: 'My workspace / Library', level: 1})).toBeVisible();
     await expect(page.locator('[data-file-id="od1"]')).toHaveCount(0);
     await expect(page.locator('.lx-folders')).not.toContainText('Thermodynamics');
   });
@@ -465,12 +492,12 @@ test.describe('organizations', () => {
   test('members (owner): the seat bar, invite with its errors, role change, remove, resend and revoke', async ({page}) => {
     const api = await inOrg(page, 'owner');
     await settings(page, 'members');
-    await expect(page.locator('.seat-line')).toContainText('4 of 6 places used');
-    await expect(page.locator('.seat-bar i.member')).toHaveCount(3);
-    await expect(page.locator('.seat-bar i.held')).toHaveCount(1);
+    await expect(page.locator('.team-left')).toHaveText('2 of 6 places left');            // #83 places left in the bar
+    await expect(page.locator('.team-left')).toHaveAttribute('title', '4 of 6 places used (3 members, 1 invitation)');
     await expect(page.locator('.mem-row[data-member="u-priya"]')).toContainText('priya.shah@example.com');
     await expect(page.locator(`.mem-row[data-member="${ME.id}"] .org-chip`)).toHaveText('Owner');
-    // invite: the server's words at the field
+    // invite: the server's words at the field, in the dialog the bar opens (#84)
+    await page.locator('[data-invite-open]').click();
     for (const [email, said] of [['not-an-email', 'Enter a valid email address.'], ['sam@example.com', 'That address already has an invitation.'], ['arjun@example.com', 'That person is already in this organization.']]) {
       await page.locator('#org-invite-email').fill(email);
       await page.locator('#org-invite-form button[type=submit]').click();
@@ -482,9 +509,10 @@ test.describe('organizations', () => {
     await page.locator('#org-invite-form button[type=submit]').dblclick();
     await expect(toast(page)).toHaveText('Invitation sent to rhea@example.com. It holds a place for 7 days.');
     expect(api.calls.filter(c => c.method === 'POST' && c.path === '/orgs/org-sg/invitations' && c.body.email === 'rhea@example.com')).toHaveLength(1);
-    await expect(page.locator('.seat-line')).toContainText('5 of 6 places used');
+    await expect(page.locator('.team-left')).toHaveText('1 of 6 places left');
     // role change
     await page.locator('select[data-role-of="u-arjun"]').selectOption('editor');
+    await page.locator('#org-role-confirm').click();                              // every role change is confirmed first
     await expect(toast(page)).toHaveText('arjun@example.com is now an editor.');
     expect(api.calls.find(c => c.method === 'PATCH' && c.path === '/orgs/org-sg/members/u-arjun')!.body).toEqual({role: 'editor'});
     // resend and revoke
@@ -528,7 +556,7 @@ test.describe('organizations', () => {
     expect(api.calls.find(c => c.path === '/me/name')!.body).toEqual({name: '  Test Person '});
     await expect(page.locator('.lx-avatar-btn strong')).toHaveText('Test Person');
     await expect(page.locator('#org-profile-name')).toHaveValue('Test Person');
-    await page.locator('.set-nav [data-org-view="members"]').click();
+    await page.locator('[data-org-tab="team"]').click();
     await expect(page.locator(`.mem-row[data-member="${ME.id}"] .mem-who strong`)).toHaveText('Test Person (you)');
   });
 
@@ -539,7 +567,7 @@ test.describe('organizations', () => {
     await page.locator('#org-profile-name').fill(hostile);
     await page.locator('#org-profile-form button[type=submit]').click();
     await expect(toast(page)).toHaveText('Name saved.');
-    await page.locator('.set-nav [data-org-view="members"]').click();
+    await page.locator('[data-org-tab="team"]').click();
     await expect(page.locator(`.mem-row[data-member="${ME.id}"] .mem-who strong`)).toHaveText(hostile + ' (you)');
     expect(await page.evaluate(() => (window as any).__hit)).toBeUndefined();
     expect(await page.locator('[onfocus]').count()).toBe(0);
@@ -560,6 +588,7 @@ test.describe('organizations', () => {
   test('inviting when every place is used is locked, and a server refusal (org full, too many) shows at the field', async ({page}) => {
     await inOrg(page, 'owner', {}, {fail: {'POST /orgs/org-sg/invitations': {status: 429, code: 'too_many', detail: 'Too many requests. Try again later.'}}});
     await settings(page, 'members');
+    await page.locator('[data-invite-open]').click();
     await page.locator('#org-invite-email').fill('new@example.com');
     await page.locator('#org-invite-form button[type=submit]').click();
     await expect(page.locator('#org-invite-msg')).toHaveText('Too many requests. Try again later.');
@@ -569,17 +598,18 @@ test.describe('organizations', () => {
     const full = studyGroup('owner'); full.members.push({id: 'u-x', email: 'x@example.com', role: 'reader'}, {id: 'u-y', email: 'y@example.com', role: 'reader'});
     await start(page, {orgs: [full]}, 'studio.html?space=org&org=org-sg');
     await settings(page, 'members');
-    await expect(page.locator('#org-invite-form')).toHaveCount(0);
-    await expect(page.locator('.org-invite-full')).toHaveText('All 6 places are in use (5 members, 1 invitation). Revoke an invitation or remove someone to invite again.');
+    await expect(page.locator('[data-invite-open]')).toBeDisabled();
+    await expect(page.locator('.team-left')).toHaveText('0 of 6 places left');
+    await expect(page.locator('.team-full')).toHaveText('All 6 places are in use. Revoke an invitation or remove someone to invite again.');
   });
 
   test('a read-only member sees members with every owner control locked, and can leave (behind the loader)', async ({page}) => {
     const api = await inOrg(page, 'reader', {}, {delayMs: {'POST /orgs/org-sg/leave': 200}});
     await settings(page, 'members');
-    await expect(page.locator('select[data-role-of="u-priya"]')).toBeDisabled();
+    await expect(page.locator('select[data-role-of]')).toHaveCount(0);
     await expect(page.locator('[data-remove-member]')).toHaveCount(0);
     await expect(page.locator('#org-invite-form')).toHaveCount(0);
-    await expect(page.locator('.org-members-lock')).toHaveText('Only the owner can invite people or change roles.');
+    await expect(page.locator('.team-role')).toContainText('Only the owner manages members.');
     await expect(page.locator('.seat-bar')).toHaveCount(0);
     await expect(page.locator(`.mem-row[data-member="${ME.id}"]`)).toContainText('(you)');
     await page.locator('[data-org-leave]').click();
@@ -713,8 +743,8 @@ test.describe('organizations', () => {
     await inOrg(page, 'owner');
     const fits = () => page.evaluate(() => [...document.querySelectorAll('html, .lx-main, .org-page')].every(el => el.scrollWidth <= el.clientWidth + 1));
     expect(await fits()).toBe(true);
-    await page.locator('[data-org-tab="settings"]').click();
-    await page.locator('.set-nav [data-org-view="members"]').click();
+    await openProfileMenu(page);await page.locator('[data-org-tab="settings"]').first().click();
+    await page.locator('[data-org-tab="team"]').click();
     await expect(orgPage(page, 'members')).toBeVisible();
     expect(await fits()).toBe(true);
     // nothing in the page may run past the window's edge, even when a parent clips it (the invite row once did, and only showed on another machine)

@@ -12,7 +12,7 @@ async function openGeneral(page: Page, role: Role, over: any = {}): Promise<Api>
   const api = await orgApi(page, {orgs: [studyGroup(role, over)]});
   await page.goto('studio.html?space=org&org=org-sg');
   await expect(page.locator('.lx-shell')).toBeVisible();
-  await page.locator('[data-org-tab="settings"]').click();
+  await page.locator('[data-menu="avatar"]').first().click();await page.locator('[data-org-tab="settings"]').first().click();
   await page.locator('.set-nav [data-org-view="general"]').click();
   await expect(general(page)).toBeVisible();
   return api;
@@ -99,4 +99,37 @@ test.describe('the organization icon', () => {
     await expect(page.locator('.lx-ws-btn .org-ic[data-org-logo]')).toContainText('SG');
     expect(api.calls.some(c => c.method === 'GET' && c.path === '/orgs/org-sg/icon/logo')).toBe(true);
   });
+});
+
+test('Documents uses aligned columns and keeps each file readable on mobile', async ({page}) => {
+  await signedIn(page); await openGeneral(page, 'owner');
+  await page.locator('[data-org-view="documents"]').click();
+  const table = page.getByRole('table');
+  const header = table.locator('.org-head'), row = table.locator('[data-doc-id]').first();
+  await expect(row.locator('[data-org-open]')).toBeVisible();
+  for (let column = 0; column < 5; column++) {
+    const head = (await header.locator(':scope > *').nth(column).boundingBox())!;
+    const cell = (await row.locator(':scope > *').nth(column).boundingBox())!;
+    expect(Math.abs(head.x - cell.x)).toBeLessThan(2);
+    if (column > 0) {
+      const previous = (await header.locator(':scope > *').nth(column-1).boundingBox())!;
+      expect(head.x - previous.x - previous.width).toBeGreaterThanOrEqual(8);
+    }
+  }
+  await page.setViewportSize({width:390, height:844});
+  await expect(row.locator('[data-org-delete]')).toBeVisible();
+  expect(await row.evaluate(e => e.scrollWidth <= e.clientWidth)).toBe(true);
+});
+
+test('refresh restores the organization settings tab and switching to personal clears it', async ({page}) => {
+  await signedIn(page); await openGeneral(page, 'owner');
+  await page.locator('[data-org-view="documents"]').click();
+  await page.reload();
+  await expect(page.locator('[data-org-page="documents"]')).toBeVisible();
+  await page.locator('[data-menu="ws"]').click();
+  await page.locator('[data-switch="org"]').click();
+  await expect(page.locator('#file-search')).toBeVisible();
+  await page.reload();
+  await expect(page.locator('#file-search')).toBeVisible();
+  await expect(page.locator('.org-mode')).toHaveCount(0);
 });

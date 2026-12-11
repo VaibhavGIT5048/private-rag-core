@@ -806,7 +806,9 @@ TENANT_TABLES = ("documents", "answer_cache", "chat_turns", "annotations", "note
 # Where an upload is to land in the folder catalog, kept on the job so a reload cannot lose it (docs/EPIC3-3.1-DESIGN.md, section 16).
 _UPLOAD_DESTINATION = ("ALTER TABLE ingest_jobs ADD COLUMN space_id TEXT", "ALTER TABLE ingest_jobs ADD COLUMN folder_id TEXT",
                        # The storage reservation the upload holds, so every exit of the job can give it back (T3.2.6).
-                       "ALTER TABLE ingest_jobs ADD COLUMN reservation_id TEXT")
+                       "ALTER TABLE ingest_jobs ADD COLUMN reservation_id TEXT",
+                       # The collections the upload joins, a JSON list: the document is added to them in the step that makes it ready (2026-12-11).
+                       "ALTER TABLE ingest_jobs ADD COLUMN collection_ids TEXT")
 _TENANT_MIGRATIONS = tuple(
     statement
     for table in TENANT_TABLES
@@ -946,8 +948,26 @@ _MIGRATIONS += (
            UNIQUE (tenant_id, document_id, author_id, client_message_id),
            FOREIGN KEY (document_id, tenant_id) REFERENCES documents (id, tenant_id) ON DELETE CASCADE
        )""",
+    # A reply quotes one earlier message of the same document's chat (2026-12-10). The previous image never writes the column.
+    "ALTER TABLE org_messages ADD COLUMN quotes_message_id TEXT",
     """CREATE INDEX IF NOT EXISTS org_messages_cache_idx ON org_messages
        (tenant_id, document_id, cache_key, updated_at DESC) WHERE cache_key IS NOT NULL AND NOT cache_hit""",
+    # Epic 04 T4.1.6.10: how a saved answer was made, so the page can say so and offer the other way. '' for older turns.
+    "ALTER TABLE chat_turns ADD COLUMN strategy TEXT NOT NULL DEFAULT ''",
+    # #71 (owner decision 3, 2026-12-01): the 24-hour Team quick note is dropped and its saved data deleted (back up first).
+    "DROP TABLE IF EXISTS org_quick_note_reactions",
+    "DROP TABLE IF EXISTS org_quick_notes",
+    # #72: reactions on chat messages (the quick-note emoji set moved here). No state column: a row exists or it does not.
+    """CREATE TABLE IF NOT EXISTS org_message_reactions (
+           message_id TEXT NOT NULL,
+           tenant_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+           document_id TEXT NOT NULL,
+           user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+           emoji TEXT NOT NULL CHECK (emoji IN ('thumbs_up', 'heart', 'party', 'joy', 'fire', 'clap')),
+           created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+           PRIMARY KEY (message_id, user_id, emoji),
+           FOREIGN KEY (message_id, tenant_id, document_id) REFERENCES org_messages (id, tenant_id, document_id) ON DELETE CASCADE
+       )""",
 )
 
 
@@ -966,6 +986,14 @@ _PG_CONSTRAINTS = (
          END IF;
        END $$""",
     "ALTER TABLE chat_turns DROP CONSTRAINT IF EXISTS chat_turns_document_owner_fk",
+    # A quoted message is one of the same document's chat in the same workspace; when it is deleted the reply stays and only
+    # its quote goes (ON DELETE SET NULL of that one column: the tenant and document of the reply are never cleared).
+    """DO $$ BEGIN
+         IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'org_messages_quote_fk' AND conrelid = 'org_messages'::regclass) THEN
+           ALTER TABLE org_messages ADD CONSTRAINT org_messages_quote_fk FOREIGN KEY (quotes_message_id, tenant_id, document_id)
+             REFERENCES org_messages (id, tenant_id, document_id) ON DELETE SET NULL (quotes_message_id);
+         END IF;
+       END $$""",
     # The same key name (a space id such as `org`) exists in every workspace a person belongs to. The previous image only
     # ever inserts here with a plain INSERT, so dropping the old key cannot break it: uniqueness now comes from
     # idx_user_state_tenant_owner_key (tenant, owner, key).
@@ -1036,16 +1064,18 @@ def _seed_plans(conn) -> None:
 
 
 def _seed_pilot_limits(conn) -> None:
-    from APP.ai import azure_cost
+    """Free's and Organization's question limits as PLANS says (owner, 2026-12-01: 4,000 per five hours, 10,000 a week, on every
+    environment; the Azure pilot no longer has its own). Only a value the system itself set is moved: an admin's edit stays."""
+    from APP.accounts import entitlements
 
-    policy = azure_cost.configured()
-    for key, base, pilot in (("credits_per_day", 400, 800), ("credits_per_week", 800, 2400)):
-        value = pilot if policy else base
-        marker = "system:azure-pilot" if policy else "system:seed"
-        conn.execute("UPDATE entitlements SET value = ?, set_by = ?, set_at = ? "
-                     "WHERE scope_kind = 'plan' AND scope_id = 'free' AND key = ? "
-                     "AND set_by IN ('system:seed', 'system:azure-pilot') AND value <> ?",
-                     (json.dumps(value), marker, _now(), key, json.dumps(value)))
+    plans = {plan_id: values for plan_id, _, _, _, values in entitlements.PLANS}
+    for plan_id in FREE_TIER_PLANS:
+        for key in ("credits_per_day", "credits_per_week"):
+            value = json.dumps(plans[plan_id][key])
+            conn.execute("UPDATE entitlements SET value = ?, set_by = 'system:seed', set_at = ? "
+                         "WHERE scope_kind = 'plan' AND scope_id = ? AND key = ? "
+                         "AND set_by IN ('system:seed', 'system:azure-pilot') AND value <> ?",
+                         (value, _now(), plan_id, key, value))
 
 
 def _backfill_workspace_plans(conn) -> None:
@@ -1562,7 +1592,7 @@ def record_document_view(document_id: str, user_id: str) -> None:
 
 
 def org_library(org_id: str, *, with_activity: bool = False) -> list[dict]:
-    """The files of an organization's library, newest first, each with who uploaded it ({"id", "email", "former"}; a deleted
+    """The files of an organization's library, newest first, each with who uploaded it ({"id", "email", "name", "former", "avatar"}; a deleted
     uploader is {"id": None, "email": None, "former": True}). With `with_activity` (the owner's view only) also when it was last
     opened and by whom. The caller has already been authorized for this workspace."""
     with _connect() as conn:
@@ -1570,23 +1600,46 @@ def org_library(org_id: str, *, with_activity: bool = False) -> list[dict]:
         _org_row(conn, org_id)
         rows = conn.execute(
             "SELECT d.id, d.filename, d.ingested_at, d.pages, d.owner_id, d.uploader_label, u.email AS uploader_email, u.display_name AS uploader_name, "
+            "up.value AS uploader_profile, "
             "lv.viewed_at AS last_viewed_at, lu.email AS last_viewer, lu.display_name AS last_viewer_name FROM documents d LEFT JOIN users u ON u.id = d.owner_id "
+            "LEFT JOIN person_profile up ON up.owner_id = d.owner_id "
             "LEFT JOIN LATERAL (SELECT v.user_id, v.viewed_at FROM document_views v WHERE v.document_id = d.id ORDER BY v.viewed_at DESC LIMIT 1) lv ON true "
             "LEFT JOIN users lu ON lu.id = lv.user_id WHERE d.tenant_id = ? AND d.status = 'ready' ORDER BY d.ingested_at DESC", (org_id,)).fetchall()
     out = []
     for r in rows:
         former = r["uploader_label"] is not None
         item = {"id": r["id"], "filename": r["filename"], "ingested_at": r["ingested_at"], "pages": r["pages"],
-                "uploaded_by": {"id": None, "email": None, "name": None, "former": True} if former else {"id": r["owner_id"], "email": r["uploader_email"], "name": r["uploader_name"], "former": False}}
+                "uploaded_by": {"id": None, "email": None, "name": None, "former": True, "avatar": None} if former else
+                {"id": r["owner_id"], "email": r["uploader_email"], "name": r["uploader_name"], "former": False, "avatar": _profile_avatar(r["uploader_profile"])}}
         if with_activity:
             item.update(last_viewed_at=r["last_viewed_at"], last_viewer=r["last_viewer"], last_viewer_name=r["last_viewer_name"])
         out.append(item)
     return out
 
 
+def org_uploads_in_progress(org_id: str) -> list[dict]:
+    """The organization's uploads still being read (queued or running, and not past the stale limit), oldest first, each with
+    who started it, so every member sees a file another member is adding before it is ready. Upload jobs are private to their
+    uploader under row-level security (APP/rls.py); this named read is the one exception, in service mode, and it returns only
+    these fields of live jobs of this organization: never the result, the error, the retry key or anything of another workspace.
+    The caller has already been authorized for this workspace (list_documents)."""
+    from APP.ops.jobs import JOB_STALE_SECONDS          # the same limit after which a job is failed when it is next read
+    with _connect() as conn:
+        _service_in(conn)
+        _org_row(conn, org_id)
+        rows = conn.execute(
+            "SELECT j.id, j.filename, j.status, j.created_at, j.owner_id, u.email AS uploader_email, u.display_name AS uploader_name, p.value AS uploader_profile "
+            "FROM ingest_jobs j LEFT JOIN users u ON u.id = j.owner_id LEFT JOIN person_profile p ON p.owner_id = j.owner_id WHERE j.tenant_id = ? AND j.status IN ('queued', 'running') "
+            "AND j.updated_at >= ? ORDER BY j.created_at, j.id", (org_id, time.time() - JOB_STALE_SECONDS)).fetchall()
+    return [{"id": r["id"], "filename": r["filename"], "status": r["status"],
+             "started_at": datetime.fromtimestamp(r["created_at"], timezone.utc).isoformat(),
+             "uploaded_by": {"id": r["owner_id"], "email": r["uploader_email"], "name": r["uploader_name"],
+                             "avatar": _profile_avatar(r["uploader_profile"])}} for r in rows]
+
+
 ORG_PURGE_AFTER_MINUTES = 60
 ORG_PURGE_LOCK_NS = 0x4F53
-_ORG_TENANT_TABLES = ("org_note_revisions", "org_highlights", "org_messages", "annotations", "chat_turns", "answer_cache", "notes", "user_state", "storage_reservations", "storage_ledger",
+_ORG_TENANT_TABLES = ("org_message_reactions", "org_note_revisions", "org_highlights", "org_messages", "annotations", "chat_turns", "answer_cache", "notes", "user_state", "storage_reservations", "storage_ledger",
                       "evidence_files", "extraction_cache", "extraction_charges", "ingest_jobs", "question_requests")
 
 
@@ -1990,9 +2043,19 @@ def org_members(org_id: str) -> list[dict]:
     with _connect() as conn:
         _service_in(conn)
         _org_row(conn, org_id)
-        rows = conn.execute("SELECT u.id, u.email, u.display_name AS name, m.role, m.joined_at FROM memberships m JOIN users u ON u.id = m.user_id "
+        rows = conn.execute("SELECT u.id, u.email, u.display_name AS name, m.role, m.joined_at, p.value AS profile FROM memberships m JOIN users u ON u.id = m.user_id "
+                            "LEFT JOIN person_profile p ON p.owner_id = u.id "
                             "WHERE m.workspace_id = ? AND m.state = 'active' ORDER BY (m.role = 'owner') DESC, m.joined_at", (org_id,)).fetchall()
-    return [dict(r) for r in rows]
+    return [{**{k: r[k] for k in ("id", "email", "name", "role", "joined_at")}, "avatar": _profile_avatar(r["profile"])} for r in rows]
+
+
+def _profile_avatar(profile: str | None) -> dict | None:
+    """The avatar settings a person saved (#67, #78), checked again on the way out: anything the picker could not make is None (initials)."""
+    from APP.accounts import avatars
+    try:
+        return avatars.clean_avatar(json.loads(profile).get("avatar")) if profile else None
+    except (ValueError, AttributeError, avatars.AvatarError):
+        return None
 
 
 def _lock_org_document(conn, org_id: str, doc_id: str, actor: str) -> str:
@@ -2147,11 +2210,18 @@ def org_delete_highlight(org_id: str, highlight_id: str, actor: str) -> str:
 
 
 _ORG_MESSAGES = (
-    "m.id, m.seq, m.body, m.author_id, m.created_at, m.reply_to, m.sources, m.cache_hit, m.error_code, "
+    "m.id, m.seq, m.body, m.author_id, m.client_message_id, m.created_at, m.reply_to, m.sources, m.cache_hit, m.error_code, "
     "CASE WHEN m.reply_to IS NULL THEN 'user' ELSE 'citely' END AS kind, "
     "CASE WHEN m.reply_to IS NOT NULL THEN 'Citely' WHEN m.author_id IS NULL THEN 'Former member' ELSE u.display_name END AS author_name, "
     "(SELECT asker.display_name FROM org_messages q JOIN users asker ON asker.id = q.author_id "
-    "WHERE q.id = m.reply_to AND q.tenant_id = m.tenant_id AND q.document_id = m.document_id) AS greeting"
+    "WHERE q.id = m.reply_to AND q.tenant_id = m.tenant_id AND q.document_id = m.document_id) AS greeting, "
+    "(SELECT COALESCE(json_agg(json_build_object('emoji', r.emoji, 'user_id', r.user_id) ORDER BY r.created_at, r.user_id, r.emoji), '[]'::json) "
+    "FROM org_message_reactions r WHERE r.message_id = m.id AND r.tenant_id = m.tenant_id) AS reactions, "
+    # The message this one replies to, as it reads now: who wrote it and its first 160 characters (never an email address).
+    "(SELECT json_build_object('id', q.id, 'kind', CASE WHEN q.reply_to IS NULL THEN 'user' ELSE 'citely' END, "
+    "'author_name', CASE WHEN q.reply_to IS NOT NULL THEN 'Citely' WHEN q.author_id IS NULL THEN 'Former member' ELSE qa.display_name END, "
+    "'excerpt', left(q.body, 160)) FROM org_messages q LEFT JOIN users qa ON qa.id = q.author_id "
+    "WHERE q.id = m.quotes_message_id AND q.tenant_id = m.tenant_id AND q.document_id = m.document_id) AS quoted"
 )
 
 
@@ -2180,7 +2250,10 @@ def org_chat_history(org_id: str, doc_id: str, actor: str, after: int | None, li
     return {"messages": messages, "head": rows[0]["head"], "has_more": after is not None and len(rows) > limit}
 
 
-def org_post_message(org_id: str, doc_id: str, actor: str, client_id: str, body: str) -> tuple[dict, bool]:
+def org_post_message(org_id: str, doc_id: str, actor: str, client_id: str, body: str, quoted: str | None = None) -> tuple[dict, bool]:
+    """Posts a message, once per client id. `quoted` makes it a reply to that earlier message of the same document's chat; an
+    answer from Citely that failed cannot be quoted (it is rewritten when it is tried again). A retry must repeat the same text
+    and the same quote."""
     with _connect() as conn:
         _service_in(conn)
         # The organization lock also serializes sequence allocation through commit.
@@ -2193,14 +2266,19 @@ def org_post_message(org_id: str, doc_id: str, actor: str, client_id: str, body:
         args = (org_id, doc_id, actor, client_id)
         original = conn.execute(select, args).fetchone()
         if original:
-            if original["body"] != body:
+            stored = conn.execute("SELECT quotes_message_id FROM org_messages WHERE id = ?", (original["id"],)).fetchone()[0]
+            if original["body"] != body or stored != quoted:
                 raise OrgError("id_reused", "This message ID was already used for different text.")
             return dict(original), False
+        if quoted is not None and not conn.execute(
+                "SELECT 1 FROM org_messages WHERE tenant_id = ? AND document_id = ? AND id = ? AND error_code IS NULL",
+                (org_id, doc_id, quoted)).fetchone():
+            raise OrgError("not_found", "That message is no longer in this chat.")
         conn.execute(
-            "INSERT INTO org_messages (id, tenant_id, document_id, author_id, client_message_id, body, seq) "
-            "SELECT ?, ?, ?, ?, ?, ?, COALESCE(MAX(seq), 0) + 1 FROM org_messages "
+            "INSERT INTO org_messages (id, tenant_id, document_id, author_id, client_message_id, body, quotes_message_id, seq) "
+            "SELECT ?, ?, ?, ?, ?, ?, ?, COALESCE(MAX(seq), 0) + 1 FROM org_messages "
             "WHERE tenant_id = ? AND document_id = ?",
-            (_new_id(), *args, body, org_id, doc_id),
+            (_new_id(), *args, body, quoted, org_id, doc_id),
         )
         _stamp_org_activity_in(conn, org_id, time.time())
         return dict(conn.execute(select, args).fetchone()), True
@@ -2264,6 +2342,9 @@ def _membership_end(org_id: str, user_id: str, event: str, actor: str) -> bool:
         if mine["role"] == "owner":
             raise OrgError("last_owner", "The owner cannot leave or be removed. Delete the organization instead.")
         conn.execute("UPDATE memberships SET state = 'removed', removed_at = ? WHERE workspace_id = ? AND user_id = ?", (_now(), org_id, user_id))
+        conn.execute("DELETE FROM org_message_reactions WHERE tenant_id = ? AND user_id = ?", (org_id, user_id))   # #72: their reactions go with them
+        for table in ("annotations", "user_state"):                      # #66: their kept citations and reference details
+            conn.execute(f"DELETE FROM {table} WHERE tenant_id = ? AND owner_id = ?", (org_id, user_id))
         _record_event_in(conn, event, user_id=actor, detail={"org": org_id, "user": user_id})
     return True
 
@@ -2293,6 +2374,89 @@ def membership_set_role(org_id: str, user_id: str, role, *, actor: str) -> bool:
         conn.execute("UPDATE memberships SET role = ? WHERE workspace_id = ? AND user_id = ?", (dbrole, org_id, user_id))
         _record_event_in(conn, "org.member_role", user_id=actor, detail={"org": org_id, "user": user_id, "role": role})
     return True
+
+
+# ---- reactions on chat messages (#72) ----
+REACTIONS = ("thumbs_up", "heart", "party", "joy", "fire", "clap")
+
+
+def org_message_react(org_id: str, doc_id: str, actor: str, message_id: str, emoji: str, on: bool) -> list[dict]:
+    """Adds or removes one reaction; both are idempotent (the primary key). The organization lock and the role check are the
+    ones a post uses. Returns the message's reactions, oldest first; not_found for a message that is not in this file."""
+    with _connect() as conn:
+        _service_in(conn)
+        if _lock_org_document(conn, org_id, doc_id, actor) not in {"owner", "content_manager"}:
+            raise OrgError("not_found", "Not found")
+        if not conn.execute("SELECT 1 FROM org_messages WHERE id = ? AND tenant_id = ? AND document_id = ?", (message_id, org_id, doc_id)).fetchone():
+            raise OrgError("not_found", "Not found")
+        if on:
+            conn.execute("INSERT INTO org_message_reactions (message_id, tenant_id, document_id, user_id, emoji) VALUES (?, ?, ?, ?, ?) "
+                         "ON CONFLICT DO NOTHING", (message_id, org_id, doc_id, actor, emoji))
+        else:
+            conn.execute("DELETE FROM org_message_reactions WHERE message_id = ? AND tenant_id = ? AND document_id = ? AND user_id = ? AND emoji = ?",
+                         (message_id, org_id, doc_id, actor, emoji))
+        return [dict(r) for r in conn.execute("SELECT emoji, user_id FROM org_message_reactions WHERE message_id = ? AND tenant_id = ? "
+                                              "ORDER BY created_at, user_id, emoji", (message_id, org_id)).fetchall()]
+
+
+# ---- kept citations on the organization desk (#66): each member's own annotation rows, bound to the organization ----
+ORG_KEPT = "org-kept"                      # their conversation_id: one list per member per organization
+
+
+def org_keep_citations(org_id: str, doc_id: str, actor: str, message_id: str, numbers: list[int]) -> tuple[int, int]:
+    """Keeps the numbered sources (1-based) of one of Citely's answers on this file, copied from the stored answer. Returns
+    (added, already kept). not_found for anything that is not such an answer; bad_source for a number it does not have."""
+    with _immediate() as conn:                         # one locked transaction: two clicks cannot keep the same passage twice
+        _service_in(conn)
+        if _lock_org_document(conn, org_id, doc_id, actor) not in {"owner", "content_manager"}:
+            raise OrgError("not_found", "Not found")
+        row = conn.execute("SELECT sources FROM org_messages WHERE id = ? AND tenant_id = ? AND document_id = ? AND reply_to IS NOT NULL",
+                           (message_id, org_id, doc_id)).fetchone()
+        if row is None:
+            raise OrgError("not_found", "Not found")
+        sources = row["sources"] if isinstance(row["sources"], list) else json.loads(row["sources"] or "[]")
+        if any(n > len(sources) for n in numbers):
+            raise OrgError("bad_source", "That answer has no such source.")
+        held = {r["citation_id"] for r in conn.execute(
+            "SELECT citation_id FROM annotations WHERE tenant_id = ? AND owner_id = ? AND conversation_id = ? AND document_id = ?",
+            (org_id, actor, ORG_KEPT, doc_id)).fetchall()}
+        total = conn.execute("SELECT COUNT(*) AS n FROM annotations WHERE tenant_id = ? AND owner_id = ?", (org_id, actor)).fetchone()["n"]
+        added = already = 0
+        for number in sorted(set(numbers)):
+            source = sources[number - 1]
+            citation = source.get("citation_id") or f"{message_id}:{number}"
+            if citation in held:
+                already += 1
+                continue
+            if total + added >= MAX_ANNOTATIONS_PER_CONVERSATION:
+                raise OrgError("too_many_kept", "You have reached the limit of kept citations here. Delete some first.")
+            start, end = source.get("page_char_start"), source.get("page_char_end")
+            now = _now()
+            conn.execute(
+                "INSERT INTO annotations (id, owner_id, tenant_id, workspace_id, conversation_id, document_id, kind, citation_id, page_number,"
+                " quote, page_char_start, page_char_end, extraction_version, anchor, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, 'citation', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (_new_id(), actor, org_id, org_id, ORG_KEPT, doc_id, citation, int(source.get("page") or 1),
+                 str(source.get("quote") or source.get("content") or "")[:20000],
+                 start if isinstance(start, int) and isinstance(end, int) else None, end if isinstance(start, int) and isinstance(end, int) else None,
+                 source.get("extraction_version") or "", json.dumps(source["anchor"]) if source.get("anchor") else None, now, now))
+            held.add(citation)
+            added += 1
+    return added, already
+
+
+def org_kept_citations(org_id: str, actor: str) -> list[Row]:
+    with as_tenant(org_id, actor), _connect() as conn:
+        return conn.execute(
+            "SELECT a.* FROM annotations a JOIN documents d ON d.id = a.document_id AND d.tenant_id = a.tenant_id AND d.status = 'ready' "
+            "WHERE a.tenant_id = ? AND a.owner_id = ? AND a.conversation_id = ? ORDER BY a.document_id, a.page_number, a.page_char_start, a.id LIMIT 1000",
+            (org_id, actor, ORG_KEPT)).fetchall()
+
+
+def org_drop_kept_citation(org_id: str, actor: str, annotation_id: str) -> bool:
+    with as_tenant(org_id, actor), _connect() as conn:
+        return conn.execute("DELETE FROM annotations WHERE id = ? AND tenant_id = ? AND owner_id = ? AND conversation_id = ?",
+                            (annotation_id, org_id, actor, ORG_KEPT)).rowcount > 0
 
 
 def record_denial(actor_id: str, resource_type: str, action: str, reason: str) -> bool:
@@ -3056,14 +3220,15 @@ def remember_answer(cache_key: str, owner_id: str, document_ids: list[str], answ
 # --------------------------------------------------------------------------- #
 
 def create_chat_turn(document_id: str, owner_id: str, question: str, answer: str, sources_json: str, *,
-                     conversation_id: str | None = None, client_question_id: str | None = None, tenant_id: str | None = None) -> str:
+                     conversation_id: str | None = None, client_question_id: str | None = None, tenant_id: str | None = None,
+                     strategy: str = "") -> str:
     """The only writer of chat history: one answered question of one conversation."""
     turn_id = _new_id()
     with _connect() as conn:
         conn.execute(
             "INSERT INTO chat_turns (id, document_id, owner_id, tenant_id, question, answer, sources_json, created_at, conversation_id, "
-            "client_question_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (turn_id, document_id, owner_id, tenant_id or _ws(owner_id), question, answer, sources_json, _now(), conversation_id, client_question_id),
+            "client_question_id, strategy) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (turn_id, document_id, owner_id, tenant_id or _ws(owner_id), question, answer, sources_json, _now(), conversation_id, client_question_id, strategy),
         )
     return turn_id
 
@@ -3545,7 +3710,7 @@ def finish_ingest(
     original_bytes: int | None,
     original_sha256: str | None,
     original_extraction_version: str | None,
-    destination: tuple[str | None, str | None] | None = None,
+    destination: tuple | None = None,
     max_pages_held: int | None = None,
 ) -> bool:
     """Atomically marks an ingesting document ready, records its original and
@@ -3554,7 +3719,8 @@ def finish_ingest(
     nothing — if the row is no longer ingesting (it was deleted meanwhile).
     `destination` (space, folder) places the document in the folder catalog in the same transaction. A destination that does not
     exist (a folder deleted meanwhile) or a workspace with no catalog yet places nothing: the document is at the root of the
-    default space, where nothing is lost."""
+    default space, where nothing is lost. A third part of `destination` lists collections the document joins in the same transaction;
+    one that no longer exists, or belongs to another workspace, is skipped and never fails the upload."""
     with _immediate() as conn:
         if max_pages_held is not None:
             lock_workspace_holdings(conn, tenant_id)
@@ -3572,7 +3738,7 @@ def finish_ingest(
         if reservation_id is not None:
             _commit_reservation(conn, reservation_id)
         if destination and destination[0]:
-            space_id, folder_id = destination
+            space_id, folder_id = destination[:2]
             conn.execute(
                 "INSERT INTO catalog_placements (tenant_id, document_id, space_id, folder_id, owner_id) "
                 "SELECT d.tenant_id, d.id, ?, "
@@ -3581,6 +3747,14 @@ def finish_ingest(
                 "AND EXISTS (SELECT 1 FROM catalog_spaces WHERE tenant_id = d.tenant_id AND space_id = ?) "
                 "ON CONFLICT (tenant_id, document_id, space_id) DO NOTHING",
                 (space_id, folder_id, space_id, folder_id, document_id, tenant_id, space_id))
+        for collection_id in (destination[2] if destination and len(destination) > 2 and destination[2] else ()):
+            conn.execute(
+                "INSERT INTO catalog_collection_documents (tenant_id, collection_id, document_id, owner_id, sort_order) "
+                "SELECT d.tenant_id, c.collection_id, d.id, d.owner_id, COALESCE((SELECT MAX(x.sort_order) FROM catalog_collection_documents x "
+                "WHERE x.tenant_id = c.tenant_id AND x.collection_id = c.collection_id), -1) + 1 "
+                "FROM documents d JOIN catalog_collections c ON c.tenant_id = d.tenant_id AND c.collection_id = ? "
+                "WHERE d.id = ? AND d.tenant_id = ? ON CONFLICT (tenant_id, collection_id, document_id) DO NOTHING",
+                (collection_id, document_id, tenant_id))
     return True
 
 
@@ -4373,15 +4547,18 @@ class LedgerLimit(NamedTuple):
     window_seconds: int | None = None
     documents: tuple = ()
     per_member: bool = False       # count only the reserving member's own entries (organizations: every member has their own window)
+    block: bool = False            # `since` is the start of the workspace's (member's) running five hours, found inside the lock (_credit_block)
+    resets: datetime | None = None  # when this window's use is given back, for the refusal (a block's is found inside the lock)
 
 
 class LedgerLimitReached(Exception):
     """The reservation does not fit. `key` names the limit (credits_per_day, credits_per_week, uploads_per_day, questions_per_hour,
     questions_per_document, concurrent). `retry_after_seconds` is set for a rolling window (0: the caller knows the wait)."""
-    def __init__(self, key: str, used: int, limit: int, retry_after_seconds: int = 0, *, pool_scope: str | None = None):
+    def __init__(self, key: str, used: int, limit: int, retry_after_seconds: int = 0, *, pool_scope: str | None = None,
+                 resets_at: datetime | None = None):
         super().__init__(f"{key}: {used} of {limit} used")
         self.key, self.used, self.limit, self.retry_after_seconds = key, used, limit, retry_after_seconds
-        self.pool_scope = pool_scope
+        self.pool_scope, self.resets_at = pool_scope, resets_at
 
 
 LEDGER_LOCK_NS = 0x4C45                         # the first argument of the two-argument advisory lock: never 1
@@ -4422,6 +4599,54 @@ def _ledger_move(conn, entry_id: str, frm: str, to: str, set_sql: str, params: t
     return conn.execute(
         f"UPDATE ledger_entries SET state = ?, settled_at = ?, {set_sql} WHERE id = ? AND state = ? {guard}",
         (to, now or datetime.now(timezone.utc), *params, entry_id, frm, *guard_params)).rowcount == 1
+
+
+CREDIT_BLOCK = timedelta(hours=5)
+_CREDIT_LOOKBACK = timedelta(days=8)
+_SPENDS = "state <> 'released' AND (CASE state WHEN 'settled' THEN charged_credits ELSE reserved_credits END) > 0"
+
+
+def _credit_block(conn, workspace_id: str, user_id: str | None, now: datetime, period: timedelta = CREDIT_BLOCK) -> datetime | None:
+    """When the five hours a workspace (in an organization: a member) is in at `now` began, or None when none is running (its next
+    question starts one). Owner's rule, 2026-12-01: five hours start at the first entry that spends points and end exactly `period`
+    later; the next five hours start at the next such entry. Worked out from the ledger on every call, so the ledger stays the only
+    record. An entry with nothing spent in the `period` before it always starts a block, so the walk starts at the latest one."""
+    who, args = ("AND user_id = ?", (user_id,)) if user_id else ("", ())
+
+    def times(since: datetime) -> list:
+        return [row[0] for row in conn.execute(
+            f"SELECT created_at FROM ledger_entries WHERE workspace_id = ? {who} AND {_SPENDS} AND created_at > ? AND created_at <= ? "
+            "ORDER BY created_at", (workspace_id, *args, since, now)).fetchall()]
+    lookback = now - _CREDIT_LOOKBACK
+    found, anchor = times(lookback), None
+    for i in range(len(found) - 1, -1, -1):
+        if found[i] - period > lookback and (i == 0 or found[i] - found[i - 1] >= period):
+            anchor = i
+            break
+    if anchor is None and found:                        # spending with no five-hour pause in 8 days: walk from the very first entry
+        found, anchor = times(datetime(1, 1, 1, tzinfo=timezone.utc)), 0
+    if not found:
+        return None
+    start = found[anchor]
+    for at in found[anchor + 1:]:
+        if at >= start + period:
+            start = at
+    return start if start + period > now else None
+
+
+def ledger_recent_users(workspace_id: str, since: datetime) -> list[str]:
+    """Who has ledger entries in a workspace since `since` (members who have left included: what they spent still counts)."""
+    with _connect() as conn:
+        _service_in(conn)
+        return [row[0] for row in conn.execute("SELECT DISTINCT user_id FROM ledger_entries WHERE workspace_id = ? AND created_at > ? "
+                                               "AND user_id IS NOT NULL ORDER BY 1", (workspace_id, since)).fetchall()]
+
+
+def credit_block(workspace_id: str, now: datetime | None = None, *, user_id: str | None = None) -> datetime | None:
+    """_credit_block for a reader outside a reservation (the allowance page, a refusal's reset time)."""
+    with _connect() as conn:
+        _service_in(conn)
+        return _credit_block(conn, workspace_id, user_id, now or datetime.now(timezone.utc))
 
 
 def _pool_lock(conn, since: datetime) -> None:
@@ -4503,6 +4728,8 @@ def ledger_reserve(workspace_id: str, user_id: str | None, feature: str, request
         if existing is None:
             pool_requested = credits if feature == "question" else units
             tightest = None                                                  # (room, limit item, used): the credits limit with the least room
+            blocked = []                                                     # every credits limit (and the shared pool) this request does not fit
+            others = []                                                      # any other limit it does not fit: named only if no credits limit is
             for item in limits or ():
                 if item.metric == "concurrent":
                     in_flight = "feature = ? AND state = 'reserved' AND expires_at > ?"
@@ -4514,7 +4741,7 @@ def ledger_reserve(workspace_id: str, user_id: str | None, feature: str, request
                     ).fetchone()[0])
                     busy = max(user_busy, workspace_busy)
                     if busy >= item.limit:
-                        raise LedgerLimitReached(item.key, busy, item.limit)
+                        others.append(LedgerLimitReached(item.key, busy, item.limit))
                     continue
                 member_sql, member_args = ("AND user_id = ?", (user_id,)) if item.per_member and user_id else ("", ())
                 if item.documents:
@@ -4524,9 +4751,14 @@ def ledger_reserve(workspace_id: str, user_id: str | None, feature: str, request
                             f"AND state <> 'released' AND adjust_reason IS NULL AND ? = ANY(document_ids) {member_sql}",
                             (workspace_id, item.feature, item.since, document_id, *member_args)).fetchone()[0])
                         if asked + 1 > item.limit:
-                            raise LedgerLimitReached(item.key, asked, item.limit)
+                            others.append(LedgerLimitReached(item.key, asked, item.limit, resets_at=item.resets))
+                            break
                     continue
                 amount = credits if item.metric == "credits" else units
+                since, resets = item.since, item.resets
+                if item.block:                                               # inside the lock: two first questions cannot both start it
+                    since = _credit_block(conn, workspace_id, user_id if item.per_member else None, now) or now
+                    resets = since + CREDIT_BLOCK
                 column = "reserved_credits" if item.metric == "credits" else "reserved_units"
                 charged = "charged_credits" if item.metric == "credits" else "charged_units"
                 scope, args = ("AND feature = ?", (item.feature,)) if item.feature else ("", ())
@@ -4534,21 +4766,22 @@ def ledger_reserve(workspace_id: str, user_id: str | None, feature: str, request
                 used = int(conn.execute(
                     f"SELECT CAST(COALESCE(SUM(CASE state WHEN 'reserved' THEN {column} WHEN 'settled' THEN {charged} ELSE 0 END), 0) AS bigint) "
                     f"FROM ledger_entries WHERE workspace_id = ? AND created_at {'>' if item.window_seconds else '>='} ? {scope} {actual_usage} {member_sql}",
-                    (workspace_id, item.since, *args, *member_args)).fetchone()[0])
+                    (workspace_id, since, *args, *member_args)).fetchone()[0])
                 if item.window_seconds and used + amount > item.limit:
                     oldest = conn.execute(f"SELECT MIN(created_at) FROM ledger_entries WHERE workspace_id = ? AND created_at > ? "
                                           f"AND state <> 'released' AND adjust_reason IS NULL {scope} {member_sql}",
                                           (workspace_id, item.since, *args, *member_args)).fetchone()[0]
                     wait = 1 if oldest is None else max(1, math.ceil((oldest + timedelta(seconds=item.window_seconds) - now).total_seconds()))
-                    raise LedgerLimitReached(item.key, used, item.limit, wait)
+                    others.append(LedgerLimitReached(item.key, used, item.limit, wait))
+                    continue
                 if item.metric == "credits" and min_credits is not None:
                     if tightest is None or item.limit - used < tightest[0]:
                         tightest = (item.limit - used, item, used)
+                    if item.limit - used < min_credits:
+                        blocked.append(LedgerLimitReached(item.key, used, item.limit, resets_at=resets))
                 elif used + amount > item.limit:
-                    raise LedgerLimitReached(item.key, used, item.limit)
-            if tightest is not None and tightest[0] < credits:
-                if tightest[0] < min_credits:
-                    raise LedgerLimitReached(tightest[1].key, tightest[2], tightest[1].limit)
+                    (blocked if item.metric == "credits" else others).append(LedgerLimitReached(item.key, used, item.limit, resets_at=resets))
+            if not blocked and tightest is not None and tightest[0] < credits:
                 credits = tightest[0]                                        # shrink to the room that is left
             if pool_limits is not None:
                 from APP.accounts import allowance
@@ -4565,7 +4798,7 @@ def ledger_reserve(workspace_id: str, user_id: str | None, feature: str, request
                     scope = "daily" if site_room <= actor_room else "share"
                     key = "credits_per_day" if feature == "question" else "uploads_per_day"
                     used, cap = (site_used, site_cap) if scope == "daily" else (actor_used, actor_cap)
-                    raise LedgerLimitReached(key, used, cap, pool_scope=scope)
+                    blocked.append(LedgerLimitReached(key, used, cap, pool_scope=scope, resets_at=allowance.windows(now)["day_reset"]))
                 pool_amount = min(pool_requested, room)
                 threshold = math.ceil(site_cap * 0.8)
                 if site_used < threshold <= site_used + pool_amount:
@@ -4575,6 +4808,10 @@ def ledger_reserve(workspace_id: str, user_id: str | None, feature: str, request
                 reset_at = _pool_reset_time(conn, since)
                 if reset_at and now <= reset_at:
                     now = reset_at + timedelta(microseconds=1)
+            if blocked:     # it fits only once every one of them has room again: the one that frees up last is the one named
+                raise max(blocked, key=lambda full: full.resets_at or datetime.max.replace(tzinfo=timezone.utc))
+            if others:      # a short wait (one in flight, the hour's questions) is named only when the points are there
+                raise others[0]
         inserted = conn.execute(
             "INSERT INTO ledger_entries (id, workspace_id, user_id, feature, model, state, request_id, call_seq, reserved_units, "
             "reserved_credits, expires_at, created_at, document_ids, pool_amount) VALUES (?, ?, ?, ?, ?, 'reserved', ?, ?, ?, ?, ?, ?, ?, ?) "
@@ -4928,9 +5165,9 @@ def ledger_reset_allowance(workspace: str, *, actor: str, reason: str, key: str,
         if site:
             return before
 
-        week_start, block_start = windows["week_start"], windows["five_hour_start"]
-        # Reverse credits inside the same allowance windows as the original
-        # charges. The fixed block can cross local midnight or a week boundary.
+        week_start, block_start = windows["week_start"], _credit_block(conn, workspace, None, now) or now
+        # Reverse credits inside the same allowance windows as the original charges. The running five hours can cross local
+        # midnight or a week boundary.
         spent = conn.execute(
             "SELECT feature, created_at >= ?, created_at >= ?, created_at >= ?, "
             "SUM(charged_units), SUM(charged_credits), MAX(created_at) "

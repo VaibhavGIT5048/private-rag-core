@@ -55,6 +55,25 @@ test.describe('the shared desk: chat and the live connection', () => {
     await expect(page.locator('#msg')).toHaveValue('');
   });
 
+  test('#61 a live copy that arrives before the post reply replaces the pending bubble: the message shows once', async ({page}) => {
+    await openDesk(page, 'owner', {postReplyMs: 800});
+    await send(page, 'Echo first, reply later.');
+    await page.waitForTimeout(400);   // the socket copy is in, the POST reply is not
+    expect(await page.locator('#msgs').getByText('Echo first, reply later.', {exact: true}).count()).toBe(1);   // a snapshot: auto-retry would wait for the reply
+    expect(await page.locator('#msgs .m.own[data-key]').count()).toBe(0);   // no pending bubble left
+    await page.waitForTimeout(700);
+    await expect(page.locator('#msgs').getByText('Echo first, reply later.', {exact: true})).toHaveCount(1);
+    await expect(page.locator('#msgs .err')).toHaveCount(0);
+  });
+
+  test('#61 a message not yet on the server shows the time it was written', async ({page}) => {
+    await openDesk(page);
+    await page.route(/127\.0\.0\.1:8000\/orgs\/org-sg\/documents\/od1\/chat\/messages$/, r => r.fulfill({status: 503, json: {detail: 'Try again'}}));
+    const now = await page.evaluate(() => new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', hour12: false}));
+    await send(page, 'What time is it?');
+    await expect(page.locator('#msgs .m.own[data-key] time')).toHaveText(now);
+  });
+
   test('a failed post shows Not sent with Retry, and the retry reuses the same key', async ({page}) => {
     await signedIn(page);
     const {live} = await openDesk(page);
@@ -67,6 +86,137 @@ test.describe('the shared desk: chat and the live connection', () => {
     const posts = live.on('POST', '/chat/messages');
     expect(posts).toHaveLength(1);   // the failed attempt never reached the mock; the retry did
     expect(posts[0].body.client_message_id).toMatch(/^[A-Za-z0-9_-]{8,64}$/);
+  });
+
+  test('#62 @citely shows Citely thinking the moment it is sent, before the server replies, and through the live copy', async ({page}) => {
+    await openDesk(page, 'owner', {postReplyMs: 800, answerMs: 1500});
+    await send(page, '@citely is entropy conserved?');
+    expect(await page.locator('#msgs [data-asking]').count()).toBe(1);   // at once: no wait for the POST
+    await page.waitForTimeout(400);   // the live copy is in, the POST reply is not
+    expect(await page.locator('#msgs [data-asking]').count()).toBe(1);
+    await expect(page.locator('#msgs [data-asking] .chat-buddy[data-look="thinking"]')).toBeVisible();
+    await expect(page.locator('#msgs [data-asking]')).toHaveCount(0, {timeout: 5000});
+  });
+
+  test('#64 overlapping passages are one reference: one chip, numbered in order, and it opens the passage', async ({page}) => {
+    const q = userMsg(10, 'u1', '@citely tell me about entropy');
+    const src = (id: string, start: number, end: number, page = 2) => ({citation_id: id, page, quote: 'q', page_char_start: start, page_char_end: end, document_id: 'od1'});
+    const ans = citelyMsg(11, q, 'Entropy never decreases [1][2][3]. Reversible processes are ideal [4].',
+      [src('a', 24, 73), src('b', 30, 60), src('c', 40, 73), src('d', 0, 53, 1)]);
+    await openDesk(page, 'owner', {messages: [q, ans]});
+    const chips = page.locator('#msgs .m.citely .cite');
+    await expect(chips).toHaveText(['1', '2']);
+    await chips.nth(1).click();
+    await expect(page.locator('.page .hl.cur')).toHaveText('Reversible processes pass through equilibrium states.');
+  });
+
+  test('#67 a member who saved an avatar shows it in the chat; one who did not shows initials', async ({page}) => {
+    const avatar = {theme: 'micah', skin: 6, hairColor: 0, bg: 0, parts: {mouth: 'smile'}, initials: false};
+    await openDesk(page, 'owner', {avatars: {'u-asha': avatar}});
+    const asha = page.locator('#msgs .m.other').first();
+    await expect(asha.locator('.av.pic > .mono-ic > svg')).toBeVisible();
+    await expect(page.locator('.av-group .av.pic')).toHaveCount(1);   // presence: Asha's picture, my initials
+  });
+
+  test('#68 the Settings gear opens quick settings over the chat, and All settings opens the organization settings', async ({page}) => {
+    await openDesk(page);
+    const bad: string[] = [];
+    page.on('response', r => { if (r.status() >= 400 && r.url().includes('127.0.0.1:8000')) bad.push(r.status() + ' ' + r.url()); });
+    await page.locator('.org-desk .rail [aria-label="Settings"]').click();
+    const dialog = page.locator('#modal[open]');
+    await expect(dialog).toContainText('Quick settings');
+    await expect(page.locator('.rd.desk.org-desk')).toBeVisible();   // still on the chat
+    await dialog.getByRole('button', {name: 'All settings'}).click();
+    await expect(page.locator('.whead h1')).toHaveText('Settings');
+    await expect(page.locator('body')).not.toContainText('Workspace not available');
+    expect(bad).toEqual([]);
+  });
+
+  test('#72 react to a teammate\'s message: the row of six, a pill at once, the same emoji again takes it back', async ({page}) => {
+    const {live} = await openDesk(page);
+    const asha = page.locator('#msgs .m.other').first();
+    await asha.hover();
+    await asha.locator('.rx-btn').click();
+    await expect(asha.locator('.rx-palette button')).toHaveCount(6);
+    await asha.locator('.rx-palette [data-rx-react="heart"]').click();
+    await expect(asha.locator('.rx-pill')).toHaveAccessibleName('Reactions: Heart 1. You reacted.');
+    await expect(asha.locator('.rx-palette')).toHaveCount(0);
+    expect(live.on('PUT', '/messages/m1/reactions/heart')).toHaveLength(1);
+    await asha.locator('.rx-pill').click();
+    await asha.locator('.rx-palette [data-rx-react="heart"]').click();
+    await expect(asha.locator('.rx-pill')).toHaveCount(0);
+    expect(live.on('DELETE', '/messages/m1/reactions/heart')).toHaveLength(1);
+  });
+
+  test('#72 a teammate\'s reaction arrives live; a refused one is taken back and says so', async ({page}) => {
+    const {live} = await openDesk(page);
+    live.push({t: 'reactions', message_id: 'm2', reactions: [{emoji: 'fire', user_id: 'u-asha'}, {emoji: 'fire', user_id: 'u-priya'}]});
+    const mine = page.locator('#msgs .m.own[data-mid="m2"]');
+    await expect(mine.locator('.rx-pill')).toHaveAccessibleName('Reactions: Fire 2');
+    await page.route(/\/chat\/messages\/m2\/reactions\/clap$/, r => r.fulfill({status: 500, json: {detail: 'Could not save that.'}}));
+    await mine.locator('.rx-pill').click();
+    await mine.locator('.rx-palette [data-rx-react="clap"]').click();
+    await expect(page.locator('#toast')).toContainText('Could not save that.');
+    await expect(mine.locator('.rx-pill')).toHaveAccessibleName('Reactions: Fire 2');
+  });
+
+  test('#68 nothing personal-only is ever sent with an organization workspace: desk, gear, All settings, profile Settings', async ({page}) => {
+    const wrong: string[] = [];
+    page.on('request', r => {
+      const ws = r.headers()['x-citely-workspace'], path = new URL(r.url()).pathname;
+      if (ws === 'org-sg' && /^\/(conversations|state|query|annotations)\b|^\/documents\/[^/]+\/history/.test(path)) wrong.push(r.method() + ' ' + path);
+    });
+    await openDesk(page);
+    await page.locator('.org-desk .rail [aria-label="Settings"]').click();
+    await page.locator('#modal[open]').getByRole('button', {name: 'All settings'}).click();
+    await expect(page.locator('.whead h1')).toHaveText('Settings');
+    await page.locator('[data-org-tab="library"]').first().click();
+    await page.locator('[data-org-open="od1"]').first().click();
+    await expect(page.locator('.rd.desk.org-desk')).toBeVisible();
+    await page.locator('.org-desk .rail [data-od-go="overview"]').click();
+    await page.locator('[data-menu="avatar"]').first().click();
+    await page.locator('[data-org-tab="settings"]').first().click();
+    await expect(page.locator('.whead h1')).toHaveText('Settings');
+    await page.waitForTimeout(500);
+    expect(wrong).toEqual([]);
+  });
+
+  test('#68 the same after a personal desk was open first in this tab', async ({page}) => {
+    const wrong: string[] = [];
+    page.on('request', r => {
+      const ws = r.headers()['x-citely-workspace'], path = new URL(r.url()).pathname;
+      if (ws === 'org-sg' && /^\/(conversations|state|query|annotations)\b|^\/documents\/[^/]+\/history/.test(path)) wrong.push(r.method() + ' ' + path);
+    });
+    await mockApi(page);
+    await orgApi(page, {orgs: [studyGroup('owner')]});
+    await liveApi(page, {role: 'owner', messages: SEED, pages: DEFAULT_PAGES()});
+    await page.goto('studio.html?desk=doc1');
+    await expect(page.locator('.dx-shell')).toBeVisible();
+    await page.locator('.desk-back-home').click();
+    await expect(page.locator('.lx-shell')).toBeVisible();
+    await page.locator('[data-menu="ws"]').first().click();
+    await page.locator('[data-org-switch="org-sg"]').click();
+    await page.locator('[data-org-open="od1"]').first().click();
+    await expect(page.locator('.conn')).toHaveAttribute('data-state', 'live');
+    await page.locator('.org-desk .rail [aria-label="Settings"]').click();
+    await page.locator('#modal[open]').getByRole('button', {name: 'All settings'}).click();
+    await expect(page.locator('.whead h1')).toHaveText('Settings');
+    await page.waitForTimeout(800);
+    expect(wrong).toEqual([]);
+  });
+
+  test('#27 the organization chat has a Field guide button on its rail too: Coming soon, and the chat stays', async ({page}) => {
+    await openDesk(page);
+    await page.locator('.org-desk .rail [data-field-guide]').click();
+    await expect(page.locator('#modal[open]')).toContainText('Coming soon');
+    await expect(page.locator('.rd.desk.org-desk')).toBeVisible();
+  });
+
+  test('#63 an answer has no "Answered for" line: the answer already greets the person', async ({page}) => {
+    await openDesk(page);
+    await expect(page.locator('#msgs .m.citely .meta')).toHaveCount(1);
+    await expect(page.locator('#msgs .m.citely .meta')).not.toContainText('for ');
+    await expect(page.locator('#msgs .m.citely .meta')).toContainText('Answered');
   });
 
   test('@citely asks: an answering state, then the answer with citations that open the passage', async ({page}) => {
@@ -279,6 +429,7 @@ test.describe('the shared desk: highlights', () => {
 
   test('a real mouse drag with the highlighter on saves one highlight with the exact offsets; clicking it removes it', async ({page}) => {
     const {live} = await openDesk(page);
+    await page.getByRole('button', {name:'Tools',exact:true}).click();
     await page.locator('[data-act="hl-tool"]').click();
     await dragText(page, 'equilibrium states');
     await expect(page.locator('.page .hl.mine')).toHaveText('equilibrium states');
@@ -287,6 +438,7 @@ test.describe('the shared desk: highlights', () => {
     const at = PAGE1.indexOf('equilibrium states');
     expect(posts[0].body).toMatchObject({page_number: 1, quote: 'equilibrium states', page_char_start: at, page_char_end: at + 18, extraction_version: 'v1'});
     expect(posts[0].body.client_id).toMatch(/^[A-Za-z0-9_-]{8,64}$/);
+    await page.getByRole('button', {name:'Tools',exact:true}).click();
     await page.locator('[data-act="hl-tool"]').click();
     await page.locator('.page .hl.mine').click();
     await expect(page.locator('.page .hl')).toHaveCount(0);
@@ -295,6 +447,7 @@ test.describe('the shared desk: highlights', () => {
 
   test('a drag across the line break keeps the exact characters, newline included', async ({page}) => {
     const {live} = await openDesk(page);
+    await page.getByRole('button', {name:'Tools',exact:true}).click();
     await page.locator('[data-act="hl-tool"]').click();
     await dragText(page, 'states.\nIrreversible');
     await expect.poll(() => live.on('POST', '/highlights').length).toBe(1);
@@ -332,6 +485,7 @@ test.describe('the shared desk: highlights', () => {
   test('a read-only member can highlight, sees everyone’s highlights, and still has no chat or notes requests', async ({page}) => {
     const {live} = await openDesk(page, 'reader', {highlights: [hl('hx', 'u-asha', 'Asha Rao', 'generate entropy', PAGE1.indexOf('generate entropy'))]});
     await expect(page.locator('.page .hl')).toHaveText('generate entropy');
+    await page.getByRole('button', {name:'Tools',exact:true}).click();
     await page.locator('[data-act="hl-tool"]').click();
     await dragText(page, 'equilibrium states');
     await expect(page.locator('.page .hl.mine')).toHaveText('equilibrium states');
@@ -355,4 +509,20 @@ test.describe('the shared desk: highlights', () => {
     await openDesk(page, 'owner', {highlights: [{...hl('hz', 'u-asha', 'Asha Rao', 'equilibrium states', PAGE1.indexOf('equilibrium states')), quote: 'something else entirely'}]});
     await expect(page.locator('.page .hl')).toHaveCount(0);
   });
+});
+
+// UI/UX Phase 1, Issue 10 for organizations (#23, #24): the same pane edges as the personal desk.
+test('organization desk: the chat edge hides and shows the chat, and drags wider', async ({page}) => {
+  await signedIn(page);
+  await openDesk(page);
+  const chat = page.locator('.org-desk .chat'), edge = page.locator('.org-desk .dx-edge[data-edge="left"]');
+  await expect(edge).toHaveCount(1);
+  const w0 = Math.round((await chat.boundingBox())!.width);
+  await edge.hover(); await edge.locator('.dx-edge-pill').click();
+  await expect.poll(async () => Math.round((await chat.boundingBox())?.width ?? 0)).toBeLessThanOrEqual(1);
+  await edge.hover(); await edge.locator('.dx-edge-pill').click();
+  await expect.poll(async () => Math.round((await chat.boundingBox())!.width)).toBe(w0);
+  const e = (await edge.boundingBox())!;
+  await page.mouse.move(e.x + e.width / 2, e.y + e.height * 0.85); await page.mouse.down(); await page.mouse.move(e.x + e.width / 2 + 60, e.y + e.height * 0.85, {steps: 5}); await page.mouse.up();
+  await expect.poll(async () => Math.round((await chat.boundingBox())!.width)).toBe(w0 + 60);
 });

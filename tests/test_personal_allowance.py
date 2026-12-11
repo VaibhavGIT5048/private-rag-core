@@ -234,13 +234,23 @@ class TheResetsAndTheMeterTheAccountSees(PersonalAllowance):
         self.assertEqual(self.meter(), (self.percent(388), self.percent(388, "week")))
 
     def test_a_reset_reaches_questions_from_earlier_this_week_too(self):
-        yesterday = allowance.windows()["day_start"] - timedelta(hours=3)
-        db.ledger_adjust(self.member["id"], feature="question", units=1, credits=300, reason="earlier this week", key="older:1", now=yesterday)
-        self.spend(100)
-        day, week = self.meter()
-        self.assertEqual((day, week), (self.percent(100), self.percent(400, "week")))
-        self.reset_one()
-        self.assertEqual(self.meter(), (0, 0))
+        # "Earlier this week" only exists after Monday: run on any Monday, "yesterday" was last week and the test failed. The
+        # clock the ledger writes with and the clock the meter reads with are both held at a Wednesday, so the result never
+        # depends on the day the suite runs.
+        class Wednesday(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime(2026, 11, 25, 12, tzinfo=timezone.utc).astimezone(tz)
+
+        with patch.object(db, "datetime", Wednesday), patch.object(allowance, "datetime", Wednesday):
+            yesterday = allowance.windows()["day_start"] - timedelta(hours=3)
+            self.assertGreaterEqual(yesterday, allowance.windows()["week_start"])     # truly earlier this week
+            db.ledger_adjust(self.member["id"], feature="question", units=1, credits=300, reason="earlier this week", key="older:1", now=yesterday)
+            self.spend(100)
+            day, week = self.meter()
+            self.assertEqual((day, week), (self.percent(100), self.percent(400, "week")))
+            self.reset_one()
+            self.assertEqual(self.meter(), (0, 0))
 
     def test_a_reset_of_one_account_leaves_another_accounts_meter_alone(self):
         other = self.user("vwork@example.org")

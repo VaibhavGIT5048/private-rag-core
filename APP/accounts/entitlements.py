@@ -108,7 +108,7 @@ PLANS: tuple = (
     ("free", "Free", 10, True, {"uploads": 10, "pages_held": 300, "max_upload_mb": 10, "max_pages_per_document": 30,
                                 "questions_per_document": 10, "questions_per_hour": 20,
                                 "storage_mb": 100, "members": 1, "max_concurrent_ai": 1,
-                                "credits_per_day": 400, "credits_per_week": 800}),
+                                "credits_per_day": 4000, "credits_per_week": 10_000}),    # owner, 2026-12-01: a 100-page calculation fits
     ("plus", "Plus", 20, True, {"uploads": 50, "pages_held": 3000, "max_upload_mb": 25, "max_pages_per_document": 100,
                                 "questions_per_document": 50, "questions_per_hour": 60,
                                 "uploads_per_day": 10, "storage_mb": 1024, "members": 1, "max_concurrent_ai": 2,
@@ -122,7 +122,7 @@ PLANS: tuple = (
     ("organization", "Organization", 25, False, {"uploads": 10, "pages_held": 300, "max_upload_mb": 10, "max_pages_per_document": 30,
                                                  "questions_per_document": 10, "questions_per_hour": 20,
                                                  "storage_mb": 100, "members": 6, "max_concurrent_ai": 1,
-                                                 "credits_per_day": 400, "credits_per_week": 800}),
+                                                 "credits_per_day": 4000, "credits_per_week": 10_000}),
     # What admins' workspaces get: no limits (every number at its maximum), still recorded. Hidden from any plan picker.
     ("internal", "Internal", 99, False, _unlimited()),
 )

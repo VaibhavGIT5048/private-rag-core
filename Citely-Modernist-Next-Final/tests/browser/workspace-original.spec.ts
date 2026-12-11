@@ -5,7 +5,7 @@ test.beforeEach(async({page})=>{await signedIn(page)});
 test('categories persist, filter and sort independently of collections',async({page})=>{
  const api=await mockApi(page);
  await page.goto('studio.html');await expect(page.locator('#file-search')).toBeVisible();await expect(page.locator('[data-citely-loader]')).toHaveCount(0);
- await expect(page.getByRole('heading',{name:'Research starts here.'})).toBeVisible();
+ await expect(page.getByRole('heading',{name:'My workspace / Overview',level:1})).toBeVisible();
  for(const [id,category] of [['doc1','Zoology'],['doc2','Biology']]){
   await page.locator(`[data-category-doc="${id}"]`).click();await page.locator('#category-name').fill(category);await page.getByRole('button',{name:'Save category',exact:true}).click();await expect(page.locator('#modal')).not.toBeVisible();
  }
@@ -29,18 +29,18 @@ test('folders keep chats while collections group sources without moving them',as
   await page.locator('#collection-name').fill(name);await page.getByRole('button',{name:'Create collection',exact:true}).click();await expect(page.locator('#modal')).not.toBeVisible();
  }
  expect(w().collections.map((c:any)=>c.documentIds)).toEqual([['doc1'],['doc1']]);expect(w().docs[0].folder).toBe(folder.id);
- await page.reload();await expect(page.locator('#file-search')).toBeVisible();await page.locator('[data-view="collections"]').click();await page.locator('[data-collection]').filter({hasText:'Reading list'}).click();await expect(page.locator('[data-file-id]')).toHaveCount(1);
+ await page.reload();await expect(page.locator('.lx-shell')).toBeVisible();   /* #76 a refresh stays on its page */ await page.locator('[data-view="collections"]').click();await page.locator('[data-collection]').filter({hasText:'Reading list'}).click();await expect(page.locator('[data-file-id]')).toHaveCount(1);
  await page.locator('[data-edit-collection]').click();await page.locator('input[name="collection-source"][value="doc2"]').check();await page.getByRole('button',{name:'Save sources'}).click();await expect(page.locator('#modal')).not.toBeVisible();await expect(page.locator('[data-file-id]')).toHaveCount(2);
  await page.locator('[data-delete-collection]').click();await page.locator('#remove-collection-form button').click();await expect(page.locator('#modal')).not.toBeVisible();expect(w().collections).toHaveLength(1);expect(w().docs).toHaveLength(2);expect(w().folders[0].id).toBe(folder.id);expect(w().docs[0].folder).toBe(folder.id);
  await page.locator(`.lx-place[data-folder="${folder.id}"]`).click();await page.getByRole('button',{name:'Chat with folder',exact:true}).click();await expect(page.locator('.doc-title span:last-child')).toContainText('Retrieval & reasoning');
 });
 
 test('profile and appearance settings save and survive reload',async({page})=>{
- const api=await mockApi(page);await page.goto('studio.html');await expect(page.locator('#file-search')).toBeVisible();await page.locator('[data-view="settings"]').click();
+ const api=await mockApi(page);await page.goto('studio.html');await expect(page.locator('#file-search')).toBeVisible();await page.locator('[data-menu="avatar"]').first().click();await page.locator('[data-view="settings"]').first().click();
  await expect(page.getByRole('heading',{name:'Settings',exact:true})).toBeVisible();await expect(page.getByLabel('Email',{exact:true})).toBeDisabled();
  await page.getByLabel('Display name',{exact:true}).fill('Researcher');await page.getByLabel('Workspace name',{exact:true}).fill('My research desk');await page.getByRole('button',{name:'Save changes',exact:true}).click();await expect(page.locator('#toast')).toHaveText('Settings saved.');
  await page.locator('[data-settings-tab="Appearance"]').click();await page.locator('[data-theme-choice="dark"]').click();await page.getByRole('switch',{name:'Compact rows'}).click();await expect.poll(()=>api.records.get('catalog')!.value.profile.compact).toBe(true);
- await page.reload();await expect(page.locator('#file-search')).toBeVisible();await page.locator('[data-view="settings"]').click();await expect(page.getByLabel('Display name',{exact:true})).toHaveValue('Researcher');await expect(page.getByLabel('Workspace name',{exact:true})).toHaveValue('My research desk');await expect(page.locator('.lx-shell')).toHaveClass(/compact-library/);
+ await page.reload();await expect(page.getByRole('heading',{name:'Settings',exact:true})).toBeVisible();   await expect(page.getByRole('tab',{name:'Appearance'})).toHaveAttribute('aria-selected','true');await page.getByRole('tab',{name:'Profile'}).click();await expect(page.getByLabel('Display name',{exact:true})).toHaveValue('Researcher');await expect(page.getByLabel('Workspace name',{exact:true})).toHaveValue('My research desk');await expect(page.locator('.lx-shell')).toHaveClass(/compact-library/);
  await page.screenshot({path:'/tmp/citely-refined-settings.png',fullPage:true});
  for(const tab of ['Notifications','Data & privacy','Billing']){await page.locator(`[data-settings-tab="${tab}"]`).click();await expect(page.locator('.settings-page .panel')).toBeVisible()}
 });
@@ -51,7 +51,8 @@ test('allowance includes storage and the toolbar and sidebar control stay compac
  expect((await panel.boundingBox())!.height).toBeLessThan(230);expect((await page.locator('.lx-toolbar').boundingBox())!.height).toBeLessThan(65);
  await expect(page.locator('.original-brand-row [data-toggle-side]')).toHaveCount(0);
  await page.keyboard.press('Control+Backslash');await expect(page.locator('.lx-shell')).toHaveClass(/side-collapsed/);await page.keyboard.press('Control+Backslash');await expect(page.locator('.lx-shell')).not.toHaveClass(/side-collapsed/);
- await expect(page.locator('.lx-top .lx-side-toggle')).toBeVisible();      // the design keeps the sidebar toggle in the top bar, always visible
+ await expect(page.locator('.lx-top .lx-side-toggle')).toBeHidden();       // on a desktop the control sits on the sidebar's edge (sidebar-edge.spec.ts)
+ await expect(page.locator('.side-edge [data-toggle-side]')).toHaveCount(1);
  await page.screenshot({path:'/tmp/citely-refined-overview.png',fullPage:true});
 });
 
@@ -66,17 +67,15 @@ for(const width of [320,390,768,1440,1920,2560])test(`workspace navigation and l
  await page.setViewportSize({width,height:1000});const api=await mockApi(page);const w=api.records.get('catalog')!.value.orgs[0].spaces[0];w.folders=[{id:'retrieval',name:'Retrieval & reasoning'},{id:'language',name:'Language models'},{id:'product',name:'Product research'}];w.docs[0].folder='retrieval';
  await page.goto('studio.html');await expect(page.locator('#file-search')).toBeVisible();
  if(width<760)await page.locator('.original-mobile-toggle').click();
- await page.locator('[data-view="citations"]').click();await expect(page.locator('.original-empty')).toContainText('Coming soon');
- // Team is where the people are: from the personal workspace it opens the workspace menu (open or create an organization)
- if(width<760)await page.locator('.original-mobile-toggle').click();
- await page.locator('[data-view="team"]').click();await expect(page.locator('[data-menu="ws"]').first()).toHaveAttribute('aria-expanded','true');
- await page.locator('[data-close-menus]').first().click({force:true});
- // the workspace menu leaves the phone's side drawer open, so only open it when it is shut
+ await page.locator('[data-view="citations"]').click();await expect(page.locator('.cites-empty')).toContainText('No kept citations yet');
+ // Team belongs to organizations only: the personal sidebar has none (personal-nav.spec.ts)
+ await expect(page.locator('[data-view="team"]')).toHaveCount(0);
+ // the Soon page leaves the phone's side drawer shut, so only open it when it is
  if(width<760&&!(await page.locator('[data-view="overview"]').first().isVisible()))await page.locator('.original-mobile-toggle').click();await page.locator('[data-view="overview"]').click();
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
  await page.screenshot({path:`/tmp/citely-workspace-${width}.png`,fullPage:true});
  if(width<760)await page.locator('.original-mobile-toggle').click();await page.locator('[data-view="home"]').click();await expect(page.locator('[data-category-doc="doc1"]')).toBeVisible();await page.screenshot({path:`/tmp/citely-library-${width}.png`,fullPage:true});await expect(page.locator('[data-new-folder]')).toBeVisible();
- if(width<760)await page.locator('.original-mobile-toggle').click();await page.locator('[data-view="settings"]').click();await expect(page.locator('#profile-form')).toBeVisible();expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+ if(width<760)await page.locator('.original-mobile-toggle').click();await page.locator('[data-menu="avatar"]').first().click();await page.locator('[data-view="settings"]').first().click();await expect(page.locator('#profile-form')).toBeVisible();expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
 });
 
 test('uploading into a collection retains membership when the server assigns its file id',async({page})=>{
@@ -87,7 +86,19 @@ test('uploading into a collection retains membership when the server assigns its
  const row=page.locator('[data-file-id]').filter({hasText:'Collection source.txt'});await expect(row.locator('.status')).toHaveText('Ready',{timeout:15000});
  await expect.poll(()=>workspace().collections[0].documentIds[0]).toBe(await row.getAttribute('data-file-id'));
  expect(workspace().docs.find((d:any)=>d.name==='Collection source.txt').folder).toBeNull();
- await page.reload();await expect(page.locator('#file-search')).toBeVisible();await page.locator('[data-view="collections"]').click();await page.locator('[data-collection="reading"]').click();await expect(row).toHaveCount(1);
+ await page.reload();await expect(page.locator('.lx-shell')).toBeVisible();   await expect(page.locator('.lx-title')).toContainText('Reading list');await expect(row).toHaveCount(1);
  await page.route('**/documents/'+await row.getAttribute('data-file-id'),route=>route.request().method()==='DELETE'?route.fulfill({status:200,json:{deleted:true}}):route.fallback());
  await row.locator('[data-delete-doc]').click();await page.locator('#delete-confirm').click();await expect(page.locator('#modal')).not.toBeVisible();expect(workspace().collections[0].documentIds).toEqual([]);
+});
+
+test('refresh keeps the page and notes tab in a personal document conversation',async({page})=>{
+ const api=await mockApi(page);
+ api.records.get('catalog')!.value.orgs[0].spaces[0].docs[0].pages=3;
+ await page.route(/\/documents$/,route=>route.fulfill({json:[{id:'doc1',filename:'Alpha report.txt',pages:3,ingested_at:'2026-10-01'}]}));
+ await page.goto('studio.html?desk=doc1&space=org');
+ await page.locator('[data-page="1"]').click();
+ await expect(page.locator('.page-control')).toContainText('2 / 3');
+ await page.locator('[data-dx-tab="hls"]').click();
+ await page.reload();await expect(page.locator('.page-control')).toContainText('2 / 3');
+ await expect(page.locator('[data-dx-tab="hls"]')).toHaveAttribute('aria-selected','true');
 });

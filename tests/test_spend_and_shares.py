@@ -19,6 +19,7 @@ from unittest.mock import Mock, patch
 import structlog
 
 import APP.main as main_module
+from tests.test_rls import small_limits
 from APP import db
 from APP.accounts import allowance, usage
 from APP.ai import gateway, meter
@@ -39,6 +40,7 @@ class UsageBase(Base):
 
     def setUp(self):
         super().setUp()
+        small_limits(self)
         self.user = self.member()
         self.h = self.headers(self.user)
         self.document = db.create_document(self.user["id"], "a.pdf", pages=1)
@@ -130,6 +132,7 @@ class AccountShareTest(UsageBase):
         with self.assertRaises(gateway.Refused) as caught:
             spend(self.member("third@example.org"))
         self.assertIn("live demo has reached", caught.exception.public_detail)
+        self.assertNotIn("tomorrow", caught.exception.public_detail)          # the demo's day ends at midnight in India, not the reader's
 
     def test_the_site_share_leaves_room_for_every_free_question_in_a_day(self):
         # Case A replaces the old small-pool exemption with a Free limit lower than the share.
@@ -216,7 +219,7 @@ class SharedEmbeddingLedgerTest(Base):
 
 class DemoPoolDefaultsTest(Base):
     def test_the_global_pool_uses_the_owner_approved_caps(self):
-        self.assertEqual(allowance.SITE_DAILY_LIMITS, {"upload": 10, "question": 1000})
+        self.assertEqual(allowance.SITE_DAILY_LIMITS, {"upload": 10, "question": 20_000})        # owner, 2026-12-01
 
     def test_one_account_cannot_use_the_whole_default_pool(self):
         for feature in ("upload", "question"):

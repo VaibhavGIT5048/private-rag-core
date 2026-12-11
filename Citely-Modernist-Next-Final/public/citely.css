@@ -446,7 +446,7 @@ body[data-theme=modernist] .grid-lines{opacity:.08;background-size:90px 90px}
 .file-row:nth-child(6){animation-delay:.2s}
 .editorial-sample{animation:sample-float 7s ease-in-out infinite}
 .workspace-summary{animation:page-in .5s ease-out}
-.permanent-mark{animation:highlight-arrive .35s ease-out}
+/* No arrival animation on saved highlights: marks are redrawn on every repaint, so it made them all flash; only the one opened flashes (current-citation). */
 @keyframes page-in{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:translateY(0)}}
 @keyframes row-in{from{opacity:0}to{opacity:1}}
 @keyframes bubble-in{from{opacity:0;transform:translateY(7px)}to{opacity:1;transform:translateY(0)}}
@@ -457,7 +457,7 @@ body[data-theme=modernist] .grid-lines{opacity:.08;background-size:90px 90px}
 @keyframes upload-bob{50%{transform:translateY(-5px)}}
 @keyframes spin{to{transform:rotate(360deg)}}
 @keyframes citation-arrive{from{background:#a9d0ff}to{background:#e8f0ff}}
-@keyframes highlight-arrive{from{background:#ffd047}to{background:#ffe8a1}}
+
 @media(min-width:1600px){.desk-panes{grid-template-columns:minmax(340px,1fr) minmax(550px,1.9fr) minmax(290px,.85fr)}
 .message-body{font-size:0.9375rem}
 .paper{padding:50px 48px}

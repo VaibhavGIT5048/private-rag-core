@@ -183,7 +183,7 @@ class WhatThePauseRefuses(SafetyBase):
                 self.fail("a paused budget must not admit a free call")
         refused = caught.exception
         self.assertEqual(refused.key, "azure_daily_budget")
-        self.assertEqual(str(refused), "Free answers are paused to protect the budget. They resume at midnight.")
+        self.assertEqual(str(refused), "Free answers are paused to protect the budget.")     # when, from resets_at: no zone in the words
         self.assertEqual(self.ledger_rows(), 0)                  # nothing reserved, nothing charged
 
     def test_the_refusal_answers_like_the_azure_daily_budget_refusal(self):
@@ -193,7 +193,8 @@ class WhatThePauseRefuses(SafetyBase):
                 pass
         status, body, headers = _refusal_parts(caught.exception, self.free_user["id"])
         self.assertEqual(status, 429)
-        self.assertEqual(body["detail"], "Free answers are paused to protect the budget. They resume at midnight.")
+        self.assertRegex(body["detail"], r"^Free answers are paused to protect the budget\. It resets in( \d+ days?)?( \d+ h)?( \d+ min)?\.$")
+        self.assertEqual(body["resets_at"], allowance.windows()["day_reset"].strftime("%Y-%m-%dT%H:%M:%SZ"))
         self.assertEqual(body["limit_key"], "azure_daily_budget")
         self.assertGreater(body["retry_after_seconds"], 0)
 

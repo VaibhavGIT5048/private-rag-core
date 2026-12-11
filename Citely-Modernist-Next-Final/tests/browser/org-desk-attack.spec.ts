@@ -83,6 +83,7 @@ test.describe('shared desk: attacks', () => {
 
   test('A5 a selection that starts in the page and ends outside it, or in other text, saves nothing', async ({page}) => {
     const {live} = await openDesk(page, 'owner', {messages: [userMsg(1, 'u-asha', 'chat text that is long enough to select')]});
+    await page.getByRole('button', {name:'Tools',exact:true}).click();
     await page.locator('[data-act="hl-tool"]').click();
     const from = await page.locator('#pgtext').boundingBox(), to = await page.locator('#msgs .m .bubble').first().boundingBox();
     await page.mouse.move(from!.x + 10, from!.y + 10); await page.mouse.down(); await page.mouse.move(to!.x + 20, to!.y + 5, {steps: 8}); await page.mouse.up();
@@ -100,6 +101,7 @@ test.describe('shared desk: attacks', () => {
     await expect(page.locator('#pgtext')).toContainText('<script>window.__pwned=9</script>');
     expect(await page.locator('#pgtext b, #pgtext script').count()).toBe(0);
     await clean(page);
+    await page.getByRole('button', {name:'Tools',exact:true}).click();
     await page.locator('[data-act="hl-tool"]').click();
     await page.evaluate(() => { const t = document.querySelector('#pgtext')!.firstChild!, s = (t.textContent || ''), a = s.indexOf('中'), r = document.createRange(); r.setStart(t, a); r.setEnd(t, a + 3); const sel = getSelection()!; sel.removeAllRanges(); sel.addRange(r); document.querySelector('.org-desk')!.dispatchEvent(new MouseEvent('mouseup', {bubbles: true})); });
     await expect.poll(() => live.on('POST', '/highlights').length).toBe(1);

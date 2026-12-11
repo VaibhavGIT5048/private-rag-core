@@ -25,6 +25,7 @@ from uuid import uuid4
 from APP.ops import paid
 from langchain_core.documents import Document
 
+from APP.parsers import ocr_words
 from APP.parsers.base import DocumentParser
 from APP.rag.pdf_loading import load_pdf
 
@@ -170,10 +171,13 @@ class AzureDocumentIntelligenceParser(DocumentParser):
                 regions = getattr(para, "bounding_regions", None) or []
                 page_no = regions[0].page_number if regions else 1
                 by_page.setdefault(page_no, []).append(para.content)
+            # Word positions come with this same reply; only a PDF's viewer uses them.
+            words = {getattr(p, "page_number", None): ocr_words.from_azure_page(p) for p in pages} if filename.lower().endswith(".pdf") else {}
             for page_no in sorted(by_page):
                 docs.append(Document(
                     page_content="\n".join(by_page[page_no]),
-                    metadata={"source": filename, "page": page_no, "total_pages": len(pages)},
+                    metadata={"source": filename, "page": page_no, "total_pages": len(pages),
+                              **({"ocr_words": words[page_no]} if words.get(page_no) else {})},
                 ))
         elif content:
             docs.append(Document(page_content=content, metadata={"source": filename, "page": 1}))
