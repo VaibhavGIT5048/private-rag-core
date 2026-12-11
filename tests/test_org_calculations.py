@@ -114,6 +114,17 @@ class OrgCalculations(RouteBase):
         self.assertIn("Your other question", reply["body"])
         self.assertIn("Thirty days", reply["body"])
 
+    def test_an_answer_longer_than_a_chat_message_may_be_is_cut_with_a_note_not_lost(self):
+        from APP.schemas import QueryResponse
+        huge = "| Invoice | Total |\n| --- | --- |\n" + "| LMT-001 | INR 1.00 |\n" * 20000
+        self.service.answer = Mock(return_value=QueryResponse(request_id="r", answer=huge, sources=[], model="m", collection_name="c"))
+        self.room()
+        self.assertEqual(self.send(self.editor, "calc-0012", ASK).status_code, 201)
+        [reply] = self.replies()
+        self.assertFalse(reply.get("error_code"))
+        self.assertLessEqual(len(reply["body"]), 262144)
+        self.assertIn("too long for the chat", reply["body"])
+
     def test_a_reader_cannot_start_a_calculation(self):
         reader = self.person(3)
         self.join(self.org, reader, "reader")

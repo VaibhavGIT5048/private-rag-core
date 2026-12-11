@@ -38,6 +38,17 @@ test.describe('replying in an organization chat', () => {
     await expect(quote).not.toContainText(/[*`#\[\]]/);
   });
 
+  test('a reply to a calculation answer quotes its words, not the table lines', async ({page}) => {
+    const answer = citelyMsg(5, userMsg(2, 'u1', 'x'), '**Results**\n- Total: **INR 6,000.00**\n\n| Invoice | Vendor | Total |\n| --- | --- | --- |\n| LMT-001 | Lucerne | INR 1,000.00 |');
+    await openDesk(page, 'owner', [answer]);
+    await bubble(page, answer.id).hover();
+    await replyTo(page, answer.id).click();
+    const bar = page.locator('.reply-bar');
+    await expect(bar).toContainText('Results Total: INR 6,000.00');
+    await expect(bar).not.toContainText(/[|*]/);
+    await expect(bar).not.toContainText('---');
+  });
+
   test('Reply quotes the message above the box, sends the quote with the message, and the sent reply shows what it answers', async ({page}) => {
     const live = await openDesk(page);
     await bubble(page, 'm1').hover();

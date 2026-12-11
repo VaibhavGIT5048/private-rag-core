@@ -22,6 +22,8 @@ from APP.schemas import QueryRequest
 from APP.security import sanitize_input
 
 log = structlog.get_logger(__name__)
+REPLY_MAX_CHARS = 262144            # the column's limit for an answer (APP/db.py, org_messages)
+TOO_LONG = "\n\n_The rest of this answer is too long for the chat. Ask about fewer pages, or about one vendor or month._"
 _TAG = re.compile(r"(?<![\w@])@(?ai:citely)(?![\w@])")
 
 
@@ -84,6 +86,8 @@ def respond(request, org_id: str, doc_id: str, user, message_id: str, *, retry: 
         return None
 
     def save(body: str, sources: list | None = None, key: str | None = None, cached: bool = False, error: str | None = None):
+        if len(body) > REPLY_MAX_CHARS:     # a calculation over many records can be longer than the column holds
+            body = body[:REPLY_MAX_CHARS - len(TOO_LONG)].rstrip() + TOO_LONG
         reply = db.org_save_reply(org_id, doc_id, actor, message_id, body, sources or [], key, cached, error)
         org_live.publish_message(org_id, doc_id, reply)
         return reply
