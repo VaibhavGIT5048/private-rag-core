@@ -141,10 +141,10 @@ def _clean_plan(raw: str, question: str, sections: tuple = ()) -> dict:
     if not isinstance(data.get("operations"), list) or not 1 <= len(data["operations"]) <= 10:
         raise engine.PlanError("The plan names no calculation.")
     for op in data["operations"]:
-        if not isinstance(op, dict) or op.get("op") not in engine.OPERATIONS or (op.get("op") == "compare" and not op.get("group_by")):
+        if not isinstance(op, dict) or op.get("op") not in engine.OPERATIONS or (op.get("op") in ("compare", "share") and not op.get("group_by")):
             raise engine.PlanError("A calculation is not one Citely does.")
         entry = {"op": op["op"]}
-        if op["op"] != "count":
+        if op["op"] != "count" and not (op["op"] == "share" and op.get("field") is None):      # a share of records counts them
             if _name(op.get("field")) not in clean or clean[op["field"]]["type"] not in ("money", "number"):
                 raise engine.PlanError("A calculation is over a field that is not a number.")
             entry["field"] = op["field"]
@@ -152,6 +152,13 @@ def _clean_plan(raw: str, question: str, sections: tuple = ()) -> dict:
             if _name(op["group_by"]) not in clean:
                 raise engine.PlanError("A grouping is by an unknown field.")
             entry["group_by"] = op["group_by"]
+        if op["op"] == "ratio":
+            if _name(op.get("of")) not in clean or clean[op["of"]]["type"] not in ("money", "number") or op["of"] == op["field"]:
+                raise engine.PlanError("A ratio needs a second number field to divide by.")
+            entry["of"] = op["of"]
+        if op["op"] == "change":
+            for side in ("base", "compare"):
+                entry[side] = _clean_rule(op.get(side), clean)
         # A conversion only when the person asked for one (or gave a rate): the real model added one nobody asked for.
         if op.get("convert_to") is not None and (_CONVERT.search(question) or _RATE.search(question)):
             if str(op["convert_to"]).upper() not in engine._CODES:
@@ -164,20 +171,7 @@ def _clean_plan(raw: str, question: str, sections: tuple = ()) -> dict:
     if not isinstance(data.get("filters") or [], list):
         raise engine.PlanError("The filters are not a list.")
     for rule in (data.get("filters") or [])[:10]:
-        if not isinstance(rule, dict) or _name(rule.get("field")) not in clean:
-            raise engine.PlanError("A filter is not valid.")
-        entry = {"field": rule["field"]}
-        if isinstance(rule.get("equals"), str) and rule["equals"].strip():
-            entry["equals"] = rule["equals"][:200]
-        for edge in ("from", "to"):
-            if rule.get(edge):
-                try:
-                    entry[edge] = date.fromisoformat(str(rule[edge])).isoformat()
-                except ValueError:
-                    raise engine.PlanError("A date in a filter is not understood.") from None
-        if len(entry) == 1:
-            raise engine.PlanError("A filter says nothing.")
-        filters.append(entry)
+        filters.append(_clean_rule(rule, clean, cut=True))
     section = None
     if data.get("section") is not None:
         wanted = _name(data["section"])
@@ -186,6 +180,29 @@ def _clean_plan(raw: str, question: str, sections: tuple = ()) -> dict:
             raise engine.PlanError("That section is not in the document.")      # never a guessed section, never the whole document instead
     return {"record_type": _cell(str(data.get("record_type") or "record"))[:40], "fields": list(clean.values()), "key_fields": keys,
             "operations": operations, "filters": filters, "section": section}
+
+
+def _clean_rule(rule, clean: dict, cut: bool = False) -> dict:
+    """One filter rule from the model: a known field with a text to equal, or a date window. A change's two sides must each be a
+    whole window (from and to) or a text, and a text longer than 200 characters is refused there rather than cut."""
+    if not isinstance(rule, dict) or _name(rule.get("field")) not in clean:
+        raise engine.PlanError("A filter is not valid.")
+    entry = {"field": rule["field"]}
+    if isinstance(rule.get("equals"), str) and rule["equals"].strip():
+        if len(rule["equals"]) > 200 and not cut:
+            raise engine.PlanError("A filter's text is too long.")
+        entry["equals"] = rule["equals"][:200]
+    for edge in ("from", "to"):
+        if rule.get(edge):
+            try:
+                entry[edge] = date.fromisoformat(str(rule[edge])).isoformat()
+            except ValueError:
+                raise engine.PlanError("A date in a filter is not understood.") from None
+    if len(entry) == 1:
+        raise engine.PlanError("A filter says nothing.")
+    if not cut and ("from" in entry) != ("to" in entry):
+        raise engine.PlanError("A period to compare needs a start and an end.")
+    return entry
 
 
 def _json(raw: str):
@@ -205,10 +222,13 @@ def _plan_messages(question: str, sections: tuple = ()) -> list[dict]:
     return [
         {"role": "system", "content": "You plan a calculation over records in a document. Reply with one JSON object and nothing else: "
             '{"record_type": str, "fields": [{"name": snake_case, "label": str, "type": "money"|"number"|"date"|"text"}], "key_fields": [names that identify one record], '
-            '"operations": [{"op": "sum"|"count"|"average"|"min"|"max"|"compare", "field": money or number field (not for count), "group_by": field or null (required for compare: what is compared, such as vendor or invoice_number), "convert_to": currency code or null}], '
+            '"operations": [{"op": "sum"|"count"|"average"|"min"|"max"|"compare"|"share"|"ratio"|"change", "field": money or number field (not for count), "group_by": field or null (required for compare and share: what is compared, such as vendor or invoice_number; a share with no field counts records, as in what percent of the invoices are from each vendor), "convert_to": currency code or null, '
+            '"of": for ratio only, the money or number field the field is divided by (tax as a percentage of subtotal: field tax, of subtotal), '
+            '"base" and "compare": for change only, two filters choosing the records to start from and the records to compare with them (October to November: base {"field": "date", "from": ..., "to": ...}, compare the same for November)}], '
             '"filters": [{"field": name, "equals": text} or {"field": date field, "from": "YYYY-MM-DD", "to": "YYYY-MM-DD"}]}. '
             "For invoices use fields such as invoice_number, vendor, date, currency, subtotal, tax, total, with key_fields [invoice_number, vendor]. "
             "Use filters only if the question asks for them. If it asks for a list or table with no sum, use count. "
+            "For each group's percentage of the whole use share; for one field as a percentage of another use ratio; for a percentage rise or fall between two periods or groups use change. "
             '"section": one of the listed section titles exactly, only if the question asks for that part of the document; otherwise null.'},
         {"role": "user", "content": f"PLAN REQUEST\nQuestion: {question}" + (f"\nSections: {'; '.join(sections)}" if sections else "")}]
 
@@ -391,6 +411,21 @@ def _place(records: list[dict], plan: dict, pages: dict[int, str]) -> None:
 
 
 # ---- the answer, written by code ----
+def _amount(value: str, currency: str | None) -> str:
+    """A computed figure with its thousands grouped: lakhs and crores for INR (4,37,780.00), threes otherwise (1,234,567.5)."""
+    sign, number = ("-", value[1:]) if value.startswith("-") else ("", value)
+    whole, dot, fraction = number.partition(".")
+    if not whole.isdigit():
+        return value
+    if currency == "INR" and len(whole) > 3:
+        head, tail = whole[:-3], whole[-3:]
+        groups = [head[max(i - 2, 0):i] for i in range(len(head), 0, -2)][::-1]
+        whole = ",".join(groups + [tail])
+    else:
+        whole = f"{int(whole):,}"
+    return f"{sign}{whole}{dot}{fraction}"
+
+
 def _result_name(op: str, label: str) -> str:
     word = {"sum": "Total", "average": "Average", "min": "Lowest", "max": "Highest"}[op]
     return label if label.casefold().startswith(word.casefold()) else f"{word} {label}"
@@ -431,13 +466,49 @@ def _present(plan: dict, result: dict, numbered: dict, many_files: bool, span) -
                                    offset_unit="utf16", evidence_role="cited", score=1.0))
         return f"[{len(sources)}]"
 
+    label = {f["name"]: f["label"] for f in plan["fields"]}
     lines = []
     if result["partial"]:
         lines += ["**Partial result.** Some values or pages could not be used (listed below), so these figures do not cover everything.", ""]
+    # The figures first: the reader asked for them. What was read, the table and the method follow.
+    lines.append("**Results**")
+    for c in result["computations"]:
+        money = f"{c['currency']} " if c.get("currency") else ""
+        amount = lambda value: f"{money}{_amount(value, c.get('currency'))}"
+        name = label.get(c.get("field"), c.get("field"))
+        if c["op"] in ("compare", "share"):
+            title = "Comparison" if c["op"] == "compare" else "Share"
+            lines += ["", f"**{title} of {name or 'the records'}**" + (f" ({c['currency']})" if c.get("currency") else "")]
+            for n, row in enumerate(c["ranking"]):
+                if c["op"] == "share" and not c.get("field"):
+                    lines.append(f"- {_cell(row['group'])}: **{row['share']}%** ({row['value']} of {c['value']} records)")
+                    continue
+                if c["op"] == "share":
+                    lines.append(f"- {_cell(row['group'])}: **{row['share']}%** of {amount(c['value'])} ({amount(row['value'])})")
+                    continue
+                note = "highest" if n == 0 else f"{amount(row['below_highest'])} below the highest"
+                lines.append(f"- {_cell(row['group'])}: **{amount(row['value'])}** ({note})")
+            continue
+        if c["op"] == "ratio":
+            of = label.get(c["of"], c["of"])
+            lines.append(f"- {name} as a percentage of {of}: **{c['value']}%** ({amount(c['part'])} of {amount(c['whole'])})")
+            continue
+        if c["op"] == "change":
+            moved = f"{amount(c['base_value'])} to {amount(c['compare_value'])}, a difference of {amount(c['difference'])}"
+            if c["value"] is None:
+                lines.append(f"- Change in {name}: no percentage can be given ({moved})")
+            else:
+                lines.append(f"- Change in {name}: **{c['value']}%** ({moved})")
+            continue
+        what = "Number of records" if c["op"] == "count" else _result_name(c["op"], name)
+        extra = (f" for {_cell(c['group'])}" if c.get("group") else "") + (f" (converted to {c['converted_to']})" if c.get("converted_to") else "")
+        lines.append(f"- {what}{extra}: **{amount(c['value'])}**")
+    if not result["computations"]:
+        lines.append("- Nothing could be calculated from the values found.")
     coverage = result["coverage"]
     scope = (f" (only pages {span[0]} to {span[1]}, as you asked)." if span else f" (only the section “{_cell(plan['section'])}”, as you asked)."
              if plan.get("section") else ".")
-    lines.append(f"Read {coverage['pages_read']} of {coverage['pages_total']} pages{scope}")
+    lines += ["", f"Read {coverage['pages_read']} of {coverage['pages_total']} pages{scope}"]
     kinds = {s["title"]: s["kind"] for s in result.get("sections") or ()}
     found_in = [f"{'attached file ' if kinds.get(s['title']) == 'attachment' else ''}{_cell(s['title'])} ({s['records']})"
                 for s in result.get("sections") or () if s["records"]]
@@ -448,7 +519,7 @@ def _present(plan: dict, result: dict, numbered: dict, many_files: bool, span) -
     if records and columns:
         heads = [f["label"] for f in columns] + (["File"] if many_files else [])
         lines += ["", "| " + " | ".join(heads) + " |", "| " + " | ".join("---" for _ in heads) + " |"]
-        key_names = set(plan["key_fields"][:1]) | {op["field"] for op in plan["operations"] if op.get("field")}
+        key_names = set(plan["key_fields"][:1]) | {f for op in plan["operations"] for f in engine._fields(op)}
         for record in records[:MAX_ROWS_SHOWN]:
             cells = []
             for f in columns:
@@ -464,22 +535,6 @@ def _present(plan: dict, result: dict, numbered: dict, many_files: bool, span) -
             lines.append("| " + " | ".join(cells) + " |")
         if len(records) > MAX_ROWS_SHOWN:
             lines.append(f"\nThe table shows the first {MAX_ROWS_SHOWN} of {len(records)} records; the totals cover all of them.")
-    label = {f["name"]: f["label"] for f in plan["fields"]}
-    lines += ["", "**Results**"]
-    for c in result["computations"]:
-        if c["op"] == "compare":
-            money = f"{c['currency']} " if c.get("currency") else ""
-            lines += ["", f"**Comparison of {label.get(c['field'], c['field'])}**" + (f" ({c['currency']})" if c.get("currency") else "")]
-            for n, row in enumerate(c["ranking"]):
-                note = "highest" if n == 0 else f"{row['below_highest']} below the highest"
-                lines.append(f"- {_cell(row['group'])}: **{money}{row['value']}** ({note})")
-            continue
-        what = "Number of records" if c["op"] == "count" else _result_name(c["op"], label.get(c["field"], c["field"]))
-        extra = (f" for {_cell(c['group'])}" if c.get("group") else "") + (f" (converted to {c['converted_to']})" if c.get("converted_to") else "")
-        money = f"{c['currency']} " if c.get("currency") else ""
-        lines.append(f"- {what}{extra}: **{money}{c['value']}**")
-    if not result["computations"]:
-        lines.append("- Nothing could be calculated from the values found.")
     method = [step for c in result["computations"] if c["op"] != "count" for step in c["steps"]]
     if method:
         lines += ["", "**How it was calculated** (by Citely's code, from the values above)"]

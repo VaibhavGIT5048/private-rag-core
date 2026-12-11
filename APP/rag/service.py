@@ -874,11 +874,13 @@ class RAGService:
         overview = answer_style.is_overview(clean_question)
         # T4.1.6.10, decided from the person's own words (the route sized and priced the same decision). Organization chat
         # keeps the passage path for now: the whole-document path is personal only.
-        strategy = analysis_router.strategy(request.question, request.mode)
+        # A follow-up to a calculation ("and the average for those?") is routed, priced and planned with the question it follows.
+        routed = request.question if shared else analysis_router.routed(request.question, lambda: history)
+        strategy = analysis_router.strategy(routed, request.mode)
         if strategy == "whole_document" and shared:
             strategy = "overview" if overview else "passages"
         if strategy == "whole_document":
-            return self._answer_by_analysis(owner_id, request, {a[0]: a[3] for a in artifacts}, chat_provider, byo_openai_key, on_event)
+            return self._answer_by_analysis(owner_id, request, {a[0]: a[3] for a in artifacts}, chat_provider, byo_openai_key, on_event, routed)
         if request.mode == "passages":
             overview = False if strategy != "overview" else overview
         searches = analysis_router.parts(clean_question) if strategy == "multi_part" and question == clean_question else [question]
@@ -1047,7 +1049,8 @@ class RAGService:
                                               chunks=list((passages or {}).get(ident) or [])))
         return docs
 
-    def _answer_by_analysis(self, owner_id: str, request: QueryRequest, passages: dict, chat_provider, byo_openai_key, on_event) -> QueryResponse:
+    def _answer_by_analysis(self, owner_id: str, request: QueryRequest, passages: dict, chat_provider, byo_openai_key, on_event,
+                            routed: str | None = None) -> QueryResponse:
         """Epic 04 T4.1.6: every page, records checked against their pages, sums done in code. Other questions asked in the
         same message are answered from passages and added below (the two workflows combined), under one saved turn."""
         document_ids = list(passages)
@@ -1057,7 +1060,7 @@ class RAGService:
                 raise analysis_pipeline.Cancelled()
             if any(db.get_document(ident, owner_id) is None for ident in document_ids):
                 raise FileNotFoundError("Not found")
-        result = analysis_pipeline.run(request.question, self.analysis_docs(owner_id, document_ids, passages), chat_provider,
+        result = analysis_pipeline.run(routed or request.question, self.analysis_docs(owner_id, document_ids, passages), chat_provider,
                                        on_progress=(lambda text: on_event("delta", text)) if on_event else None, check_access=still_allowed)
         answer, sources, strategy = result.answer, list(result.sources), "whole_document"
         _, other = analysis_router.split_for_calculation(request.question)

@@ -81,6 +81,29 @@ class AnalysisRoutes(Base):
         self.assertEqual(again.json()["answer"], body["answer"])
         self.assertEqual(len(self.ledger()), 1)
 
+    def test_a_follow_up_to_a_calculation_is_routed_priced_and_planned_with_it(self):
+        first = self.ask(client_question_id="calc-question-0002")
+        self.assertEqual(first.json()["strategy"], "whole_document")
+        follow = self.ask("And what is the average of those?", client_question_id="calc-question-0003")
+        self.assertEqual(follow.status_code, 200, follow.text)
+        self.assertEqual(follow.json()["strategy"], "whole_document")
+        planned = [c for c in self.chat.calls if c.startswith("PLAN REQUEST")]
+        self.assertIn("all invoices", planned[-1])
+        self.assertIn("average of those", planned[-1])
+        turns = self.client.get(f"/conversations/org:{self.doc}/turns", headers=self.headers(self.member)).json()
+        self.assertEqual([t["question"] for t in turns], [ASK, "And what is the average of those?"])    # saved as asked
+        self.assertEqual(len(self.ledger()), 2)
+        self.assertTrue(all(row["state"] == "settled" for row in self.ledger()))
+
+    def test_only_the_askers_own_conversation_is_followed(self):
+        other = self.user("other-calc@example.org")
+        theirs = db.create_document(other["id"], "invoices.pdf", pages=6)       # their own calculation, in a conversation of the same name
+        db.create_chat_turn(theirs, other["id"], ASK, "x", "[]", conversation_id="org:" + self.doc, strategy="whole_document")
+        r = self.ask("And what is the average of those?")
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertNotEqual(r.json().get("strategy"), "whole_document")
+        self.assertFalse([c for c in self.chat.calls if c.startswith("PLAN REQUEST")])
+
     def test_the_reservation_is_the_runs_own_estimate_not_the_question_ceiling(self):
         big = invoices(40)
         app.state.rag_service = service_with({self.doc: big}, self.chat)

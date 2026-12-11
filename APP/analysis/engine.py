@@ -15,7 +15,8 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 MAX_RECORDS = 2000
 MAX_DIGITS = 24
-OPERATIONS = ("sum", "count", "average", "min", "max", "compare")
+OPERATIONS = ("sum", "count", "average", "min", "max", "compare", "share", "ratio", "change")
+PERCENT_OPERATIONS = ("share", "ratio", "change")
 _SYMBOLS = {"₹": "INR", "$": "USD", "€": "EUR", "£": "GBP", "¥": "JPY"}
 _CODES = ("INR", "USD", "EUR", "GBP", "JPY", "AUD", "CAD", "CHF", "CNY", "SGD", "AED", "NZD", "HKD", "SEK", "NOK", "DKK", "ZAR")
 # Currencies written with commas between thousands, so "INR 7,042" is seven thousand. A euro or an unmarked amount stays ambiguous.
@@ -169,10 +170,17 @@ def _check_plan(records: list, plan: dict) -> None:
     for op in operations:
         if op.get("op") not in OPERATIONS:
             raise PlanError(f"Unknown calculation: {op.get('op')!r}.")
-        if op["op"] != "count" and not op.get("field"):
+        if op["op"] not in ("count", "share") and not op.get("field"):
             raise PlanError(f"{op['op']} needs a field.")
-        if op["op"] == "compare" and not op.get("group_by"):
-            raise PlanError("A comparison needs something to compare by.")
+        if op["op"] in ("compare", "share") and not op.get("group_by"):
+            raise PlanError(f"{op['op']} needs something to group by.")
+        if op["op"] == "ratio" and (not isinstance(op.get("of"), str) or op["of"] == op["field"]):
+            raise PlanError("A ratio needs a second field to divide by.")
+        if op["op"] == "change":
+            for side in ("base", "compare"):
+                if not isinstance(op.get(side), dict):
+                    raise PlanError("A change needs the records to start from and the records to compare.")
+                _check_filter(op[side])
         for currency, rate in (op.get("rates") or {}).items():
             try:
                 if Decimal(str(rate)) <= 0:
@@ -297,7 +305,7 @@ def compute(records: list[dict], plan: dict, pages: dict[int, str], unread: dict
     note = lambda code, message, **more: warnings.append({"code": code, "message": message, **more})
     # A summed value or a key is cited, so its exact place must be known. Other text (a currency, a vendor) only has to be on
     # its page: a real invoice writes "INR" many times, and which copy it came from changes nothing.
-    exact = {op.get("field") for op in plan["operations"]} | set(plan.get("key_fields") or [])
+    exact = {f for op in plan["operations"] for f in _fields(op)} | set(plan.get("key_fields") or [])
     rows = []
     for index, record in enumerate(records):
         fields = {}
@@ -319,7 +327,7 @@ def compute(records: list[dict], plan: dict, pages: dict[int, str], unread: dict
             kept.append(row)
 
     # One record per key (T4.1.6.3): the same invoice seen twice is counted once; one key with different amounts is a conflict.
-    money_fields = sorted({op["field"] for op in plan["operations"] if op.get("field")})
+    money_fields = sorted({f for op in plan["operations"] for f in _fields(op)})
     def amounts(row):
         return tuple(parse_amount(row["fields"][f]["raw"], _record_currency(row["fields"])).number if f in row["fields"] else None for f in money_fields)
     keys = plan.get("key_fields") or []
@@ -397,27 +405,73 @@ def compute(records: list[dict], plan: dict, pages: dict[int, str], unread: dict
             computations.append({"op": "count", "field": None, "currency": None, "group": None, "value": str(len(unique)),
                                  "inputs": [{"record": r["index"]} for r in unique], "steps": [f"{len(unique)} records"]})
             continue
-        field, group_by = op["field"], op.get("group_by")
-        buckets = defaultdict(list)
-        for row in unique:
+        field, group_by = op.get("field"), op.get("group_by")
+
+        def leave_out(row, field, reason, value=None, amount=None):
+            if (row["index"], field) not in left_out:
+                left_out.add((row["index"], field))
+                excluded.append({"record": row["index"], "field": field, "reason": reason,
+                                 **({"problem": amount.problem} if reason == "unreadable" else {}),
+                                 **({"raw": value["raw"], "page": value.get("page")} if value else {})})
+
+        def read(row, field):
+            """(the value's input, its currency), or None after leaving the record out with the reason."""
             value = row["fields"].get(field)
             reason = "missing" if value is None else "unverified" if not value["_verified"] else "shared" if value.get("_shared") else None
             amount = None if reason else parse_amount(value["raw"], _record_currency(row["fields"]))
             if amount is not None and amount.problem:
                 reason = "unreadable"
             if reason:
-                if (row["index"], field) not in left_out:
-                    left_out.add((row["index"], field))
-                    excluded.append({"record": row["index"], "field": field, "reason": reason,
-                                     **({"problem": amount.problem} if reason == "unreadable" else {}),
-                                     **({"raw": value["raw"], "page": value.get("page")} if value else {})})
+                leave_out(row, field, reason, value, amount)
+                return None
+            return ({"record": row["index"], "page": value["page"], "raw": value["raw"], "page_char_start": value["page_char_start"],
+                     "page_char_end": value["page_char_end"], "value": amount.number}, amount.currency)
+
+        if op["op"] == "ratio":
+            computations.extend(_ratio(field, op["of"], unique, read, leave_out, note))
+            continue
+        rows_used = unique
+        if op["op"] == "change":
+            sides = {}
+            for side in ("base", "compare"):
+                sides[side] = []
+                for row in unique:
+                    verdict = _matches(row, [op[side]])
+                    if verdict is None:
+                        leave_out(row, op[side].get("field"), "filter_field_missing")
+                    elif verdict:
+                        sides[side].append(row["index"])
+            rows_used = [r for r in unique if r["index"] in sides["base"] or r["index"] in sides["compare"]]
+        buckets = defaultdict(list)
+        for row in rows_used:
+            found = read(row, field) if field else ({"record": row["index"], "value": Decimal(1)}, None)   # a share of records counts them
+            if found is None:
                 continue
+            item, currency = found
             group = row["fields"][group_by]["raw"].strip() if group_by and group_by in row["fields"] else None
-            buckets[(group, amount.currency)].append({"record": row["index"], "page": value["page"], "raw": value["raw"],
-                                                      "page_char_start": value["page_char_start"], "page_char_end": value["page_char_end"],
-                                                      "value": amount.number})
+            buckets[(group, currency)].append(item)
         if len({c for _, c in buckets}) > 1:
             note("mixed_currencies", "These values are in different currencies; each currency is totalled on its own.", field=field)
+        if op["op"] == "share":
+            for currency in sorted({c for _, c in buckets}, key=str):
+                made = _share(field, currency, {g: items for (g, c), items in buckets.items() if c == currency})
+                if made is None:
+                    note("zero_whole", f"The {field} values in {currency or 'an unnamed currency'} add up to zero or less, so no share of them can be given.", field=field)
+                else:
+                    computations.append(made)
+            continue
+        if op["op"] == "change":
+            for currency in sorted({c for _, c in buckets}, key=str):
+                items = [i for (_, c), its in buckets.items() if c == currency for i in its]
+                made = _change(field, currency, [i for i in items if i["record"] in sides["base"]],
+                               [i for i in items if i["record"] in sides["compare"]])
+                if made["value"] is None:
+                    if Decimal(made["base_value"]) == 0:
+                        note("no_baseline", "Nothing was found to start from, so only the difference is given, not a percentage.", field=field)
+                    else:
+                        note("negative_baseline", "The starting figure is below zero, so a percentage change would mislead; only the difference is given.", field=field)
+                computations.append(made)
+            continue
         if op["op"] == "compare":
             for currency in sorted({c for _, c in buckets}, key=str):
                 groups_here = {g: items for (g, c), items in buckets.items() if c == currency}
@@ -446,6 +500,79 @@ def compute(records: list[dict], plan: dict, pages: dict[int, str], unread: dict
                          "fields": {k: {key: v[key] for key in ("raw", "page", "page_char_start", "page_char_end") if key in v} | {"verified": v["_verified"]}
                                     for k, v in r["fields"].items()}} for r in unique],
             "partial": bool(excluded or conflicted or unread or missed)}
+
+
+def _fields(op: dict) -> list[str]:
+    """The fields a calculation reads: its own, and for a ratio the one it divides by."""
+    return [f for f in (op.get("field"), op.get("of") if op.get("op") == "ratio" else None) if isinstance(f, str) and f]
+
+
+def _percent(part: Decimal, whole: Decimal) -> Decimal:
+    return _q(part / whole * 100, 2)
+
+
+def _as_text(inputs: list[dict]) -> list[dict]:
+    return [{k: (str(v) if k == "value" else v) for k, v in i.items()} for i in inputs]
+
+
+def _share(field: str, currency, groups: dict) -> dict | None:
+    """Each group's total and its share of the whole, highest first. Its value is the whole. None when the whole is not above zero."""
+    whole = sum((i["value"] for items in groups.values() for i in items), Decimal(0))
+    if whole <= 0:
+        return None
+    totals = sorted(((sum((i["value"] for i in items), Decimal(0)), group or "(not stated)") for group, items in groups.items()),
+                    key=lambda pair: (-pair[0], pair[1]))
+    ranking = [{"group": group, "value": str(total), "share": str(_percent(total, whole))} for total, group in totals]
+    steps = [f"{r['value']} / {whole} × 100 = {r['share']}% ({r['group']})" for r in ranking]
+    return {"op": "share", "field": field, "currency": currency, "group": None, "value": str(whole), "unit": "percent",
+            "ranking": ranking, "inputs": _as_text([i for items in groups.values() for i in items]), "steps": steps}
+
+
+def _ratio(field: str, of: str, rows: list[dict], read, leave_out, note) -> list[dict]:
+    """field / of as a percentage, over the records where both are read and in one currency; one result per currency."""
+    sides = defaultdict(lambda: ([], []))
+    for row in rows:
+        top, bottom = read(row, field), read(row, of)
+        if top is None or bottom is None:
+            continue
+        if top[1] != bottom[1]:
+            leave_out(row, of, "mixed_currency")
+            continue
+        sides[top[1]][0].append(top[0])
+        sides[top[1]][1].append(bottom[0])
+    if len(sides) > 1:
+        note("mixed_currencies", "These values are in different currencies; each currency is worked out on its own.", field=field)
+    made = []
+    for currency in sorted(sides, key=str):
+        tops, bottoms = sides[currency]
+        part, whole = sum((i["value"] for i in tops), Decimal(0)), sum((i["value"] for i in bottoms), Decimal(0))
+        if whole == 0:
+            note("zero_whole", f"The {of} values add up to zero, so {field} cannot be given as a share of them.", field=field)
+            continue
+        value = _percent(part, whole)
+        made.append({"op": "ratio", "field": field, "of": of, "currency": currency, "group": None, "value": str(value), "unit": "percent",
+                     "part": str(part), "whole": str(whole), "inputs": _as_text(tops + bottoms),
+                     "steps": [f"{field}: {' + '.join(str(i['value']) for i in tops)} = {part}",
+                               f"{of}: {' + '.join(str(i['value']) for i in bottoms)} = {whole}",
+                               f"{part} / {whole} × 100 = {value}%"]})
+    return made
+
+
+def _change(field: str, currency, base: list[dict], compare: list[dict]) -> dict:
+    """The compared total against the starting total: the difference always, the percentage only from a starting total above zero."""
+    start, end = sum((i["value"] for i in base), Decimal(0)), sum((i["value"] for i in compare), Decimal(0))
+    difference = end - start
+    steps = [f"start: {' + '.join(str(i['value']) for i in base) or 'nothing'} = {start}",
+             f"compared: {' + '.join(str(i['value']) for i in compare) or 'nothing'} = {end}"]
+    value = None
+    if start > 0:
+        value = _percent(difference, start)
+        steps.append(f"({end} - {start}) / {start} × 100 = {value}%")
+    else:
+        steps.append(f"{end} - {start} = {difference}")
+    return {"op": "change", "field": field, "currency": currency, "group": None, "value": None if value is None else str(value),
+            "unit": "percent", "base_value": str(start), "compare_value": str(end), "difference": str(difference),
+            "inputs": _as_text(base + compare), "steps": steps}
 
 
 def _calculate(op: str, field: str, group, currency, inputs: list[dict]) -> dict:

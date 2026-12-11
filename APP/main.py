@@ -1236,7 +1236,7 @@ def create_app() -> FastAPI:
         user_id = current_user["id"]
         try:
             # A whole-document calculation is never answered from (or kept in) the repeat cache: it is sized and priced as a run.
-            repeat = answer_cache.Repeat(user_id, payload, enabled=not provider_key and analysis_router.strategy(payload.question, payload.mode) != "whole_document",
+            repeat = answer_cache.Repeat(user_id, payload, enabled=not provider_key and analysis_router.strategy(_routed(payload, user_id), payload.mode) != "whole_document",
                                          timeout=QUESTION_RESERVATION_SECONDS)
             if repeat.busy:
                 raise HTTPException(status_code=409, detail="This question is still being answered. Try again shortly.")
@@ -1260,22 +1260,27 @@ def create_app() -> FastAPI:
         status, body, headers = await asyncio.to_thread(_refusal_parts, refused, workspace)
         return JSONResponse(status_code=status, content=body, headers=headers)
 
+    def _routed(payload: QueryRequest, user_id: str) -> str:
+        """The question as the service routes it: a follow-up to this person's own last calculation carries that calculation."""
+        return analysis_router.routed(payload.question, lambda: db.context_turns(payload.document_id, user_id, payload.conversation_id))
+
     def _whole_run_estimate(service, payload: QueryRequest, current_user, own_key: bool = False) -> int | None:
         """The points a whole-document calculation reserves, or None for any other question. Over the page or file limit, or
         bigger than the plan's whole allowance (it could never start, so no reset time would help), it is refused here, before
         anything is reserved or read by a model. The person's own key pays for the run, so only the page and size limits apply."""
-        if analysis_router.strategy(payload.question, payload.mode) != "whole_document":
+        question = _routed(payload, current_user["id"])
+        if analysis_router.strategy(question, payload.mode) != "whole_document":
             return None
         try:
             docs = service.analysis_docs(current_user["id"], [payload.document_id, *payload.document_ids])
-            points = analysis_pipeline.estimate(docs, payload.question)
+            points = analysis_pipeline.estimate(docs, question)
         except analysis_pipeline.TooLarge as exc:
             raise HTTPException(status_code=413, detail=str(exc)) from exc
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail="Not found") from exc
         points += credits.CEILING if analysis_router.split_for_calculation(payload.question)[1] else 0
         if not own_key:
-            _refuse_a_run_bigger_than_the_plan(docs, payload.question, points, db._ws(current_user["id"]), usage.is_limited(current_user))
+            _refuse_a_run_bigger_than_the_plan(docs, question, points, db._ws(current_user["id"]), usage.is_limited(current_user))
         return points
 
     def _refuse_a_run_bigger_than_the_plan(docs, question: str, points: int, workspace: str, limited: bool) -> None:

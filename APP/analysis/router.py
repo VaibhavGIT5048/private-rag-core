@@ -5,26 +5,99 @@ from __future__ import annotations
 
 import re
 
-_CALCULATE = re.compile(r"\b(totals?|totall?ed|sum|sums|add(?:ed)?\s+up|add\s+together|combined|aggregate|average|mean|count|how many|highest|lowest|largest|"
-                        r"smallest|maximum|minimum|consolidat\w+|break\s?down|tabulate)\b", re.I)
-_RECORDS = re.compile(r"\b(invoices|receipts|bills|transactions|orders|payments|expenses|records|entries|statements|purchases|claims|line items)\b", re.I)
+_CALCULATE = re.compile(r"\b(totals?|totall?ed|sum|sums|add(?:ed)?\s+up|add\s+together|combined|aggregate|average|avg|mean|count|how many|highest|lowest|largest|"
+                        r"smallest|maximum|minimum|consolidat\w+|break\s?down|tabulate|how\s+much|come\s+to|overall|owed|"
+                        r"percent(?:age)?s?|per\s?cent|share|proportion|ratio)\b|%", re.I)
+_RECORDS = re.compile(r"\b(invoices|receipts|bills|transactions|orders|payments|expenses|records|entries|statements|purchases|claims|line items)\b|"
+                      r"\b(?:every|each|per|average|avg|mean)\s+(?:invoice|receipt|bill|transaction|order|payment|expense|record|entry|statement|purchase|claim)\b", re.I)
 _SCOPE = re.compile(r"\b(all(?:\s+(?:the|of\s+the|these))?|every|each|across|entire|whole)\b", re.I)
-_GROUPED = re.compile(r"\b(total|spend|amount|sum|count|average)\w*\b.{0,40}\b(per|by|for each)\s+(vendor|supplier|month|category|customer|client|date)\b", re.I)
+_GROUPED = re.compile(r"\b(total|spen[dt]|paid|pay|cost|amount|sum|count|average)\w*\b.{0,40}\b(per|by|(?:for|with|on|to|from)\s+each)\s+(vendor|supplier|month|category|customer|client|date)\b", re.I)
+_RANKED = re.compile(r"\bwhich\s+(vendor|supplier|customer|client|category|month)\b.{0,50}\b(most|least|highest|lowest|largest|smallest|biggest)\b", re.I)
 _LISTING = re.compile(r"\b(table|list|spreadsheet|extract|pull out)\b.{0,80}\b(all|every|each)\b|\b(extract|tabulate)\b.{0,60}\b(invoices|receipts|bills|records|transactions)\b", re.I)
 _ONE_RECORD = re.compile(r"\b(this|the first|the second|the last|that)\s+(invoice|receipt|bill|record|transaction)\b|\b(invoice|receipt|bill)\s+(?:no\.?\s*|number\s+|#\s*)?[A-Z]{1,6}-?\d", re.I)
 _NOT_RECORDS = re.compile(r"\bhow many (pages|words|sections|chapters)\b", re.I)
 _PART_BREAK = re.compile(r"(?<=\?)\s+(?:and\s+|also\s+|then\s+)?|\s+(?:and also|and then also)\s+|\n+", re.I)
 
+# Words the routing depends on. A word one letter away from exactly one of them (a typo: "totl", "invoces", "avrage") is read as it,
+# for routing only: the model is still given the person's own words.
+_ROUTING_WORDS = ("total", "totals", "average", "invoices", "receipts", "transactions", "payments", "expenses", "statements", "purchases",
+                  "percent", "percentage")
+# Real words one edit from a routing word, which are never typos of it.
+_LEFT_ALONE = frozenset(("invoice", "receipt", "transaction", "payment", "expense", "statement", "purchase", "percents", "totaled"))
+_WORD = re.compile(r"[A-Za-z]{4,}")
+# A follow-up refers back ("those", "it") or continues ("and the average?", "what about the highest?").
+_REFERS_BACK = re.compile(r"\b(it|its|they|them|their|that|those|these|same|ones?)\b|^\s*(?:and|also|then|now|what about|how about)\b", re.I)
+MAX_RESOLVED_CHARS = 1200
+FOLLOW_UP = "\nFollow-up: "    # joins a follow-up to the calculation it follows; such a question is one calculation, never split
+MAX_CHAIN = 3              # follow-ups of follow-ups followed back at most this far
+FOLLOWED = ("whole_document", "combined")
+
+
+def _one_edit(a: str, b: str) -> bool:
+    """True if a becomes b by one insertion, deletion, substitution, or swap of two neighbouring letters."""
+    if a == b or abs(len(a) - len(b)) > 1:
+        return False
+    if len(a) == len(b):
+        diff = [i for i in range(len(a)) if a[i] != b[i]]
+        return len(diff) == 1 or (len(diff) == 2 and diff[1] == diff[0] + 1 and a[diff[0]] == b[diff[1]] and a[diff[1]] == b[diff[0]])
+    short, long = (a, b) if len(a) < len(b) else (b, a)
+    return any(long[:i] + long[i + 1:] == short for i in range(len(long)))
+
+
+def normal(question: str) -> str:
+    """The question with each typo of a routing word corrected, when exactly one routing word is one edit away."""
+    def fix(match):
+        word = match[0]
+        if word.casefold() in _ROUTING_WORDS or word.casefold() in _LEFT_ALONE:
+            return word
+        near = [w for w in _ROUTING_WORDS if _one_edit(word.casefold(), w)]
+        if len(near) != 1:
+            return word
+        return near[0].capitalize() if word[0].isupper() else near[0]
+    return _WORD.sub(fix, question or "")
+
+
+def may_follow(question: str) -> bool:
+    """Cheap first test: only a question that refers back and asks for a calculation can be a follow-up to one."""
+    text = question or ""
+    return bool(_REFERS_BACK.search(text)) and bool(_CALCULATE.search(normal(text))) and not is_calculation(text)
+
+
+def routed(question: str, earlier) -> str:
+    """resolve(), reading the earlier turns only when the question could follow one. earlier: a callable returning them."""
+    return resolve(question, [dict(t) for t in earlier()]) if may_follow(question) else (question or "").strip()
+
+
+def resolve(question: str, earlier: list, _depth: int = 0) -> str:
+    """The question to route, plan and price, for a follow-up to a calculation: "and the average for those?" right after "total of all
+    invoices from Acme" keeps that scope. Only the latest earlier turn is followed, only when it was itself a calculation, and only
+    when the new question asks for a calculation and refers back to it. The pages are read again: the earlier answer's figures are
+    never reused. `earlier`: the conversation's turns before this one, oldest first, each with its question and strategy."""
+    text = (question or "").strip()
+    if not earlier or not _REFERS_BACK.search(text) or not _CALCULATE.search(normal(text)):
+        return text
+    last = earlier[-1]
+    previous = str(last.get("question") or "")
+    if last.get("strategy") not in FOLLOWED or not previous.strip() or is_calculation(text):
+        return text
+    # The earlier question may itself have been a follow-up ("and the average for those?"): it carries what it followed.
+    chained = resolve(previous, earlier[:-1], _depth + 1) if _depth < MAX_CHAIN else previous.strip()
+    calculation = chained if chained != previous.strip() else split_for_calculation(previous)[0]
+    room = MAX_RESOLVED_CHARS - len(text) - len(FOLLOW_UP)
+    if room < 20:
+        return text
+    return f"{calculation.strip()[:room]}{FOLLOW_UP}{text}"
+
 
 def is_calculation(question: str) -> bool:
-    text = question or ""
+    text = normal(question)
     if _NOT_RECORDS.search(text):
         return False
     many = bool(_RECORDS.search(text))
     scope = bool(_SCOPE.search(text))
     if _ONE_RECORD.search(text) and not scope:
         return False
-    if _GROUPED.search(text) or _LISTING.search(text):
+    if _GROUPED.search(text) or _RANKED.search(text) or _LISTING.search(text):
         return True
     return bool(_CALCULATE.search(text)) and (many or (scope and bool(re.search(r"\bpages\b", text, re.I))))
 
@@ -39,6 +112,8 @@ def parts(question: str) -> list[str]:
 
 def split_for_calculation(question: str) -> tuple[str, str]:
     """(the calculation part, the other questions) of one message."""
+    if FOLLOW_UP in (question or ""):
+        return question.strip(), ""
     pieces = parts(question)
     calc = [p for p in pieces if is_calculation(p)]
     if not calc:
