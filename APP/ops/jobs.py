@@ -51,12 +51,14 @@ class Job:
     updated_at: float
     space_id: str | None = None         # where the upload is to land in the folder catalog (docs/EPIC3-3.1-DESIGN.md, section 16)
     folder_id: str | None = None
+    collection_ids: tuple[str, ...] = ()   # the collections this upload joins when it is ready
 
     @classmethod
     def from_row(cls, row) -> "Job":
         return cls(id=row["id"], owner_id=row["owner_id"], filename=row["filename"], client_key=row["client_key"],
                    status=row["status"], result=json.loads(row["result"]) if row["result"] else None, error=row["error"],
-                   created_at=row["created_at"], updated_at=row["updated_at"], space_id=row["space_id"], folder_id=row["folder_id"])
+                   created_at=row["created_at"], updated_at=row["updated_at"], space_id=row["space_id"], folder_id=row["folder_id"],
+                   collection_ids=tuple(json.loads(row["collection_ids"])) if row["collection_ids"] else ())
 
     def to_dict(self) -> dict[str, Any]:
         return {"job_id": self.id, "status": self.status, "filename": self.filename, "result": self.result,
@@ -72,7 +74,7 @@ class JobStore:
         return self.create_once(owner_id, filename, None)[0]
 
     def create_once(self, owner_id: str, filename: str, client_key: str | None, *,
-                    destination: tuple[str | None, str | None] = (None, None),
+                    destination: tuple[str | None, str | None] = (None, None), collection_ids: tuple[str, ...] = (),
                     reservation_id: str | None = None, job_id: str | None = None, admit=None) -> tuple[Job, bool]:
         """Returns (job, created). With a client_key this owner already used, returns that job instead, unless it
         failed (a retry of a failed upload is a genuine new attempt). A unique index keeps two requests with one key,
@@ -93,8 +95,9 @@ class JobStore:
             with db._connect() as conn:
                 if admit is not None:
                     admit(conn)
-                conn.execute("INSERT INTO ingest_jobs (id, owner_id, filename, client_key, status, created_at, updated_at, space_id, folder_id, reservation_id) "
-                             "VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)", (job_id, owner_id, filename, client_key, now, now, *destination, reservation_id))
+                conn.execute("INSERT INTO ingest_jobs (id, owner_id, filename, client_key, status, created_at, updated_at, space_id, folder_id, reservation_id, collection_ids) "
+                             "VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?)",
+                             (job_id, owner_id, filename, client_key, now, now, *destination, reservation_id, json.dumps(list(collection_ids)) if collection_ids else None))
                 return Job.from_row(_row(conn, job_id)), True
         except db.IntegrityError:          # the same key, created a moment ago by a request arriving together
             existing = self._live_with_key(owner_id, client_key) if client_key else None

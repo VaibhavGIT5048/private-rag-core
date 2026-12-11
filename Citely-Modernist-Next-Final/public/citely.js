@@ -417,7 +417,29 @@ function headActionsHTML(){const coll=libraryUI().view==='collections';return `<
 // The avatar picker (citely-avatar.js) edits catalog.profile.avatar; each pick redraws at once and is saved one at a time (the profile has a revision).
 RDAV.initialsOf=n=>initials(n||'');RDAV.current=()=>catalog.profile?.avatar;RDAV.rerender=()=>render();
 let avatarSaves=Promise.resolve();
-RDAV.onChange=cfg=>{catalog.profile={...catalog.profile,avatar:cfg};render();avatarSaves=avatarSaves.then(()=>catalogMode==='server'?window.CitelyAPI.saveProfile({...catalog.profile,avatar:cfg},profileRevision).then(r=>{profileRevision=r.revision},async e=>{toast(e?.message||'The avatar could not be saved. Try again.');try{const fresh=await window.CitelyAPI.catalog();if(fresh.mode==='server'){catalog.profile=fresh.catalog.profile;profileRevision=fresh.revision}}catch(err){toast(err?.message||'Your profile could not be read again. Reload the page.')}render()}):catalogChange(document.createElement('div'),{busyLabel:'Saving…',apply:()=>{},landed:fresh=>JSON.stringify(fresh.profile?.avatar)===JSON.stringify(cfg),server:async()=>{},done:()=>{},showError:m=>toast(m)}))};
+// Your profile (name, avatar) is one record on the server; this page holds a copy. A save in another tab of this browser says so
+// over a BroadcastChannel, and coming back to the page reads it at once; the organization's 10-second clock reads it at most every
+// 30 seconds, so a change made on another device shows too. The copy is replaced only when the server's revision moved, never while
+// your own save is on its way or a field is being typed in.
+const profileTabs=typeof BroadcastChannel==='function'?new BroadcastChannel('citely-profile'):null;
+let profileReading=false,profileReadAt=0;
+async function refreshProfile(force=true){
+  if(catalogMode!=='server'||profileReading||document.visibilityState!=='visible'||(!force&&Date.now()-profileReadAt<30000))return;
+  profileReading=true;profileReadAt=Date.now();
+  try{
+    await avatarSaves;
+    const fresh=await window.CitelyAPI.catalog();
+    if(fresh.mode!=='server'||fresh.revision===profileRevision||document.activeElement?.matches?.('input,textarea,select'))return;
+    const had=JSON.stringify(catalog.profile);
+    catalog.profile=fresh.catalog.profile;profileRevision=fresh.revision;
+    if(JSON.stringify(catalog.profile)!==had)render();
+  }catch{}finally{profileReading=false}
+}
+window.refreshProfile=refreshProfile;
+if(profileTabs)profileTabs.onmessage=()=>void refreshProfile();
+window.addEventListener('focus',()=>void refreshProfile());
+document.addEventListener('visibilitychange',()=>void refreshProfile());
+RDAV.onChange=cfg=>{catalog.profile={...catalog.profile,avatar:cfg};render();avatarSaves=avatarSaves.then(()=>catalogMode==='server'?window.CitelyAPI.saveProfile({...catalog.profile,avatar:cfg},profileRevision).then(r=>{profileRevision=r.revision;profileTabs?.postMessage('saved')},async e=>{toast(e?.message||'The avatar could not be saved. Try again.');try{const fresh=await window.CitelyAPI.catalog();if(fresh.mode==='server'){catalog.profile=fresh.catalog.profile;profileRevision=fresh.revision}}catch(err){toast(err?.message||'Your profile could not be read again. Reload the page.')}render()}):catalogChange(document.createElement('div'),{busyLabel:'Saving…',apply:()=>{},landed:fresh=>JSON.stringify(fresh.profile?.avatar)===JSON.stringify(cfg),server:async()=>{},done:()=>{},showError:m=>toast(m)}))};
 const personalSettingsTabs=['Profile','Appearance','Notifications','Data & privacy','Your exports','Billing'];
 let settingsTab=params.get('export')?'Your exports':'Profile';   // the export email opens Your exports
 if(params.get('export'))personalLibraryUI.view='settings';
@@ -1339,6 +1361,8 @@ function fieldGuide(){
 document.addEventListener('click',e=>{const t=e.target.closest?.('[data-quick-settings],[data-field-guide]');if(!t)return;e.preventDefault();if(t.hasAttribute('data-quick-settings'))quickSettings();else{if(menu){menu=null;render()}fieldGuide()}});
 window.addEventListener('popstate',()=>{
  const p=new URLSearchParams(location.search),target=p.get('desk');
+ if(p.get('org')){void orgFollowUrl().catch(orgFail);return}           // an organization's address: citely-org.js
+ if(ORG.active){orgNav++;orgLeaveView();personalLibraryUI.view='home'}    // Back out of an organization to Personal
  if(deskId&&target!==deskId){
   if(dirty){history.pushState({desk:deskId,space:currentSpace},'',deskUrl(deskId));askLeave(()=>{dirty=false;leaveDesk()});return}
   if(!deskIdle()){leavingConfirmed=true;location.reload();return}
@@ -1743,11 +1767,13 @@ async function processUpload(d,file,spaceId=currentSpace){
  const key=d.id,controller=new AbortController(),teamId=spaceIn(catalog,spaceId)?.workspace_id||null;uploadControllers.set(key,controller);   // the workspace this upload belongs to, for its job too, if the person switches meanwhile
  d.uploadError='';if(d.status==='Not added')d.status='Queued';
  const active=()=>!controller.signal.aborted&&!uploadsStopped&&currentSpace===spaceId;
+ // The collections this row is in are named with the upload: the server adds the document to them in the step that makes it ready.
+ let collectionIds=catalogMode==='server'?(spaceIn(catalog,spaceId)?.collections||[]).filter(c=>(c.documentIds||[]).includes(key)).map(c=>c.id):[];
  let ready=false;   // once the server has the document, a later failure (saving this list) never makes it Failed
  try{
   // The row's own id doubles as the upload's id, so a resend after a timeout
   // finds the job the server already has instead of ingesting twice.
-  let job=d.jobId?{job_id:d.jobId,status:d.status==='Processing'?'running':'queued'}:await (file?.sampleId?window.CitelyAPI.startSample(file.sampleId,controller.signal,d.id,note=>{if(active()){d.uploadNote=note;patchUploadRow(d,spaceId)}},teamId):window.CitelyAPI.startUpload(file,controller.signal,d.id,note=>{if(active()){d.uploadNote=note;patchUploadRow(d,spaceId)}},catalogMode==='server'?{spaceId,folderId:d.folder??null}:undefined,teamId));
+  let job=d.jobId?{job_id:d.jobId,status:d.status==='Processing'?'running':'queued'}:await (file?.sampleId?window.CitelyAPI.startSample(file.sampleId,controller.signal,d.id,note=>{if(active()){d.uploadNote=note;patchUploadRow(d,spaceId)}},teamId,collectionIds):window.CitelyAPI.startUpload(file,controller.signal,d.id,note=>{if(active()){d.uploadNote=note;patchUploadRow(d,spaceId)}},catalogMode==='server'?{spaceId,folderId:d.folder??null,collectionIds}:undefined,teamId));
   delete d.uploadNote;
   if(!active())return;
   // Saving the job id only lets a reload find the job again: if that save fails, the upload goes on (the next save
@@ -1759,11 +1785,9 @@ async function processUpload(d,file,spaceId=currentSpace){
    onError:message=>{if(active()){d.uploadError=message;patchUploadRow(d,spaceId);}}});
   if(!active())return;
   window.CitelyAPI.pendingFiles.delete(key);Object.assign(d,{id:result.document_id,pages:result.pages,status:'Ready',uploadError:''});autoCategory(d,result.category_label);delete d.jobId;ready=true;
-  const joined=(spaceIn(catalog,spaceId)?.collections||[]).filter(c=>(c.documentIds||[]).includes(key));
   for(const c of spaceIn(catalog,spaceId)?.collections||[])c.documentIds=(c.documentIds||[]).map(id=>id===key?d.id:id);
   patchUploadRow(d,spaceId,key);await saveCatalog();
-  // The server placed the document where it was uploaded; the collection it was uploaded into is one more call.
-  if(catalogMode==='server')for(const c of joined)await window.CitelyAPI.addToCollection(c.id,[d.id]);void refreshUsage();if(viewerFor(d))void refreshOriginalInfo();if(active())toast('Document ready to chat.');
+  void refreshUsage();if(viewerFor(d))void refreshOriginalInfo();if(active())toast('Document ready to chat.');
  }catch(e){void refreshUsage();if(active()){delete d.uploadNote;const refused=!!e?.refusal&&!d.jobId&&!ready;if(refused)d.status='Not added';else if(!d.jobId&&!ready)d.status='Failed';d.uploadError=refused?uploadReason(e):ready?'Ready, but this list could not be saved: '+e.message:e.message;patchUploadRow(d,spaceId);try{await saveCatalog()}catch(saveError){d.uploadError+=' '+saveError.message;patchUploadRow(d,spaceId)}}}
  finally{if(uploadControllers.get(key)===controller)uploadControllers.delete(key);}
 }

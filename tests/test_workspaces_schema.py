@@ -297,6 +297,7 @@ class ServiceModeIsEnteredOnlyWhereAllowed(unittest.TestCase):
                "credit_block", "ledger_recent_users",  # read-only inputs for the authorized workspace's five-hour allowance
                "ledger_reset_allowance",  # the admin-only audited adjustment of plan allowances or the global pool
                "finish_interrupted_upload",  # the owning upload job finishes its own ledger entry in the same transaction
+               "org_uploads_in_progress",  # every member sees an organization's uploads still being read (2026-12-10): named fields of live jobs of one authorized organization only
                "save_upgrade_feedback", "claim_feedback_notice", "finish_feedback_notice",     # the admin email about one Plus-form submission: a gated table, moved only by these (db.py "feedback notices")
                "budget_row", "safety_gate", "azure_spend", "budget_move",     # platform safety (3.3): the one budget row and the one-query read every paid call makes; budget_move is the only writer of platform_budget
                "spend_since",     # the hourly spend alerts: sums over the gated ledger, and the one person who spent most

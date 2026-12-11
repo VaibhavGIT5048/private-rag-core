@@ -20,6 +20,26 @@ async function orgRead(fn,signal){let last;for(let i=0;i<3;i++){signal?.throwIfA
 // One action at a time per key: a double click or a second tab of the same flow is ignored while the first is on its way.
 async function orgOnce(key,fn){if(ORG.busy.has(key))return;ORG.busy.add(key);try{return await fn()}finally{ORG.busy.delete(key)}}
 function orgSetUrl(id){try{const u=new URL(location.href);id?u.searchParams.set('org',id):u.searchParams.delete('org');history.replaceState(history.state,'',u)}catch{}}
+// History (#76 keeps library views in place): opening a file and changing workspace are steps, so Back undoes them.
+// One new entry per step, holding where the step lands; the render after it fills in the rest of the address in place.
+function orgPushPlace(org,file){try{const u=new URL(location.href);for(const [k,v] of [['org',org],['file',file]])v?u.searchParams.set(k,v):u.searchParams.delete(k);
+  if(!org)for(const k of ['view','section','folder','collection','place'])u.searchParams.delete(k);
+  if(u.href!==location.href)history.pushState({org:org||null,file:file||null,space:currentSpace},'',u)}catch{}}
+// Back and Forward into an organization's address (citely.js routes here). Each step takes a number; a slower read from an
+// earlier step that finishes later sees it is stale and draws nothing, so the page ends where the last step asked.
+let orgNav=0;
+async function orgFollowUrl(){
+  const p=new URLSearchParams(location.search),org=p.get('org'),file=p.get('file'),mine=++orgNav;
+  if(!ORG.list.some(o=>o.id===org)){orgSetUrl(ORG.active?ORG.id:null);toast('That organization is no longer available to you.');return}
+  if(!ORG.active||ORG.id!==org){
+    if(deskId){closeModal();resetDeskState();deskId=null}
+    await orgEnter(org);
+    if(mine!==orgNav)return;
+  }
+  if(file&&ORG.reading!==file){render();if(mine===orgNav)await orgOpen(file,{push:false});return}
+  if(!file&&ORG.reading){OrgDesk.leave(true);ORG.reading=null;ORG.readText=null;ORG.ui.view='home';void orgLoadLibrary({loading:false}).then(()=>{if(mine===orgNav)render()})}
+  menu=null;render();
+}
 
 async function orgLoad(){
   // The demo has no server, and an older server has no organization routes (404): neither has organizations to show.
@@ -31,10 +51,17 @@ function orgUploads(id=ORG.id){
   if(!ORG.uploads.has(id))ORG.uploads.set(id,[]);
   return ORG.uploads.get(id);
 }
+// Files other members (or this person in another tab) are adding: the server lists live upload jobs with the library, so
+// they show as "Reading" rows before they are ready. This tab's own uploads are already rows above, so their jobs are skipped.
+function orgRemoteUploads(){
+  const mine=new Set(orgUploads().map(u=>u.job?.job_id).filter(Boolean));
+  return (ORG.remoteUploads||[]).filter(u=>!mine.has(u.id)).map(u=>({id:'upload-'+u.id,name:u.filename,status:'Reading',folder:null,orgId:ORG.id,remote:true,
+    activity:{uploaded_by:{...u.uploaded_by,former:false}},uploadNote:`Being added by ${orgWho(u.uploaded_by?.name,u.uploaded_by?.email).title}`}));
+}
 const emptyOrgSpace={id:'org',name:'',docs:[],folders:[],collections:[]};
 function orgSpace(){
   const w=ORG.catalog?.orgs[0]?.spaces[0]||emptyOrgSpace;
-  return {...w,name:curOrg()?.name||'',docs:[...w.docs,...orgUploads()]};
+  return {...w,name:curOrg()?.name||'',docs:[...w.docs,...orgUploads(),...orgRemoteUploads()]};
 }
 function orgLoadLibrary(options){
   const id=ORG.id,ui=ORG.ui;
@@ -64,7 +91,8 @@ async function orgFetchLibrary(id,ui,{loading=true,background=false}={}){
         return {...d,orgId:id,activity:docs.get(d.id)};
       });
     }
-    ORG.catalog=reply.catalog;ORG.lib=r.documents||[];ORG.libState='ready';
+    ORG.catalog=reply.catalog;ORG.lib=r.documents||[];ORG.remoteUploads=r.uploading||[];ORG.libState='ready';
+    orgFastLibrary();
     return true;
   }catch(e){
     if(ORG.ui!==ui)return false;
@@ -92,10 +120,10 @@ async function orgGone(e){
   const name=curOrg()?.name||'That organization';
   orgLeaveView();await orgLoad();render();toast(`${name} is no longer available to you.`);return true;
 }
-function orgLeaveView(){OrgDesk.leave();ORG.ui?.controller.abort();ORG.active=false;ORG.id=null;ORG.reading=null;ORG.ui=null;ORG.catalog=null;ORG.lib=null;ORG.members=null;ORG.allow=null;orgSetUrl(null);menu=null}
+function orgLeaveView(){OrgDesk.leave();ORG.ui?.controller.abort();ORG.active=false;ORG.id=null;ORG.reading=null;ORG.ui=null;ORG.catalog=null;ORG.lib=null;ORG.remoteUploads=[];ORG.members=null;ORG.allow=null;orgSetUrl(null);menu=null}
 async function orgEnter(id){
   ORG.ui?.controller.abort();
-  Object.assign(ORG,{active:true,id,view:'general',reading:null,readText:null,ui:{...makeLibraryUI(),view:'home',controller:new AbortController()},catalog:null,lib:null,members:null,allow:null,inviteMsg:null,libState:'loading',memState:'idle'});
+  Object.assign(ORG,{active:true,id,view:'general',reading:null,readText:null,ui:{...makeLibraryUI(),view:'home',controller:new AbortController()},catalog:null,lib:null,remoteUploads:[],members:null,allow:null,inviteMsg:null,libState:'loading',memState:'idle'});
   if(matchMedia('(max-width:760px)').matches)sideCollapsed=true;
   orgSetUrl(id);
   if(orgSuspended())return;     // a suspended organization answers nothing but Leave
@@ -115,7 +143,7 @@ async function orgBoot(){
     restoreLibraryLocation();
     if(ORG.ui.view==='team')selectLibraryView('team');
     const file=params.get('file');
-    if(file)await orgOpen(file); // orgOpen also verifies current workspace membership of the file.
+    if(file)await orgOpen(file,{push:false}); // orgOpen also verifies current workspace membership of the file.
   }
   else if(!ORG.failed){orgSetUrl(null);toast('That organization is no longer available to you.')}
 }
@@ -165,7 +193,9 @@ function orgMainHTML(){
   return `${OrgExports.bannerHTML()}<section class="org-page org-library-page" data-org-page="${page}">${content}</section>`;
 }
 const orgDate=iso=>{const t=Date.parse(iso);return Number.isNaN(t)?'':new Date(t).toLocaleDateString([],{day:'numeric',month:'short',year:'numeric'})};
-function orgAvatar(by,size=''){const k=orgKit();return orgAvatarClass(RD.personAv(k.colourOf(by?.id),by&&!by.former&&(by.name||by.email)?k.initialsOf(by.name||by.email):'–',size,!by||by.former||!(by.name||by.email)))}
+function orgAvatar(by,size=''){const k=orgKit();
+  if(by&&!by.former&&by.avatar&&!by.avatar.initials&&window.RDAV?.valid(by.avatar))return `<span class="av pic org-av ${size}" aria-hidden="true">${RDAV.avatarHTML(by.avatar,size==='sm'?22:28,by.name||by.email||'')}</span>`;   // the saved picture; initials only when none is saved
+  return orgAvatarClass(RD.personAv(k.colourOf(by?.id),by&&!by.former&&(by.name||by.email)?k.initialsOf(by.name||by.email):'–',size,!by||by.former||!(by.name||by.email)))}
 const orgAvatarClass=html=>html.replace('class="av ','class="av org-av ')
 function orgLimit(key){return ORG.allow?.[key]?.limit}
 function orgUploadBlock(){
@@ -180,7 +210,7 @@ function orgUploadHTML(){
 }
 function orgDeleteLock(d){return orgKit().deleteLock(orgCan('delete_document'),d,directory[0].id)}
 function orgDocumentRows(){
-  const uploading=orgUploads().map(u=>`<tr class="org-row uploading"><td colspan="3">${esc(u.name)}</td><td colspan="2">${u.status==='Failed'?esc(u.uploadError||'Failed'):'Reading'}</td></tr>`).join('');
+  const uploading=[...orgUploads(),...orgRemoteUploads()].map(u=>`<tr class="org-row uploading"><td colspan="3">${esc(u.name)}${u.uploadNote?`<small>${esc(u.uploadNote)}</small>`:''}</td><td colspan="2">${u.status==='Failed'?esc(u.uploadError||'Failed'):'Reading'}</td></tr>`).join('');
   return uploading+(ORG.lib||[]).map(d=>{
     const lock=orgDeleteLock(d),by=d.uploaded_by||{},[type,color]=kindOf(d.filename);
     return `<tr class="org-row" data-doc-id="${esc(d.id)}">
@@ -417,13 +447,15 @@ async function orgDecline(id){
     try{await orgApi().decline(id);menu=null;await orgLoad();render();toast(`Invitation to ${inv.org_name} declined.`)}
     catch(e){orgFail(e)}});
 }
-async function orgOpen(id){
+async function orgOpen(id,{push=true}={}){
   citesView.status='idle';   // kept citations can change on the desk: the page reads them again next time
   if(!ORG.lib?.some(d=>d.id===id))return;
+  if(push&&ORG.reading!==id)orgPushPlace(ORG.id,id);
   const ui=ORG.ui,view={id};
   noteOpened(id);ORG.reading=id;ORG.readText=null;ORG.readerRequest=view;
   void ui;await OrgDesk.open(id);   // the shared desk (public/citely-org-desk.js): history, notes, highlights and the live channel
 }
+const ORG_UPLOADS_AT_ONCE=3;
 async function orgUpload(files){
   const blocked=orgUploadBlock();
   if(blocked){toast(blocked);return}
@@ -431,7 +463,10 @@ async function orgUpload(files){
   const workspace=ORG.id,spaceId=orgSpace().id,uploads=orgUploads(workspace);
   const queued=files.map(file=>({id:uid(),name:file.name,status:'Queued',file,folder,collection,spaceId,orgId:workspace,job:null,uploadError:null}));
   uploads.push(...queued);render();
-  for(const upload of queued)await orgRunUpload(upload);
+  // Three at a time: the server reads files on its own few workers and queues the rest, so more would only wait there; one at a time (the
+  // old way) made a batch of ten take ten times as long. Each place takes the next file as soon as its file is done or has failed.
+  const waiting=[...queued];
+  await Promise.all(Array.from({length:Math.min(ORG_UPLOADS_AT_ONCE,waiting.length)},async()=>{for(let next;(next=waiting.shift());)await orgRunUpload(next)}));
 }
 async function orgRunUpload(upload){
   const workspace=upload.orgId,active=()=>ORG.id===workspace;
@@ -441,13 +476,12 @@ async function orgRunUpload(upload){
       const signal=new AbortController().signal;
       if(!upload.job){
         upload.job=upload.file.sampleId
-          ?await window.CitelyAPI.startSample(upload.file.sampleId,signal,upload.id,undefined,workspace)
-          :await window.CitelyAPI.startUpload(upload.file,signal,upload.id,undefined,{spaceId:upload.spaceId,folderId:upload.folder},workspace);
+          ?await window.CitelyAPI.startSample(upload.file.sampleId,signal,upload.id,undefined,workspace,upload.collection?[upload.collection]:[])
+          :await window.CitelyAPI.startUpload(upload.file,signal,upload.id,undefined,{spaceId:upload.spaceId,folderId:upload.folder,collectionIds:upload.collection?[upload.collection]:[]},workspace);
       }
       const result=await window.CitelyAPI.pollUpload(upload.job,{signal,workspace,interval:1000,
         onStatus:job=>{if(job.status==='failed')upload.job=null}});
       if(upload.file.sampleId&&upload.folder)await window.CitelyAPI.moveDocuments(upload.spaceId,upload.folder,[result.document_id],workspace);
-      if(upload.collection)await window.CitelyAPI.addToCollection(upload.collection,[result.document_id],workspace);
       const uploads=orgUploads(workspace);
       uploads.splice(uploads.indexOf(upload),1);
       if(active()){
@@ -527,6 +561,7 @@ function orgDeleteOrgModal(){
 function bindOrg(){
   $$('[data-org-switch]').forEach(b=>b.onclick=()=>{
     const id=b.dataset.orgSwitch;if(ORG.active&&ORG.id===id){menu=null;render();return}
+    orgNav++;orgPushPlace(id,null);
     void orgOnce('switch',()=>orgPageChange(()=>orgEnter(id)).catch(orgFail));
   });
   $$('[data-inv-accept]').forEach(b=>b.onclick=()=>void orgAccept(b.dataset.invAccept));
@@ -539,7 +574,7 @@ function bindOrg(){
   $$('[data-theme-choice]').forEach(b=>b.onclick=()=>setThemeChoice(b.dataset.themeChoice));
   $$('[data-create-org]').forEach(b=>b.onclick=()=>{menu=null;render();orgCreateModal()});
   $$('[data-newspace]').forEach(b=>b.onclick=()=>{const id=b.dataset.newspace;menu=null;orgLeaveView();render();workspaceForm('create',id)});
-  $$('[data-switch]').forEach(b=>b.onclick=()=>void orgOnce('switch',()=>orgPageChange(async()=>{orgLeaveView();currentSpace=b.dataset.switch||currentSpace;Object.assign(personalLibraryUI,{collectionId:null,folderId:null,filePlace:'all',query:'',view:'home'});personalLibraryUI.selection.clear()})));
+  $$('[data-switch]').forEach(b=>b.onclick=()=>void orgOnce('switch',()=>orgPageChange(async()=>{if(ORG.active){orgNav++;orgPushPlace(null,null)}orgLeaveView();currentSpace=b.dataset.switch||currentSpace;Object.assign(personalLibraryUI,{collectionId:null,folderId:null,filePlace:'all',query:'',view:'home'});personalLibraryUI.selection.clear()})));
   $$('[data-org-view]').forEach(b=>b.onclick=()=>{ORG.view=b.dataset.orgView;render()});
   $$('[data-org-retry]').forEach(b=>b.onclick=()=>void orgOnce('library',async()=>{ORG.libState='loading';await Promise.all([orgLoadLibrary(),orgLoadAllow()]);render()}));
   $$('[data-org-members-retry]').forEach(b=>b.onclick=()=>void orgRefreshMembers());
@@ -640,16 +675,26 @@ const libraryShown=()=>ORG.active&&LIBRARY_VIEWS.includes(ORG.ui?.view)&&!ORG.re
 async function orgLibraryTick(){
   if(libraryReading||!libraryShown()||dragDocs?.length)return;
   libraryReading=true;
-  const id=ORG.id,seen=()=>JSON.stringify([ORG.lib,ORG.catalog,ORG.inactivity]),had=seen();
+  const id=ORG.id,seen=()=>JSON.stringify([ORG.lib,ORG.catalog,ORG.inactivity,ORG.remoteUploads]),had=seen();
   try{await orgLoadLibrary({loading:false,background:true})}finally{libraryReading=false}
   if(ORG.id!==id||!libraryShown()||dragDocs?.length||seen()===had)return;
   render();
 }
 
+// While another member's upload is being read, the library is read every 3 seconds instead of 10, so the file turns Ready
+// soon after it is. One timer; it stops by itself once nothing is uploading or the library is not on screen (the tick then
+// reads nothing), and the 10-second clock below picks up again from there.
+let orgLiveClock=null;   // the shared presence clock below; the fast read asks it whether anyone is here
+const UPLOAD_EVERY_MS=3000;let fastLibrary=0;
+function orgFastLibrary(){
+  clearTimeout(fastLibrary);fastLibrary=0;
+  if(!ORG.active||!(ORG.remoteUploads||[]).length)return;
+  if(orgLiveClock&&!orgLiveClock.present())return;   // nobody here (10 minutes without input): a job that never ends must not keep an idle tab reading; input restarts the reads
+  fastLibrary=setTimeout(()=>{fastLibrary=0;void orgLibraryTick()},UPLOAD_EVERY_MS);
+}
 // The three live reads above share one clock, and only while someone is here: the same rule that lets the server sleep
 // (lib/presence.mjs: the tab is visible and there was input in the last 10 minutes). Coming back to the window reads at once.
-const orgLiveTick=()=>{void orgTeamTick();void orgInviteTick();void orgLibraryTick()};
-let orgLiveClock=null;
+const orgLiveTick=()=>{void orgTeamTick();void orgInviteTick();void orgLibraryTick();void window.refreshProfile?.(false)};
 function orgStartLive(){
   if(orgLiveClock||!window.CitelyAPI.whilePresent)return;
   let starting=true;   // the clock runs once as it starts: the page is only now loading the same data, so that run is skipped
