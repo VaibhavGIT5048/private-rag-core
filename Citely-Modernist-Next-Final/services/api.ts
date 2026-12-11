@@ -564,12 +564,13 @@ export function deleteDocument(documentId: string, workspace = documentWorkspace
 // Ingest + query
 // ---------------------------------------------------------------------------
 
-function ingestForm({ file, chunkSize, chunkOverlap, qualityThreshold, clientUploadId, spaceId, folderId }: IngestParams) {
+function ingestForm({ file, chunkSize, chunkOverlap, qualityThreshold, clientUploadId, spaceId, folderId, collectionIds }: IngestParams) {
   const form = new FormData()
   if (clientUploadId) form.append('client_upload_id', clientUploadId)
   // Where the document goes once it is ready (the server places it). An older server ignores both fields.
   if (spaceId) form.append('space_id', spaceId)
   if (folderId) form.append('folder_id', folderId)
+  for (const id of collectionIds ?? []) form.append('collection_id', id)
   form.append('file', file)
   form.append('chunk_size', String(chunkSize))
   form.append('chunk_overlap', String(chunkOverlap))
@@ -608,8 +609,11 @@ export function listSamples(signal?: AbortSignal) {
 
 /** Adds a sample to the account like an upload (same job, limits and
  *  retry-safe client upload id); only the file comes from the server. */
-export function useSample(sampleId: string, clientUploadId?: string, signal?: AbortSignal, workspace?: Workspace) {
-  const query = clientUploadId ? '?client_upload_id=' + encodeURIComponent(clientUploadId) : ''
+export function useSample(sampleId: string, clientUploadId?: string, signal?: AbortSignal, workspace?: Workspace, collectionIds: string[] = []) {
+  const params = new URLSearchParams()
+  if (clientUploadId) params.set('client_upload_id', clientUploadId)
+  for (const id of collectionIds) params.append('collection_id', id)
+  const query = params.size ? '?' + params : ''
   return request<IngestJobStatus>(`/samples/${encodeURIComponent(sampleId)}/use${query}`, {
     method: 'POST',
     headers: workspaceHeaders(workspace),

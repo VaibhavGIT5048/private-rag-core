@@ -125,3 +125,23 @@ test('with nothing uploading the library is read on the 10-second clock, not eve
   await page.clock.fastForward(4_000);
   await expect.poll(reads).toBe(before + 1);
 });
+
+test('the 3-second read while another member uploads follows the same idle rule as every live read: it stops after 10 minutes without input and returns with the next input', async ({page}) => {
+  const api = await org(page);
+  api.orgs[0].uploading = [{id: 'job-9', filename: 'Stuck job.pdf', status: 'running', started_at: new Date().toISOString(),
+    uploaded_by: {id: 'u-priya', email: null, name: 'Priya Shah'}}];
+  const reads = () => api.calls.filter((c: any) => c.method === 'GET' && c.path === '/orgs/org-sg/library').length;
+  const step = async (ms: number, times = 1) => { for (let i = 0; i < times; i++) { await page.clock.fastForward(ms); await page.waitForTimeout(60); } };
+  await step(11_000);
+  await expect(page.locator('[data-file-id="upload-job-9"]')).toBeVisible();
+  const busy = reads();
+  await step(3_100, 6);
+  expect(reads() - busy).toBeGreaterThanOrEqual(5);                            // someone is here: about one read every 3 seconds
+  await step(10 * 60_000 + 5_000);                                             // nobody touches the page for over 10 minutes
+  const stopped = reads();
+  await step(3_100, 6);
+  expect(reads()).toBe(stopped);                                               // a job that never ends no longer keeps an idle tab reading
+  await page.mouse.move(40, 40); await page.mouse.down(); await page.mouse.up();   // someone is back
+  await step(3_100, 3);
+  expect(reads()).toBeGreaterThan(stopped);
+});

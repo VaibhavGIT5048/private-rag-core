@@ -55,6 +55,8 @@ export function whilePresent({ run, intervalMs = 180_000, idleMs = 600_000, acti
   doc.addEventListener('visibilitychange', onVisibility);
   if (!waitForInput) resume();
   return {
+    /** Whether someone is here now: the tab is visible and there was input in the last `idleMs`. */
+    present,
     /** Runs now if someone is here (and restarts the interval from now). */
     poke() { if (!stopped && present()) { fire(); schedule(); } },
     stop() {

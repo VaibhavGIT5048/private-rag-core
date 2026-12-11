@@ -806,7 +806,9 @@ TENANT_TABLES = ("documents", "answer_cache", "chat_turns", "annotations", "note
 # Where an upload is to land in the folder catalog, kept on the job so a reload cannot lose it (docs/EPIC3-3.1-DESIGN.md, section 16).
 _UPLOAD_DESTINATION = ("ALTER TABLE ingest_jobs ADD COLUMN space_id TEXT", "ALTER TABLE ingest_jobs ADD COLUMN folder_id TEXT",
                        # The storage reservation the upload holds, so every exit of the job can give it back (T3.2.6).
-                       "ALTER TABLE ingest_jobs ADD COLUMN reservation_id TEXT")
+                       "ALTER TABLE ingest_jobs ADD COLUMN reservation_id TEXT",
+                       # The collections the upload joins, a JSON list: the document is added to them in the step that makes it ready (2026-12-11).
+                       "ALTER TABLE ingest_jobs ADD COLUMN collection_ids TEXT")
 _TENANT_MIGRATIONS = tuple(
     statement
     for table in TENANT_TABLES
@@ -3708,7 +3710,7 @@ def finish_ingest(
     original_bytes: int | None,
     original_sha256: str | None,
     original_extraction_version: str | None,
-    destination: tuple[str | None, str | None] | None = None,
+    destination: tuple | None = None,
     max_pages_held: int | None = None,
 ) -> bool:
     """Atomically marks an ingesting document ready, records its original and
@@ -3717,7 +3719,8 @@ def finish_ingest(
     nothing — if the row is no longer ingesting (it was deleted meanwhile).
     `destination` (space, folder) places the document in the folder catalog in the same transaction. A destination that does not
     exist (a folder deleted meanwhile) or a workspace with no catalog yet places nothing: the document is at the root of the
-    default space, where nothing is lost."""
+    default space, where nothing is lost. A third part of `destination` lists collections the document joins in the same transaction;
+    one that no longer exists, or belongs to another workspace, is skipped and never fails the upload."""
     with _immediate() as conn:
         if max_pages_held is not None:
             lock_workspace_holdings(conn, tenant_id)
@@ -3735,7 +3738,7 @@ def finish_ingest(
         if reservation_id is not None:
             _commit_reservation(conn, reservation_id)
         if destination and destination[0]:
-            space_id, folder_id = destination
+            space_id, folder_id = destination[:2]
             conn.execute(
                 "INSERT INTO catalog_placements (tenant_id, document_id, space_id, folder_id, owner_id) "
                 "SELECT d.tenant_id, d.id, ?, "
@@ -3744,6 +3747,14 @@ def finish_ingest(
                 "AND EXISTS (SELECT 1 FROM catalog_spaces WHERE tenant_id = d.tenant_id AND space_id = ?) "
                 "ON CONFLICT (tenant_id, document_id, space_id) DO NOTHING",
                 (space_id, folder_id, space_id, folder_id, document_id, tenant_id, space_id))
+        for collection_id in (destination[2] if destination and len(destination) > 2 and destination[2] else ()):
+            conn.execute(
+                "INSERT INTO catalog_collection_documents (tenant_id, collection_id, document_id, owner_id, sort_order) "
+                "SELECT d.tenant_id, c.collection_id, d.id, d.owner_id, COALESCE((SELECT MAX(x.sort_order) FROM catalog_collection_documents x "
+                "WHERE x.tenant_id = c.tenant_id AND x.collection_id = c.collection_id), -1) + 1 "
+                "FROM documents d JOIN catalog_collections c ON c.tenant_id = d.tenant_id AND c.collection_id = ? "
+                "WHERE d.id = ? AND d.tenant_id = ? ON CONFLICT (tenant_id, collection_id, document_id) DO NOTHING",
+                (collection_id, document_id, tenant_id))
     return True
 
 

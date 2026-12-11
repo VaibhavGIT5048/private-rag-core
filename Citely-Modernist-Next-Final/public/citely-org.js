@@ -455,6 +455,7 @@ async function orgOpen(id,{push=true}={}){
   noteOpened(id);ORG.reading=id;ORG.readText=null;ORG.readerRequest=view;
   void ui;await OrgDesk.open(id);   // the shared desk (public/citely-org-desk.js): history, notes, highlights and the live channel
 }
+const ORG_UPLOADS_AT_ONCE=3;
 async function orgUpload(files){
   const blocked=orgUploadBlock();
   if(blocked){toast(blocked);return}
@@ -462,7 +463,10 @@ async function orgUpload(files){
   const workspace=ORG.id,spaceId=orgSpace().id,uploads=orgUploads(workspace);
   const queued=files.map(file=>({id:uid(),name:file.name,status:'Queued',file,folder,collection,spaceId,orgId:workspace,job:null,uploadError:null}));
   uploads.push(...queued);render();
-  for(const upload of queued)await orgRunUpload(upload);
+  // Three at a time: the server reads files on its own few workers and queues the rest, so more would only wait there; one at a time (the
+  // old way) made a batch of ten take ten times as long. Each place takes the next file as soon as its file is done or has failed.
+  const waiting=[...queued];
+  await Promise.all(Array.from({length:Math.min(ORG_UPLOADS_AT_ONCE,waiting.length)},async()=>{for(let next;(next=waiting.shift());)await orgRunUpload(next)}));
 }
 async function orgRunUpload(upload){
   const workspace=upload.orgId,active=()=>ORG.id===workspace;
@@ -472,13 +476,12 @@ async function orgRunUpload(upload){
       const signal=new AbortController().signal;
       if(!upload.job){
         upload.job=upload.file.sampleId
-          ?await window.CitelyAPI.startSample(upload.file.sampleId,signal,upload.id,undefined,workspace)
-          :await window.CitelyAPI.startUpload(upload.file,signal,upload.id,undefined,{spaceId:upload.spaceId,folderId:upload.folder},workspace);
+          ?await window.CitelyAPI.startSample(upload.file.sampleId,signal,upload.id,undefined,workspace,upload.collection?[upload.collection]:[])
+          :await window.CitelyAPI.startUpload(upload.file,signal,upload.id,undefined,{spaceId:upload.spaceId,folderId:upload.folder,collectionIds:upload.collection?[upload.collection]:[]},workspace);
       }
       const result=await window.CitelyAPI.pollUpload(upload.job,{signal,workspace,interval:1000,
         onStatus:job=>{if(job.status==='failed')upload.job=null}});
       if(upload.file.sampleId&&upload.folder)await window.CitelyAPI.moveDocuments(upload.spaceId,upload.folder,[result.document_id],workspace);
-      if(upload.collection)await window.CitelyAPI.addToCollection(upload.collection,[result.document_id],workspace);
       const uploads=orgUploads(workspace);
       uploads.splice(uploads.indexOf(upload),1);
       if(active()){
@@ -681,16 +684,17 @@ async function orgLibraryTick(){
 // While another member's upload is being read, the library is read every 3 seconds instead of 10, so the file turns Ready
 // soon after it is. One timer; it stops by itself once nothing is uploading or the library is not on screen (the tick then
 // reads nothing), and the 10-second clock below picks up again from there.
+let orgLiveClock=null;   // the shared presence clock below; the fast read asks it whether anyone is here
 const UPLOAD_EVERY_MS=3000;let fastLibrary=0;
 function orgFastLibrary(){
   clearTimeout(fastLibrary);fastLibrary=0;
   if(!ORG.active||!(ORG.remoteUploads||[]).length)return;
+  if(orgLiveClock&&!orgLiveClock.present())return;   // nobody here (10 minutes without input): a job that never ends must not keep an idle tab reading; input restarts the reads
   fastLibrary=setTimeout(()=>{fastLibrary=0;void orgLibraryTick()},UPLOAD_EVERY_MS);
 }
 // The three live reads above share one clock, and only while someone is here: the same rule that lets the server sleep
 // (lib/presence.mjs: the tab is visible and there was input in the last 10 minutes). Coming back to the window reads at once.
 const orgLiveTick=()=>{void orgTeamTick();void orgInviteTick();void orgLibraryTick();void window.refreshProfile?.(false)};
-let orgLiveClock=null;
 function orgStartLive(){
   if(orgLiveClock||!window.CitelyAPI.whilePresent)return;
   let starting=true;   // the clock runs once as it starts: the page is only now loading the same data, so that run is skipped

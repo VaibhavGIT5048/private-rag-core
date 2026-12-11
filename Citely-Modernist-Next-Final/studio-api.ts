@@ -268,15 +268,15 @@ const bridge = {
   return trackWrite(api.queryStream(ids[0],question,INGEST_DEFAULTS.topK,ids.slice(1),progress));
  },
  /** destination: where the server places the document once it is ready (server-mode catalog only; an older server ignores it). */
- startUpload: (file:File,signal?:AbortSignal,clientUploadId?:string,onWait?:(text:string)=>void,destination?:{spaceId:string;folderId:string|null},workspace?:string|null) => trackWrite(startUploadSafely(
+ startUpload: (file:File,signal?:AbortSignal,clientUploadId?:string,onWait?:(text:string)=>void,destination?:{spaceId:string;folderId:string|null;collectionIds?:string[]},workspace?:string|null) => trackWrite(startUploadSafely(
   s => api.ingestAsync({file,...INGEST_DEFAULTS,clientUploadId,...destination},s,workspace),
   {signal,onWait,isTransient:(e:unknown) => { const t = e instanceof api.ApiError && e.isTransient; if (t) markServerUnknown(); return t; },
    reachable:({signal}:{signal?:AbortSignal}) => ensureReachable({signal})})),
  // Samples the admin offers in Upload. Listed once the server answers;
  // using one is an upload (same retry-safe start, job and limits).
  samples: async () => { await ensureReachable(); return (await api.listSamples()).groups; },
- startSample: (sampleId:string,signal?:AbortSignal,clientUploadId?:string,onWait?:(text:string)=>void,workspace?:string|null) => trackWrite(startUploadSafely(
-  s => api.useSample(sampleId,clientUploadId,s,workspace),
+ startSample: (sampleId:string,signal?:AbortSignal,clientUploadId?:string,onWait?:(text:string)=>void,workspace?:string|null,collectionIds?:string[]) => trackWrite(startUploadSafely(
+  s => api.useSample(sampleId,clientUploadId,s,workspace,collectionIds),
   {signal,onWait,isTransient:(e:unknown) => { const t = e instanceof api.ApiError && e.isTransient; if (t) markServerUnknown(); return t; },
    reachable:({signal}:{signal?:AbortSignal}) => ensureReachable({signal})})),
  // `options.workspace`: the workspace that started the job (a poll goes on after the person switches).
