@@ -1,4 +1,4 @@
-import {test, expect} from '@playwright/test';
+import {test, expect, type Browser} from '@playwright/test';
 
 const YOUTUBE = /^https:\/\/www\.youtube-nocookie\.com\/embed\/BUTkOkWEIuU\?/;
 
@@ -99,7 +99,7 @@ test('the loader shows a big logo, counts to 100 and reveals the page within two
   await page.close();
 });
 
-const motion = (browser: any, baseURL: any) => browser.newPage({reducedMotion: 'no-preference', baseURL, viewport: {width: 1440, height: 900}});
+const motion = (browser: Browser, baseURL?: string) => browser.newPage({reducedMotion: 'no-preference', baseURL, viewport: {width: 1440, height: 900}});
 
 test('the loader plays once per visit: coming back to the home page does not replay it', async ({browser, baseURL}) => {
   const page = await motion(browser, baseURL);
