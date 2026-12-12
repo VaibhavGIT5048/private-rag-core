@@ -5,7 +5,7 @@ import {Link, Modal, FAQ} from './ui';
 import {faqs, tour, useCases, launchVideo, articles} from './data.mjs';
 import {scenes} from './Scenes';
 import {ArrowRight as StepArrow} from '@neaticons/react/rounded-stroke';
-import {LibraryIcon, ChatIcon, NotesIcon, CalculationIcon, TeamIcon, OrganizationIcon, PersonIcon, StudentIcon, VerifiedIcon, SparkleIcon} from './icons';
+import {LibraryIcon, ChatIcon, NotesIcon, CalculationIcon, TeamIcon, OrganizationIcon, PersonIcon, StudentIcon, VerifiedIcon, SparkleIcon, PdfIcon as PdfMark, SlidesIcon as SlideMark, SheetIcon as SheetMark} from './icons';
 export const original=asset('/original/assets/');
 export const posters=[
  ['D1-Intro','Your documents. Answers you can trace.',1,'Introduction'],
@@ -44,9 +44,7 @@ function Example() {
     const watch = new ResizeObserver(draw); watch.observe(el);
     return () => watch.disconnect();
   }, []);
-  return <section className="hero-window" aria-label="Example of a cited answer">
-    <div className="window-bar" aria-hidden="true"><i/><i/><i/><span>Citely · Riverside Garden</span></div>
-    <div className="demo-stack" ref={stack}>
+  return <div className="demo-stack" ref={stack}>
       <div className="demo-chat">
         <p className="prompt">What’s the budget for Riverside?</p>
         <div className="answer">
@@ -64,6 +62,29 @@ function Example() {
         </dl>
       </div>
       <svg className="cite-line" aria-hidden="true">{line && <path d={line} pathLength="1"/>}</svg>
+    </div>;
+}
+
+// The hero window: a short tour of the product that plays by itself, one screen every few seconds, inside the window
+// (the page never scrolls). It holds still while the pointer or the keyboard focus is in it, and with reduced motion.
+const reel = [['Document chat · PowerPoint', null], ['Library · upload any format', 'library'], ['Answers with sources · PDF', 'citation'],
+  ['Fact-checking · Word', 'factcheck'], ['Calculations', 'calculations'], ['Highlights and notes', 'notes'], ['Team chat · Excel', 'team'], ['Organizations', 'organizations']];
+function HeroReel() {
+  const [index, setIndex] = useState(0), held = useRef(false);
+  useEffect(() => {
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const timer = setInterval(() => { if (!held.current) setIndex(i => (i + 1) % reel.length); }, 6000);
+    return () => clearInterval(timer);
+  }, []);
+  const hold = on => () => { held.current = on; };
+  return <section className="hero-window" aria-label="Example of a cited answer" onPointerEnter={hold(true)} onPointerLeave={hold(false)} onFocus={hold(true)} onBlur={hold(false)}>
+    <div className="window-bar" aria-hidden="true"><i/><i/><i/><span>Citely · Riverside Garden · {reel[index][0]}</span>
+      <span className="reel-dots">{reel.map(([label], i) => <b key={label} className={i === index ? 'on' : ''}/>)}</span></div>
+    <div className="hero-reel" data-index={index} style={{'--i': index}}>
+      {reel.map(([label, key], i) => { const Scene = key && scenes[key];
+        return <div key={label} className="reel-panel" style={{'--panel': i}} aria-hidden={i !== index}>
+          {Scene ? <div className={'story-scene reel-scene' + (i === index ? ' is-active' : '')}><Scene/></div> : <Example/>}
+        </div>; })}
     </div>
   </section>;
 }
@@ -84,8 +105,19 @@ function LaunchVideo({onClose}) {
 }
 
 /** Words that light up one by one as the reader scrolls past (CSS scroll timeline; plain text without it). */
+// The statement, and its proof beside it: one answer whose three citations open a page, a slide and a cell in turn.
 function Statement({text}) {
-  return <section className="statement" data-tone="plain"><p>{text}</p></section>;
+  return <section className="statement" data-tone="plain">
+    <p>{text}</p>
+    <div className="proof-demo" aria-label="One answer, three sources">
+      <div className="pd-answer"><span className="sc-tile">C</span><p>The garden needs <b>six rain barrels</b><i>1</i>, the request is <b>$2,050</b><i>2</i> and signs get <b>$310</b><i>3</i>.</p></div>
+      <div className="pd-sources">
+        <div className="pd-source"><small><PdfMark/> Garden proposal.pdf · Page 3</small><q>Install <mark>six rain barrels</mark> by the shed.</q></div>
+        <div className="pd-source"><small><SlideMark/> Riverside.pptx · Slide 4</small><span className="pd-slide">Project budget <mark>$2,050</mark></span></div>
+        <div className="pd-source"><small><SheetMark/> Materials.xlsx · C12</small><span className="pd-cell"><em>Signs</em><mark>$310</mark></span></div>
+      </div>
+    </div>
+  </section>;
 }
 
 function UseWheel() {
@@ -143,8 +175,8 @@ function Story({step, setStep}) {
 // Facts about the product, read from the code and the file formats it opens. Never invented customer figures.
 const proof = [
   ['4', 'file formats', 'PDF, Word, Excel and PowerPoint, each opened in its own viewer.', 4],
-  ['30', 'kinds of calculation', 'Totals to interest and what-ifs, every figure read from a page.', 30],
   ['1', 'click to the source', 'From any answer to the page, slide or cell behind it.', 1],
+  ['3', 'roles', 'Owner, editor and reader: who can change a shared library and who can only read it.', 3],
 ];
 function Proof() {
   return <section className="proof" data-tone="plain">
@@ -215,7 +247,7 @@ export function NewLanding() {
         <svg viewBox="0 0 256 256" className="intro-mark"><path className="intro-c" d={MARK} pathLength="1"/><rect className="intro-dot" x="172" y="108" width="48" height="40"/></svg>
         <span className="intro-word"/>
       </div>
-      <div className="intro-foot"><span>Grounded answers, cited.</span><span className="intro-count"/></div>
+      <div className="intro-foot"><span>Grounded answers, cited.</span></div>
     </div>}
     {reduced && process.env.NODE_ENV === 'development' && <p className="motion-note">Reduce motion is on in this device’s settings, so the landing page is shown still.</p>}
     <section className="original-hero" id="product">
@@ -233,7 +265,7 @@ export function NewLanding() {
     </section>
     <div className="hero-stage">
       <div className="hero-glow" aria-hidden="true"><i/><i/><i/></div>
-      <Example/>
+      <HeroReel/>
     </div>
     {video && <LaunchVideo onClose={()=>setVideo(false)}/>}
     <Proof/>

@@ -180,7 +180,7 @@
 .proof-card b {font-size:20px;letter-spacing:-.03em}
 .proof-card small {display:block;margin-top:12px;color:var(--muted);font-size:15px;line-height:1.5}
 
-.statement {max-width:1120px;margin:auto;padding:clamp(72px,8vw,120px) 24px clamp(40px,5vw,72px)}
+.statement {max-width:1240px;margin:auto;padding:clamp(72px,8vw,120px) 24px clamp(40px,5vw,72px);display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:clamp(28px,4vw,64px);align-items:center}
 .statement p {font:560 clamp(36px,4.5vw,66px)/1.1 "DM Sans",sans-serif;letter-spacing:-.05em;margin:0;text-wrap:balance}
 
 /* The story: steps on the left, one window on the right; pinned and walked by scrolling on wide screens. */
@@ -350,10 +350,10 @@
 
 
 /* The closing call: a sunrise climbs behind it and a giant wordmark rises at the foot. */
-.last-word {position:relative;overflow:hidden;isolation:isolate;text-align:center;background:#fff3ee;color:var(--ink);padding:clamp(90px,11vw,150px) 24px 0}
-[data-theme=dark] .last-word {background:#1d1514}
-.sunrise {position:absolute;inset:0;z-index:-2;background:var(--paper) center/cover,radial-gradient(130% 95% at 50% 100%,#f0532f 0,#ff8a5c 28%,#ffc2a3 50%,#fff3ee 78%)}
-[data-theme=dark] .sunrise {background:var(--paper) center/cover,radial-gradient(120% 85% at 50% 100%,#d8532f 0,#5a2216 38%,#1d1514 75%)}
+.last-word {position:relative;overflow:hidden;isolation:isolate;text-align:center;background:var(--bg);color:var(--ink);padding:clamp(90px,11vw,150px) 24px clamp(90px,10vw,140px)}
+
+.sunrise {position:absolute;inset:0;z-index:-2;background:radial-gradient(75% 46% at 50% 68%,#ee4f2c 0,#f8774c 38%,#ffb592 62%,transparent 86%),linear-gradient(var(--bg),transparent 30%,transparent 80%,var(--bg))}
+[data-theme=dark] .sunrise {background:radial-gradient(75% 46% at 50% 68%,#d24a28 0,#8a3219 40%,#3a1a12 64%,transparent 88%),linear-gradient(var(--bg),transparent 30%,transparent 80%,var(--bg))}
 .last-actions {display:flex;justify-content:center;gap:12px;margin-top:28px;flex-wrap:wrap}
 .giant {position:relative;display:block;margin:clamp(40px,5vw,72px) auto 0;width:min(940px,82%);aspect-ratio:674/256;background:var(--logo-dark) center/contain no-repeat;pointer-events:none;filter:drop-shadow(0 20px 40px #a8281a40)}
 .launch .to-top {position:fixed;right:24px;bottom:24px;z-index:60;display:grid;place-items:center;width:48px;height:48px;border:1px solid var(--line);border-radius:50%;
@@ -375,7 +375,7 @@
 .original-plus .article-card .text-link svg {width:20px;height:20px}
 .original-plus .article-grid+.poster-exhibition {margin-top:80px}
 .original-plus .article-layout article section p {line-height:1.75}
-.original-plus .footer {border-top:1px solid var(--line)}
+.original-plus .footer {border-top:0}
 .original-plus .footer-top a {font-size:16px}
 @media(min-width:951px) {.original-plus .footer .footer-top {grid-template-columns:1.6fr repeat(4,1fr)}}
 
@@ -427,23 +427,18 @@
     animation:wipe .45s .5s cubic-bezier(.22,1,.36,1) forwards}
   .intro-foot {position:absolute;left:clamp(24px,4vw,56px);right:clamp(24px,4vw,56px);bottom:clamp(28px,4vw,52px);display:flex;justify-content:space-between;
     align-items:end;color:var(--intro-ink);font:600 14px/1 "DM Sans",sans-serif;letter-spacing:.12em;text-transform:uppercase}
-  .intro-count {font:560 clamp(44px,5vw,72px)/1 "DM Sans",sans-serif;letter-spacing:-.05em;text-transform:none;color:var(--accent);
-    counter-reset:pct var(--pct);animation:count .85s .05s cubic-bezier(.45,0,.2,1) both}
-  .intro-count::after {content:counter(pct) "%"}
   .launch h1 .word>span {animation:word-up .9s cubic-bezier(.22,1,.36,1) backwards}
   .launch h1 .word:last-child>span {animation:word-up .9s cubic-bezier(.22,1,.36,1) backwards,mark-in .7s .8s ease both}
-  .launch .original-topline,.launch .hero-copy>p,.launch .hero-actions,.launch .video-link,.hero-window {animation:rise .7s var(--sweep) backwards}
+  .launch .original-topline,.launch .hero-copy>p,.launch .hero-actions,.launch .video-link {animation:rise .7s var(--sweep) backwards}
   .launch .hero-copy>p {animation-delay:.15s}
   .launch .hero-actions {animation-delay:.25s}
   .launch .video-link {animation-delay:.35s}
-  .hero-window {animation-duration:1s;animation-delay:.3s}
   .launch.with-intro h1 .word>span {animation-delay:1.05s}
   .launch.with-intro h1 .word:last-child>span {animation-delay:1.3s,2.1s}
   .launch.with-intro .original-topline {animation-delay:1s}
   .launch.with-intro .hero-copy>p {animation-delay:1.25s}
   .launch.with-intro .hero-actions {animation-delay:1.35s}
   .launch.with-intro .video-link {animation-delay:1.45s}
-  .launch.with-intro .hero-window {animation-delay:1.35s}
   .hero-glow i {animation:glow-drift 12s ease-in-out infinite alternate}
   .hero-glow i:nth-child(2) {animation-duration:15s;animation-direction:alternate-reverse}
   .demo-chat .prompt,.demo-chat .answer,#budget-slide {animation:rise .8s var(--sweep) backwards}
@@ -602,3 +597,42 @@
 .original-plus .article-layout aside .chapter-link[aria-current=true] span {color:var(--accent)}
 
 @media(min-width:1000px) {.story {grid-template-columns:minmax(0,.74fr) minmax(0,1.26fr)}}
+
+/* The hero tour: one screen at a time slides up inside the window; the page itself never scrolls. */
+.hero-window {height:clamp(440px,38vw,520px);display:flex;flex-direction:column}
+.hero-reel {position:relative;flex:1;overflow:hidden}
+.hero-reel>.reel-panel {position:absolute;inset:0;transform:translateY(calc((var(--panel) - var(--i)) * 100%));transition:transform .9s cubic-bezier(.76,0,.24,1)}
+.reel-panel>.demo-stack {height:100%;align-content:center}
+.hero-reel .story-scene {position:relative;inset:auto;height:100%;padding:22px 26px;opacity:1;visibility:visible;transform:none}
+.reel-dots {display:flex;gap:5px;margin-left:auto}
+.reel-dots b {width:6px;height:6px;border-radius:50%;background:#d4d2cb;transition:width .3s,background .3s}
+.reel-dots b.on {width:18px;border-radius:3px;background:#eb503d}
+
+/* The statement's proof: one answer, and its three sources opening in turn. */
+.statement p {grid-column:auto}
+.proof-demo {border-radius:20px;background:var(--surface);border:1px solid var(--line);box-shadow:0 40px 80px -50px #7a2a1466;padding:20px;display:grid;gap:14px;color:var(--ink)}
+.pd-answer {display:flex;gap:10px;align-items:flex-start;font-size:16px;line-height:1.55}
+.pd-answer p {margin:0;font:inherit;letter-spacing:-.01em}
+.pd-answer i {display:inline-grid;place-items:center;width:18px;height:18px;margin-left:3px;border-radius:5px;background:#ffebe6;color:#bb311e;font:700 11px/1 "DM Sans",sans-serif;font-style:normal;vertical-align:2px}
+.pd-sources {position:relative;min-height:128px}
+.pd-source {position:absolute;inset:0;display:grid;align-content:center;gap:10px;padding:16px 18px;border-radius:14px;background:#fff;color:#17171a;border:1px solid #ecebe6}
+.pd-source:first-child {position:relative}
+.pd-source small {display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:650;color:#6b6b66}
+.pd-source q {font-family:Georgia,serif;font-size:18px}
+.pd-source mark {color:inherit;padding:0 3px;border-radius:3px;background:#ffe08a}
+.pd-slide {font-weight:650;font-size:17px;display:flex;justify-content:space-between;align-items:center}
+.pd-slide mark {font-size:26px;letter-spacing:-.04em}
+.pd-cell {display:grid;grid-template-columns:1fr auto;border:1px solid #ecebe6;font-size:15px}
+.pd-cell em {font-style:normal;padding:8px 10px;border-right:1px solid #ecebe6}
+.pd-cell mark {padding:8px 12px;background:#e9f8ef;outline:2px solid #239366;outline-offset:-2px;font-weight:700}
+@keyframes pd-show {0% {opacity:0;transform:translateY(10px)}4%,33% {opacity:1;transform:none}38%,100% {opacity:0;transform:translateY(-8px)}}
+@keyframes pd-cite {0% {background:#ffebe6;color:#bb311e}4%,33% {background:#eb503d;color:#fff}38%,100% {background:#ffebe6;color:#bb311e}}
+@media(prefers-reduced-motion:no-preference) {
+  .pd-source {animation:pd-show 9s infinite both}
+  .pd-source:nth-child(2) {animation-delay:3s}
+  .pd-source:nth-child(3) {animation-delay:6s}
+  .pd-answer i {animation:pd-cite 9s infinite both}
+  .pd-answer i:nth-of-type(2) {animation-delay:3s}
+  .pd-answer i:nth-of-type(3) {animation-delay:6s}
+}
+@media(prefers-reduced-motion:reduce) {.pd-source:not(:first-child) {display:none}}

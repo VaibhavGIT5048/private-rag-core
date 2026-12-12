@@ -4,7 +4,7 @@
 // (.story-scene.is-active, styles/launch.css); without motion every part is simply there.
 import React from "react";
 import {Check, MousePointer2} from "lucide-react";
-import {LibraryIcon, ChatIcon, NotesIcon, CalculationIcon, TeamIcon, OrganizationIcon, UploadIcon, PdfIcon, WordIcon, SheetIcon, SlidesIcon, PersonIcon} from "./icons";
+import {LibraryIcon, ChatIcon, NotesIcon, CalculationIcon, TeamIcon, OrganizationIcon, UploadIcon, PdfIcon, WordIcon, SheetIcon, SlidesIcon, PersonIcon, VerifiedIcon} from "./icons";
 
 const at = d => ({'--d': d + 's'});
 const kinds = {pdf: PdfIcon, doc: WordIcon, xls: SheetIcon, ppt: SlidesIcon};
@@ -130,4 +130,23 @@ function Organizations() {
   </div>;
 }
 
-export const scenes = {library: Library, citation: Chat, notes: Notes, calculations: Calculations, team: Team, organizations: Organizations};
+// Fact-checking against a Word file: the claim, the verdict, and the paragraph that settles it.
+function FactCheck() {
+  return <div className="sc-app">
+    <div className="sc-side">
+      <div className="sc-head"><VerifiedIcon size={17}/><b>Fact check</b><span>Volunteer guide</span></div>
+      <p className="sc-ask sc-type" style={at(.2)}>Do volunteers meet every Saturday?</p>
+      <Citely d={1}/>
+      <p className="sc-answer a" style={at(1.15)}><b>Not every one.</b> They meet on Saturdays from 9 to 12, except in August. <span className="sc-cite-btn">1</span></p>
+      <Chip kind="doc" d={1.4}>Volunteer guide.docx · ¶ 4</Chip>
+    </div>
+    <Doc kind="doc" name="Volunteer guide.docx" where="Paragraph 4">
+      <small className="sc-kicker">SCHEDULE</small>
+      <Lines n={2}/>
+      <p className="sc-quote">Volunteers meet on <mark className="sc-target" style={at(2.1)}>Saturdays from 9 to 12, except in August</mark>, when the garden rests.</p>
+      <Lines n={3} from={1}/>
+    </Doc>
+  </div>;
+}
+
+export const scenes = {library: Library, citation: Chat, notes: Notes, calculations: Calculations, team: Team, organizations: Organizations, factcheck: FactCheck};

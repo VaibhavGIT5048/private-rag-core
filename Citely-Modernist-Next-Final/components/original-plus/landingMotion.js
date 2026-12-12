@@ -28,14 +28,18 @@ export async function startLandingMotion(root, {onStep, introDelay = 0, signal})
     });
     mm.add('(prefers-reduced-motion: no-preference)', () => {
       // The headline resolves out of citation marks, word by word.
+      // Each word keeps its width while it resolves, so the lines never rewrap and nothing below moves.
       q('.original-hero h1 .word > span').forEach((el, i) => {
+        el.style.width = el.getBoundingClientRect().width + 'px';
         gsap.to(el, {duration: 1.1, delay: introDelay + .05 + i * .09, ease: 'none',
-          scrambleText: {text: el.textContent, chars: '[]¹²³⁴†‡§¶', revealDelay: .35, speed: .55}});
+          scrambleText: {text: el.textContent, chars: '[]¹²³⁴†‡§¶', revealDelay: .35, speed: .55},
+          onComplete: () => { el.style.width = ''; }});
       });
       // The product window rises out of a tilt and settles flat as the page scrolls.
       gsap.fromTo('.hero-window', {rotateX: 14, y: 40, scale: .96}, {rotateX: 0, y: 0, scale: 1, ease: 'none',
         scrollTrigger: {trigger: '.hero-stage', start: 'top 92%', end: 'top 25%', scrub: .6}});
-      gsap.from('.hero-float', {x: 80, opacity: 0, duration: .9, delay: introDelay + .9, ease: 'power3.out'});
+      // The window fades in here, not in CSS: one engine moves it, so its entrance and its tilt never fight.
+      gsap.from('.hero-window', {opacity: 0, duration: .9, delay: introDelay + .3, ease: 'power2.out'});
       // Headings blur in word by word.
       q('.reveal-words').forEach(el => {
         const split = SplitText.create(el, {type: 'words'});
@@ -46,7 +50,7 @@ export async function startLandingMotion(root, {onStep, introDelay = 0, signal})
       q('.reveal').forEach(el => gsap.from(el.children.length > 1 ? el.children : el, {opacity: 0, y: 36, stagger: .08, duration: .8, ease: 'power3.out',
         scrollTrigger: {trigger: el, start: 'top 85%'}}));
       // The statement fills with colour as it scrolls past.
-      q('.statement p').forEach(el => {
+      q('.statement > p').forEach(el => {
         const split = SplitText.create(el, {type: 'words'});
         gsap.fromTo(split.words, {opacity: .15}, {opacity: 1, stagger: .1, ease: 'none',
           scrollTrigger: {trigger: el, start: 'top 80%', end: 'bottom 45%', scrub: true}});

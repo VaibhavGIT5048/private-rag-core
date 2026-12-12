@@ -67,13 +67,14 @@ test('light mode is orange and white: no dark bands and no mountain pictures', a
   expect(pictures.filter(u => /dusk\.webp/.test(u))).toEqual([]);
 });
 
-test('the loader shows a big logo, counts to 100 and reveals the page within two seconds', async ({browser, baseURL}) => {
+test('the loader shows a big logo, no percentage, and reveals the page within two seconds', async ({browser, baseURL}) => {
   const page = await browser.newPage({reducedMotion: 'no-preference', baseURL, viewport: {width: 1440, height: 900}});
   await page.goto('');
   const logo = page.locator('.brand-intro .intro-logo');
   await expect(logo).toBeVisible();
   expect((await logo.boundingBox())!.width).toBeGreaterThanOrEqual(480);
-  await expect.poll(() => page.locator('.brand-intro .intro-count').evaluate(el => getComputedStyle(el).getPropertyValue('--pct').trim()), {timeout: 4000}).toBe('100');
+  await expect(page.locator('.brand-intro')).not.toContainText('%');
+  await expect(page.locator('.brand-intro .intro-count')).toHaveCount(0);
   await expect(page.locator('.brand-intro')).toBeHidden({timeout: 2000});
   await page.close();
 });
@@ -128,7 +129,7 @@ test('the feature story: six steps, one window; a step can be chosen and its sce
   await page.goto('');
   const steps = page.getByRole('tab');
   await expect(steps).toHaveCount(6);
-  await expect(page.locator('.story-scene')).toHaveCount(6);
+  await expect(page.locator('.story .story-scene')).toHaveCount(6);
   await steps.nth(3).click();
   await expect(steps.nth(3)).toHaveAttribute('aria-selected', 'true');
   await expect(page.locator('.story-scene[data-scene="calculations"]')).toBeVisible();
@@ -167,9 +168,11 @@ test('the proof band counts up to facts from the product, never invented figures
   await page.goto('');
   const proof = page.locator('.proof');
   await proof.scrollIntoViewIfNeeded();
-  await expect.poll(() => proof.locator('.proof-number').allTextContents(), {timeout: 4000}).toEqual(['4', '30', '1']);
+  await expect.poll(() => proof.locator('.proof-number').allTextContents(), {timeout: 4000}).toEqual(['4', '1', '3']);
   await expect(proof).toContainText('file formats');
-  await expect(proof).toContainText('kinds of calculation');
+  await expect(proof).toContainText('click to the source');
+  await expect(proof).toContainText('roles');
+  await expect(proof).not.toContainText('calculation');
   await page.close();
 });
 
@@ -419,4 +422,68 @@ test('drawn journal covers fill their card with no coloured frame around them', 
     const [outer, inner] = await Promise.all([art.boundingBox(), art.locator('.art-cover').boundingBox()]);
     expect(Math.round(outer!.width - inner!.width)).toBeLessThanOrEqual(2);
   }
+});
+
+// Owner review, 2026-12-13 (second pass).
+test('the hero does not jump while the headline resolves: the words keep their width and nothing below moves', async ({browser, baseURL}) => {
+  const page = await motion(browser, baseURL);
+  await page.goto('');
+  await page.waitForSelector('.original-hero h1');
+  // Layout positions (offsets), not painted ones: the rise-in animations move things on purpose; a reflow is the glitch.
+  const sample = () => page.evaluate(() => ({h1: (document.querySelector('.original-hero h1') as HTMLElement).offsetHeight,
+    p: (document.querySelector('.hero-copy > p') as HTMLElement).offsetTop, stage: (document.querySelector('.hero-stage') as HTMLElement).offsetTop}));
+  const seen = new Set<string>();
+  for (let i = 0; i < 30; i++) { seen.add(JSON.stringify(await sample())); await page.waitForTimeout(100); }
+  expect([...seen].length).toBe(1);
+  await page.close();
+});
+
+test('the hero window plays a tour of the product on its own, without moving the page', async ({browser, baseURL}) => {
+  const page = await motion(browser, baseURL);
+  await page.goto('');
+  const reel = page.locator('.hero-reel');
+  await expect(reel.locator('.reel-panel')).toHaveCount(8);
+  for (const kind of ['pdf', 'doc', 'xls', 'ppt']) await expect(reel.locator('.sc-chip.' + kind).first(), kind).toBeAttached();
+  await expect(reel).toContainText('Fact check');
+  const index = () => reel.getAttribute('data-index');
+  const y = await page.evaluate(() => scrollY);
+  await expect(reel).toHaveAttribute('data-index', '0');
+  await expect.poll(index, {timeout: 9000}).toBe('1');
+  expect(await page.evaluate(() => scrollY)).toBe(y);
+  await reel.hover();
+  const held = await index(); await page.waitForTimeout(6500);
+  expect(await index()).toBe(held);                                   // holds still under the pointer
+  await page.close();
+});
+
+test('the statement proves itself: one answer opens a page, a slide and a cell in turn', async ({page}) => {
+  await page.goto('');
+  const demo = page.locator('.statement .proof-demo');
+  await expect(demo).toBeVisible();
+  for (const where of ['Page 3', 'Slide 4', 'C12']) await expect(demo).toContainText(where);
+  await expect(demo.locator('.pd-source')).toHaveCount(3);
+});
+
+test('the closing flows into the footer with no line between them, and the wordmark sits on plain orange', async ({page}) => {
+  await page.goto('');
+  const last = page.locator('.last-word');
+  await last.scrollIntoViewIfNeeded();
+  expect(await page.locator('.original-plus .footer').evaluate(el => getComputedStyle(el).borderTopWidth)).toBe('0px');
+  expect(await last.locator('.sunrise').evaluate(el => getComputedStyle(el).backgroundImage)).not.toContain('paper-field');
+  const bottom = await last.evaluate(el => { const c = document.createElement('canvas'); return getComputedStyle(el.querySelector('.sunrise')!).backgroundImage; });
+  expect(bottom).toMatch(/linear-gradient|radial-gradient/);
+});
+
+test('the statement demo always shows one source, and its answer is never faded by the statement effect', async ({browser, baseURL}) => {
+  const page = await motion(browser, baseURL);
+  await page.goto('');
+  const demo = page.locator('.statement .proof-demo');
+  await demo.scrollIntoViewIfNeeded();
+  for (let i = 0; i < 18; i++) {
+    const shown = await demo.locator('.pd-source').evaluateAll(list => list.filter(el => Number(getComputedStyle(el).opacity) > .5).length);
+    expect(shown).toBeGreaterThanOrEqual(1);
+    await page.waitForTimeout(500);
+  }
+  expect(await demo.locator('.pd-answer p').evaluate(el => el.querySelectorAll('div').length)).toBe(0);   // not split into words
+  await page.close();
 });
