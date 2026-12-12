@@ -1,4 +1,3 @@
-import {OPEN_SIGNUP} from "@/config";
 import NextLink from "next/link";
 import {asset} from "@/lib/config";
 import React, { useEffect, useRef } from "react";
@@ -14,7 +13,6 @@ import {
   ChevronDown,
 } from "lucide-react";
 export function Link({ to = "/", children, className = "", ...props }) {
- if(OPEN_SIGNUP && to==='/try-demo') {to='/signin/?mode=signup'; children=typeof children==='string'?'Sign up':children;}
  if(to.startsWith('/chat/')) return <a href={asset('/demo.html')} className={className} {...props}>{children}</a>;
  const route = to === '/workspace' || to === '/library' ? '/home/' : to.includes('?') || to.endsWith('/') ? to : to+'/';
  return <NextLink href={route} className={className} {...props}>{children}</NextLink>;

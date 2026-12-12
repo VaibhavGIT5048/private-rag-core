@@ -23,8 +23,7 @@ export function CookieNotice() {
   return (
     <section className="consent-notice" role="region" aria-label="Cookies and storage" data-testid="consent-notice">
       <p>
-        <strong>Cookies and storage.</strong> The site stores only what it needs to work: your sign-in, your light or dark choice and this
-        answer. Cloudflare Web Analytics, which counts visits to our public pages without cookies, runs only if you accept it. See the{" "}
+        We store your sign-in, theme and cookie choice. Allow Cloudflare Analytics to count public page visits? See our{" "}
         <Link href="/privacy#policy-section-3">privacy policy</Link>.
       </p>
       <div className="consent-actions">

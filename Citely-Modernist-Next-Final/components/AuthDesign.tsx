@@ -39,7 +39,7 @@ const loadScript = (src: string) => new Promise<void>((resolve, reject) => {
 /** Tells the buddy what happened. It never reads or touches the form. */
 export const buddyAsk = (mode: string, say?: string) => { if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("citely-buddy", { detail: { mode, say } })); };
 
-/** authShell: the coral panel (with the buddy) beside the card.
+/** authShell: the landscape panel (with the buddy) beside the card.
  *  The page is drawn inside a shadow root: the site's own global stylesheet cannot reach into it, so the design's stylesheet (public/citely-redesign.css,
  *  scoped under .rd) draws it exactly as in the saved preview. React still owns the markup and its events (a portal into the shadow root). */
 export function AuthShell({ children }: { children: ReactNode }) {
@@ -69,16 +69,13 @@ export function AuthShell({ children }: { children: ReactNode }) {
           <div className="rd" style={{ background: "var(--col)", minHeight: "100dvh" }}>
             <div className="rd auth" style={{ background: "transparent", color: "inherit", minHeight: "100dvh" }}>
               <aside className="auth-panel">
-                <div className="auth-life" aria-hidden="true"><i className="glow g1" /><i className="glow g2" /><span className="doc d1"><b>PDF</b><u /><u /><u className="hot" /></span><span className="doc d2"><b>DOCX</b><u /><u className="hot" /></span><span className="doc d3"><b>PDF</b><u /><u className="hot" /><u /></span><span className="fn f1">[1]</span><span className="fn f2">[2]</span><span className="fn f3">[3]</span><i className="ripple" /></div>
                 <span className="logo"><svg viewBox="24 24 632 204" role="img" aria-label="Citely"><use href="#citely-wm" /></svg></span>
-                <span className="k">A little context. A lot of clarity.</span>
-                <h2>Your next good question starts<br /><em>here.</em><span className="bd-home" id="bd-home" aria-hidden="true" /></h2>
+                <span className="k">Your document workspace</span>
+                <h2>Ask your files.<br /><em>Find proof.</em><span className="bd-home" id="bd-home" aria-hidden="true" /></h2>
                 <div className="bars"><i /><i /><i /><i /></div>
-                <p className="buddy-note" aria-hidden="true"><b>[1]</b><span id="buddy-say">Hi! I’ll look away while you type.</span></p>
-                <div className="src"><span>01 / Source</span><q>Good decisions begin with something you can <mark>point to.</mark></q></div>
+                <p className="buddy-note" aria-hidden="true"><span id="buddy-say">Hi! I’ll look away while you type.</span></p>
                 <div className="foot"><span>Grounded answers, cited.</span><a href={asset("/")}>Back to website <Ico k="arrow" small /></a></div>
-                <span className="ghost-word" aria-hidden="true">source.</span>
-                <div className="bd-stage" aria-hidden="true"><div className="bd-actor" id="bd-actor" data-prop="none" title="Citely’s buddy"><div className="bd-body" id="buddy" /><div className="bd-prop" dangerouslySetInnerHTML={{ __html: BUDDY_PAGE }} /><span className="bd-say" id="bd-say" /></div></div>
+                <div className="bd-stage" aria-hidden="true"><div className="bd-actor" id="bd-actor" data-prop="none" title="Citely’s buddy"><div className="bd-body" id="buddy" /><div className="bd-prop" dangerouslySetInnerHTML={{ __html: BUDDY_PAGE }} /></div></div>
               </aside>
               <section className="auth-side">
                 <div className="auth-top"><a href={asset("/")}><Ico k="back" small />Back to Citely</a></div>

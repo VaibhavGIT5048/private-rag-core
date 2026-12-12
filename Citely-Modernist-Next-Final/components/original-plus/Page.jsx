@@ -7,7 +7,7 @@ import {faqSchema} from '@/lib/seo-data.mjs';
 import {faqs} from './data.mjs';
 export default function OriginalPage({page='landing', slug=''}) {
  let content;
- if(page==='landing') content=<Landing design="d"/>;
+ if(page==='landing') content=<Landing/>;
  else if(page==='blog') content=<Blog/>;
  else if(page==='article') content=<Article slug={slug}/>;
  else if(page==='docs') content=<Docs slug={slug}/>;

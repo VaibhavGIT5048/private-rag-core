@@ -161,8 +161,8 @@ export const faqs = [
     "Citely retrieves relevant passages from your documents and associates answers with source references. Open a citation to inspect its context; a citation does not by itself guarantee that a claim is correct.",
   ],
   [
-    "Can I try Citely without creating an account?",
-    "Prepared sources, conversations, citations and notes demonstrate the complete review workflow. Request demo access to try the actual product.",
+    "How do I sign up?",
+    "Choose Google or GitHub for a personal account. For a work address, you can also request a sign-up link and set a password. Follow the steps in your inbox.",
   ],
   [
     "Which files can I work with?",
@@ -225,6 +225,50 @@ export const docTopics = [
   ],
 ];
 export const articles = [
+  {
+    slug: "how-citely-works", category: "Explainers", read: 1,
+    title: "How Citely finds an answer",
+    summary: "Follow a $2,050 budget request from a project folder to the slide that explains it.",
+    sections: [
+      ["Pick the evidence", "Imagine you’re preparing for a Riverside Garden meeting. You have a kickoff deck and a spreadsheet of purchases. Upload them to a project folder and wait for processing to finish. Citely breaks the material into searchable pieces and keeps location information where available."],
+      ["Ask for one number", "Open the kickoff deck and ask “How much funding did the team request?” Citely looks for passages related to the question and uses that material to draft an answer. The deck describes a request. The spreadsheet records actual purchases. Selecting the deck keeps those two figures distinct."],
+      ["Check the arithmetic", "Open the citation for $2,050. On slide 4, the team lists $1,200 for seeds, $540 for six rain barrels and $310 for signage. Add the rows to check the total. The slide tells you how much the team asked for. You still need a decision record to say the money was approved."],
+      ["Ask a follow-up", "Open the folder conversation to compare the proposal with purchases. Ask for the source of each figure and check the dates. If the evidence is incomplete, write down the missing receipt or approval you need before the meeting."],
+    ],
+  },
+  {
+    slug: "team-chat", category: "Workflow", read: 1,
+    title: "Review a budget in team chat",
+    summary: "Ask @Citely a question while everyone has the same project file open.",
+    sections: [
+      ["Open the shared document", "Switch to the organization and open the team’s budget file. Check the workspace name before posting. Other members can read the shared conversation. Use your personal workspace for private drafts."],
+      ["Bring Citely into the conversation", "An owner or editor can write “@Citely which items make up the proposed $2,050?” in the shared chat. Include the mention when you want an answer from Citely. Leave it out to talk with your teammates."],
+      ["Resolve a disagreement", "If a teammate expected a different total, open the citation together. Check whether the row says requested, approved or spent. Reply in the conversation with the distinction and ask who has the latest decision."],
+      ["Save the decision", "Highlight the row you agreed on. In the shared notes, record the date, what the group decided and who will check the missing invoice. Someone joining later can then read the decision alongside the evidence."],
+    ],
+  },
+  {
+    slug: "organizations", category: "Guides", read: 1,
+    title: "Set up an organization for a project",
+    summary: "Choose who can edit, share the right files and keep personal research separate.",
+    sections: [
+      ["Start with the project boundary", "Choose a project name people will recognize in the workspace switcher. Before uploading anything, check that the organization is active. A file in your personal library stays there when you switch workspaces."],
+      ["Choose roles deliberately", "The owner manages membership. Invite an editor to contribute files, ask Citely questions and add shared notes. Choose reader for someone who needs to inspect the work without changing it. An invitation holds a place for seven days."],
+      ["Give everyone a starting point", "Add the current brief and one supporting file. Ask an editor to open the brief and verify a citation. Agree which file is authoritative when several versions exist, then name the others clearly."],
+      ["Review access", "When a collaborator changes roles or leaves the project, the owner can update membership. Check pending invitations as well as active members so an unused invitation does not take up a place."],
+    ],
+  },
+  {
+    slug: "personal-workspace", category: "Guides", read: 1,
+    title: "Organize your personal workspace",
+    summary: "Build a small source library for a question you want to revisit.",
+    sections: [
+      ["Start with one question", "Suppose you want to know when volunteers meet. Select your personal workspace, make a folder for the project and add the current handbook. Wait until the file is ready, then open it and ask for the meeting day and time."],
+      ["Keep the relevant line", "Follow the citation back to the handbook. Read the sentence before and after the time to check for seasonal exceptions. Highlight the schedule and note what you still need to confirm, such as whether first-time volunteers arrive early."],
+      ["Compare a revision", "Add the revised handbook with the date in its filename. Ask across the folder for the schedule in each edition. If a date is missing, check the original file before deciding which schedule to follow."],
+      ["Return to the question", "Reopen the conversation and read your notes alongside the cited lines. Update the note with the confirmed time. If you need to revisit an earlier interpretation, check the note’s revision history."],
+    ],
+  },
   {
     slug: "verify-ai-answers",
     title: "An answer is a starting point. The source is the test.",
@@ -315,11 +359,11 @@ export const articles = [
   },
   {
     slug: "document-chat-source-citations",
-    title: "What makes a source citation useful?",
+    title: "Document chat and the citations behind an answer",
     category: "Guides",
     read: 4,
     summary:
-      "A document name is a beginning. A precise passage is much more helpful.",
+      "How to check a claim in a document, spreadsheet or slide deck.",
     sections: [
       [
         "What should a citation identify?",
@@ -327,7 +371,7 @@ export const articles = [
       ],
       [
         "Why does precision matter?",
-        "Readers should not need to search an entire file to verify one claim. Exact anchors reduce that work while preserving the surrounding context.",
+        "Ask “How much does the team want to spend on signs?” In the Riverside example, open the citation for $310. Read the slide heading and the row label together. A proposed expense and a paid invoice can have the same amount.",
       ],
       [
         "What happens when a location is uncertain?",
@@ -368,7 +412,6 @@ export const publicRoutes = [
   "/documentation",
   "/faq",
   "/privacy",
-  "/try-demo",
   ...articles.map((a) => "/blog/" + a.slug),
   ...docTopics.map((d) => "/documentation/" + d[0]),
 ];

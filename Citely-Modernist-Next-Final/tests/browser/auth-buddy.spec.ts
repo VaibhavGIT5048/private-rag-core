@@ -66,3 +66,15 @@ test.describe('sign-in page: switch and buddy', () => {
     await expect(email).toHaveValue('a@b.co');
   });
 });
+
+test('the greeting appears once and stays inside the panel', async ({page})=>{
+  await page.clock.install();
+  await mockApi(page);
+  await page.goto('signin/?mode=signup');
+  await expect(page.locator('#buddy svg')).toBeVisible();
+  await page.clock.fastForward(600);
+  await expect(page.getByText(/I’ll look away while you type/).filter({visible:true})).toHaveCount(1);
+  const panel = await page.locator('.auth-panel').boundingBox();
+  const greeting = await page.locator('.buddy-note').boundingBox();
+  expect(greeting!.x + greeting!.width).toBeLessThanOrEqual(panel!.x + panel!.width);
+});

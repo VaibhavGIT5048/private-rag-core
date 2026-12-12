@@ -1,9 +1,10 @@
 import {test,expect} from '@playwright/test';
 test('journal search and category filtering use real routes',async({page})=>{
- await page.goto('blog/');await expect(page.locator('.article-card')).toHaveCount(6);
+ const {articles}=await import('../../components/original-plus/data.mjs');
+ await page.goto('blog/');await expect(page.locator('.article-card')).toHaveCount(articles.length);
  await page.getByRole('textbox',{name:'Search articles'}).fill('starting point');await expect(page.locator('.article-card')).toHaveCount(1);
  await page.locator('.article-card').click();await expect(page).toHaveURL(/blog\/verify-ai-answers\/$/);
- await expect(page.getByRole('link',{name:'Explore an example'})).toHaveAttribute('href',/demo.html$/);
+ await expect(page.locator('article').getByRole('link',{name:'Sign in'})).toHaveAttribute('href',/signin\/$/);
  await page.goto('blog/?category=Guides');await expect(page.locator('.tabs button.active')).toHaveText('Guides');
 });
 test('mobile journal stays within the viewport',async({page})=>{

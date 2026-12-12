@@ -1,8 +1,6 @@
-import {OPEN_SIGNUP} from "@/config";
 import {asset} from "@/lib/config";
-import React, {useState, useRef} from 'react';
-import {motion, useReducedMotion} from 'framer-motion';
-import {ArrowUpRight, ArrowRight, Play, Pause, FileText, Quote, Check, Search, Layers, Plus, Minus, ChevronLeft, ChevronRight} from 'lucide-react';
+import React, {useEffect, useState, useRef} from 'react';
+import {ArrowUpRight, ArrowRight, Play, Pause, ChevronLeft, ChevronRight, FileText, FolderOpen, Presentation, MessageCircle, Highlighter, Users, ArrowUp, MessagesSquare, FileType2, FileSpreadsheet, FileChartColumn} from "lucide-react";
 import {Link, Modal, FAQ} from './ui';
 import {faqs} from './data.mjs';
 export const original=asset('/original/assets/');
@@ -26,26 +24,141 @@ export function PosterGallery({compact=false,day:fixedDay}){
   {selected&&<Modal title={'Day '+selected.day+' · '+selected.step} onClose={()=>setSelected(null)} wide><div className="poster-lightbox"><img src={selected.src} alt={selected.title}/><div><h2>{selected.title}</h2><p>Original artwork from Citely’s Building in Public series.</p><div className="row"><button className="button" onClick={()=>move(-1)} aria-label="Previous poster"><ChevronLeft/></button><button className="button" onClick={()=>move(1)} aria-label="Next poster"><ChevronRight/></button></div><a href={selected.src} download className="button primary">Download original <ArrowUpRight size={16}/></a></div></div></Modal>}
  </section>
 }
-const filmUrl=process.env.NEXT_PUBLIC_FILM_URL || asset('/citely-product-demo.mp4');
-export function Film(){
- const ref=useRef();const [error,setError]=useState(false),[playing,setPlaying]=useState(false);
- return <section className="film-editorial" id="film"><div className="film-heading"><span>THE PRODUCT FILM / 82 SECONDS</span><h2>See the thinking<br/><em>come together.</em></h2><p>From a folder of files to an answer you can trace.<br/>Voiceover, music, and on-screen captions.</p></div>
- <div className="film-screen"><video ref={ref} onPlay={()=>setPlaying(true)} onPause={()=>setPlaying(false)} controls loop playsInline preload="metadata" poster={asset("/original/citely-demo-poster.jpg")} aria-label="Citely product demo with voiceover and captions" onError={()=>setError(true)} crossOrigin="anonymous"><source src={filmUrl} type="video/mp4"/><track kind="captions" src={asset("/original/citely-captions.vtt")} srcLang="en" label="English" default/>Your browser does not support embedded video.</video>{error&&<p>The film could not load. <a href={filmUrl} target="_blank" rel="noreferrer">Open the original video</a>.</p>}</div>
- <div className="film-meta"><span>Original Citely film · Sound + captions</span><button onClick={()=>{if(playing)ref.current.pause();else ref.current.play().catch(()=>setError(true));}}>{playing?"Pause film":"Play film"}</button><Link to="/try-demo">{OPEN_SIGNUP ? "Sign up" : "Request demo access"} ↗</Link></div><details className="film-transcript"><summary>Read the video transcript</summary><p>Your files have a lot to say. Meet Citely, knowledge with receipts.</p><p>Ask anything about your documents. Every answer comes with its sources. Click a citation and see the exact passage it came from.</p><p>And every citation opens inside the original file. Word, Excel, PowerPoint, or PDF. The source is right there.</p><p>Bring related files together and ask across all of them. Highlight what matters. Save your thinking for the next good question.</p><p>Less searching, more knowing. Citely, grounded answers, cited.</p></details></section>
+
+const filmUrl = process.env.NEXT_PUBLIC_FILM_URL || asset('/citely-product-demo.mp4');
+
+function Film() {
+  const ref = useRef();
+  const [error, setError] = useState(false), [playing, setPlaying] = useState(false);
+  useEffect(() => {
+    // A metadata request can fail before React attaches the error listener.
+    if (ref.current?.error) setError(true);
+  }, []);
+  return <section id="film" className="launch-film reveal">
+    <h2>Citely in 90 seconds</h2>
+    <div className="film-screen">
+      <video ref={ref} src={filmUrl} onPlay={()=>setPlaying(true)} onLoadedMetadata={()=>setError(false)} onPause={()=>setPlaying(false)}
+        controls playsInline preload="metadata" poster={asset("/original/citely-demo-poster.jpg")}
+        aria-label="Citely product tour" onError={()=>setError(true)} crossOrigin="anonymous">
+        <track kind="captions" src={asset("/original/citely-captions.vtt")} srcLang="en" label="English" default/>
+      </video>
+      {error && <p>Playback failed. <a href={filmUrl}>Open the film</a></p>}
+    </div>
+    <div className="film-meta">
+      <button onClick={()=>playing ? ref.current.pause() : ref.current.play().catch(()=>setError(true))}>
+        {playing ? <Pause/> : <Play/>}{playing ? "Pause film" : "Play film"}
+      </button>
+      <details className="film-transcript">
+        <summary>Read the visual description</summary>
+        <p>Three versions of a document drift past. In Citely, a reader gathers project files and asks for the Riverside budget. The answer links $2,050 to a slide. The reader opens citations in slides, a PDF, a spreadsheet and a Word file, then highlights volunteer hours and saves a note. A team checks costs together in chat.</p>
+      </details>
+    </div>
+  </section>;
 }
-function HeroActions(){return <div className="hero-actions"><Link to="/try-demo" className="button primary">{OPEN_SIGNUP ? "Create an account" : "Request demo"} <ArrowUpRight size={19}/></Link><button className="film-link" onClick={()=>document.getElementById('film')?.scrollIntoView({behavior:'smooth'})}><Play size={15}/> Watch the film</button></div>}
-function FlowShowcase(){const [tab,setTab]=useState(0);return <section className="flow-showcase"><div className="flow-copy"><h2>Less searching.<br/><em>More knowing.</em></h2><p>Your files have a lot to say. Ask Citely. Get clear answers, follow every source, and keep your thinking in one place.</p><div className="flow-tabs">{[['Upload & organize','Bring your documents together. Wait for readiness before asking questions.'],['Ask & inspect','Move from an answer to its source excerpt, within the same workspace.'],['Highlight & keep','Keep citations, add manual highlights and develop revisioned notes.']].map(([h,p],i)=><button onClick={()=>setTab(i)} aria-pressed={tab===i} key={h}><span>0{i+1}</span><div><h3>{h}</h3>{tab===i&&<p>{p}</p>}</div><ArrowUpRight size={18}/></button>)}</div><Link to="/workspace" className="text-link">Explore the complete workflow <ArrowRight size={18}/></Link></div><div className="flow-image"><ProductImage key={tab} name={['library','source-citation','workspace'][tab]}/><span className="image-caption">Original Citely product · {['Your source library','An answer and its evidence','Your thinking, kept together'][tab]}</span></div></section>}
-export function NewLanding(){
- const design='d';
- const [paused,setPaused]=useState(false);const reduce=useReducedMotion();
- return <main className={'experience experience-'+design+(paused||reduce?' motion-paused':'')}>
- <div className="experience-tools"><span>{({a:'EVIDENCE ATLAS',b:'PAPER TRAILS',c:'SIGNAL ROOM',d:'CITELY ORIGINAL+'})[design]}</span><button onClick={()=>setPaused(!paused)} aria-pressed={paused}>{paused?<Play size={12}/>:<Pause size={12}/>} {paused?'Resume motion':'Pause motion'}</button></div>
- <section className="original-hero"><div className="original-topline"><span>● KNOWLEDGE, WITH RECEIPTS.</span><span>MADE FOR PEOPLE WHO ASK BETTER QUESTIONS.</span></div><h1>The answer.<br/>And the <em>evidence.<sup>[1]</sup></em></h1><div className="original-hero-bottom"><p>Your files have a lot to say.<br/>Ask Citely. Get clear answers, follow every source,<br/>and keep your thinking in one place.</p><HeroActions/></div><div className="original-preview"><ProductImage name="workspace"/><Link to="/workspace" className="preview-open">Explore the workspace <ArrowUpRight/></Link></div></section>
- <div className="chapter-band"><span>YOUR DOCUMENTS</span><ArrowRight/><span>YOUR QUESTIONS</span><ArrowRight/><span>YOUR EVIDENCE</span></div>
- <FlowShowcase/><Film/>
- <section className="evidence-manifesto"><span>GROUNDED ANSWERS, CITED.</span><h2>An answer is a beginning.<br/><em>The source is how you know.</em></h2><p>Check context. Compare statements. Keep useful passages beside your notes.</p><Link to="/features/source-citations" className="button">Follow the evidence <ArrowUpRight size={18}/></Link></section>
- <section className="journal-teaser"><div><h2>Built in public.<br/><em>Open to inspection.</em></h2><p>Explore the ideas behind Citely through the original six-chapter poster series.</p><Link to="/blog" className="button primary">Explore all 16 posters <ArrowUpRight size={18}/></Link></div><div className="teaser-posters">{[posters[0],posters[8],posters[14]].map(p=><Link to="/blog" key={p.id}><img src={p.src} alt={p.title} loading="lazy"/></Link>)}</div></section>
- <section className="experience-faq"><div><h2>Good questions.<br/><em>Clear answers.</em></h2><p>What Citely does, how it works, and where human judgment matters.</p><Link to="/faq">All frequently asked questions ↗</Link></div><FAQ items={faqs.slice(0,5)}/></section>
- <section className="experience-close"><h2>Your next good<br/><em>question starts here.</em></h2><Link to="/try-demo" className="closing-arrow" aria-label={OPEN_SIGNUP ? "Create an account" : "Request demo access"}><ArrowUpRight/></Link><p>Currently in beta testing and refinement.</p></section>
- </main>
+
+function Example({paused, onPause}) {
+  return <section className="sample-desk" aria-label="Example of a cited answer">
+    <div className="landscape" aria-hidden="true"/>
+    <div className="demo-stack">
+      <p className="prompt">What’s the budget for Riverside?</p>
+      <div className="answer">
+        <strong><img src={asset('/branding/citely-04-app-tile.svg')} alt="" width="28" height="28"/> Citely</strong>
+        <p>The team requested <b>$2,050</b> for seeds, rain barrels, and signs. <a href="#budget-slide" aria-label="Open slide 4">1</a></p>
+        <a className="citation-link" href="#budget-slide"><Presentation size={18}/> Riverside.pptx &nbsp;·&nbsp; Slide 4 <ArrowUpRight size={17}/></a>
+      </div>
+      <div id="budget-slide" tabIndex={-1}>
+        <div><small>RIVERSIDE GARDEN</small><b>Project budget</b><mark>$2,050</mark></div>
+        <dl className="expenses">
+          <dt>Seeds</dt><dd>$1,200</dd>
+          <dt>Barrels</dt><dd>$540</dd>
+          <dt>Signs</dt><dd>$310</dd>
+        </dl>
+      </div>
+    </div>
+    <button className="motion-toggle" onClick={onPause} aria-pressed={paused} aria-label={paused ? 'Resume motion' : 'Pause motion'}>
+      {paused ? <Play size={18}/> : <Pause size={18}/>}
+    </button>
+  </section>;
+}
+
+const tour = [
+  [FolderOpen, 'library', 'Personal workspace', 'One folder for the whole project.', 'Put the garden proposal, budget, and kickoff slides in one folder. Ask across all three or pick a single file.', '/blog/personal-workspace', 'Organize your workspace', 'Three files finish uploading to a personal project folder.'],
+  [MessageCircle, 'citation', 'Document chat', 'How many rain barrels?', 'Citely says six. Open the citation to check the exact wording on page three of the garden proposal.', '/features/document-chat', 'Explore document chat', 'A citation opens the highlighted sentence on page three of the proposal.'],
+  [Highlighter, 'notes', 'Highlights and notes', 'From a highlight to a note.', 'Twelve volunteers, four hours each. Highlight the commitment and save your estimate of 48 hours a month beside the proposal.', '/features/source-citations', 'See how citations work', 'Four hours per volunteer becomes a note about 48 hours a month.'],
+  [Users, 'team', 'Team chat', 'Can we afford the signs?', 'Ask @Citely in team chat. Your teammates can open cell C12 and see the $310 budget before they ask for a quote.', '/blog/team-chat', 'Read the team chat guide', 'Ari checks the $310 allowance for signs in cell C12 and offers to get a quote.'],
+];
+
+export function NewLanding() {
+  const [paused, setPaused] = useState(false);
+  return <div className={'launch'+(paused ? ' motion-paused' : '')} style={{'--dusk':'url("'+asset('/tour/dusk.webp')+'")'}}>
+    <div className="brand-intro" aria-hidden="true">
+      <img src={asset('/branding/citely-03-night.svg')} alt=""/>
+    </div>
+    <section className="original-hero" id="product">
+      <div className="hero-copy">
+        <Link className="original-topline" to="/blog/team-chat"><MessagesSquare size={20}/> Introducing team chat <ArrowRight size={16}/></Link>
+        <h1><span>Chat with your</span> <span>documents.</span></h1>
+        <p>Ask a question across your files. Follow the citation to the original passage, slide, or spreadsheet cell.</p>
+        <div className="hero-actions">
+          <Link to="/signin/?mode=signup" className="join">Sign up <ArrowRight size={20}/></Link>
+          <a href="#film"><Play size={16} fill="currentColor"/> Watch film <span>1:30</span></a>
+        </div>
+      </div>
+      <Example paused={paused} onPause={()=>setPaused(!paused)}/>
+    </section>
+    <div className="formats" aria-label="Supported document types">
+      {[[FileText,'PDF'],[FileType2,'Word'],[FileSpreadsheet,'Excel'],[FileChartColumn,'PowerPoint']].map(([Icon,name])=>
+        <span key={name}><Icon size={28}/>{name}</span>)}
+    </div>
+    <div id="workflow" className="workflow">
+      <div className="tour-heading"><h2>How Citely works</h2>
+        <Link to="/workspace" className="preview-open">Explore the workspace <ArrowUpRight size={20}/></Link>
+      </div>
+      <div className="project-story">
+      {tour.map(([Icon, key, label, title, copy, href, link, alt],i) =>
+        <section key={key} id={key} className="tour-row">
+          <div className="chapter">
+            <span><Icon/> {label}</span>
+            <h3>{title}</h3><p>{copy}</p>
+            <Link to={href}>{link} <ArrowRight size={20}/></Link>
+          </div>
+          <div className="tour-stage">
+            <picture className="tour-loop">
+              {!paused && <source media="(prefers-reduced-motion: no-preference)" srcSet={asset('/tour/'+key+'.gif')}/>}
+              <img loading="lazy" src={asset('/tour/'+key+'.webp')} alt={alt} width="960" height="630"/>
+            </picture>
+            <div className="folio">
+              Riverside Garden <i/> 0{i+1} / 04
+              <button onClick={()=>setPaused(!paused)} aria-label={paused ? 'Resume animations' : 'Pause animations'}>
+                {paused ? <Play size={17}/> : <Pause size={17}/>}
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
+      </div>
+    </div>
+    <Film/>
+    <section className="reading-list reveal">
+      <h2>From the journal</h2>
+      {[['how-citely-works','How Citely finds an answer'],['organizations','Set up an organization'],['team-chat','Review a budget in team chat']].map(([slug, label]) =>
+        <Link key={slug} to={'/blog/'+slug}><div className="print" aria-hidden="true">
+            <svg viewBox="0 0 320 175">
+              {Array.from({length:15},(_,i)=>
+                <rect key={i} x="91" y="19" width="138" height="138" rx={slug==='team-chat'?69:10}
+                  transform={slug==='how-citely-works' ? 'rotate('+i*6+' 160 88) scale('+ (1-i*.045)+') translate('+i*9+' '+i*5+')'
+                    : 'translate('+(i-7)*8+' 0) rotate('+(slug==='organizations'?i*2:0)+' 160 88)'}/>
+              )}
+            </svg>
+          </div>
+          <span>{label}<ArrowUpRight/></span></Link>
+      )}
+    </section>
+    <section className="experience-faq reveal" id="faq">
+      <div><h2>Questions?</h2><Link to="/faq">All frequently asked questions <ArrowRight size={20}/></Link></div>
+      <FAQ items={faqs.slice(0,5)}/>
+    </section>
+    <section className="last-word reveal"><h2>Ask your first question.</h2><Link to="/signin/?mode=signup" className="join">Sign up <ArrowRight/></Link></section>
+    <a href="#" className="to-top" aria-label="Back to top"><ArrowUp/></a>
+  </div>;
 }

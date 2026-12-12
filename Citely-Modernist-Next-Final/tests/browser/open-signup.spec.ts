@@ -20,14 +20,6 @@ test('the tagline on the sign-up panel is readable: its letters never run into e
   expect(m.width / m.chars).toBeGreaterThan(m.size * 0.5);          // a real line of text, not letters stacked on one spot
 });
 
-test('where reviews apply, the demo request is offered as before', async ({page}) => {
-  await mockApi(page);
-  await page.goto('signin/?mode=signup');   // the design offers the demo request on the sign-up side
-  await expect(page.getByRole('link', {name: /Request demo access/})).toBeVisible();
-  await page.goto('');
-  await expect(page.locator('header').getByRole('link', {name: /Request demo/})).toBeVisible();
-});
-
 test('on the hackathon site there is no demo request anywhere: sign-up is open', async ({page}) => {
   await openSignup(page);
   await mockApi(page);
@@ -41,7 +33,7 @@ test('on the hackathon site there is no demo request anywhere: sign-up is open',
   await page.goto('');
   await expect(page.getByRole('link', {name: /Sign up/}).first()).toBeVisible();
   await expect(page.getByRole('link', {name: /Request demo/})).toHaveCount(0);
-  await expect(page.getByRole('link', {name: /Create an account/}).first()).toHaveAttribute('href', /signin\/\?mode=signup$/);
+  await expect(page.getByRole('link', {name: /Sign up/}).first()).toHaveAttribute('href', /signin\/\?mode=signup$/);
 });
 
 test('on the hackathon site the old demo-request address goes straight to sign-up', async ({page}) => {

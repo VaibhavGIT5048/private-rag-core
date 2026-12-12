@@ -935,3 +935,50 @@
 .rd .page.hl-on{cursor:text}
 .rd .page.hl-on ::selection,.rd .page.hl-on::selection{background:color-mix(in srgb,var(--blue) 38%,transparent)}
 .rd .hl.mine{cursor:pointer}
+
+/* Shared sign-in frame. The buddy still anchors to the last word of the heading. */
+.rd.auth {--r-el:12px;--panel:#ce351f;--panel-ink:#fff;font-family:"DM Sans",sans-serif}
+.rd .auth-panel {background:linear-gradient(135deg,#180d2177,#1e0d2044),url("./tour/dusk.webp") center/cover,#36162a;padding:clamp(28px,4vw,68px)}
+.rd .auth-panel .logo svg {height:44px}
+.rd .auth-panel h2 {font:580 clamp(42px,5.5vw,82px)/1.05 "DM Sans",sans-serif;letter-spacing:-.043em;word-spacing:.05em;margin:18px 0 34px}
+.rd .auth-panel h2 em {font:inherit;letter-spacing:-.055em}
+.rd .auth-panel .foot {margin-top:auto}
+.rd .auth-panel .bars {max-width:320px}
+.rd .auth-panel .buddy-note {margin:24px 0 38px;font-size:15px;line-height:1.35;background:#fff;color:#922618;
+  font-weight:600;border-radius:22px 4px 22px 22px;padding:12px 18px;width:fit-content;box-shadow:0 6px 18px #6e160d20}
+.rd .bd-body {filter:drop-shadow(0 14px 10px #5b100340)}
+.rd .auth-card {width:min(426px,100%);gap:17px}
+.rd .auth-card h1 {font:600 clamp(34px,3.4vw,45px)/1.08 "DM Sans",sans-serif;letter-spacing:-.04em;word-spacing:.04em;margin-top:6px}
+.rd .auth-card .mode,.rd .auth-card .knob {border-radius:99px}
+.rd .auth-card .mode button {height:42px;font-size:15px}
+.rd .auth-card .prov .btn,.rd .auth-card .cta,.rd .auth-card .input {height:50px;font-size:16px;border-radius:12px}
+.rd .auth-card .input input {font-size:16px}
+.rd .auth-card .prov .btn .i,.rd .auth-card .cta .i {width:23px;height:23px}
+.rd .auth-card .prov .btn {display:grid;grid-template-columns:24px 175px;text-align:left;gap:12px;transition:transform .2s,background-color .2s,border-color .2s}
+.rd .auth-card .prov .btn:hover {transform:translateY(-2px);border-color:var(--muted)}
+.rd .auth-card .provider-hint {background:none;border:none;padding:0;margin:0;color:var(--muted);font-size:14px;line-height:1.45}
+.rd .auth-card .cta {border-color:transparent;background:var(--text);color:var(--col);font-weight:650}
+.rd .auth-card .cta:hover {background:var(--fill);color:var(--on-fill)}
+@media(min-width:768px) and (max-width:1050px) {
+  .rd .auth-panel {padding:30px}
+  .rd .auth-panel h2 {font-size:4.5vw}
+  .rd .auth-panel .bd-body,.rd .auth-panel .bd-prop {scale:.78}
+  .rd .auth-panel .foot a {display:none}
+}
+@media(max-width:767px) {
+  .rd.auth {grid-template-rows:auto 1fr}
+  .rd .auth-panel {padding:24px;min-height:126px;justify-content:center}
+  .rd .auth-panel .k,.rd .auth-panel .bars,.rd .auth-panel .buddy-note {display:none}
+  .rd .auth-panel .logo svg {height:32px}
+  .rd .auth-panel h2 {font-size:23px;margin:10px 0 0;line-height:1.15}
+  .rd .auth-panel .bd-stage {left:auto;width:155px;scale:.8;transform-origin:right center}
+  .rd .auth-panel .bd-actor {transform:none!important;top:50%;margin-top:-70px}
+  .rd .auth-side {padding:16px 22px}
+  .rd .auth-main {padding:22px 0}
+  .rd .auth-card {gap:14px}
+  .rd .auth-card .k {display:none}
+  .rd .auth-card .or {font-size:13px}
+}
+@media(prefers-reduced-motion:reduce) {
+  .rd.auth *,.rd.auth *::before,.rd.auth *::after {animation:none!important;transition:none!important}
+}

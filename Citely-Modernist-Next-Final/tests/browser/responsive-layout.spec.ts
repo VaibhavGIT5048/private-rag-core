@@ -6,7 +6,7 @@ for(const width of [320,390,768,1024,1366,1440,1920,2560]) for(const theme of ['
   await page.setViewportSize({width,height:width===1366?768:900});
   await page.addInitScript(theme=>localStorage.setItem('citely-modernist-mode',theme),theme);
   const results=[];
-  for(const route of ['', 'how-it-works/','features/document-chat/','features/source-citations/','about/','privacy/','try-demo/','signin/','blog/','blog/verify-ai-answers/','documentation/','faq/']) {
+  for(const route of ['', 'how-it-works/','features/document-chat/','features/source-citations/','about/','privacy/','signin/','blog/','blog/verify-ai-answers/','documentation/','faq/']) {
    await page.goto(new URL(route,baseURL!).href);
    await page.evaluate(()=>document.fonts.ready);
    const dims=await page.evaluate(()=>{
@@ -28,7 +28,7 @@ for(const width of [320,390,768,1024,1366,1440,1920,2560]) for(const theme of ['
     const cta=page.locator('.public-nav').getByRole('link',{name:'Sign up'});await expect(cta).toBeInViewport();
    }
    results.push({route,...dims});
-   if(['','try-demo/','how-it-works/'].includes(route)){
+   if(['','how-it-works/'].includes(route)){
     await mkdir('/tmp/citely-layout-review',{recursive:true});
     await page.screenshot({path:`/tmp/citely-layout-review/after-${route?route.replaceAll('/','-'):'landing'}-${width}-${theme}.png`});
    }

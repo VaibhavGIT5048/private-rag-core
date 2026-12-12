@@ -1,47 +1,66 @@
 import React, { useState, useEffect } from "react";
 import {
-  ArrowRight,
-  ArrowUpRight,
-  Search,
-  Check,
-  Plus,
-  BookOpen,
-  Quote,
-  FileText,
-  Layers,
-  Command,
-  Play,
-  ChevronRight,
+  ArrowRight, ArrowUpRight, Search, BookOpen, ChevronDown, Menu, X, MessagesSquare,
+  FileText, Users, UserRound, Building2, Highlighter, Library, CircleHelp, Route,
 } from "lucide-react";
-import {OPEN_SIGNUP} from "@/config";
+import {asset} from "@/lib/config";
 import { ThemeButton } from "../Shell";
-import { Link, Logo, Button, Badge, FAQ, SectionTitle, Field } from "./ui";
-import { faqs, articles, docTopics, papers, docContent } from "./data.mjs";
-import {NewLanding, PosterGallery, ProductImage, Film} from "./Experience";
+import { Link, Logo, Badge, FAQ } from "./ui";
+import { faqs, articles, docTopics, docContent } from "./data.mjs";
+import {NewLanding, PosterGallery, ProductImage} from "./Experience";
 import {suppliedPages, sourceDocDetails} from "./supplied.mjs";
+const groups = {
+  Product: [
+    [Route, "How it works", "/how-it-works", "Follow a file from upload to answer"],
+    [MessagesSquare, "Document chat", "/features/document-chat", "Ask across your project files"],
+    [Highlighter, "Source citations", "/features/source-citations", "Open the passage behind a claim"],
+  ],
+  Solutions: [
+    [UserRound, "Personal workspace", "/blog/personal-workspace", "Keep your own research organized"],
+    [Users, "Team chat", "/blog/team-chat", "Ask questions in a shared chat"],
+    [Building2, "Organizations", "/blog/organizations", "Set up a space for colleagues"],
+  ],
+  Resources: [
+    [Library, "Documentation", "/documentation", "Get started with Citely"],
+    [BookOpen, "Research guides", "/blog/?category=Guides", "Learn from worked examples"],
+    [CircleHelp, "FAQs", "/faq", "Find answers to common questions"],
+  ],
+};
+
 export function PublicNav() {
   const [open, setOpen] = useState(false);
+  function close(header) {
+    header.querySelectorAll("details[open]").forEach(item => item.open = false);
+    setOpen(false);
+  }
   return (
-    <header className="public-nav">
+    <header className="public-nav" onKeyDown={e => {
+      if (e.key !== "Escape") return;
+      const header = e.currentTarget;
+      (open ? header.querySelector(".mobile-menu") : header.querySelector("details[open] summary"))?.focus();
+      close(header);
+    }} onBlur={e => {
+      if (!e.currentTarget.contains(e.relatedTarget)) close(e.currentTarget);
+    }}>
       <Logo />
-      <nav className={open ? "open" : ""} onClick={()=>setOpen(false)}>
-        <Link to="/how-it-works">Product</Link>
-        <Link to="/documentation">Documentation</Link>
+      <nav aria-label="Main navigation" className={open ? "open" : ""} onClick={e => {
+        if (e.target.closest("a")) close(e.currentTarget.parentElement);
+      }}>
+        {Object.entries(groups).map(([label, links]) =>
+          <details name="navigation" key={label}>
+            <summary>{label}<ChevronDown size={17}/></summary>
+            <div>{links.map(([Icon, text, path, description]) =>
+              <Link key={path} to={path}><Icon size={25}/><span>{text}<small>{description}</small></span></Link>
+            )}</div>
+          </details>
+        )}
         <Link to="/blog">Journal</Link>
-
       </nav>
       <ThemeButton />
-      <Link to="/signin/?mode=signup" className="text-link signup-link">Sign up</Link>
-      <Link to="/try-demo" className="button primary">
-        {OPEN_SIGNUP ? "Create an account" : "Request demo"} <ArrowUpRight size={16} />
-      </Link>
-      <button
-        className="mobile-menu"
-        onClick={() => setOpen(!open)}
-        aria-label="Toggle navigation"
-        aria-expanded={open}
-      >
-        ☰
+      <Link to="/signin" className="nav-signin">Sign in</Link>
+      <Link to="/signin/?mode=signup" className="join">Sign up <ArrowUpRight size={19}/></Link>
+      <button className="mobile-menu" onClick={() => setOpen(!open)} aria-label="Toggle navigation" aria-expanded={open}>
+        {open ? <X/> : <Menu/>}
       </button>
     </header>
   );
@@ -71,12 +90,13 @@ export function Footer() {
             ["Documentation", "/documentation"],
             ["Journal", "/blog"],
             ["FAQs", "/faq"],
-            ["Research guides", "/blog?category=Guides"],
+            ["Research guides", "/blog/?category=Guides"],
           ],
           [
             "Citely",
             ["About", "/about"],
-            ["Request a demo", "/try-demo"],
+            ["Sign in", "/signin"],
+            ["Sign up", "/signin/?mode=signup"],
             ["Privacy", "/privacy"],
 
           ],
@@ -99,15 +119,18 @@ export function Footer() {
     </footer>
   );
 }
-export function Landing({design}) {return <><NewLanding design={design}/><Footer/></>;}
+export function Landing() {return <><NewLanding/><Footer/></>;}
+const covers = {
+  "how-citely-works":"citation", "team-chat":"team", organizations:"organizations",
+  "personal-workspace":"library", "document-chat-source-citations":"notes",
+};
 export function ArticleCard({ article: a, index = 0 }) {
+  const cover = covers[a.slug];
   return (
     <Link to={"/blog/" + a.slug} className="article-card">
       <div className={"article-art art-" + (index % 3)}>
-        <span>
-          {index % 3 === 0 ? "[1]" : index % 3 === 1 ? "Q → A" : "Aa"}
-        </span>
-        <small>{a.category}</small>
+        {cover ? <img loading="lazy" src={asset("/tour/"+cover+".webp")} alt=""/> :
+          <span>{index % 3 === 0 ? "[1]" : index % 3 === 1 ? "Q → A" : "Aa"}</span>}
       </div>
       <div className="row between small muted">
         <span>{a.category}</span>
@@ -134,15 +157,10 @@ export function Blog() {
     <>
       <main className="public-content">
         <header className="page-intro">
-          <p className="eyebrow">THE CITELY JOURNAL</p>
           <h1>
-            Notes on
-            <br />
-            <em>knowing more.</em>
+            The Citely journal
           </h1>
-          <p>
-            The original Building in Public series, plus practical ideas for better questions, stronger evidence, and thoughtful work.
-          </p>
+          <p>Practical guides to working with documents, checking sources and reviewing evidence with your team.</p>
         </header>
         <div className="toolbar">
           <div className="tabs">
@@ -172,9 +190,7 @@ export function Blog() {
             />
           </div>
         </div>
-        <PosterGallery/>
-<h2 className="reading-heading">Further reading</h2>
-<div className="article-grid">
+        <div className="article-grid">
           {list.map((a, i) => (
             <ArticleCard article={a} key={a.slug} index={i} />
           ))}
@@ -182,6 +198,7 @@ export function Blog() {
         {!list.length && (
           <p className="empty">No articles match. Try a broader search.</p>
         )}
+        {!q && cat === "All" && <PosterGallery/>}
         <section className="closing small-closing">
           <h2>Your next good read?</h2>
           <p>Explore the documentation for a closer look at the workflow.</p>
@@ -225,46 +242,31 @@ export function Article({ slug }) {
             <div className="byline">
               <span className="avatar">C</span>
               <span>
-                Citely editorial · Review draft
+                Citely editorial
                 <br />
-                <small>Updated 20 October 2026 · {a.read} min read</small>
+                <small>{a.read} min read</small>
               </span>
             </div>
           </header>
-          <div className="answer-box">
-            <strong>The short answer</strong>
-            <p>{a.sections[0][1]}</p>
-          </div>
           {a.sections.map(([h, p], i) => (
             <section id={"section-" + i} key={h}>
               <h2>{h}</h2>
               <p>{p}</p>
-              {i === 1 && (
-                <blockquote>
-                  Keep the claim and the evidence close enough to compare.
-                </blockquote>
-              )}
             </section>
           ))}
           <section>
             <h2>Try the workflow</h2>
             <p>
-              Open the sample workspace, ask a question, and follow the citation
-              to its passage. Add a note explaining what the passage does—and
-              does not—support.
+              Sign in and choose a file to try this in your workspace.
             </p>
-            <Link to="/chat/rag" className="button primary">
-              Explore an example <ArrowRight size={17} />
+            <Link to="/signin" className="join">
+              Sign in <ArrowRight size={19}/>
             </Link>
           </section>
           <section>
             <h2>Related questions</h2>
             <FAQ items={faqs.slice(1, 3)} />
           </section>
-          <p className="small muted">
-            Editorial draft for design review. Product-specific details should
-            be verified before publication.
-          </p>
         </article>
       </main>
       <Footer />
@@ -414,4 +416,4 @@ export function Docs({ slug }) {
     </>
   );
 }
-export function Info({page}){const p=suppliedPages[page]||suppliedPages.about;return <><main className="public-content supplied-page"><header className="page-intro"><h1>{p.title}</h1><p>{p.intro}</p><Link to="/try-demo" className="button primary">Request demo <ArrowUpRight size={17}/></Link></header><ProductImage name={p.image}/><div className="supplied-sections">{p.sections.map(([title,body],i)=><section key={title}><span>{String(i+1).padStart(2,'0')}</span><h2>{title}</h2><p>{body}</p></section>)}</div><FAQ items={faqs.slice(0,3)}/></main><Footer/></>;}
+export function Info({page}){const p=suppliedPages[page]||suppliedPages.about;return <><main className="public-content supplied-page"><header className="page-intro"><h1>{p.title}</h1><p>{p.intro}</p><Link to="/signin/?mode=signup" className="join">Sign up <ArrowUpRight size={17}/></Link></header><ProductImage name={p.image}/><div className="supplied-sections">{p.sections.map(([title,body],i)=><section key={title}><span>{String(i+1).padStart(2,'0')}</span><h2>{title}</h2><p>{body}</p></section>)}</div><FAQ items={faqs.slice(0,3)}/></main><Footer/></>;}

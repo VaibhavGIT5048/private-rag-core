@@ -4,7 +4,7 @@
 @import "../styles/auth.css";
 @import "../styles/integration.css";
 
-@import "../styles/demo-request.css";
+
 
 @import "../styles/responsive-layout.css";
 
@@ -12,3 +12,4 @@
 @import "../styles/consent.css";
 @import "../styles/original-plus.css";
 @import "../styles/original-plus-responsive.css";
+@import "../styles/launch.css";

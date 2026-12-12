@@ -73,5 +73,5 @@ for(const width of [390,1440])for(const mode of ['light','dark'])test(`real demo
 });
 
 test('homepage links to the real workspace and journal',async({page})=>{
- await page.goto('');await expect(page.getByRole('link',{name:'Explore the workspace'})).toHaveAttribute('href',base()+'home/');await expect(page.getByRole('link',{name:'Explore all 16 posters'})).toHaveAttribute('href',base()+'blog/');
+ await page.goto('');await expect(page.getByRole('link',{name:'Explore the workspace'})).toHaveAttribute('href',base()+'home/');await expect(page.locator('.public-nav').getByRole('link',{name:'Journal',exact:true})).toHaveAttribute('href',base()+'blog/');
 });

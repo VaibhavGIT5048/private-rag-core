@@ -42,12 +42,17 @@ test('a wrong password is not retried', async ({page}) => {
   expect(attempts).toBe(1);
 });
 
-test('the sign-up link opens account creation for anyone, says accounts are reviewed, and offers a guided demo', async ({page}) => {
+test('sign-up explains review and presents both providers before email', async ({page}) => {
   const api = await mockApi(page);
   await page.goto('signin/?mode=signup');
   await expect(page.getByRole('heading', {name: 'Create your account.'})).toBeVisible();
-  await expect(page.getByText('We review new accounts and email you as soon as you’re in.')).toBeVisible();
-  await expect(page.getByRole('link', {name: /Request demo access/})).toHaveAttribute('href', /try-demo/);   // on the sign-up side, as in the design
+  await expect(page.locator('.auth-card .sub')).toContainText(/review/i);
+  for (const provider of ['Google','GitHub']) {
+    const button = page.getByRole('button', {name: 'Continue with ' + provider});
+    await expect(button).toBeVisible();
+    expect((await button.locator('svg').boundingBox())!.width).toBeGreaterThanOrEqual(22);
+  }
+  await expect(page.getByRole('link', {name: /Request demo access/})).toHaveCount(0);
   expect(api.log.filter(r => r.path === '/auth/signup').length).toBe(0);
 });
 

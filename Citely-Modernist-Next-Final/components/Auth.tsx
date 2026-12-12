@@ -514,12 +514,10 @@ export function SignIn() {
       ) : (
         <>
           <Heading k={signup ? "New to Citely." : "Welcome back."} title={signup ? "Create your account." : "Sign in to Citely."}
-            sub={signup ? (OPEN_SIGNUP ? "Create your account and start right away." : "We review new accounts and email you as soon as you’re in.") : "Back to better thinking."} />
+            sub={signup ? (OPEN_SIGNUP ? "Create your account and start right away." : "We’ll email you after we review your account.") : "Pick up where you left off."} />
           <ModeSwitch mode={mode} busy={busy} onSwitch={switchMode} />
-          {signup && (
-            <div className="callout"><Ico k="info" /><div><strong>Personal email</strong> (Gmail, Outlook, iCloud…)? Continue with Google or GitHub. <strong>Work email?</strong> Enter it below and we’ll email you a link to finish.</div></div>
-          )}
           {suspended && !signup && <ErrorNote error="This account is suspended. If you think this is a mistake, contact hello@citelyapp.tech." />}
+          {signup && <p className="callout provider-hint">Personal email (Gmail, Outlook, iCloud…)? Continue with Google or GitHub.</p>}
           <Providers busy={busy} onPick={oauth} />
           <Or>{signup ? "or sign up with a work email" : "or sign in with email"}</Or>
           <form className="auth-form" onSubmit={submit} style={{ display: "grid", gap: 14 }}>
@@ -545,7 +543,6 @@ export function SignIn() {
           {signup && (
             <Links>
               <button type="button" disabled={busy} onClick={() => switchMode("signin")}>Already have an account? Sign in</button>
-              {!OPEN_SIGNUP && <Link href="/try-demo/">Request demo access ↗</Link>}
             </Links>
           )}
         </>
