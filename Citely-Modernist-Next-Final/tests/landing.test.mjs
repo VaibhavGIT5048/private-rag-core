@@ -2,6 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {statSync} from 'node:fs';
 import {articles, faqs, tour, useCases, launchVideo} from '../components/original-plus/data.mjs';
+import {PUBLIC_ROUTES, articleSchema, videoSchema} from '../lib/seo-data.mjs';
 
 const guides = ['how-citely-works','personal-workspace','organizations','team-chat','document-chat-source-citations','calculations-in-chat','highlights-and-notes'];
 
@@ -29,9 +30,23 @@ test('every tour GIF has a still and stays within the size budget', () => {
   }
 });
 
-test('the launch video is the YouTube film in privacy-enhanced mode, started only by the click', () => {
-  const url = new URL(launchVideo);
-  assert.equal(url.origin, 'https://www.youtube-nocookie.com');
-  assert.equal(url.pathname, '/embed/BUTkOkWEIuU');
-  assert.equal(url.searchParams.get('autoplay'), '1');
+test('the launch film is served by Citely itself: no YouTube, nothing to load before it is asked for', () => {
+  assert.equal(launchVideo.src, '/citely-launch-film.mp4');
+  assert.equal(launchVideo.poster, '/citely-launch-film-poster.jpg');
+  assert.ok(statSync(new URL('../public/citely-launch-film.mp4', import.meta.url)).size <= 6_000_000);
+  assert.ok(statSync(new URL('../public/citely-launch-film-poster.jpg', import.meta.url)).size <= 200_000);
+});
+
+test('search engines and answer engines can find every guide and read the film and each article', () => {
+  for (const a of articles) assert.ok(PUBLIC_ROUTES.includes('/blog/' + a.slug + '/'), a.slug);
+  const video = videoSchema('https://citelyapp.tech');
+  assert.equal(video['@type'], 'VideoObject');
+  assert.equal(video.contentUrl, 'https://citelyapp.tech/citely-launch-film.mp4');
+  assert.equal(video.duration, 'PT1M11S');
+  for (const key of ['name', 'description', 'thumbnailUrl', 'uploadDate']) assert.ok(video[key], key);
+  const post = articleSchema(articles.find(a => a.slug === 'calculations-in-chat'), 'https://citelyapp.tech');
+  assert.equal(post['@type'], 'BlogPosting');
+  assert.equal(post.headline, 'Ask Citely to do the math');
+  assert.equal(post.mainEntityOfPage, 'https://citelyapp.tech/blog/calculations-in-chat/');
+  assert.equal(post.publisher.name, 'Citely');
 });

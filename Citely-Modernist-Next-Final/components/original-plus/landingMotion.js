@@ -71,7 +71,7 @@ export async function startLandingMotion(root, {onStep, introDelay = 0, signal})
       return () => q('.proof-number').forEach(el => { el.textContent = el.dataset.value; });
     });
   }, root);
-  const stopDots = dotField(root.querySelector('.dot-field'), () => root.classList.contains('motion-paused'));
+  const stopDots = dotField(root.querySelector('.dot-field'));
   const goTo = step => {
     if (!pinned) return false;
     const steps = Number(root.querySelector('.story').dataset.steps);
@@ -82,8 +82,8 @@ export async function startLandingMotion(root, {onStep, introDelay = 0, signal})
 }
 
 // The hero's field of dots: faint orange dots that brighten and grow around the pointer, and breathe slowly.
-// Drawn only while the hero is on screen and motion is not paused, and not at all with reduced motion.
-function dotField(canvas, paused) {
+// Drawn only while the hero is on screen, and not at all with reduced motion.
+function dotField(canvas) {
   if (!canvas || matchMedia('(prefers-reduced-motion: reduce)').matches) return () => {};
   const c = canvas.getContext('2d'), gap = 22, pointer = {x: -999, y: -999};
   let w = 0, h = 0, frame = 0, visible = true, raf = 0;
@@ -91,7 +91,7 @@ function dotField(canvas, paused) {
     w = r.width; h = r.height; canvas.width = w * dpr; canvas.height = h * dpr; c.setTransform(dpr, 0, 0, dpr, 0, 0); };
   const dark = () => document.documentElement.dataset.theme === 'dark';
   const draw = () => {
-    raf = 0; if (!visible || paused()) return;
+    raf = 0; if (!visible) return;
     frame++; c.clearRect(0, 0, w, h);
     const tint = dark() ? '255,128,107' : '235,80,61';
     for (let y = gap / 2; y < h; y += gap) for (let x = gap / 2; x < w; x += gap) {
@@ -103,11 +103,8 @@ function dotField(canvas, paused) {
     raf = requestAnimationFrame(draw);
   };
   const move = e => { const r = canvas.getBoundingClientRect(); pointer.x = e.clientX - r.left; pointer.y = e.clientY - r.top; };
-  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; if (visible && !raf && !paused()) raf = requestAnimationFrame(draw); });
-  // Pause and resume follow the page's pause control (the .motion-paused class).
-  const resume = new MutationObserver(() => { if (!paused() && visible && !raf) raf = requestAnimationFrame(draw); });
-  resume.observe(canvas.closest('.launch'), {attributes: true, attributeFilter: ['class']});
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; if (visible && !raf) raf = requestAnimationFrame(draw); });
   size(); io.observe(canvas); addEventListener('resize', size); addEventListener('pointermove', move, {passive: true});
   raf = requestAnimationFrame(draw);
-  return () => { cancelAnimationFrame(raf); io.disconnect(); resume.disconnect(); removeEventListener('resize', size); removeEventListener('pointermove', move); };
+  return () => { cancelAnimationFrame(raf); io.disconnect(); removeEventListener('resize', size); removeEventListener('pointermove', move); };
 }

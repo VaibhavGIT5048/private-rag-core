@@ -1,9 +1,11 @@
 import {asset} from "@/lib/config";
 import React, {useEffect, useState, useRef} from 'react';
-import {ArrowUpRight, ArrowRight, Play, Pause, ChevronLeft, ChevronRight, FileText, FolderOpen, Presentation, MessageCircle, Highlighter, Users, ArrowUp, FileType2, FileSpreadsheet, FileChartColumn, Calculator, Building2, UserRound, GraduationCap, ShieldCheck, Sparkles} from "lucide-react";
+import {ArrowUpRight, ArrowRight, Play, ChevronLeft, ChevronRight, Presentation, ArrowUp} from "lucide-react";
 import {Link, Modal, FAQ} from './ui';
 import {faqs, tour, useCases, launchVideo, articles} from './data.mjs';
 import {scenes} from './Scenes';
+import {ArrowRight as StepArrow} from '@neaticons/react/rounded-stroke';
+import {LibraryIcon, ChatIcon, NotesIcon, CalculationIcon, TeamIcon, OrganizationIcon, PersonIcon, StudentIcon, VerifiedIcon, SparkleIcon} from './icons';
 export const original=asset('/original/assets/');
 export const posters=[
  ['D1-Intro','Your documents. Answers you can trace.',1,'Introduction'],
@@ -26,10 +28,25 @@ export function PosterGallery({compact=false,day:fixedDay}){
  </section>
 }
 
-function Example({paused, onPause}) {
+// The hero's window: a cited answer beside the slide it came from, joined by a line drawn from the citation to the figure.
+function Example() {
+  const stack = useRef();
+  const [line, setLine] = useState('');
+  useEffect(() => {
+    const el = stack.current;
+    const draw = () => {
+      const box = el.getBoundingClientRect(), from = el.querySelector('.citation-link').getBoundingClientRect(), to = el.querySelector('#budget-slide mark').getBoundingClientRect();
+      const x1 = from.right - box.left + 6, y1 = from.top + from.height / 2 - box.top, x2 = to.left - box.left - 8, y2 = to.top + to.height / 2 - box.top;
+      // Stacked (narrow) the slide sits below the answer: no line then.
+      setLine(x2 > x1 + 30 ? `M${x1} ${y1} C${x1 + (x2 - x1) * .5} ${y1}, ${x1 + (x2 - x1) * .5} ${y2}, ${x2} ${y2}` : '');
+    };
+    draw();
+    const watch = new ResizeObserver(draw); watch.observe(el);
+    return () => watch.disconnect();
+  }, []);
   return <section className="hero-window" aria-label="Example of a cited answer">
     <div className="window-bar" aria-hidden="true"><i/><i/><i/><span>Citely · Riverside Garden</span></div>
-    <div className="demo-stack">
+    <div className="demo-stack" ref={stack}>
       <div className="demo-chat">
         <p className="prompt">What’s the budget for Riverside?</p>
         <div className="answer">
@@ -46,24 +63,23 @@ function Example({paused, onPause}) {
           <dt>Signs</dt><dd>$310</dd>
         </dl>
       </div>
+      <svg className="cite-line" aria-hidden="true">{line && <path d={line} pathLength="1"/>}</svg>
     </div>
-    <button className="motion-toggle" onClick={onPause} aria-pressed={paused} aria-label={paused ? 'Resume motion' : 'Pause motion'}>
-      {paused ? <Play size={18}/> : <Pause size={18}/>}
-    </button>
   </section>;
 }
 
 // The Citely mark (public/branding/citely-02-evidence-accent.svg), drawn by the landing page's intro.
 const MARK = 'M208 32H108A76 76 0 0 0 32 108V148A76 76 0 0 0 108 224H208V188H112A44 44 0 0 1 68 144V112A44 44 0 0 1 112 68H208Z';
-export const icons = {FolderOpen, MessageCircle, Highlighter, Calculator, Users, Building2, UserRound, GraduationCap, ShieldCheck};
+// The names in data.mjs (tour and useCases), drawn with Neat Icons duotone (icons.js).
+export const icons = {FolderOpen: LibraryIcon, MessageCircle: ChatIcon, Highlighter: NotesIcon, Calculator: CalculationIcon, Users: TeamIcon,
+  Building2: OrganizationIcon, UserRound: PersonIcon, GraduationCap: StudentIcon, ShieldCheck: VerifiedIcon};
 
-/** The launch film, from YouTube, only once the visitor asks for it. */
+/** The launch film, from this site, only once the visitor asks for it: nothing loads with the page. */
 function LaunchVideo({onClose}) {
   return <Modal title="Citely launch video" onClose={onClose} wide>
     <div className="launch-video">
-      <iframe src={launchVideo} title="Citely launch video" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowFullScreen referrerPolicy="strict-origin-when-cross-origin"/>
+      <video src={asset(launchVideo.src)} poster={asset(launchVideo.poster)} controls autoPlay playsInline preload="auto" aria-label="Citely launch film"/>
     </div>
-    <p className="launch-video-note">Plays from YouTube in privacy-enhanced mode.</p>
   </Modal>;
 }
 
@@ -75,14 +91,14 @@ function Statement({text}) {
 function UseWheel() {
   return <section className="use-cases" id="use-cases" data-tone="plain">
     <div className="use-copy">
-      <span className="section-kicker"><Sparkles size={18}/> Made for how you work</span>
+      <span className="section-kicker"><SparkleIcon size={18}/> Made for how you work</span>
       <h2 className="reveal-words">One workspace. Every kind of question.</h2>
       <p>On your own, in a team chat or across an organization: the same answers, traced to the same sources.</p>
     </div>
     <div className="use-wheel">
       <div className="wheel-ring">
         {useCases.map(({icon, label, href}, i) => { const Icon = icons[icon];
-          return <Link key={label} to={href} className="spoke" style={{'--i': i}}><span className="spoke-icon"><Icon size={26}/></span><strong>{label}</strong></Link>; })}
+          return <Link key={label} to={href} className="spoke" style={{'--i': i}}><span className="spoke-icon"><Icon size={30}/></span><strong>{label}</strong></Link>; })}
       </div>
       <div className="wheel-core" aria-hidden="true">
         {useCases.map(({label, copy}) => <p key={label} className="core-copy"><strong>{label}</strong>{copy}</p>)}
@@ -94,11 +110,11 @@ function UseWheel() {
 // The feature story: one window, six scenes; a numbered list of steps beside it. Pinned and walked by scrolling on wide
 // screens with motion (landingMotion.js); a set of tabs everywhere else. The active step is NewLanding's state, set by a
 // tab or by the scroll position.
-function Story({paused, onPause, step, setStep}) {
+function Story({step, setStep}) {
   const active = tour[step];
   return <section className="story" id="workflow" data-steps={tour.length} data-tone="warm" style={{'--progress': (step + 1) / tour.length}}>
     <div className="story-copy">
-      <span className="section-kicker"><Sparkles size={18}/> How Citely works</span>
+      <span className="section-kicker"><SparkleIcon size={18}/> How Citely works</span>
       <h2>From a folder of files to answers you can check.</h2>
       <Link to="/workspace" className="preview-open">Explore the workspace <ArrowUpRight size={18}/></Link>
       <div className="story-steps" role="tablist" aria-label="How Citely works" aria-orientation="vertical">
@@ -108,16 +124,15 @@ function Story({paused, onPause, step, setStep}) {
             <button role="tab" id={'step-' + key} data-key={key} aria-selected={i === step} aria-controls="story-panel" tabIndex={i === step ? 0 : -1}
               onClick={() => setStep(i)}
               onKeyDown={e => { const n = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0; if (n) { e.preventDefault(); const k = (i + n + tour.length) % tour.length; setStep(k); e.currentTarget.parentElement.parentElement.querySelectorAll('[role=tab]')[k].focus(); } }}>
-              <span className="step-no">0{i + 1}</span><span className="step-icon"><Icon size={18}/></span>{label}
+              <span className="step-no">0{i + 1}</span><span className="step-icon"><Icon size={20}/></span>{label}
             </button>
-            <div className="step-body"><h3>{title}</h3><p>{copy}</p><Link to={href}>{link} <ArrowRight size={18}/></Link></div>
+            <div className="step-body"><h3>{title}</h3><p>{copy}</p><Link to={href}>{link} <StepArrow size={18}/></Link></div>
           </div>; })}
       </div>
     </div>
-    <div className={'story-stage' + (paused ? ' is-paused' : '')} role="tabpanel" id="story-panel" aria-labelledby={'step-' + active.key}>
+    <div className="story-stage" role="tabpanel" id="story-panel" aria-labelledby={'step-' + active.key}>
       <div className="story-window">
-        <div className="window-bar"><i aria-hidden="true"/><i aria-hidden="true"/><i aria-hidden="true"/><span>Riverside Garden · {active.label}</span><em>0{step + 1} / 0{tour.length}</em>
-          <button type="button" className="story-pause" onClick={onPause} aria-label={paused ? 'Resume animations' : 'Pause animations'}>{paused ? <Play size={14}/> : <Pause size={14}/>}</button></div>
+        <div className="window-bar" aria-hidden="true"><i/><i/><i/><span>Riverside Garden · {active.label}</span></div>
         {tour.map(({key}, i) => { const Scene = scenes[key];
           return <div key={key} className={'story-scene' + (i === step ? ' is-active' : '')} data-scene={key} aria-hidden={i !== step}><Scene/></div>; })}
       </div>
@@ -160,7 +175,7 @@ function Journal() {
     <div className="journal-head"><h2 className="reveal-words">From the journal</h2>
       <div><button type="button" onClick={() => move(-1)} aria-label="Previous guides"><ChevronLeft/></button>
         <button type="button" onClick={() => move(1)} aria-label="Next guides"><ChevronRight/></button></div></div>
-    <div className="journal-track" ref={track}>
+    <div className="journal-track reveal" ref={track}>
       {journal.map(([slug, cover]) => { const a = articles.find(x => x.slug === slug);
         return <Link key={slug} to={'/blog/' + slug} className="spot" onPointerMove={spot}
           onPointerEnter={e => { const img = e.currentTarget.querySelector('img'); if (!matchMedia('(prefers-reduced-motion: reduce)').matches) img.src = asset('/tour/' + cover + '.gif'); }}
@@ -176,21 +191,23 @@ function Journal() {
 let introPlayed = false;
 
 export function NewLanding() {
-  const [paused, setPaused] = useState(false), [video, setVideo] = useState(false), [intro] = useState(() => !introPlayed);
+  const [video, setVideo] = useState(false), [intro] = useState(() => !introPlayed), [scrolled, setScrolled] = useState(false);
   const [reduced, setReduced] = useState(false), [step, setStep] = useState(0);
   const root = useRef(), motionApi = useRef(null);
   // While the story is pinned the scroll owns the step: a chosen step is scrolled to. Otherwise the choice sets it.
   const pickStep = i => { if (!motionApi.current?.goTo(i)) setStep(i); };
   useEffect(() => {
     introPlayed = true;
+    const away = () => setScrolled(scrollY > 900);
+    away(); addEventListener('scroll', away, {passive: true});
     setReduced(matchMedia('(prefers-reduced-motion: reduce)').matches);
     const run = new AbortController();
     import('./landingMotion').then(m => m.startLandingMotion(root.current, {introDelay: intro ? 1.05 : 0, onStep: setStep, signal: run.signal}))
       .then(api => { if (run.signal.aborted) api.stop(); else motionApi.current = api; })
       .catch(e => console.error('Landing motion could not start; the page stays still.', e));
-    return () => { run.abort(); motionApi.current?.stop(); motionApi.current = null; };
+    return () => { run.abort(); motionApi.current?.stop(); motionApi.current = null; removeEventListener('scroll', away); };
   }, []);
-  return <div ref={root} className={'launch' + (paused ? ' motion-paused' : '') + (intro ? ' with-intro' : '')} data-tone="plain" style={{'--paper':'url("'+asset('/branding/paper-field.svg')+'")',
+  return <div ref={root} className={'launch' + (intro ? ' with-intro' : '')} data-tone="plain" style={{'--paper':'url("'+asset('/branding/paper-field.svg')+'")',
     '--logo-light':'url("'+asset('/branding/citely-02-evidence-accent.svg')+'")','--logo-dark':'url("'+asset('/branding/citely-03-night.svg')+'")'}}>
     {intro && <div className="brand-intro" aria-hidden="true">
       <div className="intro-sun"/>
@@ -216,17 +233,12 @@ export function NewLanding() {
     </section>
     <div className="hero-stage">
       <div className="hero-glow" aria-hidden="true"><i/><i/><i/></div>
-      <Example paused={paused} onPause={()=>setPaused(!paused)}/>
-      <div className="hero-float" aria-hidden="true">
-        <small># riverside-team</small>
-        <p><b>Maya</b> <span>@Citely</span> can we afford the signs?</p>
-        <p><b>Citely</b> Yes: $310 is set aside. <em>Materials.xlsx · C12</em></p>
-      </div>
+      <Example/>
     </div>
     {video && <LaunchVideo onClose={()=>setVideo(false)}/>}
     <Proof/>
     <Statement text="Every answer points to the page, slide or cell it came from, so you can check it in one click."/>
-    <Story paused={paused} onPause={() => setPaused(!paused)} step={step} setStep={pickStep}/>
+    <Story step={step} setStep={pickStep}/>
     <UseWheel/>
     <Journal/>
     <section className="experience-faq" id="faq" data-tone="plain">
@@ -239,6 +251,6 @@ export function NewLanding() {
       <div className="last-actions"><Link to="/signin/?mode=signup" className="join">Sign up <ArrowRight/></Link><Link to="/signin" className="hero-signin">Sign in</Link></div>
       <span className="giant" aria-hidden="true"/>
     </section>
-    <a href="#" className="to-top" aria-label="Back to top"><ArrowUp/></a>
+    <a href="#" className="to-top" data-show={scrolled} aria-label="Back to top"><ArrowUp size={20}/></a>
   </div>;
 }

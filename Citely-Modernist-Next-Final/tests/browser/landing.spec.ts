@@ -1,26 +1,5 @@
 import {test, expect, type Browser} from '@playwright/test';
 
-const YOUTUBE = /^https:\/\/www\.youtube-nocookie\.com\/embed\/BUTkOkWEIuU\?/;
-
-test('the landing embeds no film: nothing plays or loads until "View the launch video" is chosen', async ({page}) => {
-  const external: string[] = [];
-  page.on('request', r => { if (/youtube|\.mp4/.test(r.url())) external.push(r.url()); });
-  await page.goto('');
-  await expect(page.locator('video, iframe')).toHaveCount(0);
-  await expect(page.getByText(/watch film/i)).toHaveCount(0);
-  await page.mouse.wheel(0, 6000);
-  await page.waitForTimeout(300);
-  expect(external).toEqual([]);
-
-  const open = page.getByRole('button', {name: 'View the launch video'});
-  await open.click();
-  const dialog = page.getByRole('dialog', {name: 'Citely launch video'});
-  await expect(dialog.locator('iframe')).toHaveAttribute('src', YOUTUBE);
-  await expect(dialog.locator('iframe')).toHaveAttribute('title', 'Citely launch video');
-  await page.keyboard.press('Escape');
-  await expect(dialog).toHaveCount(0);
-  await expect(open).toBeFocused();
-});
 
 test('the hero offers sign up and sign in, and nothing on the page asks for a demo', async ({page}) => {
   await page.goto('');
@@ -219,34 +198,6 @@ test('buttons are pills whose arrow moves on hover, and cards follow the pointer
   await expect.poll(() => card.evaluate(el => (el as HTMLElement).style.getPropertyValue('--mx'))).not.toBe('');
 });
 
-// Pen-test fixes, 2026-12-13.
-test('the hero Pause button can be clicked with a mouse: nothing covers it', async ({page}) => {
-  await page.goto('');
-  const toggle = page.locator('.hero-window .motion-toggle');
-  await toggle.scrollIntoViewIfNeeded();
-  const box = (await toggle.boundingBox())!;
-  const onTop = await page.evaluate(({x, y}) => !!document.elementFromPoint(x, y)?.closest('.motion-toggle'), {x: box.x + box.width / 2, y: box.y + box.height / 2});
-  expect(onTop).toBe(true);
-  await toggle.click();
-  await expect(toggle).toHaveAttribute('aria-label', 'Resume motion');
-});
-
-test('pausing motion also stops the dot field, and resuming starts it again', async ({browser, baseURL}) => {
-  const page = await motion(browser, baseURL);
-  await page.addInitScript(() => { (window as any).__draws = 0; const c = CanvasRenderingContext2D.prototype.clearRect;
-    CanvasRenderingContext2D.prototype.clearRect = function (...a: [number, number, number, number]) { if (this.canvas.classList.contains('dot-field')) (window as any).__draws++; return c.apply(this, a); }; });
-  await page.goto('');
-  await expect(page.locator('.brand-intro')).toBeHidden({timeout: 2500});
-  const draws = () => page.evaluate(() => (window as any).__draws as number);
-  await page.locator('.hero-window .motion-toggle').click();
-  await page.waitForTimeout(200);
-  const a = await draws(); await page.waitForTimeout(800);
-  expect(await draws()).toBe(a);
-  await page.locator('.hero-window .motion-toggle').click();
-  await expect.poll(draws).toBeGreaterThan(a);
-  await page.close();
-});
-
 test('a menu stays open while the pointer travels from its name down to its links', async ({page}) => {
   await page.goto('');
   await page.locator('.public-nav summary', {hasText: 'Product'}).hover();
@@ -279,5 +230,193 @@ for (const [width, height] of [[1440, 900], [1280, 800], [1100, 820], [1024, 768
       return [...scene.querySelectorAll('*')].map(el => el.getBoundingClientRect()).filter(r => r.width && (r.right > win.right + .5 || r.bottom > win.bottom + .5)).length;
     });
     expect(overflow, 'step ' + (i + 1)).toBe(0);
+  }
+});
+
+// Owner review, 2026-12-13.
+test('the launch film is a plain video from Citely: nothing loads until asked, no YouTube, no captions, no title', async ({page}) => {
+  const external: string[] = [];
+  page.on('request', r => { if (/youtube|ytimg|\.mp4/.test(r.url())) external.push(r.url()); });
+  await page.goto('');
+  await expect(page.locator('video, iframe')).toHaveCount(0);
+  await page.mouse.wheel(0, 6000); await page.waitForTimeout(300);
+  expect(external).toEqual([]);
+  const open = page.getByRole('button', {name: 'View the launch video'});
+  await open.click();
+  const video = page.getByRole('dialog', {name: 'Citely launch video'}).locator('video');
+  await expect(video).toHaveAttribute('src', /citely-launch-film\.mp4$/);
+  expect(await video.evaluate((v: HTMLVideoElement) => ({controls: v.controls, autoplay: v.autoplay, inline: v.playsInline, tracks: v.querySelectorAll('track').length})))
+    .toEqual({controls: true, autoplay: true, inline: true, tracks: 0});
+  expect(external.filter(u => /youtube|ytimg/.test(u))).toEqual([]);
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(open).toBeFocused();
+});
+
+test('the landing describes itself to search and answer engines: one h1, the film and the questions', async ({page}) => {
+  await page.goto('');
+  await expect(page.locator('h1')).toHaveCount(1);
+  const graphs = await page.locator('script[type="application/ld+json"]').allTextContents();
+  const types = graphs.join(' ');
+  for (const t of ['"VideoObject"', '"FAQPage"', '"Organization"', '"WebSite"']) expect(types).toContain(t);
+});
+
+test('guides describe themselves as articles to search and answer engines', async ({page}) => {
+  await page.goto('blog/calculations-in-chat/');
+  expect((await page.locator('script[type="application/ld+json"]').allTextContents()).join(' ')).toContain('"BlogPosting"');
+});
+
+test('no pause or play buttons and no step counters on the landing', async ({page}) => {
+  await page.goto('');
+  await expect(page.locator('.launch').getByRole('button', {name: /pause|resume/i})).toHaveCount(0);
+  await expect(page.locator('.launch').getByText(/0\d \/ 0\d/)).toHaveCount(0);
+});
+
+test('the hero shows the answer and its source, joined by a line from the citation to the slide; no stray chat card', async ({page}) => {
+  await page.goto('');
+  await expect(page.locator('.hero-float')).toHaveCount(0);
+  await expect(page.locator('.hero-window .cite-line path')).toHaveCount(1);
+});
+
+test('the first story scene is the library: workspaces to choose from and an upload', async ({page}) => {
+  await page.goto('');
+  const scene = page.locator('.story-scene[data-scene="library"]');
+  for (const name of ['Personal library', 'Personal workspace', 'Organization workspace']) await expect(scene).toContainText(name);
+  await expect(scene.locator('.sc-drop')).toHaveCount(1);
+});
+
+test('chat, highlights, calculations and team chat each sit beside the document they cite', async ({page}) => {
+  await page.goto('');
+  for (const key of ['citation', 'notes', 'calculations', 'team']) {
+    const scene = page.locator(`.story-scene[data-scene="${key}"]`);
+    await expect(scene.locator('.sc-side'), key).toHaveCount(1);
+    await expect(scene.locator('.sc-doc'), key).toHaveCount(1);
+  }
+});
+
+test('the invite scene: nothing overlaps the Invite button, and the confirmation is orange and white', async ({page}) => {
+  await page.goto('');
+  await page.getByRole('tab').nth(5).click();
+  const scene = page.locator('.story-scene[data-scene="organizations"]');
+  const invite = (await scene.locator('.sc-invite b').boundingBox())!, shared = (await scene.locator('.sc-shared').boundingBox())!;
+  expect(invite.x + invite.width <= shared.x || shared.x + shared.width <= invite.x || invite.y + invite.height <= shared.y || shared.y + shared.height <= invite.y).toBe(true);
+  const bg = await scene.locator('.sc-toast').evaluate(el => getComputedStyle(el).backgroundColor.match(/\d+/g)!.map(Number));
+  expect((0.2126 * bg[0] + 0.7152 * bg[1] + 0.0722 * bg[2]) / 255).toBeGreaterThan(0.35);
+});
+
+test('no empty band after the statement: the story starts right below it, with motion too', async ({browser, baseURL}) => {
+  const page = await motion(browser, baseURL);
+  await page.goto('');
+  await expect(page.locator('.brand-intro')).toBeHidden({timeout: 2500});
+  await page.locator('.statement').scrollIntoViewIfNeeded(); await page.waitForTimeout(600);
+  const gap = await page.evaluate(() => document.querySelector('.story-copy h2')!.getBoundingClientRect().top - document.querySelector('.statement p')!.getBoundingClientRect().bottom);
+  expect(gap).toBeLessThan(320);
+  await page.close();
+});
+
+test('the use-case wheel turns on its own and the section has no big empty space', async ({browser, baseURL}) => {
+  const page = await motion(browser, baseURL);
+  await page.goto('');
+  const wheel = page.locator('.use-wheel');
+  await wheel.scrollIntoViewIfNeeded();
+  const spin = () => wheel.evaluate(el => getComputedStyle(el).getPropertyValue('--spin'));
+  const a = await spin(); await page.waitForTimeout(700);
+  expect(await spin()).not.toBe(a);
+  const section = (await page.locator('.use-cases').boundingBox())!, w = (await wheel.boundingBox())!;
+  expect(section.height - w.height).toBeLessThan(200);
+  await page.close();
+});
+
+test('icons in the menus, the story and the wheel come from the Neat Icons duotone set', async ({page}) => {
+  await page.goto('');
+  for (const area of ['.public-nav nav', '.story-steps', '.use-wheel']) {
+    await expect(page.locator(area + ' svg.lucide'), area).toHaveCount(0);
+  }
+  await page.locator('.public-nav summary', {hasText: 'Solutions'}).click();
+  await expect(page.locator('.public-nav details[open] .nav-icon svg').first()).toBeVisible();
+});
+
+test('every journal card has real cover art, not a letter placeholder', async ({page}) => {
+  await page.goto('blog/');
+  const cards = page.locator('.article-card');
+  expect(await cards.count()).toBeGreaterThan(8);
+  await expect(page.locator('.article-art > span')).toHaveCount(0);
+  for (const art of await page.locator('.article-art').all()) await expect(art.locator('img, svg').first()).toBeVisible();
+});
+
+test('the questions are numbered, open smoothly, and line up in one column of even rows', async ({page}) => {
+  await page.goto('');
+  const items = page.locator('.experience-faq .faq-list details');
+  await expect(items).toHaveCount(5);
+  await expect(items.first().locator('.faq-no')).toHaveText('01');
+  const heights = await items.evaluateAll(list => list.map(d => Math.round(d.getBoundingClientRect().height)));
+  expect(Math.max(...heights) - Math.min(...heights)).toBeLessThanOrEqual(2);
+  await items.first().locator('summary').click();
+  await expect(items.first()).toHaveAttribute('open', '');
+  await expect(items.first().locator('p')).toBeVisible();
+});
+
+for (const width of [1440, 1024]) test(`the giant wordmark at the foot is centred, whole and clear of the buttons at ${width}px`, async ({page}) => {
+  await page.setViewportSize({width, height: 900});
+  await page.goto('');
+  const giant = page.locator('.last-word .giant');
+  await giant.scrollIntoViewIfNeeded();
+  const g = (await giant.boundingBox())!, s = (await page.locator('.last-word').boundingBox())!;
+  expect(Math.abs(g.x + g.width / 2 - width / 2)).toBeLessThanOrEqual(2);
+  expect(g.y + g.height).toBeLessThanOrEqual(s.y + s.height + 1);
+  const buttons = (await page.locator('.last-word .last-actions').boundingBox())!;
+  expect(g.y).toBeGreaterThanOrEqual(buttons.y + buttons.height + 16);
+});
+
+test('the back-to-top button hides at the top and appears after scrolling', async ({page}) => {
+  await page.goto('');
+  const top = page.locator('.to-top');
+  await expect(top).toBeHidden();
+  await page.mouse.wheel(0, 1600);
+  await expect(top).toBeVisible();
+  expect(await top.evaluate(el => getComputedStyle(el).position)).toBe('fixed');
+});
+
+test('every footer link reacts to hover, and the small print is readable', async ({page}) => {
+  await page.goto('');
+  const links = page.locator('.footer-top a:not(.logo)');
+  for (const link of (await links.all()).slice(0, 6)) {
+    await link.scrollIntoViewIfNeeded();
+    const before = await link.evaluate(el => getComputedStyle(el).color);
+    await link.hover();
+    await expect.poll(() => link.evaluate(el => getComputedStyle(el).color)).not.toBe(before);
+  }
+  for (const el of await page.locator('.footer-bottom > *').all()) expect(parseFloat(await el.evaluate(e => getComputedStyle(e).fontSize))).toBeGreaterThanOrEqual(15);
+});
+
+test('every page below the home page has a way back to Citely', async ({page}) => {
+  for (const route of ['how-it-works/', 'features/document-chat/', 'blog/', 'blog/calculations-in-chat/', 'faq/', 'documentation/', 'about/']) {
+    await page.goto(route);
+    await expect(page.getByRole('link', {name: 'Back to Citely'}), route).toHaveAttribute('href', /\/$/);
+  }
+});
+
+test('a guide has chapters that follow the reader, and a reading progress bar', async ({browser, baseURL}) => {
+  const page = await motion(browser, baseURL);
+  await page.goto('blog/calculations-in-chat/');
+  const chapters = page.locator('.article-layout aside a[href^="#section-"]');
+  await expect(chapters).toHaveCount(5);
+  await page.locator('#section-3').scrollIntoViewIfNeeded(); await page.waitForTimeout(500);
+  await expect(chapters.nth(3)).toHaveAttribute('aria-current', 'true');
+  expect(parseFloat(await page.locator('.read-progress').evaluate(el => getComputedStyle(el).transform.split(',')[0].replace('matrix(', '')))).toBeGreaterThan(.2);
+  await page.close();
+});
+
+test('the privacy index keeps each number on one line with its heading', async ({page}) => {
+  await page.setViewportSize({width: 1100, height: 900});
+  await page.goto('privacy/');
+  for (const n of await page.locator('.policy-index li span').all()) expect((await n.boundingBox())!.height).toBeLessThan(26);
+});
+
+test('drawn journal covers fill their card with no coloured frame around them', async ({page}) => {
+  await page.goto('blog/');
+  for (const art of await page.locator('.article-art:has(.art-cover)').all()) {
+    const [outer, inner] = await Promise.all([art.boundingBox(), art.locator('.art-cover').boundingBox()]);
+    expect(Math.round(outer!.width - inner!.width)).toBeLessThanOrEqual(2);
   }
 });

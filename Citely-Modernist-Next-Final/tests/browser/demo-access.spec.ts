@@ -46,17 +46,3 @@ test('public hero and signup share the document motif and a single main landmark
   expect(await page.locator('.auth-panel').evaluate(el=>getComputedStyle(el).backgroundImage)).toContain('branding/paper-field.svg');
 });
 
-test('readers can stop and resume the story animations from the story itself', async ({page})=>{
-  await page.emulateMedia({reducedMotion:'no-preference'});
-  await page.goto('');
-  const stage = page.locator('.story-stage');
-  await stage.scrollIntoViewIfNeeded();
-  const moving = () => stage.locator('.story-scene.is-active .a').first().evaluate(el => getComputedStyle(el).animationName);
-  await expect.poll(moving).toBe('sc-in');
-  const control = stage.getByRole('button',{name:'Pause animations'});
-  await expect(control).toBeInViewport({timeout:1000});
-  await control.click();
-  await expect.poll(moving).toBe('none');
-  await stage.getByRole('button',{name:'Resume animations'}).click();
-  await expect.poll(moving).toBe('sc-in');
-});

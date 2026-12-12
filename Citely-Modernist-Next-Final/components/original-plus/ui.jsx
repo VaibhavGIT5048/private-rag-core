@@ -109,11 +109,12 @@ export function Empty({ title, children }) {
 export function FAQ({ items }) {
   return (
     <div className="faq-list">
-      {items.map(([q, a]) => (
+      {items.map(([q, a], i) => (
         <details key={q}>
           <summary>
-            {q}
-            <ChevronDown size={18} />
+            <span className="faq-no">{String(i + 1).padStart(2, "0")}</span>
+            <span className="faq-q">{q}</span>
+            <span className="faq-toggle" aria-hidden="true" />
           </summary>
           <p>{a}</p>
         </details>

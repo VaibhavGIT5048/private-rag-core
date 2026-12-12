@@ -1,31 +1,31 @@
 import React, { useState, useEffect } from "react";
-import {
-  ArrowRight, ArrowUpRight, Search, BookOpen, ChevronDown, Menu, X, MessagesSquare,
-  FileText, Users, UserRound, Building2, Highlighter, Library, CircleHelp, Route, Calculator, GraduationCap,
-} from "lucide-react";
+import {ArrowRight, ArrowUpRight, Search, BookOpen, Menu, X} from "lucide-react";
+import {ChevronDown as NavChevron, ArrowUpRight as NavArrow} from "@neaticons/react/rounded-stroke";
 import {asset} from "@/lib/config";
 import { ThemeButton } from "../Shell";
 import { Link, Logo, Badge, FAQ } from "./ui";
 import { faqs, articles, docTopics, docContent } from "./data.mjs";
 import {NewLanding, PosterGallery, ProductImage} from "./Experience";
 import {suppliedPages, sourceDocDetails} from "./supplied.mjs";
+import {HowItWorksIcon, ChatIcon, CitationIcon, CalculationIcon, PersonIcon, TeamIcon, OrganizationIcon, StudentIcon, DocsIcon, GuideIcon, QuestionIcon,
+  VerifiedIcon, SearchIcon, LibraryIcon, NotesIcon} from "./icons";
 const groups = {
   Product: {feature: ["citation", "Every answer, cited", "/how-it-works"], links: [
-    [Route, "How it works", "/how-it-works", "Follow a file from upload to answer"],
-    [MessagesSquare, "Document chat", "/features/document-chat", "Ask across your project files"],
-    [Highlighter, "Source citations", "/features/source-citations", "Open the passage behind a claim"],
-    [Calculator, "Calculations", "/blog/calculations-in-chat", "Math on cited figures, never guessed"],
+    [HowItWorksIcon, "How it works", "/how-it-works", "Follow a file from upload to answer"],
+    [ChatIcon, "Document chat", "/features/document-chat", "Ask across your project files"],
+    [CitationIcon, "Source citations", "/features/source-citations", "Open the passage behind a claim"],
+    [CalculationIcon, "Calculations", "/blog/calculations-in-chat", "Math on cited figures, never guessed"],
   ]},
   Solutions: {feature: ["organizations", "Bring your team in", "/blog/organizations"], links: [
-    [UserRound, "Personal workspace", "/blog/personal-workspace", "Keep your own research organized"],
-    [Users, "Team chat", "/blog/team-chat", "Ask @Citely in a shared chat"],
-    [Building2, "Organizations", "/blog/organizations", "One shared library, clear roles"],
-    [GraduationCap, "Students and research", "/blog/build-a-research-library", "Readings and notes you can retrace"],
+    [PersonIcon, "Personal workspace", "/blog/personal-workspace", "Keep your own research organized"],
+    [TeamIcon, "Team chat", "/blog/team-chat", "Ask @Citely in a shared chat"],
+    [OrganizationIcon, "Organizations", "/blog/organizations", "One shared library, clear roles"],
+    [StudentIcon, "Students and research", "/blog/build-a-research-library", "Readings and notes you can retrace"],
   ]},
   Resources: {feature: ["notes", "From a highlight to a note", "/blog/highlights-and-notes"], links: [
-    [Library, "Documentation", "/documentation", "Get started with Citely"],
-    [BookOpen, "Guides", "/blog/?category=Guides", "Learn from worked examples"],
-    [CircleHelp, "FAQs", "/faq", "Find answers to common questions"],
+    [DocsIcon, "Documentation", "/documentation", "Get started with Citely"],
+    [GuideIcon, "Guides", "/blog/?category=Guides", "Learn from worked examples"],
+    [QuestionIcon, "FAQs", "/faq", "Find answers to common questions"],
   ]},
 };
 
@@ -59,12 +59,12 @@ export function PublicNav() {
         {Object.entries(groups).map(([label, {feature: [cover, caption, featureHref], links}]) =>
           <details name="navigation" key={label} onPointerEnter={e => hover(e, true)} onPointerLeave={e => hover(e, false)}
             onClick={e => { if (e.nativeEvent.pointerType === "mouse" && e.target.closest("summary") && e.currentTarget.open) e.preventDefault(); }}>
-            <summary>{label}<ChevronDown size={17}/></summary>
+            <summary>{label}<NavChevron size={17}/></summary>
             <div className="nav-panel">
               <div className="nav-links">{links.map(([Icon, text, path, description]) =>
                 <Link key={path} to={path}><span className="nav-icon"><Icon size={22}/></span><span>{text}<small>{description}</small></span></Link>
               )}</div>
-              <Link to={featureHref} className="nav-feature"><img src={asset("/tour/"+cover+".webp")} alt="" loading="lazy" width="960" height="630"/><span>{caption}<ArrowUpRight size={17}/></span></Link>
+              <Link to={featureHref} className="nav-feature"><img src={asset("/tour/"+cover+".webp")} alt="" loading="lazy" width="960" height="630"/><span>{caption}<NavArrow size={17}/></span></Link>
             </div>
           </details>
         )}
@@ -145,13 +145,14 @@ const covers = {
   "how-citely-works":"citation", "team-chat":"team", organizations:"organizations", "personal-workspace":"library",
   "document-chat-source-citations":"citation", "calculations-in-chat":"calculations", "highlights-and-notes":"notes",
 };
+const categoryArt = {"Research practice": VerifiedIcon, Explainers: SearchIcon, Workflow: LibraryIcon, Guides: NotesIcon};
 export function ArticleCard({ article: a, index = 0 }) {
-  const cover = covers[a.slug];
+  const cover = covers[a.slug], Art = categoryArt[a.category] || GuideIcon;
   return (
     <Link to={"/blog/" + a.slug} className="article-card">
       <div className={"article-art art-" + (index % 3)}>
         {cover ? <img loading="lazy" src={asset("/tour/"+cover+".webp")} alt=""/> :
-          <span>{index % 3 === 0 ? "[1]" : index % 3 === 1 ? "Q → A" : "Aa"}</span>}
+          <div className="art-cover" style={{"--paper": `url("${asset("/branding/paper-field.svg")}")`}}><i><Art size={56}/></i><small>{a.category}</small></div>}
       </div>
       <div className="row between small muted">
         <span>{a.category}</span>
@@ -234,8 +235,24 @@ export function Blog() {
 }
 export function Article({ slug }) {
   const a = articles.find((x) => x.slug === slug) || articles[0];
+  const [current, setCurrent] = useState(0), [progress, setProgress] = useState(0);
+  useEffect(() => {
+    const sections = [...document.querySelectorAll(".article-layout article section[id^='section-']")];
+    const rise = new IntersectionObserver(entries => entries.forEach(e => { if (e.isIntersecting) { e.target.classList.add("is-in"); rise.unobserve(e.target); } }), {rootMargin: "0px 0px -10% 0px"});
+    sections.forEach(el => rise.observe(el));
+    // The current chapter is the last one whose heading has passed the middle of the screen; progress is how far down the page is.
+    const read = () => {
+      const h = document.documentElement.scrollHeight - innerHeight;
+      setProgress(h > 0 ? Math.min(1, scrollY / h) : 0);
+      const passed = sections.filter(el => el.getBoundingClientRect().top < innerHeight * .5);
+      setCurrent(passed.length ? Number(passed.at(-1).id.split("-")[1]) : 0);
+    };
+    read(); addEventListener("scroll", read, {passive: true});
+    return () => { rise.disconnect(); removeEventListener("scroll", read); };
+  }, [slug]);
   return (
     <>
+      <div className="read-progress" aria-hidden="true" style={{transform: `scaleX(${progress})`}}/>
       <main className="article-layout">
         <aside>
           <Link to="/blog">← All articles</Link>
@@ -243,7 +260,9 @@ export function Article({ slug }) {
           {a.sections.map(([t], i) => (
             <a
               key={t}
+              className="chapter-link"
               href={"#section-" + i}
+              aria-current={current === i ? "true" : undefined}
               onClick={(e) => {
                 e.preventDefault();
                 document
@@ -251,7 +270,7 @@ export function Article({ slug }) {
                   ?.scrollIntoView({ behavior: "smooth" });
               }}
             >
-              {t}
+              <span>{String(i + 1).padStart(2, "0")}</span>{t}
             </a>
           ))}
         </aside>

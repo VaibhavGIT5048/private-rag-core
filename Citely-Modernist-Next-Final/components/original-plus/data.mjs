@@ -661,5 +661,5 @@ export const useCases = [
   {icon:'ShieldCheck', label:'Fact-checking', copy:'Treat an answer as a lead and the source as the test.', href:'/blog/verify-ai-answers'},
 ];
 
-// The launch film is on YouTube. Privacy-enhanced mode, and only loaded when the visitor opens it.
-export const launchVideo = 'https://www.youtube-nocookie.com/embed/BUTkOkWEIuU?autoplay=1&rel=0&modestbranding=1';
+// The launch film, served by this site (H.264, fast start, about 3.6 MB). Nothing is fetched until the visitor opens it.
+export const launchVideo = {src: '/citely-launch-film.mp4', poster: '/citely-launch-film-poster.jpg'};
