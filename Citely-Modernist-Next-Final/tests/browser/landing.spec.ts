@@ -218,3 +218,66 @@ test('buttons are pills whose arrow moves on hover, and cards follow the pointer
   await page.mouse.move(box.x + 30, box.y + 40);
   await expect.poll(() => card.evaluate(el => (el as HTMLElement).style.getPropertyValue('--mx'))).not.toBe('');
 });
+
+// Pen-test fixes, 2026-12-13.
+test('the hero Pause button can be clicked with a mouse: nothing covers it', async ({page}) => {
+  await page.goto('');
+  const toggle = page.locator('.hero-window .motion-toggle');
+  await toggle.scrollIntoViewIfNeeded();
+  const box = (await toggle.boundingBox())!;
+  const onTop = await page.evaluate(({x, y}) => !!document.elementFromPoint(x, y)?.closest('.motion-toggle'), {x: box.x + box.width / 2, y: box.y + box.height / 2});
+  expect(onTop).toBe(true);
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-label', 'Resume motion');
+});
+
+test('pausing motion also stops the dot field, and resuming starts it again', async ({browser, baseURL}) => {
+  const page = await motion(browser, baseURL);
+  await page.addInitScript(() => { (window as any).__draws = 0; const c = CanvasRenderingContext2D.prototype.clearRect;
+    CanvasRenderingContext2D.prototype.clearRect = function (...a: [number, number, number, number]) { if (this.canvas.classList.contains('dot-field')) (window as any).__draws++; return c.apply(this, a); }; });
+  await page.goto('');
+  await expect(page.locator('.brand-intro')).toBeHidden({timeout: 2500});
+  const draws = () => page.evaluate(() => (window as any).__draws as number);
+  await page.locator('.hero-window .motion-toggle').click();
+  await page.waitForTimeout(200);
+  const a = await draws(); await page.waitForTimeout(800);
+  expect(await draws()).toBe(a);
+  await page.locator('.hero-window .motion-toggle').click();
+  await expect.poll(draws).toBeGreaterThan(a);
+  await page.close();
+});
+
+test('a menu stays open while the pointer travels from its name down to its links', async ({page}) => {
+  await page.goto('');
+  await page.locator('.public-nav summary', {hasText: 'Product'}).hover();
+  const link = (await page.locator('.public-nav details[open] .nav-links a').first().boundingBox())!;
+  await page.mouse.move(link.x + 40, link.y + link.height / 2, {steps: 15});
+  await expect(page.locator('.public-nav details[open]')).toHaveCount(1);
+});
+
+test('when the story is pinned, choosing a step scrolls to it, so the scroll and the scene always agree', async ({browser, baseURL}) => {
+  const page = await motion(browser, baseURL);
+  await page.goto('');
+  await expect(page.locator('.brand-intro')).toBeHidden({timeout: 2500});
+  await page.locator('.story').scrollIntoViewIfNeeded();
+  await page.getByRole('tab').nth(3).click();
+  const selected = () => page.locator('[role=tab][aria-selected=true]').getAttribute('data-key');
+  await expect.poll(selected).toBe('calculations');
+  await page.waitForTimeout(1200);                                       // the scroll settles
+  await page.mouse.wheel(0, 120); await page.waitForTimeout(600);
+  expect(await selected()).toBe('calculations');
+  await page.close();
+});
+
+for (const [width, height] of [[1440, 900], [1280, 800], [1100, 820], [1024, 768]]) test(`every story scene fits inside its window at ${width}x${height}`, async ({page}) => {
+  await page.setViewportSize({width, height});
+  await page.goto('');
+  for (let i = 0; i < 6; i++) {
+    await page.getByRole('tab').nth(i).click();
+    const overflow = await page.locator('.story-scene.is-active').evaluate(scene => {
+      const win = scene.closest('.story-window')!.getBoundingClientRect();
+      return [...scene.querySelectorAll('*')].map(el => el.getBoundingClientRect()).filter(r => r.width && (r.right > win.right + .5 || r.bottom > win.bottom + .5)).length;
+    });
+    expect(overflow, 'step ' + (i + 1)).toBe(0);
+  }
+});

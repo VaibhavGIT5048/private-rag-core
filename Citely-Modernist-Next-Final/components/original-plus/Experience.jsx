@@ -178,16 +178,17 @@ let introPlayed = false;
 export function NewLanding() {
   const [paused, setPaused] = useState(false), [video, setVideo] = useState(false), [intro] = useState(() => !introPlayed);
   const [reduced, setReduced] = useState(false), [step, setStep] = useState(0);
-  const root = useRef();
+  const root = useRef(), motionApi = useRef(null);
+  // While the story is pinned the scroll owns the step: a chosen step is scrolled to. Otherwise the choice sets it.
+  const pickStep = i => { if (!motionApi.current?.goTo(i)) setStep(i); };
   useEffect(() => {
     introPlayed = true;
     setReduced(matchMedia('(prefers-reduced-motion: reduce)').matches);
-    let stop = () => {};
     const run = new AbortController();
     import('./landingMotion').then(m => m.startLandingMotion(root.current, {introDelay: intro ? 1.05 : 0, onStep: setStep, signal: run.signal}))
-      .then(s => { if (run.signal.aborted) s(); else stop = s; })
+      .then(api => { if (run.signal.aborted) api.stop(); else motionApi.current = api; })
       .catch(e => console.error('Landing motion could not start; the page stays still.', e));
-    return () => { run.abort(); stop(); };
+    return () => { run.abort(); motionApi.current?.stop(); motionApi.current = null; };
   }, []);
   return <div ref={root} className={'launch' + (paused ? ' motion-paused' : '') + (intro ? ' with-intro' : '')} data-tone="plain" style={{'--paper':'url("'+asset('/branding/paper-field.svg')+'")',
     '--logo-light':'url("'+asset('/branding/citely-02-evidence-accent.svg')+'")','--logo-dark':'url("'+asset('/branding/citely-03-night.svg')+'")'}}>
@@ -225,7 +226,7 @@ export function NewLanding() {
     {video && <LaunchVideo onClose={()=>setVideo(false)}/>}
     <Proof/>
     <Statement text="Every answer points to the page, slide or cell it came from, so you can check it in one click."/>
-    <Story paused={paused} onPause={() => setPaused(!paused)} step={step} setStep={setStep}/>
+    <Story paused={paused} onPause={() => setPaused(!paused)} step={step} setStep={pickStep}/>
     <UseWheel/>
     <Journal/>
     <section className="experience-faq" id="faq" data-tone="plain">
