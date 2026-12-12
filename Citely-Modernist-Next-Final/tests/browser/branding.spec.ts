@@ -6,7 +6,6 @@ for (const width of [1440, 390]) for (const theme of ['light', 'dark']) {
   test(`Source Point assets on ${theme} surfaces at ${width}px`, async ({page, baseURL}) => {
     await page.setViewportSize({width,height:1000});
     await page.addInitScript(value => localStorage.setItem('citely-modernist-mode', value), theme);
-    await page.emulateMedia({colorScheme: theme as 'light' | 'dark'});   // public pages follow the device, the app keeps the stored choice
     const errors: string[] = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.route('**/*', route => new URL(route.request().url()).origin === new URL(baseURL!).origin ? route.continue() : route.abort());

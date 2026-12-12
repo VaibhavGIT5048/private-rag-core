@@ -4,6 +4,7 @@ import {
   FileText, Users, UserRound, Building2, Highlighter, Library, CircleHelp, Route, Calculator, GraduationCap,
 } from "lucide-react";
 import {asset} from "@/lib/config";
+import { ThemeButton } from "../Shell";
 import { Link, Logo, Badge, FAQ } from "./ui";
 import { faqs, articles, docTopics, docContent } from "./data.mjs";
 import {NewLanding, PosterGallery, ProductImage} from "./Experience";
@@ -60,6 +61,7 @@ export function PublicNav() {
         )}
         <Link to="/blog">Journal</Link>
       </nav>
+      <ThemeButton />
       <Link to="/signin" className="nav-signin">Sign in</Link>
       <Link to="/signin/?mode=signup" className="join">Sign up <ArrowUpRight size={19}/></Link>
       <button className="mobile-menu" onClick={() => setOpen(!open)} aria-label="Toggle navigation" aria-expanded={open}>

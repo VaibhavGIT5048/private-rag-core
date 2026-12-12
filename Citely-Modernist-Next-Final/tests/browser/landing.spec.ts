@@ -94,16 +94,13 @@ test('menu icons sit in tiles big enough to see', async ({page}) => {
   await expect(page.locator('.public-nav details[open]')).toContainText('Organizations');
 });
 
-test('public pages follow the device theme, whatever the app stored, and offer no switch', async ({page}) => {
-  await page.addInitScript(() => localStorage.setItem('citely-modernist-mode', 'dark'));
+test('public pages have the theme switch back, and the choice is remembered', async ({page}) => {
   await page.emulateMedia({colorScheme: 'light'});
-  for (const route of ['', 'signin/', 'blog/']) {
-    await page.goto(route);
-    await expect(page.locator('html'), route).toHaveAttribute('data-theme', 'light');
-  }
-  await expect(page.locator('.mode-switch')).toHaveCount(0);
-  await page.emulateMedia({colorScheme: 'dark'});
   await page.goto('');
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  await page.locator('.public-nav .mode-switch').click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await page.goto('blog/');
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
 });
 

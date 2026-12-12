@@ -14,12 +14,8 @@ export const metadata: Metadata = {
 // The admin site talks to each environment's API from its first moment:
 // connect to them (DNS, TCP, TLS) while the page's scripts are still loading.
 const ADMIN_SITE = process.env.NEXT_PUBLIC_ADMIN_SITE === 'true';
-// The app's pages keep the theme chosen in Settings. Public pages (the landing page, the journal, sign-in) have no
-// switch: they follow the device, live (owner, 2026-12-12).
 const themeScript =
-  "try{var r=document.documentElement,q=matchMedia('(prefers-color-scheme: dark)'),app=/\\/(home|workbench|review|complete-signup|reset-password|forgot-password|auth|admin)(\\/|$)/.test(location.pathname);" +
-  "r.dataset.theme=(app&&localStorage.getItem('citely-modernist-mode'))||(q.matches?'dark':'light');" +
-  "if(!app)q.addEventListener('change',function(e){r.dataset.theme=e.matches?'dark':'light'})}catch(e){document.documentElement.dataset.theme='light'}";
+  "try{document.documentElement.dataset.theme=localStorage.getItem('citely-modernist-mode')||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')}catch(e){document.documentElement.dataset.theme='light'}";
 export default function Layout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en" data-theme="light" suppressHydrationWarning>

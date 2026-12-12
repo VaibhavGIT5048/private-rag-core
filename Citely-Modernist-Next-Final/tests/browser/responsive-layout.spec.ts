@@ -4,7 +4,7 @@ import {mkdir,writeFile} from 'node:fs/promises';
 for(const width of [320,390,768,1024,1366,1440,1920,2560]) for(const theme of ['light','dark']) {
  test(`public layouts fit at 100% zoom: ${width}px ${theme}`,async({page,baseURL})=>{
   await page.setViewportSize({width,height:width===1366?768:900});
-  await page.emulateMedia({colorScheme:theme as 'light'|'dark'});   // public pages follow the device
+  await page.addInitScript(theme=>localStorage.setItem('citely-modernist-mode',theme),theme);
   const results=[];
   for(const route of ['', 'how-it-works/','features/document-chat/','features/source-citations/','about/','privacy/','signin/','blog/','blog/verify-ai-answers/','documentation/','faq/']) {
    await page.goto(new URL(route,baseURL!).href);
