@@ -1,8 +1,8 @@
 import {asset} from "@/lib/config";
 import React, {useEffect, useState, useRef} from 'react';
-import {ArrowUpRight, ArrowRight, Play, Pause, ChevronLeft, ChevronRight, FileText, FolderOpen, Presentation, MessageCircle, Highlighter, Users, ArrowUp, MessagesSquare, FileType2, FileSpreadsheet, FileChartColumn} from "lucide-react";
+import {ArrowUpRight, ArrowRight, Play, Pause, ChevronLeft, ChevronRight, FileText, FolderOpen, Presentation, MessageCircle, Highlighter, Users, ArrowUp, FileType2, FileSpreadsheet, FileChartColumn, Calculator, Building2, UserRound, GraduationCap, ShieldCheck, Sparkles} from "lucide-react";
 import {Link, Modal, FAQ} from './ui';
-import {faqs} from './data.mjs';
+import {faqs, tour, useCases, launchVideo} from './data.mjs';
 export const original=asset('/original/assets/');
 export const posters=[
  ['D1-Intro','Your documents. Answers you can trace.',1,'Introduction'],
@@ -23,37 +23,6 @@ export function PosterGallery({compact=false,day:fixedDay}){
   <div className="poster-wall">{list.map(p=><button className="poster-piece" key={p.id} onClick={()=>setSelected(p)}><img src={p.src} alt={p.title+' — original Citely Day '+p.day+' '+p.step+' poster'} width="1080" height="1350" loading="lazy"/><span><small>DAY {p.day} / {p.step}</small><ArrowUpRight size={18}/></span><strong>{p.title}</strong></button>)}</div>
   {selected&&<Modal title={'Day '+selected.day+' · '+selected.step} onClose={()=>setSelected(null)} wide><div className="poster-lightbox"><img src={selected.src} alt={selected.title}/><div><h2>{selected.title}</h2><p>Original artwork from Citely’s Building in Public series.</p><div className="row"><button className="button" onClick={()=>move(-1)} aria-label="Previous poster"><ChevronLeft/></button><button className="button" onClick={()=>move(1)} aria-label="Next poster"><ChevronRight/></button></div><a href={selected.src} download className="button primary">Download original <ArrowUpRight size={16}/></a></div></div></Modal>}
  </section>
-}
-
-const filmUrl = process.env.NEXT_PUBLIC_FILM_URL || asset('/citely-product-demo.mp4');
-
-function Film() {
-  const ref = useRef();
-  const [error, setError] = useState(false), [playing, setPlaying] = useState(false);
-  useEffect(() => {
-    // A metadata request can fail before React attaches the error listener.
-    if (ref.current?.error) setError(true);
-  }, []);
-  return <section id="film" className="launch-film reveal">
-    <h2>Citely in 90 seconds</h2>
-    <div className="film-screen">
-      <video ref={ref} src={filmUrl} onPlay={()=>setPlaying(true)} onLoadedMetadata={()=>setError(false)} onPause={()=>setPlaying(false)}
-        controls playsInline preload="metadata" poster={asset("/original/citely-demo-poster.jpg")}
-        aria-label="Citely product tour" onError={()=>setError(true)} crossOrigin="anonymous">
-        <track kind="captions" src={asset("/original/citely-captions.vtt")} srcLang="en" label="English" default/>
-      </video>
-      {error && <p>Playback failed. <a href={filmUrl}>Open the film</a></p>}
-    </div>
-    <div className="film-meta">
-      <button onClick={()=>playing ? ref.current.pause() : ref.current.play().catch(()=>setError(true))}>
-        {playing ? <Pause/> : <Play/>}{playing ? "Pause film" : "Play film"}
-      </button>
-      <details className="film-transcript">
-        <summary>Read the visual description</summary>
-        <p>Three versions of a document drift past. In Citely, a reader gathers project files and asks for the Riverside budget. The answer links $2,050 to a slide. The reader opens citations in slides, a PDF, a spreadsheet and a Word file, then highlights volunteer hours and saves a note. A team checks costs together in chat.</p>
-      </details>
-    </div>
-  </section>;
 }
 
 function Example({paused, onPause}) {
@@ -81,84 +50,122 @@ function Example({paused, onPause}) {
   </section>;
 }
 
-const tour = [
-  [FolderOpen, 'library', 'Personal workspace', 'One folder for the whole project.', 'Put the garden proposal, budget, and kickoff slides in one folder. Ask across all three or pick a single file.', '/blog/personal-workspace', 'Organize your workspace', 'Three files finish uploading to a personal project folder.'],
-  [MessageCircle, 'citation', 'Document chat', 'How many rain barrels?', 'Citely says six. Open the citation to check the exact wording on page three of the garden proposal.', '/features/document-chat', 'Explore document chat', 'A citation opens the highlighted sentence on page three of the proposal.'],
-  [Highlighter, 'notes', 'Highlights and notes', 'From a highlight to a note.', 'Twelve volunteers, four hours each. Highlight the commitment and save your estimate of 48 hours a month beside the proposal.', '/features/source-citations', 'See how citations work', 'Four hours per volunteer becomes a note about 48 hours a month.'],
-  [Users, 'team', 'Team chat', 'Can we afford the signs?', 'Ask @Citely in team chat. Your teammates can open cell C12 and see the $310 budget before they ask for a quote.', '/blog/team-chat', 'Read the team chat guide', 'Ari checks the $310 allowance for signs in cell C12 and offers to get a quote.'],
-];
+// The Citely mark (public/branding/citely-02-evidence-accent.svg), drawn by the landing page's intro.
+const MARK = 'M208 32H108A76 76 0 0 0 32 108V148A76 76 0 0 0 108 224H208V188H112A44 44 0 0 1 68 144V112A44 44 0 0 1 112 68H208Z';
+export const icons = {FolderOpen, MessageCircle, Highlighter, Calculator, Users, Building2, UserRound, GraduationCap, ShieldCheck};
+
+/** The launch film, from YouTube, only once the visitor asks for it. */
+function LaunchVideo({onClose}) {
+  return <Modal title="Citely launch video" onClose={onClose} wide>
+    <div className="launch-video">
+      <iframe src={launchVideo} title="Citely launch video" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowFullScreen referrerPolicy="strict-origin-when-cross-origin"/>
+    </div>
+    <p className="launch-video-note">Plays from YouTube in privacy-enhanced mode.</p>
+  </Modal>;
+}
+
+/** Words that light up one by one as the reader scrolls past (CSS scroll timeline; plain text without it). */
+function Statement({text}) {
+  const words = text.split(' ');
+  return <section className="statement" aria-label={text}>
+    <p aria-hidden="true">{words.map((w, i) => <span key={i} style={{'--i': i, '--n': words.length}}>{w} </span>)}</p>
+  </section>;
+}
+
+function UseWheel() {
+  return <section className="use-cases" id="use-cases">
+    <div className="use-copy">
+      <span className="section-kicker"><Sparkles size={18}/> Made for how you work</span>
+      <h2>One workspace.<br/>Every kind of question.</h2>
+      <p>On your own, in a team chat or across an organization: the same answers, traced to the same sources.</p>
+    </div>
+    <div className="use-wheel">
+      <div className="wheel-ring">
+        {useCases.map(({icon, label, href}, i) => { const Icon = icons[icon];
+          return <Link key={label} to={href} className="spoke" style={{'--i': i}}><span className="spoke-icon"><Icon size={26}/></span><strong>{label}</strong></Link>; })}
+      </div>
+      <div className="wheel-core" aria-hidden="true">
+        {useCases.map(({label, copy}) => <p key={label} className="core-copy"><strong>{label}</strong>{copy}</p>)}
+      </div>
+    </div>
+  </section>;
+}
+
+const journal = [['how-citely-works', 'citation', 'How Citely finds an answer'], ['calculations-in-chat', 'calculations', 'Ask Citely to do the math'], ['organizations', 'organizations', 'Set up an organization']];
 
 export function NewLanding() {
-  const [paused, setPaused] = useState(false);
-  return <div className={'launch'+(paused ? ' motion-paused' : '')} style={{'--dusk':'url("'+asset('/tour/dusk.webp')+'")'}}>
+  const [paused, setPaused] = useState(false), [video, setVideo] = useState(false);
+  const pauseButton = <button onClick={()=>setPaused(!paused)} aria-label={paused ? 'Resume animations' : 'Pause animations'}>{paused ? <Play size={17}/> : <Pause size={17}/>}</button>;
+  return <div className={'launch'+(paused ? ' motion-paused' : '')} style={{'--paper':'url("'+asset('/branding/paper-field.svg')+'")',
+    '--logo-light':'url("'+asset('/branding/citely-02-evidence-accent.svg')+'")','--logo-dark':'url("'+asset('/branding/citely-03-night.svg')+'")'}}>
     <div className="brand-intro" aria-hidden="true">
-      <img src={asset('/branding/citely-03-night.svg')} alt=""/>
+      <div className="intro-sheets"><i/><i/><i/></div>
+      <div className="intro-logo">
+        <svg viewBox="0 0 256 256" className="intro-mark"><path className="intro-c" d={MARK} pathLength="1"/><rect className="intro-dot" x="172" y="108" width="48" height="40"/></svg>
+        <span className="intro-word"/>
+      </div>
+      <div className="intro-foot"><span>Grounded answers, cited.</span><span className="intro-count"/></div>
+      <div className="intro-bar"/>
     </div>
     <section className="original-hero" id="product">
       <div className="hero-copy">
-        <Link className="original-topline" to="/blog/team-chat"><MessagesSquare size={20}/> Introducing team chat <ArrowRight size={16}/></Link>
-        <h1><span>Chat with your</span> <span>documents.</span></h1>
-        <p>Ask a question across your files. Follow the citation to the original passage, slide, or spreadsheet cell.</p>
+        <Link className="original-topline" to="/blog/calculations-in-chat"><span className="pill">New</span> Calculations with every figure cited <ArrowRight size={16}/></Link>
+        <h1 aria-label="Chat with your documents.">{['Chat','with','your','documents.'].map((w, i) => <span key={w} className="word" style={{'--i': i}} aria-hidden="true"><span>{w}</span></span>)}</h1>
+        <p>Ask a question across your files. Follow the citation to the original passage, slide or spreadsheet cell.</p>
         <div className="hero-actions">
           <Link to="/signin/?mode=signup" className="join">Sign up <ArrowRight size={20}/></Link>
-          <a href="#film"><Play size={16} fill="currentColor"/> Watch film <span>1:30</span></a>
+          <Link to="/signin" className="hero-signin">Sign in</Link>
         </div>
+        <button type="button" className="video-link" onClick={()=>setVideo(true)}><span><Play size={14} fill="currentColor"/></span>View the launch video</button>
       </div>
-      <Example paused={paused} onPause={()=>setPaused(!paused)}/>
     </section>
-    <div className="formats" aria-label="Supported document types">
-      {[[FileText,'PDF'],[FileType2,'Word'],[FileSpreadsheet,'Excel'],[FileChartColumn,'PowerPoint']].map(([Icon,name])=>
-        <span key={name}><Icon size={28}/>{name}</span>)}
-    </div>
+    <div className="hero-stage"><Example paused={paused} onPause={()=>setPaused(!paused)}/></div>
+    {video && <LaunchVideo onClose={()=>setVideo(false)}/>}
+    <section className="formats" aria-label="Supported document types">
+      <h2>Reads the files you already have</h2>
+      <div>{[[FileText,'PDF','Pages and passages'],[FileType2,'Word','Paragraphs'],[FileSpreadsheet,'Excel','Sheets and cells'],[FileChartColumn,'PowerPoint','Slides and text']].map(([Icon,name,where])=>
+        <span key={name}><i><Icon size={30}/></i><b>{name}</b><small>{where}</small></span>)}</div>
+    </section>
+    <Statement text="Every answer points to the page, slide or cell it came from, so you can check it in one click."/>
     <div id="workflow" className="workflow">
       <div className="tour-heading"><h2>How Citely works</h2>
         <Link to="/workspace" className="preview-open">Explore the workspace <ArrowUpRight size={20}/></Link>
       </div>
       <div className="project-story">
-      {tour.map(([Icon, key, label, title, copy, href, link, alt],i) =>
-        <section key={key} id={key} className="tour-row">
+      {tour.map(({key, icon, label, title, copy, href, link, alt}, i) => { const Icon = icons[icon];
+        return <section key={key} id={key} className="tour-row">
           <div className="chapter">
-            <span><Icon/> {label}</span>
+            <span><i><Icon size={22}/></i> {label}</span>
             <h3>{title}</h3><p>{copy}</p>
             <Link to={href}>{link} <ArrowRight size={20}/></Link>
           </div>
           <div className="tour-stage">
-            <picture className="tour-loop">
-              {!paused && <source media="(prefers-reduced-motion: no-preference)" srcSet={asset('/tour/'+key+'.gif')}/>}
-              <img loading="lazy" src={asset('/tour/'+key+'.webp')} alt={alt} width="960" height="630"/>
-            </picture>
-            <div className="folio">
-              Riverside Garden <i/> 0{i+1} / 04
-              <button onClick={()=>setPaused(!paused)} aria-label={paused ? 'Resume animations' : 'Pause animations'}>
-                {paused ? <Play size={17}/> : <Pause size={17}/>}
-              </button>
+            <div className="tour-window">
+              <div className="window-bar" aria-hidden="true"><i/><i/><i/><span>Riverside Garden · {label}</span></div>
+              <picture className="tour-loop">
+                {!paused && <source media="(prefers-reduced-motion: no-preference)" srcSet={asset('/tour/'+key+'.gif')}/>}
+                <img loading="lazy" src={asset('/tour/'+key+'.webp')} alt={alt} width="960" height="630"/>
+              </picture>
             </div>
+            <div className="folio">0{i+1} / 0{tour.length}<i/>{pauseButton}</div>
           </div>
-        </section>
-      )}
+        </section>; })}
       </div>
     </div>
-    <Film/>
+    <UseWheel/>
     <section className="reading-list reveal">
       <h2>From the journal</h2>
-      {[['how-citely-works','How Citely finds an answer'],['organizations','Set up an organization'],['team-chat','Review a budget in team chat']].map(([slug, label]) =>
-        <Link key={slug} to={'/blog/'+slug}><div className="print" aria-hidden="true">
-            <svg viewBox="0 0 320 175">
-              {Array.from({length:15},(_,i)=>
-                <rect key={i} x="91" y="19" width="138" height="138" rx={slug==='team-chat'?69:10}
-                  transform={slug==='how-citely-works' ? 'rotate('+i*6+' 160 88) scale('+ (1-i*.045)+') translate('+i*9+' '+i*5+')'
-                    : 'translate('+(i-7)*8+' 0) rotate('+(slug==='organizations'?i*2:0)+' 160 88)'}/>
-              )}
-            </svg>
-          </div>
-          <span>{label}<ArrowUpRight/></span></Link>
-      )}
+      {journal.map(([slug, cover, label]) =>
+        <Link key={slug} to={'/blog/'+slug}><div className="print"><img src={asset('/tour/'+cover+'.webp')} alt="" loading="lazy" width="960" height="630"/></div>
+          <span>{label}<ArrowUpRight/></span></Link>)}
     </section>
     <section className="experience-faq reveal" id="faq">
       <div><h2>Questions?</h2><Link to="/faq">All frequently asked questions <ArrowRight size={20}/></Link></div>
       <FAQ items={faqs.slice(0,5)}/>
     </section>
-    <section className="last-word reveal"><h2>Ask your first question.</h2><Link to="/signin/?mode=signup" className="join">Sign up <ArrowRight/></Link></section>
+    <section className="last-word reveal"><h2>Ask your first question.</h2>
+      <div className="last-actions"><Link to="/signin/?mode=signup" className="join">Sign up <ArrowRight/></Link><Link to="/signin" className="hero-signin">Sign in</Link></div>
+    </section>
     <a href="#" className="to-top" aria-label="Back to top"><ArrowUp/></a>
   </div>;
 }

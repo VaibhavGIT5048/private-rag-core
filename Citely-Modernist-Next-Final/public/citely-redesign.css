@@ -938,7 +938,7 @@
 
 /* Shared sign-in frame. The buddy still anchors to the last word of the heading. */
 .rd.auth {--r-el:12px;--panel:#ce351f;--panel-ink:#fff;font-family:"DM Sans",sans-serif}
-.rd .auth-panel {background:linear-gradient(135deg,#180d2177,#1e0d2044),url("./tour/dusk.webp") center/cover,#36162a;padding:clamp(28px,4vw,68px)}
+.rd .auth-panel {background:url("./branding/paper-field.svg") center/cover,linear-gradient(150deg,#d9301a,#ec553a 55%,#ff8f6b);padding:clamp(28px,4vw,68px)}
 .rd .auth-panel .logo svg {height:44px}
 .rd .auth-panel h2 {font:580 clamp(42px,5.5vw,82px)/1.05 "DM Sans",sans-serif;letter-spacing:-.043em;word-spacing:.05em;margin:18px 0 34px}
 .rd .auth-panel h2 em {font:inherit;letter-spacing:-.055em}
@@ -981,4 +981,18 @@
 }
 @media(prefers-reduced-motion:reduce) {
   .rd.auth *,.rd.auth *::before,.rd.auth *::after {animation:none!important;transition:none!important}
+}
+
+/* Sign-in panel, 2026-12-12: a cited passage from the Riverside sample, and a buddy that breathes while it waits. */
+.rd .auth-panel .src{margin:44px 0 0;padding:18px 22px;max-width:380px;border-radius:16px;background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.28);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}
+.rd .auth-panel .src span{display:flex;align-items:center;gap:8px}
+.rd .auth-panel .src q{display:block;margin-top:8px}
+.rd .bd-actor::after{content:"";position:absolute;left:32%;right:32%;bottom:8px;height:10px;border-radius:50%;background:rgba(60,8,0,.28);filter:blur(4px);z-index:-1}
+@keyframes bd-idle{0%,100%{transform:none}50%{transform:translateY(-6px) scale(1.02,.98)}}
+@keyframes src-float{50%{translate:0 -6px}}
+@media (prefers-reduced-motion:no-preference){
+  .rd .bd-actor:not(.hopping):not(.jump):not(.droop) .bd-body{animation:bd-idle 3.4s ease-in-out infinite}
+  .rd .auth-panel .src{animation:view-in .6s .25s var(--ease-entrance) both,src-float 6s 1.2s ease-in-out infinite}
+  .rd .prov .btn{transition:translate .2s,box-shadow .2s,border-color .2s}
+  .rd .prov .btn:hover:not(:disabled){translate:0 -2px;box-shadow:0 8px 18px rgba(40,20,10,.1)}
 }

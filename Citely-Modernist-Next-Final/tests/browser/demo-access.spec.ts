@@ -26,7 +26,7 @@ for (const width of [390, 1440]) test('public pages offer only working account l
 test('loops respect motion preferences and the pause control', async ({page}) => {
   await page.goto('');
   const loops = page.locator('.tour-loop img');
-  await expect(loops).toHaveCount(4);
+  await expect(loops).toHaveCount(6);
   await expect(page.locator('.brand-intro')).toBeHidden();
   await page.emulateMedia({reducedMotion:'no-preference'});
   await page.reload();
@@ -38,12 +38,13 @@ test('loops respect motion preferences and the pause control', async ({page}) =>
   await expect.poll(()=>loops.first().evaluate((img:HTMLImageElement)=>img.currentSrc.endsWith('.webp'))).toBe(true);
 });
 
-test('the answer sits alongside the headline on desktop and stacks on mobile', async ({page})=>{
+test('the answer opens below the headline, wider than it, on desktop and mobile', async ({page})=>{
   await page.goto('');
   const headline = page.locator('.original-hero h1');
   const example = page.getByRole('region',{name:'Example of a cited answer'});
-  const title = (await headline.boundingBox())!;
-  expect((await example.boundingBox())!.x).toBeGreaterThanOrEqual(title.x + title.width);
+  const title = (await headline.boundingBox())!, stage = (await example.boundingBox())!;
+  expect(stage.y).toBeGreaterThanOrEqual(title.y + title.height);
+  expect(stage.width).toBeGreaterThan(title.width);
   await page.setViewportSize({width:390,height:850});
   expect((await example.boundingBox())!.y).toBeGreaterThan((await headline.boundingBox())!.y);
   await expect(example).toBeInViewport();
@@ -59,15 +60,15 @@ test('the tour uses large close-ups and keeps navigation in reach during scroll'
   }
 });
 
-test('public hero and signup share the landscape and a single main landmark', async ({page})=>{
+test('public hero and signup share the document motif and a single main landmark', async ({page})=>{
   await mockApi(page);
   await page.goto('');
   await expect.soft(page.getByRole('main')).toHaveCount(1,{timeout:1000});
   const image = await page.locator('.landscape').evaluate(el=>getComputedStyle(el).backgroundImage);
-  expect(image).toMatch(/tour\/dusk\.webp/);
+  expect(image).toMatch(/branding\/paper-field\.svg/);
   await page.locator('.hero-actions .join').click();
   await expect(page.locator('.auth-panel')).toBeVisible();
-  expect(await page.locator('.auth-panel').evaluate(el=>getComputedStyle(el).backgroundImage)).toContain(image);
+  expect(await page.locator('.auth-panel').evaluate(el=>getComputedStyle(el).backgroundImage)).toContain('branding/paper-field.svg');
 });
 
 test('readers can stop and resume the loops from the visible chapter', async ({page})=>{

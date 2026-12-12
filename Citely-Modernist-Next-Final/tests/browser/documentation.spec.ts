@@ -11,7 +11,7 @@ test('documentation search, guides and theme work on mobile',async({page})=>{
  await page.locator('aside').getByRole('link',{name:'Documents & ingestion'}).click();
  await expect(page).toHaveURL(/documentation\/ingestion-pipeline\/$/);
  await expect(page.getByRole('heading',{name:'Documents & ingestion',exact:true})).toBeVisible();
- await page.getByRole('button',{name:'Switch to dark mode'}).click();await expect(page.locator('html')).toHaveAttribute('data-theme','dark');
+ await page.emulateMedia({colorScheme:'dark'});await page.reload();await expect(page.locator('html')).toHaveAttribute('data-theme','dark');
 });
 test('all supplied posters load uncropped and open a keyboard-dismissable lightbox',async({page})=>{
  await page.goto('blog/');const posters=page.locator('.poster-piece img');await expect(posters).toHaveCount(16);

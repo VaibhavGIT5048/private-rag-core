@@ -226,7 +226,7 @@ export const docTopics = [
 ];
 export const articles = [
   {
-    slug: "how-citely-works", category: "Explainers", read: 1,
+    slug: "how-citely-works", category: "Explainers", read: 3,
     title: "How Citely finds an answer",
     summary: "Follow a $2,050 budget request from a project folder to the slide that explains it.",
     sections: [
@@ -234,10 +234,11 @@ export const articles = [
       ["Ask for one number", "Open the kickoff deck and ask “How much funding did the team request?” Citely looks for passages related to the question and uses that material to draft an answer. The deck describes a request. The spreadsheet records actual purchases. Selecting the deck keeps those two figures distinct."],
       ["Check the arithmetic", "Open the citation for $2,050. On slide 4, the team lists $1,200 for seeds, $540 for six rain barrels and $310 for signage. Add the rows to check the total. The slide tells you how much the team asked for. You still need a decision record to say the money was approved."],
       ["Ask a follow-up", "Open the folder conversation to compare the proposal with purchases. Ask for the source of each figure and check the dates. If the evidence is incomplete, write down the missing receipt or approval you need before the meeting."],
+      ["Let Citely do the sum", "Ask “What’s left for seeds after barrels and signs?” Citely reads each figure from its page, checks that the number is really there and does the arithmetic itself. The answer lists every figure with its citation, so $2,050 − $540 − $310 = $1,200 can be checked one row at a time."],
     ],
   },
   {
-    slug: "team-chat", category: "Workflow", read: 1,
+    slug: "team-chat", category: "Workflow", read: 3,
     title: "Review a budget in team chat",
     summary: "Ask @Citely a question while everyone has the same project file open.",
     sections: [
@@ -245,10 +246,11 @@ export const articles = [
       ["Bring Citely into the conversation", "An owner or editor can write “@Citely which items make up the proposed $2,050?” in the shared chat. Include the mention when you want an answer from Citely. Leave it out to talk with your teammates."],
       ["Resolve a disagreement", "If a teammate expected a different total, open the citation together. Check whether the row says requested, approved or spent. Reply in the conversation with the distinction and ask who has the latest decision."],
       ["Save the decision", "Highlight the row you agreed on. In the shared notes, record the date, what the group decided and who will check the missing invoice. Someone joining later can then read the decision alongside the evidence."],
+      ["Keep the thread moving", "Replies, reactions and new answers arrive for everyone in the chat as they happen, without a refresh. Quote an earlier answer to ask about one figure in it; the quote keeps its words and drops the formatting, so the question stays easy to read."],
     ],
   },
   {
-    slug: "organizations", category: "Guides", read: 1,
+    slug: "organizations", category: "Guides", read: 3,
     title: "Set up an organization for a project",
     summary: "Choose who can edit, share the right files and keep personal research separate.",
     sections: [
@@ -256,10 +258,11 @@ export const articles = [
       ["Choose roles deliberately", "The owner manages membership. Invite an editor to contribute files, ask Citely questions and add shared notes. Choose reader for someone who needs to inspect the work without changing it. An invitation holds a place for seven days."],
       ["Give everyone a starting point", "Add the current brief and one supporting file. Ask an editor to open the brief and verify a citation. Agree which file is authoritative when several versions exist, then name the others clearly."],
       ["Review access", "When a collaborator changes roles or leaves the project, the owner can update membership. Check pending invitations as well as active members so an unused invitation does not take up a place."],
+      ["Share the library, keep your own", "Files uploaded to the organization are read by every member and searched in team chat. Your personal workspace stays yours: switching to the organization never moves or shares a personal file."],
     ],
   },
   {
-    slug: "personal-workspace", category: "Guides", read: 1,
+    slug: "personal-workspace", category: "Guides", read: 3,
     title: "Organize your personal workspace",
     summary: "Build a small source library for a question you want to revisit.",
     sections: [
@@ -267,6 +270,29 @@ export const articles = [
       ["Keep the relevant line", "Follow the citation back to the handbook. Read the sentence before and after the time to check for seasonal exceptions. Highlight the schedule and note what you still need to confirm, such as whether first-time volunteers arrive early."],
       ["Compare a revision", "Add the revised handbook with the date in its filename. Ask across the folder for the schedule in each edition. If a date is missing, check the original file before deciding which schedule to follow."],
       ["Return to the question", "Reopen the conversation and read your notes alongside the cited lines. Update the note with the confirmed time. If you need to revisit an earlier interpretation, check the note’s revision history."],
+    ],
+  },
+  {
+    slug: "calculations-in-chat", category: "Guides", read: 4,
+    title: "Ask Citely to do the math",
+    summary: "Totals, percentages, interest and what-if questions, worked from the figures in your files, with every number cited.",
+    sections: [
+      ["Ask in plain words", "Open the Riverside folder and ask “What’s left for seeds after barrels and signs?” You don’t need a formula. Citely works out which figures the question needs and finds each one in your files."],
+      ["Every figure is read, not guessed", "Each number comes from a passage, slide or cell, and Citely checks that the number is really there before using it. A figure it can’t find or read is left out with its reason, and the answer then says it is partial instead of quietly filling the gap."],
+      ["The arithmetic is exact", "The sum is done by Citely’s calculator, not by the language model, so $2,050 − $540 − $310 is $1,200 every time. The answer shows each step next to the citation for its figure, so you can check one row at a time."],
+      ["More than sums", "Ask for an average, a median or a percentage change; add or remove tax, a discount or a margin; compare simple and compound interest, a loan payment or a present value; or try a what-if with low, base and high cases. If a rate is missing, Citely asks for it rather than assuming one."],
+      ["Use it with your team", "In team chat, write “@Citely what share of the budget goes to signs?” Everyone sees the same answer, the same steps and the same citations, so a disagreement becomes a question about a source instead of a question about arithmetic."],
+    ],
+  },
+  {
+    slug: "highlights-and-notes", category: "Guides", read: 3,
+    title: "From a highlight to a note you can trust later",
+    summary: "Mark the line that matters, write down what it means, and keep both connected to the source.",
+    sections: [
+      ["Highlight the evidence", "Open Garden proposal.pdf on page three and select “four hours per month”. The highlight is saved on the original text, so it stays in place the next time you open the file."],
+      ["Write what it means", "Add a note beside the highlight: “Twelve volunteers × four hours = 48 hours a month.” Keep the interpretation separate from the quote so a later reader can tell which is which."],
+      ["Keep citations you rely on", "When an answer cites the passage you used, keep that citation with the note. It reopens the exact page, slide or cell, not just the file."],
+      ["Change your mind safely", "Notes keep their revision history. If the revised handbook changes the hours, update the note and the earlier version stays available to compare."],
     ],
   },
   {
@@ -361,7 +387,7 @@ export const articles = [
     slug: "document-chat-source-citations",
     title: "Document chat and the citations behind an answer",
     category: "Guides",
-    read: 4,
+    read: 5,
     summary:
       "How to check a claim in a document, spreadsheet or slide deck.",
     sections: [
@@ -376,6 +402,14 @@ export const articles = [
       [
         "What happens when a location is uncertain?",
         "The interface should say that the exact location is unavailable. It should never highlight an entire page to disguise a missing anchor.",
+      ],
+      [
+        "How does Citely open each format?",
+        "A PDF opens on the page with the passage highlighted. A Word file opens at the paragraph. A spreadsheet opens on the sheet with the cell selected, and a slide deck opens on the slide with the text region marked. The file is shown in its own format, not as extracted text.",
+      ],
+      [
+        "Ask across files, or one at a time",
+        "Ask across a whole folder when you want every source, or pick one file to keep a proposal and a purchase record apart. Each answer says which file every citation comes from.",
       ],
     ],
   },
@@ -605,3 +639,27 @@ export const legacyGuideSlugs = [
   "rag-vs-chatbot",
   "verify-ai-answers",
 ];
+
+// The landing page's tour: one step per workflow, each with a GIF (public/tour/<key>.gif) and its still (<key>.webp).
+// The GIFs are rendered from scripts/tour-scenes.html and the older ones from the same Riverside Garden sample.
+export const tour = [
+  {key:'library', icon:'FolderOpen', label:'Personal workspace', title:'One folder for the whole project.', copy:'Put the garden proposal, budget and kickoff slides in one folder. Ask across all three or pick a single file.', href:'/blog/personal-workspace', link:'Organize your workspace', alt:'Three files finish uploading to a personal project folder.'},
+  {key:'citation', icon:'MessageCircle', label:'Document chat', title:'How many rain barrels?', copy:'Citely says six. Open the citation to check the exact wording on page three of the garden proposal.', href:'/blog/document-chat-source-citations', link:'Explore document chat', alt:'A citation opens the highlighted sentence on page three of the proposal.'},
+  {key:'notes', icon:'Highlighter', label:'Highlights and notes', title:'From a highlight to a note.', copy:'Twelve volunteers, four hours each. Highlight the commitment and save your estimate of 48 hours a month beside the proposal.', href:'/blog/highlights-and-notes', link:'Keep highlights and notes', alt:'Four hours per volunteer becomes a note about 48 hours a month.'},
+  {key:'calculations', icon:'Calculator', label:'Calculations', title:'What’s left for seeds?', copy:'Citely reads $2,050, $540 and $310 from the slide and the sheet, does the sum exactly and cites every figure: $1,200.', href:'/blog/calculations-in-chat', link:'See how the math works', alt:'Citely subtracts the barrels and signs from the $2,050 request, citing each figure, and gets $1,200.'},
+  {key:'team', icon:'Users', label:'Team chat', title:'Can we afford the signs?', copy:'Ask @Citely in team chat. Your teammates can open cell C12 and see the $310 budget before they ask for a quote.', href:'/blog/team-chat', link:'Read the team chat guide', alt:'Ari checks the $310 allowance for signs in cell C12 and offers to get a quote.'},
+  {key:'organizations', icon:'Building2', label:'Organizations', title:'Bring the whole team in.', copy:'Invite an editor or a reader to the Riverside organization. The shared library is ready for them the moment they join.', href:'/blog/organizations', link:'Set up an organization', alt:'Maya invites Sam as a reader, and Sam can read the shared library.'},
+];
+
+// "Made for how you work": the use-case wheel. Each one opens its guide.
+export const useCases = [
+  {icon:'UserRound', label:'Personal research', copy:'Your own library of sources, notes and answers you can retrace.', href:'/blog/personal-workspace'},
+  {icon:'Users', label:'Team chat', copy:'Ask @Citely where everyone can see the answer and its sources.', href:'/blog/team-chat'},
+  {icon:'Building2', label:'Organizations', copy:'One shared library, roles for editors and readers, private work kept apart.', href:'/blog/organizations'},
+  {icon:'Calculator', label:'Budgets and numbers', copy:'Totals, changes and what-ifs worked from cited figures, never guessed.', href:'/blog/calculations-in-chat'},
+  {icon:'GraduationCap', label:'Students', copy:'Lecture notes, readings and slides in one place, every claim traceable.', href:'/blog/build-a-research-library'},
+  {icon:'ShieldCheck', label:'Fact-checking', copy:'Treat an answer as a lead and the source as the test.', href:'/blog/verify-ai-answers'},
+];
+
+// The launch film is on YouTube. Privacy-enhanced mode, and only loaded when the visitor opens it.
+export const launchVideo = 'https://www.youtube-nocookie.com/embed/BUTkOkWEIuU?autoplay=1&rel=0&modestbranding=1';

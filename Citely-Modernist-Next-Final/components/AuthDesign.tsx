@@ -70,6 +70,7 @@ export function AuthShell({ children }: { children: ReactNode }) {
             <div className="rd auth" style={{ background: "transparent", color: "inherit", minHeight: "100dvh" }}>
               <aside className="auth-panel">
                 <span className="logo"><svg viewBox="24 24 632 204" role="img" aria-label="Citely"><use href="#citely-wm" /></svg></span>
+                <div className="src"><span><Ico k="check" small />Cited · Garden proposal.pdf · p. 3</span><q>Install <mark>six rain barrels</mark> by the shed.</q></div>
                 <span className="k">Your document workspace</span>
                 <h2>Ask your files.<br /><em>Find proof.</em><span className="bd-home" id="bd-home" aria-hidden="true" /></h2>
                 <div className="bars"><i /><i /><i /><i /></div>

@@ -1,30 +1,31 @@
 import React, { useState, useEffect } from "react";
 import {
   ArrowRight, ArrowUpRight, Search, BookOpen, ChevronDown, Menu, X, MessagesSquare,
-  FileText, Users, UserRound, Building2, Highlighter, Library, CircleHelp, Route,
+  FileText, Users, UserRound, Building2, Highlighter, Library, CircleHelp, Route, Calculator, GraduationCap,
 } from "lucide-react";
 import {asset} from "@/lib/config";
-import { ThemeButton } from "../Shell";
 import { Link, Logo, Badge, FAQ } from "./ui";
 import { faqs, articles, docTopics, docContent } from "./data.mjs";
 import {NewLanding, PosterGallery, ProductImage} from "./Experience";
 import {suppliedPages, sourceDocDetails} from "./supplied.mjs";
 const groups = {
-  Product: [
+  Product: {feature: ["citation", "Every answer, cited", "/how-it-works"], links: [
     [Route, "How it works", "/how-it-works", "Follow a file from upload to answer"],
     [MessagesSquare, "Document chat", "/features/document-chat", "Ask across your project files"],
     [Highlighter, "Source citations", "/features/source-citations", "Open the passage behind a claim"],
-  ],
-  Solutions: [
+    [Calculator, "Calculations", "/blog/calculations-in-chat", "Math on cited figures, never guessed"],
+  ]},
+  Solutions: {feature: ["organizations", "Bring your team in", "/blog/organizations"], links: [
     [UserRound, "Personal workspace", "/blog/personal-workspace", "Keep your own research organized"],
-    [Users, "Team chat", "/blog/team-chat", "Ask questions in a shared chat"],
-    [Building2, "Organizations", "/blog/organizations", "Set up a space for colleagues"],
-  ],
-  Resources: [
+    [Users, "Team chat", "/blog/team-chat", "Ask @Citely in a shared chat"],
+    [Building2, "Organizations", "/blog/organizations", "One shared library, clear roles"],
+    [GraduationCap, "Students and research", "/blog/build-a-research-library", "Readings and notes you can retrace"],
+  ]},
+  Resources: {feature: ["notes", "From a highlight to a note", "/blog/highlights-and-notes"], links: [
     [Library, "Documentation", "/documentation", "Get started with Citely"],
-    [BookOpen, "Research guides", "/blog/?category=Guides", "Learn from worked examples"],
+    [BookOpen, "Guides", "/blog/?category=Guides", "Learn from worked examples"],
     [CircleHelp, "FAQs", "/faq", "Find answers to common questions"],
-  ],
+  ]},
 };
 
 export function PublicNav() {
@@ -46,17 +47,19 @@ export function PublicNav() {
       <nav aria-label="Main navigation" className={open ? "open" : ""} onClick={e => {
         if (e.target.closest("a")) close(e.currentTarget.parentElement);
       }}>
-        {Object.entries(groups).map(([label, links]) =>
+        {Object.entries(groups).map(([label, {feature: [cover, caption, featureHref], links}]) =>
           <details name="navigation" key={label}>
             <summary>{label}<ChevronDown size={17}/></summary>
-            <div>{links.map(([Icon, text, path, description]) =>
-              <Link key={path} to={path}><Icon size={25}/><span>{text}<small>{description}</small></span></Link>
-            )}</div>
+            <div className="nav-panel">
+              <div className="nav-links">{links.map(([Icon, text, path, description]) =>
+                <Link key={path} to={path}><span className="nav-icon"><Icon size={22}/></span><span>{text}<small>{description}</small></span></Link>
+              )}</div>
+              <Link to={featureHref} className="nav-feature"><img src={asset("/tour/"+cover+".webp")} alt="" loading="lazy" width="960" height="630"/><span>{caption}<ArrowUpRight size={17}/></span></Link>
+            </div>
           </details>
         )}
         <Link to="/blog">Journal</Link>
       </nav>
-      <ThemeButton />
       <Link to="/signin" className="nav-signin">Sign in</Link>
       <Link to="/signin/?mode=signup" className="join">Sign up <ArrowUpRight size={19}/></Link>
       <button className="mobile-menu" onClick={() => setOpen(!open)} aria-label="Toggle navigation" aria-expanded={open}>
@@ -84,6 +87,13 @@ export function Footer() {
             ["Document chat", "/features/document-chat"],
             ["Source citations", "/features/source-citations"],
 
+          ],
+          [
+            "Solutions",
+            ["Personal workspace", "/blog/personal-workspace"],
+            ["Team chat", "/blog/team-chat"],
+            ["Organizations", "/blog/organizations"],
+            ["Calculations", "/blog/calculations-in-chat"],
           ],
           [
             "Learn",
@@ -121,8 +131,8 @@ export function Footer() {
 }
 export function Landing() {return <><NewLanding/><Footer/></>;}
 const covers = {
-  "how-citely-works":"citation", "team-chat":"team", organizations:"organizations",
-  "personal-workspace":"library", "document-chat-source-citations":"notes",
+  "how-citely-works":"citation", "team-chat":"team", organizations:"organizations", "personal-workspace":"library",
+  "document-chat-source-citations":"citation", "calculations-in-chat":"calculations", "highlights-and-notes":"notes",
 };
 export function ArticleCard({ article: a, index = 0 }) {
   const cover = covers[a.slug];
@@ -248,6 +258,10 @@ export function Article({ slug }) {
               </span>
             </div>
           </header>
+          {covers[a.slug] && <picture className="article-gif">
+            <source media="(prefers-reduced-motion: no-preference)" srcSet={asset("/tour/"+covers[a.slug]+".gif")}/>
+            <img src={asset("/tour/"+covers[a.slug]+".webp")} alt="" width="960" height="630"/>
+          </picture>}
           {a.sections.map(([h, p], i) => (
             <section id={"section-" + i} key={h}>
               <h2>{h}</h2>
