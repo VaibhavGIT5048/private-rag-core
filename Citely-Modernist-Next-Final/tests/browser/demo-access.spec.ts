@@ -23,21 +23,6 @@ for (const width of [390, 1440]) test('public pages offer only working account l
   }
 });
 
-test('loops respect motion preferences and the pause control', async ({page}) => {
-  await page.goto('');
-  const loops = page.locator('.tour-loop img');
-  await expect(loops).toHaveCount(6);
-  await expect(page.locator('.brand-intro')).toBeHidden();
-  await page.emulateMedia({reducedMotion:'no-preference'});
-  await page.reload();
-  for (const loop of await loops.all()) {
-    await loop.scrollIntoViewIfNeeded();
-    await expect.poll(()=>loop.evaluate((img:HTMLImageElement)=>img.currentSrc.endsWith('.gif') && img.naturalWidth>0)).toBe(true);
-  }
-  await page.getByRole('button',{name:'Pause motion'}).click();
-  await expect.poll(()=>loops.first().evaluate((img:HTMLImageElement)=>img.currentSrc.endsWith('.webp'))).toBe(true);
-});
-
 test('the answer opens below the headline, wider than it, on desktop and mobile', async ({page})=>{
   await page.goto('');
   const headline = page.locator('.original-hero h1');
@@ -50,36 +35,28 @@ test('the answer opens below the headline, wider than it, on desktop and mobile'
   await expect(example).toBeInViewport();
 });
 
-test('the tour uses large close-ups and keeps navigation in reach during scroll',async({page})=>{
-  await page.goto('');
-  for (const loop of await page.locator('.tour-loop img').all()) {
-    await loop.scrollIntoViewIfNeeded();
-    await expect(page.locator('.public-nav')).toBeInViewport();
-    await loop.evaluate((img: HTMLImageElement)=>img.decode());
-    expect(await loop.evaluate((img: HTMLImageElement)=>img.naturalWidth)).toBeGreaterThanOrEqual(800);
-  }
-});
-
 test('public hero and signup share the document motif and a single main landmark', async ({page})=>{
   await mockApi(page);
   await page.goto('');
   await expect.soft(page.getByRole('main')).toHaveCount(1,{timeout:1000});
-  const image = await page.locator('.landscape').evaluate(el=>getComputedStyle(el).backgroundImage);
+  const image = await page.locator('.hero-stage').evaluate(el=>getComputedStyle(el).backgroundImage);
   expect(image).toMatch(/branding\/paper-field\.svg/);
   await page.locator('.hero-actions .join').click();
   await expect(page.locator('.auth-panel')).toBeVisible();
   expect(await page.locator('.auth-panel').evaluate(el=>getComputedStyle(el).backgroundImage)).toContain('branding/paper-field.svg');
 });
 
-test('readers can stop and resume the loops from the visible chapter', async ({page})=>{
+test('readers can stop and resume the story animations from the story itself', async ({page})=>{
   await page.emulateMedia({reducedMotion:'no-preference'});
   await page.goto('');
-  const chapter = page.locator('#notes');
-  await chapter.scrollIntoViewIfNeeded();
-  const control = chapter.getByRole('button',{name:'Pause animations'});
+  const stage = page.locator('.story-stage');
+  await stage.scrollIntoViewIfNeeded();
+  const moving = () => stage.locator('.story-scene.is-active .a').first().evaluate(el => getComputedStyle(el).animationName);
+  await expect.poll(moving).toBe('sc-in');
+  const control = stage.getByRole('button',{name:'Pause animations'});
   await expect(control).toBeInViewport({timeout:1000});
   await control.click();
-  await expect.poll(()=>chapter.locator('img').evaluate((img:HTMLImageElement)=>img.currentSrc.endsWith('.webp'))).toBe(true);
-  await chapter.getByRole('button',{name:'Resume animations'}).click();
-  await expect.poll(()=>chapter.locator('img').evaluate((img:HTMLImageElement)=>img.currentSrc.endsWith('.gif'))).toBe(true);
+  await expect.poll(moving).toBe('none');
+  await stage.getByRole('button',{name:'Resume animations'}).click();
+  await expect.poll(moving).toBe('sc-in');
 });

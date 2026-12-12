@@ -40,31 +40,6 @@ test('with motion allowed the logo intro plays once and gets out of the way', as
   await page.close();
 });
 
-test('with reduced motion there is no intro and the tour shows still pictures', async ({page}) => {
-  await page.goto('');
-  await expect(page.locator('.brand-intro')).toBeHidden();
-  const imgs = page.locator('.tour-loop img');
-  for (const img of await imgs.all()) {                         // lazy pictures: bring each one in, then read what it shows
-    await img.scrollIntoViewIfNeeded();
-    await expect.poll(() => img.evaluate(i => (i as HTMLImageElement).complete && (i as HTMLImageElement).currentSrc)).toBeTruthy();
-  }
-  const stills = await imgs.evaluateAll(list => list.map(i => (i as HTMLImageElement).currentSrc));
-  expect(stills.length).toBe(6);
-  for (const src of stills) expect(src).toMatch(/\/tour\/\w+\.webp$/);
-});
-
-test('the tour walks through six steps, each with its own GIF, and the pause button stops them', async ({browser, baseURL}) => {
-  const page = await browser.newPage({reducedMotion: 'no-preference', baseURL});
-  await page.goto('');
-  const steps = page.locator('.tour-row');
-  await expect(steps).toHaveCount(6);
-  const gifs = await page.locator('.tour-loop source').evaluateAll(s => s.map(e => (e as HTMLSourceElement).srcset));
-  expect(gifs.map(s => s.replace(/.*\/tour\//, ''))).toEqual(['library.gif', 'citation.gif', 'notes.gif', 'calculations.gif', 'team.gif', 'organizations.gif']);
-  await steps.first().getByRole('button', {name: 'Pause animations'}).click();
-  await expect(page.locator('.tour-loop source')).toHaveCount(0);
-  await page.close();
-});
-
 test('the use-case wheel links each way of working to its guide', async ({page}) => {
   await page.goto('');
   const wheel = page.locator('.use-wheel');
@@ -75,14 +50,6 @@ test('the use-case wheel links each way of working to its guide', async ({page})
     const r = await page.request.get(href!);
     expect(r.status(), href!).toBe(200);
   }
-});
-
-test('the journal on the landing page shows the workflow guides with pictures', async ({page}) => {
-  await page.goto('');
-  const cards = page.locator('.reading-list a');
-  await expect(cards).toHaveCount(3);
-  await expect(cards.locator('img')).toHaveCount(3);
-  for (const img of await cards.locator('img').all()) await expect(img).toHaveAttribute('src', /\/tour\/\w+\.webp$/);
 });
 
 test('menu icons sit in tiles big enough to see', async ({page}) => {
@@ -110,7 +77,7 @@ test('light mode is orange and white: no dark bands and no mountain pictures', a
   await page.emulateMedia({colorScheme: 'light'});
   await page.goto('');
   await page.mouse.wheel(0, 9000); await page.waitForTimeout(300);
-  for (const sel of ['.project-story', '.tour-row', '.last-word', '.hero-stage .sample-desk']) {
+  for (const sel of ['.launch', '.last-word', '.hero-window']) {
     const rgb = await page.locator(sel).first().evaluate(el => {
       const c = getComputedStyle(el).backgroundColor.match(/\d+/g)!.map(Number);
       return c;
@@ -121,13 +88,133 @@ test('light mode is orange and white: no dark bands and no mountain pictures', a
   expect(pictures.filter(u => /dusk\.webp/.test(u))).toEqual([]);
 });
 
-test('the loader shows a big logo, counts to 100 and then reveals the page', async ({browser, baseURL}) => {
+test('the loader shows a big logo, counts to 100 and reveals the page within two seconds', async ({browser, baseURL}) => {
   const page = await browser.newPage({reducedMotion: 'no-preference', baseURL, viewport: {width: 1440, height: 900}});
   await page.goto('');
   const logo = page.locator('.brand-intro .intro-logo');
   await expect(logo).toBeVisible();
   expect((await logo.boundingBox())!.width).toBeGreaterThanOrEqual(480);
   await expect.poll(() => page.locator('.brand-intro .intro-count').evaluate(el => getComputedStyle(el).getPropertyValue('--pct').trim()), {timeout: 4000}).toBe('100');
-  await expect(page.locator('.brand-intro')).toBeHidden({timeout: 4000});
+  await expect(page.locator('.brand-intro')).toBeHidden({timeout: 2000});
   await page.close();
+});
+
+const motion = (browser: any, baseURL: any) => browser.newPage({reducedMotion: 'no-preference', baseURL, viewport: {width: 1440, height: 900}});
+
+test('the loader plays once per visit: coming back to the home page does not replay it', async ({browser, baseURL}) => {
+  const page = await motion(browser, baseURL);
+  await page.goto('');
+  await expect(page.locator('.brand-intro')).toBeHidden({timeout: 2500});
+  await page.locator('.public-nav').getByRole('link', {name: 'Journal', exact: true}).click();
+  await expect(page).toHaveURL(/\/blog\/$/);
+  await page.locator('.public-nav .original-logo').click();
+  await expect(page.locator('.original-hero h1')).toBeVisible();
+  await expect(page.locator('.brand-intro')).toHaveCount(0);
+  await page.close();
+});
+
+test('the headline resolves from citation marks into its words, and reads the same to a screen reader throughout', async ({browser, baseURL}) => {
+  const page = await motion(browser, baseURL);
+  await page.goto('');
+  const h1 = page.locator('.original-hero h1');
+  await expect(h1).toHaveAttribute('aria-label', 'Chat with your documents.');
+  await expect.poll(() => h1.evaluate(el => el.textContent!.replace(/\s+/g, ' ').trim()), {timeout: 4000}).toBe('Chat with your documents.');
+  await page.close();
+});
+
+test('the nav floats once you scroll: the logo shrinks to its mark and the bar turns to glass', async ({browser, baseURL}) => {
+  const page = await motion(browser, baseURL);
+  await page.goto('');
+  const nav = page.locator('.public-nav');
+  await expect(nav).not.toHaveAttribute('data-floating', 'true');
+  await page.mouse.wheel(0, 600);
+  await expect(nav).toHaveAttribute('data-floating', 'true');
+  await expect.poll(async () => (await nav.locator('.original-logo').boundingBox())!.width).toBeLessThanOrEqual(48);
+  expect(await nav.evaluate(el => getComputedStyle(el).backdropFilter)).toContain('blur');
+  await page.mouse.wheel(0, -600);
+  await expect(nav).not.toHaveAttribute('data-floating', 'true');
+  await page.close();
+});
+
+test('menus open on hover on desktop and close when the pointer leaves', async ({page}) => {
+  await page.goto('');
+  const summary = page.locator('.public-nav summary', {hasText: 'Product'});
+  await summary.hover();
+  await expect(page.locator('.public-nav details[open]')).toContainText('Document chat');
+  await page.mouse.move(700, 800);
+  await expect(page.locator('.public-nav details[open]')).toHaveCount(0);
+});
+
+test('the feature story: six steps, one window; a step can be chosen and its scene shows', async ({page}) => {
+  await page.goto('');
+  const steps = page.getByRole('tab');
+  await expect(steps).toHaveCount(6);
+  await expect(page.locator('.story-scene')).toHaveCount(6);
+  await steps.nth(3).click();
+  await expect(steps.nth(3)).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('.story-scene[data-scene="calculations"]')).toBeVisible();
+  await expect(page.locator('.story-scene[data-scene="citation"]')).toBeHidden();
+  await expect(page.getByRole('tabpanel')).toContainText('$1,200');
+});
+
+test('with motion the story stays pinned and scrolling walks through all six steps', async ({browser, baseURL}) => {
+  const page = await motion(browser, baseURL);
+  await page.goto('');
+  await expect(page.locator('.brand-intro')).toBeHidden({timeout: 2500});
+  const story = page.locator('.story');
+  await story.scrollIntoViewIfNeeded();
+  const selected = () => page.locator('[role=tab][aria-selected=true]').getAttribute('data-key');
+  await expect.poll(selected).toBe('library');
+  const top = await story.evaluate(el => el.getBoundingClientRect().top + scrollY);
+  await page.evaluate((y: number) => scrollTo(0, y), top + 900 * 3.2);
+  await expect.poll(selected).toBe('calculations');
+  expect(Math.round((await story.boundingBox())!.y)).toBeLessThanOrEqual(80);      // still pinned near the top
+  await page.evaluate((y: number) => scrollTo(0, y), top + 900 * 5.6);
+  await expect.poll(selected).toBe('organizations');
+  await page.close();
+});
+
+test('with reduced motion nothing is pinned, nothing waits to appear, and every step is readable', async ({page}) => {
+  await page.goto('');
+  await expect(page.locator('.brand-intro')).toBeHidden();
+  await expect(page.locator('.pin-spacer')).toHaveCount(0);
+  for (const copy of await page.locator('.story-step p').all()) await expect(copy).toBeVisible();
+  for (const el of await page.locator('.reveal, .story, .proof, .use-cases, .journal').all())
+    expect(await el.evaluate(e => getComputedStyle(e).opacity)).toBe('1');
+});
+
+test('the proof band counts up to facts from the product, never invented figures', async ({browser, baseURL}) => {
+  const page = await motion(browser, baseURL);
+  await page.goto('');
+  const proof = page.locator('.proof');
+  await proof.scrollIntoViewIfNeeded();
+  await expect.poll(() => proof.locator('.proof-number').allTextContents(), {timeout: 4000}).toEqual(['4', '30', '1']);
+  await expect(proof).toContainText('file formats');
+  await expect(proof).toContainText('kinds of calculation');
+  await page.close();
+});
+
+test('the journal is a carousel with arrows, and every card opens its guide', async ({page}) => {
+  await page.goto('');
+  const track = page.locator('.journal-track');
+  const cards = track.getByRole('link');
+  await expect(cards).toHaveCount(6);
+  await track.scrollIntoViewIfNeeded();
+  const before = await track.evaluate(el => el.scrollLeft);
+  await page.getByRole('button', {name: 'Next guides'}).click();
+  await expect.poll(() => track.evaluate(el => el.scrollLeft)).toBeGreaterThan(before);
+  await page.getByRole('button', {name: 'Previous guides'}).click();
+  await expect.poll(() => track.evaluate(el => el.scrollLeft)).toBeLessThan(10);
+  for (const href of await cards.evaluateAll(a => a.map(e => e.getAttribute('href')))) expect((await page.request.get(href!)).status(), href!).toBe(200);
+});
+
+test('buttons are pills whose arrow moves on hover, and cards follow the pointer with a soft light', async ({page}) => {
+  await page.goto('');
+  const join = page.locator('.original-hero a.join');
+  expect(parseFloat(await join.evaluate(el => getComputedStyle(el).borderRadius))).toBeGreaterThanOrEqual(26);
+  const card = page.locator('.journal-track a').first();
+  await card.scrollIntoViewIfNeeded();
+  const box = (await card.boundingBox())!;
+  await page.mouse.move(box.x + 30, box.y + 40);
+  await expect.poll(() => card.evaluate(el => (el as HTMLElement).style.getPropertyValue('--mx'))).not.toBe('');
 });

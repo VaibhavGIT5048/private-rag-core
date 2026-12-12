@@ -48,5 +48,5 @@ test('Riverside slide and team conversation use the journal budget', async ({pag
   await page.goto('');
   const slide = page.locator('#budget-slide');
   for (const amount of ['$1,200', '$540', '$310']) await expect.soft(slide).toContainText(amount, {timeout:400});
-  await expect(page.locator('#team img')).toHaveAttribute('alt',/\$310/,{timeout:400});
+  await expect(page.locator('.story-scene[data-scene="team"]')).toContainText('$310',{timeout:400});
 });

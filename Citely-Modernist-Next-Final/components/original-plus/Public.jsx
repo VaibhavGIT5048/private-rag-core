@@ -30,13 +30,21 @@ const groups = {
 };
 
 export function PublicNav() {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(false), [floating, setFloating] = useState(false);
+  // Past the top of the page the bar floats: glass behind it, the logo down to its mark.
+  useEffect(() => {
+    const check = () => setFloating(scrollY > 40);
+    check(); addEventListener("scroll", check, {passive: true});
+    return () => removeEventListener("scroll", check);
+  }, []);
+  // On a desktop pointer a menu opens on hover and closes when the pointer leaves it; touch and keyboard still use the click.
+  const hover = (e, isOpen) => { if (e.pointerType === "mouse") e.currentTarget.open = isOpen; };
   function close(header) {
     header.querySelectorAll("details[open]").forEach(item => item.open = false);
     setOpen(false);
   }
   return (
-    <header className="public-nav" onKeyDown={e => {
+    <header className="public-nav" data-floating={floating} onKeyDown={e => {
       if (e.key !== "Escape") return;
       const header = e.currentTarget;
       (open ? header.querySelector(".mobile-menu") : header.querySelector("details[open] summary"))?.focus();
@@ -49,7 +57,8 @@ export function PublicNav() {
         if (e.target.closest("a")) close(e.currentTarget.parentElement);
       }}>
         {Object.entries(groups).map(([label, {feature: [cover, caption, featureHref], links}]) =>
-          <details name="navigation" key={label}>
+          <details name="navigation" key={label} onPointerEnter={e => hover(e, true)} onPointerLeave={e => hover(e, false)}
+            onClick={e => { if (e.nativeEvent.pointerType === "mouse" && e.target.closest("summary") && e.currentTarget.open) e.preventDefault(); }}>
             <summary>{label}<ChevronDown size={17}/></summary>
             <div className="nav-panel">
               <div className="nav-links">{links.map(([Icon, text, path, description]) =>
