@@ -28,16 +28,16 @@ class DemoAccessTests(unittest.TestCase):
         self.assertEqual(response.status_code, 201)
         self.assertIsNone(db.get_user_by_email('visitor@example.com'))
 
-    def test_new_social_accounts_start_pending_and_the_admin_is_told(self):
+    def test_new_social_accounts_start_approved_and_nobody_is_asked_to_review(self):
         for n, provider in enumerate(['github','google']):
             email = f'visitor{n}@example.com'
             with self.subTest(provider=provider), patch(f'APP.main.auth.exchange_{provider}_code', return_value={'email':email,'provider_user_id':str(n)}), \
                  patch('APP.accounts.demo_access.notify_admin_of_pending_account') as told, patch('APP.main.notify_admin_of_pending_account') as told_main:
                 response = self.client.post(f'/auth/{provider}/callback', json={'code':'test','redirect_uri':'http://localhost/callback'})
                 self.assertEqual(response.status_code, 200)
-                self.assertEqual(response.json()['status'], 'pending')
-                self.assertEqual(db.get_user_by_email(email)['status'], 'pending')
-                self.assertEqual(told_main.call_count, 1)
+                self.assertEqual(response.json()['status'], 'approved')
+                self.assertEqual(db.get_user_by_email(email)['status'], 'approved')
+                self.assertEqual(told_main.call_count, 0)
 
     def test_existing_member_can_log_in(self):
         db.create_user('member@example.com', password_hash=auth.hash_password('TestPassword123'), email_verified=True)

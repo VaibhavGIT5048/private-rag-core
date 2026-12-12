@@ -3865,7 +3865,12 @@ ACCOUNT_TRANSITIONS = {
     # An invited person's account, signed in at that moment: it may use Citely and the one organization, but not create an
     # organization or invite until the platform owner approves it. Neutral: no approval is recorded and no session is ended.
     "accept_invitation": (("pending",), "member_only"),
+    # A person signing in with Google or GitHub (a verified inbox) needs no review (owner, 2026-12-12). Only from pending:
+    # a declined, suspended or member-only account keeps its status. Sent by the sign-in itself, never by the admin console.
+    "approve_by_social_sign_in": (("pending",), "approved"),
 }
+# The audit event of a move that is not an admin's decision; every other move is recorded as "admin.<action>".
+ACCOUNT_EVENTS = {"accept_invitation": "account.member_only", "approve_by_social_sign_in": "account.approved_by_social_sign_in"}
 
 
 class TransitionRefused(Exception):
@@ -3922,7 +3927,7 @@ def _transition_account_in(conn, user_id: str, action: str, *, actor, reason: st
         _end_sessions_in(conn, user_id)
         conn.execute("UPDATE demo_requests SET status = 'declined', decided_at = ? WHERE email_canonical = ? AND status = 'pending'",
                      (now, inbox))
-    _record_event_in(conn, "account.member_only" if neutral else f"admin.{action}", user_id=actor["id"] if actor is not None else None,
+    _record_event_in(conn, ACCOUNT_EVENTS.get(action, f"admin.{action}"), user_id=actor["id"] if actor is not None else None,
                      email=actor["email"] if actor is not None else None, country=country,
                      detail={"target": before["email"], **({"reason": reason} if reason and not grants and not neutral else {}), **(detail or {})})
     return before

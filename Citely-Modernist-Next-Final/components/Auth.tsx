@@ -514,7 +514,7 @@ export function SignIn() {
       ) : (
         <>
           <Heading k={signup ? "New to Citely." : "Welcome back."} title={signup ? "Create your account." : "Sign in to Citely."}
-            sub={signup ? (OPEN_SIGNUP ? "Create your account and start right away." : "We’ll email you after we review your account.") : "Pick up where you left off."} />
+            sub={signup ? (OPEN_SIGNUP ? "Create your account and start right away." : "Google and GitHub accounts start right away. Email sign-ups are reviewed first.") : "Pick up where you left off."} />
           <ModeSwitch mode={mode} busy={busy} onSwitch={switchMode} />
           {suspended && !signup && <ErrorNote error="This account is suspended. If you think this is a mistake, contact hello@citelyapp.tech." />}
           {signup && <p className="callout provider-hint">Personal email (Gmail, Outlook, iCloud…)? Continue with Google or GitHub.</p>}

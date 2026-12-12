@@ -1541,9 +1541,9 @@ def create_app() -> FastAPI:
         if not existed and email_policy.is_temporary(result["email"]):
             activity.record("auth.signup_refused", request=request, email=result["email"], detail={"method": "github", "reason": "disposable"})
             raise HTTPException(status_code=400, detail=email_policy.DISPOSABLE_MESSAGE)
-        user_id = db.get_or_create_user_for_oauth(result["email"], "github", result["provider_user_id"],
-                                                  status=access.initial_status(result["email"]), name=result.get("name"))
-        user = db.get_user_by_id(user_id)
+        user_id = db.get_or_create_user_for_oauth(result["email"], "github", result["provider_user_id"], status="approved",
+                                                  name=result.get("name"))
+        user = _approve_social_sign_in(user_id, "github")
         if not existed:
             _account_created(request, user, "GitHub")
         return _sign_in(request, user, "github", payload.trusted_browsers)
@@ -1562,12 +1562,25 @@ def create_app() -> FastAPI:
         if not existed and email_policy.is_temporary(result["email"]):
             activity.record("auth.signup_refused", request=request, email=result["email"], detail={"method": "google", "reason": "disposable"})
             raise HTTPException(status_code=400, detail=email_policy.DISPOSABLE_MESSAGE)
-        user_id = db.get_or_create_user_for_oauth(result["email"], "google", result["provider_user_id"],
-                                                  status=access.initial_status(result["email"]), name=result.get("name"))
-        user = db.get_user_by_id(user_id)
+        user_id = db.get_or_create_user_for_oauth(result["email"], "google", result["provider_user_id"], status="approved",
+                                                  name=result.get("name"))
+        user = _approve_social_sign_in(user_id, "google")
         if not existed:
             _account_created(request, user, "Google")
         return _sign_in(request, user, "google", payload.trusted_browsers)
+
+    def _approve_social_sign_in(user_id: str, method: str):
+        """Google and GitHub accounts need no review: a new one is created approved, and a pending one (for example an
+        email sign-up for the same inbox) is approved by this sign-in. Returns the account as it is now. Losing the move
+        to another one (the admin declined it a moment earlier) is not an error: the status that won decides the sign-in."""
+        user = db.get_user_by_id(user_id)
+        if user["status"] == "pending":
+            try:
+                db.transition_account(user_id, "approve_by_social_sign_in", actor=user, detail={"method": method})
+            except db.TransitionRefused:
+                pass
+            user = db.get_user_by_id(user_id)
+        return user
 
     def _refuse_if_suspended(request: Request, user, method: str) -> None:
         """A suspended account gets no token, and the attempt is recorded so

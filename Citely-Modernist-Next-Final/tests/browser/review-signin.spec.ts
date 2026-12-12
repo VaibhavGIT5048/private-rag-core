@@ -152,3 +152,9 @@ test('coming back to the sign-in page with Back never leaves it stuck on a sign-
   await submit.click();                                               // and it can be used again
   await expect(submit).toContainText('Please wait');
 });
+
+test('sign-up says Google and GitHub start at once and only an email sign-up is reviewed', async ({page}) => {
+  await mockApi(page);
+  await page.goto('signin/?mode=signup');
+  await expect(page.locator('.auth-card .sub')).toHaveText('Google and GitHub accounts start right away. Email sign-ups are reviewed first.');
+});
