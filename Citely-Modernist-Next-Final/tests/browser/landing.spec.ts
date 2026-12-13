@@ -127,14 +127,14 @@ test('menus open on hover on desktop and close when the pointer leaves', async (
 
 test('the feature story: six steps, one window; a step can be chosen and its scene shows', async ({page}) => {
   await page.goto('');
-  const steps = page.getByRole('tab');
+  const steps = page.locator('.story').getByRole('tab');
   await expect(steps).toHaveCount(6);
   await expect(page.locator('.story .story-scene')).toHaveCount(6);
   await steps.nth(3).click();
   await expect(steps.nth(3)).toHaveAttribute('aria-selected', 'true');
   await expect(page.locator('.story-scene[data-scene="calculations"]')).toBeVisible();
   await expect(page.locator('.story-scene[data-scene="citation"]')).toBeHidden();
-  await expect(page.getByRole('tabpanel')).toContainText('$1,200');
+  await expect(page.locator('.story').getByRole('tabpanel')).toContainText('$1,200');
 });
 
 test('with motion the story stays pinned and scrolling walks through all six steps', async ({browser, baseURL}) => {
@@ -143,7 +143,7 @@ test('with motion the story stays pinned and scrolling walks through all six ste
   await expect(page.locator('.brand-intro')).toBeHidden({timeout: 2500});
   const story = page.locator('.story');
   await story.scrollIntoViewIfNeeded();
-  const selected = () => page.locator('[role=tab][aria-selected=true]').getAttribute('data-key');
+  const selected = () => page.locator('.story [role=tab][aria-selected=true]').getAttribute('data-key');
   await expect.poll(selected).toBe('library');
   const top = await story.evaluate(el => el.getBoundingClientRect().top + scrollY);
   await page.evaluate((y: number) => scrollTo(0, y), top + 900 * 3.2);
@@ -214,8 +214,8 @@ test('when the story is pinned, choosing a step scrolls to it, so the scroll and
   await page.goto('');
   await expect(page.locator('.brand-intro')).toBeHidden({timeout: 2500});
   await page.locator('.story').scrollIntoViewIfNeeded();
-  await page.getByRole('tab').nth(3).click();
-  const selected = () => page.locator('[role=tab][aria-selected=true]').getAttribute('data-key');
+  await page.locator('.story').getByRole('tab').nth(3).click();
+  const selected = () => page.locator('.story [role=tab][aria-selected=true]').getAttribute('data-key');
   await expect.poll(selected).toBe('calculations');
   await page.waitForTimeout(1200);                                       // the scroll settles
   await page.mouse.wheel(0, 120); await page.waitForTimeout(600);
@@ -227,7 +227,7 @@ for (const [width, height] of [[1440, 900], [1280, 800], [1100, 820], [1024, 768
   await page.setViewportSize({width, height});
   await page.goto('');
   for (let i = 0; i < 6; i++) {
-    await page.getByRole('tab').nth(i).click();
+    await page.locator('.story').getByRole('tab').nth(i).click();
     const overflow = await page.locator('.story-scene.is-active').evaluate(scene => {
       const win = scene.closest('.story-window')!.getBoundingClientRect();
       return [...scene.querySelectorAll('*')].map(el => el.getBoundingClientRect()).filter(r => r.width && (r.right > win.right + .5 || r.bottom > win.bottom + .5)).length;
@@ -275,12 +275,6 @@ test('no pause or play buttons and no step counters on the landing', async ({pag
   await expect(page.locator('.launch').getByText(/0\d \/ 0\d/)).toHaveCount(0);
 });
 
-test('the statement scene draws a line from the answer to the passage it cites; no stray chat card', async ({page}) => {
-  await page.goto('');
-  await expect(page.locator('.hero-float')).toHaveCount(0);
-  await expect(page.locator('.statement .ws-link')).toHaveCount(1);
-});
-
 test('the first story scene is the library: workspaces to choose from and an upload', async ({page}) => {
   await page.goto('');
   const scene = page.locator('.story-scene[data-scene="library"]');
@@ -299,7 +293,7 @@ test('chat, highlights, calculations and team chat each sit beside the document 
 
 test('the invite scene: nothing overlaps the Invite button, and the confirmation is orange and white', async ({page}) => {
   await page.goto('');
-  await page.getByRole('tab').nth(5).click();
+  await page.locator('.story').getByRole('tab').nth(5).click();
   const scene = page.locator('.story-scene[data-scene="organizations"]');
   const invite = (await scene.locator('.sc-invite b').boundingBox())!, shared = (await scene.locator('.sc-shared').boundingBox())!;
   expect(invite.x + invite.width <= shared.x || shared.x + shared.width <= invite.x || invite.y + invite.height <= shared.y || shared.y + shared.height <= invite.y).toBe(true);
@@ -312,7 +306,7 @@ test('no empty band after the statement: the story starts right below it, with m
   await page.goto('');
   await expect(page.locator('.brand-intro')).toBeHidden({timeout: 2500});
   await page.locator('.statement').scrollIntoViewIfNeeded(); await page.waitForTimeout(600);
-  const gap = await page.evaluate(() => document.querySelector('.story-copy h2')!.getBoundingClientRect().top - document.querySelector('.statement p')!.getBoundingClientRect().bottom);
+  const gap = await page.evaluate(() => document.querySelector('.story-copy h2')!.getBoundingClientRect().top - document.querySelector('.statement .format-tour')!.getBoundingClientRect().bottom);
   expect(gap).toBeLessThan(320);
   await page.close();
 });
@@ -489,24 +483,6 @@ test('a double click, or a click as the timer fires, moves the demo on by one st
   expect(await step(page)).toBe('ask');
 });
 
-test('the statement shows the workspace from the launch film: files, a typed question, the answer, the cited page boxed', async ({page}) => {
-  await page.goto('');
-  await expect(page.locator('.statement > p')).toHaveText('Every answer comes with its receipt: the exact page, slide or cell it was read from.');
-  const ws = page.locator('.statement .ws-demo');
-  await expect(ws.locator('.ws-files li')).toHaveCount(4);
-  await expect(ws.locator('.ws-question')).toContainText('What did revenue grow by last year?');
-  await expect(ws.locator('.ws-answer')).toContainText('24%');
-  await expect(ws.locator('.ws-thumbs i')).toHaveCount(6);
-  await expect(ws.locator('.ws-box')).toContainText('Revenue grew 24% last year');
-});
-
-test('the workspace text stays workspace-sized and fits its window', async ({page}) => {
-  await page.goto('');
-  for (const el of await page.locator('.ws-demo p').all()) expect(parseFloat(await el.evaluate(e => getComputedStyle(e).fontSize))).toBeLessThanOrEqual(14);
-  const overflow = await page.locator('.ws-chat').evaluate(chat => [...chat.querySelectorAll('p')].filter(p => p.scrollWidth > chat.clientWidth).length);
-  expect(overflow).toBe(0);
-});
-
 test('the demo’s buttons look like buttons, and its screens stay light in dark mode', async ({page}) => {
   await page.addInitScript(() => localStorage.setItem('citely-modernist-mode', 'dark'));
   await page.goto('');
@@ -527,16 +503,6 @@ test('the closing keeps its sunrise and motif, and fades into the footer with no
   expect(logo.y + logo.height).toBeLessThanOrEqual(box.y + box.height - fade.height);
 });
 
-for (const width of [1440, 1100]) test(`nothing in the workspace scene is cut off at ${width}px`, async ({page}) => {
-  await page.setViewportSize({width, height: 900});
-  await page.goto('');
-  const cut = await page.locator('.ws-demo').evaluate(ws => [...ws.querySelectorAll('.ws-question span, .ws-files li, .ws-name, .ws-cite')].filter(el => {
-    const column = el.closest('.ws-files, .ws-chat')!.getBoundingClientRect(), r = el.getBoundingClientRect();
-    return r.right > column.right + .5 || (!el.matches('.ws-name') && el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).display !== 'inline');
-  }).map(el => el.className || el.tagName));
-  expect(cut).toEqual([]);
-});
-
 test('the demo’s countdown runs only while the demo is on screen', async ({page}) => {
   await page.clock.install();
   await page.goto('');
@@ -548,4 +514,49 @@ test('the demo’s countdown runs only while the demo is on screen', async ({pag
   await expect(guide(page)).toHaveAttribute('data-seen', 'true');
   await page.clock.runFor(9500);
   await expect(guide(page)).toHaveAttribute('data-step', 'ask');
+});
+
+// The statement's proof: the real workspace, captured from the demo with sample files (scripts/capture-format-tour.mjs).
+const tour = (page: any) => page.locator('.statement .format-tour');
+
+test('the statement shows the real workspace for each format: tabs for PDF, Word, Excel and PowerPoint', async ({page}) => {
+  await page.goto('');
+  await expect(page.locator('.statement > p')).toHaveText('Every answer comes with its receipt: the exact page, slide or cell it was read from.');
+  await expect(page.locator('.ws-demo')).toHaveCount(0);
+  const tabs = tour(page).getByRole('tab');
+  await expect(tabs).toHaveText(['PDF', 'Word', 'Excel', 'PowerPoint']);
+  await expect(tabs.first()).toHaveAttribute('aria-selected', 'true');
+  const shot = () => tour(page).locator('[role=tabpanel] img.theme-light');
+  await expect(shot()).toHaveAttribute('src', /tour-pdf-light\.jpg$/);
+  await expect(tour(page).locator('[role=tabpanel] img.theme-dark')).toHaveAttribute('src', /tour-pdf-dark\.jpg$/);
+  await tabs.nth(2).click();
+  await expect(shot()).toHaveAttribute('src', /tour-excel-light\.jpg$/);
+  await expect(tour(page).locator('[role=tabpanel]')).toContainText('Cash flow model.xlsx');
+  for (const img of await tour(page).locator('img').all()) await expect(img).toHaveAttribute('loading', 'lazy');
+  await expect(tour(page).getByRole('link', {name: /Open the live demo/})).toHaveAttribute('href', /demo\.html$/);
+});
+
+test('the format tour moves on by itself only while it is on screen, and holds under the pointer', async ({browser, baseURL}) => {
+  const page = await motion(browser, baseURL);
+  await page.clock.install();
+  await page.goto('');
+  const selected = () => tour(page).locator('[role=tab][aria-selected=true]').textContent();
+  await page.clock.runFor(12000);
+  expect(await selected()).toBe('PDF');                                   // not yet seen: it waits
+  await tour(page).scrollIntoViewIfNeeded();
+  await expect(tour(page)).toHaveAttribute('data-seen', 'true');
+  await page.clock.runFor(6500);
+  await expect.poll(selected).toBe('Word');
+  await tour(page).hover();
+  await page.clock.runFor(13000);
+  expect(await selected()).toBe('Word');
+  await page.close();
+});
+
+test('every format capture exists in light and dark, and none is heavy', async ({request}) => {
+  for (const f of ['pdf', 'word', 'excel', 'slides']) for (const t of ['light', 'dark']) {
+    const r = await request.get(`original/assets/product-screenshots/tour-${f}-${t}.jpg`);
+    expect(r.status(), f + t).toBe(200);
+    expect((await r.body()).length, f + t).toBeLessThan(200_000);
+  }
 });

@@ -654,54 +654,24 @@
 .original-plus .guided-demo .gd-action:hover,.original-plus .guided-demo .gd-suggest:hover {background:#c3311e;border-color:#c3311e}
 .original-plus .guided-demo .gd-cite {background:#fff1ea;border:1px solid #f5c3b1;color:#a8281a;border-radius:8px;min-height:0;padding:4px 8px;opacity:1}
 
-/* The statement's proof: the workspace from the launch film, a question answered and its page opened. */
-@media(min-width:1000px) {.statement {grid-template-columns:minmax(0,.78fr) minmax(0,1.22fr)}}
-.ws-demo {position:relative;border-radius:18px;overflow:hidden;background:#fff;color:#17171a;box-shadow:0 50px 100px -50px #7a2a1470,0 0 0 1px #0000000f}
-.ws-body {display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.15fr) minmax(0,1.25fr);height:320px;font-size:12.5px}
-.ws-body>* {min-width:0;padding:12px;overflow:hidden}
-.ws-files {list-style:none;margin:0;background:#faf9f6;border-right:1px solid #ecebe6;display:grid;align-content:start;gap:5px}
-.ws-files li {display:flex;align-items:center;gap:6px;padding:6px;border-radius:7px;font-weight:600;white-space:nowrap}
-.ws-files li.on {background:#fff1ea;color:#a8281a}
-.ws-files li {min-width:0}
-.ws-name {min-width:0;overflow:hidden;text-overflow:ellipsis}
-.ws-kind {flex:none;font-size:9px;font-weight:800;padding:2px 4px;border-radius:4px;color:#fff}
-.ws-kind.pdf {background:#e74838}.ws-kind.doc {background:#477bdc}.ws-kind.xls {background:#239366}.ws-kind.ppt {background:#ea652c}
-.ws-chat {display:flex;flex-direction:column;gap:10px}
-.ws-question {align-self:flex-end;margin:0;background:#17171a;color:#fff;border-radius:11px;padding:7px 10px;max-width:95%}
-.ws-question span {display:block;overflow-wrap:anywhere}
-.ws-answer {display:grid;grid-template-columns:auto 1fr;gap:6px 8px;padding:9px 10px;border:1px solid #ecebe6;border-radius:11px}
-.ws-answer p {margin:0;line-height:1.5}
-.ws-cite {grid-column:2;justify-self:start;display:inline-flex;align-items:center;gap:5px;border:1px solid #f5c3b1;background:#fff1ea;color:#a8281a;border-radius:7px;padding:3px 7px;font-weight:650;font-size:11.5px}
-.ws-viewer {display:grid;grid-template-columns:34px 1fr;gap:8px;background:#f3f2ee;border-left:1px solid #ecebe6}
-.ws-thumbs {display:grid;align-content:start;gap:5px}
-.ws-thumbs i {display:block;height:38px;border-radius:3px;background:repeating-linear-gradient(#0000 0 5px,#e3e2dd 5px 7px) 5px 3px/22px 30px no-repeat,#fff;border:1px solid #e3e2dd}
-.ws-thumbs i.hit {border-color:#eb503d;box-shadow:0 0 0 1px #eb503d}
-.ws-page {display:grid;align-content:start;gap:7px;padding:12px;border-radius:5px;background:#fff;box-shadow:0 6px 18px -10px #3a24153d}
-.ws-page small {font-size:9px;font-weight:700;letter-spacing:.12em;color:#8a8984}
-.ws-page b {font-family:Georgia,serif;font-weight:400;font-size:17px}
-.ws-page>i {display:block;height:5px;border-radius:3px;background:#efeee9}
-.ws-box {position:relative;font-family:Georgia,serif;font-size:13px;line-height:1.5;padding:3px 4px;background:linear-gradient(#ffe08a,#ffe08a) 0 0/100% 100% no-repeat;outline:1.5px solid #eb503d;outline-offset:3px}
-.ws-page dl {display:grid;grid-template-columns:1fr auto;gap:4px;margin:0;font-size:11.5px;color:#6b6b66}
-.ws-page dd {margin:0;color:#17171a;font-weight:650}
-.ws-link {position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
-.ws-link path {fill:none;stroke:#eb503d;stroke-width:1.5;stroke-dasharray:1;stroke-linecap:round}
-/* One loop of the film's moment, 10 s: type, answer, open the page, box the passage, draw the line, hold. */
-@keyframes ws-type {0%,4% {clip-path:inset(0 100% 0 0)}20%,100% {clip-path:inset(0)}}
-@keyframes ws-in {0%,24% {opacity:0;transform:translateY(8px)}30%,96% {opacity:1;transform:none}100% {opacity:0}}
-@keyframes ws-cite {0%,34% {opacity:0}38%,96% {opacity:1}100% {opacity:0}}
-@keyframes ws-hit {0%,44% {border-color:#e3e2dd;box-shadow:none}48%,96% {border-color:#eb503d;box-shadow:0 0 0 1px #eb503d}}
-@keyframes ws-page {0%,44% {opacity:.35;transform:translateY(14px)}50%,96% {opacity:1;transform:none}100% {opacity:.35}}
-@keyframes ws-box {0%,54% {background-size:0 100%;outline-color:transparent}62%,96% {background-size:100% 100%;outline-color:#eb503d}}
-@keyframes ws-line {0%,62% {stroke-dashoffset:1}72%,96% {stroke-dashoffset:0}100% {stroke-dashoffset:1}}
-@media(prefers-reduced-motion:no-preference) {
-  .ws-question span {animation:ws-type 10s steps(34) infinite}
-  .ws-answer {animation:ws-in 10s infinite both}
-  .ws-cite {animation:ws-cite 10s infinite both}
-  .ws-thumbs i.hit {animation:ws-hit 10s infinite both}
-  .ws-page {animation:ws-page 10s infinite both}
-  .ws-box {animation:ws-box 10s infinite both}
-  .ws-link path {animation:ws-line 10s infinite both}
-}
+/* The statement's proof: the real workspace, one format at a time. */
+.statement {grid-template-columns:1fr}
+@media(min-width:1000px) {.statement {grid-template-columns:1fr}}
+.statement>p {max-width:900px}
+.format-tour {display:grid;gap:14px}
+.ft-bar {display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+.ft-bar [role=tablist] {display:inline-flex;gap:4px;padding:4px;border-radius:99px;background:var(--raised);border:1px solid var(--line)}
+.ft-bar [role=tab] {border:0;border-radius:99px;padding:8px 18px;background:none;color:var(--muted);font:650 15px "DM Sans",sans-serif;cursor:pointer;transition:background .25s,color .25s}
+.ft-bar [role=tab][aria-selected=true] {background:var(--surface);color:var(--accent);box-shadow:0 2px 8px -4px #3a241533}
+.ft-open {display:inline-flex;align-items:center;gap:8px;font-weight:650;color:var(--accent)}
+.ft-open:hover svg {translate:2px -2px}
+.ft-caption {margin:0;font-size:15px;color:var(--muted)}
+.ft-caption b {color:var(--ink)}
+.ft-shot {border-radius:18px;overflow:hidden;border:1px solid var(--line);box-shadow:0 50px 100px -50px #7a2a1470;background:var(--surface);aspect-ratio:1600/1000}
+.ft-shot img {display:block;width:100%;height:100%;object-fit:cover}
+[data-theme=light] .ft-shot .theme-dark,[data-theme=dark] .ft-shot .theme-light {display:none}
+@keyframes ft-in {from {opacity:0;transform:scale(.985)}}
+@media(prefers-reduced-motion:no-preference) {.ft-shot {animation:ft-in .55s var(--sweep)}}
 
 /* The landing's closing runs into its footer: no rule between them, and the orange fades to the page colour under the logo. */
 .original-plus .launch~.footer {border-top:0}

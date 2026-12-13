@@ -45,42 +45,46 @@ function LaunchVideo({onClose}) {
 }
 
 /** Words that light up one by one as the reader scrolls past (CSS scroll timeline; plain text without it). */
-// The statement, and its proof beside it: the workspace from the launch film. A question is typed, Citely answers, and
-// the citation opens the report on the cited page with the passage boxed; a line joins the answer to it. Loops in CSS.
+// The statement, and its proof below it: the real workspace, captured from the demo with sample files
+// (scripts/capture-format-tour.mjs), one format at a time. It moves on by itself every 6 s while it is on screen,
+// holds under the pointer or keyboard focus, and the visitor can pick a format.
+const formats = [
+  ['pdf', 'PDF', 'Garden proposal.pdf', 'How many rain barrels do we need?', 'the sentence on page 1'],
+  ['word', 'Word', 'Annual report 2025.docx', 'What drove revenue growth this year?', 'the paragraph in the report'],
+  ['excel', 'Excel', 'Cash flow model.xlsx', 'How strong is our cash position?', 'the cells on the Summary sheet'],
+  ['slides', 'PowerPoint', 'Board update.pptx', 'What does the board recommend?', 'the line on slide 1'],
+];
 function Statement({text}) {
-  const ws = useRef();
-  const [line, setLine] = useState('');
+  const [index, setIndex] = useState(0), [seen, setSeen] = useState(false), root = useRef(), held = useRef(false);
   useEffect(() => {
-    const el = ws.current;
-    const draw = () => {
-      const box = el.getBoundingClientRect(), from = el.querySelector('.ws-cite').getBoundingClientRect(), to = el.querySelector('.ws-box').getBoundingClientRect();
-      const x1 = from.right - box.left, y1 = from.top + from.height / 2 - box.top, x2 = to.left - box.left - 6, y2 = to.top + to.height / 2 - box.top;
-      setLine(x2 > x1 + 20 ? `M${x1} ${y1} C${(x1 + x2) / 2} ${y1}, ${(x1 + x2) / 2} ${y2}, ${x2} ${y2}` : '');
-    };
-    draw();
-    const watch = new ResizeObserver(draw); watch.observe(el);
+    const watch = new IntersectionObserver(([entry]) => setSeen(entry.isIntersecting), {threshold: .3});
+    watch.observe(root.current);
     return () => watch.disconnect();
   }, []);
-  const files = [['pdf', 'Annual-Report-2026.pdf'], ['doc', 'Lecture-Notes-Week-4.docx'], ['xls', 'Team-Budget-2027.xlsx'], ['ppt', 'Product-Roadmap.pptx']];
+  useEffect(() => {
+    if (!seen || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const timer = setInterval(() => { if (!held.current) setIndex(i => (i + 1) % formats.length); }, 6000);
+    return () => clearInterval(timer);
+  }, [seen]);
+  const hold = on => () => { held.current = on; };
+  const [key, , file, question, where] = formats[index];
   return <section className="statement" data-tone="plain">
     <p>{text}</p>
-    <div className="ws-demo" ref={ws} aria-label="Citely workspace: a question, its answer and the cited page">
-      <div className="window-bar" aria-hidden="true"><i/><i/><i/><span>Citely · My workspace</span></div>
-      <div className="ws-body">
-        <ul className="ws-files">{files.map(([kind, name], i) => <li key={name} className={i === 0 ? 'on' : ''}><span className={'ws-kind ' + kind}>{kind.toUpperCase()}</span><span className="ws-name">{name}</span></li>)}</ul>
-        <div className="ws-chat">
-          <p className="ws-question"><span>What did revenue grow by last year?</span></p>
-          <div className="ws-answer"><b className="gd-tile">C</b><p>Revenue grew <strong>24%</strong> last year, led by new customers in Europe.</p>
-            <span className="ws-cite"><PdfMark size={13}/>Page 4 · Financial highlights</span></div>
+    <div className="format-tour" ref={root} data-seen={seen} onPointerEnter={hold(true)} onPointerLeave={hold(false)} onFocus={hold(true)} onBlur={hold(false)}>
+      <div className="ft-bar">
+        <div role="tablist" aria-label="Formats">
+          {formats.map(([k, label], i) => <button key={k} type="button" role="tab" id={'ft-' + k} aria-selected={i === index} aria-controls="ft-panel" tabIndex={i === index ? 0 : -1}
+            onClick={() => setIndex(i)}>{label}</button>)}
         </div>
-        <div className="ws-viewer">
-          <div className="ws-thumbs">{Array.from({length: 6}, (_, i) => <i key={i} className={i === 3 ? 'hit' : ''}/>)}</div>
-          <div className="ws-page"><small>ANNUAL REPORT 2026 · PAGE 4</small><b>Financial highlights</b>
-            <span className="ws-box">Revenue grew 24% last year, led by new customers in Europe.</span>
-            <i/><i/><dl><dt>Revenue</dt><dd>$12.4M</dd><dt>Growth</dt><dd>24%</dd></dl></div>
+        <a className="ft-open" href={asset('/demo.html')}>Open the live demo <ArrowUpRight size={17}/></a>
+      </div>
+      <div role="tabpanel" id="ft-panel" aria-labelledby={'ft-' + key}>
+        <p className="ft-caption"><b>{file}</b> · “{question}” · the answer opens {where}.</p>
+        <div className="ft-shot" key={key}>
+          <img className="theme-light" src={asset(`/original/assets/product-screenshots/tour-${key}-light.jpg`)} alt={`Citely answering “${question}” beside ${file}, with ${where} marked`} loading="lazy" width="1600" height="1000"/>
+          <img className="theme-dark" src={asset(`/original/assets/product-screenshots/tour-${key}-dark.jpg`)} alt="" loading="lazy" width="1600" height="1000"/>
         </div>
       </div>
-      <svg className="ws-link" aria-hidden="true">{line && <path d={line} pathLength="1"/>}</svg>
     </div>
   </section>;
 }
