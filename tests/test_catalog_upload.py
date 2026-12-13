@@ -125,6 +125,38 @@ class UploadCollections(UploadDestination):
         self.assertEqual(done["status"], "succeeded", done)
         self.assertEqual(self.members("c-2"), [done["result"]["document_id"]])
 
+    def test_a_collection_deleted_while_the_document_joins_it_is_skipped_not_a_failed_upload(self):
+        """The delete is still uncommitted when the upload finishes, so the join reads the collection, waits on its row and must skip it
+        once the delete commits (CI, 2026-12-13: a foreign-key violation failed the upload)."""
+        with db.as_personal(self.alice):
+            doc = db.create_document(self.alice, "race.docx", status="ingesting", tenant_id=self.alice)
+        outcome = {}
+
+        def finish():
+            try:
+                with db.as_personal(self.alice):
+                    outcome["ready"] = db.finish_ingest(doc, self.alice, reservation_id=None, original_path=None, original_bytes=None,
+                                                        original_sha256=None, original_extraction_version=None,
+                                                        destination=("org", None, ["c-1", "c-2"]))
+            except Exception as error:   # reported by the assertion below
+                outcome["error"] = error
+
+        worker = threading.Thread(target=finish)
+        with db._connect(owner=True) as deleting:
+            deleting.execute("DELETE FROM catalog_collections WHERE tenant_id = ? AND collection_id = 'c-1'", (self.alice,))
+            deleter = deleting.execute("SELECT pg_backend_pid()").fetchone()[0]
+            worker.start()
+            with db._connect(owner=True) as watch:
+                for _ in range(200):   # until the finishing transaction waits on the delete (the collection row is the only one it holds)
+                    if watch.execute("SELECT COUNT(*) FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid))", (deleter,)).fetchone()[0]:
+                        break
+                    threading.Event().wait(0.02)
+                else:
+                    self.fail(f"the finishing transaction never waited on the deleted collection: {outcome}")
+        worker.join(10)
+        self.assertEqual(outcome, {"ready": True})
+        self.assertEqual((self.members("c-1"), self.members("c-2")), ([], [doc]))
+
     def test_somebody_elses_collection_and_an_unknown_one_are_ignored(self):
         with db.as_personal(self.bob):
             store.migrate(self.bob)

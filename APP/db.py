@@ -3765,7 +3765,8 @@ def finish_ingest(
                 "SELECT d.tenant_id, c.collection_id, d.id, d.owner_id, COALESCE((SELECT MAX(x.sort_order) FROM catalog_collection_documents x "
                 "WHERE x.tenant_id = c.tenant_id AND x.collection_id = c.collection_id), -1) + 1 "
                 "FROM documents d JOIN catalog_collections c ON c.tenant_id = d.tenant_id AND c.collection_id = ? "
-                "WHERE d.id = ? AND d.tenant_id = ? ON CONFLICT (tenant_id, collection_id, document_id) DO NOTHING",
+                # FOR KEY SHARE OF c: wait on a collection being deleted and skip it once the delete commits, instead of a foreign-key error
+                "WHERE d.id = ? AND d.tenant_id = ? FOR KEY SHARE OF c ON CONFLICT (tenant_id, collection_id, document_id) DO NOTHING",
                 (collection_id, document_id, tenant_id))
     return True
 
