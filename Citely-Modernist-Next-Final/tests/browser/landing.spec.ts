@@ -670,3 +670,54 @@ test('only the pictures of the theme in use are downloaded', async ({page}) => {
   for (let y = 0; y < 9000; y += 900) { await page.mouse.wheel(0, 900); await page.waitForTimeout(100); }
   expect(dark).toEqual([]);
 });
+
+// Owner, 2026-12-13: the story's screens looked tiny. The window takes most of the row, and a click shows the screen full size.
+test('the story window is big: most of the row, and still whole inside the screen while pinned', async ({browser, baseURL}) => {
+  const page = await browser.newPage({reducedMotion: 'no-preference', viewport: {width: 1440, height: 900}, baseURL});
+  await page.goto('');
+  await page.locator('.story').scrollIntoViewIfNeeded();
+  await page.waitForTimeout(800);
+  const win = (await page.locator('.story-window').boundingBox())!;
+  expect(win.width).toBeGreaterThanOrEqual(900);
+  expect(win.y).toBeGreaterThanOrEqual(0);
+  expect(win.y + win.height).toBeLessThanOrEqual(900);
+  await page.close();
+});
+
+test('clicking the story window shows that screen full size, and Escape or Close puts it away', async ({page}) => {
+  await page.goto('');
+  const loaded: string[] = [];
+  page.on('request', r => { if (/story-.*\.jpg$/.test(r.url())) loaded.push(r.url()); });
+  await page.locator('.story').getByRole('tab', {name: /Team chat/}).click();
+  const open = page.getByRole('button', {name: 'Enlarge the Team chat screen'});
+  await open.click();
+  const zoom = page.getByRole('dialog', {name: 'Team chat'});
+  await expect(zoom).toBeVisible();
+  const big = zoom.locator('img.theme-light');
+  await expect(big).toHaveAttribute('src', /story-team-light\.jpg$/);
+  await expect.poll(() => big.evaluate((i: HTMLImageElement) => i.complete && i.naturalWidth)).toBeGreaterThan(0);
+  const smallW = (await page.locator('.story-window').boundingBox())!.width;
+  expect((await big.boundingBox())!.width).toBeGreaterThan(smallW * 1.2);
+  await page.keyboard.press('Escape');
+  await expect(zoom).toBeHidden();
+  await expect(open).toBeFocused();
+  await open.click();
+  await zoom.getByRole('button', {name: 'Close'}).click();
+  await expect(zoom).toBeHidden();
+  expect(loaded.filter(u => /-dark\.jpg$/.test(u))).toEqual([]);
+});
+
+// Owner, 2026-12-13: the section is called FAQ; an open answer sits clear below its question and reads across the row.
+test('the FAQ: an open answer starts clear of its question and runs the width of the row', async ({page}) => {
+  await page.goto('');
+  const faq = page.locator('.experience-faq');
+  await expect(faq.getByRole('heading', {level: 2})).toHaveText('FAQ');
+  const first = faq.locator('.faq-list details').first();
+  await first.locator('summary').click();
+  await expect(first.locator('p')).toBeVisible();
+  await page.waitForTimeout(500);                        // the opening transition has finished
+  const q = (await first.locator('summary').boundingBox())!, a = (await first.locator('p').boundingBox())!;
+  const textTop = await first.locator('p').evaluate(p => { const r = document.createRange(); r.selectNodeContents(p); return r.getBoundingClientRect().top; });
+  expect(textTop).toBeGreaterThanOrEqual(q.y + q.height + 10);
+  expect(a.width).toBeGreaterThanOrEqual(q.width * .8);
+});

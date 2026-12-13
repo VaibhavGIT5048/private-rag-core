@@ -1,6 +1,6 @@
 import {asset} from "@/lib/config";
 import React, {useEffect, useState, useRef} from 'react';
-import {ArrowUpRight, ArrowRight, Play, ChevronLeft, ChevronRight, Presentation, ArrowUp} from "lucide-react";
+import {ArrowUpRight, ArrowRight, Play, ChevronLeft, ChevronRight, Presentation, ArrowUp, X} from "lucide-react";
 import {Link, Modal, FAQ} from './ui';
 import {faqs, tour, useCases, launchVideo, articles} from './data.mjs';
 import GuidedDemo from './GuidedDemo';
@@ -113,7 +113,7 @@ function UseWheel() {
 // The real Citely screens behind each step (scripts/capture/landing.capture.ts).
 const shots = {library: 'story-library', citation: 'story-chat', notes: 'story-notes', calculations: 'story-calc', team: 'story-team', organizations: 'story-org'};
 function Story({step, setStep}) {
-  const active = tour[step];
+  const active = tour[step], zoom = useRef();
   return <section className="story" id="workflow" data-steps={tour.length} data-tone="warm" style={{'--progress': (step + 1) / tour.length}}>
     <div className="story-copy">
       <span className="section-kicker"><SparkleIcon size={18}/> How Citely works</span>
@@ -135,6 +135,7 @@ function Story({step, setStep}) {
     <div className="story-stage" role="tabpanel" id="story-panel" aria-labelledby={'step-' + active.key}>
       <div className="story-window">
         <div className="window-bar" aria-hidden="true"><i/><i/><i/><span>Citely · {active.label}</span></div>
+        <button type="button" className="story-zoom" aria-label={`Enlarge the ${active.label} screen`} onClick={() => zoom.current.showModal()}/>
         {tour.map(({key, label, alt}, i) => { const file = shots[key];
           return <div key={key} className={'story-scene' + (i === step ? ' is-active' : '')} data-scene={key} aria-hidden={i !== step}>
             <img className="theme-light" src={asset(`/original/assets/product-screenshots/${file}-light.jpg`)} alt={alt} loading="lazy" width="1440" height="900"/>
@@ -142,6 +143,13 @@ function Story({step, setStep}) {
           </div>; })}
       </div>
     </div>
+    {/* The active screen full size. A native dialog: Escape closes it and the focus goes back to the window. Its pictures are
+        lazy, so nothing loads until it is opened. */}
+    <dialog ref={zoom} className="story-zoom-view" aria-label={active.label} onClick={e => { if (e.target === e.currentTarget) e.currentTarget.close(); }}>
+      <button type="button" className="story-zoom-close" onClick={() => zoom.current.close()}><X size={18}/>Close</button>
+      <img className="theme-light" src={asset(`/original/assets/product-screenshots/${shots[active.key]}-light.jpg`)} alt={active.alt} loading="lazy" width="1440" height="900"/>
+      <img className="theme-dark" src={asset(`/original/assets/product-screenshots/${shots[active.key]}-dark.jpg`)} alt="" loading="lazy" width="1440" height="900"/>
+    </dialog>
   </section>;
 }
 
@@ -255,7 +263,7 @@ export function NewLanding() {
     <UseWheel/>
     <Journal/>
     <section className="experience-faq" id="faq" data-tone="plain">
-      <div><h2 className="reveal-words">Questions?</h2><Link to="/faq">All frequently asked questions <ArrowRight size={20}/></Link></div>
+      <div><h2 className="reveal-words">FAQ</h2><Link to="/faq">All frequently asked questions <ArrowRight size={20}/></Link></div>
       <FAQ items={faqs.slice(0,5)}/>
     </section>
     <section className="last-word" data-tone="warm">
