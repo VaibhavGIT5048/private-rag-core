@@ -54,3 +54,16 @@ test('the filter looks like a control and the search icon sits beside the text, 
  const icon=await page.locator('.cites-list .search svg').boundingBox(),input=await page.locator('#cites-search').boundingBox();
  expect(icon!.x+icon!.width).toBeLessThanOrEqual(input!.x+1);
 });
+
+// CI, 2026-12-13: a click on a citation in the list can land on its tag. It filtered the list but left another citation selected, so
+// "Open in document" opened the wrong passage. A tag inside a citation filters and selects that citation.
+test('clicking the tag of a citation that is not selected filters by it and selects that citation',async({page})=>{
+ await open(page);
+ const first=items(page).first(),other=items(page).filter({hasText:/^“Page”/});
+ await expect(first).toHaveAttribute('aria-selected','true');
+ await expect(other).toHaveAttribute('aria-selected','false');
+ await other.locator('.cite-tag.file').click();
+ await expect(page.locator('.cites-filter .cite-tag.on')).toHaveText('File: Alpha report.txt');
+ await expect(other).toHaveAttribute('aria-selected','true');
+ await expect(page.locator('.cites-source')).toContainText('Page');
+});
