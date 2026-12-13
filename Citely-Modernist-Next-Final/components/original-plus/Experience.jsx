@@ -192,11 +192,16 @@ function Journal() {
   </section>;
 }
 
-// The intro plays once per visit: coming back to the home page inside the site does not replay it.
+// The intro plays once per visit, and only when the visit starts on the home page: reaching it from another page of the site
+// does not play it.
 let introPlayed = false;
+// The page the visit opened on, compared with the home page's own address: while the site moves between its pages the browser
+// still shows the previous address when the home page first renders.
+const openedHere = () => { const first = performance.getEntriesByType('navigation')[0]; return !first || new URL(first.name).pathname === asset('/'); };
+const ENTRANCE_MS = 1500;
 
 export function NewLanding() {
-  const [video, setVideo] = useState(false), [intro] = useState(() => !introPlayed), [scrolled, setScrolled] = useState(false);
+  const [video, setVideo] = useState(false), [intro] = useState(() => !introPlayed && (typeof window === 'undefined' || openedHere())), [scrolled, setScrolled] = useState(false);
   const [reduced, setReduced] = useState(false), [step, setStep] = useState(0);
   const root = useRef(), motionApi = useRef(null);
   // While the story is pinned the scroll owns the step: a chosen step is scrolled to. Otherwise the choice sets it.
@@ -207,7 +212,10 @@ export function NewLanding() {
     away(); addEventListener('scroll', away, {passive: true});
     setReduced(matchMedia('(prefers-reduced-motion: reduce)').matches);
     const run = new AbortController();
-    import('./landingMotion').then(m => m.startLandingMotion(root.current, {introDelay: intro ? 1.05 : 0, onStep: setStep, signal: run.signal}))
+    // The entrance plays only on a fresh visit whose motion arrives within moments of the page; later, it would replay on what
+    // the visitor is already reading (performance.now() counts from the page's start).
+    import('./landingMotion').then(m => m.startLandingMotion(root.current, {introDelay: intro ? 1.05 : 0, entrance: intro && performance.now() < ENTRANCE_MS,
+      onStep: setStep, signal: run.signal}))
       .then(api => { if (run.signal.aborted) api.stop(); else motionApi.current = api; })
       .catch(e => console.error('Landing motion could not start; the page stays still.', e));
     return () => { run.abort(); motionApi.current?.stop(); motionApi.current = null; removeEventListener('scroll', away); };

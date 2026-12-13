@@ -51,18 +51,37 @@ test('search engines and answer engines can find every guide and read the film a
   assert.equal(post.publisher.name, 'Citely');
 });
 
-import {STEPS, guide} from '../components/original-plus/guide.mjs';
+import {STEPS, START, guide} from '../components/original-plus/guide.mjs';
+const at = (step, screen = 'ready') => ({step, screen});
 test('the guided demo moves one step at a time, only from the step a move names, and restarts only when done', () => {
   assert.deepEqual(STEPS, ['upload', 'pick', 'open', 'ask', 'cite', 'done']);
-  let step = 'upload';
-  for (const s of STEPS.slice(0, -1)) { const next = guide(step, {type: 'do', step: s}); assert.equal(next, STEPS[STEPS.indexOf(s) + 1]); step = next; }
-  assert.equal(step, 'done');
-  assert.equal(guide('done', {type: 'do', step: 'done'}), 'done');
-  assert.equal(guide('pick', {type: 'do', step: 'upload'}), 'pick');         // a late second click or timer is refused
-  assert.equal(guide('pick', {type: 'do', step: 'open'}), 'pick');           // no skipping ahead
-  assert.equal(guide('pick', {type: 'restart'}), 'pick');                    // restart only from done
-  assert.equal(guide('done', {type: 'restart'}), 'upload');
-  assert.equal(guide('open', {type: 'nonsense'}), 'open');
+  assert.deepEqual(START, at('upload', 'loading'));
+  let state = guide(START, {type: 'loaded', step: 'upload'});
+  for (const s of STEPS.slice(0, -1)) {
+    state = guide(state, {type: 'do', step: s});
+    assert.deepEqual(state, at(STEPS[STEPS.indexOf(s) + 1], 'loading'));   // each new screen loads before it can be used
+    state = guide(state, {type: 'loaded', step: state.step});
+  }
+  assert.deepEqual(state, at('done'));
+  assert.deepEqual(guide(at('done'), {type: 'do', step: 'done'}), at('done'));
+  assert.deepEqual(guide(at('pick'), {type: 'do', step: 'upload'}), at('pick'));        // a late second click or timer is refused
+  assert.deepEqual(guide(at('pick'), {type: 'do', step: 'open'}), at('pick'));          // no skipping ahead
+  assert.deepEqual(guide(at('pick'), {type: 'restart'}), at('pick'));                   // restart only from done
+  assert.deepEqual(guide(at('done'), {type: 'restart'}), at('upload', 'loading'));
+  assert.deepEqual(guide(at('open'), {type: 'nonsense'}), at('open'));
+});
+
+test('the guided demo waits for each screen: no move until it has loaded, a stale load is ignored, and a failed one can be retried', () => {
+  assert.deepEqual(guide(at('pick', 'loading'), {type: 'do', step: 'pick'}), at('pick', 'loading'));     // nothing to press yet
+  assert.deepEqual(guide(at('pick', 'loading'), {type: 'loaded', step: 'upload'}), at('pick', 'loading')); // the previous screen's load
+  assert.deepEqual(guide(at('pick'), {type: 'loaded', step: 'pick'}), at('pick'));
+  assert.deepEqual(guide(at('pick', 'loading'), {type: 'failed', step: 'pick'}), at('pick', 'failed'));
+  assert.deepEqual(guide(at('pick', 'loading'), {type: 'failed', step: 'upload'}), at('pick', 'loading'));
+  assert.deepEqual(guide(at('pick', 'failed'), {type: 'loaded', step: 'pick'}), at('pick', 'failed'));    // only a retry leaves failed
+  assert.deepEqual(guide(at('pick', 'failed'), {type: 'do', step: 'pick'}), at('pick', 'failed'));
+  assert.deepEqual(guide(at('pick', 'failed'), {type: 'retry', step: 'pick'}), at('pick', 'loading'));
+  assert.deepEqual(guide(at('pick'), {type: 'retry', step: 'pick'}), at('pick'));
+  assert.deepEqual(guide(at('done', 'loading'), {type: 'restart'}), at('done', 'loading'));
 });
 
 test('every guided-demo step but the last has a spot on a real button, inside the picture', async () => {

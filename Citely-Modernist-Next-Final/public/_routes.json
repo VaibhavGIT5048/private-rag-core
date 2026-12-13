@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "include": ["/*"],
+  "exclude": ["/_next/static/*", "/original/*", "/fonts/*", "/tour/*", "/branding/*", "/emoji/*"]
+}

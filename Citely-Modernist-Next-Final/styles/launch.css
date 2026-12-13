@@ -512,6 +512,7 @@
 @keyframes gd-run {to {stroke-dashoffset:1}}
 .guided-demo[data-seen=false] .gd-ring-run {animation:none!important}
 .gd-hint .gd-signup {min-height:38px;padding:0 18px;font-size:14px;margin-left:auto}
+.gd-live {margin-left:auto;color:inherit;font:650 13px "DM Sans",sans-serif;display:inline-flex;align-items:center;gap:4px}
 .gd-restart {display:inline-flex;align-items:center;gap:6px;border:0;background:none;color:inherit;font:650 13px "DM Sans",sans-serif;cursor:pointer}
 @media(prefers-reduced-motion:no-preference) {.gd-spot {animation:gd-pulse 1.6s ease-out infinite}.gd-shot img {animation:ft-in .45s var(--sweep)}}
 

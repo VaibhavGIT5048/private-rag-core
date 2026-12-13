@@ -3,13 +3,16 @@
 // starting states are set here, so a failed import or reduced motion leaves a still, readable page.
 // Returns {stop, goTo}: stop reverts every tween, split and ScrollTrigger (React Strict Mode mounts twice in development);
 // goTo(step) scrolls the pinned story to a step and returns false when the story is not pinned.
-export async function startLandingMotion(root, {onStep, introDelay = 0, signal}) {
+// `entrance`: the page has only just appeared, so what is on screen may enter. Otherwise (the motion arrived late on a slow
+// connection, or the visitor came back to the home page) what is already on screen stays as it is, and only what is further
+// down the page waits to appear.
+export async function startLandingMotion(root, {onStep, introDelay = 0, entrance = true, signal}) {
   const [{gsap}, {ScrollTrigger}, {SplitText}, {ScrambleTextPlugin}] = await Promise.all([
     import('gsap'), import('gsap/ScrollTrigger'), import('gsap/SplitText'), import('gsap/ScrambleTextPlugin')]);
   // Unmounted while GSAP loaded (React mounts twice in development): touch nothing, or the next start reads our styles.
   if (signal?.aborted) return {stop() {}, goTo: () => false};
   gsap.registerPlugin(ScrollTrigger, SplitText, ScrambleTextPlugin);
-  const q = s => root.querySelectorAll(s);
+  const q = s => [...root.querySelectorAll(s)].filter(el => entrance || el.getBoundingClientRect().top >= innerHeight);
   let pinned = null;
   const ctx = gsap.context(() => {
     const mm = gsap.matchMedia();
@@ -29,17 +32,17 @@ export async function startLandingMotion(root, {onStep, introDelay = 0, signal})
     mm.add('(prefers-reduced-motion: no-preference)', () => {
       // The headline resolves out of citation marks, word by word.
       // Each word keeps its width while it resolves, so the lines never rewrap and nothing below moves.
-      q('.original-hero h1 .word > span').forEach((el, i) => {
+      if (entrance) q('.original-hero h1 .word > span').forEach((el, i) => {
         el.style.width = el.getBoundingClientRect().width + 'px';
         gsap.to(el, {duration: 1.1, delay: introDelay + .05 + i * .09, ease: 'none',
           scrambleText: {text: el.textContent, chars: '[]¹²³⁴†‡§¶', revealDelay: .35, speed: .55},
           onComplete: () => { el.style.width = ''; }});
       });
       // The product window rises out of a tilt and settles flat as the page scrolls.
-      gsap.fromTo('.hero-window', {rotateX: 14, y: 40, scale: .96}, {rotateX: 0, y: 0, scale: 1, ease: 'none',
+      if (entrance) gsap.fromTo('.hero-window', {rotateX: 14, y: 40, scale: .96}, {rotateX: 0, y: 0, scale: 1, ease: 'none',
         scrollTrigger: {trigger: '.hero-stage', start: 'top 92%', end: 'top 25%', scrub: .6}});
       // The window fades in here, not in CSS: one engine moves it, so its entrance and its tilt never fight.
-      gsap.from('.hero-window', {opacity: 0, duration: .9, delay: introDelay + .3, ease: 'power2.out'});
+      if (entrance) gsap.from('.hero-window', {opacity: 0, duration: .9, delay: introDelay + .3, ease: 'power2.out'});
       // Headings blur in word by word.
       q('.reveal-words').forEach(el => {
         const split = SplitText.create(el, {type: 'words'});
@@ -69,10 +72,10 @@ export async function startLandingMotion(root, {onStep, introDelay = 0, signal})
       gsap.fromTo('.last-word .sunrise', {yPercent: 70}, {yPercent: 0, ease: 'none', scrollTrigger: {trigger: '.last-word', start: 'top bottom', end: 'top 25%', scrub: true}});
       gsap.fromTo('.last-word .giant', {yPercent: 40, opacity: 0}, {yPercent: 0, opacity: 1, ease: 'none', scrollTrigger: {trigger: '.last-word', start: 'top 70%', end: 'bottom bottom', scrub: true}});
       // The page's tone shifts with the section in view: white, then warm while the story is pinned.
-      q('[data-tone]').forEach(el => ScrollTrigger.create({trigger: el, start: 'top 55%', end: 'bottom 55%',
+      root.querySelectorAll('[data-tone]').forEach(el => ScrollTrigger.create({trigger: el, start: 'top 55%', end: 'bottom 55%',
         onToggle: self => { if (self.isActive) root.dataset.tone = el.dataset.tone; }}));
       // Undone with the context: the counted numbers go back to the figures in the markup.
-      return () => q('.proof-number').forEach(el => { el.textContent = el.dataset.value; });
+      return () => root.querySelectorAll('.proof-number[data-value]').forEach(el => { el.textContent = el.dataset.value; });
     });
   }, root);
   const stopDots = dotField(root.querySelector('.dot-field'));
