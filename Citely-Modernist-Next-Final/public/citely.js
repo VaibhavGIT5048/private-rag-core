@@ -2067,8 +2067,9 @@ const citeTagHTML=(t,asButton)=>asButton
  ?`<button type="button" class="tag cite-tag ${t.kind}" data-cite-goto="${esc(citeTagKey(t))}" aria-label="Show kept citations from ${t.kind} ${esc(t.name)}">${esc(t.name)}</button>`
  :`<span class="tag cite-tag ${t.kind}" data-cite-tag="${esc(citeTagKey(t))}" title="Show only this ${t.kind}'s kept citations">${esc(t.name)}</span>`;
 const citeTagsHTML=(a,asButton)=>`<span class="cite-tags">${citeTags(a).map(t=>citeTagHTML(t,asButton)).join('')}</span>`;
-function filterCitations(key){citesView.tag=key||null;const shown=citesView.items.filter(citeShown);
- if(!shown.some(a=>a.id===citesView.sel))citesView.sel=shown[0]?.id||null;render();if(citesView.sel)void selectCitation(citesView.sel)}
+// `pick`: the citation whose own tag was clicked. It is selected, so the panel and "Open in document" follow the click.
+function filterCitations(key,pick){citesView.tag=key||null;const shown=citesView.items.filter(citeShown);
+ if(pick&&shown.some(a=>a.id===pick))citesView.sel=pick;else if(!shown.some(a=>a.id===citesView.sel))citesView.sel=shown[0]?.id||null;render();if(citesView.sel)void selectCitation(citesView.sel)}
 const citeShown=a=>!citesView.tag||citeTags(a).some(t=>citeTagKey(t)===citesView.tag);
 function loadCitationsPage(force=false){
  const orgId=ORG.active?ORG.id:null,id=orgId?'org:'+orgId:currentSpace,w=orgId?null:space();if(!force&&citesView.space===id&&citesView.status!=='idle')return;
@@ -2124,7 +2125,7 @@ function bibFromForm(){const f=$('#bib-form');if(!f)return null;return Object.fr
 document.addEventListener('click',e=>{const tag=e.target.closest?.('[data-cite-tag],[data-cite-tag-clear],[data-cite-goto]');if(!tag)return;e.preventDefault();e.stopPropagation();
  if(tag.dataset.citeGoto){citesView.tag=tag.dataset.citeGoto;citesView.sel=null;     // from a document's Citations tab: to the page, filtered
   if(ORG.active)return void OrgDesk.goTo('citations');return void leaveDesk(true,()=>selectLibraryView('citations'))}
- filterCitations(tag.hasAttribute('data-cite-tag-clear')?null:tag.dataset.citeTag)},true);
+ filterCitations(tag.hasAttribute('data-cite-tag-clear')?null:tag.dataset.citeTag,tag.closest('[data-cite-item]')?.dataset.citeItem)},true);
 document.addEventListener('change',e=>{if(e.target.id==='cites-filter')filterCitations(e.target.value)});
 document.addEventListener('click',e=>{const t=e.target.closest?.('[data-cite-item],[data-cite-open],[data-cites-retry],[data-bib-copy],[data-bib-download]');if(!t)return;
  if(t.dataset.citeItem)return void selectCitation(t.dataset.citeItem);
