@@ -8,7 +8,6 @@ import {
   type ReactNode,
 } from "react";
 import Link from "next/link";
-import { OPEN_SIGNUP } from "@/config";
 import { Brand } from "./Brand";
 import { usePathname, useRouter } from "next/navigation";
 import { adapter, type Session } from "@/lib/adapter";
@@ -180,11 +179,7 @@ export function Shell({ children }: { children: ReactNode }) {
           ) : null}
           {!session && (
             <>
-              {!OPEN_SIGNUP && (
-                <Link className="btn outline small nav-request" href="/try-demo/">
-                  Request demo <span>↗</span>
-                </Link>
-              )}
+              <Link className="btn outline small" href="/signin/">Sign in</Link>
               <Link className="btn primary small" href="/signin/?mode=signup">
                 Sign up <span>↗</span>
               </Link>

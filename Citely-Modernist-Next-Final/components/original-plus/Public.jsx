@@ -1,47 +1,80 @@
 import React, { useState, useEffect } from "react";
-import {
-  ArrowRight,
-  ArrowUpRight,
-  Search,
-  Check,
-  Plus,
-  BookOpen,
-  Quote,
-  FileText,
-  Layers,
-  Command,
-  Play,
-  ChevronRight,
-} from "lucide-react";
-import {OPEN_SIGNUP} from "@/config";
+import {ArrowRight, ArrowUpRight, Search, BookOpen, Menu, X} from "lucide-react";
+import {ChevronDown as NavChevron, ArrowUpRight as NavArrow} from "@neaticons/react/rounded-stroke";
+import {asset} from "@/lib/config";
 import { ThemeButton } from "../Shell";
-import { Link, Logo, Button, Badge, FAQ, SectionTitle, Field } from "./ui";
-import { faqs, articles, docTopics, papers, docContent } from "./data.mjs";
-import {NewLanding, PosterGallery, ProductImage, Film} from "./Experience";
+import { Link, Logo, Badge, FAQ } from "./ui";
+import { faqs, articles, docTopics, docContent } from "./data.mjs";
+import {NewLanding, PosterGallery, ProductImage} from "./Experience";
 import {suppliedPages, sourceDocDetails} from "./supplied.mjs";
-export function PublicNav() {
-  const [open, setOpen] = useState(false);
-  return (
-    <header className="public-nav">
-      <Logo />
-      <nav className={open ? "open" : ""} onClick={()=>setOpen(false)}>
-        <Link to="/how-it-works">Product</Link>
-        <Link to="/documentation">Documentation</Link>
-        <Link to="/blog">Journal</Link>
+import {HowItWorksIcon, ChatIcon, CitationIcon, CalculationIcon, PersonIcon, TeamIcon, OrganizationIcon, StudentIcon, DocsIcon, GuideIcon, QuestionIcon,
+  VerifiedIcon, SearchIcon, LibraryIcon, NotesIcon} from "./icons";
+const groups = {
+  Product: {feature: ["citation", "Every answer, cited", "/how-it-works"], links: [
+    [HowItWorksIcon, "How it works", "/how-it-works", "Follow a file from upload to answer"],
+    [ChatIcon, "Document chat", "/features/document-chat", "Ask across your project files"],
+    [CitationIcon, "Source citations", "/features/source-citations", "Open the passage behind a claim"],
+    [CalculationIcon, "Calculations", "/blog/calculations-in-chat", "Math on cited figures, never guessed"],
+  ]},
+  Solutions: {feature: ["organizations", "Bring your team in", "/blog/organizations"], links: [
+    [PersonIcon, "Personal workspace", "/blog/personal-workspace", "Keep your own research organized"],
+    [TeamIcon, "Team chat", "/blog/team-chat", "Ask @Citely in a shared chat"],
+    [OrganizationIcon, "Organizations", "/blog/organizations", "One shared library, clear roles"],
+    [StudentIcon, "Students and research", "/blog/build-a-research-library", "Readings and notes you can retrace"],
+  ]},
+  Resources: {feature: ["notes", "From a highlight to a note", "/blog/highlights-and-notes"], links: [
+    [DocsIcon, "Documentation", "/documentation", "Get started with Citely"],
+    [GuideIcon, "Guides", "/blog/?category=Guides", "Learn from worked examples"],
+    [QuestionIcon, "FAQs", "/faq", "Find answers to common questions"],
+  ]},
+};
 
+export function PublicNav() {
+  const [open, setOpen] = useState(false), [floating, setFloating] = useState(false);
+  // Past the top of the page the bar floats: glass behind it, the logo down to its mark.
+  useEffect(() => {
+    const check = () => setFloating(scrollY > 40);
+    check(); addEventListener("scroll", check, {passive: true});
+    return () => removeEventListener("scroll", check);
+  }, []);
+  // On a desktop pointer a menu opens on hover and closes when the pointer leaves it; touch and keyboard still use the click.
+  const hover = (e, isOpen) => { if (e.pointerType === "mouse") e.currentTarget.open = isOpen; };
+  function close(header) {
+    header.querySelectorAll("details[open]").forEach(item => item.open = false);
+    setOpen(false);
+  }
+  return (
+    <header className="public-nav" data-floating={floating} onKeyDown={e => {
+      if (e.key !== "Escape") return;
+      const header = e.currentTarget;
+      (open ? header.querySelector(".mobile-menu") : header.querySelector("details[open] summary"))?.focus();
+      close(header);
+    }} onBlur={e => {
+      if (!e.currentTarget.contains(e.relatedTarget)) close(e.currentTarget);
+    }}>
+      <Logo />
+      <nav aria-label="Main navigation" className={open ? "open" : ""} onClick={e => {
+        if (e.target.closest("a")) close(e.currentTarget.parentElement);
+      }}>
+        {Object.entries(groups).map(([label, {feature: [cover, caption, featureHref], links}]) =>
+          <details name="navigation" key={label} onPointerEnter={e => hover(e, true)} onPointerLeave={e => hover(e, false)}
+            onClick={e => { if (e.nativeEvent.pointerType === "mouse" && e.target.closest("summary") && e.currentTarget.open) e.preventDefault(); }}>
+            <summary>{label}<NavChevron size={17}/></summary>
+            <div className="nav-panel">
+              <div className="nav-links">{links.map(([Icon, text, path, description]) =>
+                <Link key={path} to={path}><span className="nav-icon"><Icon size={22}/></span><span>{text}<small>{description}</small></span></Link>
+              )}</div>
+              <Link to={featureHref} className="nav-feature"><img src={asset("/tour/"+cover+".webp")} alt="" loading="lazy" width="960" height="630"/><span>{caption}<NavArrow size={17}/></span></Link>
+            </div>
+          </details>
+        )}
+        <Link to="/blog">Journal</Link>
       </nav>
       <ThemeButton />
-      <Link to="/signin/?mode=signup" className="text-link signup-link">Sign up</Link>
-      <Link to="/try-demo" className="button primary">
-        {OPEN_SIGNUP ? "Create an account" : "Request demo"} <ArrowUpRight size={16} />
-      </Link>
-      <button
-        className="mobile-menu"
-        onClick={() => setOpen(!open)}
-        aria-label="Toggle navigation"
-        aria-expanded={open}
-      >
-        ☰
+      <Link to="/signin" className="nav-signin">Sign in</Link>
+      <Link to="/signin/?mode=signup" className="join">Sign up <ArrowUpRight size={19}/></Link>
+      <button className="mobile-menu" onClick={() => setOpen(!open)} aria-label="Toggle navigation" aria-expanded={open}>
+        {open ? <X/> : <Menu/>}
       </button>
     </header>
   );
@@ -67,16 +100,24 @@ export function Footer() {
 
           ],
           [
+            "Solutions",
+            ["Personal workspace", "/blog/personal-workspace"],
+            ["Team chat", "/blog/team-chat"],
+            ["Organizations", "/blog/organizations"],
+            ["Calculations", "/blog/calculations-in-chat"],
+          ],
+          [
             "Learn",
             ["Documentation", "/documentation"],
             ["Journal", "/blog"],
             ["FAQs", "/faq"],
-            ["Research guides", "/blog?category=Guides"],
+            ["Research guides", "/blog/?category=Guides"],
           ],
           [
             "Citely",
             ["About", "/about"],
-            ["Request a demo", "/try-demo"],
+            ["Sign in", "/signin"],
+            ["Sign up", "/signin/?mode=signup"],
             ["Privacy", "/privacy"],
 
           ],
@@ -99,15 +140,19 @@ export function Footer() {
     </footer>
   );
 }
-export function Landing({design}) {return <><NewLanding design={design}/><Footer/></>;}
+export function Landing() {return <><NewLanding/><Footer/></>;}
+const covers = {
+  "how-citely-works":"citation", "team-chat":"team", organizations:"organizations", "personal-workspace":"library",
+  "document-chat-source-citations":"citation", "calculations-in-chat":"calculations", "highlights-and-notes":"notes",
+};
+const categoryArt = {"Research practice": VerifiedIcon, Explainers: SearchIcon, Workflow: LibraryIcon, Guides: NotesIcon};
 export function ArticleCard({ article: a, index = 0 }) {
+  const cover = covers[a.slug], Art = categoryArt[a.category] || GuideIcon;
   return (
     <Link to={"/blog/" + a.slug} className="article-card">
       <div className={"article-art art-" + (index % 3)}>
-        <span>
-          {index % 3 === 0 ? "[1]" : index % 3 === 1 ? "Q → A" : "Aa"}
-        </span>
-        <small>{a.category}</small>
+        {cover ? <img loading="lazy" src={asset("/tour/"+cover+".webp")} alt=""/> :
+          <div className="art-cover" style={{"--paper": `url("${asset("/branding/paper-field.svg")}")`}}><i><Art size={56}/></i><small>{a.category}</small></div>}
       </div>
       <div className="row between small muted">
         <span>{a.category}</span>
@@ -134,15 +179,10 @@ export function Blog() {
     <>
       <main className="public-content">
         <header className="page-intro">
-          <p className="eyebrow">THE CITELY JOURNAL</p>
           <h1>
-            Notes on
-            <br />
-            <em>knowing more.</em>
+            The Citely journal
           </h1>
-          <p>
-            The original Building in Public series, plus practical ideas for better questions, stronger evidence, and thoughtful work.
-          </p>
+          <p>Practical guides to working with documents, checking sources and reviewing evidence with your team.</p>
         </header>
         <div className="toolbar">
           <div className="tabs">
@@ -172,9 +212,7 @@ export function Blog() {
             />
           </div>
         </div>
-        <PosterGallery/>
-<h2 className="reading-heading">Further reading</h2>
-<div className="article-grid">
+        <div className="article-grid">
           {list.map((a, i) => (
             <ArticleCard article={a} key={a.slug} index={i} />
           ))}
@@ -182,6 +220,7 @@ export function Blog() {
         {!list.length && (
           <p className="empty">No articles match. Try a broader search.</p>
         )}
+        {!q && cat === "All" && <PosterGallery/>}
         <section className="closing small-closing">
           <h2>Your next good read?</h2>
           <p>Explore the documentation for a closer look at the workflow.</p>
@@ -196,8 +235,24 @@ export function Blog() {
 }
 export function Article({ slug }) {
   const a = articles.find((x) => x.slug === slug) || articles[0];
+  const [current, setCurrent] = useState(0), [progress, setProgress] = useState(0);
+  useEffect(() => {
+    const sections = [...document.querySelectorAll(".article-layout article section[id^='section-']")];
+    const rise = new IntersectionObserver(entries => entries.forEach(e => { if (e.isIntersecting) { e.target.classList.add("is-in"); rise.unobserve(e.target); } }), {rootMargin: "0px 0px -10% 0px"});
+    sections.forEach(el => rise.observe(el));
+    // The current chapter is the last one whose heading has passed the middle of the screen; progress is how far down the page is.
+    const read = () => {
+      const h = document.documentElement.scrollHeight - innerHeight;
+      setProgress(h > 0 ? Math.min(1, scrollY / h) : 0);
+      const passed = sections.filter(el => el.getBoundingClientRect().top < innerHeight * .5);
+      setCurrent(passed.length ? Number(passed.at(-1).id.split("-")[1]) : 0);
+    };
+    read(); addEventListener("scroll", read, {passive: true});
+    return () => { rise.disconnect(); removeEventListener("scroll", read); };
+  }, [slug]);
   return (
     <>
+      <div className="read-progress" aria-hidden="true" style={{transform: `scaleX(${progress})`}}/>
       <main className="article-layout">
         <aside>
           <Link to="/blog">← All articles</Link>
@@ -205,7 +260,9 @@ export function Article({ slug }) {
           {a.sections.map(([t], i) => (
             <a
               key={t}
+              className="chapter-link"
               href={"#section-" + i}
+              aria-current={current === i ? "true" : undefined}
               onClick={(e) => {
                 e.preventDefault();
                 document
@@ -213,7 +270,7 @@ export function Article({ slug }) {
                   ?.scrollIntoView({ behavior: "smooth" });
               }}
             >
-              {t}
+              <span>{String(i + 1).padStart(2, "0")}</span>{t}
             </a>
           ))}
         </aside>
@@ -225,46 +282,35 @@ export function Article({ slug }) {
             <div className="byline">
               <span className="avatar">C</span>
               <span>
-                Citely editorial · Review draft
+                Citely editorial
                 <br />
-                <small>Updated 20 October 2026 · {a.read} min read</small>
+                <small>{a.read} min read</small>
               </span>
             </div>
           </header>
-          <div className="answer-box">
-            <strong>The short answer</strong>
-            <p>{a.sections[0][1]}</p>
-          </div>
+          {covers[a.slug] && <picture className="article-gif">
+            <source media="(prefers-reduced-motion: no-preference)" srcSet={asset("/tour/"+covers[a.slug]+".gif")}/>
+            <img src={asset("/tour/"+covers[a.slug]+".webp")} alt="" width="960" height="630"/>
+          </picture>}
           {a.sections.map(([h, p], i) => (
             <section id={"section-" + i} key={h}>
               <h2>{h}</h2>
               <p>{p}</p>
-              {i === 1 && (
-                <blockquote>
-                  Keep the claim and the evidence close enough to compare.
-                </blockquote>
-              )}
             </section>
           ))}
           <section>
             <h2>Try the workflow</h2>
             <p>
-              Open the sample workspace, ask a question, and follow the citation
-              to its passage. Add a note explaining what the passage does—and
-              does not—support.
+              Sign in and choose a file to try this in your workspace.
             </p>
-            <Link to="/chat/rag" className="button primary">
-              Explore an example <ArrowRight size={17} />
+            <Link to="/signin" className="join">
+              Sign in <ArrowRight size={19}/>
             </Link>
           </section>
           <section>
             <h2>Related questions</h2>
             <FAQ items={faqs.slice(1, 3)} />
           </section>
-          <p className="small muted">
-            Editorial draft for design review. Product-specific details should
-            be verified before publication.
-          </p>
         </article>
       </main>
       <Footer />
@@ -414,4 +460,4 @@ export function Docs({ slug }) {
     </>
   );
 }
-export function Info({page}){const p=suppliedPages[page]||suppliedPages.about;return <><main className="public-content supplied-page"><header className="page-intro"><h1>{p.title}</h1><p>{p.intro}</p><Link to="/try-demo" className="button primary">Request demo <ArrowUpRight size={17}/></Link></header><ProductImage name={p.image}/><div className="supplied-sections">{p.sections.map(([title,body],i)=><section key={title}><span>{String(i+1).padStart(2,'0')}</span><h2>{title}</h2><p>{body}</p></section>)}</div><FAQ items={faqs.slice(0,3)}/></main><Footer/></>;}
+export function Info({page}){const p=suppliedPages[page]||suppliedPages.about;return <><main className="public-content supplied-page"><header className="page-intro"><h1>{p.title}</h1><p>{p.intro}</p><Link to="/signin/?mode=signup" className="join">Sign up <ArrowUpRight size={17}/></Link></header><ProductImage name={p.image}/><div className="supplied-sections">{p.sections.map(([title,body],i)=><section key={title}><span>{String(i+1).padStart(2,'0')}</span><h2>{title}</h2><p>{body}</p></section>)}</div><FAQ items={faqs.slice(0,3)}/></main><Footer/></>;}

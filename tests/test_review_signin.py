@@ -3,6 +3,7 @@
 Real tokens, isolated database, stubbed email (each sent message captured).
 """
 
+import json
 import os
 import tempfile
 import unittest
@@ -128,6 +129,71 @@ class ReviewTest(Base):
         declined = self.login("two@gmail.com").json()
         self.assertEqual(declined["status"], "declined")
         self.assertEqual(self.client.get("/documents").headers["X-Citely-Account"], "declined")
+
+
+class SocialSignInTest(Base):
+    """Google and GitHub sign-ins need no review (owner, 2026-12-12); email and password sign-ups still do."""
+
+    def social(self, provider, email, provider_user_id="p-1"):
+        with patch(f"APP.main.auth.exchange_{provider}_code", return_value={"email": email, "provider_user_id": provider_user_id}):
+            return self.client.post(f"/auth/{provider}/callback", json={"code": "c", "redirect_uri": "http://localhost/cb"})
+
+    def test_a_new_google_or_github_account_starts_approved_and_confirms_with_the_code(self):
+        for n, provider in enumerate(["google", "github"]):
+            with self.subTest(provider):
+                email = f"social{n}@example.org"
+                r = self.social(provider, email, f"id-{n}")
+                self.assertEqual(r.status_code, 200)
+                self.assertEqual((r.json()["status"], r.json()["code_required"]), ("approved", True))
+                self.assertEqual(db.get_user_by_email(email)["status"], "approved")
+                self.assertEqual(self.last("login-code")[1], email)
+        self.assertIsNone(self.last("review"))          # nothing for the admin to review
+
+    def test_a_pending_email_account_is_approved_by_a_social_sign_in_to_the_same_inbox(self):
+        user = self.member("waiting@example.org", "pending")
+        r = self.social("google", "waiting@example.org")
+        self.assertEqual((r.json()["status"], r.json()["code_required"]), ("approved", True))
+        self.assertEqual(db.get_user_by_id(user["id"])["status"], "approved")
+        self.assertTrue(db.is_access_approved("waiting@example.org"))
+        [event] = db.list_events(types=["account.approved_by_social_sign_in"], limit=5)
+        self.assertEqual((event["email"], json.loads(event["detail"])["method"]), ("waiting@example.org", "google"))
+        self.assertEqual(db.list_events(types=["admin.approve"], limit=5), [])   # not recorded as an admin's decision
+
+    def test_declined_suspended_and_member_only_accounts_keep_their_status(self):
+        for status, code in (("declined", 200), ("member_only", 200), ("suspended", 403)):
+            with self.subTest(status):
+                user = self.member(f"{status}@example.org", "pending")
+                force_status(user["id"], status)
+                self.assertEqual(self.social("github", f"{status}@example.org", status).status_code, code)
+                self.assertEqual(db.get_user_by_id(user["id"])["status"], status)
+
+    def test_the_social_move_starts_only_from_pending_and_only_one_of_two_wins(self):
+        user = self.member("race@example.org", "pending")
+        db.transition_account(user["id"], "approve_by_social_sign_in", actor=user, detail={"method": "google"})
+        with self.assertRaises(db.TransitionRefused):
+            db.transition_account(user["id"], "approve_by_social_sign_in", actor=user, detail={"method": "github"})
+        self.assertEqual(len(db.list_events(types=["account.approved_by_social_sign_in"], limit=5)), 1)
+
+    def test_a_sign_in_that_loses_the_race_follows_the_status_that_won(self):
+        user = self.member("lost@example.org", "pending")
+        real = db.transition_account
+
+        def admin_declines_first(user_id, action, **kw):
+            force_status(user_id, "declined")
+            return real(user_id, action, **kw)
+        with patch("APP.main.db.transition_account", side_effect=admin_declines_first):
+            r = self.social("google", "lost@example.org")
+        self.assertEqual((r.status_code, r.json()["status"], r.json()["code_required"]), (200, "declined", False))
+        self.assertEqual(db.get_user_by_id(user["id"])["status"], "declined")
+
+    def test_the_admin_cannot_send_the_social_move(self):
+        admin, user = self.member(ADMIN), self.member("someone@example.org", "pending")
+        r = self.client.post(f"/admin/users/{user['id']}/status", headers=self.headers(admin), json={"action": "approve_by_social_sign_in"})
+        self.assertEqual(r.status_code, 422)
+        self.assertEqual(db.get_user_by_id(user["id"])["status"], "pending")
+
+    def test_an_email_sign_up_still_waits_for_review(self):
+        self.assertEqual(self.signup_and_verify("by.email@example.org").json()["status"], "pending")
 
 
 class OpenModeTest(Base):

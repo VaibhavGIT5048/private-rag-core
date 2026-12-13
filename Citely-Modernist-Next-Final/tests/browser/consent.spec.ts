@@ -73,3 +73,10 @@ test('the sign-in page works behind the notice and the notice does not block it'
   await page.locator('#email').fill('someone@example.org');                // the form is still usable with the notice up
   await expect(page.locator('#email')).toHaveValue('someone@example.org');
 });
+
+test('the landing page notice leaves room for the product on a phone', async ({page}) => {
+  await page.setViewportSize({width:390,height:844});
+  await page.goto('');
+  await expect(notice(page)).toBeVisible();
+  expect((await notice(page).boundingBox())!.height).toBeLessThan(180);
+});

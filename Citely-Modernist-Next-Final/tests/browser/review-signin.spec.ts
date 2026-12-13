@@ -109,14 +109,14 @@ test('a suspended account is signed out and told why', async ({page}) => {
   expect(await page.evaluate(() => localStorage.getItem('rag.jwt'))).toBeNull();
 });
 
-test('the landing page offers the supplied demo action and preserves account access', async ({page}) => {
+test('the landing page offers sign-up and preserves account access', async ({page}) => {
   await mockApi(page);
   await page.goto('');
   const hero = page.locator('.hero-actions').first();
-  await expect(hero.getByRole('link', {name: /Request demo/})).toHaveAttribute('href', /try-demo\/$/);
+  await expect(hero.getByRole('link', {name: /Sign up/})).toHaveAttribute('href', /signin\/\?mode=signup$/);
   const header = page.locator('.public-nav');
   await expect(header.getByRole('link', {name: /Sign up/})).toHaveAttribute('href', /signin\/\?mode=signup/);
-  await expect(header.getByRole('link', {name: /Request demo/})).toHaveAttribute('href', /try-demo/);
+  await expect(header.getByRole('link', {name: /Sign in/})).toHaveAttribute('href', /signin\/$/);
 });
 
 test('trusted browsers can be reviewed and removed, and sign out everywhere ends every session', async ({page}) => {
@@ -151,4 +151,10 @@ test('coming back to the sign-in page with Back never leaves it stuck on a sign-
   await expect(submit).toContainText('Sign in');
   await submit.click();                                               // and it can be used again
   await expect(submit).toContainText('Please wait');
+});
+
+test('sign-up says Google and GitHub start at once and only an email sign-up is reviewed', async ({page}) => {
+  await mockApi(page);
+  await page.goto('signin/?mode=signup');
+  await expect(page.locator('.auth-card .sub')).toHaveText('Google and GitHub accounts start right away. Email sign-ups are reviewed first.');
 });

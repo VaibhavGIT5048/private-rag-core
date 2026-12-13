@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@aiden0z/pptx-renderer": "1.4.0",
+    "@neaticons/react": "2.6.0",
     "ag-grid-community": "36.3.0",
     "docx-preview": "0.4.1",
     "framer-motion": "^14.14.0",

@@ -15,3 +15,16 @@ for(const width of [1440,768,390,320]) test(`Original+ navigation and theme at $
  }
  await page.locator('.public-nav').getByRole('link',{name:'Journal',exact:true}).click();await expect(page).toHaveURL(/\/blog\/$/);
 });
+
+for (const width of [390, 1280]) test('solutions menu opens the new team guide at '+width, async ({page})=>{
+  await page.setViewportSize({width, height:850});
+  await page.goto('');
+  const header = page.locator('.public-nav');
+  const toggle = header.getByRole('button', {name:'Toggle navigation'});
+  if (await toggle.isVisible()) await toggle.click();
+  await header.getByText('Solutions').click();
+  await header.getByRole('link',{name:'Team chat'}).click();
+  await expect(page.getByRole('heading',{name:'Review a budget in team chat'})).toBeVisible();
+  await expect(page.locator('article')).toContainText('@Citely');
+  await expect(page.locator('article')).not.toContainText('Review draft');
+});

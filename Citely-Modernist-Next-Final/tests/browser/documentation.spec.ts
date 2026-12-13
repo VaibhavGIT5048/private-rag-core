@@ -26,13 +26,26 @@ test('full demo retains a same-tab route back to Citely',async({page})=>{
  await page.addInitScript(()=>{try{localStorage.setItem('citely.tutorial.seen','1')}catch{}});await page.goto('demo.html');await page.locator('[data-menu="avatar"]').click();
  await expect(page.getByRole('link',{name:'Back to Citely'})).toHaveAttribute('href',base());
 });
-test('landing screenshot preserves its aspect ratio and separate CTA in both themes',async({page})=>{
- await page.goto('');for(const theme of ['light','dark']){
-  await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);
-  const img=page.locator('.original-preview img:visible');await img.scrollIntoViewIfNeeded();
-  await expect.poll(()=>img.evaluate((el:HTMLImageElement)=>el.naturalWidth>0)).toBe(true);
-  const rect=await img.boundingBox();const ratio=await img.evaluate((el:HTMLImageElement)=>el.naturalWidth/el.naturalHeight);
-  expect(rect!.width/rect!.height).toBeCloseTo(ratio,2);
-  const cta=await page.locator('.preview-open').boundingBox();expect(cta!.y).toBeGreaterThanOrEqual(rect!.y+rect!.height-1);
- }
+test('landing walks the demo to the cited passage and links the signed-in workspace',async({page})=>{
+ await page.goto('');
+ const demo = page.locator('.guided-demo');
+ for (const name of ['Upload files','Customer research memo.docx','Open Customer research memo.docx','Customer findings','Open citation 1']) await demo.getByRole('button',{name,exact:true}).click();
+ await expect(demo).toHaveAttribute('data-step','done');
+ await expect(page.locator('.preview-open')).toHaveAttribute('href',base()+'home/');
+});
+
+test('the journal puts searchable guides before the posters', async ({page})=>{
+  await page.goto('blog/');
+  const search = page.getByRole('textbox',{name:'Search articles'});
+  await search.fill('organization');
+  await expect(page.locator('.poster-exhibition')).toHaveCount(0);
+  await expect(page.locator('.article-card').first().locator('img')).toBeVisible();
+  await page.locator('.article-card').first().click();
+  await expect(page).toHaveURL(/blog\/organizations\/$/);
+});
+
+test('the story pictures name their files: the cash model and the Riverside budget', async ({page})=>{
+  await page.goto('');
+  await expect(page.locator('.story-scene[data-scene="calculations"] img.theme-light')).toHaveAttribute('alt', /Cash flow model\.xlsx/);
+  await expect(page.locator('.story-scene[data-scene="team"] img.theme-light')).toHaveAttribute('alt', /\$310/);
 });

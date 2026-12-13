@@ -116,19 +116,19 @@ class EveryPendingAccountNotifiesTest(Base):
         # Recorded once, as the notice's outcome: no generic "email.failed".
         self.assertEqual(db.list_events(types=["email.failed"], limit=5), [])
 
-    def test_google_and_github_sign_ups_notify(self):
+    def test_google_and_github_sign_ups_need_no_review_so_nothing_is_sent(self):
+        # Since 2026-12-12 a Google or GitHub account starts approved: there is nothing to review.
         for n, provider in enumerate(["google", "github"]):
             email = f"social{n}@work.example"
             with self.subTest(provider), patch(f"APP.main.auth.exchange_{provider}_code", return_value={"email": email, "provider_user_id": str(n)}):
                 r = self.client.post(f"/auth/{provider}/callback", json={"code": "c", "redirect_uri": "https://citelyapp.tech/auth/callback/"})
-                self.assertEqual(r.json()["status"], "pending")
-                self.assert_clean_notice(self.messages()[-1], email)
-        self.assertEqual({e["email"] for e in self.notices(2)}, {"social0@work.example", "social1@work.example"})
+                self.assertEqual(r.json()["status"], "approved")
+        self.assertEqual(self.messages(), [])
+        self.assertEqual(db.list_events(types=["admin.notified"], limit=5), [])
 
     def test_signing_in_again_does_not_notify_twice(self):
-        with patch("APP.main.auth.exchange_google_code", return_value={"email": "again@work.example", "provider_user_id": "g"}):
-            for _ in range(2):
-                self.client.post("/auth/google/callback", json={"code": "c", "redirect_uri": "https://citelyapp.tech/auth/callback/"})
+        self.sign_up("again@work.example")
+        self.client.post("/auth/login", json={"email": "again@work.example", "password": STRONG})
         self.assertEqual(len(self.notices(1)), 1)
         self.assertEqual(len(self.messages()), 1)
 

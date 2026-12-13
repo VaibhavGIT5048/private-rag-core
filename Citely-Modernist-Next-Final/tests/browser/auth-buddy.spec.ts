@@ -66,3 +66,47 @@ test.describe('sign-in page: switch and buddy', () => {
     await expect(email).toHaveValue('a@b.co');
   });
 });
+
+test('the greeting appears once and stays inside the panel', async ({page})=>{
+  await page.clock.install();
+  await mockApi(page);
+  await page.goto('signin/?mode=signup');
+  await expect(page.locator('#buddy svg')).toBeVisible();
+  await page.clock.fastForward(600);
+  await expect(page.getByText(/I’ll look away while you type/).filter({visible:true})).toHaveCount(1);
+  const panel = await page.locator('.auth-panel').boundingBox();
+  const greeting = await page.locator('.buddy-note').boundingBox();
+  expect(greeting!.x + greeting!.width).toBeLessThanOrEqual(panel!.x + panel!.width);
+});
+
+test('the panel shows a cited passage and the buddy idles when it is not acting', async ({browser, baseURL}) => {
+  const page = await browser.newPage({reducedMotion: 'no-preference', baseURL});
+  await mockApi(page);
+  await page.goto('signin/');
+  const source = page.locator('.auth-panel .src');
+  await expect(source).toContainText('Garden proposal.pdf');
+  await expect(source.locator('mark')).toHaveText('six rain barrels');
+  await expect(page.locator('#buddy svg')).toBeVisible();
+  await expect.poll(() => page.locator('#buddy').evaluate(el => getComputedStyle(el).animationName)).toContain('bd-idle');
+  // The source card and the buddy never cover the form.
+  const card = (await page.locator('.auth-card').boundingBox())!, panel = (await page.locator('.auth-panel').boundingBox())!;
+  expect(panel.x + panel.width).toBeLessThanOrEqual(card.x);
+  await page.close();
+});
+
+test('with reduced motion the buddy stays still', async ({page}) => {
+  await mockApi(page);
+  await page.goto('signin/');
+  await expect(page.locator('#buddy svg')).toBeVisible();
+  expect(await page.locator('#buddy').evaluate(el => getComputedStyle(el).animationName)).not.toContain('bd-idle');
+});
+
+test('the sign-in panel uses the document motif, not the mountain picture', async ({page}) => {
+  const pictures: string[] = [];
+  page.on('request', r => pictures.push(r.url()));
+  await mockApi(page);
+  await page.goto('signin/');
+  await expect(page.locator('#buddy svg')).toBeVisible();
+  expect(await page.locator('.auth-panel').evaluate(el => getComputedStyle(el).backgroundImage)).toContain('paper-field');
+  expect(pictures.filter(u => /dusk\.webp/.test(u))).toEqual([]);
+});
