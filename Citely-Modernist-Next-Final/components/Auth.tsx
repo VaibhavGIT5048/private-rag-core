@@ -393,7 +393,8 @@ export function SignIn() {
     [resendWait, setResendWait] = useState(0);
   const signup = mode === "signup";
   const [suspended, setSuspended] = useState(query.get("reason") === "suspended");
-  useSignedInGoesOn(query.get("reason") === "suspended", router);
+  // The note can come in the address or, from the workspace's sign-out, in session storage (read just below): either keeps the page.
+  useSignedInGoesOn(suspended, router);
   // Signed out by a suspension while in the workspace: the note says why.
   useEffect(() => {
     try {
