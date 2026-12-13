@@ -442,6 +442,7 @@ test('if the visitor waits, each step does itself after a few seconds, and the p
   await page.goto('');
   const y = await page.evaluate(() => scrollY);
   await expect(guide(page)).toHaveAttribute('data-step', 'upload');
+  await expect(guide(page)).toHaveAttribute('data-seen', 'true');       // the countdown starts once the demo is on screen
   await page.clock.runFor(8000);
   await expect(guide(page)).toHaveAttribute('data-step', 'upload');      // not before its time
   await page.clock.runFor(1500);
