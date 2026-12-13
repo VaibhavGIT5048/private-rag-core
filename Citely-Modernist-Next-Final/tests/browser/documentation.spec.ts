@@ -26,11 +26,13 @@ test('full demo retains a same-tab route back to Citely',async({page})=>{
  await page.addInitScript(()=>{try{localStorage.setItem('citely.tutorial.seen','1')}catch{}});await page.goto('demo.html');await page.locator('[data-menu="avatar"]').click();
  await expect(page.getByRole('link',{name:'Back to Citely'})).toHaveAttribute('href',base());
 });
-test('landing links the example to its original slide and the signed-in workspace',async({page})=>{
+test('landing links the demo answer to its original page and the signed-in workspace',async({page})=>{
  await page.goto('');
- await page.getByRole('link',{name:'Open slide 4'}).click();
- await expect(page.locator('#budget-slide')).toBeInViewport();
- await expect(page.locator('#budget-slide mark')).toHaveText('$2,050');
+ const demo = page.locator('.guided-demo');
+ await demo.getByRole('button',{name:'Upload sample files'}).click();
+ await demo.getByRole('button',{name:'How many rain barrels do we need?'}).click();
+ await demo.getByRole('button',{name:/Garden proposal\.pdf · p\. 3/}).click();
+ await expect(demo.locator('.gd-viewer')).toContainText('Page 3');
  await expect(page.locator('.preview-open')).toHaveAttribute('href',base()+'home/');
 });
 
@@ -46,7 +48,7 @@ test('the journal puts searchable guides before the posters', async ({page})=>{
 
 test('Riverside slide and team conversation use the journal budget', async ({page})=>{
   await page.goto('');
-  const slide = page.locator('#budget-slide');
+  const slide = page.locator('.story-scene[data-scene="calculations"] .sc-doc');
   for (const amount of ['$1,200', '$540', '$310']) await expect.soft(slide).toContainText(amount, {timeout:400});
   await expect(page.locator('.story-scene[data-scene="team"]')).toContainText('$310',{timeout:400});
 });

@@ -26,7 +26,7 @@ for (const width of [390, 1440]) test('public pages offer only working account l
 test('the answer opens below the headline, wider than it, on desktop and mobile', async ({page})=>{
   await page.goto('');
   const headline = page.locator('.original-hero h1');
-  const example = page.getByRole('region',{name:'Example of a cited answer'});
+  const example = page.getByRole('region',{name:'Try Citely with sample files'});
   const title = (await headline.boundingBox())!, stage = (await example.boundingBox())!;
   expect(stage.y).toBeGreaterThanOrEqual(title.y + title.height);
   expect(stage.width).toBeGreaterThan(title.width);

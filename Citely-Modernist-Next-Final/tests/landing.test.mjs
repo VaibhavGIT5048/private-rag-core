@@ -50,3 +50,16 @@ test('search engines and answer engines can find every guide and read the film a
   assert.equal(post.mainEntityOfPage, 'https://citelyapp.tech/blog/calculations-in-chat/');
   assert.equal(post.publisher.name, 'Citely');
 });
+
+import {STEPS, guide} from '../components/original-plus/guide.mjs';
+test('the guided demo moves one step at a time, only from the step a move names, and restarts only when done', () => {
+  let step = 'upload';
+  for (const s of STEPS.slice(0, -1)) { const next = guide(step, {type: 'do', step: s}); assert.equal(next, STEPS[STEPS.indexOf(s) + 1]); step = next; }
+  assert.equal(step, 'done');
+  assert.equal(guide('done', {type: 'do', step: 'done'}), 'done');
+  assert.equal(guide('ask', {type: 'do', step: 'upload'}), 'ask');           // a late second click or timer is refused
+  assert.equal(guide('ask', {type: 'do', step: 'open'}), 'ask');             // no skipping ahead
+  assert.equal(guide('ask', {type: 'restart'}), 'ask');                      // restart only from done
+  assert.equal(guide('done', {type: 'restart'}), 'upload');
+  assert.equal(guide('open', {type: 'nonsense'}), 'open');
+});

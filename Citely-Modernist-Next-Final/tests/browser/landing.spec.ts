@@ -275,10 +275,10 @@ test('no pause or play buttons and no step counters on the landing', async ({pag
   await expect(page.locator('.launch').getByText(/0\d \/ 0\d/)).toHaveCount(0);
 });
 
-test('the hero shows the answer and its source, joined by a line from the citation to the slide; no stray chat card', async ({page}) => {
+test('the statement scene draws a line from the answer to the passage it cites; no stray chat card', async ({page}) => {
   await page.goto('');
   await expect(page.locator('.hero-float')).toHaveCount(0);
-  await expect(page.locator('.hero-window .cite-line path')).toHaveCount(1);
+  await expect(page.locator('.statement .ws-link')).toHaveCount(1);
 });
 
 test('the first story scene is the library: workspaces to choose from and an upload', async ({page}) => {
@@ -438,52 +438,114 @@ test('the hero does not jump while the headline resolves: the words keep their w
   await page.close();
 });
 
-test('the hero window plays a tour of the product on its own, without moving the page', async ({browser, baseURL}) => {
-  const page = await motion(browser, baseURL);
+
+// The hero's guided demo (owner, 2026-12-13): sample files, five steps, each done by the visitor or, after a pause, by itself.
+const guide = (page: any) => page.locator('.guided-demo');
+const step = (page: any) => guide(page).getAttribute('data-step');
+
+test('the guided demo walks a visitor through Citely with sample files, one click at a time', async ({page}) => {
   await page.goto('');
-  const reel = page.locator('.hero-reel');
-  await expect(reel.locator('.reel-panel')).toHaveCount(8);
-  for (const kind of ['pdf', 'doc', 'xls', 'ppt']) await expect(reel.locator('.sc-chip.' + kind).first(), kind).toBeAttached();
-  await expect(reel).toContainText('Fact check');
-  const index = () => reel.getAttribute('data-index');
+  await expect(guide(page)).toHaveAttribute('data-step', 'upload');
+  await expect(guide(page).locator('.gd-hint')).toContainText('Upload');
+  await guide(page).getByRole('button', {name: 'Upload sample files'}).click();
+  await expect(guide(page)).toHaveAttribute('data-step', 'ask');
+  await expect(guide(page).locator('.gd-files li')).toHaveCount(3);
+  await guide(page).getByRole('button', {name: 'How many rain barrels do we need?'}).click();
+  await expect(guide(page)).toHaveAttribute('data-step', 'open');
+  await expect(guide(page).locator('.gd-answer')).toContainText('six rain barrels');
+  await guide(page).getByRole('button', {name: /Garden proposal\.pdf · p\. 3/}).click();
+  await expect(guide(page)).toHaveAttribute('data-step', 'highlight');
+  await expect(guide(page).locator('.gd-viewer')).toContainText('Install six rain barrels by the shed.');
+  await guide(page).getByRole('button', {name: 'Highlight and add a note'}).click();
+  await expect(guide(page)).toHaveAttribute('data-step', 'calculate');
+  await expect(guide(page).locator('.gd-note')).toBeVisible();
+  await guide(page).getByRole('button', {name: 'What’s left for seeds after barrels and signs?'}).click();
+  await expect(guide(page)).toHaveAttribute('data-step', 'done');
+  await expect(guide(page)).toContainText('$1,200');
+  await expect(guide(page).getByRole('link', {name: /Sign up/})).toBeVisible();
+  await guide(page).getByRole('button', {name: 'Start again'}).click();
+  await expect(guide(page)).toHaveAttribute('data-step', 'upload');
+});
+
+test('if the visitor waits, each step does itself after a few seconds, and the page never scrolls', async ({page}) => {
+  await page.clock.install();
+  await page.goto('');
   const y = await page.evaluate(() => scrollY);
-  await expect(reel).toHaveAttribute('data-index', '0');
-  await expect.poll(index, {timeout: 9000}).toBe('1');
+  await expect(guide(page)).toHaveAttribute('data-step', 'upload');
+  await page.clock.runFor(8000);
+  await expect(guide(page)).toHaveAttribute('data-step', 'upload');      // not before its time
+  await page.clock.runFor(1500);
+  await expect(guide(page)).toHaveAttribute('data-step', 'ask');
+  await page.clock.runFor(9500);
+  await expect(guide(page)).toHaveAttribute('data-step', 'open');
   expect(await page.evaluate(() => scrollY)).toBe(y);
-  await reel.hover();
-  const held = await index(); await page.waitForTimeout(6500);
-  expect(await index()).toBe(held);                                   // holds still under the pointer
-  await page.close();
 });
 
-test('the statement proves itself: one answer opens a page, a slide and a cell in turn', async ({page}) => {
+test('a double click, or a click as the timer fires, moves the demo on by one step only', async ({page}) => {
   await page.goto('');
-  const demo = page.locator('.statement .proof-demo');
-  await expect(demo).toBeVisible();
-  for (const where of ['Page 3', 'Slide 4', 'C12']) await expect(demo).toContainText(where);
-  await expect(demo.locator('.pd-source')).toHaveCount(3);
+  await guide(page).getByRole('button', {name: 'Upload sample files'}).dblclick();
+  await expect(guide(page)).toHaveAttribute('data-step', 'ask');
+  await page.waitForTimeout(300);
+  expect(await step(page)).toBe('ask');
 });
 
-test('the closing flows into the footer with no line between them, and the wordmark sits on plain orange', async ({page}) => {
+test('the statement shows the workspace from the launch film: files, a typed question, the answer, the cited page boxed', async ({page}) => {
+  await page.goto('');
+  await expect(page.locator('.statement > p')).toHaveText('Every answer comes with its receipt: the exact page, slide or cell it was read from.');
+  const ws = page.locator('.statement .ws-demo');
+  await expect(ws.locator('.ws-files li')).toHaveCount(4);
+  await expect(ws.locator('.ws-question')).toContainText('What did revenue grow by last year?');
+  await expect(ws.locator('.ws-answer')).toContainText('24%');
+  await expect(ws.locator('.ws-thumbs i')).toHaveCount(6);
+  await expect(ws.locator('.ws-box')).toContainText('Revenue grew 24% last year');
+});
+
+test('the workspace text stays workspace-sized and fits its window', async ({page}) => {
+  await page.goto('');
+  for (const el of await page.locator('.ws-demo p').all()) expect(parseFloat(await el.evaluate(e => getComputedStyle(e).fontSize))).toBeLessThanOrEqual(14);
+  const overflow = await page.locator('.ws-chat').evaluate(chat => [...chat.querySelectorAll('p')].filter(p => p.scrollWidth > chat.clientWidth).length);
+  expect(overflow).toBe(0);
+});
+
+test('the demo’s buttons look like buttons, and its screens stay light in dark mode', async ({page}) => {
+  await page.addInitScript(() => localStorage.setItem('citely-modernist-mode', 'dark'));
+  await page.goto('');
+  const upload = guide(page).getByRole('button', {name: 'Upload sample files'});
+  expect(await upload.evaluate((el: Element) => getComputedStyle(el).backgroundColor)).toBe('rgb(235, 80, 61)');
+  expect(await page.locator('.gd-body').evaluate(el => getComputedStyle(el).backgroundColor)).toBe('rgb(255, 255, 255)');
+});
+
+test('the closing keeps its sunrise and motif, and fades into the footer with no hard line, below the logo', async ({page}) => {
   await page.goto('');
   const last = page.locator('.last-word');
   await last.scrollIntoViewIfNeeded();
   expect(await page.locator('.original-plus .footer').evaluate(el => getComputedStyle(el).borderTopWidth)).toBe('0px');
-  expect(await last.locator('.sunrise').evaluate(el => getComputedStyle(el).backgroundImage)).not.toContain('paper-field');
-  const bottom = await last.evaluate(el => { const c = document.createElement('canvas'); return getComputedStyle(el.querySelector('.sunrise')!).backgroundImage; });
-  expect(bottom).toMatch(/linear-gradient|radial-gradient/);
+  expect(await last.locator('.sunrise').evaluate(el => getComputedStyle(el).backgroundImage)).toContain('paper-field');
+  const fade = await last.evaluate(el => { const s = getComputedStyle(el, '::after'); return {image: s.backgroundImage, height: parseFloat(s.height)}; });
+  expect(fade.image).toContain('linear-gradient');
+  const logo = (await last.locator('.giant').boundingBox())!, box = (await last.boundingBox())!;
+  expect(logo.y + logo.height).toBeLessThanOrEqual(box.y + box.height - fade.height);
 });
 
-test('the statement demo always shows one source, and its answer is never faded by the statement effect', async ({browser, baseURL}) => {
-  const page = await motion(browser, baseURL);
+for (const width of [1440, 1100]) test(`nothing in the workspace scene is cut off at ${width}px`, async ({page}) => {
+  await page.setViewportSize({width, height: 900});
   await page.goto('');
-  const demo = page.locator('.statement .proof-demo');
-  await demo.scrollIntoViewIfNeeded();
-  for (let i = 0; i < 18; i++) {
-    const shown = await demo.locator('.pd-source').evaluateAll(list => list.filter(el => Number(getComputedStyle(el).opacity) > .5).length);
-    expect(shown).toBeGreaterThanOrEqual(1);
-    await page.waitForTimeout(500);
-  }
-  expect(await demo.locator('.pd-answer p').evaluate(el => el.querySelectorAll('div').length)).toBe(0);   // not split into words
-  await page.close();
+  const cut = await page.locator('.ws-demo').evaluate(ws => [...ws.querySelectorAll('.ws-question span, .ws-files li, .ws-name, .ws-cite')].filter(el => {
+    const column = el.closest('.ws-files, .ws-chat')!.getBoundingClientRect(), r = el.getBoundingClientRect();
+    return r.right > column.right + .5 || (!el.matches('.ws-name') && el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).display !== 'inline');
+  }).map(el => el.className || el.tagName));
+  expect(cut).toEqual([]);
+});
+
+test('the demo’s countdown runs only while the demo is on screen', async ({page}) => {
+  await page.clock.install();
+  await page.goto('');
+  await page.evaluate(() => scrollTo(0, 6000));
+  await expect(guide(page)).toHaveAttribute('data-seen', 'false');
+  await page.clock.runFor(30000);
+  await expect(guide(page)).toHaveAttribute('data-step', 'upload');
+  await guide(page).scrollIntoViewIfNeeded();
+  await expect(guide(page)).toHaveAttribute('data-seen', 'true');
+  await page.clock.runFor(9500);
+  await expect(guide(page)).toHaveAttribute('data-step', 'ask');
 });

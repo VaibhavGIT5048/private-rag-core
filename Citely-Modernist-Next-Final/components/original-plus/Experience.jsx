@@ -4,6 +4,7 @@ import {ArrowUpRight, ArrowRight, Play, ChevronLeft, ChevronRight, Presentation,
 import {Link, Modal, FAQ} from './ui';
 import {faqs, tour, useCases, launchVideo, articles} from './data.mjs';
 import {scenes} from './Scenes';
+import GuidedDemo from './GuidedDemo';
 import {ArrowRight as StepArrow} from '@neaticons/react/rounded-stroke';
 import {LibraryIcon, ChatIcon, NotesIcon, CalculationIcon, TeamIcon, OrganizationIcon, PersonIcon, StudentIcon, VerifiedIcon, SparkleIcon, PdfIcon as PdfMark, SlidesIcon as SlideMark, SheetIcon as SheetMark} from './icons';
 export const original=asset('/original/assets/');
@@ -28,67 +29,6 @@ export function PosterGallery({compact=false,day:fixedDay}){
  </section>
 }
 
-// The hero's window: a cited answer beside the slide it came from, joined by a line drawn from the citation to the figure.
-function Example() {
-  const stack = useRef();
-  const [line, setLine] = useState('');
-  useEffect(() => {
-    const el = stack.current;
-    const draw = () => {
-      const box = el.getBoundingClientRect(), from = el.querySelector('.citation-link').getBoundingClientRect(), to = el.querySelector('#budget-slide mark').getBoundingClientRect();
-      const x1 = from.right - box.left + 6, y1 = from.top + from.height / 2 - box.top, x2 = to.left - box.left - 8, y2 = to.top + to.height / 2 - box.top;
-      // Stacked (narrow) the slide sits below the answer: no line then.
-      setLine(x2 > x1 + 30 ? `M${x1} ${y1} C${x1 + (x2 - x1) * .5} ${y1}, ${x1 + (x2 - x1) * .5} ${y2}, ${x2} ${y2}` : '');
-    };
-    draw();
-    const watch = new ResizeObserver(draw); watch.observe(el);
-    return () => watch.disconnect();
-  }, []);
-  return <div className="demo-stack" ref={stack}>
-      <div className="demo-chat">
-        <p className="prompt">What’s the budget for Riverside?</p>
-        <div className="answer">
-          <strong><img src={asset('/branding/citely-04-app-tile.svg')} alt="" width="28" height="28"/> Citely</strong>
-          <p>The team requested <b>$2,050</b> for seeds, rain barrels, and signs. <a href="#budget-slide" aria-label="Open slide 4">1</a></p>
-          <a className="citation-link" href="#budget-slide"><Presentation size={18}/> Riverside.pptx &nbsp;·&nbsp; Slide 4 <ArrowUpRight size={17}/></a>
-        </div>
-      </div>
-      <div id="budget-slide" tabIndex={-1}>
-        <div><small>RIVERSIDE GARDEN · SLIDE 4</small><b>Project budget</b><mark>$2,050</mark></div>
-        <dl className="expenses">
-          <dt>Seeds</dt><dd>$1,200</dd>
-          <dt>Barrels</dt><dd>$540</dd>
-          <dt>Signs</dt><dd>$310</dd>
-        </dl>
-      </div>
-      <svg className="cite-line" aria-hidden="true">{line && <path d={line} pathLength="1"/>}</svg>
-    </div>;
-}
-
-// The hero window: a short tour of the product that plays by itself, one screen every few seconds, inside the window
-// (the page never scrolls). It holds still while the pointer or the keyboard focus is in it, and with reduced motion.
-const reel = [['Document chat · PowerPoint', null], ['Library · upload any format', 'library'], ['Answers with sources · PDF', 'citation'],
-  ['Fact-checking · Word', 'factcheck'], ['Calculations', 'calculations'], ['Highlights and notes', 'notes'], ['Team chat · Excel', 'team'], ['Organizations', 'organizations']];
-function HeroReel() {
-  const [index, setIndex] = useState(0), held = useRef(false);
-  useEffect(() => {
-    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    const timer = setInterval(() => { if (!held.current) setIndex(i => (i + 1) % reel.length); }, 6000);
-    return () => clearInterval(timer);
-  }, []);
-  const hold = on => () => { held.current = on; };
-  return <section className="hero-window" aria-label="Example of a cited answer" onPointerEnter={hold(true)} onPointerLeave={hold(false)} onFocus={hold(true)} onBlur={hold(false)}>
-    <div className="window-bar" aria-hidden="true"><i/><i/><i/><span>Citely · Riverside Garden · {reel[index][0]}</span>
-      <span className="reel-dots">{reel.map(([label], i) => <b key={label} className={i === index ? 'on' : ''}/>)}</span></div>
-    <div className="hero-reel" data-index={index} style={{'--i': index}}>
-      {reel.map(([label, key], i) => { const Scene = key && scenes[key];
-        return <div key={label} className="reel-panel" style={{'--panel': i}} aria-hidden={i !== index}>
-          {Scene ? <div className={'story-scene reel-scene' + (i === index ? ' is-active' : '')}><Scene/></div> : <Example/>}
-        </div>; })}
-    </div>
-  </section>;
-}
-
 // The Citely mark (public/branding/citely-02-evidence-accent.svg), drawn by the landing page's intro.
 const MARK = 'M208 32H108A76 76 0 0 0 32 108V148A76 76 0 0 0 108 224H208V188H112A44 44 0 0 1 68 144V112A44 44 0 0 1 112 68H208Z';
 // The names in data.mjs (tour and useCases), drawn with Neat Icons duotone (icons.js).
@@ -105,17 +45,42 @@ function LaunchVideo({onClose}) {
 }
 
 /** Words that light up one by one as the reader scrolls past (CSS scroll timeline; plain text without it). */
-// The statement, and its proof beside it: one answer whose three citations open a page, a slide and a cell in turn.
+// The statement, and its proof beside it: the workspace from the launch film. A question is typed, Citely answers, and
+// the citation opens the report on the cited page with the passage boxed; a line joins the answer to it. Loops in CSS.
 function Statement({text}) {
+  const ws = useRef();
+  const [line, setLine] = useState('');
+  useEffect(() => {
+    const el = ws.current;
+    const draw = () => {
+      const box = el.getBoundingClientRect(), from = el.querySelector('.ws-cite').getBoundingClientRect(), to = el.querySelector('.ws-box').getBoundingClientRect();
+      const x1 = from.right - box.left, y1 = from.top + from.height / 2 - box.top, x2 = to.left - box.left - 6, y2 = to.top + to.height / 2 - box.top;
+      setLine(x2 > x1 + 20 ? `M${x1} ${y1} C${(x1 + x2) / 2} ${y1}, ${(x1 + x2) / 2} ${y2}, ${x2} ${y2}` : '');
+    };
+    draw();
+    const watch = new ResizeObserver(draw); watch.observe(el);
+    return () => watch.disconnect();
+  }, []);
+  const files = [['pdf', 'Annual-Report-2026.pdf'], ['doc', 'Lecture-Notes-Week-4.docx'], ['xls', 'Team-Budget-2027.xlsx'], ['ppt', 'Product-Roadmap.pptx']];
   return <section className="statement" data-tone="plain">
     <p>{text}</p>
-    <div className="proof-demo" aria-label="One answer, three sources">
-      <div className="pd-answer"><span className="sc-tile">C</span><p>The garden needs <b>six rain barrels</b><i>1</i>, the request is <b>$2,050</b><i>2</i> and signs get <b>$310</b><i>3</i>.</p></div>
-      <div className="pd-sources">
-        <div className="pd-source"><small><PdfMark/> Garden proposal.pdf · Page 3</small><q>Install <mark>six rain barrels</mark> by the shed.</q></div>
-        <div className="pd-source"><small><SlideMark/> Riverside.pptx · Slide 4</small><span className="pd-slide">Project budget <mark>$2,050</mark></span></div>
-        <div className="pd-source"><small><SheetMark/> Materials.xlsx · C12</small><span className="pd-cell"><em>Signs</em><mark>$310</mark></span></div>
+    <div className="ws-demo" ref={ws} aria-label="Citely workspace: a question, its answer and the cited page">
+      <div className="window-bar" aria-hidden="true"><i/><i/><i/><span>Citely · My workspace</span></div>
+      <div className="ws-body">
+        <ul className="ws-files">{files.map(([kind, name], i) => <li key={name} className={i === 0 ? 'on' : ''}><span className={'ws-kind ' + kind}>{kind.toUpperCase()}</span><span className="ws-name">{name}</span></li>)}</ul>
+        <div className="ws-chat">
+          <p className="ws-question"><span>What did revenue grow by last year?</span></p>
+          <div className="ws-answer"><b className="gd-tile">C</b><p>Revenue grew <strong>24%</strong> last year, led by new customers in Europe.</p>
+            <span className="ws-cite"><PdfMark size={13}/>Page 4 · Financial highlights</span></div>
+        </div>
+        <div className="ws-viewer">
+          <div className="ws-thumbs">{Array.from({length: 6}, (_, i) => <i key={i} className={i === 3 ? 'hit' : ''}/>)}</div>
+          <div className="ws-page"><small>ANNUAL REPORT 2026 · PAGE 4</small><b>Financial highlights</b>
+            <span className="ws-box">Revenue grew 24% last year, led by new customers in Europe.</span>
+            <i/><i/><dl><dt>Revenue</dt><dd>$12.4M</dd><dt>Growth</dt><dd>24%</dd></dl></div>
+        </div>
       </div>
+      <svg className="ws-link" aria-hidden="true">{line && <path d={line} pathLength="1"/>}</svg>
     </div>
   </section>;
 }
@@ -265,11 +230,11 @@ export function NewLanding() {
     </section>
     <div className="hero-stage">
       <div className="hero-glow" aria-hidden="true"><i/><i/><i/></div>
-      <HeroReel/>
+      <GuidedDemo/>
     </div>
     {video && <LaunchVideo onClose={()=>setVideo(false)}/>}
     <Proof/>
-    <Statement text="Every answer points to the page, slide or cell it came from, so you can check it in one click."/>
+    <Statement text="Every answer comes with its receipt: the exact page, slide or cell it was read from."/>
     <Story step={step} setStep={pickStep}/>
     <UseWheel/>
     <Journal/>
