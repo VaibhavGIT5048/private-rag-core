@@ -570,3 +570,154 @@ test('the wheel: no label overlaps another or the centre, and the centre text fi
     await wheel.evaluate((w, t) => w.style.setProperty('--spin', (t + 1) * 23 + 'deg'), turn);
   }
 });
+
+// Owner's recording, 2026-12-13 (dev, a tall window): pictures and scripts arrived seconds late. Then the motion started after the
+// page was already on screen and replayed its entrance on it: the demo window vanished and faded back, the headline turned to
+// citation marks, the proof numbers fell to 0. And the demo showed a step before its picture had loaded.
+const tall = {width: 1080, height: 1800};
+// Records, every frame from the first paint, what a visitor sees: the demo window's opacity, the headline and the proof numbers.
+const watchHero = () => {
+  const seen = (window as any).__seen = {opacity: new Set<string>(), headline: new Set<string>(), numbers: new Set<string>()};
+  const look = () => {
+    const win = document.querySelector('.hero-window'), h1 = document.querySelector('.original-hero h1');
+    if (win) seen.opacity.add(getComputedStyle(win).opacity);
+    if (h1) seen.headline.add([...h1.querySelectorAll('.word')].map(w => w.textContent).join(' '));
+    const n = [...document.querySelectorAll('.proof-number')].map(e => e.textContent).join(',');
+    if (n) seen.numbers.add(n);
+    requestAnimationFrame(look);
+  };
+  requestAnimationFrame(look);
+};
+const seenOnHero = async (page: any) => page.evaluate(() => { const s = (window as any).__seen, out = {opacity: [...s.opacity], headline: [...s.headline], numbers: [...s.numbers]};
+  s.opacity.clear(); s.headline.clear(); s.numbers.clear(); return out; });
+// Holds back every script the page does not ask for in its HTML (GSAP and the motion module among them) by `ms`.
+const lateScripts = async (page: any, ms: number) => {
+  const html = await (await page.request.get('')).text();
+  const first = new Set([...html.matchAll(/<script src="[^"]*(\/_next\/static\/chunks\/[\w.-]+\.js)"/g)].map(m => m[1]));
+  await page.route('**/_next/static/chunks/*.js', async (route: any) => {
+    if (![...first].some(p => route.request().url().endsWith(p))) await new Promise(r => setTimeout(r, ms));
+    await route.continue();
+  });
+};
+
+test('motion that arrives late never replays its entrance on what is already on screen', async ({browser, baseURL}) => {
+  const page = await browser.newPage({reducedMotion: 'no-preference', viewport: tall, baseURL});
+  await page.addInitScript(watchHero);
+  await lateScripts(page, 3000);
+  await page.goto('');
+  await expect(page.locator('.pin-spacer')).toHaveCount(1, {timeout: 15000});   // the motion has started, seconds after the page
+  await page.waitForTimeout(2500);                     // anything it would replay has played
+  const seen = await seenOnHero(page);
+  expect(seen.opacity).toEqual(['1']);
+  expect(seen.headline).toEqual(['Chat with your documents.']);
+  expect(seen.numbers).toEqual(['4,1,3']);
+  await page.close();
+});
+
+test('coming back to the home page shows the headline as it is, with no citation marks', async ({browser, baseURL}) => {
+  const page = await browser.newPage({reducedMotion: 'no-preference', viewport: tall, baseURL});
+  await page.addInitScript(watchHero);
+  await page.goto('');
+  await page.waitForTimeout(2500);
+  await page.goto('blog/team-chat/');
+  await page.getByRole('link', {name: /Back to Citely/}).click();
+  await expect(page.locator('.original-hero h1')).toBeVisible();
+  await seenOnHero(page);                              // from here on: the home page reached inside the site
+  await page.waitForTimeout(2500);
+  expect((await seenOnHero(page)).headline).toEqual(['Chat with your documents.']);
+  await page.close();
+});
+
+test('a demo step waits for its picture: the previous screen stays, with no button and no countdown, until it loads', async ({page}) => {
+  let release = () => {};
+  const held = new Promise<void>(r => { release = r; });
+  await page.route('**/demo-pick-light.jpg', async route => { await held; await route.continue(); });
+  await page.goto('');
+  await expect(guide(page)).toHaveAttribute('data-screen', 'ready');
+  await guide(page).getByRole('button', {name: 'Upload files', exact: true}).click();
+  await expect(guide(page)).toHaveAttribute('data-step', 'pick');
+  await expect(guide(page)).toHaveAttribute('data-screen', 'loading');
+  await expect(guide(page).locator('.gd-shot img.theme-light')).toHaveAttribute('src', /demo-upload-light\.jpg$/);
+  await expect(guide(page).locator('.gd-spot')).toHaveCount(0);
+  await expect(guide(page).locator('.gd-ring')).toHaveCount(0);
+  release();
+  await expect(guide(page)).toHaveAttribute('data-screen', 'ready');
+  await expect(guide(page).locator('.gd-shot img.theme-light')).toHaveAttribute('src', /demo-pick-light\.jpg$/);
+  await expect(guide(page).getByRole('button', {name: 'Customer research memo.docx', exact: true})).toBeVisible();
+});
+
+test('a demo picture that fails to load says so, offers the live demo, and can be tried again', async ({page}) => {
+  await page.route('**/demo-pick-light.jpg', route => route.abort());
+  await page.goto('');
+  await expect(guide(page)).toHaveAttribute('data-screen', 'ready');
+  await guide(page).getByRole('button', {name: 'Upload files', exact: true}).click();
+  await expect(guide(page)).toHaveAttribute('data-screen', 'failed');
+  await expect(guide(page).locator('.gd-hint')).toContainText('did not load');
+  await expect(guide(page).getByRole('link', {name: /Open the live demo/})).toHaveAttribute('href', /demo\.html$/);
+  await page.unroute('**/demo-pick-light.jpg');
+  await guide(page).getByRole('button', {name: 'Try again'}).click();
+  await expect(guide(page)).toHaveAttribute('data-screen', 'ready');
+  await expect(guide(page).getByRole('button', {name: 'Customer research memo.docx', exact: true})).toBeVisible();
+});
+
+test('only the pictures of the theme in use are downloaded', async ({page}) => {
+  const dark: string[] = [];
+  page.on('request', r => { if (/-dark\.(jpg|webp|png)$/.test(r.url())) dark.push(r.url()); });
+  await page.goto('');
+  await expect(guide(page)).toHaveAttribute('data-screen', 'ready');
+  await guide(page).getByRole('button', {name: 'Upload files', exact: true}).click();
+  await expect(guide(page)).toHaveAttribute('data-screen', 'ready');
+  for (let y = 0; y < 9000; y += 900) { await page.mouse.wheel(0, 900); await page.waitForTimeout(100); }
+  expect(dark).toEqual([]);
+});
+
+// Owner, 2026-12-13: the story's screens looked tiny. The window takes most of the row, and a click shows the screen full size.
+test('the story window is big: most of the row, and still whole inside the screen while pinned', async ({browser, baseURL}) => {
+  const page = await browser.newPage({reducedMotion: 'no-preference', viewport: {width: 1440, height: 900}, baseURL});
+  await page.goto('');
+  await page.locator('.story').scrollIntoViewIfNeeded();
+  await page.waitForTimeout(800);
+  const win = (await page.locator('.story-window').boundingBox())!;
+  expect(win.width).toBeGreaterThanOrEqual(900);
+  expect(win.y).toBeGreaterThanOrEqual(0);
+  expect(win.y + win.height).toBeLessThanOrEqual(900);
+  await page.close();
+});
+
+test('clicking the story window shows that screen full size, and Escape or Close puts it away', async ({page}) => {
+  await page.goto('');
+  const loaded: string[] = [];
+  page.on('request', r => { if (/story-.*\.jpg$/.test(r.url())) loaded.push(r.url()); });
+  await page.locator('.story').getByRole('tab', {name: /Team chat/}).click();
+  const open = page.getByRole('button', {name: 'Enlarge the Team chat screen'});
+  await open.click();
+  const zoom = page.getByRole('dialog', {name: 'Team chat'});
+  await expect(zoom).toBeVisible();
+  const big = zoom.locator('img.theme-light');
+  await expect(big).toHaveAttribute('src', /story-team-light\.jpg$/);
+  await expect.poll(() => big.evaluate((i: HTMLImageElement) => i.complete && i.naturalWidth)).toBeGreaterThan(0);
+  const smallW = (await page.locator('.story-window').boundingBox())!.width;
+  expect((await big.boundingBox())!.width).toBeGreaterThan(smallW * 1.2);
+  await page.keyboard.press('Escape');
+  await expect(zoom).toBeHidden();
+  await expect(open).toBeFocused();
+  await open.click();
+  await zoom.getByRole('button', {name: 'Close'}).click();
+  await expect(zoom).toBeHidden();
+  expect(loaded.filter(u => /-dark\.jpg$/.test(u))).toEqual([]);
+});
+
+// Owner, 2026-12-13: the section is called FAQ; an open answer sits clear below its question and reads across the row.
+test('the FAQ: an open answer starts clear of its question and runs the width of the row', async ({page}) => {
+  await page.goto('');
+  const faq = page.locator('.experience-faq');
+  await expect(faq.getByRole('heading', {level: 2})).toHaveText('FAQ');
+  const first = faq.locator('.faq-list details').first();
+  await first.locator('summary').click();
+  await expect(first.locator('p')).toBeVisible();
+  await page.waitForTimeout(500);                        // the opening transition has finished
+  const q = (await first.locator('summary').boundingBox())!, a = (await first.locator('p').boundingBox())!;
+  const textTop = await first.locator('p').evaluate(p => { const r = document.createRange(); r.selectNodeContents(p); return r.getBoundingClientRect().top; });
+  expect(textTop).toBeGreaterThanOrEqual(q.y + q.height + 10);
+  expect(a.width).toBeGreaterThanOrEqual(q.width * .8);
+});

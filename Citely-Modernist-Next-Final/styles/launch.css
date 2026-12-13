@@ -460,7 +460,7 @@
 .original-plus .faq-list .faq-toggle::after {rotate:90deg}
 .original-plus .faq-list details[open] .faq-toggle {background:var(--accent);border-color:var(--accent);color:#fff;rotate:180deg}
 .original-plus .faq-list details[open] .faq-toggle::after {rotate:0deg}
-.original-plus .faq-list details p {margin:0;padding:0 48px 22px 66px;color:var(--muted);font-size:16px;line-height:1.65}
+.original-plus .faq-list details p {max-width:none;margin:0;padding:14px 48px 24px 66px;color:var(--muted);font-size:16px;line-height:1.65}
 :root {interpolate-size:allow-keywords}
 
 /* Journal covers for guides without a tour picture: the category's icon on the page motif. */
@@ -494,7 +494,17 @@
 .original-plus .article-layout aside .chapter-link[aria-current=true] {background:var(--tint);color:var(--accent);font-weight:650}
 .original-plus .article-layout aside .chapter-link[aria-current=true] span {color:var(--accent)}
 
-@media(min-width:1000px) {.story {grid-template-columns:minmax(0,.74fr) minmax(0,1.26fr)}}
+@media(min-width:1000px) {.story {width:min(1440px,96%);grid-template-columns:minmax(330px,.56fr) minmax(0,1.44fr)}}
+/* The story window opens its screen full size. */
+.story-zoom {position:absolute;inset:40px 0 0;z-index:2;padding:0;border:0;background:none;cursor:zoom-in}
+.story-zoom:focus-visible {outline:3px solid var(--accent);outline-offset:-3px;border-radius:0 0 22px 22px}
+.story-zoom-view {width:min(1440px,94vw);max-height:92vh;padding:0;border:0;border-radius:18px;overflow:hidden;background:var(--surface);box-shadow:0 40px 120px -30px #000a}
+.story-zoom-view::backdrop {background:#14141699;backdrop-filter:blur(6px)}
+.story-zoom-view img {display:block;width:100%;height:auto}
+.story-zoom-close {position:absolute;top:12px;right:12px;display:inline-flex;align-items:center;gap:6px;min-height:36px;padding:0 14px;border:0;border-radius:99px;
+  background:#141416d9;color:#fff;font:650 13px "DM Sans",sans-serif;cursor:pointer}
+[data-theme=light] .story-zoom-view .theme-dark,[data-theme=dark] .story-zoom-view .theme-light {display:none}
+html:has(.story-zoom-view[open]) {overflow:hidden}
 
 /* The hero's guided demo: the real demo screen, the button to press marked on it, and the hint with its countdown. */
 .hero-window {height:auto;display:flex;flex-direction:column}
@@ -512,6 +522,7 @@
 @keyframes gd-run {to {stroke-dashoffset:1}}
 .guided-demo[data-seen=false] .gd-ring-run {animation:none!important}
 .gd-hint .gd-signup {min-height:38px;padding:0 18px;font-size:14px;margin-left:auto}
+.gd-live {margin-left:auto;color:inherit;font:650 13px "DM Sans",sans-serif;display:inline-flex;align-items:center;gap:4px}
 .gd-restart {display:inline-flex;align-items:center;gap:6px;border:0;background:none;color:inherit;font:650 13px "DM Sans",sans-serif;cursor:pointer}
 @media(prefers-reduced-motion:no-preference) {.gd-spot {animation:gd-pulse 1.6s ease-out infinite}.gd-shot img {animation:ft-in .45s var(--sweep)}}
 

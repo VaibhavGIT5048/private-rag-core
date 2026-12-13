@@ -590,3 +590,41 @@ class TheBackendSuiteRunsEveryTestFile(unittest.TestCase):
 
     def test_the_test_postgres_has_enough_shared_memory(self):
         self.assertIn("--shm-size=1g", flat(self.job["services"]["postgres"]["options"]))
+
+
+class BrowserInstallDoesNotDependOnUnusedPackageSources(unittest.TestCase):
+    """CI, 2026-12-13: the runner image lists Microsoft's package repository, which the browser install does not use. When that
+    server refused the runner (403, "no longer signed"), apt stopped and the browser was never installed, failing jobs whose
+    code was fine. Every job that installs the browser first drops that source; Ubuntu's own sources stay."""
+    DROP = "Drop package sources the browser install does not use"
+
+    def jobs_installing_the_browser(self):
+        jobs = workflow("ci.yml")["jobs"]
+        found = {name: job for name, job in jobs.items()
+                 if any("playwright install --with-deps" in flat(s.get("run", "")) for s in job.get("steps", []))}
+        self.assertGreaterEqual(len(found), 2)
+        return found
+
+    def test_each_job_drops_the_unused_sources_before_installing_the_browser(self):
+        for name, job in self.jobs_installing_the_browser().items():
+            with self.subTest(job=name):
+                names = [s.get("name", "") for s in job["steps"]]
+                runs = [flat(s.get("run", "")) for s in job["steps"]]
+                install = next(i for i, r in enumerate(runs) if "playwright install --with-deps" in r)
+                self.assertIn(self.DROP, names)
+                self.assertLess(names.index(self.DROP), install)
+
+    def test_the_step_removes_microsofts_source_and_keeps_ubuntus(self):
+        import os, tempfile
+        for name, job in self.jobs_installing_the_browser().items():
+            step = next(s for s in job["steps"] if s.get("name") == self.DROP)
+            with self.subTest(job=name), tempfile.TemporaryDirectory() as tmp:
+                sources, bin_dir = Path(tmp, "sources.list.d"), Path(tmp, "bin")
+                sources.mkdir(); bin_dir.mkdir()
+                for f in ("microsoft-prod.list", "microsoft-prod.sources", "ubuntu.sources", "github_git-lfs.list"):
+                    Path(sources, f).write_text("deb x y z\n")
+                sudo = Path(bin_dir, "sudo"); sudo.write_text('#!/bin/sh\nexec "$@"\n'); sudo.chmod(0o755)
+                env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", APT_SOURCES=str(sources))
+                result = subprocess.run(["bash", "-e", "-c", step["run"]], env=env, capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stderr.decode())
+                self.assertEqual(sorted(p.name for p in sources.iterdir()), ["github_git-lfs.list", "ubuntu.sources"])

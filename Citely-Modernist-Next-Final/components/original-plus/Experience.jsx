@@ -1,6 +1,6 @@
 import {asset} from "@/lib/config";
 import React, {useEffect, useState, useRef} from 'react';
-import {ArrowUpRight, ArrowRight, Play, ChevronLeft, ChevronRight, Presentation, ArrowUp} from "lucide-react";
+import {ArrowUpRight, ArrowRight, Play, ChevronLeft, ChevronRight, Presentation, ArrowUp, X} from "lucide-react";
 import {Link, Modal, FAQ} from './ui';
 import {faqs, tour, useCases, launchVideo, articles} from './data.mjs';
 import GuidedDemo from './GuidedDemo';
@@ -113,7 +113,7 @@ function UseWheel() {
 // The real Citely screens behind each step (scripts/capture/landing.capture.ts).
 const shots = {library: 'story-library', citation: 'story-chat', notes: 'story-notes', calculations: 'story-calc', team: 'story-team', organizations: 'story-org'};
 function Story({step, setStep}) {
-  const active = tour[step];
+  const active = tour[step], zoom = useRef();
   return <section className="story" id="workflow" data-steps={tour.length} data-tone="warm" style={{'--progress': (step + 1) / tour.length}}>
     <div className="story-copy">
       <span className="section-kicker"><SparkleIcon size={18}/> How Citely works</span>
@@ -135,6 +135,7 @@ function Story({step, setStep}) {
     <div className="story-stage" role="tabpanel" id="story-panel" aria-labelledby={'step-' + active.key}>
       <div className="story-window">
         <div className="window-bar" aria-hidden="true"><i/><i/><i/><span>Citely · {active.label}</span></div>
+        <button type="button" className="story-zoom" aria-label={`Enlarge the ${active.label} screen`} onClick={() => zoom.current.showModal()}/>
         {tour.map(({key, label, alt}, i) => { const file = shots[key];
           return <div key={key} className={'story-scene' + (i === step ? ' is-active' : '')} data-scene={key} aria-hidden={i !== step}>
             <img className="theme-light" src={asset(`/original/assets/product-screenshots/${file}-light.jpg`)} alt={alt} loading="lazy" width="1440" height="900"/>
@@ -142,6 +143,13 @@ function Story({step, setStep}) {
           </div>; })}
       </div>
     </div>
+    {/* The active screen full size. A native dialog: Escape closes it and the focus goes back to the window. Its pictures are
+        lazy, so nothing loads until it is opened. */}
+    <dialog ref={zoom} className="story-zoom-view" aria-label={active.label} onClick={e => { if (e.target === e.currentTarget) e.currentTarget.close(); }}>
+      <button type="button" className="story-zoom-close" onClick={() => zoom.current.close()}><X size={18}/>Close</button>
+      <img className="theme-light" src={asset(`/original/assets/product-screenshots/${shots[active.key]}-light.jpg`)} alt={active.alt} loading="lazy" width="1440" height="900"/>
+      <img className="theme-dark" src={asset(`/original/assets/product-screenshots/${shots[active.key]}-dark.jpg`)} alt="" loading="lazy" width="1440" height="900"/>
+    </dialog>
   </section>;
 }
 
@@ -192,11 +200,16 @@ function Journal() {
   </section>;
 }
 
-// The intro plays once per visit: coming back to the home page inside the site does not replay it.
+// The intro plays once per visit, and only when the visit starts on the home page: reaching it from another page of the site
+// does not play it.
 let introPlayed = false;
+// The page the visit opened on, compared with the home page's own address: while the site moves between its pages the browser
+// still shows the previous address when the home page first renders.
+const openedHere = () => { const first = performance.getEntriesByType('navigation')[0]; return !first || new URL(first.name).pathname === asset('/'); };
+const ENTRANCE_MS = 1500;
 
 export function NewLanding() {
-  const [video, setVideo] = useState(false), [intro] = useState(() => !introPlayed), [scrolled, setScrolled] = useState(false);
+  const [video, setVideo] = useState(false), [intro] = useState(() => !introPlayed && (typeof window === 'undefined' || openedHere())), [scrolled, setScrolled] = useState(false);
   const [reduced, setReduced] = useState(false), [step, setStep] = useState(0);
   const root = useRef(), motionApi = useRef(null);
   // While the story is pinned the scroll owns the step: a chosen step is scrolled to. Otherwise the choice sets it.
@@ -207,7 +220,10 @@ export function NewLanding() {
     away(); addEventListener('scroll', away, {passive: true});
     setReduced(matchMedia('(prefers-reduced-motion: reduce)').matches);
     const run = new AbortController();
-    import('./landingMotion').then(m => m.startLandingMotion(root.current, {introDelay: intro ? 1.05 : 0, onStep: setStep, signal: run.signal}))
+    // The entrance plays only on a fresh visit whose motion arrives within moments of the page; later, it would replay on what
+    // the visitor is already reading (performance.now() counts from the page's start).
+    import('./landingMotion').then(m => m.startLandingMotion(root.current, {introDelay: intro ? 1.05 : 0, entrance: intro && performance.now() < ENTRANCE_MS,
+      onStep: setStep, signal: run.signal}))
       .then(api => { if (run.signal.aborted) api.stop(); else motionApi.current = api; })
       .catch(e => console.error('Landing motion could not start; the page stays still.', e));
     return () => { run.abort(); motionApi.current?.stop(); motionApi.current = null; removeEventListener('scroll', away); };
@@ -247,7 +263,7 @@ export function NewLanding() {
     <UseWheel/>
     <Journal/>
     <section className="experience-faq" id="faq" data-tone="plain">
-      <div><h2 className="reveal-words">Questions?</h2><Link to="/faq">All frequently asked questions <ArrowRight size={20}/></Link></div>
+      <div><h2 className="reveal-words">FAQ</h2><Link to="/faq">All frequently asked questions <ArrowRight size={20}/></Link></div>
       <FAQ items={faqs.slice(0,5)}/>
     </section>
     <section className="last-word" data-tone="warm">

@@ -64,6 +64,19 @@ test('a suspended sign-out keeps the sign-in page and its note', async ({page}) 
   await expect(page).toHaveURL(/signin/);
 });
 
+// CI, 2026-12-13: the workspace signs a suspended account out to a plain /signin/ and leaves the note in session storage. The page
+// showed the note but still moved on when GET /me answered, and the workspace sent it back: a loop. The stored note keeps the page too.
+test('a suspended sign-out from the workspace keeps the sign-in page and its note, with no reason in the address', async ({page}) => {
+  await signedIn(page);
+  await mockApi(page);
+  await page.addInitScript(() => { if (location.pathname.endsWith('/signin/') && !sessionStorage.getItem('test.once')) {
+    sessionStorage.setItem('test.once', '1'); sessionStorage.setItem('citely.signin-notice', 'suspended'); } });
+  await page.goto('signin/');
+  await expect(page.getByText('This account is suspended.')).toBeVisible();
+  await page.waitForTimeout(800);
+  await expect(page).toHaveURL(/signin\/$/);
+});
+
 test('Back after signing out from the workspace does not show the workspace', async ({page}) => {
   await signedIn(page);
   await mockApi(page);

@@ -53,3 +53,19 @@ test('a preflight from the site is still refused without credentials (the gate i
   const r = await gate(new Request('https://dev.citelyapp.tech/', { method: 'OPTIONS' }), { DEV_GATE_PASSWORD: 's3cret' }, passed);
   assert.equal(r.status, 401);
 });
+
+// Owner, 2026-12-13: the gate ran as a Function before every file, adding seconds to each picture, script and font on dev.
+// Static files skip it (_routes.json); every page still asks for the password.
+import { readFileSync, readdirSync, statSync } from 'node:fs';
+const files = dir => readdirSync(dir).flatMap(f => statSync(`${dir}/${f}`).isDirectory() ? files(`${dir}/${f}`) : [`${dir}/${f}`]);
+
+test('pictures, fonts and scripts skip the dev gate, and no page does', () => {
+  const routes = JSON.parse(readFileSync(new URL('../public/_routes.json', import.meta.url)));
+  assert.equal(routes.version, 1);
+  assert.deepEqual(routes.include, ['/*']);
+  assert.deepEqual(routes.exclude, ['/_next/static/*', '/original/*', '/fonts/*', '/tour/*', '/branding/*', '/emoji/*']);
+  for (const dir of ['original', 'fonts', 'tour', 'branding', 'emoji']) {
+    const pages = files(new URL(`../public/${dir}`, import.meta.url).pathname).filter(f => /\.(html?|txt)$/.test(f) && !/OFL\.txt$|LICENSE/i.test(f));
+    assert.deepEqual(pages, [], `${dir} holds no page`);
+  }
+});
