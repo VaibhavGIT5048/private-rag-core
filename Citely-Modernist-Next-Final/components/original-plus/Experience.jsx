@@ -3,7 +3,6 @@ import React, {useEffect, useState, useRef} from 'react';
 import {ArrowUpRight, ArrowRight, Play, ChevronLeft, ChevronRight, Presentation, ArrowUp} from "lucide-react";
 import {Link, Modal, FAQ} from './ui';
 import {faqs, tour, useCases, launchVideo, articles} from './data.mjs';
-import {scenes} from './Scenes';
 import GuidedDemo from './GuidedDemo';
 import {ArrowRight as StepArrow} from '@neaticons/react/rounded-stroke';
 import {LibraryIcon, ChatIcon, NotesIcon, CalculationIcon, TeamIcon, OrganizationIcon, PersonIcon, StudentIcon, VerifiedIcon, SparkleIcon, PdfIcon as PdfMark, SlidesIcon as SlideMark, SheetIcon as SheetMark} from './icons';
@@ -111,6 +110,8 @@ function UseWheel() {
 // The feature story: one window, six scenes; a numbered list of steps beside it. Pinned and walked by scrolling on wide
 // screens with motion (landingMotion.js); a set of tabs everywhere else. The active step is NewLanding's state, set by a
 // tab or by the scroll position.
+// The real Citely screens behind each step (scripts/capture/landing.capture.ts).
+const shots = {library: 'story-library', citation: 'story-chat', notes: 'story-notes', calculations: 'story-calc', team: 'story-team', organizations: 'story-org'};
 function Story({step, setStep}) {
   const active = tour[step];
   return <section className="story" id="workflow" data-steps={tour.length} data-tone="warm" style={{'--progress': (step + 1) / tour.length}}>
@@ -133,9 +134,12 @@ function Story({step, setStep}) {
     </div>
     <div className="story-stage" role="tabpanel" id="story-panel" aria-labelledby={'step-' + active.key}>
       <div className="story-window">
-        <div className="window-bar" aria-hidden="true"><i/><i/><i/><span>Riverside Garden · {active.label}</span></div>
-        {tour.map(({key}, i) => { const Scene = scenes[key];
-          return <div key={key} className={'story-scene' + (i === step ? ' is-active' : '')} data-scene={key} aria-hidden={i !== step}><Scene/></div>; })}
+        <div className="window-bar" aria-hidden="true"><i/><i/><i/><span>Citely · {active.label}</span></div>
+        {tour.map(({key, label, alt}, i) => { const file = shots[key];
+          return <div key={key} className={'story-scene' + (i === step ? ' is-active' : '')} data-scene={key} aria-hidden={i !== step}>
+            <img className="theme-light" src={asset(`/original/assets/product-screenshots/${file}-light.jpg`)} alt={alt} loading="lazy" width="1440" height="900"/>
+            <img className="theme-dark" src={asset(`/original/assets/product-screenshots/${file}-dark.jpg`)} alt="" loading="lazy" width="1440" height="900"/>
+          </div>; })}
       </div>
     </div>
   </section>;

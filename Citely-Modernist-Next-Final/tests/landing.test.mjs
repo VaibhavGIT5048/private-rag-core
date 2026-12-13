@@ -53,13 +53,23 @@ test('search engines and answer engines can find every guide and read the film a
 
 import {STEPS, guide} from '../components/original-plus/guide.mjs';
 test('the guided demo moves one step at a time, only from the step a move names, and restarts only when done', () => {
+  assert.deepEqual(STEPS, ['upload', 'pick', 'open', 'ask', 'cite', 'done']);
   let step = 'upload';
   for (const s of STEPS.slice(0, -1)) { const next = guide(step, {type: 'do', step: s}); assert.equal(next, STEPS[STEPS.indexOf(s) + 1]); step = next; }
   assert.equal(step, 'done');
   assert.equal(guide('done', {type: 'do', step: 'done'}), 'done');
-  assert.equal(guide('ask', {type: 'do', step: 'upload'}), 'ask');           // a late second click or timer is refused
-  assert.equal(guide('ask', {type: 'do', step: 'open'}), 'ask');             // no skipping ahead
-  assert.equal(guide('ask', {type: 'restart'}), 'ask');                      // restart only from done
+  assert.equal(guide('pick', {type: 'do', step: 'upload'}), 'pick');         // a late second click or timer is refused
+  assert.equal(guide('pick', {type: 'do', step: 'open'}), 'pick');           // no skipping ahead
+  assert.equal(guide('pick', {type: 'restart'}), 'pick');                    // restart only from done
   assert.equal(guide('done', {type: 'restart'}), 'upload');
   assert.equal(guide('open', {type: 'nonsense'}), 'open');
+});
+
+test('every guided-demo step but the last has a spot on a real button, inside the picture', async () => {
+  const {default: spots} = await import('../public/original/assets/product-screenshots/demo-steps.json', {with: {type: 'json'}});
+  for (const s of STEPS.slice(0, -1)) {
+    const p = spots[s];
+    assert.ok(p && p.label, s);
+    for (const v of [p.x, p.y, p.x + p.w, p.y + p.h]) assert.ok(v > 0 && v < 1, s);
+  }
 });

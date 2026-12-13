@@ -134,7 +134,7 @@ test('the feature story: six steps, one window; a step can be chosen and its sce
   await expect(steps.nth(3)).toHaveAttribute('aria-selected', 'true');
   await expect(page.locator('.story-scene[data-scene="calculations"]')).toBeVisible();
   await expect(page.locator('.story-scene[data-scene="citation"]')).toBeHidden();
-  await expect(page.locator('.story').getByRole('tabpanel')).toContainText('$1,200');
+  await expect(page.locator('.story-scene[data-scene="calculations"] img.theme-light')).toHaveAttribute('alt', /Cash flow model\.xlsx/);
 });
 
 test('with motion the story stays pinned and scrolling walks through all six steps', async ({browser, baseURL}) => {
@@ -223,19 +223,6 @@ test('when the story is pinned, choosing a step scrolls to it, so the scroll and
   await page.close();
 });
 
-for (const [width, height] of [[1440, 900], [1280, 800], [1100, 820], [1024, 768]]) test(`every story scene fits inside its window at ${width}x${height}`, async ({page}) => {
-  await page.setViewportSize({width, height});
-  await page.goto('');
-  for (let i = 0; i < 6; i++) {
-    await page.locator('.story').getByRole('tab').nth(i).click();
-    const overflow = await page.locator('.story-scene.is-active').evaluate(scene => {
-      const win = scene.closest('.story-window')!.getBoundingClientRect();
-      return [...scene.querySelectorAll('*')].map(el => el.getBoundingClientRect()).filter(r => r.width && (r.right > win.right + .5 || r.bottom > win.bottom + .5)).length;
-    });
-    expect(overflow, 'step ' + (i + 1)).toBe(0);
-  }
-});
-
 // Owner review, 2026-12-13.
 test('the launch film is a plain video from Citely: nothing loads until asked, no YouTube, no captions, no title', async ({page}) => {
   const external: string[] = [];
@@ -273,32 +260,6 @@ test('no pause or play buttons and no step counters on the landing', async ({pag
   await page.goto('');
   await expect(page.locator('.launch').getByRole('button', {name: /pause|resume/i})).toHaveCount(0);
   await expect(page.locator('.launch').getByText(/0\d \/ 0\d/)).toHaveCount(0);
-});
-
-test('the first story scene is the library: workspaces to choose from and an upload', async ({page}) => {
-  await page.goto('');
-  const scene = page.locator('.story-scene[data-scene="library"]');
-  for (const name of ['Personal library', 'Personal workspace', 'Organization workspace']) await expect(scene).toContainText(name);
-  await expect(scene.locator('.sc-drop')).toHaveCount(1);
-});
-
-test('chat, highlights, calculations and team chat each sit beside the document they cite', async ({page}) => {
-  await page.goto('');
-  for (const key of ['citation', 'notes', 'calculations', 'team']) {
-    const scene = page.locator(`.story-scene[data-scene="${key}"]`);
-    await expect(scene.locator('.sc-side'), key).toHaveCount(1);
-    await expect(scene.locator('.sc-doc'), key).toHaveCount(1);
-  }
-});
-
-test('the invite scene: nothing overlaps the Invite button, and the confirmation is orange and white', async ({page}) => {
-  await page.goto('');
-  await page.locator('.story').getByRole('tab').nth(5).click();
-  const scene = page.locator('.story-scene[data-scene="organizations"]');
-  const invite = (await scene.locator('.sc-invite b').boundingBox())!, shared = (await scene.locator('.sc-shared').boundingBox())!;
-  expect(invite.x + invite.width <= shared.x || shared.x + shared.width <= invite.x || invite.y + invite.height <= shared.y || shared.y + shared.height <= invite.y).toBe(true);
-  const bg = await scene.locator('.sc-toast').evaluate(el => getComputedStyle(el).backgroundColor.match(/\d+/g)!.map(Number));
-  expect((0.2126 * bg[0] + 0.7152 * bg[1] + 0.0722 * bg[2]) / 255).toBeGreaterThan(0.35);
 });
 
 test('no empty band after the statement: the story starts right below it, with motion too', async ({browser, baseURL}) => {
@@ -437,28 +398,43 @@ test('the hero does not jump while the headline resolves: the words keep their w
 const guide = (page: any) => page.locator('.guided-demo');
 const step = (page: any) => guide(page).getAttribute('data-step');
 
-test('the guided demo walks a visitor through Citely with sample files, one click at a time', async ({page}) => {
+test('the guided demo is the real Citely demo, one click at a time on its real buttons', async ({page}) => {
   await page.goto('');
+  const shot = () => guide(page).locator('.gd-shot img.theme-light');
   await expect(guide(page)).toHaveAttribute('data-step', 'upload');
+  await expect(shot()).toHaveAttribute('src', /demo-upload-light\.jpg$/);
   await expect(guide(page).locator('.gd-hint')).toContainText('Upload');
-  await guide(page).getByRole('button', {name: 'Upload sample files'}).click();
-  await expect(guide(page)).toHaveAttribute('data-step', 'ask');
-  await expect(guide(page).locator('.gd-files li')).toHaveCount(3);
-  await guide(page).getByRole('button', {name: 'How many rain barrels do we need?'}).click();
-  await expect(guide(page)).toHaveAttribute('data-step', 'open');
-  await expect(guide(page).locator('.gd-answer')).toContainText('six rain barrels');
-  await guide(page).getByRole('button', {name: /Garden proposal\.pdf · p\. 3/}).click();
-  await expect(guide(page)).toHaveAttribute('data-step', 'highlight');
-  await expect(guide(page).locator('.gd-viewer')).toContainText('Install six rain barrels by the shed.');
-  await guide(page).getByRole('button', {name: 'Highlight and add a note'}).click();
-  await expect(guide(page)).toHaveAttribute('data-step', 'calculate');
-  await expect(guide(page).locator('.gd-note')).toBeVisible();
-  await guide(page).getByRole('button', {name: 'What’s left for seeds after barrels and signs?'}).click();
-  await expect(guide(page)).toHaveAttribute('data-step', 'done');
-  await expect(guide(page)).toContainText('$1,200');
+  for (const [name, next] of [['Upload files', 'pick'], ['Customer research memo.docx', 'open'], ['Open Customer research memo.docx', 'ask'],
+    ['Customer findings', 'cite'], ['Open citation 1', 'done']] as const) {
+    await guide(page).getByRole('button', {name, exact: true}).click();
+    await expect(guide(page)).toHaveAttribute('data-step', next);
+    await expect(shot()).toHaveAttribute('src', new RegExp(`demo-${next}-light\\.jpg$`));
+  }
   await expect(guide(page).getByRole('link', {name: /Sign up/})).toBeVisible();
   await guide(page).getByRole('button', {name: 'Start again'}).click();
   await expect(guide(page)).toHaveAttribute('data-step', 'upload');
+});
+
+test('each clickable spot sits over the real button in the picture, at any width', async ({page}) => {
+  for (const width of [1440, 1100]) {
+    await page.setViewportSize({width, height: 900});
+    await page.goto('');
+    const spot = (await guide(page).locator('.gd-spot').boundingBox())!, img = (await guide(page).locator('.gd-shot img.theme-light').boundingBox())!;
+    // Upload files sits at 88% across and 55.5% down the capture (demo-steps.json).
+    expect(Math.abs((spot.x - img.x) / img.width - .88)).toBeLessThan(.01);
+    expect(Math.abs((spot.y - img.y) / img.height - .555)).toBeLessThan(.01);
+  }
+});
+
+test('keyboard users keep their place: after a step the focus moves to the next spot, and the hint is one live region', async ({page}) => {
+  await page.goto('');
+  const hint = await guide(page).locator('.gd-hint [role=status]').elementHandle();
+  await guide(page).getByRole('button', {name: 'Upload files', exact: true}).focus();
+  await page.keyboard.press('Enter');
+  await expect(guide(page)).toHaveAttribute('data-step', 'pick');
+  await expect(guide(page).getByRole('button', {name: 'Customer research memo.docx', exact: true})).toBeFocused();
+  expect(await hint!.evaluate((el: Element) => el.isConnected)).toBe(true);       // the same element, updated, so it is announced
+  await expect(guide(page).locator('.gd-hint [role=status]')).toContainText('memo');
 });
 
 test('if the visitor waits, each step does itself after a few seconds, and the page never scrolls', async ({page}) => {
@@ -469,7 +445,7 @@ test('if the visitor waits, each step does itself after a few seconds, and the p
   await page.clock.runFor(8000);
   await expect(guide(page)).toHaveAttribute('data-step', 'upload');      // not before its time
   await page.clock.runFor(1500);
-  await expect(guide(page)).toHaveAttribute('data-step', 'ask');
+  await expect(guide(page)).toHaveAttribute('data-step', 'pick');
   await page.clock.runFor(9500);
   await expect(guide(page)).toHaveAttribute('data-step', 'open');
   expect(await page.evaluate(() => scrollY)).toBe(y);
@@ -477,18 +453,10 @@ test('if the visitor waits, each step does itself after a few seconds, and the p
 
 test('a double click, or a click as the timer fires, moves the demo on by one step only', async ({page}) => {
   await page.goto('');
-  await guide(page).getByRole('button', {name: 'Upload sample files'}).dblclick();
-  await expect(guide(page)).toHaveAttribute('data-step', 'ask');
+  await guide(page).getByRole('button', {name: 'Upload files', exact: true}).dblclick();
+  await expect(guide(page)).toHaveAttribute('data-step', 'pick');
   await page.waitForTimeout(300);
-  expect(await step(page)).toBe('ask');
-});
-
-test('the demo’s buttons look like buttons, and its screens stay light in dark mode', async ({page}) => {
-  await page.addInitScript(() => localStorage.setItem('citely-modernist-mode', 'dark'));
-  await page.goto('');
-  const upload = guide(page).getByRole('button', {name: 'Upload sample files'});
-  expect(await upload.evaluate((el: Element) => getComputedStyle(el).backgroundColor)).toBe('rgb(235, 80, 61)');
-  expect(await page.locator('.gd-body').evaluate(el => getComputedStyle(el).backgroundColor)).toBe('rgb(255, 255, 255)');
+  expect(await step(page)).toBe('pick');
 });
 
 test('the closing keeps its sunrise and motif, and fades into the footer with no hard line, below the logo', async ({page}) => {
@@ -513,7 +481,7 @@ test('the demo’s countdown runs only while the demo is on screen', async ({pag
   await guide(page).scrollIntoViewIfNeeded();
   await expect(guide(page)).toHaveAttribute('data-seen', 'true');
   await page.clock.runFor(9500);
-  await expect(guide(page)).toHaveAttribute('data-step', 'ask');
+  await expect(guide(page)).toHaveAttribute('data-step', 'pick');
 });
 
 // The statement's proof: the real workspace, captured from the demo with sample files (scripts/capture-format-tour.mjs).
@@ -558,5 +526,46 @@ test('every format capture exists in light and dark, and none is heavy', async (
     const r = await request.get(`original/assets/product-screenshots/tour-${f}-${t}.jpg`);
     expect(r.status(), f + t).toBe(200);
     expect((await r.body()).length, f + t).toBeLessThan(200_000);
+  }
+});
+
+// The feature story and the wheel (owner review, 2026-12-13): real pictures of Citely, and no overlaps.
+test('every story step shows a real capture of Citely, in light and dark, inside its window', async ({page}) => {
+  await page.goto('');
+  const names = {library: 'story-library', citation: 'story-chat', notes: 'story-notes', calculations: 'story-calc', team: 'story-team', organizations: 'story-org'};
+  for (const [key, file] of Object.entries(names)) {
+    const scene = page.locator(`.story-scene[data-scene="${key}"]`);
+    await expect(scene.locator('img.theme-light')).toHaveAttribute('src', new RegExp(`${file}-light\\.jpg$`));
+    await expect(scene.locator('img.theme-dark')).toHaveAttribute('src', new RegExp(`${file}-dark\\.jpg$`));
+    expect(await scene.locator('img.theme-light').getAttribute('alt')).not.toBe('');
+  }
+  await page.locator('.story').getByRole('tab').nth(4).click();
+  const win = (await page.locator('.story-window').boundingBox())!, img = (await page.locator('.story-scene.is-active img.theme-light').boundingBox())!;
+  expect(img.x).toBeGreaterThanOrEqual(win.x - .5); expect(img.x + img.width).toBeLessThanOrEqual(win.x + win.width + .5);
+  expect(img.y + img.height).toBeLessThanOrEqual(win.y + win.height + .5);
+});
+
+test('the wheel: no label overlaps another or the centre, and the centre text fits its circle', async ({page}) => {
+  await page.goto('');
+  const wheel = page.locator('.use-wheel');
+  await wheel.scrollIntoViewIfNeeded();
+  for (let turn = 0; turn < 3; turn++) {
+    const {boxes, core} = await wheel.evaluate(w => {
+      const c = w.querySelector('.wheel-core')!.getBoundingClientRect();
+      return {boxes: [...w.querySelectorAll('.spoke')].map(el => { const r = el.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; }),
+        core: {x: c.left + c.width / 2, y: c.top + c.height / 2, r: c.width / 2}};
+    });
+    for (let i = 0; i < boxes.length; i++) {
+      for (let j = i + 1; j < boxes.length; j++) {
+        const [a, b] = [boxes[i], boxes[j]];
+        expect(a[2] <= b[0] || b[2] <= a[0] || a[3] <= b[1] || b[3] <= a[1], `spoke ${i} and ${j}`).toBe(true);
+      }
+      // The centre is a circle: the label's closest point to its middle must lie outside it.
+      const [l, t, r, btm] = boxes[i], nx = Math.max(l, Math.min(core.x, r)), ny = Math.max(t, Math.min(core.y, btm));
+      expect(Math.hypot(nx - core.x, ny - core.y), `spoke ${i} and the centre`).toBeGreaterThan(core.r);
+    }
+    const fits = await wheel.locator('.wheel-core').evaluate(core => [...core.querySelectorAll('.core-copy')].every(p => p.scrollHeight <= core.clientHeight * .8));
+    expect(fits).toBe(true);
+    await wheel.evaluate((w, t) => w.style.setProperty('--spin', (t + 1) * 23 + 'deg'), turn);
   }
 });
