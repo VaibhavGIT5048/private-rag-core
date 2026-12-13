@@ -295,6 +295,11 @@ jobs:
           printf '%s\n' 'Acquire::http::Timeout "30";' 'Acquire::https::Timeout "30";' 'Acquire::Retries "5";' \
             | sudo tee /etc/apt/apt.conf.d/99ci-network >/dev/null
 
+      # The runner image also lists Microsoft's package repository, which the browser install does not use. When that server
+      # refuses the runner, apt stops and the browser is never installed (CI, 2026-12-13), so the source is dropped first.
+      - name: Drop package sources the browser install does not use
+        run: sudo find "${APT_SOURCES:-/etc/apt/sources.list.d}" -maxdepth 1 -name 'microsoft*' -delete
+
       - name: Install browser for citation tests
         timeout-minutes: 10     # only a backstop: a hung step must end the job, never hold it for hours
         run: npx playwright install --with-deps chromium
@@ -346,6 +351,11 @@ jobs:
         run: |
           printf '%s\n' 'Acquire::http::Timeout "30";' 'Acquire::https::Timeout "30";' 'Acquire::Retries "5";' \
             | sudo tee /etc/apt/apt.conf.d/99ci-network >/dev/null
+
+      # The runner image also lists Microsoft's package repository, which the browser install does not use. When that server
+      # refuses the runner, apt stops and the browser is never installed (CI, 2026-12-13), so the source is dropped first.
+      - name: Drop package sources the browser install does not use
+        run: sudo find "${APT_SOURCES:-/etc/apt/sources.list.d}" -maxdepth 1 -name 'microsoft*' -delete
 
       - name: Install browser for citation tests
         timeout-minutes: 10     # only a backstop: a hung step must end the job, never hold it for hours
